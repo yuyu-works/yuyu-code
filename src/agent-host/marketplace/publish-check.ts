@@ -6,7 +6,6 @@
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import JSZip from 'jszip'
 import { displayTitle, specRuns } from '@shared/marketplace'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
@@ -523,6 +522,7 @@ async function readBundle(check: FolderCheck, file: CheckedFile): Promise<void> 
   let manifest: Fields | null = null
   let manifestTooLarge = false
   try {
+    const { default: JSZip } = await import('jszip')
     const zip = await JSZip.loadAsync(file.data, { checkCRC32: false })
     const entry = zip.file('manifest.json')
     if (entry && !entry.dir) {
@@ -944,7 +944,8 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   if (info.isFile()) {
-    if (target.toLowerCase().endsWith('.json')) {
+    const lower = target.toLowerCase()
+    if (lower.endsWith('.json')) {
       const limits = publishLimitsFor('theme')
       if (info.size > limits.bytes) {
         check.problems.push(
@@ -957,6 +958,26 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
       const file = checked(THEME_FILE, await readFile(target))
       Object.assign(check, { kind: 'theme', manifest: THEME_FILE, files: [file], bytes: file.size })
       readTheme(check)
+      return finish(check)
+    }
+    if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+      const limits = publishLimitsFor('workflow')
+      if (info.size > limits.bytes) {
+        check.problems.push(
+          problem(undefined, 'marketPublish.check.folderTooLarge', {
+            mb: limits.bytes / (1024 * 1024),
+          }),
+        )
+        return check
+      }
+      const file = checked(WORKFLOW_FILE, await readFile(target))
+      Object.assign(check, {
+        kind: 'workflow',
+        manifest: WORKFLOW_FILE,
+        files: [file],
+        bytes: file.size,
+      })
+      readWorkflow(check, file)
       return finish(check)
     }
     if (!target.endsWith(BUNDLE)) {

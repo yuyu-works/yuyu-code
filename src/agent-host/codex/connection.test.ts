@@ -15,6 +15,7 @@ import type { MarketServer } from '@shared/marketplace'
 import { canEditAt } from '@shared/rewind'
 import {
   applyPatches,
+  TOOL_OUTPUT_LIMIT,
   threadEntries,
   threadFromSnapshot,
   type ConfigOption,
@@ -52,7 +53,8 @@ import { CodexConnection, parseCodexResumeProviderError, sideStep, userInputs } 
 import { mcpStatusMessage } from './mcp-status'
 import { applyInitialRelaySpeed } from './configured-provider'
 import { codexBrowserCallback } from './callback'
-import type { Model } from './protocol'
+import type { Model, ThreadItemsListResponse } from './protocol'
+import { RpcReplyTooLarge } from './rpc'
 import {
   isSubagentNotification,
   shouldWrapSubagentNotification,
@@ -2078,6 +2080,85 @@ describe('sessions', () => {
   })
 })
 
+describe('[loop output] Codex tool calls in a live turn', () => {
+  it.each([
+    ['changing stream', 0, 0],
+    ['clipped stream', 0, 0],
+    ['missing output', 0, 0],
+    ['image path', 0, 0],
+    ['web query', 0, 0],
+    ['two short runs', 0, 0],
+    ['identical stream', 1, 1],
+    ['identical summary', 1, 1],
+    ['two long runs', 1, 0],
+  ] as const)('compares consecutive results for %s', async (kind, nudges, interrupts) => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, hooks().value, null, {
+      toolLoopAbortCap: () => 6,
+    })
+    await connection.initialize('1.2.3')
+    const { sessionId: threadId } = await connection.newSession('/project')
+    connection.register(threadId, threadTarget().target)
+    const prompt = connection.prompt(threadId, [{ type: 'text', text: 'check build progress' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const at = { threadId, turnId: 'turn-1' }
+    server.notify('turn/started', { threadId, turn: turn(at.turnId) })
+
+    const calls = kind === 'two long runs' ? 8 : 6
+    for (let i = 0; i < calls; i++) {
+      const id = `check-${i}`
+      const command = {
+        type: 'commandExecution',
+        id,
+        command: 'tail -1 progress.log',
+        cwd: '/project',
+        commandActions: [],
+        status: 'completed',
+        exitCode: 0,
+        aggregatedOutput: null,
+      }
+      if (kind === 'image path') {
+        server.notify('item/completed', { ...at, item: { type: 'imageView', id, path: 'a.png' } })
+        continue
+      }
+      if (kind === 'web query') {
+        server.notify('item/completed', {
+          ...at,
+          item: { type: 'webSearch', id, query: 'build status', action: null },
+        })
+        continue
+      }
+      if ((kind === 'two short runs' || kind === 'two long runs') && i === calls / 2) {
+        // An unknown outcome breaks a run but does not grant another nudge in the same turn.
+        server.notify('item/completed', { ...at, item: { ...command, id: 'unknown' } })
+      }
+      server.notify('item/started', {
+        ...at,
+        item: { ...command, status: 'inProgress', exitCode: null },
+      })
+      if (kind.endsWith('stream')) {
+        const stage = kind === 'identical stream' ? 'waiting' : `stage ${i}`
+        const tail = kind === 'clipped stream' ? 'x'.repeat(TOOL_OUTPUT_LIMIT) : '\n'
+        for (const delta of [stage, tail]) {
+          server.notify('item/commandExecution/outputDelta', { ...at, itemId: id, delta })
+        }
+      }
+      const aggregatedOutput =
+        kind.endsWith('stream') || kind === 'missing output' ? null : 'waiting'
+      server.notify('item/completed', { ...at, item: { ...command, aggregatedOutput } })
+    }
+    server.notify('turn/completed', {
+      threadId,
+      turn: turn(at.turnId, interrupts ? 'interrupted' : 'completed'),
+    })
+    await prompt
+    await tick()
+    expect(server.sent('turn/steer')).toHaveLength(nudges)
+    expect(server.sent('turn/interrupt')).toHaveLength(interrupts)
+    connection.close()
+  })
+})
+
 describe('a turn', () => {
   it('streams messages, thoughts, a command and an edit, and ends with the turn’s tokens', async () => {
     const { server, connection } = await connect()
@@ -3669,6 +3750,44 @@ describe('a question Codex asks without waiting', () => {
     expect(t.entries().find((entry) => entry.kind === 'agent')).toMatchObject({
       markdown: 'Which one?',
     })
+  })
+
+  it('steers an undelivered notice into an active turn when an asynchronous question is unsupported, and stays silent when idle', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const reason = 'Interactive question cards are unavailable during unattended Bot turns.'
+    const t = threadTarget(() => ({ unsupported: reason }))
+    connection.register('thread-1', t.target)
+
+    // While a turn is running, rejecting the card steers an undelivered notice into that turn.
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    server.notify('item/completed', {
+      ...at,
+      item: asyncMessage('call_unsupported_active', [{ title: 'Continue?', options: ['Yes'] }]),
+    })
+    await until(() => server.sent('turn/steer').length === 1)
+    expect(t.sent).toEqual([])
+    const steerParams = server.sent('turn/steer')[0] as {
+      threadId: string
+      expectedTurnId: string
+      input: Array<{ type: string; text: string }>
+    }
+    expect(steerParams.threadId).toBe('thread-1')
+    expect(steerParams.expectedTurnId).toBe('turn-1')
+    expect(steerParams.input[0]?.text).toContain('<kettu_question_card_undelivered>')
+    expect(steerParams.input[0]?.text).toContain('"delivered":false')
+    expect(steerParams.input[0]?.text).toContain(reason)
+
+    // Once no turn is running, rejecting an async question does not start a turn or steer.
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    server.notify('item/completed', {
+      ...at,
+      item: asyncMessage('call_unsupported_idle', [{ title: 'Late question?', options: ['Ok'] }]),
+    })
+    await until(() => t.requests.length === 2)
+    await tick()
+    expect(server.sent('turn/steer')).toHaveLength(1)
+    expect(t.sent).toEqual([])
   })
 })
 
@@ -6112,6 +6231,172 @@ describe('limits and subagents', () => {
     ])
   })
 
+  describe('opening a Codex subagent tree', () => {
+    function history(id: string, children: string[] = []): ThreadItemsListResponse['data'] {
+      const entries: ThreadItemsListResponse['data'] = [
+        { turnId: id, item: { type: 'agentMessage', id, text: id, phase: null } },
+      ]
+      if (children.length) {
+        entries.push({
+          turnId: id,
+          item: {
+            type: 'collabAgentToolCall',
+            id: 'spawn-' + id,
+            tool: 'spawnAgent',
+            status: 'completed',
+            senderThreadId: id,
+            receiverThreadIds: children,
+            prompt: null,
+            agentsStates: {},
+          },
+        })
+      }
+      return entries
+    }
+
+    async function tree(children: string[], visible = children) {
+      const { connection, server, logs } = await connect()
+      server.history.set('root', history('root', children))
+      const received: string[] = []
+      for (const id of ['root', ...visible]) {
+        const { target, state } = threadTarget()
+        state.replaying = true
+        const apply = target.apply
+        target.apply = (output) => {
+          apply(output)
+          for (const patch of output.patches) {
+            if (patch.op === 'entry.add' && patch.entry.kind === 'agent') received.push(id)
+          }
+          for (const effect of output.effects) {
+            if (effect.kind === 'subagent' && effect.title) received.push(id + ':' + effect.title)
+          }
+        }
+        connection.register(id, target)
+      }
+      const title = (id: string) => ({
+        thread: { ...threadResponse(id).thread, agentNickname: id },
+      })
+      server.on('thread/read', ({ threadId }) => title(String(threadId)))
+      return { connection, server, received, logs, title }
+    }
+
+    it.each([true, false])('bounds reads for 200 children (visible %s)', async (visible) => {
+      const ids = Array.from({ length: 200 }, (_, i) => 'child-' + i)
+      const { server, connection, received, title } = await tree(ids, visible ? ids : [])
+      let active = 0
+      let peak = 0
+      const delayed = (response: unknown) =>
+        new Promise((resolve) => {
+          peak = Math.max(peak, ++active)
+          setTimeout(() => {
+            active--
+            resolve(response)
+          }, 20)
+        })
+      server.on('thread/items/list', ({ threadId }) =>
+        threadId === 'root'
+          ? { data: server.history.get('root'), nextCursor: null }
+          : delayed({ data: history(String(threadId)), nextCursor: null }),
+      )
+      server.on('thread/read', ({ threadId }) => delayed(title(String(threadId))))
+      await connection.loadSession('root', '/project')
+      expect(peak).toBe(4)
+      expect(server.sent('thread/items/list')).toHaveLength(visible ? 201 : 1)
+      expect(received).toEqual([
+        'root',
+        ...ids.flatMap((id) => (visible ? [id, 'root:' + id] : ['root:' + id])),
+      ])
+    })
+
+    it('keeps the original patch order and bounds buffered histories behind a slow child', async () => {
+      const ids = ['one', 'missing', 'large', 'four', 'five']
+      const { server, connection, received, logs } = await tree(ids, [...ids, 'leaf'])
+      const first = Promise.withResolvers<void>()
+      const started: string[] = []
+      server.on('thread/items/list', async ({ threadId }) => {
+        const id = String(threadId)
+        if (id === 'root') return { data: server.history.get(id), nextCursor: null }
+        started.push(id)
+        if (id === 'one') await first.promise
+        if (id === 'missing') throw new FakeRpcError(-32002, 'no rollout')
+        return { data: history(id, id === 'one' ? ['leaf'] : []), nextCursor: null }
+      })
+      const rpc = connection['rpc']
+      const request = rpc.request.bind(rpc)
+      const limits: number[] = []
+      vi.spyOn(rpc, 'request').mockImplementation((method, params, ...rest) => {
+        const page = params as { threadId: string; limit: number }
+        if (method === 'thread/items/list' && page.threadId === 'large') {
+          limits.push(page.limit)
+          return Promise.reject(new RpcReplyTooLarge(300_000_000, method))
+        }
+        return request(method, params, ...rest)
+      })
+      const opening = connection.loadSession('root', '/project')
+      await until(() => started.length > 0)
+      await tick()
+      const buffered = started.slice()
+      const shown = received.slice()
+      first.resolve()
+      await opening
+      expect(buffered).toEqual(['one', 'missing', 'four'])
+      expect(shown).toEqual(['root'])
+      expect(limits.at(-1)).toBe(1)
+      const failures = logs.filter((line) => line.includes('Could not replay Codex subagent'))
+      expect(failures).toEqual([
+        expect.stringContaining('missing'),
+        expect.stringContaining('large'),
+      ])
+      expect(received).toEqual([
+        'root',
+        'one',
+        'root:one',
+        'root:missing',
+        'root:large',
+        'four',
+        'root:four',
+        'five',
+        'root:five',
+        'leaf',
+        'one:leaf',
+      ])
+    })
+
+    it.each(['cancel history', 'cancel title', 'close history', 'close title'])(
+      'stops applying and reading after %s',
+      async (stop) => {
+        const ids = ['one', 'two', 'three', 'four', 'five']
+        const titles = stop.endsWith('title')
+        const { connection, server, received, title } = await tree(ids, titles ? [] : ids)
+        const pending = Promise.withResolvers<void>()
+        const reads: string[] = []
+        server.on('thread/items/list', async ({ threadId, cursor }) => {
+          if (threadId === 'root') return { data: server.history.get('root'), nextCursor: null }
+          reads.push(String(threadId))
+          await pending.promise
+          return { data: history(String(threadId)), nextCursor: cursor ? null : 'more' }
+        })
+        server.on('thread/read', async ({ threadId }) => {
+          reads.push(String(threadId))
+          await pending.promise
+          return title(String(threadId))
+        })
+        const controller = new AbortController()
+        const opening = connection.loadSession('root', '/project', { signal: controller.signal })
+        const rejected = expect(opening).rejects.toThrow()
+        await until(() => reads.length > 0)
+        const started = reads.slice()
+        if (stop.startsWith('cancel')) controller.abort()
+        else connection.close()
+        pending.resolve()
+        await rejected
+        await tick()
+        expect(reads).toEqual(started)
+        expect(received).toEqual(['root'])
+      },
+    )
+  })
+
   it('backfills and preserves subagent titles during replay, including nested subagents and legacy rollouts', async () => {
     const { server, connection } = await connect()
     server.history.set('parent-hist', [
@@ -7415,6 +7700,20 @@ describe('managed Codex relay', () => {
     expect.soft(leaked).toBe(false)
     expect.soft(JSON.stringify(logs).includes(marker)).toBe(false)
     expect(JSON.stringify(target.thread()).includes(marker)).toBe(false)
+  })
+
+  it('reports config read memory pressure without echoing config values', async () => {
+    const { server, connection, value, logs } = await connect()
+    const marker = 'synthetic-private-config'
+    const traffic: unknown[] = []
+    value.traffic = (_, message) => traffic.push(message)
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, `Cannot allocate memory while reading ${marker}`)
+    })
+    await connection.newSession('/project', { mcpServers: [] })
+    expect(logs.some((line) => line.includes('temporary memory pressure'))).toBe(true)
+    expect(JSON.stringify([logs, traffic])).not.toContain(marker)
+    connection.close()
   })
 
   it('keeps relay credentials out of traffic, errors and session snapshots', async () => {
@@ -12866,6 +13165,222 @@ describe('leading <thinking> streaming with Codex marker stripping and turn abor
   })
 })
 
+describe('thread/resume kettu MCP injection across release-and-restore cycles (#11236)', () => {
+  const kettuServer = (token: string) => ({
+    type: 'http' as const,
+    name: 'kettu',
+    url: 'http://127.0.0.1:9/mcp',
+    headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+    autoAllow: ['report_step'],
+    prompt: 'Call report_step when finished.',
+  })
+
+  it('recovers missing kettu MCP after release-and-restore by unsubscribing and retrying thread/resume', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      { spec: SPEC, env: { HOME: '/home' }, platform: 'darwin' },
+      { kettuMcpCloseWaitMs: 10, kettuMcpStartupWaitMs: 50 },
+    )
+    await connection.initialize('1.2.3')
+
+    // Initial workflow step session starts with kettu MCP mounted.
+    const opened = await connection.newSession('/project', { mcpServers: [kettuServer('tok-1')] })
+    const threadId = opened.sessionId
+
+    // Release (e.g. out of view / memory critical): thread/unsubscribe runs and drops local thread state.
+    server.on('thread/unsubscribe', (params) => {
+      queueMicrotask(() => server.notify('thread/closed', { threadId: params.threadId }))
+      return { status: 'unsubscribed' }
+    })
+    await connection.closeSession(threadId)
+
+    // First thread/resume returns a thread missing kettu (only fastctx present); retry mounts kettu.
+    let resumeAttempt = 0
+    server.on('thread/resume', (params) => {
+      resumeAttempt += 1
+      server.mcpServers =
+        resumeAttempt === 1
+          ? [
+              {
+                name: 'fastctx',
+                runtimeStatus: 'connected',
+                tools: { search: {} },
+                toolsError: null,
+                authStatus: 'unsupported',
+              },
+            ]
+          : [
+              {
+                name: 'fastctx',
+                runtimeStatus: 'connected',
+                tools: { search: {} },
+                toolsError: null,
+                authStatus: 'unsupported',
+              },
+              {
+                name: 'kettu',
+                runtimeStatus: 'connected',
+                tools: { report_step: {} },
+                toolsError: null,
+                authStatus: 'bearerToken',
+              },
+            ]
+      return threadResponse(params.threadId as string)
+    })
+
+    await connection.resumeSession(threadId, '/project', { mcpServers: [kettuServer('tok-2')] })
+
+    expect(server.sent('thread/resume')).toHaveLength(2)
+    for (const call of server.sent('thread/resume')) {
+      expect(call).toMatchObject({
+        threadId,
+        config: {
+          mcp_servers: {
+            kettu: {
+              url: 'http://127.0.0.1:9/mcp',
+              http_headers: { Authorization: 'Bearer tok-2' },
+              tools: { report_step: { approval_mode: 'approve' } },
+            },
+          },
+        },
+      })
+    }
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId }, { threadId }])
+    expect(h.logs.some((line) => line.includes('did not mount MCP server "kettu"'))).toBe(true)
+    expect(h.logs.some((line) => line.includes('recovered MCP server "kettu"'))).toBe(true)
+    connection.close()
+  })
+
+  it('logs startup status failures and persistent kettu MCP mount failure after retry', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      { spec: SPEC, env: { HOME: '/home' }, platform: 'darwin' },
+      { kettuMcpCloseWaitMs: 10, kettuMcpStartupWaitMs: 50 },
+    )
+    await connection.initialize('1.2.3')
+
+    server.on('thread/unsubscribe', () => ({ status: 'notLoaded' }))
+    server.on('thread/resume', (params) => {
+      const id = params.threadId as string
+      server.notify('mcpServer/startupStatus/updated', {
+        threadId: id,
+        name: 'kettu',
+        status: 'failed',
+        error: 'HTTP 503 Service Unavailable',
+      })
+      server.mcpServers = [
+        {
+          name: 'kettu',
+          runtimeStatus: 'failed',
+          tools: {},
+          toolsError: 'HTTP 503 Service Unavailable',
+          authStatus: 'bearerToken',
+        },
+      ]
+      return threadResponse(id)
+    })
+
+    await connection.loadSession('thread-wf-1', '/project', {
+      mcpServers: [kettuServer('tok-fresh')],
+    })
+
+    expect(server.sent('thread/resume')).toHaveLength(2)
+    expect(
+      h.logs.some(
+        (line) =>
+          line.includes('Codex MCP server "kettu" failed on thread thread-wf-1') &&
+          line.includes('HTTP 503 Service Unavailable'),
+      ),
+    ).toBe(true)
+    expect(
+      h.logs.some(
+        (line) =>
+          line.includes('still lacks healthy MCP server "kettu" after retry') &&
+          line.includes('HTTP 503 Service Unavailable'),
+      ),
+    ).toBe(true)
+    connection.close()
+  })
+
+  it('preserves cached config/read MCP layers across transient failures so kettu never collides on resume', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      { spec: SPEC, env: { HOME: '/home' }, platform: 'darwin' },
+      { kettuMcpCloseWaitMs: 10, kettuMcpStartupWaitMs: 50 },
+    )
+    await connection.initialize('1.2.3')
+
+    let configCalls = 0
+    server.on('config/read', () => {
+      configCalls += 1
+      if (configCalls > 1) throw new FakeRpcError(-32603, 'temporary memory pressure')
+      return {
+        config: {
+          mcp_servers: {
+            kettu: { command: 'kettu-mcp-bridge.exe', args: ['kettu'] },
+          },
+        },
+        layers: [
+          {
+            name: { type: 'user', file: '/home/.codex/config.toml' },
+            config: {
+              mcp_servers: {
+                kettu: { command: 'kettu-mcp-bridge.exe', args: ['kettu'] },
+              },
+            },
+          },
+        ],
+      }
+    })
+    server.mcpServers = [
+      {
+        name: 'kettu-kettu',
+        runtimeStatus: 'connected',
+        tools: { report_step: {} },
+        toolsError: null,
+        authStatus: 'bearerToken',
+      },
+    ]
+
+    const opened = await connection.newSession('/project', { mcpServers: [kettuServer('tok-1')] })
+    await connection.closeSession(opened.sessionId)
+    await connection.resumeSession(opened.sessionId, '/project', {
+      mcpServers: [kettuServer('tok-2')],
+    })
+
+    expect(server.sent('thread/resume')).toHaveLength(1)
+    expect(server.sent('thread/resume')[0]).toMatchObject({
+      config: {
+        mcp_servers: {
+          'kettu-kettu': {
+            url: 'http://127.0.0.1:9/mcp',
+            http_headers: { Authorization: 'Bearer tok-2' },
+            tools: { report_step: { approval_mode: 'approve' } },
+          },
+          kettu: { command: 'kettu-mcp-bridge.exe', enabled: false },
+        },
+      },
+    })
+    expect(
+      h.logs.some(
+        (line) =>
+          line.includes('Codex config/read failed for /project') &&
+          line.includes('temporary memory pressure'),
+      ),
+    ).toBe(true)
+    connection.close()
+  })
+})
+
 describe('Codex built-in tool and MCP server display branding (#2227)', () => {
   it('keeps raw kettu sideStep titles across host locales and brands /mcp status names', () => {
     const prev = currentLocale()
@@ -12937,5 +13452,141 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
     } finally {
       setLocale(prev === 'zh-CN' ? 'zh-CN' : 'en')
     }
+  })
+})
+
+describe('Codex subscription lifetime', () => {
+  it.each([false, true])(
+    'keeps a registered child until unregister (unload: %s)',
+    async (unload) => {
+      const { server, connection } = await connect()
+      await connection.newSession('/project')
+      const root = threadTarget()
+      const worker = threadTarget()
+      connection.register('thread-1', root.target)
+      server.notify('item/completed', {
+        threadId: 'thread-1',
+        turnId: 't',
+        item: { type: 'subAgentActivity', kind: 'started', id: 'a', agentThreadId: 'worker' },
+      })
+      await until(() => root.effects.some((e) => e.kind === 'subagent'))
+      connection.register('worker', worker.target)
+      connection.unregister('thread-1', root.target)
+      await connection.closeSession('thread-1')
+      expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
+      connection.unregister('worker', worker.target, { unload })
+      await until(() => server.sent('thread/unsubscribe').length === 2)
+      expect(server.sent('thread/unsubscribe')[1]).toEqual({ threadId: 'worker' })
+    },
+  )
+
+  it('retains native children across a temporary detach until the resumed root is released', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    connection.register('thread-1', root.target)
+    server.notify('item/completed', {
+      threadId: 'thread-1',
+      turnId: 't',
+      item: { type: 'subAgentActivity', kind: 'started', id: 'a', agentThreadId: 'worker' },
+    })
+    await until(() => root.effects.some((e) => e.kind === 'subagent'))
+    connection.unregister('thread-1')
+    await connection.closeSession('thread-1', { keepSubagents: true })
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
+    await connection.resumeSession('thread-1', '/project')
+    await connection.closeSession('thread-1')
+    expect(server.sent('thread/unsubscribe')).toContainEqual({ threadId: 'worker' })
+  })
+
+  it('releases nested subscriptions and waits for a running child even after unregister', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    connection.register('thread-1', root.target)
+    const spawn = (threadId: string, agentThreadId: string) =>
+      server.notify('item/completed', {
+        threadId,
+        turnId: 't',
+        item: { type: 'subAgentActivity', kind: 'started', id: agentThreadId, agentThreadId },
+      })
+    spawn('thread-1', 'worker')
+    spawn('worker', 'leaf')
+    server.notify('turn/started', { threadId: 'worker', turn: turn('busy') })
+    await until(() =>
+      root.effects.some((e) => e.kind === 'subagent' && e.state?.kind === 'running'),
+    )
+    connection.unregister('worker')
+    connection.unregister('thread-1')
+    await connection.closeSession('thread-1')
+    const unsubscribed = () =>
+      server
+        .sent('thread/unsubscribe')
+        .map((p) => p.threadId)
+        .sort()
+    expect(unsubscribed()).toEqual(['leaf', 'thread-1'])
+    server.notify('turn/completed', { threadId: 'worker', turn: turn('busy', 'completed') })
+    await until(() => unsubscribed().length === 3)
+    expect(unsubscribed()).toEqual(['leaf', 'thread-1', 'worker'])
+  })
+
+  it('waits for a starting child and releases a grandchild spawned after the parent closed', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    connection.register('thread-1', root.target)
+    const spawn = (threadId: string, child: string) =>
+      server.notify('item/completed', {
+        threadId,
+        turnId: 't',
+        item: {
+          type: 'collabAgentToolCall',
+          id: child,
+          tool: 'spawnAgent',
+          status: 'completed',
+          senderThreadId: threadId,
+          receiverThreadIds: [child],
+          agentsStates: { [child]: { status: 'pendingInit' } },
+        },
+      })
+    spawn('thread-1', 'worker')
+    await until(() => root.effects.some((e) => e.kind === 'subagent'))
+    connection.unregister('thread-1')
+    await connection.closeSession('thread-1')
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
+    server.notify('thread/closed', { threadId: 'thread-1' })
+    server.notify('turn/started', { threadId: 'worker', turn: turn('w') })
+    spawn('worker', 'leaf')
+    server.notify('turn/completed', { threadId: 'worker', turn: turn('w', 'completed') })
+    await until(() => server.sent('thread/unsubscribe').length === 2)
+    expect(server.sent('thread/unsubscribe')[1]).toEqual({ threadId: 'worker' })
+    server.notify('turn/started', { threadId: 'leaf', turn: turn('l') })
+    server.notify('turn/completed', { threadId: 'leaf', turn: turn('l', 'completed') })
+    await until(() => server.sent('thread/unsubscribe').length === 3)
+    expect(server.sent('thread/unsubscribe')[2]).toEqual({ threadId: 'leaf' })
+  })
+
+  it('cancels a deferred release when the parent is resumed', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    connection.register('thread-1', root.target)
+    server.notify('item/completed', {
+      threadId: 'thread-1',
+      turnId: 't',
+      item: { type: 'subAgentActivity', kind: 'started', id: 'a', agentThreadId: 'child' },
+    })
+    server.notify('turn/started', { threadId: 'child', turn: turn('busy') })
+    await until(() =>
+      root.effects.some((e) => e.kind === 'subagent' && e.state?.kind === 'running'),
+    )
+    connection.unregister('thread-1')
+    await connection.closeSession('thread-1')
+    connection.reopen('thread-1')
+    await connection.resumeSession('thread-1', '/project')
+    connection.register('thread-1', root.target)
+    server.notify('turn/completed', { threadId: 'child', turn: turn('busy', 'completed') })
+    await until(() => root.effects.some((e) => e.kind === 'subagent' && e.state?.kind === 'idle'))
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
   })
 })

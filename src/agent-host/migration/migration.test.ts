@@ -20,6 +20,7 @@ import { botExportZip } from '../bots/export'
 import { HostError } from '../errors'
 import { BuiltinMarkdownDriver } from '../memory/builtin-driver'
 import { MEMORY_INDEX_NOTE } from '../memory/entry-file'
+import { MemoryService } from '../memory/service'
 import { tempFolder } from '../testing/temp'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorCancelledError, MigratorIntegrityError, MigratorRunner } from './migrator-runner'
@@ -30,7 +31,12 @@ import {
   scanMigrationFileForSecrets,
   scanMigrationTextForSecrets,
 } from './secret-scan'
-import { MigrationService, OFFLINE_HANDLE_TTL_MS, type MigrationServiceDeps } from './service'
+import {
+  createProjectChangeBatcher,
+  MigrationService,
+  OFFLINE_HANDLE_TTL_MS,
+  type MigrationServiceDeps,
+} from './service'
 import { BOT_ZIP_LIMITS, openZip } from './zip-reader'
 
 const cleanups: (() => Promise<void>)[] = []
@@ -2059,5 +2065,443 @@ describe('offline Bot preview contract limits (#11969)', () => {
       expect(receipt.botsCreated).toBe(1)
       expect(written).toHaveLength(1)
     }
+  })
+
+  it('batches projects.changed notifications into one final emission during bulk migration.apply (#12487)', async () => {
+    const dir = await makeTempDir()
+    const folders: string[] = []
+    for (let i = 1; i <= 5; i++) {
+      const folder = path.join(dir, `proj-${i}`)
+      await mkdir(folder, { recursive: true })
+      folders.push(folder)
+    }
+
+    const batcher = createProjectChangeBatcher()
+    const snapshots: string[][] = []
+    const onProjectsChanged = batcher.wrap((projects: Project[]) => {
+      snapshots.push(projects.map((p) => p.path))
+    })
+
+    const stored: Project[] = []
+    const { service } = testService(dir, {
+      listProjects: () => [...stored],
+      addProject: async (folderPath) => {
+        const added: Project = {
+          path: folderPath,
+          name: path.basename(folderPath),
+          missing: false,
+          lastOpenedAt: Date.now(),
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+        }
+        stored.push(added)
+        onProjectsChanged([...stored])
+        return added
+      },
+      batchProjectChanges: (fn) => batcher.run(fn),
+    })
+
+    const plan: MigrationPlanV1 = {
+      schemaVersion: 1,
+      migratorVersion: '0.1.0',
+      generatedAt: '2026-12-27T00:00:00.000Z',
+      sources: [
+        {
+          source: 't3',
+          label: 'T3 Code',
+          detected: true,
+          inspectedPaths: [dir],
+          foundPaths: [dir],
+        },
+      ],
+      projects: folders.map((folder, index) => ({
+        id: `p-${index + 1}`,
+        source: 't3',
+        path: folder,
+        name: `proj-${index + 1}`,
+        worktreePaths: [],
+      })),
+      sessions: [],
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    }
+
+    const receipt = await service.apply({
+      plan,
+      options: {
+        importProjects: true,
+        importSessions: false,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    expect(receipt.projectsAdded).toBe(5)
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]).toHaveLength(5)
+
+    // Re-applying with all projects already registered emits zero redundant notifications.
+    const second = await service.apply({
+      plan,
+      options: {
+        importProjects: true,
+        importSessions: false,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    expect(second.projectsSkipped).toBe(5)
+    expect(snapshots).toHaveLength(1)
+  })
+
+  it('normalizes bare Windows drive-root paths (D:) to D:\\ before addProject and deduplicates drive roots (#12490)', async () => {
+    const dir = await makeTempDir()
+    const addedPaths: string[] = []
+    const importedSessions: { projectPath?: string | null; overrideCwd?: string }[] = []
+    const { service } = testService(dir, {
+      platform: 'win32',
+      dirExists: async (folderPath) => folderPath === 'D:\\' || folderPath === 'E:\\',
+      listProjects: () => [
+        {
+          path: 'E:\\',
+          name: 'E:',
+          missing: false,
+          lastOpenedAt: 1,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+        },
+      ],
+      addProject: async (folderPath) => {
+        expect(folderPath).toMatch(/^[A-Za-z]:\\/)
+        addedPaths.push(folderPath)
+        return {
+          path: folderPath,
+          name: folderPath,
+          missing: false,
+          lastOpenedAt: 1,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+        }
+      },
+      importSession: async (params) => {
+        importedSessions.push({
+          projectPath: params.projectPath,
+          overrideCwd: params.overrideCwd,
+        })
+        return {
+          id: 'sess-drive-1',
+          agentId: params.agentId,
+          projectPath: params.projectPath ?? '',
+        } as unknown as SessionSummary
+      },
+    })
+
+    const plan: MigrationPlanV1 = {
+      schemaVersion: 1,
+      migratorVersion: '0.1.0',
+      generatedAt: '2026-12-27T00:00:00.000Z',
+      sources: [
+        {
+          source: 't3',
+          label: 'T3 Code',
+          detected: true,
+          inspectedPaths: ['C:\\Users\\me\\.t3'],
+          foundPaths: ['C:\\Users\\me\\.t3'],
+        },
+      ],
+      projects: [
+        { id: 'p-bare', source: 't3', name: 'D:\\', path: 'D:', worktreePaths: [] },
+        { id: 'p-root', source: 't3', name: 'D:\\', path: 'D:\\', worktreePaths: [] },
+        { id: 'p-existing', source: 't3', name: 'E:\\', path: 'E:', worktreePaths: [] },
+      ],
+      sessions: [
+        {
+          dedupeKey: 'codex\0\0drive-sess-1',
+          source: 't3',
+          harnessId: 'codex',
+          canonicalConfigDir: null,
+          nativeSessionId: 'drive-sess-1',
+          title: 'Drive root thread',
+          cwd: 'D:',
+          projectRoot: 'D:',
+          externalWorktree: false,
+          tier: 'C',
+          transcript: [{ role: 'user', text: 'hello from D:\\' }],
+        },
+      ],
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    }
+
+    const summary = await service.buildSummary(plan)
+    expect(summary.projectsTotal).toBe(2)
+    expect(summary.projectsNew).toBe(1)
+    expect(summary.projectsAlreadyAdded).toBe(1)
+    expect(summary.projectsRepeated).toBe(1)
+
+    const receipt = await service.apply({
+      plan,
+      options: {
+        importProjects: true,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    expect(receipt.projectsAdded).toBe(1)
+    expect(receipt.projectsRepeated).toBe(1)
+    expect(receipt.projectsSkipped).toBe(1)
+    expect(receipt.projectsFailed).toBe(0)
+    expect(receipt.errors).toEqual([])
+    expect(addedPaths).toEqual(['D:\\'])
+    expect(importedSessions).toEqual([{ projectPath: 'D:\\', overrideCwd: 'D:\\' }])
+  })
+})
+
+describe('a Bot memory too long for one entry', () => {
+  const note = 'One line per fact, newest first. Longer notes go in memory/<topic>.md.'
+  const facts = (count: number) =>
+    Array.from({ length: count }, (_, i) => `- Made-up fact ${i}: ${'x'.repeat(80)}`).join('\n')
+  const scope = { layer: 'bot' as const, botId: 'bot-1' }
+
+  /** Imports these files of a Bot into the real store, under a clock that stands still. */
+  async function importMemories(
+    files: Record<string, string>,
+    { held = 0, refuse = 0, noIndex = false } = {},
+  ) {
+    const folder = await botFolder(await realpath(await makeTempDir()), 'long', {})
+    await mkdir(path.join(folder, 'memory'))
+    for (const [name, text] of Object.entries(files)) {
+      await writeFile(path.join(folder, name), text)
+    }
+    const now = () => 1_800_000_000_000
+    const memory = new MemoryService({
+      root: path.join(folder, 'store'),
+      log: () => {},
+      projects: () => [],
+      claudeAgents: () => [],
+      now,
+    })
+    const layer = path.join(folder, 'store', 'bots', 'bot-1')
+    await mkdir(layer, { recursive: true })
+    for (let i = 0; i < held; i++) await writeFile(path.join(layer, `held-${i}.md`), 'Held.')
+    // A folder where the index goes, so that writing the index fails after the entry's file.
+    if (noIndex) await mkdir(path.join(layer, 'MEMORY.md'))
+    let tried = 0
+    const { service } = testService(folder, {
+      now,
+      saveBotMemory: async (at, id, draft, source, time) => {
+        if (++tried === refuse) throw new Error('disk trouble')
+        return memory.save(at, id, draft, source, undefined, time)
+      },
+    })
+    const { plan } = await service.inspectOffline({ scanId: 'long', targetPath: folder })
+    const receipt = await service.apply({ plan, options: BOTS_ONLY })
+    const all = await memory.list(scope)
+    const entries = all.filter((entry) => !entry.title.startsWith('Held '))
+    return { receipt, entries, tried, bodies: entries.map((entry) => entry.body) }
+  }
+
+  it('lists every part in order, under titles of their own', async () => {
+    const heading = `# ${'A made-up heading that runs long. '.repeat(3)}`
+    const main = `${heading}\n${facts(900)}`
+    const copy = `${heading}\n${facts(100)}`
+    const { receipt, entries, bodies } = await importMemories({
+      'MEMORY.md': main,
+      'memory/copy.md': copy,
+    })
+    expect(entries.length).toBeGreaterThanOrEqual(12)
+    expect(bodies.join('\n')).toBe(`${main}\n${copy}`)
+    expect(entries.map((entry) => Number(/\((\d+)\)$/.exec(entry.title)?.[1]))).toEqual(
+      entries.map((_, i) => i + 1),
+    )
+    expect(Math.max(...entries.map((entry) => entry.title.length))).toBeLessThanOrEqual(80)
+    expect(receipt.botMemoriesImported).toBe(entries.length)
+    expect(receipt.warnings).toEqual([])
+  })
+
+  it("describes an Orca MEMORY.md by its first fact, not by Orca's instruction line", async () => {
+    const { entries } = await importMemories({
+      'MEMORY.md': `# Memory\n${note}\n- First fact.\n- Second fact.`,
+    })
+    expect(entries.map(({ title, description }) => [title, description])).toEqual([
+      ['Memory', '- First fact.'],
+    ])
+  })
+
+  it('splits past 8,000 characters, also a single line', async () => {
+    const whole = await importMemories({ 'MEMORY.md': 'y'.repeat(8_000) })
+    expect(whole.entries.map((entry) => entry.title)).toEqual(['MEMORY'])
+    const split = await importMemories({ 'MEMORY.md': 'y'.repeat(8_001) })
+    expect(split.bodies).toEqual(['y'.repeat(8_000), 'y'])
+  })
+
+  it('keeps headings but makes no part of only white space', async () => {
+    const long = await importMemories({
+      'MEMORY.md': `# Memory\n${note}\n- ${'z'.repeat(9_000)}`,
+    })
+    expect(long.bodies).toHaveLength(2)
+    expect(long.bodies[0]).toContain('- zzz')
+    const gap = await importMemories({ 'MEMORY.md': `Before.${'\n'.repeat(20_000)}After.` })
+    expect(gap.bodies).toEqual(['Before.', 'After.'])
+    expect(gap.entries.map((entry) => entry.title)).toEqual(['MEMORY (1)', 'MEMORY (2)'])
+    const bare = await importMemories({ 'MEMORY.md': `# A\n${'\n'.repeat(8_000)}# B` })
+    expect(bare.receipt.warnings).toEqual([])
+    expect(bare.bodies).toEqual(['# A', '# B'])
+  })
+
+  it('takes no line break into a part, also a Windows one', async () => {
+    const lines = ['a'.repeat(8_000), 'b'.repeat(8_000)]
+    for (const newline of ['\n', '\r\n', '\n\n']) {
+      const { bodies } = await importMemories({ 'MEMORY.md': lines.join(newline) })
+      expect(bodies).toEqual(lines)
+    }
+  })
+
+  it('keeps a final heading even when it occupies a part of its own', async () => {
+    const fact = `- ${'z'.repeat(7_998)}`
+    const { bodies } = await importMemories({ 'MEMORY.md': `${fact}\n## Empty section` })
+    expect(bodies).toEqual([fact, '## Empty section'])
+  })
+
+  it('preserves the space between words at a hard split', async () => {
+    const line = 'a'.repeat(7_999) + ' next word'
+    const { bodies } = await importMemories({ 'MEMORY.md': line })
+    expect(bodies.join('')).toBe(line)
+  })
+
+  it('keeps what only looks like a heading after a split within a line', async () => {
+    const parts = ['a'.repeat(8_000), '# Keep this fact.']
+    const { bodies } = await importMemories({ 'MEMORY.md': parts.join('') })
+    expect(bodies).toEqual(parts)
+  })
+
+  it('describes a later part by its first fact, not by a heading', async () => {
+    const text = `${'y'.repeat(7_990)}\n## Made-up section\n- Later fact.\n- Another.`
+    const { entries } = await importMemories({ 'MEMORY.md': text })
+    expect(entries[1]?.description).toBe('- Later fact.')
+  })
+
+  it('falls back to the file name under a heading of only control characters', async () => {
+    const { entries } = await importMemories({ 'memory/notes.md': '# \u0001\nA fact.' })
+    expect(entries.map((entry) => entry.title)).toEqual(['notes'])
+    const bare = await importMemories({ 'memory/notes.md': '\u0001\nA fact.' })
+    expect(bare.entries.map((entry) => entry.description)).toEqual(['A fact.'])
+  })
+
+  it('keeps the whole body and metadata of a hand-extended entry', async () => {
+    const header = '---\ntitle: Kept\ndescription: As it was\nagent: null\nsession: null\n---\n'
+    const { entries, bodies } = await importMemories({ 'memory/kept.md': header + facts(100) })
+    expect(entries.map(({ title, description }) => [title, description])).toEqual([
+      ['Kept (1)', 'As it was'],
+      ['Kept (2)', 'As it was'],
+    ])
+    expect(bodies.join('\n')).toBe(facts(100))
+  })
+
+  it('keeps a file past the preview limit intact in both folders and archives', async () => {
+    const dir = await realpath(await makeTempDir())
+    const folder = await botFolder(dir, 'large', {})
+    const header = '---\ntitle: Kept\ndescription: As it was\nagent: null\nsession: null\n---\n'
+    const body = 'a'.repeat(199_999 - header.length) + '😀last word'
+    const content = header + body
+    await writeFile(path.join(folder, 'MEMORY.md'), content)
+    const zip = new JSZip()
+    zip.file('ROLE.md', '# Helper')
+    zip.file('memory/large.md', content)
+    const archive = path.join(dir, 'large.zip')
+    await writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }))
+    for (const targetPath of [folder, archive]) {
+      const drafts: MemoryDraft[] = []
+      const { service } = testService(dir, {
+        saveBotMemory: async (_scope, _id, draft) => {
+          drafts.push(draft)
+          return {}
+        },
+      })
+      const preview = await service.inspectOffline({ scanId: 'large', targetPath })
+      expect(preview.summary.botMemoriesCount).toBe(1)
+      const parts = preview.plan.bots[0]!.memories.map((item) => item.content)
+      expect(parts).toEqual([content.slice(0, 199_999), '😀last word'])
+      const receipt = await service.apply({ ...preview, options: BOTS_ONLY })
+      expect(receipt.warnings).toEqual([])
+      expect(drafts.map((draft) => draft.body).join('')).toBe(body)
+      expect(drafts.every((draft) => draft.description === 'As it was')).toBe(true)
+      expect(drafts.at(-1)?.title).toBe('Kept (25)')
+    }
+  })
+
+  it('scans an entire memory before forming preview parts', async () => {
+    const dir = await realpath(await makeTempDir())
+    const folder = await botFolder(dir, 'large', {})
+    const body = 'a'.repeat(199_990) + ' ' + FAKE_GITHUB_TOKEN
+    await writeFile(path.join(folder, 'MEMORY.md'), body)
+    const { plan } = await inspectOfflineMigrationTarget(folder)
+    expect(plan.bots[0]!.memories).toEqual([])
+    expect(plan.skipped).toContainEqual(expect.objectContaining({ category: 'secret-memory' }))
+  })
+
+  it('applies a repeated confirmation of the same Bot preview only once', async () => {
+    const folder = await botFolder(await realpath(await makeTempDir()), 'repeat', {})
+    await writeFile(path.join(folder, 'MEMORY.md'), 'a'.repeat(8_001))
+    const saveBotMemory = vi.fn(async () => ({}))
+    const { service, bots } = testService(folder, { saveBotMemory })
+    const preview = await service.inspectOffline({ scanId: 'repeat', targetPath: folder })
+    const apply = () => service.apply({ ...preview, options: BOTS_ONLY })
+    const both = await Promise.allSettled([apply(), apply()])
+    expect(both.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+    await expect(apply()).rejects.toMatchObject({ code: 'not_found' })
+    const restarted = testService(folder, { saveBotMemory })
+    const replay = restarted.service.apply({ ...preview, options: BOTS_ONLY })
+    await expect(replay).rejects.toMatchObject({ code: 'not_found' })
+    expect(bots).toHaveLength(1)
+    expect(saveBotMemory).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes no part of a file whose secret lies across a split', async () => {
+    const text = `${'y'.repeat(7_980)} ${FAKE_GITHUB_TOKEN} ${'y'.repeat(500)}`
+    const { receipt, entries } = await importMemories({ 'MEMORY.md': text })
+    expect(entries).toEqual([])
+    expect(receipt.skippedItems.map((item) => item.category)).toEqual(['secret-memory'])
+  })
+
+  it('keeps the leading parts of a full memory, stops there and says what is missing', async () => {
+    const text = facts(900)
+    const files = { 'MEMORY.md': text, 'memory/after.md': 'A later note.' }
+    const total = (await importMemories(files)).entries.length
+    const { receipt, bodies, tried } = await importMemories(files, { held: 295 })
+    expect(bodies).toHaveLength(5)
+    expect(text.startsWith(bodies.join('\n'))).toBe(true)
+    expect(tried).toBe(6)
+    expect(receipt.warnings.map((warning) => warning.code)).toEqual(['bot_memory_full'])
+    expect(receipt.warnings[0]?.message).toContain(`${total - 5} entries`)
+    expect(receipt.warnings[0]?.message).toContain('MEMORY (6)')
+  })
+
+  it('leaves nothing behind of a part whose index could not be written', async () => {
+    const { receipt, entries } = await importMemories(
+      { 'MEMORY.md': facts(300) },
+      { noIndex: true },
+    )
+    expect(entries).toEqual([])
+    expect(receipt.botMemoriesImported).toBe(0)
+    expect(new Set(receipt.warnings.map((warning) => warning.code))).toEqual(
+      new Set(['bot_memory_skipped']),
+    )
+  })
+
+  it('names the part that could not be saved, and goes on', async () => {
+    const { receipt, entries } = await importMemories({ 'MEMORY.md': facts(300) }, { refuse: 2 })
+    expect(entries.map((entry) => entry.title)).toEqual(['MEMORY (1)', 'MEMORY (3)', 'MEMORY (4)'])
+    expect(receipt.warnings.map((warning) => warning.message)).toEqual(['MEMORY (2): disk trouble'])
   })
 })

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { attentionSoundScenario, attentionText } from '@shared/attention'
+import { attentionSoundScenario, attentionText, MAX_TITLE } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type {
@@ -12,8 +12,10 @@ import type {
 } from '@shared/thread'
 import {
   allowOnceOption,
+  endStaysQuiet,
   hasEditChanges,
   liveQuickOptions,
+  commandRequestTitle,
   permissionNotice,
   replySummary,
   requestMessage,
@@ -22,7 +24,9 @@ import {
   shouldSuppressBotWorkAttention,
   turnEndedSoundScenario,
   workRequestNotice,
+  workRequestTitle,
 } from './attention'
+import { workRequestInput } from './bots/work-permissions'
 
 describe('bot_work notification filtering and sound routing (#5503)', () => {
   it('routes bot_work finished-turn sound scenario to subtask (default muted) instead of bot', () => {
@@ -415,14 +419,27 @@ describe('a request in a notification', () => {
     expect(said(files('delete', '/work/app/a\u202e.ts')).allow).toBeNull()
   })
 
-  it('keeps command context out of notices and requires opening the request', () => {
+  // yuyu: the working directory now travels in the title, including to older clients.
+  it('keeps short commands actionable when the only extra field is the directory', () => {
     const permission = { requestId: 'r', options }
     const commandInput = JSON.stringify({ command: 'pwd', cwd: '/demo/sub' })
     const tool = { ...run('pwd'), commandInput, permission }
-    expect(allowOnceOption(tool, options, FOLDER)).toBeNull()
-    expect(liveQuickOptions(tool, options, undefined, false, FOLDER)).toEqual({
-      actionKind: 'execute',
-    })
+    expect(said(tool).allow).toBe('once')
+    const shell = (command: string) =>
+      said({ ...tool, commandInput: JSON.stringify({ command, cwd: '/demo/sub' }) }).allow
+    expect(shell("/bin/zsh -lc 'pwd'")).toBe('once')
+    expect(shell("/bin/zsh -lc 'pwd' && echo extra")).toBeNull()
+    const [, request] = permissionNotice(tool, permission, FOLDER)
+    expect(request.allow?.optionId).toBe('once')
+    expect(request.deny?.optionId).toBe('no')
+    for (const other of [
+      JSON.stringify({ command: 'different', cwd: '/demo/sub' }),
+      JSON.stringify({ command: 'pwd', cwd: '/demo/sub', environmentId: 'remote' }),
+      JSON.stringify({ command: 'pwd', cwd: '/demo/\u202esub' }),
+      commandInput + '\n…',
+    ]) {
+      expect(said({ ...tool, commandInput: other }).allow).toBeNull()
+    }
     const notice = workRequestNotice(
       {
         kind: 'bot_work_request',
@@ -442,8 +459,10 @@ describe('a request in a notification', () => {
       permission,
       FOLDER,
     )
-    expect(notice.request).toEqual({ id: 'r' })
+    expect(notice.request.allow?.optionId).toBe('once')
     expect(notice.body).not.toContain('/demo/sub')
+    expect(commandRequestTitle(tool, FOLDER, 'Build')).toContain('/demo/sub')
+    expect(commandRequestTitle(run('pwd'), FOLDER, 'Build')).toBe(FOLDER + ' · Build')
   })
 
   it('blocks Allow once and quickOptions on destructive or full-access prompts', () => {
@@ -601,6 +620,51 @@ describe('a request in a notification', () => {
       request: { id: 'r' },
       parts: { kind: 'run', agentWords: 'Clean up old files' },
     })
+  })
+
+  it('names the work computer and project before a long Bot chat title', () => {
+    const permission: PendingPermission = { requestId: 'r', options }
+    const remote: Parameters<typeof workRequestNotice>[0] = {
+      kind: 'bot_work_request',
+      workSessionId: 'w',
+      workSessionTitle: 'Test',
+      workAgentId: 'codex',
+      workHostId: 'host-b',
+      workHostName: 'Builder',
+      toolTitle: 'Run tests',
+      toolKind: 'execute',
+      locations: [],
+      rawInput: 'pnpm test',
+      permission,
+      permissionResult: null,
+    }
+    const input = workRequestInput({ ...run('pnpm test'), projectPath: '/other/app' })
+    expect(input.workProjectPath).toBe('/other/app')
+    const target = { ...remote, ...input }
+    const subdir = {
+      ...target,
+      commandInput: JSON.stringify({ command: 'pnpm test', cwd: '/other/app/sub' }),
+    }
+    expect(workRequestTitle(subdir, FOLDER, 'Chat')).toBe('Builder · /other/app/sub · Chat')
+    expect(workRequestNotice(subdir, permission, FOLDER).request.allow?.optionId).toBe('once')
+    const chat = 'Bot chat '.repeat(30)
+    const title = workRequestTitle(target, FOLDER, chat).slice(0, MAX_TITLE)
+    expect(title).toContain('Builder')
+    expect(title).toContain('/other/app')
+    expect(title).not.toContain(FOLDER)
+    expect(workRequestTitle(remote, FOLDER, chat)).not.toContain(FOLDER)
+    const local = { ...remote, workHostId: null, workHostName: 'Laptop' }
+    expect(workRequestTitle(local, FOLDER, chat)).toContain(FOLDER)
+    for (const draft of [remote, target, local]) {
+      expect(workRequestNotice(draft, permission, FOLDER).request.allow?.optionId).toBe('once')
+      const edit = {
+        ...draft,
+        toolKind: 'edit' as const,
+        locations: [{ path: '/other/app/a' }],
+        rawInput: JSON.stringify({ file_path: '/other/app/a', content: 'test' }),
+      }
+      expect(workRequestNotice(edit, permission, FOLDER).request.allow).toBeUndefined()
+    }
   })
 
   it('omits Allow once on all file-changing Bot work and regular session notifications', () => {
@@ -902,5 +966,47 @@ describe('a request in a notification', () => {
     )
     expect(ambiguousRead).toContain('kettu.log')
     expect(ambiguousRead).not.toContain('Yuyu Code')
+  })
+})
+
+describe('side-chat attention suppression (#12214)', () => {
+  const makeSessions = (focused: boolean) => ({
+    isBotWork: () => false,
+    botRefOf: () => null,
+    sessionOrigin: () => 'user' as const,
+    sessionInfo: (id: string) =>
+      id === 'side-1'
+        ? {
+            id: 'side-1',
+            title: 'Side chat',
+            agentId: 'claude-code' as const,
+            status: 'ready' as const,
+            updatedAt: 2000,
+            createdAt: 1000,
+            parentId: 'main-1',
+            startedBy: null,
+            archived: false,
+            projectPath: '/work/app',
+            scratch: false,
+            sideOf: 'main-1',
+          }
+        : null,
+    showingFocused: (id: string) => focused && id === 'side-1',
+  })
+
+  it('notifies for side-chat turn-ended, error, and permission when not actively viewing that side chat', () => {
+    const sessions = makeSessions(false)
+    const settings = { botWorkNotifications: false, subSessionNotifications: false }
+    expect(endStaysQuiet('turn-ended', sessions, 'side-1', settings)).toBe(false)
+    expect(endStaysQuiet('permission', sessions, 'side-1', settings)).toBe(false)
+    expect(endStaysQuiet('error', sessions, 'side-1', settings)).toBe(false)
+  })
+
+  it('suppresses side-chat notifications when the user is actively viewing that side chat', () => {
+    const sessions = makeSessions(true)
+    const settings = { botWorkNotifications: false, subSessionNotifications: false }
+    expect(endStaysQuiet('turn-ended', sessions, 'side-1', settings)).toBe(true)
+    expect(endStaysQuiet('permission', sessions, 'side-1', settings)).toBe(true)
+    expect(endStaysQuiet('error', sessions, 'side-1', settings)).toBe(true)
   })
 })

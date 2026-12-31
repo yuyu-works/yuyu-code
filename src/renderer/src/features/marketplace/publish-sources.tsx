@@ -8,7 +8,6 @@ import type { LocalThemePublishCandidate } from '@shared/agent-host'
 import { toHandle, type MineListing, type PublishKind } from '@shared/market-publish'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { parentPath } from './model'
 import { useInstalledPlugins } from './plugin-hooks'
 import { pluginTitle } from './plugin-model'
 import { usePublishedStore } from './published-hooks'
@@ -22,7 +21,7 @@ export interface LocalPublishable {
   key: string
   name: string
   kind: PublishKind
-  /** The folder to check. */
+  /** The folder or standalone file to check. */
   path: string
   /** The listing the account has of it already, which a publish gives a new version. */
   listed: MineListing | null
@@ -122,18 +121,20 @@ export function useLocalPublishables(): LocalPublishable[] {
         tile: <ItemTile subject={skillSubject(skill.name)} size="compact" />,
       })
     }
+    const seenWorkflowFiles = new Set<string>()
     for (const entry of workflows) {
       if (!entry.file) continue
       if (workflowGroup(entry) === 'community' || entry.source === 'github') continue
-      const folder = parentPath(entry.file)
-      if (!folder) continue
+      const fileKey = entry.file.replace(/[/\\]+$/, '')
+      if (seenWorkflowFiles.has(fileKey)) continue
+      seenWorkflowFiles.add(fileKey)
       const name = workflowName(entry, locale)
       list.push({
         key: `wf:${entry.id}`,
         name,
         kind: 'workflow',
-        path: folder,
-        listed: listedOf('workflow', toHandle(name), folder),
+        path: entry.file,
+        listed: listedOf('workflow', toHandle(name), entry.file),
         tile: <ItemTile subject={workflowSubject(entry)} size="compact" />,
       })
     }

@@ -11,6 +11,7 @@ struct AgentPage: View {
   @Environment(\.dismiss) private var dismiss
   /// The account whose settings show; nil until another than the page's own is picked.
   @State private var picked: String?
+  @State private var readingAccounts = true
   @State private var choosingAccount = false
   @State private var confirm: Confirmation?
   @State private var failure: String?
@@ -25,6 +26,7 @@ struct AgentPage: View {
   @State private var addingProvider = false
   @State private var providerKey: AgentProvider?
   @State private var settingProxy = false
+  @State private var typingAntigravityThreshold = false
   @State private var renaming: AgentStatus?
   @State private var toast: String?
   @State private var toastTick = 0
@@ -42,13 +44,15 @@ struct AgentPage: View {
     return own.isEmpty ? host.agents.filter { $0.id == agentId } : own
   }
   private var agent: AgentStatus? {
-    accounts.first { $0.id == picked } ?? accounts.first { $0.id == agentId } ?? accounts.first
+    AgentAccountSelection.viewed(in: accounts, requested: agentId, picked: picked)
   }
 
   var body: some View {
     Group {
       if let agent {
         page(agent)
+      } else if readingAccounts || !host.state.isConnected {
+        LoadingRow(host: host)
       } else {
         ContentUnavailableView("This agent is gone", image: .help)
       }
@@ -82,6 +86,11 @@ struct AgentPage: View {
     .drawer(isPresented: $settingProxy) {
       if let agent { AgentProxyDrawer(host: host, agent: agent) }
     }
+    .drawer(isPresented: $typingAntigravityThreshold) {
+      AntigravityCompactDrawer(initial: antigravityThresholdPercent) { percent in
+        setAntigravityThreshold(.percent(percent))
+      }
+    }
     .drawer(item: $renaming) { agent in
       TextDrawer(
         title: Text("Rename"), prompt: agent.harnessName ?? agent.name, initial: agent.name,
@@ -95,6 +104,15 @@ struct AgentPage: View {
     .overlay(alignment: .bottom) { toastView }
     .animation(.snappy, value: toast)
     .ignoresSafeArea(.keyboard, edges: .bottom)
+    .task(id: host.state.isConnected) {
+      guard host.state.isConnected else {
+        readingAccounts = true
+        return
+      }
+      guard readingAccounts else { return }
+      if agent == nil { await host.refreshAgents() }
+      if !Task.isCancelled { readingAccounts = false }
+    }
     .task(id: agent?.id) {
       guard let id = agent?.id else { return }
       try? await host.client.refreshAccount(id)
@@ -104,7 +122,9 @@ struct AgentPage: View {
       claude = nil
       compact = nil
       compactOld = false
-      await readCompact(id)
+      if agent?.harnessKey != "antigravity" || !host.supportsAntigravityThreshold {
+        await readCompact(id)
+      }
       guard harness == "claude-code", !Task.isCancelled else { return }
       let latest = try? await host.client.claudeSettings(id)
       if !Task.isCancelled { claude = latest }
@@ -258,6 +278,9 @@ struct AgentPage: View {
             accountDetails(account)
           } else {
             AgentLimits(host: host, agent: account)
+          }
+          if admin.settings?.supportsAtLimit == true {
+            QuotaPolicyRow(host: host, agentId: account.id)
           }
         }
       }
@@ -413,7 +436,7 @@ struct AgentPage: View {
     // The first row already says the kind of a sign-in without an email.
     let shown = account.account?.email == nil && !several ? nil : plan
     guard several, account.id != agent?.id, !YuyuBrand.SUBSCRIPTION_DATES || account.subscription?.stopped == nil,
-      let window = host.planLimits(of: account).tightest(now: Date.now.timeIntervalSince1970 * 1000)
+      let window = host.planLimits(of: account).leadTightest(now: Date.now.timeIntervalSince1970 * 1000)
     else { return shown.map { Text(verbatim: $0) } ?? (account.account == nil ? Text("Account not reported") : nil) }
     let used =
       window.limit.window == "seven_day"
@@ -536,7 +559,7 @@ struct AgentPage: View {
   /// The agent's own modes from its cached options, Full access included.
   private func modeChoices(_ agent: AgentStatus) -> [ConfigOption.Choice] {
     guard let entry = host.agentOptions.first(where: { $0.agentId == agent.id }) else { return [] }
-    return admin.settings?.startModeChoices(entry) ?? []
+    return admin.settings?.startModeChoices(entry, hostVersion: admin.details?.version ?? host.info.version) ?? []
   }
 
   private static func modeIcon(_ value: String, agentId: String) -> ImageResource {
@@ -552,10 +575,76 @@ struct AgentPage: View {
 
   // MARK: Context
 
+  private var antigravityThreshold: HostSettings.Harness.AutoCompactThreshold? {
+    admin.settings?.agents["antigravity"]?.autoCompactThreshold
+  }
+
+  private var antigravityThresholdPercent: Int? {
+    if case .percent(let value) = antigravityThreshold { return value }
+    return nil
+  }
+
+  private var antigravityThresholdValue: Text {
+    switch antigravityThreshold {
+    case .off: Text("Off")
+    case .percent(let value): Text(verbatim: "\(value)%")
+    case nil: Text("Auto (\(HostSettings.Harness.AutoCompactThreshold.defaultPercent)%)")
+    }
+  }
+
+  private func antigravityThresholdItems() -> [PopItem] {
+    let current = antigravityThreshold
+    let defaultPercent = HostSettings.Harness.AutoCompactThreshold.defaultPercent
+    let presets = HostSettings.Harness.AutoCompactThreshold.presets
+    let customPercent: Int? =
+      if case .percent(let value) = current, !presets.contains(value) { value } else { nil }
+    var items: [PopItem] = [
+      PopItem.row(String(localized: "Off"), icon: .unavailable, on: current == .off) {
+        setAntigravityThreshold(.off)
+      },
+      .line,
+    ]
+    items += presets.map { step -> PopItem in
+      let isDefault = step == defaultPercent
+      let selected = isDefault ? (current == nil || current == .percent(step)) : current == .percent(step)
+      return PopItem.row(
+        "\(step)%",
+        value: isDefault ? String(localized: "Default") : nil,
+        on: selected
+      ) {
+        setAntigravityThreshold(isDefault ? nil : .percent(step))
+      }
+    }
+    items += [
+      .line,
+      PopItem.row(
+        String(localized: "Another value…"),
+        icon: .edit,
+        value: customPercent.map { "\($0)%" },
+        on: customPercent != nil
+      ) {
+        typingAntigravityThreshold = true
+      },
+    ]
+    return items
+  }
+
+  private func setAntigravityThreshold(_ value: HostSettings.Harness.AutoCompactThreshold?) {
+    run { try await admin.update(HostSettingsPatch().autoCompactThreshold("antigravity", value)) }
+  }
+
   @ViewBuilder private func context(_ agent: AgentStatus) -> some View {
-    if compact != nil || (compactOld && claude != nil) || claude != nil {
+    let showAntigravity = agent.harnessKey == "antigravity" && host.supportsAntigravityThreshold
+    if showAntigravity || compact != nil || (compactOld && claude != nil) || claude != nil {
       Section {
-        if let compact {
+        if showAntigravity {
+          SetMenu(
+            Text("Auto-compact at"), lead: .icon(.compact), value: antigravityThresholdValue
+          ) {
+            antigravityThresholdItems()
+          }
+          .disabled(busy)
+        } else if let compact {
           SetPush {
             AutoCompactPage(host: host, agent: agent, settings: $compact)
           } label: {
@@ -596,6 +685,14 @@ struct AgentPage: View {
         }
       } header: {
         Text("Context")
+      } footer: {
+        if showAntigravity {
+          FormFootnoteMark {
+            Text(
+              "How full the context window gets before Kettu automatically sends /compact after a turn (85% by default); choose Off to disable. This is Kettu\u{2019}s threshold compaction, separate from agy\u{2019}s own compaction and the Idle sessions switch."
+            )
+          }
+        }
       }
       .disabled(!host.state.isConnected)
     }
@@ -636,11 +733,12 @@ struct AgentPage: View {
     if providers || own != nil {
       Section {
         if providers {
+          let bound = host.boundProviders(for: agent.id).map(\.provider)
+          let lead: SetLead = bound.count == 1 ? .view(ProviderMark(provider: bound[0])) : .icon(.plug)
           SetLink(.manage(host.id, .providers)) {
             SetRow(
-              Text("From model providers"), lead: .icon(.plug),
-              value: host.boundProviders(for: agent.id).map(\.provider.name).nonEmptyList.map { Text(verbatim: $0) }
-                ?? Text("None"))
+              Text("From model providers"), lead: lead,
+              value: bound.map(\.name).nonEmptyList.map { Text(verbatim: $0) } ?? Text("None"))
           }
         }
         if let own {
@@ -753,8 +851,13 @@ struct AgentPage: View {
     ) {
       run {
         try await host.changeAccount(.remove(account.id), confirmed: [account])
-        if picked == account.id { picked = nil }
-        if !accounts.contains(where: { $0.registered != false }) { dismiss() }
+        if let next = AgentAccountSelection.viewed(
+          in: accounts, requested: agentId, picked: picked, afterRemoving: account.id)
+        {
+          picked = next.id == agentId ? nil : next.id
+        } else {
+          dismiss()
+        }
       }
     }
   }
@@ -1059,6 +1162,56 @@ private struct CompactValueDrawer: View {
     .drawerHeight(.fit)
     .onAppear {
       if let value = target.value { text = CompactText.value(value, unit: settings.unit).replacing("%", with: "") }
+    }
+  }
+}
+
+/// A custom percentage threshold (10–100) typed for Antigravity post-turn auto-compaction.
+private struct AntigravityCompactDrawer: View {
+  let initial: Int?
+  let save: (Int) -> Void
+  @Environment(\.putAway) private var putAway
+  @State private var text = ""
+
+  private var trimmed: String {
+    text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "%", with: "")
+  }
+  private var typed: Int? {
+    guard !trimmed.isEmpty else { return nil }
+    return Int(trimmed)
+  }
+  private var valid: Bool {
+    typed.map(HostSettings.Harness.AutoCompactThreshold.range.contains) ?? false
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      DrawerBar(title: Text("Auto-compact at"))
+      SetFieldCard {
+        SetField(
+          name: Text("Percent"),
+          prompt: Text(verbatim: "\(HostSettings.Harness.AutoCompactThreshold.defaultPercent)"),
+          text: $text, mono: true, keyboard: .numberPad
+        ) {
+          Text(verbatim: "%").foregroundStyle(Palette.ink3)
+        }
+      }
+      SetNote(
+        !trimmed.isEmpty && !valid
+          ? Text("Enter a whole number from 10 to 100.")
+          : Text("Enter a percent from 10 to 100."))
+      Button("Save") {
+        guard let typed, valid else { return }
+        save(typed)
+        putAway()
+      }
+      .buttonStyle(.primary(.large, fill: true))
+      .disabled(!valid)
+      .padding(16)
+    }
+    .drawerHeight(.fit)
+    .onAppear {
+      if let initial { text = "\(initial)" }
     }
   }
 }

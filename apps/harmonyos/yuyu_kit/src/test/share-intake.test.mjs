@@ -148,7 +148,7 @@ test('saved shares survive closing, replacement and late copies, even during a h
 });
 
 const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 'new-session',
-  ...load('theme/HomeNewSessionStrings.ets') };
+  scaledFont: size => size, ...load('theme/HomeNewSessionStrings.ets') };
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
   ...parts, IOS_PARITY_UI: false, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, yuyuAgentText, scaledFont: size => size,
@@ -165,12 +165,14 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
     securityLock: lock, shareOwner: () => state.owner,
     stagedShareFileExists: (uri) => !state.missing && uri === photo.uri,
     pendingShares: () => !state.removed && state.owner === record.owner ? [state.record] : [],
+    savePendingShare: (next) => { state.record = next; return true; },
     removePendingShare: (id) => { state.removed = id; return true; },
   });
   app.uploads = previousUploads;
   const { store } = app;
   store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
-  store.connections.set('h2', { carriesBytes: true });
+  store.connections.get('h1').setDesktopLocked = () => {};
+  store.connections.set('h2', { carriesBytes: true, setDesktopLocked() {} });
   const first = store.clients.get('h1');
   for (const id of ['h1', 'h2']) {
     store.clients.set(id, {
@@ -599,6 +601,267 @@ test('returning to the original computer or project restores its warning and req
   }
 });
 
+test('success at a second computer retargets the pending share to the sole unconfirmed computer or clears multiple', async () => {
+  const disk = new Map();
+  const app = computers([{ content: 'first' }], disk);
+  app.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  await app.sheet.loadProjects('h1');
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+  const firstPage = app.editor();
+  await tick();
+  app.create = () => { throw new Error('host_restarted'); };
+  await firstPage.start();
+  const firstRequest = app.writes.at(-1)[2].requestId;
+  firstPage.aboutToDisappear();
+  await tick();
+
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/q');
+  app.record = { ...app.record, agentId: 'codex', agentAccountId: 'codex-2' };
+  await app.sheet.submitSaveDraft();
+  const secondPage = app.editor();
+  await tick();
+  app.create = undefined;
+  await secondPage.start();
+  assert.equal(app.created, 'h2/created');
+  assert.equal(app.removed, undefined);
+  assert.equal(app.record.newSession, true);
+  assert.equal(app.record.hostId, 'h1');
+  assert.equal(app.record.projectPath, '/p');
+  assert.equal(app.record.agentId, undefined);
+  assert.equal(app.record.agentAccountId, undefined);
+  secondPage.aboutToDisappear();
+  await tick();
+
+  const reopenedSheet = open(SystemShareSheet, {
+    store: app.store, palette: {}, lang: 'en', payload: app.record.payload,
+    saved: () => app.record, save: (next) => { app.record = next; return true; },
+    onNewSession: (...args) => app.routes.push(args),
+  });
+  await tick();
+  assert.equal(reopenedSheet.newSession, true);
+  assert.equal(reopenedSheet.selectedHostId, 'h1');
+  assert.equal(reopenedSheet.projectPath, '/p');
+  assert.ok(textOn(reopenedSheet).includes(personalAgentCopy('en').shareSendUnconfirmed));
+  await reopenedSheet.submitSaveDraft();
+  const backPage = app.editor();
+  await tick();
+  assert.equal(backPage.shareUnconfirmed, true);
+  await backPage.start();
+  assert.equal(app.writes.at(-1)[2].requestId, firstRequest);
+  assert.equal(app.removed, 'share-one');
+
+  // When more than one distinct destination remains unconfirmed, clear preselection.
+  const multi = computers([{ content: 'first' }], new Map());
+  multi.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  await multi.sheet.loadProjects('h1');
+  multi.sheet.pickProject('/p');
+  await multi.sheet.submitSaveDraft();
+  let page = multi.editor();
+  await tick();
+  multi.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  page.aboutToDisappear();
+  await tick();
+
+  await multi.sheet.loadProjects('h2');
+  multi.sheet.pickProject('/p');
+  await multi.sheet.submitSaveDraft();
+  page = multi.editor();
+  await tick();
+  await page.start();
+  page.aboutToDisappear();
+  await tick();
+
+  await multi.sheet.loadProjects('h2');
+  multi.sheet.pickProject('/q');
+  await multi.sheet.submitSaveDraft();
+  page = multi.editor();
+  await tick();
+  multi.create = undefined;
+  await page.start();
+  assert.equal(multi.created, 'h2/created');
+  assert.equal(multi.removed, undefined);
+  assert.equal(multi.record.newSession, true);
+  assert.equal(multi.record.hostId, '');
+  assert.equal(multi.record.projectPath, '');
+  assert.equal(multi.record.agentId, undefined);
+  page.aboutToDisappear();
+  await tick();
+
+  const clearedSheet = open(SystemShareSheet, {
+    store: multi.store, palette: {}, lang: 'en', payload: multi.record.payload,
+    saved: () => multi.record, save: (next) => { multi.record = next; return true; },
+    onNewSession: (...args) => multi.routes.push(args),
+  });
+  await tick();
+  assert.equal(clearedSheet.newSession, true);
+  assert.equal(clearedSheet.selectedHostId, '');
+  assert.equal(clearedSheet.projectPath, '');
+  assert.equal(clearedSheet.canSaveDraft(), false);
+});
+
+test('inbox write failure on retarget keeps the succeeded destination dedup id across cold restart', async () => {
+  const disk = new Map();
+  const app = computers([{ content: 'first' }], disk);
+  app.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  await app.sheet.loadProjects('h1');
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+  let page = app.editor();
+  await tick();
+  app.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  const h1Request = app.writes.at(-1)[2].requestId;
+  page.aboutToDisappear();
+  await tick();
+
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/q');
+  await app.sheet.submitSaveDraft();
+  page = app.editor();
+  await tick();
+  const key = page.draftId();
+
+  // Fail only the inbox retarget save (savePendingShare -> false) while draft storage succeeds.
+  let allowInboxSave = true;
+  const retrying = computers([{ content: 'first' }], disk);
+  retrying.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  retrying.record = structuredClone(app.record);
+  const origPending = retrying.store.draftStorage;
+  assert.ok(origPending);
+  const savedInbox = [];
+  const coldApp = openApp(disk, {
+    securityLock: retrying.lock,
+    shareOwner: () => retrying.owner,
+    pendingShares: () => [retrying.record],
+    savePendingShare: (next) => {
+      savedInbox.push(next);
+      if (!allowInboxSave) return false;
+      retrying.record = next;
+      return true;
+    },
+    removePendingShare: () => true,
+  });
+  coldApp.store.hosts.push({ ...coldApp.store.hosts[0], id: 'h2', name: 'Other' });
+  coldApp.store.connections.set('h2', { carriesBytes: true, setDesktopLocked() {} });
+  const h2Writes = [];
+  coldApp.store.clients.set('h2', {
+    wire: coldApp.store.clients.get('h1').wire,
+    async call(req) {
+      if (req.method === 'sessions.create') {
+        h2Writes.push(req.params);
+        return { summary: { id: 'created-h2' } };
+      }
+      return {};
+    },
+  });
+  allowInboxSave = false;
+  await coldApp.store.createSession('h2', 'pi', '/q', {}, 'first', undefined, undefined, undefined, undefined, 'share-one');
+  assert.equal(savedInbox.length, 1);
+  assert.equal(savedInbox[0].hostId, 'h1');
+  assert.equal(retrying.record.hostId, 'h2');
+  assert.equal(retrying.record.projectPath, '/q');
+  assert.equal(h2Writes.length, 1);
+  const h2Request = h2Writes[0].requestId;
+  assert.ok(h2Request);
+  assert.notEqual(h2Request, h1Request);
+  // Draft still retains h2's dedup record on disk so a cold restart reuses h2Request instead of creating a duplicate.
+  assert.deepEqual(
+    disk.get(key).shareSends.map(s => [s.hostId, s.projectPath, s.requestId]),
+    [['h1', '/p', h1Request], ['h2', '/q', h2Request]],
+  );
+
+  // Cold restart with the unchanged inbox pointing to h2/q: reopening warns and re-sending reuses h2Request.
+  const afterRestart = computers([{ content: 'first' }], disk);
+  afterRestart.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  afterRestart.record = structuredClone(retrying.record);
+  const sheet = open(SystemShareSheet, {
+    store: afterRestart.store, palette: {}, lang: 'en', payload: afterRestart.record.payload,
+    saved: () => afterRestart.record, save: (next) => { afterRestart.record = next; return true; },
+    onNewSession: (...args) => afterRestart.routes.push(args),
+  });
+  await tick();
+  assert.equal(sheet.selectedHostId, 'h2');
+  assert.equal(sheet.projectPath, '/q');
+  assert.ok(textOn(sheet).includes(personalAgentCopy('en').shareSendUnconfirmed));
+  await sheet.submitSaveDraft();
+  const reopenedPage = afterRestart.editor();
+  await tick();
+  assert.equal(reopenedPage.shareUnconfirmed, true);
+  await reopenedPage.start();
+  assert.equal(afterRestart.writes.at(-1)[2].requestId, h2Request);
+  // Now that inbox save succeeded, the share retargets to h1/p and retires h2's record.
+  assert.equal(afterRestart.record.hostId, 'h1');
+  assert.equal(afterRestart.record.projectPath, '/p');
+  assert.deepEqual(disk.get(key).shareSends.map(s => [s.hostId, s.requestId]), [['h1', h1Request]]);
+});
+
+test('draft write failure after inbox retarget still preserves dedup ids across cold restart', async () => {
+  const disk = new Map();
+  const app = computers([{ content: 'first' }], disk);
+  app.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  await app.sheet.loadProjects('h1');
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+  let page = app.editor();
+  await tick();
+  app.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  const h1Request = app.writes.at(-1)[2].requestId;
+  page.aboutToDisappear();
+  await tick();
+
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/q');
+  await app.sheet.submitSaveDraft();
+  page = app.editor();
+  await tick();
+  const key = page.draftId();
+
+  // Let the pre-dispatch draft write succeed (persisting h2's requestId), then fail the post-receipt draft write.
+  const realWrite = app.store.draftStorage.write.bind(app.store.draftStorage);
+  let draftWrites = 0;
+  app.store.draftStorage.write = async (id, encoded) => {
+    if (id === key && ++draftWrites >= 2) throw new Error('disk full');
+    return realWrite(id, encoded);
+  };
+  app.create = undefined;
+  await page.start();
+  const h2Request = app.writes.at(-1)[2].requestId;
+  assert.ok(h2Request);
+  assert.notEqual(h2Request, h1Request);
+  // Inbox retarget succeeded, pointing back to h1/p, while disk still keeps both dedup ids.
+  assert.equal(app.record.hostId, 'h1');
+  assert.equal(app.record.projectPath, '/p');
+  assert.deepEqual(
+    disk.get(key).shareSends.map(s => [s.hostId, s.projectPath, s.requestId]),
+    [['h1', '/p', h1Request], ['h2', '/q', h2Request]],
+  );
+
+  // Cold restart: reopening defaults to h1/p, and even if the user manually switches back to h2/q, h2Request is reused.
+  const afterRestart = computers([{ content: 'first' }], disk);
+  afterRestart.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  afterRestart.record = structuredClone(app.record);
+  const sheet = open(SystemShareSheet, {
+    store: afterRestart.store, palette: {}, lang: 'en', payload: afterRestart.record.payload,
+    saved: () => afterRestart.record, save: (next) => { afterRestart.record = next; return true; },
+    onNewSession: (...args) => afterRestart.routes.push(args),
+  });
+  await tick();
+  assert.equal(sheet.selectedHostId, 'h1');
+  assert.equal(sheet.projectPath, '/p');
+  await sheet.loadProjects('h2');
+  sheet.pickProject('/q');
+  await sheet.submitSaveDraft();
+  const onH2 = afterRestart.editor();
+  await tick();
+  assert.equal(onH2.shareUnconfirmed, true);
+  await onH2.start();
+  assert.equal(afterRestart.writes.at(-1)[2].requestId, h2Request);
+});
+
 test('success at another destination leaves the earlier unanswered share available', async () => {
   const disk = new Map();
   const first = await atDestination(disk, 'h1');
@@ -760,6 +1023,236 @@ for (const reopen of [false, true]) {
     assert.deepEqual(app.disk.get(page.draftId()).shareSends.map(send => send.requestId), [first.requestId]);
   });
 }
+
+test('removing an added file, switching computers and re-picking the same file reuses its requestId', async () => {
+  const disk = new Map();
+  const app = computers([photo, { content: 'first' }], disk);
+  await choose(app, 'h1');
+  let page = app.editor();
+  await tick();
+  const payloadBytes = Uint8Array.of(10, 20, 30, 40);
+  await page.shareBox.add({ key: 'extra-1', name: 'spec.pdf' },
+    async () => ({ mimeType: 'application/pdf', bytes: payloadBytes, thumb: null }));
+  const firstExtraId = page.tiles().find(t => t.name === 'spec.pdf').record.id;
+  app.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  const sentParams = app.writes.at(-1)[2];
+  const originalRequest = sentParams.requestId;
+  assert.ok(originalRequest);
+  // Protocol check: no private digest field leaked on AttachmentRecord over the wire.
+  for (const part of sentParams.prompt) {
+    if (part.type === 'ref' && part.ref?.kind === 'attachment') {
+      assert.equal('digest' in part.ref.attachment, false);
+      assert.equal('contentDigest' in part.ref.attachment, false);
+    }
+  }
+
+  // Delete the added file, move to h2, return to h1, and re-pick the identical file.
+  const key = page.draftId();
+  app.store.removeAttachment(key, page.tiles().find(t => t.name === 'spec.pdf').key);
+  page.aboutToDisappear();
+  await tick();
+
+  await choose(app, 'h2');
+  const onOther = app.editor();
+  await tick();
+  onOther.aboutToDisappear();
+  await tick();
+
+  // Reopen after restart as well so stored attachmentDigests and shareSends are exercised from disk.
+  const backApp = computers([photo, { content: 'first' }], disk, 10);
+  await choose(backApp, 'h1');
+  page = backApp.editor();
+  await tick();
+  assert.equal(page.shareUnconfirmed, true);
+  await page.shareBox.add({ key: 'extra-2', name: 'spec.pdf' },
+    async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.from(payloadBytes), thumb: null }));
+  const secondExtraId = page.tiles().find(t => t.name === 'spec.pdf').record.id;
+  assert.notEqual(secondExtraId, firstExtraId);
+  backApp.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  assert.equal(backApp.writes.at(-1)[2].requestId, originalRequest);
+
+  // Different content, different name, or different type must get a fresh requestId.
+  for (const [name, mimeType, bytes] of [
+    ['spec.pdf', 'application/pdf', Uint8Array.of(99, 98, 97)],
+    ['renamed.pdf', 'application/pdf', Uint8Array.from(payloadBytes)],
+    ['spec.pdf', 'text/plain', Uint8Array.from(payloadBytes)],
+  ]) {
+    const existing = page.tiles().find(t => t.name !== 'a.jpg');
+    backApp.store.removeAttachment(key, existing.key);
+    await page.shareBox.add({ key: 'extra-diff-' + name + mimeType, name },
+      async () => ({ mimeType, bytes, thumb: null }));
+    await page.start();
+    assert.notEqual(backApp.writes.at(-1)[2].requestId, originalRequest);
+  }
+});
+
+test('added attachment falls back to upload id when content digest computation fails', async () => {
+  const prev = kit.currentCryptoPrimitives();
+  kit.setCryptoPrimitives({
+    ...prev,
+    sha256: async () => { throw new Error('crypto unavailable'); },
+  });
+  try {
+    const app = computers([photo, { content: 'first' }], new Map());
+    await choose(app, 'h1');
+    const page = app.editor();
+    await tick();
+    await page.shareBox.add({ key: 'extra-1', name: 'spec.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(1, 2, 3), thumb: null }));
+    app.create = () => { throw new Error('host_restarted'); };
+    await page.start();
+    const firstRequest = app.writes.at(-1)[2].requestId;
+    // Same upload id still reuses requestId.
+    await page.start();
+    assert.equal(app.writes.at(-1)[2].requestId, firstRequest);
+    // Re-uploading without a digest gets a new upload id and falls back to upload id matching.
+    const key = page.draftId();
+    app.store.removeAttachment(key, page.tiles().find(t => t.name === 'spec.pdf').key);
+    await page.shareBox.add({ key: 'extra-2', name: 'spec.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(1, 2, 3), thumb: null }));
+    await page.start();
+    assert.notEqual(app.writes.at(-1)[2].requestId, firstRequest);
+  } finally {
+    kit.setCryptoPrimitives(prev);
+  }
+});
+
+test('ordinary new-session, existing-session, and bot drafts never compute attachment digests', async () => {
+  const prev = kit.currentCryptoPrimitives();
+  let shaCalls = 0;
+  kit.setCryptoPrimitives({
+    ...prev,
+    sha256: async (bytes) => {
+      shaCalls++;
+      return prev.sha256(bytes);
+    },
+  });
+  try {
+    const app = openApp(new Map());
+    const { store } = app;
+    for (const draftId of [store.newSessionDraftId, 'h1/session-1', store.botFirstDraftId('h1', 'bot-1')]) {
+      const box = store.openDraftBox(draftId, 'h1', () => {});
+      await box.add({ key: 'k-' + draftId, name: 'doc.pdf' },
+        async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(1, 2, 3), thumb: null }));
+      assert.equal(box.ready, true, draftId);
+      assert.equal(box.records().length, 1, draftId);
+      store.closeDraftBox(draftId, () => {});
+    }
+    assert.equal(shaCalls, 0);
+  } finally {
+    kit.setCryptoPrimitives(prev);
+  }
+});
+
+test('leaving a share editor stops queued and in-flight attachment digests while letting uploads finish, and reopening re-enables digests', async () => {
+  const prev = kit.currentCryptoPrimitives();
+  let shaCalls = 0;
+  let blockDigest = null;
+  kit.setCryptoPrimitives({
+    ...prev,
+    sha256: async (bytes) => {
+      shaCalls++;
+      if (blockDigest) return blockDigest.promise;
+      return prev.sha256(bytes);
+    },
+  });
+  try {
+    // Case A: leave while the first of three queued files is still preparing -> none compute digests, all 3 upload cleanly.
+    const app = computers([photo, { content: 'first' }], new Map());
+    await choose(app, 'h1');
+    const page = app.editor();
+    await tick();
+    const prep1 = Promise.withResolvers();
+    const p1 = page.shareBox.add({ key: 'q1', name: 'one.pdf' }, () => prep1.promise);
+    const p2 = page.shareBox.add({ key: 'q2', name: 'two.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(2, 2), thumb: null }));
+    const p3 = page.shareBox.add({ key: 'q3', name: 'three.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(3, 3), thumb: null }));
+    await tick();
+    assert.equal(shaCalls, 0);
+    page.aboutToDisappear();
+    prep1.resolve({ mimeType: 'application/pdf', bytes: Uint8Array.of(1, 1), thumb: null });
+    await Promise.all([p1, p2, p3]);
+    assert.equal(shaCalls, 0);
+    assert.equal(page.shareBox.ready, true);
+    assert.deepEqual(page.shareBox.records().map(r => r.name), ['a.jpg', 'one.pdf', 'two.pdf', 'three.pdf']);
+
+    // Reopening the same share editor re-enables digests for newly added files.
+    const reopened = app.editor();
+    await tick();
+    await reopened.shareBox.add({ key: 'q4', name: 'four.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(4, 4), thumb: null }));
+    assert.equal(shaCalls, 1);
+    const draft = app.store.sharedDraftForDiscard('share-one');
+    const fourId = reopened.shareBox.records().find(r => r.name === 'four.pdf').id;
+    assert.ok(draft.attachmentDigests?.[fourId]);
+
+    // Case B: leave while a file's digest is still running after upload finished -> registers immediately without waiting, queued file skips digest.
+    blockDigest = Promise.withResolvers();
+    const f1 = reopened.shareBox.add({ key: 'q5', name: 'five.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(5, 5), thumb: null }));
+    const f2 = reopened.shareBox.add({ key: 'q6', name: 'six.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(6, 6), thumb: null }));
+    await tick();
+    await tick();
+    assert.equal(shaCalls, 2);
+    reopened.aboutToDisappear();
+    await Promise.all([f1, f2]);
+    assert.equal(shaCalls, 2);
+    assert.equal(reopened.shareBox.ready, true);
+    assert.ok(reopened.shareBox.records().some(r => r.name === 'five.pdf'));
+    assert.ok(reopened.shareBox.records().some(r => r.name === 'six.pdf'));
+    blockDigest.resolve(new Uint8Array(32));
+  } finally {
+    kit.setCryptoPrimitives(prev);
+  }
+});
+
+test('deleting a share attachment while its digest is still running discards the upload immediately without waiting', async () => {
+  const prev = kit.currentCryptoPrimitives();
+  const digestGate = Promise.withResolvers();
+  kit.setCryptoPrimitives({
+    ...prev,
+    sha256: () => digestGate.promise,
+  });
+  try {
+    for (const removeBeforeUpload of [false, true]) {
+      const app = computers([photo, { content: 'first' }], new Map());
+      const removed = [];
+      const origCall = app.store.clients.get('h1').call;
+      const uploadGate = removeBeforeUpload ? Promise.withResolvers() : null;
+      app.store.clients.get('h1').call = async (req, bytes, guard, mode) => {
+        if (req.method === 'attachments.remove') {
+          removed.push(req.params.id);
+          return {};
+        }
+        if (req.method === 'attachments.add' && uploadGate && req.params.source.name === 'slow.pdf') {
+          await uploadGate.promise;
+        }
+        return origCall(req, bytes, guard, mode);
+      };
+      await choose(app, 'h1');
+      const page = app.editor();
+      await tick();
+      const adding = page.shareBox.add({ key: 'slow', name: 'slow.pdf' },
+        async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(9, 8, 7), thumb: null }));
+      await tick();
+      await tick();
+      page.shareBox.remove('slow');
+      if (uploadGate) uploadGate.resolve();
+      // Must finish and remove the uploaded attachment without digestGate ever resolving.
+      await adding;
+      await tick();
+      assert.equal(removed.length, 1, String(removeBeforeUpload));
+      assert.equal(page.shareBox.items.some(t => t.key === 'slow'), false);
+    }
+    digestGate.resolve(new Uint8Array(32));
+  } finally {
+    kit.setCryptoPrimitives(prev);
+  }
+});
 
 test('editing keeps the warning but only matching content can reuse a request', async () => {
   const disk = new Map();
@@ -930,14 +1423,13 @@ test('a locked share receipt clears the sent version and waits to navigate until
   }
 });
 
-test('a lock, account change or disconnect during upload keeps the original and cannot open a draft', async () => {
-  for (const stop of ['account', 'lock', 'disconnect']) {
+test('an account change or disconnect during upload keeps the original and cannot open a draft', async () => {
+  for (const stop of ['account', 'disconnect']) {
     const app = computers([photo, { uri: 'file:///staged/b.jpg' }]);
     let count = 0;
     app.upload = (guard) => {
       if (++count !== 2) return;
       if (stop === 'account') app.owner = 'second';
-      if (stop === 'lock') { app.lock.isLocked = true; app.lock.lockCount++; }
       if (stop === 'disconnect') app.store.hosts[1].signal = 'offline';
       app.guarded = !guard();
       if (stop === 'disconnect') throw new Error('offline');
@@ -949,6 +1441,103 @@ test('a lock, account change or disconnect during upload keeps the original and 
     assert.equal(app.disk.size, 0);
     assert.equal(app.removed, undefined);
     assert.deepEqual(app.store.offlineBotShares, []);
+  }
+});
+
+test('locking mid-upload writes nothing while locked, then claims and opens on the rebuilt sheet after unlock', async () => {
+  const app = computers([photo, { uri: 'file:///staged/b.jpg', title: 'b.jpg' }]);
+  let count = 0;
+  app.upload = (guard) => {
+    if (++count !== 1) return;
+    // Lock right as the first file finishes and unmount the original sheet.
+    app.lock.isLocked = true;
+    app.lock.lockCount++;
+    app.store.setDesktopLocked(true);
+    app.guarded = !guard();
+    app.sheet.aboutToDisappear();
+  };
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/p');
+  const pending = app.sheet.submitSaveDraft();
+  await tick();
+  await tick();
+  // While locked: second file has not started, nothing is written to disk or draft, and no route opened.
+  assert.equal(count, 1);
+  assert.equal(app.guarded, true);
+  assert.equal(app.disk.size, 0);
+  assert.equal(app.store.hasSharedDraft('share-one'), false);
+  assert.deepEqual(app.routes, []);
+
+  // Rebuilt sheet mounts on unlock for the same PendingSystemShare object.
+  const rebuilt = open(SystemShareSheet, {
+    store: app.store, palette: {}, lang: 'en', payload: app.record.payload,
+    saved: () => app.record, save: (next) => { app.record = next; return true; },
+    onNewSession: (...args) => app.routes.push(args),
+  });
+  assert.equal(rebuilt.submitting, true);
+  app.lock.isLocked = false;
+  app.store.setDesktopLocked(false);
+  await pending;
+  assert.equal(count, 2);
+  assert.equal(rebuilt.submitting, false);
+  assert.deepEqual(app.routes, [['h2', '/p', 'share-one']]);
+  assert.equal(app.writes.filter(([, method]) => method === 'attachments.add').length, 2);
+  assert.deepEqual(app.disk.get(app.store.newDraftKey('share-one')).attachments.map(a => a.id), ['up-1', 'up-2']);
+});
+
+test('unlocking after share, account, pairing, or project changed discards or drops uploads without writing', async () => {
+  for (const changed of ['share', 'account', 'pairing', 'project']) {
+    const app = computers([photo, { uri: 'file:///staged/b.jpg', title: 'b.jpg' }]);
+    const removedOnHost = [];
+    const origCall = app.store.clients.get('h2').call;
+    app.store.clients.get('h2').call = async (req, bytes, guard, mode) => {
+      if (req.method === 'attachments.remove') {
+        if (guard && !guard()) throw new Error('stale');
+        removedOnHost.push(req.params.id);
+        return {};
+      }
+      return origCall(req, bytes, guard, mode);
+    };
+    let count = 0;
+    app.upload = () => {
+      if (++count !== 1) return;
+      app.lock.isLocked = true;
+      app.lock.lockCount++;
+      app.store.setDesktopLocked(true);
+      app.sheet.aboutToDisappear();
+    };
+    await app.sheet.loadProjects('h2');
+    app.sheet.pickProject('/p');
+    const pending = app.sheet.submitSaveDraft();
+    await tick();
+    await tick();
+    assert.equal(app.disk.size, 0);
+    assert.deepEqual(removedOnHost, []);
+
+    if (changed === 'share') {
+      app.record = { ...app.record, projectPath: '/other' };
+    } else if (changed === 'account') {
+      app.owner = 'second';
+    } else if (changed === 'pairing') {
+      app.store.hostPairingKey = () => 'replacement-pairing';
+    } else if (changed === 'project') {
+      app.projects = [{ name: 'Archived', path: '/p', archivedAt: 1 }];
+    }
+
+    app.lock.isLocked = false;
+    app.store.setDesktopLocked(false);
+    await pending;
+    await tick();
+    assert.equal(app.disk.size, 0, changed);
+    assert.equal(app.store.hasSharedDraft('share-one'), false, changed);
+    assert.deepEqual(app.routes, [], changed);
+    if (changed === 'share' || changed === 'project') {
+      // Same account and pairing: uploaded attachment(s) are cleaned up on that computer.
+      assert.ok(removedOnHost.includes('up-1'), changed);
+    } else {
+      // Account or pairing changed: never write or remove under the new account/pairing.
+      assert.deepEqual(removedOnHost, [], changed);
+    }
   }
 });
 
@@ -1257,4 +1846,112 @@ test('a late shared session error retains its request until the outcome is known
     assert.equal(reopened.shareUnconfirmed, code !== 'forbidden');
     assert.deepEqual(next.writes, []);
   }
+});
+
+test('forgetting a computer strips its shareSends across share drafts, keeps other hosts, and ignores cleanup errors', async () => {
+  const disk = new Map();
+  const app = computers([{ content: 'first' }], disk);
+  await choose(app, 'h1');
+  let page = app.editor();
+  await tick();
+  app.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  page.aboutToDisappear();
+  await tick();
+
+  await choose(app, 'h2');
+  page = app.editor();
+  await tick();
+  await page.start();
+  const h2Request = app.writes.at(-1)[2].requestId;
+  page.aboutToDisappear();
+  await tick();
+
+  // Also seed a cold share draft only on disk (never opened in this session) with an h1 shareSend.
+  disk.set('new-session:share-cold', {
+    text: 'cold share',
+    held: [],
+    sharedFileIds: [],
+    shareSends: [
+      { hostId: 'h1', projectPath: '/p', message: '["cold share",[]]', requestId: 'cold-h1' },
+      { hostId: 'h2', projectPath: '/q', message: '["cold share",[]]', requestId: 'cold-h2' },
+    ],
+  });
+
+  // Forget h1 through AppStore.forgetPairing (using real LiveHost.forgetHost hook in openApp).
+  const forgotten = [];
+  const forgetApp = openApp(disk, {
+    LiveHost: {
+      pairingKey: id => JSON.stringify(['official', id, 0]),
+      forgetHost: async id => { forgotten.push(id); return true; },
+    },
+  });
+  // Load share-one in memory while leaving share-cold only on disk.
+  assert.equal(forgetApp.store.sharedSendUnconfirmed('share-one'), true);
+  assert.equal(await forgetApp.store.forgetPairing('h1'), true);
+  assert.deepEqual(forgotten, ['h1']);
+  assert.deepEqual(disk.get('new-session:share-one').shareSends.map(s => [s.hostId, s.requestId]), [['h2', h2Request]]);
+  assert.deepEqual(disk.get('new-session:share-cold').shareSends.map(s => [s.hostId, s.requestId]), [['h2', 'cold-h2']]);
+
+  // Cleanup failures (listing or writing) must never fail forgetPairing itself.
+  const failing = openApp(disk, {
+    LiveHost: {
+      pairingKey: id => JSON.stringify(['official', id, 0]),
+      forgetHost: async id => { forgotten.push(id); return true; },
+    },
+  });
+  failing.store.draftStorage.listPrefix = () => { throw new Error('disk list failed'); };
+  const origWrite = failing.store.draftStorage.write.bind(failing.store.draftStorage);
+  failing.store.draftStorage.write = async (id, encoded) => {
+    if (id.startsWith('new-session:')) throw new Error('disk full');
+    return origWrite(id, encoded);
+  };
+  assert.equal(await failing.store.forgetPairing('h2'), true);
+  assert.deepEqual(forgotten, ['h1', 'h2']);
+});
+
+test('reopening a share editor after a failed first read retries reading without overwriting the saved draft', async () => {
+  const disk = new Map();
+  const initial = computers([photo, { content: 'first' }], disk);
+  await choose(initial, 'h2');
+  const firstPage = initial.editor();
+  await tick();
+  const key = firstPage.draftId();
+  firstPage.editPrompt('saved edit');
+  initial.create = () => { throw new Error('host_restarted'); };
+  await firstPage.start();
+  firstPage.aboutToDisappear();
+  await tick();
+  const savedCopy = structuredClone(disk.get(key));
+
+  // Fresh app instance where reading the share draft fails initially.
+  const reopened = computers([photo, { content: 'first' }], disk);
+  reopened.record = { ...reopened.record, hostId: 'h2', projectPath: '/p' };
+  const realRead = reopened.store.draftStorage.read.bind(reopened.store.draftStorage);
+  reopened.store.draftStorage.read = id => {
+    if (id === key) throw new Error('storage busy');
+    return realRead(id);
+  };
+
+  // Initial read fails: share editor stays pending and never overwrites the saved draft with empty content.
+  assert.equal(reopened.store.hasSharedDraft('share-one'), false);
+  const failedPage = reopened.editor();
+  await tick();
+  assert.equal(failedPage.draftPending, true);
+  assert.equal(failedPage.prompt, '');
+  failedPage.editPrompt('should not overwrite');
+  failedPage.aboutToDisappear();
+  reopened.store.flushDraft(key);
+  await tick();
+  assert.deepEqual(disk.get(key), savedCopy);
+
+  // Storage recovers: reopening the share editor retries reading and restores text, warning, and attachments.
+  reopened.store.draftStorage.read = realRead;
+  const recoveredPage = reopened.editor();
+  await tick();
+  assert.equal(recoveredPage.draftPending, false);
+  assert.equal(recoveredPage.prompt, 'saved edit');
+  assert.equal(recoveredPage.shareUnconfirmed, true);
+  assert.equal(recoveredPage.tiles().length, 1);
+  assert.deepEqual(disk.get(key), savedCopy);
 });

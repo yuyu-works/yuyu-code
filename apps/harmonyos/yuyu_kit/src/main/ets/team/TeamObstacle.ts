@@ -5,6 +5,7 @@ import { asTeamRequestError, TeamRequestError } from './TeamHttp';
 
 /**
  * - `unreached`: nobody answered for the server.
+ * - `update-required`: this team needs a newer version of the app.
  * - `sign-in`: the server wants a new sign-in first.
  * - `sign-in-again`: it does this only for a sign-in from a moment ago.
  * - `cannot-keep`: this device cannot write down what it would need later.
@@ -32,10 +33,11 @@ import { asTeamRequestError, TeamRequestError } from './TeamHttp';
  * - `refused`: the server says no, and nothing better can be said about why.
  */
 export type TeamObstacleReason =
+  'update-required' |
   'unreached' | 'sign-in' | 'sign-in-again' | 'cannot-keep' | 'too-many-waiting' | 'too-many-devices' | 'too-often' |
   'restoring' | 'updating' | 'overtaken' | 'gone' | 'paused' | 'differs' | 'not-allowed' | 'needs-lead' | 'changed' |
   'approved-already' | 'checked-elsewhere' | 'check-started' | 'answered-code' | 'check-over' | 'another-team' |
-  'mismatch' | 'refused' | 'team-owner' | 'last-member' | 'last-lead';
+  'mismatch' | 'refused' | 'leave-unsupported' | 'team-owner' | 'last-member' | 'last-lead';
 
 export class TeamObstacle extends Error {
   readonly reason: TeamObstacleReason;
@@ -51,6 +53,7 @@ export class TeamObstacle extends Error {
 
 /** What the server's code means to somebody who waits for it. */
 export function teamObstacleOf(error: TeamRequestError): TeamObstacle {
+  if (error.trouble === 'update-required') return new TeamObstacle('update-required');
   switch (error.code) {
     case 'quota_exceeded':
       return new TeamObstacle('too-many-devices');

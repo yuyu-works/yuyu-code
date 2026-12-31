@@ -53,6 +53,8 @@ export interface InstancePolicyDocument {
   allowedModelEndpoints?: string[]
   /** Optional allowlist of approved Git hosts shown in server overview. */
   allowedGitHosts?: string[]
+  /** Canonical internal HTTPS origins for self-hosted relays. */
+  allowedRelayOrigins?: string[]
   /** Optional retention summary in days for tasks and audit records. */
   retentionDays?: { tasks: number; audit: number }
   /** Policy capabilities this server requires the client to enforce; unknown entries fail-closed. */
@@ -88,6 +90,7 @@ export interface ManagedDevicePolicy {
   minimumClientVersion?: string
   allowedModelEndpoints?: string[]
   allowedGitHosts?: string[]
+  allowedRelayOrigins?: string[]
   requiredCapabilities?: string[]
 }
 
@@ -188,6 +191,8 @@ export interface EffectiveInstancePolicy {
   allowedModelEndpoints: string[] | null
   /** The same for code servers. */
   allowedGitHosts: string[] | null
+  /** Company relay origins after applying device restrictions. */
+  allowedRelayOrigins?: string[]
   retentionDays: { tasks: number; audit: number } | null
   managedLocked: boolean
   lockedInstanceOrigin: string | null
@@ -283,6 +288,8 @@ export interface SavedInstanceRecord {
 }
 
 export interface InstancesSnapshot {
+  /** Company servers off the list whose local cleanup needs another try. */
+  pendingServerCleanups?: number
   /** Either `'official'` (personal / hosted) or a saved company instance UUID. */
   activeInstanceId: string
   instances: SavedInstanceRecord[]
@@ -346,6 +353,7 @@ export type TrustServerResult =
       ok: false
       code:
         | 'not-probed'
+        | 'cleanup-pending'
         | 'invalid-certificate'
         | 'fingerprint-required'
         | 'fingerprint-mismatch'
@@ -400,6 +408,7 @@ export interface TeamInvitePreview {
 }
 
 export type InviteActionErrorCode =
+  | 'client_upgrade_required'
   | 'invalid-link'
   | 'needs-server'
   | 'needs-sign-in'

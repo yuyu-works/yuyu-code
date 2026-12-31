@@ -137,6 +137,79 @@ class TeamJoiningTest {
     // Reading one.
 
     @Test
+    fun `a required update stops only the affected invitation`() = runTest {
+        settle()
+        val first = team.appLink(team.send(tang))
+        val mark = world.asked.size
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        world.instead = { path -> update.takeIf { path == "/team-invites/preview" } }
+        assertStuck(TeamTrouble.UPDATE_REQUIRED, first)
+        world.instead = { null }
+        assertStuck(TeamTrouble.UPDATE_REQUIRED, first)
+        assertEquals(listOf("/team-invites/preview"), world.asked.drop(mark))
+        assertNothingKept()
+        val next = team.appLink(team.send(tang))
+        val seen = preview(next)
+        world.instead = { path -> update.takeIf { path == "/team-invites/claim" } }
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, join(next, seen))
+        assertNothingKept()
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `an update on the invitation chain or decline never invalidates the invitation`() = runTest {
+        settle()
+        val invite = team.send(tang)
+        val link = team.appLink(invite)
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        world.instead = { path -> update.takeIf { path == "/team-invites/chain" } }
+        assertStuck(TeamTrouble.UPDATE_REQUIRED, link)
+        assertNothingKept()
+
+        phone.restart()
+        phone.app.load()
+        world.instead = { path -> update.takeIf { path == "/team-invites/decline" } }
+        val seen = preview(link)
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, turnDown(link, seen))
+        val mark = world.asked.size
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, turnDown(link, seen))
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, join(link, seen))
+        assertEquals(mark, world.asked.size)
+        assertFalse(invite.isRevoked)
+        assertNull(invite.claimedBy)
+        assertNothingKept()
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `an update after claiming an invite keeps the request for the new app`() = runTest {
+        settle()
+        val invite = team.send(tang)
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        world.instead = { path -> update.takeIf { path.endsWith("/devices/requests") } }
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, join(team.appLink(invite)))
+        assertTrue(view.updateRequired)
+        assertNull(view.stop)
+        assertSame(tang, invite.claimedBy)
+        val pending = request
+        assertEquals(RequestStage.SENDING, pending.stage)
+        val mark = world.asked.size
+        world.instead = { null }
+        look()
+        phone.app.refresh(timed = true)
+        assertEquals(listOf("/teams"), world.asked.drop(mark))
+
+        phone.restart()
+        phone.app.load()
+        assertFalse(view.updateRequired)
+        assertEquals(pending.id, request.id)
+        look()
+        assertEquals(RequestStage.WAITING, request.stage)
+        assertEquals(1, world.asked.count { it.endsWith("/claim") })
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
     fun `looking at an invitation leaves it and the phone as they were`() = runTest {
         settle(recovery = 2)
         repeat(3) { team.admit(Gear(Person("Somebody"))) }
@@ -275,6 +348,171 @@ class TeamJoiningTest {
         team.approveByLink(request.id, invite)
         look()
         assertIn()
+    }
+
+    @Test
+    fun aDeclinedInviteKeepsItsReferenceButUsesDigits() = runTest {
+        settle()
+        val invite = team.send(tang, project = team.project("Settlement"))
+        assertNull(join(team.appLink(invite)))
+        assertTrue(request.isByLink)
+        team.decline(request.id, by = lin)
+        look()
+        assertEquals(RequestEnd.DECLINED, view.lastRequest?.reason)
+        phone.restart()
+        phone.app.load()
+        assertNull(phone.app.ask(team.id))
+        assertArrayEquals(TeamIds.bytes(invite.id), asked.invite)
+        assertNull(asked.mac)
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertFalse(request.isByLink)
+        assertEquals(1, world.asked.count { it.endsWith("/claim") })
+        compare()
+        team.approve(request.id, by = desk, method = 4)
+        look()
+        confirm()
+        assertIn()
+    }
+
+    @Test
+    fun keepingADeclineCanResumeOnEitherSideOfErasingTheRequest() = runTest {
+        settle()
+        val invite = team.send(tang)
+        assertNull(join(team.appLink(invite)))
+        val id = request.id
+        team.decline(id, by = lin)
+
+        // A failure to replace the state must leave the request to ask about again.
+        val temporary = phone.file(team, "${TeamSession.STATE}.tmp")
+        assertTrue(temporary.mkdir())
+        look()
+        assertEquals(id, phone.store.request(tang.account, team.id)?.id)
+        assertTrue(temporary.delete())
+        phone.restart()
+        phone.app.load()
+        assertEquals(id, request.id)
+
+        // The state now sticks but the keystore cannot erase the request yet.
+        phone.secrets.isStuck = true
+        look()
+        assertEquals(id, phone.store.request(tang.account, team.id)?.id)
+        phone.secrets.isStuck = false
+        phone.restart()
+        phone.app.load()
+        assertNull(phone.store.request(tang.account, team.id))
+        assertEquals(RequestEnd.DECLINED, view.lastRequest?.reason)
+        assertEquals(id, view.lastRequest?.id)
+        assertTrue(view.goesByDigits)
+        assertNull(phone.app.ask(team.id))
+        assertArrayEquals(TeamIds.bytes(invite.id), asked.invite)
+        assertNull(asked.mac)
+        assertNull(state.codes.getValue(team.id).scan)
+    }
+
+    @Test
+    fun anotherTargetedInviteAfterARateLimitedDeclineKeepsItsOwnProof() = runTest {
+        for (refreshFirst in listOf(false, true)) {
+            settle()
+            val old = team.send()
+            val seen = preview(old.webLink())
+            assertNull(join(old.webLink(), seen))
+            team.decline(request.id, by = lin)
+            look()
+            val declined = view.lastRequest!!
+            assertEquals(RequestEnd.DECLINED, declined.reason)
+            world.instead = { path -> TeamWorld.tooMany().takeIf { path.endsWith("/devices/requests") } }
+            assertEquals(TeamTrouble.TOO_OFTEN, phone.app.ask(team.id))
+            world.instead = { null }
+            phone.restart()
+            phone.app.load()
+            assertEquals(declined, view.lastRequest)
+            assertNull(view.request)
+            assertTrue(view.goesByDigits)
+
+            world.now = old.untilMs
+            assertEquals(TeamTrouble.GONE, join(old.webLink(), seen))
+            assertEquals(declined, view.lastRequest)
+            if (refreshFirst) {
+                phone.app.refresh()
+                assertEquals(TeamEnding.INVITE_OVER, view.ending)
+            }
+            val next = team.send(tang)
+            assertNull(join(team.appLink(next)))
+            val id = request.id
+            assertNotEquals(declined.id, id)
+            phone.restart()
+            phone.app.load()
+            assertEquals(id, request.id)
+            assertNewInvitation(next)
+        }
+    }
+
+    @Test
+    fun aDeclineFirstReadWhenChangingInvitationsBelongsToTheOldOne() = runTest {
+        settle()
+        assertNull(join(team.send().webLink()))
+        team.decline(request.id, by = lin)
+        val next = team.send(tang)
+        assertNull(join(team.appLink(next)))
+        assertNewInvitation(next)
+    }
+
+    private suspend fun assertNewInvitation(invite: WorldInvite) {
+        assertFalse(request.followsDecline)
+        assertTrue(request.isByLink)
+        assertFalse(request.canBeScanned)
+        assertNull(state.codes.getValue(team.id).scan)
+        assertArrayEquals(TeamIds.bytes(invite.id), asked.invite)
+        assertNotNull(asked.mac)
+        team.approveByLink(request.id, invite)
+        look()
+        assertIn()
+    }
+
+    @Test
+    fun takingTheSameInvitationUpAgainAfterADeclineStillNeedsDigits() = runTest {
+        settle()
+        val invite = team.send(tang)
+        val link = team.appLink(invite)
+        val seen = preview(link)
+        assertNull(join(link, seen))
+        team.decline(request.id, by = lin)
+        look()
+        assertNull(join(link, seen))
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertFalse(request.isByLink)
+        assertArrayEquals(TeamIds.bytes(invite.id), asked.invite)
+        assertNull(asked.mac)
+    }
+
+    @Test
+    fun anExpiredInvitationStillExplainsTheDecline() = runTest {
+        settle()
+        assertNull(join(team.appLink(team.send(tang))))
+        team.decline(request.id, by = lin)
+        look()
+        world.now += 49 * Asking.HOUR_MS
+        assertNull(phone.app.ask(team.id))
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertFalse(request.isByLink)
+        assertNull(asked.invite)
+        assertEquals(RequestStage.WAITING, request.stage)
+    }
+
+    @Test
+    fun aRetryThatComparedDigitsStillNeedsADigitApproval() = runTest {
+        settle()
+        assertNull(join(team.appLink(team.send(tang))))
+        team.decline(request.id, by = lin)
+        look()
+        assertNull(phone.app.ask(team.id))
+        compare()
+        team.approve(request.id, by = desk, method = 3)
+        look()
+        assertOut(RequestEnd.UNCONFIRMED, "invalid_signature")
     }
 
     @Test

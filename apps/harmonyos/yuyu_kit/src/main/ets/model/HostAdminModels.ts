@@ -5,6 +5,7 @@
 // Pure ArkTS-strict TypeScript (no any/unknown, no object spread).
 
 import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
+import { isHostVersionKnownOlderThan, parseStableVersionParts } from '../yuyu/StableVersion';
 import type { RelayGroup, RelayRoutingMode } from '../protocol/ProtocolTypes';
 import { parseHttpOrigin, RELAY_URL, trustedRelay } from '../protocol/Relay';
 import { isValidPin, pinnedTarget } from '../protocol/RelayPin';
@@ -42,6 +43,7 @@ export interface HostDetails {
   dualRelay?: boolean;
   multiRelay?: boolean;
   relayMeasure?: boolean;
+  remoteDownloadOnly?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +241,8 @@ export interface HostSettingsGit {
   commitStyle: string;
   prStyle: string;
   worktreeRoot: string;
+  /** Where new sessions work: `local`, `worktree` or `remember`. */
+  newSessionWorkspace?: string;
 }
 
 export interface HostSettingsMcp {
@@ -347,11 +351,39 @@ export interface HostSettingsRemote {
   inbox?: RemoteInboxSettings;
 }
 
+export const IDLE_COMPACT_MIN_PERCENTS: number[] = [30, 40, 50, 60, 70, 80, 90];
+export const DEFAULT_IDLE_COMPACT_MIN_PERCENT: number = 50;
+export const IDLE_COMPACT_LEAD_MINUTES: number[] = [2, 5, 10, 15];
+export const DEFAULT_IDLE_COMPACT_LEAD_MINUTES: number = 5;
+
+export const AGY_AUTO_COMPACT_SINCE: string = '0.1.109';
+export const AGY_AUTO_COMPACT_DEFAULT_PERCENT: number = 85;
+export const AGY_AUTO_COMPACT_MIN_PERCENT: number = 10;
+export const AGY_AUTO_COMPACT_MAX_PERCENT: number = 100;
+
+export type AutoCompactThresholdValue = number | false;
+export type AutoCompactThresholdPatch = number | false | null;
+
+export interface HostSettingsAgent {
+  /** Antigravity post-turn context threshold (%) or `false` to disable; undefined when unset. */
+  autoCompactThreshold?: AutoCompactThresholdValue;
+  /** Whether Kettu-managed permission modes are enabled for this harness (Pi only). */
+  permissionModes?: boolean;
+}
+
 export interface HostSettingsIdleSessions {
   release: string;
-  enabled: boolean;
-  minutes: number;
+  enabled?: boolean;
+  minutes?: number;
   maxLive?: number;
+  /** Whether idle sessions compact context once before prompt cache expires; undefined on older hosts. */
+  compact?: boolean;
+  /** Minimum context-window share (%) before idle compaction runs; undefined on older hosts. */
+  compactMinPercent?: number;
+  /** Minutes before prompt cache expiry when idle compaction triggers; undefined on older hosts. */
+  compactLeadMinutes?: number;
+  /** Whether idle compaction also applies to 5-minute short prompt caches; undefined on older hosts. */
+  compactShortCache?: boolean;
 }
 
 export interface HostSettingsWorkflow {
@@ -378,6 +410,7 @@ export interface HostSettings {
   startModes: Record<string, string>;
   general: HostSettingsGeneral;
   harness: HostSettingsHarness;
+  agents?: Record<string, HostSettingsAgent>;
   addedAgents: HostAddedAgent[];
   /** Agents turned off; undefined when the host did not say. */
   disabledAgents?: string[];
@@ -467,6 +500,10 @@ export interface HostSettingsIdleSessionsPatch {
   enabled?: boolean;
   minutes?: number;
   maxLive?: number | null;
+  compact?: boolean;
+  compactMinPercent?: number;
+  compactLeadMinutes?: number;
+  compactShortCache?: boolean;
 }
 
 export interface HostSettingsWorkflowPatch {
@@ -484,8 +521,14 @@ export interface HostSettingsDiagnosticsPatch {
 }
 
 export interface HostSettingsAgentPatch {
+  autoCompactThreshold?: AutoCompactThresholdPatch;
   enabled?: boolean;
   uninstalled?: boolean;
+}
+
+export function agyAutoCompactPatch(autoCompactThreshold: AutoCompactThresholdPatch): HostSettingsPatch {
+  const agent: HostSettingsAgentPatch = { autoCompactThreshold };
+  return { agents: { antigravity: agent } };
 }
 
 export interface HostSettingsTerminalPatch {
@@ -1059,6 +1102,41 @@ export const AGENT_DOT_COLORS: AgentDotColor[] = [
   { id: 'slate', hex: '#66707E' },
 ];
 
+/**
+ * Context-window share (%) at which Kettu automatically sends `/compact` after a completed
+ * Antigravity turn. Returns `null` when explicitly disabled (`false`), or `85` when omitted.
+ */
+export function antigravityAutoCompactThreshold(settings?: HostSettings): number | null {
+  const agents = settings?.agents;
+  const raw = agents !== undefined ? agents.antigravity?.autoCompactThreshold : undefined;
+  if (raw === false) return null;
+  if (typeof raw === 'number' && Number.isInteger(raw) &&
+    raw >= AGY_AUTO_COMPACT_MIN_PERCENT && raw <= AGY_AUTO_COMPACT_MAX_PERCENT) {
+    return raw;
+  }
+  return AGY_AUTO_COMPACT_DEFAULT_PERCENT;
+}
+
+/** An explicit value advertises support. The app passes its own first compatible release. */
+export function hostSupportsAgyAutoCompact(
+  hostVersion: string | undefined,
+  settings?: HostSettings,
+  since: string = AGY_AUTO_COMPACT_SINCE,
+): boolean {
+  if (settings?.agents?.antigravity?.autoCompactThreshold !== undefined) return true;
+  const trimmed = (hostVersion ?? '').trim().replace(/^[vV]/, '');
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(trimmed);
+  if (match === null || trimmed === '0.0.0' || trimmed.startsWith('0.0.0-')) {
+    return since === AGY_AUTO_COMPACT_SINCE;
+  }
+  const minimum = since.split('.');
+  for (let i = 0; i < minimum.length; i++) {
+    const part = Number(match[i + 1]);
+    if (part !== Number(minimum[i])) return part > Number(minimum[i]);
+  }
+  return (match[4] ?? '').length === 0;
+}
+
 // ---------------------------------------------------------------------------
 // Sharing (`Sharing.swift`)
 // ---------------------------------------------------------------------------
@@ -1502,8 +1580,15 @@ export type NotificationKindKey =
   | 'updates'
   | 'device';
 
+// Only the settings page supplies a version. Bulk changes and delivery use the reported choices.
+function canOfferPlanLimits(version?: string): boolean {
+  if (!version) return false;
+  const parts = parseStableVersionParts(version);
+  return parts !== null && parts.some(part => part > 0) && !isHostVersionKnownOlderThan(version, '0.2.14');
+}
+
 export function offeredNotificationKinds(
-  choices: HostNotificationChoices, includeExpiry: boolean = true,
+  choices: HostNotificationChoices, includeExpiry: boolean = true, settingsHostVersion?: string,
 ): NotificationKindKey[] {
   const list: NotificationKindKey[] = [];
   if (choices.permission !== undefined) list.push('permission');
@@ -1511,7 +1596,7 @@ export function offeredNotificationKinds(
   if (choices.errors !== undefined) list.push('errors');
   if (choices.routines !== undefined) list.push('routines');
   if (choices.tasks !== undefined) list.push('tasks');
-  if (choices.planLimits !== undefined) list.push('planLimits');
+  if (choices.planLimits !== undefined || canOfferPlanLimits(settingsHostVersion)) list.push('planLimits');
   if (includeExpiry && choices.subscriptionExpiry !== undefined) list.push('subscriptionExpiry');
   if (choices.updates !== undefined) list.push('updates');
   if (choices.device !== undefined) list.push('device');
@@ -1562,7 +1647,7 @@ export function notificationKindsPatch(
   let active = offered.filter((kind: NotificationKindKey): boolean => restore.includes(kind));
   if (active.length === 0) {
     active = offered.filter((kind: NotificationKindKey): boolean =>
-      peers.some((other: HostNotificationChoices): boolean => isNotificationKindEnabled(other, kind)));
+      kind !== 'planLimits' && peers.some((other: HostNotificationChoices): boolean => isNotificationKindEnabled(other, kind)));
   }
   if (active.length === 0) {
     active = offered.filter((kind: NotificationKindKey): boolean =>
@@ -1774,6 +1859,11 @@ export interface ProviderModel {
 }
 
 export interface ProviderBalance {
+  fetchedAt?: number;
+  limit?: number;
+  unlimited?: boolean;
+  toppedUp?: number;
+  granted?: number;
   amount?: number;
   currency?: string;
   total?: number;
@@ -1787,6 +1877,9 @@ export interface ProviderPreset {
   id: string;
   name: string;
   zhName?: string;
+  icon?: string;
+  consoleName?: string;
+  zhConsoleName?: string;
   category: ProviderCategory;
   website?: string;
   apiKeyUrl?: string;
@@ -1802,8 +1895,35 @@ export interface ProviderPreset {
   wire?: Object;
 }
 
+/** Only catalog entries are localized. A saved provider's name belongs to its owner. */
+export function presetDisplayName(preset: ProviderPreset, language: string): string {
+  return language === 'zh-CN' && preset.zhName ? preset.zhName : preset.name;
+}
+
+export function presetDescription(preset: ProviderPreset, language: string): string | undefined {
+  return language === 'zh-CN' && preset.zhDescription ? preset.zhDescription : preset.description;
+}
+
+export function presetConsoleName(preset: ProviderPreset, language: string): string {
+  if (language === 'zh-CN') return preset.zhConsoleName || preset.zhName || preset.name;
+  return preset.consoleName || preset.name;
+}
+
+export function consoleInText(name: string, language: string): string {
+  if (language !== 'zh-CN') return name;
+  const left = /^[A-Za-z0-9]/.test(name) ? ' ' : '';
+  const right = /[A-Za-z0-9]$/.test(name) ? ' ' : '';
+  return left + name + right;
+}
+
 export interface HostModelProvider {
+  /** Only for matching synchronized copies in memory. */
+  last4?: string;
+  currency?: string;
+  balanceReader?: string;
+  isLocal?: boolean;
   id: string;
+  icon?: string;
   name: string;
   presetId?: string;
   category: ProviderCategory;

@@ -204,6 +204,10 @@ export struct BotPanelPage {
         .borderRadius(19)
         .border({ width: 0.5, color: this.glassBorder() })
         .shadow(this.glassShadow())
+        .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.back)
         .onClick((): void => this.onBack());
 
         if (this.liveBot() !== undefined) {
@@ -251,13 +255,17 @@ export struct BotPanelPage {
                   colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                   inactiveColor: this.palette.card,
                 });
-              YuyuIcon({ icon: 'history', iconSize: 16, tint: this.palette.ink });
+              YuyuIcon({ icon: 'history', iconSize: 16, tint: this.palette.ink })
+                .accessibilityLevel('no-hide-descendants');
             }
             .width(36)
             .height(36)
             .borderRadius(18)
             .border({ width: 0.5, color: this.glassBorder() })
             .shadow(this.glassShadow())
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botStrings(this.strings.language).tabWork)
             .onClick((): void => this.onOpenWorkRecord(this.hostId, this.botId));
           } else if (this.activeTab === 'memory') {
             if (this.botMemoryWritable) {
@@ -271,7 +279,8 @@ export struct BotPanelPage {
                     colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                     inactiveColor: this.palette.card,
                   });
-                YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette.ink });
+                YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette.ink })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(36)
               .height(36)
@@ -279,6 +288,9 @@ export struct BotPanelPage {
               .border({ width: 0.5, color: this.glassBorder() })
               .shadow(this.glassShadow())
               .opacity(this.hostOnline() ? 1 : 0.45)
+              .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(botStrings(this.strings.language).add)
               .onClick((): void => { if (this.hostOnline() && this.botMemoryWritable) this.memoryAddTrigger += 1; });
             }
           } else {
@@ -292,7 +304,8 @@ export struct BotPanelPage {
                   colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                   inactiveColor: this.palette.card,
                 });
-              YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette.ink });
+              YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette.ink })
+                .accessibilityLevel('no-hide-descendants');
             }
             .width(36)
             .height(36)
@@ -300,6 +313,9 @@ export struct BotPanelPage {
             .border({ width: 0.5, color: this.glassBorder() })
             .shadow(this.glassShadow())
             .opacity(this.hostOnline() ? 1 : 0.45)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botStrings(this.strings.language).add)
             .onClick((): void => { if (this.hostOnline()) this.spaceUploadTrigger += 1; });
           }
 
@@ -313,13 +329,17 @@ export struct BotPanelPage {
                 colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                 inactiveColor: this.palette.card,
               });
-            YuyuIcon({ icon: 'settings', iconSize: 16, tint: this.palette.ink });
+            YuyuIcon({ icon: 'settings', iconSize: 16, tint: this.palette.ink })
+              .accessibilityLevel('no-hide-descendants');
           }
           .width(36)
           .height(36)
           .borderRadius(18)
           .border({ width: 0.5, color: this.glassBorder() })
           .shadow(this.glassShadow())
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.navSettings)
           .onClick((): void => this.onOpenSettings(this.hostId, this.botId, 'brain'));
         } else {
           Blank();

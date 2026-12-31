@@ -190,10 +190,32 @@ sealed interface MdBlock {
 
     /** Stands for the page of an `app` card, which only the computer can open. */
     data object CardOnComputer : MdBlock
+
+    /** A `ui gallery` reply card rendered natively with `media.read` images when in a session. */
+    data class ReplyGallery(
+        val title: String?,
+        val items: List<ReplyCard.GalleryItem>,
+        val note: String?,
+        val done: Boolean,
+    ) : MdBlock
 }
 
-/** A card of a reply as its title over its table. */
+/** A card of a reply as its title over its table, or a native gallery card for `ui gallery`. */
 private fun replyCardBlocks(card: ReplyCard): List<MdBlock> = buildList {
+    if (card.type == "gallery") {
+        val items = card.galleryItems()
+        if (items.isNotEmpty() || !card.done) {
+            add(
+                MdBlock.ReplyGallery(
+                    title = card.title,
+                    items = items,
+                    note = card.note,
+                    done = card.done,
+                ),
+            )
+            return@buildList
+        }
+    }
     // A code sample inside a reply card must never become a terminal command or a live preview.
     parseMarkdownBlocks(card.markdown(withNote = false)).forEach { block ->
         add(if (block is MdBlock.CodeBlock) block.copy(fromReplyCard = true) else block)
@@ -636,6 +658,7 @@ fun YuyuMarkdown(
     streaming: Boolean = false,
     initialSection: YuyuLink.Artifact.Place.Section? = null,
     documentScroll: ScrollState? = null,
+    galleryMedia: ReplyGalleryMedia? = null,
 ) {
     val parser = remember { IncrementalMarkdownParser() }
     val blocks = remember(markdown, streaming) { parser.parse(markdown, streaming = streaming) }
@@ -861,6 +884,35 @@ fun YuyuMarkdown(
                             style = YuyuType.facts,
                             color = colors.ink3,
                         )
+                    }
+                    is MdBlock.ReplyGallery -> {
+                        if (galleryMedia != null) {
+                            ReplyGalleryCard(
+                                block = block,
+                                media = galleryMedia,
+                                onLinkClick = onLinkClick,
+                            )
+                        } else {
+                            if (!block.title.isNullOrBlank()) {
+                                InlineMarkdownText(
+                                    text = "**${block.title}**",
+                                    style = proseStyle,
+                                    color = colors.prose,
+                                    highlightQuery = highlightQuery,
+                                    onLinkClick = onLinkClick,
+                                )
+                            }
+                            if (block.items.isNotEmpty()) {
+                                MarkdownTableView(
+                                    table = block.asTable(),
+                                    highlightQuery = highlightQuery,
+                                    onLinkClick = onLinkClick,
+                                )
+                            }
+                            if (!block.note.isNullOrBlank()) {
+                                Text(text = block.note, style = YuyuType.facts, color = colors.ink3)
+                            }
+                        }
                     }
                     is MdBlock.CodeBlock -> {
                         val langLower = block.language.lowercase()
@@ -2021,9 +2073,6 @@ private fun MarkdownTableView(
 ) {
     val colors = Palette.colors
     val density = LocalDensity.current
-    val clipboard = LocalClipboardManager.current
-    var copied by remember(table) { mutableStateOf(false) }
-
     val columnWidthsDp = remember(table, density.fontScale) {
         computeTableColumnWidthsDp(table, fontScale = density.fontScale)
     }
@@ -2126,23 +2175,32 @@ private fun MarkdownTableView(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
-            BareIconAction(
-                icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
-                contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy table"),
-                tint = if (copied) colors.ok else colors.threadFaint,
-                onClick = {
-                    val escapedHeaders = table.headers.joinToString(" | ") { it.replace("|", "\\|").replace("\n", " ") }
-                    val sep = table.headers.joinToString(" | ") { "---" }
-                    val body = table.rows.joinToString("\n") { row ->
-                        "| " + row.joinToString(" | ") { it.replace("|", "\\|").replace("\n", " ") } + " |"
-                    }
-                    clipboard.setText(AnnotatedString("| $escapedHeaders |\n| $sep |\n$body"))
-                    copied = true
-                },
-                iconAlignment = Alignment.TopEnd,
-            )
+            MarkdownTableCopyAction(table)
         }
     }
+}
+
+@Composable
+internal fun MarkdownTableCopyAction(table: MdBlock.Table) {
+    val colors = Palette.colors
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(table) { mutableStateOf(false) }
+
+    BareIconAction(
+        icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
+        contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy table"),
+        tint = if (copied) colors.ok else colors.threadFaint,
+        onClick = {
+            val escapedHeaders = table.headers.joinToString(" | ") { it.replace("|", "\\|").replace("\n", " ") }
+            val sep = table.headers.joinToString(" | ") { "---" }
+            val body = table.rows.joinToString("\n") { row ->
+                "| " + row.joinToString(" | ") { it.replace("|", "\\|").replace("\n", " ") } + " |"
+            }
+            clipboard.setText(AnnotatedString("| $escapedHeaders |\n| $sep |\n$body"))
+            copied = true
+        },
+        iconAlignment = Alignment.TopEnd,
+    )
 }
 
 private fun resolveTableColumnAlign(explicit: TableAlign?, isNumeric: Boolean): TextAlign = when (explicit) {

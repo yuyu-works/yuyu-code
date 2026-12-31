@@ -1,12 +1,17 @@
 // The usage service in the test's own thread, behind the worker interface, like
 // `inThreadWorker`. It reads no logs unless a test passes readers.
 
+import type { RealpathFn } from '../usage/locations'
 import type { LogReader } from '../usage/model'
 import type { UsageReply, UsageRequest } from '../usage/protocol'
 import { startUsageService } from '../usage/service'
 import type { UsageWorker } from '../usage/store'
 
-export function inUsageWorker(file: string, readers: readonly LogReader[] = []): UsageWorker {
+export function inUsageWorker(
+  file: string,
+  readers: readonly LogReader[] = [],
+  realpath?: RealpathFn,
+): UsageWorker {
   let onMessage: ((reply: UsageReply) => void) | null = null
   let onExit: ((error: Error | null) => void) | null = null
   let handle: ((request: UsageRequest) => void) | null = null
@@ -19,7 +24,9 @@ export function inUsageWorker(file: string, readers: readonly LogReader[] = []):
   }
   // Started like a real worker: after the caller has attached its listeners.
   setImmediate(() => {
-    if (!stopped) handle = startUsageService(file, readers, deliver)
+    if (!stopped) {
+      handle = startUsageService(file, readers, deliver, undefined, undefined, undefined, realpath)
+    }
   })
   return {
     postMessage: (request) => {

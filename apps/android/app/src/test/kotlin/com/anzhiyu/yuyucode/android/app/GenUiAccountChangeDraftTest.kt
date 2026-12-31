@@ -6,6 +6,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.SignedInAccount
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.genUiSubmit
 import com.anzhiyu.yuyucode.kit.model.GENUI_STATE_SAVE_DEBOUNCE_MS
 import com.anzhiyu.yuyucode.kit.model.GenUiCardKey
 import com.anzhiyu.yuyucode.kit.model.GenUiStatus
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -36,22 +38,25 @@ class GenUiAccountChangeDraftTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun openGenUiCardRemainsEditableAndSavableAfterAccountChanges() {
+    fun openGenUiCardRemainsEditableSavableAndSubmittableAfterAccountChanges() {
         val handler = Thread.getDefaultUncaughtExceptionHandler()
         val dispatcher = StandardTestDispatcher()
         Dispatchers.setMain(dispatcher)
-        val model = AppModel(RuntimeEnvironment.getApplication())
+        var model: AppModel? = null
         try {
-            model.setRelayEnabled(false)
-            model.loadDemoHostIfEmpty(bench = true)
+            val app = AppModel(RuntimeEnvironment.getApplication())
+            model = app
+            app.setRelayEnabled(false)
+            app.loadDemoHostIfEmpty(bench = true)
             dispatcher.scheduler.runCurrent()
 
-            val host = model.state.value.hosts.single()
+            val host = app.state.value.hosts.single()
             val channel = host.channel as FixtureChannel
             channel.respondOk("genui.saveState")
+            channel.respondOk("genui.submit")
 
             val key = GenUiCardKey(hostId = host.id, sessionId = "sess-demo-1", entryId = "card-1")
-            val card = model.genUiDrafts.open(
+            val card = app.genUiDrafts.open(
                 key = key,
                 initialState = mapOf("answer" to GenUiValue.of("")),
                 status = GenUiStatus.WAITING,
@@ -68,7 +73,7 @@ class GenUiAccountChangeDraftTest {
             val statusFlow = YuyuAccount::class.java
                 .getDeclaredField("_status")
                 .apply { isAccessible = true }
-                .get(model.account) as MutableStateFlow<AccountStatus>
+                .get(app.account) as MutableStateFlow<AccountStatus>
 
             val accountA = AccountStatus.SignedIn(
                 SignedInAccount(
@@ -84,24 +89,24 @@ class GenUiAccountChangeDraftTest {
             )
 
             // Confirm AppModel's account-change branch runs across sign-in, switch, and sign-out.
-            val routineBeforeSignIn = model.routineDrafts
+            val routineBeforeSignIn = app.routineDrafts
             statusFlow.value = accountA
             dispatcher.scheduler.runCurrent()
-            assertNotSame(routineBeforeSignIn, model.routineDrafts)
+            assertNotSame(routineBeforeSignIn, app.routineDrafts)
 
-            val routineBeforeSwitch = model.routineDrafts
+            val routineBeforeSwitch = app.routineDrafts
             statusFlow.value = accountB
             dispatcher.scheduler.runCurrent()
-            assertNotSame(routineBeforeSwitch, model.routineDrafts)
+            assertNotSame(routineBeforeSwitch, app.routineDrafts)
 
-            val routineBeforeSignOut = model.routineDrafts
+            val routineBeforeSignOut = app.routineDrafts
             statusFlow.value = AccountStatus.PlainSignedOut
             dispatcher.scheduler.runCurrent()
-            assertNotSame(routineBeforeSignOut, model.routineDrafts)
+            assertNotSame(routineBeforeSignOut, app.routineDrafts)
 
             // The open card must keep its unsaved draft, stay editable, and save to the host.
             assertEquals(GenUiValue.of("before"), card.currentDraft()["answer"])
-            assertEquals(GenUiValue.of("before"), model.genUiDrafts.currentDraft(key)?.get("answer"))
+            assertEquals(GenUiValue.of("before"), app.genUiDrafts.currentDraft(key)?.get("answer"))
 
             val edited = card.editField("answer", GenUiValue.of("after"))
             assertNotNull(edited)
@@ -116,12 +121,44 @@ class GenUiAccountChangeDraftTest {
                 "after",
                 saves.single().params["state"]?.jsonObject?.get("answer")?.jsonPrimitive?.content,
             )
+
+            // Submitting the card after account changes must send genui.submit and settle it.
+            val submitState = card.currentDraft()
+            card.beginTerminalAction()
+            var submitted = false
+            try {
+                runBlocking {
+                    host.client.genUiSubmit(
+                        sessionId = key.sessionId,
+                        entryId = key.entryId,
+                        action = "confirm",
+                        state = submitState,
+                    )
+                }
+                submitted = true
+            } finally {
+                card.endTerminalAction(succeeded = submitted)
+            }
+
+            val submits = channel.recorded.filter { it.method == "genui.submit" }
+            assertEquals(1, submits.size)
+            assertEquals(key.sessionId, submits.single().params["sessionId"]?.jsonPrimitive?.content)
+            assertEquals(key.entryId, submits.single().params["entryId"]?.jsonPrimitive?.content)
+            assertEquals("confirm", submits.single().params["action"]?.jsonPrimitive?.content)
+            assertEquals(
+                "after",
+                submits.single().params["state"]?.jsonObject?.get("answer")?.jsonPrimitive?.content,
+            )
+            assertTrue(card.isSettled())
+            assertTrue(app.genUiDrafts.isSettled(key))
             card.dispose()
         } finally {
-            model.state.value.hosts.forEach { it.stop() }
-            runCatching {
-                val scopeField = AppModel::class.java.getDeclaredField("scope").apply { isAccessible = true }
-                (scopeField.get(model) as CoroutineScope).cancel()
+            model?.let { app ->
+                app.state.value.hosts.forEach { it.stop() }
+                runCatching {
+                    val scopeField = AppModel::class.java.getDeclaredField("scope").apply { isAccessible = true }
+                    (scopeField.get(app) as CoroutineScope).cancel()
+                }
             }
             Thread.setDefaultUncaughtExceptionHandler(handler)
             Dispatchers.resetMain()

@@ -9,7 +9,12 @@ import type { CommunityListing } from '@shared/market-community'
 import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketSkill } from '@shared/marketplace'
 import type { PluginRecall } from '@shared/plugin-recalls'
-import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
+import {
+  PLUGIN_STATUS_CHARS,
+  pluginItemId,
+  pluginState,
+  sameInspectedPackage,
+} from '@shared/plugins'
 import { heldKeys } from '@shared/yuyu/mcp-key-targets'
 import { applyListEdit } from '@shared/settings'
 import { usableWorkflow } from '@shared/workflow'
@@ -365,6 +370,34 @@ describe('inspecting a plugin', () => {
     })
     const { plan } = await installFolder(h)
     await expect(h.plugins.install(plan.token)).rejects.toMatchObject({ code: 'not_found' })
+  })
+
+  it('identifies the exact package for expired plugin consent, even at the same version', async () => {
+    const h = await host()
+    const folder = path.join(root, 'source')
+    await writeTree(folder, packageFiles())
+    const inspect = () => h.plugins.inspect({ kind: 'local', path: folder })
+    const first = await inspect()
+    expect(first.digest).toBeTruthy()
+    expect((await inspect()).digest).toBe(first.digest)
+    await writeFile(path.join(folder, 'bin/server'), '#!/bin/sh\nexit 0\n')
+    expect((await inspect()).digest).not.toBe(first.digest)
+  })
+
+  it('rejects expired plugin consent when the installed copy was replaced', async () => {
+    const h = await host()
+    const { folder, plugin } = await installFolder(h)
+    const inspect = () => h.plugins.inspect({ kind: 'local', path: folder })
+    const before = await inspect()
+    const other = await inspect()
+    expect(before.replaces).toBe(plugin.id)
+    expect(sameInspectedPackage(before, other)).toBe(true)
+    await h.plugins.install(other.token, undefined, [], ['serverInputs'])
+    await expect(h.plugins.install(before.token)).rejects.toMatchObject({ code: 'conflict' })
+    const refreshed = await inspect()
+    expect(refreshed.replaces).toBe(plugin.id)
+    expect(refreshed.contents).toEqual(before.contents)
+    expect(sameInspectedPackage(before, refreshed)).toBe(false)
   })
 
   it('holds four inspected packages, and lets go of only the oldest for a fifth', async () => {

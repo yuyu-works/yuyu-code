@@ -9,7 +9,7 @@
 // `farewell.json` takes the place of the first three when this device is no longer in the team. The folder of the
 // server has a file `last.json` besides: which account was signed in there last, and which team was open.
 
-import { concatBytes, encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
+import { bytesEqual, concatBytes, encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { isTeamUuid } from './TeamHttp';
 import type { TeamChainRow, TeamJson } from './TeamHttp';
@@ -22,7 +22,7 @@ export interface TeamFiles {
   read(path: string): Promise<Uint8Array | null>;
   /** Writes all of it or leaves what was there, and makes the folders it needs. */
   write(path: string, bytes: Uint8Array): Promise<void>;
-  /** Replaces what is at `to`. */
+  /** Rename a file or directory on the same volume, without copying its contents. */
   move(from: string, to: string): Promise<void>;
   /** A file, or a folder with everything in it. There may be none. */
   remove(path: string): Promise<void>;
@@ -55,6 +55,9 @@ export interface TeamDroppedRequest {
   deviceId: string;
   /** Somebody may still approve it, so it has to be taken back. */
   isOpen: boolean;
+  /** Only a server-confirmed decline. The invitation ID is empty for a request without one. */
+  declinedInviteId?: string;
+  declinedBy?: string;
 }
 
 /**
@@ -77,10 +80,19 @@ export interface TeamRequestEnd {
   now: TeamRecovery | null;
 }
 
+interface RequestRetry {
+  id: string;
+  at: number;
+}
+
 /** What outlives the keys of a request. */
 export interface TeamMarks {
+  /** Only the outstanding application is subject to this server deadline. */
+  requestRetry?: RequestRetry;
   /** From now on this device is let in by digits that the user compares, and by no code. */
   needsDigits: boolean;
+  /** Present only when this invitation's decline is the sole reason to require digits. */
+  digitsForInvite?: string;
   end: TeamRequestEnd | null;
   /** The latest last. */
   dropped: TeamDroppedRequest[];
@@ -125,12 +137,30 @@ export interface TeamLastUse {
 
 /** A file is there and cannot be read now. Nothing may be written over it. */
 export class TeamStoreError extends Error {
-  readonly code: 'unreadable' | 'newer';
+  readonly code: 'unreadable' | 'newer' | 'cleanup';
 
-  constructor(code: 'unreadable' | 'newer') {
+  constructor(code: 'unreadable' | 'newer' | 'cleanup') {
     super('Team storage failed');
     this.code = code;
   }
+}
+
+/** Only a malformed notice can be reconsidered. I/O errors and newer formats stay untouched. */
+class DamagedNotice extends TeamStoreError {
+  readonly file: string;
+  readonly original: Uint8Array;
+
+  constructor(file: string, original: Uint8Array) {
+    super('unreadable');
+    this.file = file;
+    this.original = original;
+  }
+}
+
+export interface TeamNoticeCheck {
+  saved: TeamSaved;
+  /** May only be called after the freshly checked view has been written. */
+  finish: () => Promise<void>;
 }
 
 const FORMAT = 1;
@@ -139,6 +169,7 @@ const KEYS = 'keys';
 const CONTENT = 'content';
 const MARKS = 'marks.json';
 const FAREWELL = 'farewell.json';
+const ISOLATED = '.pending-removal';
 const LEAVING = 'leave.json';
 const LAST_USE = 'last.json';
 const NONCE_BYTES = 12;
@@ -195,11 +226,16 @@ function readMarks(text: string): TeamMarks {
   if (typeof file['format'] === 'number' && file['format'] > FORMAT) {
     throw new TeamStoreError('newer');
   }
-  const { needsDigits, end, dropped, alarms } = file as unknown as TeamMarks;
+  const { needsDigits, digitsForInvite, end, dropped, alarms, requestRetry } = file as unknown as TeamMarks;
   if (typeof needsDigits !== 'boolean' || !Array.isArray(dropped) || !Array.isArray(alarms)) {
     throw new Error('no marks');
   }
-  return { needsDigits, end, dropped, alarms };
+  const marks: TeamMarks = { needsDigits, end, dropped, alarms };
+  if (needsDigits && isTeamUuid(digitsForInvite)) marks.digitsForInvite = digitsForInvite;
+  if (requestRetry && isTeamUuid(requestRetry.id) && Number.isFinite(requestRetry.at)) {
+    marks.requestRetry = { id: requestRetry.id, at: requestRetry.at };
+  }
+  return marks;
 }
 
 /** What this device keeps of the teams of one account on one server. */
@@ -207,6 +243,7 @@ export class TeamStore {
   private readonly files: TeamFiles;
   private readonly safe: TeamSafe;
   private readonly folder: string;
+  private readonly isolated = new Set<string>();
   /** What ties a sealed file to the server and the account it is for. */
   private readonly owner: string;
 
@@ -227,7 +264,15 @@ export class TeamStore {
 
   /** The teams there is something of. */
   async teams(): Promise<string[]> {
-    return (await this.files.list(this.folder)).filter((name: string): boolean => isTeamUuid(name)).sort();
+    const ids = new Set<string>();
+    for (const name of await this.files.list(this.folder)) {
+      const pending = name.endsWith(ISOLATED);
+      const id = pending ? name.slice(0, -ISOLATED.length) : name;
+      if (!isTeamUuid(id)) continue;
+      if (pending) this.isolated.add(id);
+      ids.add(id);
+    }
+    return [...ids].sort();
   }
 
   /** Written before dispatch so that a lost receipt or an interrupted cleanup cannot reopen old data. */
@@ -259,17 +304,49 @@ export class TeamStore {
     } catch {
       // A damaged marker gives no permission to read the team or erase it.
     }
-    throw new TeamStoreError('unreadable');
+    throw new DamagedNotice(LEAVING, bytes);
+  }
+
+  /** Read in isolation. Keep the notice in the way of ordinary opens, even across a crash. */
+  async checkNotice(teamId: string): Promise<TeamNoticeCheck | null> {
+    const damaged: DamagedNotice[] = [];
+    const collect = (error: Error): null => {
+      if (!(error instanceof DamagedNotice)) throw error;
+      damaged.push(error);
+      return null;
+    };
+    if (await this.departure(teamId).catch(collect) || await this.readFarewell(teamId).catch(collect) ||
+      damaged.length === 0) return null;
+    const saved = await this.readLive(teamId, await this.readMarks(teamId));
+    return {
+      saved,
+      finish: async (): Promise<void> => {
+        for (const notice of damaged) {
+          const now = await this.load(teamId, notice.file);
+          if (now === null || !bytesEqual(now, notice.original)) throw new TeamStoreError('unreadable');
+          await this.setAside(teamId, notice.file);
+        }
+      },
+    };
   }
 
   async read(teamId: string): Promise<TeamSaved> {
+    await this.finishIsolation(teamId);
     const farewell = await this.readFarewell(teamId);
     const marks = await this.readMarks(teamId);
     if (farewell !== null) {
-      // The app may have been closed before everything else was gone.
-      await this.wipe(teamId);
+      // A locked key store must not abort opening the other teams or expose this one.
+      try {
+        await this.wipe(teamId);
+      } catch {
+        throw new TeamStoreError('cleanup');
+      }
       return { rows: noRows(), keys: newTeamKeys(), marks, content: null, hasLostKeys: false, farewell };
     }
+    return this.readLive(teamId, marks);
+  }
+
+  private async readLive(teamId: string, marks: TeamMarks): Promise<TeamSaved> {
     const rows = await this.readRows(teamId);
     const keys = await this.readKeys(teamId);
     const content = keys === null ? null : await this.readContent(teamId, keys);
@@ -294,9 +371,10 @@ export class TeamStore {
 
   /** These go before the keys as well: a request that is over must not begin again with the keys it had. */
   async writeMarks(teamId: string, marks: TeamMarks): Promise<void> {
-    const { needsDigits, end, alarms } = marks;
+    const { needsDigits, digitsForInvite, end, alarms } = marks;
     const dropped = marks.dropped.slice(-MOST_DROPPED);
-    const text = JSON.stringify({ format: FORMAT, needsDigits, end, dropped, alarms });
+    const text = JSON.stringify({ format: FORMAT, needsDigits, digitsForInvite, end, dropped, alarms,
+      requestRetry: marks.requestRetry });
     await this.files.write(this.path(teamId, MARKS), utf8Encode(text));
   }
 
@@ -321,13 +399,44 @@ export class TeamStore {
   /** Destroys what this device has of a team, and keeps why, and what became of its requests. */
   async sayFarewell(teamId: string, farewell: TeamFarewell): Promise<void> {
     const text = JSON.stringify({ format: FORMAT, reason: farewell.reason, name: farewell.name, at: farewell.at });
-    await this.files.write(this.path(teamId, FAREWELL), utf8Encode(text));
+    const path = this.path(teamId, FAREWELL);
+    try {
+      await this.files.write(path, utf8Encode(text));
+    } catch (error) {
+      // A full disk may still allow a rename. Keep the ID discoverable for key
+      // deletion, but never let the old folder be opened as a live team again.
+      if (!this.isolated.has(teamId)) {
+        const folder = `${this.folder}/${teamId}`;
+        await this.files.move(folder, folder + ISOLATED);
+        this.isolated.add(teamId);
+      }
+      throw error as Error;
+    }
     await this.wipe(teamId);
+    await this.removeIsolation(teamId);
+  }
+
+  /** Only a confirmed removal creates this sibling. Leave it in place until
+   * the key store is available, so another restart can finish offline. */
+  private async finishIsolation(teamId: string): Promise<void> {
+    if (!this.isolated.has(teamId)) return;
+    try {
+      await this.safe.forget(await this.keyName(teamId));
+      await this.removeIsolation(teamId);
+    } catch {
+      throw new TeamStoreError('cleanup');
+    }
+  }
+
+  private async removeIsolation(teamId: string): Promise<void> {
+    if (!this.isolated.has(teamId)) return;
+    await this.files.remove(`${this.folder}/${teamId}${ISOLATED}`);
+    this.isolated.delete(teamId);
   }
 
   /** Goes on without a farewell. Whoever was in the team before is let in by digits. */
   async startAnew(teamId: string, marks: TeamMarks): Promise<void> {
-    await this.writeMarks(teamId, { ...marks, needsDigits: true, end: null });
+    await this.writeMarks(teamId, { ...marks, needsDigits: true, digitsForInvite: undefined, end: null });
     await this.wipe(teamId);
     await this.files.remove(this.path(teamId, FAREWELL));
   }
@@ -336,6 +445,7 @@ export class TeamStore {
   async forget(teamId: string): Promise<void> {
     await this.safe.forget(await this.keyName(teamId));
     await this.files.remove(`${this.folder}/${teamId}`);
+    await this.removeIsolation(teamId);
   }
 
   static async readLastUse(files: TeamFiles, server: string): Promise<TeamLastUse> {
@@ -363,14 +473,28 @@ export class TeamStore {
   /** Destroys what there is of every team on a server, whoever was signed in to it. */
   static async forgetServer(files: TeamFiles, safe: TeamSafe, server: string): Promise<void> {
     const folder = TeamStore.folderOf(server);
+    let incomplete = false;
     for (const accountId of await files.list(folder)) {
       if (isTeamUuid(accountId)) {
         const store = new TeamStore(files, safe, server, accountId);
-        for (const teamId of await store.teams()) {
-          await store.forget(teamId);
+        let teams: string[];
+        try {
+          teams = await store.teams();
+        } catch {
+          incomplete = true;
+          continue;
+        }
+        for (const teamId of teams) {
+          try {
+            await store.forget(teamId);
+          } catch {
+            // Its directory is also the index of the key to retry once the store is available.
+            incomplete = true;
+          }
         }
       }
     }
+    if (incomplete) throw new TeamStoreError('unreadable');
     await files.remove(folder);
   }
 
@@ -389,18 +513,23 @@ export class TeamStore {
     if (bytes === null) {
       return null;
     }
-    let file: TeamJson = {};
+    // Only a complete, recognized notice authorizes finishing an interrupted wipe.
+    let file: TeamJson;
     try {
       file = JSON.parse(utf8Decode(bytes)) as TeamJson;
     } catch {
-      // It was written because this device is out, and that still holds.
+      throw new DamagedNotice(FAREWELL, bytes);
     }
-    const { reason } = file;
-    return {
-      reason: reason === 'revoked' || reason === 'suspended' ? reason : 'removed',
-      name: typeof file['name'] === 'string' ? file['name'] : '',
-      at: typeof file['at'] === 'number' ? file['at'] : 0,
-    };
+    if (!file || file.format !== FORMAT) {
+      if (typeof file?.format === 'number' && file.format > FORMAT) throw new TeamStoreError('newer');
+      throw new DamagedNotice(FAREWELL, bytes);
+    }
+    const { reason, name, at } = file;
+    if ((reason !== 'removed' && reason !== 'suspended' && reason !== 'revoked') ||
+      typeof name !== 'string' || typeof at !== 'number' || !Number.isFinite(at) || at < 0) {
+      throw new DamagedNotice(FAREWELL, bytes);
+    }
+    return { reason, name, at };
   }
 
   private async readMarks(teamId: string): Promise<TeamMarks> {

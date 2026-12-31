@@ -2,6 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { teamStepText } from '../main/ets/yuyu/YuyuTeamStepText.ts';
 import {
   areTeamKeysFresh, isTeamStopped, isTeamStillComing, teamActiveRows, teamCards, teamCount, teamDay, teamDeviceRows,
   teamHandledRows, teamLines, teamNamesLater, teamOverviewRows, teamPauseCard, teamPauseDetails, teamPersonRows, teamPickerRows,
@@ -649,4 +650,20 @@ test('every phrase is there in both languages, and none names another product', 
     assert.deepEqual(names(zh[key]), names(en[key]), key);
   }
   assert.equal(yuyuTeamCopy('zh-Hant'), zh);
+});
+
+test('official teams give account and support guidance without company recovery or IT', () => {
+  for (const lang of [ZH, EN]) {
+    const words = yuyuTeamCopy(lang, true);
+    const steps = ['refused', 'notMineText', 'mismatch', 'changed', 'unproven', 'otherDevice', 'differOwn', 'differTheirs'];
+    const details = [words.stillWrongBody, words.stoppedBody, words.recoveredBody,
+      ...steps.map((key) => teamStepText(key, lang, {}, true))];
+    for (const text of [...details, words.restoringTitle, words.someone, words.recoveredTitle]) {
+      assert.doesNotMatch(text, /公司|内网|VPN|[Cc]ompany|\bIT\b/);
+    }
+    for (const text of details) assert.match(text, /报告问题|Report a problem/);
+    assert.match(words.someone, /鱼鱼 Code 账号|Yuyu Code account/);
+    assert.match(teamStepText('refused', lang, {}, false), /IT/);
+    assert.match(yuyuTeamCopy(lang, false).restoringTitle, /公司|company/);
+  }
 });

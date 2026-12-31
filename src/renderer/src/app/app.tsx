@@ -31,6 +31,7 @@ import { useTimeAsk } from '@renderer/features/reminders/model'
 import { useCoverGuard } from '@renderer/lib/covered'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
+import { HostNoticeCorner } from '@renderer/features/shell/host-notice-corner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
 import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
@@ -54,13 +55,15 @@ import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
 import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
+import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { WindowBottom } from '@renderer/features/theme-components/window-bottom'
-import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
+import { OverviewBadgeSource, useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
 import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
@@ -70,6 +73,7 @@ import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { approvals, useStrayApprovals } from '@renderer/stores/pair-approvals'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
+import { PluginInstallHost } from '@renderer/features/marketplace/plugin-install-host'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -711,6 +715,7 @@ export function App() {
         )}
         <LinkConfirmHost />
         <ThemeReplaceHost />
+        <PluginInstallHost />
         <UnsavedGuardHost />
         {boardDragMounted && (
           <PartBoundary>
@@ -744,11 +749,13 @@ export function App() {
           </div>
         )}
         <Toaster />
+        <LazyDecisionEnlargeHost />
         <QuitHint />
         <ZoomHint />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
             (TopBar, LaunchCover) never override the banner's no-drag hit area. */}
         <HostBanner />
+        <HostNoticeCorner />
       </div>
     </TooltipProvider>
   )
@@ -768,6 +775,7 @@ const SIDEBAR_LIST = (
 )
 const SIDEBAR_NOTICES = (
   <>
+    <RequestBar variant="classic" />
     <CompletedSelectionBar />
     <SidebarNotices />
     <HostFootBar />
@@ -921,6 +929,9 @@ function WorkbenchFrame({
         >
           {MAIN_FRAME}
         </AppShell>
+        <PartBoundary>
+          <OverviewBadgeSource />
+        </PartBoundary>
         <CornerDragHole />
         {!isWeb && drawer && <DrawerDragHole />}
         {peek && <PeekDragHole />}
@@ -1091,6 +1102,7 @@ function MainFrame() {
       <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
         {MAIN_AREA}
       </div>
+      <LazyInboxToastMount />
       <span ref={wing} aria-hidden className="kettu-slide__wing" />
     </div>
   )
@@ -1102,3 +1114,28 @@ const NARROW_FRAME = NARROW_WINDOW_MAX_WIDTH
 // Made once, so a toggle that renders the frame passes over the main area, which follows its stores.
 const MAIN_AREA = <MainArea />
 const MAIN_FRAME = <MainFrame />
+
+const LazyInboxToast = lazyPart(() => import('@renderer/features/inbox/inbox-toast'))
+const LazyDecisionEnlarge = lazyPart(
+  () => import('@renderer/features/inbox/decision-enlarge-overlay'),
+)
+
+function LazyInboxToastMount() {
+  const hasToast = useInboxUiStore((s) => s.inboxToast !== null)
+  if (!hasToast) return null
+  return (
+    <PartBoundary>
+      <LazyInboxToast />
+    </PartBoundary>
+  )
+}
+
+function LazyDecisionEnlargeHost() {
+  const hasEnlarged = useInboxUiStore((s) => s.enlargedDecision !== null)
+  if (!hasEnlarged) return null
+  return (
+    <PartBoundary>
+      <LazyDecisionEnlarge />
+    </PartBoundary>
+  )
+}

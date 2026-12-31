@@ -5,7 +5,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import { MoreHorizontalIcon, PlayIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { RoutineView } from '@shared/routines'
+import { canRunRoutineNow, type RoutineView } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -347,7 +347,7 @@ export function RoutineRow({
 
   const main = ((): ReactNode => {
     if (away || state.kind === 'queued') return null
-    if (routine.activeRun) {
+    if (routine.activeRun && !canRunRoutineNow(routine)) {
       return (
         <Button
           size="sm"
@@ -368,6 +368,7 @@ export function RoutineRow({
         className="k-rl__go"
         tabIndex={tabIndex}
         icon={<Icon icon={PlayIcon} size={12} />}
+        disabled={actions.starting}
         onClick={actions.runNow}
       >
         {t(calls ? 'rows.act.runAgain' : 'routine.runNow')}

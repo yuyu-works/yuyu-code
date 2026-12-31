@@ -123,6 +123,7 @@ import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { isTurnOrigin } from '@shared/turn-origin'
 import { cutText } from '@shared/whole-text'
 import { avatarFileName } from './avatar-files'
+import { parseBotHandoffRemoteSource, type BotHandoffRemoteSource } from './remote-handoffs'
 import { restoreSetAsideDir } from './move-files'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
@@ -141,6 +142,7 @@ import { parseRemoteRetry, parseResume } from './remote-resume'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
+import { parseSignedWebhookSeen } from './webhook-dedup'
 import {
   BINARY_EXTENSIONS,
   SPACE_EXT_BY_MIME,
@@ -264,6 +266,8 @@ export interface BotHandoffRecord {
   id: string
   botId: string
   sourceSessionId: string
+  /** Origin host metadata when this handoff arrived from a paired remote host. */
+  remoteSource?: BotHandoffRemoteSource
   /** Bot work request whose session handed this job off, when handed from a work session. */
   sourceRequestId?: string
   /** Parent main-chat hand-off whose turn handed this job off, when handed from main chat. */
@@ -322,6 +326,8 @@ export type BotMainTurnSlot =
 /** A group chat's reply kept for the owner to send, with where it goes once sent. */
 export interface BotStoredChannelReply {
   id: string
+  /** The card this edit replaced, in case the thread had not saved the new copy yet. */
+  previousId?: string
   /** The Bot chat it waits in, its session and its card there. */
   chatId: string
   sessionId: string
@@ -378,6 +384,8 @@ export interface BotRuntimeState {
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
   /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
   webhookSessions: Record<string, WebhookSessionsState>
+  /** Unexpired signed-webhook replay markers keyed by signature digest. */
+  webhookSignedSeen: Record<string, number>
   /** Messages of shared apps whose work is busy with an earlier one, by Bot, in order. */
   channelWaiting: Record<string, ChannelWaitingMessage[]>
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
@@ -406,6 +414,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     memoryProposals: {},
     webhookDeliveries: {},
     webhookSessions: {},
+    webhookSignedSeen: {},
     channelWaiting: {},
     pausedCalls: {},
     temporarySshGrants: {},
@@ -460,6 +469,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
   const files = parseHeldReplyFiles(raw.files)
   return {
     id,
+    ...(text(raw.previousId) ? { previousId: text(raw.previousId)! } : {}),
     chatId,
     sessionId,
     entryId,
@@ -542,6 +552,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     return kept.length > 0 ? kept : null
   })
   state.webhookSessions = botKeyed(raw.webhookSessions, parseWebhookSessionsState)
+  state.webhookSignedSeen = parseSignedWebhookSeen(raw.webhookSignedSeen)
   state.channelWaiting = botKeyed(raw.channelWaiting, list(parseChannelWaiting))
   state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
     const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
@@ -1638,10 +1649,12 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   const workspace = o.workspace === true ? (true as const) : undefined
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
+  const remoteSource = parseBotHandoffRemoteSource(o.remoteSource)
   return {
     id: o.id,
     botId: o.botId,
     sourceSessionId: o.sourceSessionId,
+    ...(remoteSource ? { remoteSource } : {}),
     ...(typeof o.sourceRequestId === 'string' && o.sourceRequestId.length > 0
       ? { sourceRequestId: o.sourceRequestId }
       : {}),
@@ -1730,6 +1743,15 @@ function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
   const workspace = o.workspace === true ? (true as const) : undefined
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
+  // A hand-off kept only once it ended never stays running.
+  const status = o.status === 'running' ? 'failed' : o.status
+  const dismissedAt =
+    status === 'failed' &&
+    typeof o.dismissedAt === 'number' &&
+    Number.isFinite(o.dismissedAt) &&
+    o.dismissedAt >= 0
+      ? o.dismissedAt
+      : undefined
   return {
     id: o.id,
     fromBotId,
@@ -1738,8 +1760,7 @@ function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
     ...(entryId ? { entryId } : {}),
     title: cutText(o.title, BOT_HANDOFF_TITLE_CHARS),
     chain: parseChain(o.chain, fromBotId, o.toBotId),
-    // A hand-off kept only once it ended never stays running.
-    status: o.status === 'running' ? 'failed' : o.status,
+    status,
     ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(routingReason ? { routingReason } : {}),
     ...(targetHostId !== undefined ? { targetHostId } : {}),
@@ -1749,6 +1770,7 @@ function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
     ...(workspace ? { workspace } : {}),
     createdAt: o.createdAt,
     endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
+    ...(dismissedAt !== undefined ? { dismissedAt } : {}),
     ...(reassignedTo ? { reassignedTo } : {}),
     ...(reassignedFrom ? { reassignedFrom } : {}),
   }

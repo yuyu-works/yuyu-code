@@ -341,6 +341,29 @@ describe('side chats', () => {
     expect(next.text).toContain('The user changed what this side chat may do')
   })
 
+  it('requires explicit access to lift read-only while a side chat answers', async () => {
+    const h = harness()
+    const main = await h.running()
+    const side = await h.sessions.sides.open(main.id)
+    const question = await h.ask(side.id, 'Inspect this file')
+    const target = h.targets.get(question.acpSessionId)!
+    const { signal } = new AbortController()
+    const write = () => target.beforeTool!(request({ toolName: 'Write' }), signal)
+
+    await expect(h.sessions.sides.keep(side.id)).rejects.toMatchObject({ code: 'restricted' })
+    expect(h.sessions.summary(side.id).side).toMatchObject({ of: main.id, access: 'read' })
+    expect(target.hasToolPlugins!()).toBe(true)
+    expect(await write()).toHaveProperty('stop')
+
+    await h.sessions.sides.setAccess(side.id, 'follow')
+    const kept = await h.sessions.sides.keep(side.id)
+    expect(kept.parentId).toBeNull()
+    expect(kept.side ?? null).toBeNull()
+    expect(target.hasToolPlugins!()).toBe(false)
+    expect(await write()).toBeNull()
+    question.end()
+  })
+
   async function followingChat(agent: AgentId, initial: string, choices: string[]) {
     const mode = {
       ...MODE,

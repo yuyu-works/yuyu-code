@@ -69,7 +69,8 @@ function planEntry(step = 'step') {
   return { id: 'ask', kind: 'bot_work_request', botWorkRequest };
 }
 
-function interactiveCard() {
+function interactiveCard(overrides = {}) {
+  kit.clearAllGenUiDrafts();
   // The page loader collects top-level declarations, including these names inside the web script string.
   const embedded = ['send', 'flush', 'measure'].filter(name => !(name in globalThis));
   try {
@@ -80,6 +81,7 @@ function interactiveCard() {
       pendingErrorMessage,
       yuyuUiCopy,
       webview: { WebviewController: class {} },
+      ...overrides,
     }).GenUiCard;
   } finally {
     for (const name of embedded) delete globalThis[name];
@@ -88,7 +90,7 @@ function interactiveCard() {
 
 function requestPanel(t, entry) {
   let viewer;
-  const scope = { ...parts, ...requests, botAsksText, GenUiCard: interactiveCard(),
+  const scope = { ...parts, ...requests, botAsksText, yuyuUiCopy, GenUiCard: interactiveCard(),
     ArtifactViewerPage: props => { viewer = props; } };
   for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'theme/SessionStrings', 'components/RequestCopy',
     'components/ArtifactLinkHosts', 'components/ReviewItemTitle', 'components/RequestDock',
@@ -1184,9 +1186,10 @@ test('#2387: GenUiCard retries failed saves, keeps offline reset, syncs dual mou
 
 function terminalSubmitHarness(t) {
   const GenUiCard = interactiveCard();
-  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, GenUiCard });
+  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, ...requestFeedback, GenUiCard });
   const scope = {
     ...parts,
+    needCardIdentity,
     ...requests,
     ...requestFeedback,
     ...decisionNote,
@@ -1212,7 +1215,7 @@ function terminalSubmitHarness(t) {
     PermissionTargetBox: () => {},
     QuestionCard: () => {},
     ReadOnlyStepScope: () => {},
-    YuyuIcon: () => {},
+    YuyuIcon: () => ({ accessibilityLevel() {} }),
     BackArrow: () => {},
     askWorktreeRemoval: () => {},
     confirmBotDiscard: () => {},
@@ -1233,7 +1236,7 @@ function terminalSubmitHarness(t) {
     'components/RequestDock',
     'components/RequestSheet',
     'components/OverviewReviewTypes',
-    'pages/OverviewDetailPage',
+    'yuyu/parity/YuyuInboxDetailPage',
   ]) {
     Object.assign(scope, load(file + '.ets', scope));
   }
@@ -1367,7 +1370,7 @@ function terminalSubmitHarness(t) {
     };
   };
 
-  const mountOverview = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
+  const mountInbox = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
     item.sessionId = sessionId;
     item.hostOnline = online;
     [item.request] = kit.waitingOpenRequests([{ id: genUi.id, kind: 'genui', genUi }]);
@@ -1378,18 +1381,20 @@ function terminalSubmitHarness(t) {
       answeredHere: false,
       loading: false,
     });
-    const reviewItem = scope.buildUnifiedReviewItems(store, null, 0)[0];
+    const reviewItem = scope.buildUnifiedReviewItems(store, item.hostId)[0];
     assert.ok(reviewItem, 'expected blocking UnifiedReviewItem for GenUiCard');
     let visible = true;
-    const page = open(scope.OverviewDetailPage, {
+    const page = open(scope.YuyuInboxDetailPage, {
       ...ui,
       store,
+      hostId: item.hostId,
+      hostScope: item.hostId,
       rowId: reviewItem.key,
       lang: 'en',
       getUIContext: () => ({}),
       onBack: () => { visible = false; },
       onOpenSession() {},
-      build() { if (visible) scope.OverviewDetailPage.struct.prototype.build.call(this); },
+      build() { if (visible) scope.YuyuInboxDetailPage.struct.prototype.build.call(this); },
     });
     t.mock.timers.tick(kit.OPEN_PAUSE_MS);
     textOn(page);
@@ -1414,7 +1419,7 @@ function terminalSubmitHarness(t) {
     blockingForm,
     mountThread,
     mountSheet,
-    mountOverview,
+    mountInbox,
     setConnected: v => { connected = v; },
     setNextSaveOk: v => { nextSaveOk = v; },
     setSubmitImpl: fn => { submitImpl = fn; },
@@ -1452,19 +1457,23 @@ test('#2387: failed GenUiCard submit or dismiss in RequestSheet keeps form edita
       assert.equal(h.submits.length, 1, mode);
     }
 
+    // Failed online submit/dismiss backs up the unsaved draft immediately once.
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha' }, true]], mode);
+
     // Form must remain editable after a failed submit/dismiss.
     all(first.page, 'TextInput')[1].onChange[0]('beta');
     assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
 
-    // Go offline and close: draft stays owed without flushing offline.
+    // Go offline and close: newer draft stays owed without flushing offline.
     h.setConnected(false);
     first.unmount();
-    assert.equal(h.saves.length, 0, mode);
+    assert.equal(h.saves.length, 1, mode);
 
     // Reopen while still offline: draft is preserved.
     const offlineView = h.mountThread(h.blockingForm(id, '{}'), { online: false });
     assert.deepEqual(JSON.parse(offlineView.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
-    assert.equal(h.saves.length, 0, mode);
+    assert.equal(h.saves.length, 1, mode);
     offlineView.unmount();
 
     // Reconnect and reopen sheet: draft is still there and owed save flushes to host.
@@ -1472,7 +1481,10 @@ test('#2387: failed GenUiCard submit or dismiss in RequestSheet keeps form edita
     const reopened = h.mountSheet(h.blockingForm(id, '{}'));
     await Promise.resolve();
     assert.deepEqual(JSON.parse(reopened.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
-    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha', second: 'beta' }, true]], mode);
+    assert.deepEqual(h.saves, [
+      ['chat/bot', id, { first: 'alpha' }, true],
+      ['chat/bot', id, { first: 'alpha', second: 'beta' }, true],
+    ], mode);
     reopened.unmount();
   }
 });
@@ -1544,7 +1556,7 @@ test('#2387: double-tapping GenUiCard submit in RequestSheet sends once and keep
   reopened.unmount();
 });
 
-test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form editable and retries owed draft', async (t) => {
+test('#2387: failed GenUiCard submit or dismiss in YuyuInboxDetailPage keeps form editable and retries owed draft', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const mode of ['rejected', 'offline', 'busy', 'dismiss-rejected']) {
     const h = terminalSubmitHarness(t);
@@ -1557,7 +1569,7 @@ test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form
       h.setDismissImpl(async () => ({ failure: 'Rejected by host', failureCode: 'rejected' }));
     }
 
-    const first = h.mountOverview(h.blockingForm(id));
+    const first = h.mountInbox(h.blockingForm(id));
     all(first.page, 'TextInput')[0].onChange[0]('alpha');
 
     if (mode === 'busy') {
@@ -1573,26 +1585,32 @@ test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form
       assert.equal(h.submits.length, 1, mode);
     }
 
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha' }, true]], mode);
+
     all(first.page, 'TextInput')[1].onChange[0]('beta');
     assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
 
     h.setConnected(false);
     first.unmount();
-    assert.equal(h.saves.length, 0, mode);
+    assert.equal(h.saves.length, 1, mode);
 
     h.setConnected(true);
-    const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+    const reopened = h.mountInbox(h.blockingForm(id, '{}'));
     await Promise.resolve();
     assert.deepEqual(JSON.parse(reopened.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
-    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha', second: 'beta' }, true]], mode);
+    assert.deepEqual(h.saves, [
+      ['chat/bot', id, { first: 'alpha' }, true],
+      ['chat/bot', id, { first: 'alpha', second: 'beta' }, true],
+    ], mode);
     reopened.unmount();
   }
 
-  // Accepted submit in OverviewDetailPage clears owed draft without retrying saves.
+  // Accepted submit in YuyuInboxDetailPage clears owed draft without retrying saves.
   const h = terminalSubmitHarness(t);
   const id = 'overview-ok-submit';
   h.setNextSaveOk(false);
-  const first = h.mountOverview(h.blockingForm(id));
+  const first = h.mountInbox(h.blockingForm(id));
   all(first.page, 'TextInput')[0].onChange[0]('alpha');
   t.mock.timers.tick(350);
   await Promise.resolve();
@@ -1603,7 +1621,7 @@ test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form
   first.unmount();
 
   h.setNextSaveOk(true);
-  const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+  const reopened = h.mountInbox(h.blockingForm(id, '{}'));
   await Promise.resolve();
   assert.equal(reopened.card().stateJson, '{}');
   assert.equal(h.saves.length, 1);
@@ -1658,7 +1676,7 @@ test('#2387 round3: stale pendingAsksBySession does not clobber thread state whe
   }
 });
 
-test('#2387 round3: opening RequestSheet and OverviewDetailPage after thread save keeps saved draft in all views', async (t) => {
+test('#2387 round3: opening RequestSheet and YuyuInboxDetailPage after thread save keeps saved draft in all views', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = terminalSubmitHarness(t);
   const id = 'r3-thread-then-sheet-overview';
@@ -1677,7 +1695,7 @@ test('#2387 round3: opening RequestSheet and OverviewDetailPage after thread sav
   assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'hello' });
   assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'hello' });
 
-  const overviewView = h.mountOverview(h.blockingForm(id, '{}'));
+  const overviewView = h.mountInbox(h.blockingForm(id, '{}'));
   assert.deepEqual(JSON.parse(overviewView.card().stateJson), { first: 'hello' });
   assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'hello' });
   assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'hello' });
@@ -1686,7 +1704,7 @@ test('#2387 round3: opening RequestSheet and OverviewDetailPage after thread sav
   sheetView.unmount();
   threadView2.unmount();
 
-  // Even after all views unmount (clean record evicted), reopening RequestSheet/OverviewDetailPage reads thread state.
+  // Even after all views unmount (clean record evicted), reopening RequestSheet/YuyuInboxDetailPage reads thread state.
   const reopenedSheet = h.mountSheet(h.blockingForm(id, '{}'));
   assert.deepEqual(JSON.parse(reopenedSheet.card().stateJson), { first: 'hello' });
   reopenedSheet.unmount();
@@ -1844,7 +1862,7 @@ test('#2387 round3: saving in RequestSheet without a loaded thread updates pendi
   reopened.unmount();
 });
 
-test('#2387 round3: terminal status in store.threads stops saves in RequestSheet and OverviewDetailPage', async (t) => {
+test('#2387 round3: terminal status in store.threads stops saves in RequestSheet and YuyuInboxDetailPage', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const status of ['submitted', 'dismissed', 'expired']) {
     for (const surface of ['sheet', 'overview']) {
@@ -1852,7 +1870,7 @@ test('#2387 round3: terminal status in store.threads stops saves in RequestSheet
       const id = `r3-term-${surface}-${status}`;
       const view = surface === 'sheet'
         ? h.mountSheet(h.blockingForm(id, '{}'))
-        : h.mountOverview(h.blockingForm(id, '{}'));
+        : h.mountInbox(h.blockingForm(id, '{}'));
 
       all(view.page, 'TextInput')[0].onChange[0]('alpha');
 
@@ -1871,7 +1889,7 @@ test('#2387 round3: terminal status in store.threads stops saves in RequestSheet
   }
 });
 
-test('#2387 round3: OverviewDetailPage locks form and clears owed draft when submit or dismiss returns gone', async (t) => {
+test('#2387 round3: YuyuInboxDetailPage locks form and clears owed draft when submit or dismiss returns gone', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const action of ['submit', 'dismiss']) {
     const h = terminalSubmitHarness(t);
@@ -1883,7 +1901,7 @@ test('#2387 round3: OverviewDetailPage locks form and clears owed draft when sub
       h.setDismissImpl(async () => ({ gone: true }));
     }
 
-    const first = h.mountOverview(h.blockingForm(id, '{}'));
+    const first = h.mountInbox(h.blockingForm(id, '{}'));
     all(first.page, 'TextInput')[0].onChange[0]('alpha');
     t.mock.timers.tick(350);
     await Promise.resolve();
@@ -1905,7 +1923,7 @@ test('#2387 round3: OverviewDetailPage locks form and clears owed draft when sub
 
     // Reopening must not bring back old draft or retry saving it.
     h.setNextSaveOk(true);
-    const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+    const reopened = h.mountInbox(h.blockingForm(id, '{}'));
     await Promise.resolve();
     assert.equal(reopened.card().stateJson, '{}', action);
     assert.equal(h.saves.length, 1, action);
@@ -2116,7 +2134,7 @@ test('#2387 round4: closed or stale session thread does not mask newer pendingAs
     // 2. Host updates the form to {"first":"v2"}, which arrives in pendingAsksBySession.
     const view = surface === 'sheet'
       ? h.mountSheet(h.blockingForm(id, JSON.stringify({ first: 'v2' })))
-      : h.mountOverview(h.blockingForm(id, JSON.stringify({ first: 'v2' })));
+      : h.mountInbox(h.blockingForm(id, JSON.stringify({ first: 'v2' })));
     assert.deepEqual(JSON.parse(view.card().stateJson), { first: 'v2' }, surface);
 
     // 3. Typing the second field saves {"first":"v2","second":"world"}, not stale v1.
@@ -2145,7 +2163,7 @@ test('#2387 round4: closed or stale session thread does not mask newer pendingAs
   }
 });
 
-test('#2387 round4: gone reply in OverviewDetailPage disables controls and blocks repeat submit/dismiss/reset without showing settled', async (t) => {
+test('#2387 round4: gone reply in YuyuInboxDetailPage disables controls and blocks repeat submit/dismiss/reset without showing settled', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const action of ['submit', 'dismiss']) {
     const h = terminalSubmitHarness(t);
@@ -2176,7 +2194,7 @@ test('#2387 round4: gone reply in OverviewDetailPage disables controls and block
       ],
     };
 
-    const view = h.mountOverview(richForm);
+    const view = h.mountInbox(richForm);
     all(view.page, 'TextInput')[0].onChange[0]('alpha');
     assert.equal(all(view.page, 'TextInput')[0].enabled?.[0], true, action);
 
@@ -2236,7 +2254,7 @@ test('#2387 round4: gone reply in OverviewDetailPage disables controls and block
     mode: 'html',
     html: '<form><input /></form>',
   };
-  const view = h.mountOverview(htmlForm);
+  const view = h.mountInbox(htmlForm);
   assert.match(view.card().preparedHtml(), /var readOnly=false;/);
   await view.card().triggerSubmit('submit');
   assert.equal(view.card().isSettled(), false);
@@ -2361,4 +2379,888 @@ test('#2387 round4: AppStore.genUiSaveState skips pendingAsksBySession writeback
     assert.equal(store.pendingAsksBySession['chat/bot'], pendingBefore);
     assert.equal(store.pendingAsksBySession['chat/bot'].requests[0].entry.genUi.stateJson, '{}');
   }
+});
+
+
+test('#2414: HTML direct submit preserves draft on failure/offline, clears on success, and locked card ignores writes while accepting resize', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+  const settleAsync = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  const makeHtmlEntry = (id, stateJson = '{}', status = 'waiting') => ({
+    id,
+    title: 'HTML Form',
+    status,
+    interaction: 'blocking',
+    stateJson,
+    initialStateJson: '{}',
+    mode: 'html',
+    html: '<html><body><form></form></body></html>',
+  });
+
+  // 1. Direct HTML submit (no prior saveState) times out online -> backs up immediately once without disconnecting;
+  // if backup also fails, background/lock flushes owed draft once (deduped across signals), and retry submit succeeds without trailing saves.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'html-submit-fail';
+    h.setSubmitImpl(async () => ({ failure: 'Timed out', failureCode: 'timeout' }));
+    h.setNextSaveOk(false);
+
+    const view = h.mountSheet(makeHtmlEntry(id));
+    const card = view.card();
+    card.handleBridgeMessage(JSON.stringify({
+      type: 'submit',
+      action: 'approve',
+      state: { note: 'filled-in-html' },
+      label: 'Approve',
+    }));
+    await settleAsync();
+
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.submits[0][3], { note: 'filled-in-html' });
+    // Immediate backup save ran right after online timeout (and failed here -> stays owed).
+    assert.deepEqual(h.saves, [['chat/bot', id, { note: 'filled-in-html' }, false]]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), true);
+    assert.deepEqual(JSON.parse(card.stateJson), { note: 'filled-in-html' });
+    assert.equal(card.isLocked(), false);
+
+    // Background + lock signals back-to-back flush the owed draft exactly once.
+    h.setNextSaveOk(true);
+    card.appInactive = true;
+    card.onForegroundChanged();
+    card.hostForeground = false;
+    card.onForegroundChanged();
+    await settleAsync();
+    assert.deepEqual(h.saves, [
+      ['chat/bot', id, { note: 'filled-in-html' }, false],
+      ['chat/bot', id, { note: 'filled-in-html' }, true],
+    ]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
+
+    // Return to foreground, retry submit succeeds -> card locks and never saves again.
+    card.appInactive = false;
+    card.hostForeground = true;
+    card.onForegroundChanged();
+    h.setSubmitImpl(async () => ({}));
+    card.handleBridgeMessage(JSON.stringify({
+      type: 'submit',
+      action: 'approve',
+      state: { note: 'filled-in-html' },
+    }));
+    await settleAsync();
+    assert.equal(h.submits.length, 2);
+    assert.equal(card.isLocked(), true);
+    assert.equal(h.saves.length, 2);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
+    view.unmount();
+  }
+
+  // 2. Direct HTML submit while offline records draft and flushes once when back online.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'html-submit-offline';
+    h.setConnected(false);
+    const view = h.mountThread(makeHtmlEntry(id), { online: false });
+    view.card().handleBridgeMessage(JSON.stringify({
+      type: 'submit',
+      action: 'ship',
+      state: { note: 'offline-note' },
+    }));
+    await Promise.resolve();
+    assert.equal(h.submits.length, 0);
+    assert.equal(h.saves.length, 0);
+    assert.deepEqual(JSON.parse(view.card().stateJson), { note: 'offline-note' });
+
+    h.setConnected(true);
+    view.page.online = true;
+    textOn(view.page);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { note: 'offline-note' }, true]]);
+    view.unmount();
+  }
+
+  // 3. Successful HTML direct submit settles card: reconnect never saves, locked card ignores saveState/submit/dismiss but accepts resize.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'html-submit-ok-and-locked';
+    const view = h.mountInbox(makeHtmlEntry(id));
+    const card = view.card();
+    h.setSubmitImpl(async () => ({ gone: true }));
+
+    card.handleBridgeMessage(JSON.stringify({
+      type: 'submit',
+      action: 'confirm',
+      state: { note: 'final-answer' },
+    }));
+    await settleAsync();
+
+    assert.equal(h.submits.length, 1);
+    assert.equal(card.isLocked(), true);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
+
+    // Locked card ignores saveState, submit, and dismiss without mutating stateJson.
+    card.handleBridgeMessage(JSON.stringify({ type: 'saveState', state: { note: 'clobber' } }));
+    card.handleBridgeMessage(JSON.stringify({ type: 'submit', action: 'confirm', state: { note: 'clobber2' } }));
+    card.handleBridgeMessage(JSON.stringify({ type: 'dismiss' }));
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.deepEqual(JSON.parse(card.stateJson), { note: 'final-answer' });
+    assert.equal(h.submits.length, 1);
+    assert.equal(h.dismisses.length, 0);
+    assert.equal(h.saves.length, 0);
+
+    // Resize is still accepted while locked.
+    card.handleBridgeMessage(JSON.stringify({ type: 'resize', height: 420 }));
+    assert.equal(card.htmlDynamicHeight, 420);
+
+    // Reconnect does not trigger trailing saveState.
+    h.setConnected(false);
+    card.online = false;
+    card.onOnlineChanged();
+    h.setConnected(true);
+    card.online = true;
+    card.onOnlineChanged();
+    await Promise.resolve();
+    assert.equal(h.saves.length, 0);
+    view.unmount();
+  }
+});
+
+test('#2414: HTML card pushes external and sibling-view state updates over hostPort without echoing its own messages or unchanged state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+
+  const ports = [];
+  class MockWebController {
+    createWebMessagePorts() {
+      const sent = [];
+      let handler = null;
+      const host = {
+        sent,
+        closed: false,
+        onMessageEvent(fn) { handler = fn; },
+        postMessageEvent(raw) { sent.push(JSON.parse(raw)); },
+        close() { host.closed = true; },
+        receive(msg) { handler?.(JSON.stringify(msg)); },
+      };
+      ports.push(host);
+      return [host, {}];
+    }
+    postMessage() {}
+    loadUrl() {}
+  }
+
+  const GenUiCard = interactiveCard({ webview: { WebviewController: MockWebController } });
+  const saves = [];
+  const makeEntry = (stateJson = '{}') => ({
+    id: 'html-sync',
+    title: 'Sync Form',
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson,
+    initialStateJson: '{}',
+    mode: 'html',
+    html: '<html><body></body></html>',
+  });
+
+  const viewA = open(GenUiCard, {
+    ...ui,
+    hostId: 'h1',
+    sessionId: 'h1/s1',
+    entry: makeEntry(JSON.stringify({ a: '1', b: '2' })),
+    online: true,
+    onSaveState: async (entryId, state) => { saves.push([entryId, state]); return true; },
+  });
+  const viewB = open(GenUiCard, {
+    ...ui,
+    hostId: 'h1',
+    sessionId: 'h1/s1',
+    entry: makeEntry(JSON.stringify({ a: '1', b: '2' })),
+    online: true,
+    onSaveState: async (entryId, state) => { saves.push([entryId, state]); return true; },
+  });
+  viewA.attachGenUiPort();
+  viewB.attachGenUiPort();
+  const [portA, portB] = ports;
+
+  // Initial attach with unchanged state does not send a redundant message.
+  assert.deepEqual(portA.sent, []);
+  assert.deepEqual(portB.sent, []);
+
+  // WebView A reports saveState: A must NOT echo back to portA, while sibling view B receives it on portB.
+  portA.receive({ type: 'saveState', state: { b: '2', a: 'from-A' } });
+  assert.deepEqual(portA.sent, []);
+  assert.deepEqual(portB.sent, [{ type: 'state', state: { a: 'from-A', b: '2' } }]);
+
+  // Re-sending equivalent state with reordered keys sends nothing to either port.
+  portA.receive({ type: 'saveState', state: { a: 'from-A', b: '2' } });
+  assert.deepEqual(portA.sent, []);
+  assert.equal(portB.sent.length, 1);
+
+  t.mock.timers.tick(300);
+  await Promise.resolve();
+  assert.deepEqual(saves, [['html-sync', { a: 'from-A', b: '2' }]]);
+
+  // Remote update from host with changed state pushes to both HTML views.
+  viewA.entry = makeEntry(JSON.stringify({ a: 'from-host', b: '2' }));
+  viewA.syncFromEntry();
+  assert.deepEqual(portA.sent, [{ type: 'state', state: { a: 'from-host', b: '2' } }]);
+  assert.deepEqual(portB.sent, [
+    { type: 'state', state: { a: 'from-A', b: '2' } },
+    { type: 'state', state: { a: 'from-host', b: '2' } },
+  ]);
+
+  // Duplicate remote sync with same canonical state (reordered keys) does not re-post.
+  viewA.entry = makeEntry(JSON.stringify({ b: '2', a: 'from-host' }));
+  viewA.syncFromEntry();
+  assert.equal(portA.sent.length, 1);
+  assert.equal(portB.sent.length, 2);
+
+  viewA.aboutToDisappear();
+  viewB.aboutToDisappear();
+});
+
+test('#2414: switching the same GenUiCard instance from Card A to Card B flushes Card A to its original target even when props already belong to Card B', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+
+  const GenUiCard = interactiveCard();
+  const saves = [];
+  const liveByKey = new Map();
+  const connectedByHost = { hA: true, hB: false };
+  const store = {
+    isHostConnected: hostId => connectedByHost[hostId] === true,
+    liveThreadGenUiEntry: (sid, eid) => liveByKey.get(`${sid}:${eid}`),
+  };
+
+  const entryA = {
+    id: 'card-A',
+    title: 'Card A',
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson: '{}',
+    initialStateJson: '{}',
+    mode: 'spec',
+    specBody: [{ type: 'input', bind: 'first' }],
+  };
+  const entryB = {
+    id: 'card-B',
+    title: 'Card B',
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson: JSON.stringify({ first: 'initial-B' }),
+    initialStateJson: JSON.stringify({ first: 'initial-B' }),
+    mode: 'spec',
+    specBody: [{ type: 'input', bind: 'first' }],
+  };
+  liveByKey.set('hA/sessA:card-A', entryA);
+  liveByKey.set('hB/sessB:card-B', entryB);
+
+  const card = open(GenUiCard, {
+    ...ui,
+    store,
+    hostId: 'hA',
+    sessionId: 'hA/sessA',
+    entry: entryA,
+    online: true,
+    readLiveEntry: (sid, eid) => liveByKey.get(`${sid}:${eid}`),
+    onSaveState: async (entryId, state) => { saves.push(['hA/sessA', entryId, state]); return true; },
+  });
+
+  // Edit Card A inside the 350ms debounce window (not flushed yet).
+  card.writeKey('first', 'unsaved-A');
+  t.mock.timers.tick(100);
+  assert.equal(saves.length, 0);
+
+  // Swap props in-place to Card B (different session, offline host B, different onSaveState) before syncFromEntry fires.
+  card.hostId = 'hB';
+  card.sessionId = 'hB/sessB';
+  card.entry = entryB;
+  card.online = false;
+  card.onSaveState = async (entryId, state) => { saves.push(['hB/sessB', entryId, state]); return true; };
+  // Even if onOnlineChanged fires before syncFromEntry, it must not flip Card A offline.
+  card.onOnlineChanged();
+  card.syncFromEntry();
+  await Promise.resolve();
+
+  // Card A's pending draft must flush immediately to hA/sessA + card-A, NEVER to hB/sessB or card-B.
+  assert.deepEqual(saves, [['hA/sessA', 'card-A', { first: 'unsaved-A' }]]);
+  assert.deepEqual(JSON.parse(card.stateJson), { first: 'initial-B' });
+
+  // No duplicate save fires when the original 350ms timer window elapses.
+  t.mock.timers.tick(500);
+  await Promise.resolve();
+  assert.equal(saves.length, 1);
+
+  card.aboutToDisappear();
+});
+
+test('#2414: late submit or dismiss replies from Card A do not lock, spin, or toast on Card B after switching cards', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+
+  const toasts = [];
+  const GenUiCard = interactiveCard({
+    showAppToast: (...args) => { toasts.push(args); },
+  });
+
+  const makeEntry = (id) => ({
+    id,
+    title: id,
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson: '{}',
+    initialStateJson: '{}',
+    mode: 'spec',
+    specBody: [{ type: 'input', bind: 'first' }],
+  });
+
+  // Case 1: Late successful submit on Card A must settle Card A without locking Card B.
+  {
+    let resolveSubmitA;
+    const card = open(GenUiCard, {
+      ...ui,
+      hostId: 'h1',
+      sessionId: 'h1/s1',
+      entry: makeEntry('late-ok-A'),
+      online: true,
+      onSubmitAction: () => new Promise(resolve => { resolveSubmitA = resolve; }),
+    });
+    card.writeKey('first', 'from-A');
+    const pendingSubmit = card.triggerSubmit('submit');
+    t.mock.timers.tick(350);
+    assert.equal(card.isBusy(), true);
+    assert.equal(card.isSpinning('submit:submit'), true);
+
+    // Switch to Card B while Card A's submit is still in flight.
+    card.entry = makeEntry('late-ok-B');
+    card.onSubmitAction = async () => true;
+    card.syncFromEntry();
+
+    // Card B must immediately be unlocked and not spinning.
+    assert.equal(card.isBusy(), false);
+    assert.equal(card.isSpinning('submit:submit'), false);
+    assert.equal(card.isLocked(), false);
+
+    // Card A's submit now resolves true: Card B remains editable and unlocked, while Card A settled.
+    resolveSubmitA(true);
+    await pendingSubmit;
+    assert.equal(card.isLocked(), false);
+    card.writeKey('first', 'still-editable-B');
+    assert.deepEqual(JSON.parse(card.stateJson), { first: 'still-editable-B' });
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('h1/s1', 'late-ok-A')), false);
+    card.aboutToDisappear();
+  }
+
+  // Case 2: Late failing dismiss on Card A must not toast on Card B or lock Card B.
+  {
+    let rejectDismissA;
+    const card = open(GenUiCard, {
+      ...ui,
+      hostId: 'h1',
+      sessionId: 'h1/s1',
+      entry: makeEntry('late-err-A'),
+      online: true,
+      onDismiss: () => new Promise((_res, rej) => { rejectDismissA = rej; }),
+    });
+    const pendingDismiss = card.triggerDismiss();
+    card.entry = makeEntry('late-err-B');
+    card.syncFromEntry();
+
+    rejectDismissA(new Error('network lost'));
+    await pendingDismiss;
+    assert.equal(toasts.length, 0);
+    assert.equal(card.isLocked(), false);
+    card.aboutToDisappear();
+  }
+});
+
+test('#2414: backgrounding or locking screen flushes pending 350ms GenUI draft immediately once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+
+  const GenUiCard = interactiveCard();
+  const saves = [];
+  const card = open(GenUiCard, {
+    ...ui,
+    hostId: 'h1',
+    sessionId: 'h1/s1',
+    entry: {
+      id: 'bg-flush',
+      title: 'Form',
+      status: 'waiting',
+      interaction: 'blocking',
+      stateJson: '{}',
+      initialStateJson: '{}',
+      mode: 'spec',
+      specBody: [{ type: 'input', bind: 'first' }],
+    },
+    online: true,
+    onSaveState: async (entryId, state) => { saves.push([entryId, state]); return true; },
+  });
+
+  // 1. Screen lock / inactive flushes within the 350ms window; subsequent background transition does not duplicate.
+  card.writeKey('first', 'before-lock');
+  t.mock.timers.tick(50);
+  assert.equal(saves.length, 0);
+
+  card.appInactive = true;
+  card.onForegroundChanged();
+  card.hostForeground = false;
+  card.onForegroundChanged();
+  await Promise.resolve();
+  assert.deepEqual(saves, [['bg-flush', { first: 'before-lock' }]]);
+
+  t.mock.timers.tick(500);
+  await Promise.resolve();
+  assert.equal(saves.length, 1);
+
+  // 2. Return to foreground, edit again, then background directly -> flushes immediately once.
+  card.appInactive = false;
+  card.hostForeground = true;
+  card.onForegroundChanged();
+  card.writeKey('first', 'before-bg');
+  t.mock.timers.tick(50);
+  assert.equal(saves.length, 1);
+
+  card.hostForeground = false;
+  card.onForegroundChanged();
+  await Promise.resolve();
+  assert.deepEqual(saves, [
+    ['bg-flush', { first: 'before-lock' }],
+    ['bg-flush', { first: 'before-bg' }],
+  ]);
+
+  card.aboutToDisappear();
+});
+
+test('#2414: AppStore clears GenUI drafts on session delete, host removal, and server switch, but keeps them on archive, sign-out, and account switch', async () => {
+  kit.clearAllGenUiDrafts();
+  try {
+    const app = openApp(new Map(), {
+      ...requests,
+      LiveHost: {
+        pairingKey: id => JSON.stringify(['official', id, 0]),
+        forgetHost: async () => true,
+        loadScopeHosts: async () => [],
+      },
+      accountSession: { state: { status: 'signedIn', reading: { account: { id: 'acct-1' } } } },
+    });
+    const { store } = app;
+    store.clients.get('h1').close = () => {};
+    store.connections.get('h1').disconnect = () => {};
+    store.restoreHosts = async () => {};
+    store.refreshDevices = async () => {};
+    store.refreshFileDraftOwner = () => {};
+    store.syncCacheOwner = () => {};
+    store.closeUsage = () => {};
+    store.clearAllPairingRequests = () => {};
+    store.publishDeviceJoins = () => {};
+    store.stopAllReadAheads = () => {};
+    store.clearMcpInstalls = () => {};
+    store.selectNewSessionDraft = () => {};
+    store.shareArtifactTitles = () => {};
+
+    const seedOwedDraft = (sessionId, entryId, value) => {
+      const s = kit.sharedGenUiStateCoordinator.open({
+        key: kit.genUiDraftKey(sessionId, entryId),
+        initialState: {},
+        status: 'waiting',
+        online: false,
+      });
+      s.attach();
+      s.editField('note', value);
+      s.dispose(false);
+    };
+
+    const hasDraft = (sessionId, entryId) =>
+      kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey(sessionId, entryId));
+
+    seedOwedDraft('h1/s-archive', 'c1', 'keep-archived');
+    seedOwedDraft('h1/s-del', 'c2', 'drop-deleted');
+    seedOwedDraft('h1/s-stay', 'c3', 'drop-with-host');
+    seedOwedDraft('h2/s-other', 'c4', 'keep-until-switch');
+
+    // 1. Archive session must NOT clear GenUI drafts.
+    store.sessions = [
+      { id: 'h1/s-archive', hostId: 'h1', rawId: 's-archive', title: 'Arc', projectPath: '/p', updatedAt: 1 },
+      { id: 'h1/s-del', hostId: 'h1', rawId: 's-del', title: 'Del', projectPath: '/p', updatedAt: 1 },
+    ];
+    await store.archiveSession('h1/s-archive');
+    assert.equal(hasDraft('h1/s-archive', 'c1'), true);
+
+    // 2. Sign-out and account switch do not clear GenUI drafts.
+    store.signedInAccount = undefined;
+    store.signedInAccount = 'acct-2';
+    assert.equal(hasDraft('h1/s-archive', 'c1'), true);
+    assert.equal(hasDraft('h1/s-del', 'c2'), true);
+
+    // 3. True session delete clears ONLY that session's draft.
+    const deleted = await store.deleteSession('h1/s-del');
+    assert.equal(deleted, true);
+    assert.equal(hasDraft('h1/s-del', 'c2'), false);
+    assert.equal(hasDraft('h1/s-archive', 'c1'), true);
+    assert.equal(hasDraft('h1/s-stay', 'c3'), true);
+    assert.equal(hasDraft('h2/s-other', 'c4'), true);
+
+    // 4. Removing computer (forgetPairing -> releaseHostDrafts) clears ONLY h1's drafts, keeping h2 intact.
+    const forgotten = await store.forgetPairing('h1');
+    assert.equal(forgotten, true);
+    assert.equal(hasDraft('h1/s-archive', 'c1'), false);
+    assert.equal(hasDraft('h1/s-stay', 'c3'), false);
+    assert.equal(hasDraft('h2/s-other', 'c4'), true);
+
+    // 5. Switching server (handleInstanceSwitched) clears all remaining drafts.
+    await store.handleInstanceSwitched(null);
+    assert.equal(hasDraft('h2/s-other', 'c4'), false);
+    assert.equal(kit.sharedGenUiStateCoordinator.trackedCount(), 0);
+  } finally {
+    kit.clearAllGenUiDrafts();
+  }
+});
+
+
+test('#2414 round2: cleared draft on still-mounted native GenUiCard reopens cleanly, skips stale flush on close, and ignores late pre-clear submit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+  const settleAsync = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  // 1. Closing a cleared card that was never edited again must not flush the cleared draft.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'clear-native-close';
+    const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'host-v1' })));
+    all(view.page, 'TextInput')[0].onChange[0]('old-cleared');
+    kit.clearGenUiDraftsForHost('chat');
+    view.unmount();
+    t.mock.timers.tick(500);
+    await settleAsync();
+    assert.equal(h.saves.length, 0);
+  }
+
+  // 2. Staying mounted after clear: remote update, edit, save, and submit all work without old-cleared text.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'clear-native-continue';
+    const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'host-v1' })));
+    const card = view.card();
+    all(view.page, 'TextInput')[0].onChange[0]('old-cleared');
+    kit.clearGenUiDraftsForHost('chat');
+
+    // Host pushes new state after re-pair.
+    const freshEntry = h.blockingForm(id, JSON.stringify({ first: 'host-v2' }));
+    h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: freshEntry }] };
+    card.entry = freshEntry;
+    card.syncFromEntry();
+    assert.deepEqual(JSON.parse(card.stateJson), { first: 'host-v2' });
+
+    // User types second field -> saves fresh host value + new typing, never old-cleared.
+    card.writeKey('second', 'fresh-typed');
+    t.mock.timers.tick(350);
+    await settleAsync();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'host-v2', second: 'fresh-typed' }, true]]);
+
+    // User submits -> sends only fresh state and locks.
+    await card.triggerSubmit('submit');
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.submits[0][3], { first: 'host-v2', second: 'fresh-typed' });
+    assert.equal(card.isLocked(), true);
+    view.unmount();
+  }
+
+  // 3. Direct submit right after clear (before syncFromEntry) submits host state, never old-cleared draft.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'clear-native-direct-submit';
+    const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'host-clean' })));
+    const card = view.card();
+    card.writeKey('first', 'old-cleared');
+    kit.clearGenUiDraftsForHost('chat');
+
+    await card.triggerSubmit('submit');
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.submits[0][3], { first: 'host-clean' });
+    assert.equal(h.saves.length, 0);
+    view.unmount();
+  }
+
+  // 4. Submit in flight when cleared: late success or failure cannot lock, toast, or corrupt the reopened record.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'clear-native-inflight-submit';
+    let resolveOldSubmit;
+    h.setSubmitImpl(() => new Promise(resolve => { resolveOldSubmit = resolve; }));
+
+    const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'host-v1' })));
+    const card = view.card();
+    card.writeKey('first', 'old-cleared');
+    const oldSubmit = card.triggerSubmit('submit');
+    await Promise.resolve();
+
+    // Re-pair clears the draft while oldSubmit is still hanging.
+    kit.clearGenUiDraftsForHost('chat');
+
+    // User edits again -> reopens clean record from host-v1 and clears old spinner.
+    card.writeKey('second', 'fresh-after-clear');
+    assert.equal(card.isBusy(), false);
+    assert.equal(card.isLocked(), false);
+    assert.deepEqual(JSON.parse(card.stateJson), { first: 'host-v1', second: 'fresh-after-clear' });
+
+    // Late resolution of pre-clear submit must not lock the reopened card or clear its owed draft.
+    resolveOldSubmit({});
+    await oldSubmit;
+    await settleAsync();
+    assert.equal(card.isLocked(), false);
+    assert.equal(h.toasts.length, 0);
+
+    t.mock.timers.tick(350);
+    await settleAsync();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'host-v1', second: 'fresh-after-clear' }, true]]);
+
+    h.setSubmitImpl(async () => ({}));
+    await card.triggerSubmit('submit');
+    assert.equal(h.submits.length, 2);
+    assert.deepEqual(h.submits[1][3], { first: 'host-v1', second: 'fresh-after-clear' });
+    assert.equal(card.isLocked(), true);
+    view.unmount();
+  }
+});
+
+test('#2414 round2: cleared draft on still-mounted HTML GenUiCard reopens cleanly, syncs WebView, and never sends old draft', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+  const settleAsync = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  const ports = [];
+  class MockWebController {
+    createWebMessagePorts() {
+      const sent = [];
+      let handler = null;
+      const host = {
+        sent,
+        closed: false,
+        onMessageEvent(fn) { handler = fn; },
+        postMessageEvent(raw) { sent.push(JSON.parse(raw)); },
+        close() { host.closed = true; },
+        receive(msg) { handler?.(JSON.stringify(msg)); },
+      };
+      ports.push(host);
+      return [host, {}];
+    }
+    postMessage() {}
+    loadUrl() {}
+  }
+
+  const GenUiCard = interactiveCard({ webview: { WebviewController: MockWebController } });
+  const makeHtml = (id, stateJson) => ({
+    id,
+    title: 'HTML Form',
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson,
+    initialStateJson: '{}',
+    mode: 'html',
+    html: '<html><body></body></html>',
+  });
+
+  // 1. After clear, remote update pushes clean state to WebView; subsequent edit, save, and submit work without stale text.
+  {
+    const saves = [];
+    const submits = [];
+    const card = open(GenUiCard, {
+      ...ui,
+      hostId: 'h1',
+      sessionId: 'h1/s1',
+      entry: makeHtml('clear-html-1', JSON.stringify({ note: 'host-v1' })),
+      online: true,
+      onSaveState: async (entryId, state) => { saves.push([entryId, state]); return true; },
+      onSubmitAction: async (entryId, action, state) => { submits.push([entryId, action, state]); return true; },
+    });
+    card.attachGenUiPort();
+    const port = ports.at(-1);
+
+    port.receive({ type: 'saveState', state: { note: 'old-web' } });
+    assert.deepEqual(JSON.parse(card.stateJson), { note: 'old-web' });
+
+    kit.clearGenUiDraftsForHost('h1');
+
+    // Remote sync after clear reopens clean record and pushes fresh host state to WebView.
+    card.entry = makeHtml('clear-html-1', JSON.stringify({ note: 'host-v2' }));
+    card.syncFromEntry();
+    assert.deepEqual(JSON.parse(card.stateJson), { note: 'host-v2' });
+    assert.deepEqual(port.sent, [{ type: 'state', state: { note: 'host-v2' } }]);
+
+    // New WebView edit saves cleanly after 300ms, then submit sends only new value.
+    port.receive({ type: 'saveState', state: { note: 'fresh-web' } });
+    t.mock.timers.tick(300);
+    await settleAsync();
+    assert.deepEqual(saves, [['clear-html-1', { note: 'fresh-web' }]]);
+
+    port.receive({ type: 'submit', action: 'approve', state: { note: 'fresh-web-final' } });
+    await settleAsync();
+    assert.deepEqual(submits, [['clear-html-1', 'approve', { note: 'fresh-web-final' }]]);
+    assert.equal(card.isLocked(), true);
+    card.aboutToDisappear();
+  }
+
+  // 2. Direct HTML submit without state right after clear submits host state (never old-web) and syncs WebView.
+  {
+    const saves = [];
+    const submits = [];
+    const card = open(GenUiCard, {
+      ...ui,
+      hostId: 'h1',
+      sessionId: 'h1/s1',
+      entry: makeHtml('clear-html-2', JSON.stringify({ note: 'host-clean' })),
+      online: true,
+      onSaveState: async (entryId, state) => { saves.push([entryId, state]); return true; },
+      onSubmitAction: async (entryId, action, state) => { submits.push([entryId, action, state]); return true; },
+    });
+    card.attachGenUiPort();
+    const port = ports.at(-1);
+
+    port.receive({ type: 'saveState', state: { note: 'old-web' } });
+    kit.clearGenUiDraftsForHost('h1');
+
+    port.receive({ type: 'submit', action: 'approve' });
+    await settleAsync();
+    assert.deepEqual(port.sent, [{ type: 'state', state: { note: 'host-clean' } }]);
+    assert.deepEqual(submits, [['clear-html-2', 'approve', { note: 'host-clean' }]]);
+    assert.equal(saves.length, 0);
+    card.aboutToDisappear();
+  }
+});
+
+test('#2414 round2: online submit timeout backs up once immediately, background/lock flushes owed once, offline never marks saved, and reconnect submit refreshes online state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+  const settleAsync = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  // 1. Native edit inside 350ms window -> online submit timeout -> immediate backup; if backup fails, background/lock flushes once (deduped) and offline does not mark saved.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'native-timeout-backup';
+    h.setSubmitImpl(async () => ({ failure: 'Timed out', failureCode: 'timeout' }));
+    h.setNextSaveOk(false);
+
+    const view = h.mountThread(h.blockingForm(id, '{}'));
+    const card = view.card();
+    card.writeKey('first', 'typed-before-timeout');
+    t.mock.timers.tick(100);
+    assert.equal(h.saves.length, 0);
+
+    await card.triggerSubmit('submit');
+    await settleAsync();
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'typed-before-timeout' }, false]]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), true);
+
+    // Offline background/lock must NOT attempt save or clear owedSave.
+    h.setConnected(false);
+    card.appInactive = true;
+    card.onForegroundChanged();
+    card.hostForeground = false;
+    card.onForegroundChanged();
+    await settleAsync();
+    assert.equal(h.saves.length, 1);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), true);
+
+    // Return to foreground, reconnect without firing onOnlineChanged yet, then lock + background while online -> flushes owed once (not twice).
+    card.appInactive = false;
+    card.hostForeground = true;
+    card.onForegroundChanged();
+    h.setConnected(true);
+    h.setNextSaveOk(true);
+    card.appInactive = true;
+    card.onForegroundChanged();
+    await settleAsync();
+    card.hostForeground = false;
+    card.onForegroundChanged();
+    await settleAsync();
+    assert.deepEqual(h.saves, [
+      ['chat/bot', id, { first: 'typed-before-timeout' }, false],
+      ['chat/bot', id, { first: 'typed-before-timeout' }, true],
+    ]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
+    view.unmount();
+  }
+
+  // 2. HTML card edited offline -> host reconnects -> immediate direct submit before onOnlineChanged fires -> timeout still backs up immediately because online state is synced around submit.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'html-reconnect-immediate-submit';
+    h.setConnected(false);
+    const htmlEntry = {
+      id,
+      title: 'HTML Form',
+      status: 'waiting',
+      interaction: 'blocking',
+      stateJson: '{}',
+      initialStateJson: '{}',
+      mode: 'html',
+      html: '<html><body></body></html>',
+    };
+    const view = h.mountThread(htmlEntry, { online: false });
+    const card = view.card();
+    card.handleBridgeMessage(JSON.stringify({ type: 'saveState', state: { note: 'offline-edit' } }));
+    t.mock.timers.tick(350);
+    await settleAsync();
+    assert.equal(h.saves.length, 0);
+
+    // Reconnect and immediately submit before onOnlineChanged runs.
+    h.setConnected(true);
+    card.online = true;
+    h.setSubmitImpl(async () => ({ failure: 'Timed out', failureCode: 'timeout' }));
+    card.handleBridgeMessage(JSON.stringify({
+      type: 'submit',
+      action: 'send',
+      state: { note: 'offline-edit-plus' },
+    }));
+    await settleAsync();
+
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.saves, [['chat/bot', id, { note: 'offline-edit-plus' }, true]]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
+    view.unmount();
+  }
+});
+
+test('#2414 round2: late waiting snapshot after terminal status never unlocks GenUiCard', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+
+  const h = terminalSubmitHarness(t);
+  const id = 'terminal-no-regress';
+  const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'v1' })));
+  const card = view.card();
+
+  // Host marks card submitted.
+  const submittedEntry = { ...h.blockingForm(id, JSON.stringify({ first: 'final' })), status: 'submitted' };
+  h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: submittedEntry }] };
+  card.entry = submittedEntry;
+  card.syncFromEntry();
+  assert.equal(card.isLocked(), true);
+  assert.deepEqual(JSON.parse(card.stateJson), { first: 'final' });
+
+  // Late out-of-order waiting packet arrives: card stays locked and retains final state.
+  const staleWaiting = h.blockingForm(id, JSON.stringify({ first: 'v1' }));
+  h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: staleWaiting }] };
+  card.entry = staleWaiting;
+  card.syncFromEntry();
+  assert.equal(card.isLocked(), true);
+  assert.deepEqual(JSON.parse(card.stateJson), { first: 'final' });
+
+  card.writeKey('first', 'attempt-edit');
+  await card.triggerSubmit('submit');
+  assert.deepEqual(JSON.parse(card.stateJson), { first: 'final' });
+  assert.equal(h.submits.length, 0);
+  view.unmount();
 });

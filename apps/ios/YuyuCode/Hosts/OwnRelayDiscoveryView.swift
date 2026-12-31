@@ -257,6 +257,8 @@ struct OwnRelayDiscoveryView: View {
     switch outcome {
     case .listed(let hosts):
       return (Text("\(hosts.count) online"), hosts.isEmpty ? .neutral : .ok)
+    case .companyBlocked:
+      return (Text("Your company hasn’t allowed this relay."), .warn)
     case .keyRefused:
       return (Text("Key refused"), .bad)
     case .unsupported:
@@ -327,6 +329,12 @@ private struct OwnRelayDiscoveryHostListSection: View {
           .labelStyle(TintedLabelStyle())
           .fontWeight(.medium)
         }
+
+      case .companyBlocked:
+        Banner(tone: .warn, icon: .alert) {
+          Text("Your company hasn’t allowed this relay.")
+        }
+        .formBareRow()
 
       case .keyRefused:
         VStack(alignment: .leading, spacing: 10) {

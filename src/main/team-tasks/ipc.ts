@@ -20,6 +20,7 @@ import {
 } from '@shared/teams'
 import { TASK_PERMISSIONS } from '@shared/teams/task-payloads'
 import type { TeamToolConfirmationDecision } from '@shared/team-isolation'
+import { isUsableCidr, isUsableOrigin } from './model-origins'
 import { fail } from './failures'
 import type { TeamRemovals } from './removals'
 import type { TeamTaskRunner } from './runner'
@@ -86,7 +87,7 @@ const priority = oneOf(TEAM_TASK_PRIORITIES)
 
 const project = { teamId: id, projectId: id }
 const ref = { ...project, taskId: id }
-const command = { ...ref, requestId: newId, revision: integer(1) }
+const command = { ...ref, myAccountId: optional(id), requestId: newId, revision: integer(1) }
 
 const permission = oneOf(TASK_PERMISSIONS)
 const content = record<TeamTaskContent>({
@@ -160,7 +161,7 @@ export const TEAM_TASK_INPUTS: {
   presence: record(project),
 
   create: record({
-    ...{ ...project, requestId: newId, content },
+    ...{ ...project, myAccountId: optional(id), requestId: newId, content },
     priority: optional(priority),
     assigneeId: optional(nullable(id)),
     reviewerId: optional(nullable(id)),
@@ -201,7 +202,32 @@ export const TEAM_TASK_INPUTS: {
     decision: oneOf<TeamToolConfirmationDecision>(['allow_once', 'reject_once']),
   }),
   stop: record({ ...ref, attemptId: newId }),
-  inspectWorktree: record(run),
+  copyChanges: record({ ...ref, attemptId: newId, myAccountId: id }),
+  localResult: record({ ...ref, attemptId: newId, myAccountId: id, retrySave: optional(flag) }),
+  modelPolicy: record({
+    teamId: id,
+    myAccountId: id,
+    replace: optional(
+      record({
+        policyVersion: integer(1),
+        modelOrigins: listOf(
+          record({
+            origin: when<string>((value) => isUsableOrigin(value)),
+            cidrs: optional(
+              listOf(
+                when<string>((value) => isUsableCidr(value)),
+                32,
+              ),
+            ),
+          }),
+          32,
+        ),
+      }),
+    ),
+  }),
+  inspectOrigin: record({ teamId: id, myAccountId: id, origin: text(2048, 1) }),
+  recoveryCopies: record({ ...project, myAccountId: id, includeMissing: optional(flag) }),
+  inspectWorktree: record({ ...run, recovery: optional(record({ ...ref, myAccountId: id })) }),
   openWorktree: record(run),
   removeWorktree: record({ ...run, expectedDigest: optional(matching(/^[0-9a-f]{64}$/)) }),
 }
@@ -241,6 +267,11 @@ export function teamTaskCalls(
     ackRemoval: (input) => removals.ackRemoval(input),
     answerConfirmation: (input) => runner.answerConfirmation(input),
     stop: (input) => runner.stop(input),
+    copyChanges: (input) => runner.copyChanges(input),
+    localResult: (input) => runner.localResult(input),
+    modelPolicy: (input) => tasks.modelPolicy(input),
+    inspectOrigin: (input) => tasks.inspectOrigin(input),
+    recoveryCopies: (input) => runner.recoveryCopies(input),
     inspectWorktree: (input) => runner.inspectWorktree(input),
     openWorktree: (input) => runner.openWorktree(input),
     removeWorktree: (input) => runner.removeWorktree(input),

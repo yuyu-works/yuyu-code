@@ -80,7 +80,7 @@ public actor VolcengineAsrClient {
     if let account {
       guard
         account.observeEnd(
-          accountObserver,
+          accountObserver, cloudVoice: true,
           { [weak self] in
             Task { await self?.cancel() }
           })
@@ -105,6 +105,11 @@ public actor VolcengineAsrClient {
     self.delegate = capture
     self.session = urlSession
     self.webSocketTask = ws
+    // The user may have switched servers while the request was being prepared.
+    guard owner?.allowsCloudVoice != false else {
+      await teardown(error: nil)
+      throw CancellationError()
+    }
     ws.resume()
 
     do {
@@ -115,7 +120,7 @@ public actor VolcengineAsrClient {
       throw mapped
     }
 
-    guard !closed, owner?.isCurrent != false else { throw CancellationError() }
+    guard !closed, owner?.allowsCloudVoice != false else { throw CancellationError() }
     onEvent(.connected(logId: capture.logId))
 
     do {
@@ -141,7 +146,7 @@ public actor VolcengineAsrClient {
 
   /// Appends raw 16 kHz mono 16-bit PCM audio and flushes complete 200 ms packets immediately.
   public func appendPcm(_ pcm: Data) async throws {
-    guard !finishedSending, !closed, owner?.isCurrent != false, !pcm.isEmpty else { return }
+    guard !finishedSending, !closed, owner?.allowsCloudVoice != false, !pcm.isEmpty else { return }
     if let terminalError { throw terminalError }
     pcmBuffer.append(pcm)
     while pcmBuffer.count >= chunkByteSize {
@@ -158,7 +163,7 @@ public actor VolcengineAsrClient {
       await teardown(error: nil)
       throw terminalError
     }
-    guard !closed, owner?.isCurrent != false else { throw CancellationError() }
+    guard !closed, owner?.allowsCloudVoice != false else { throw CancellationError() }
 
     if !finishedSending {
       finishedSending = true
@@ -173,7 +178,7 @@ public actor VolcengineAsrClient {
       }
     }
 
-    guard !closed, owner?.isCurrent != false else { throw CancellationError() }
+    guard !closed, owner?.allowsCloudVoice != false else { throw CancellationError() }
     if receivedFinalPackage {
       let result = latestText
       await teardown(error: nil)
@@ -190,7 +195,7 @@ public actor VolcengineAsrClient {
     }
 
     await teardown(error: nil)
-    guard owner?.isCurrent != false else { throw CancellationError() }
+    guard owner?.allowsCloudVoice != false else { throw CancellationError() }
     return finalText
   }
 
@@ -230,7 +235,7 @@ public actor VolcengineAsrClient {
     do {
       let chunks = VolcengineAsrProtocol.splitPcmIntoChunks(pcmAudio)
       for chunk in chunks {
-        guard account?.isCurrent != false else { throw CancellationError() }
+        guard account?.allowsCloudVoice != false else { throw CancellationError() }
         try await client.appendPcm(chunk)
         try await Task.sleep(for: .milliseconds(VolcengineAsrProtocol.chunkDurationMs))
       }
@@ -245,7 +250,7 @@ public actor VolcengineAsrClient {
   // MARK: - Private helpers
 
   private func sendAudioFrame(_ chunk: Data, isLast: Bool) async throws {
-    guard owner?.isCurrent != false else { throw CancellationError() }
+    guard owner?.allowsCloudVoice != false else { throw CancellationError() }
     if let terminalError { throw terminalError }
     guard let ws = webSocketTask else {
       throw VolcengineAsrError(kind: .network, message: "WebSocket is not connected")
@@ -298,7 +303,7 @@ public actor VolcengineAsrClient {
             recordFailure(err)
             return
           }
-          guard owner?.isCurrent != false else { return }
+          guard owner?.allowsCloudVoice != false else { return }
           if !response.text.isEmpty || response.isLastPackage {
             // A final correction may remove all of the provisional words.
             latestText = response.text

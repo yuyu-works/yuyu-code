@@ -13,7 +13,15 @@ import {
   type PairingRelay,
   type PairingState,
 } from '@shared/remote/pairing'
-import type { DirectAddress } from '@shared/remote/protocol'
+import type { AccountAttachResult } from '@shared/remote/host-admin'
+import { mergeHostAliases, type HostPairingFailure, type KnownHost } from '@shared/remote/hosts'
+import {
+  isAccountId,
+  isClientId,
+  type ClosingReason,
+  type DirectAddress,
+  type Welcome,
+} from '@shared/remote/protocol'
 
 const ATTEMPT_BYTES = 16
 
@@ -226,4 +234,59 @@ export class PairingCodes {
     code.answer = null
     this.code = null
   }
+}
+
+/** Account client id and prior-name aliases derived from a host's welcome and previous record. */
+export function welcomeIdentity(
+  welcome: Welcome,
+  previous?: Pick<KnownHost, 'name' | 'displayName' | 'account' | 'clientId' | 'aliases'> | null,
+): { account: string | null; clientId: string | undefined; aliases: string[] | undefined } {
+  const account = welcome.account ?? null
+  const sameAccount = account !== null && previous?.account === account
+  const clientId =
+    account === null
+      ? undefined
+      : (welcome.clientId ?? (sameAccount ? previous?.clientId : undefined))
+  const aliases = mergeHostAliases(welcome.host.name, previous?.aliases, [
+    welcome.host.systemName,
+    previous?.name,
+    welcome.host.name !== previous?.name ? previous?.displayName : undefined,
+  ])
+  return { account, clientId, aliases }
+}
+
+/** Why pairing with a host of the account ended, from the host's closing reason. */
+export function discoveryFailure(reason: ClosingReason | null): HostPairingFailure {
+  switch (reason) {
+    case 'rejected':
+    case 'busy':
+    case 'cooling_down':
+    case 'update_client':
+    case 'update_host':
+    case 'other_account':
+      return reason
+    case 'remote_off':
+    case 'stopping':
+    case 'unavailable':
+      return 'host_offline'
+    default:
+      return 'void'
+  }
+}
+
+/** The daemon reply to an account attachment, or null for a malformed result. */
+export function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { status, accountId, clientId } = value as Record<string, unknown>
+  if (
+    status !== 'attached' &&
+    status !== 'already_signed_in' &&
+    status !== 'other_account' &&
+    status !== 'unsupported'
+  ) {
+    return null
+  }
+  if (accountId !== null && !isAccountId(accountId)) return null
+  if (clientId !== null && !isClientId(clientId)) return null
+  return { status, accountId, clientId }
 }

@@ -509,17 +509,25 @@ extension ToolEntry {
     return .safe
   }
 
+  /// Common gate for shortcuts. Each surface must also check that it shows the whole request.
+  public var allowsQuickApproval: Bool {
+    guard let permission, permissionResult == nil, permission.mustAsk != true,
+      permission.clippedDetails?.isEmpty != false, effectivePermissionRisk != .destructive
+    else { return false }
+    return !AskedSubject(self).isCut
+  }
+
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
   public var isBatchSafePermission: Bool { isBatchSafePermission(folder: nil) }
 
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny:
   /// one whose line in the batch's list says all it allows.
   public func isBatchSafePermission(folder: String? = nil) -> Bool {
-    guard let permission, permissionResult == nil, !asksForAccess else { return false }
+    guard let permission, effectivePermissionRisk == .safe, allowsQuickApproval, !asksForAccess else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
-    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).originalFitsLine else { return false }
+    guard AskedSubject(self, folder: folder).originalFitsLine else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
 
@@ -826,9 +834,12 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public var displayMcpTool: McpTool?
   public var commandPreview: String?
   public var requestId: String
+  public var version: Int?
   public var options: [Option]
   /// Absent on older hosts. An empty list confirms that all details arrived in full.
   public var clippedDetails: [String]?
+  /// User rules require reviewing each request. Older computers omit this flag.
+  public var mustAsk: Bool?
   /// An ask's questions, answered together; `options` then holds the first question's choices for
   /// a client that does not know them.
   public var questions: [PendingQuestion]?
@@ -845,11 +856,12 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public init(
     requestId: String, options: [Option], questions: [PendingQuestion]? = nil, plan: Plan? = nil,
     elicitation: PendingElicitation? = nil, risky: Bool? = nil, risk: PermissionRisk? = nil,
-    reason: String? = nil, clippedDetails: [String]? = nil
+    reason: String? = nil, clippedDetails: [String]? = nil, mustAsk: Bool? = nil
   ) {
     self.requestId = requestId
     self.options = options
     self.clippedDetails = clippedDetails
+    self.mustAsk = mustAsk
     self.questions = questions
     self.plan = plan
     self.elicitation = elicitation
@@ -999,6 +1011,68 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
     }
   }
 
+  /// An MCP server this notice points to, so the notice card can open that server on this session's computer.
+  public struct McpServer: Codable, Hashable, Sendable {
+    public enum Why: String, Codable, Hashable, Sendable {
+      case held
+      case key
+      case signIn = "sign-in"
+      case failed
+      case other
+
+      public init(rawWhy: String?) {
+        switch rawWhy {
+        case "held": self = .held
+        case "key": self = .key
+        case "sign-in": self = .signIn
+        case "failed": self = .failed
+        default: self = .other
+        }
+      }
+
+      public init(from decoder: any Decoder) throws {
+        let raw = try? decoder.singleValueContainer().decode(String.self)
+        self.init(rawWhy: raw)
+      }
+
+      public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(self == .other ? "failed" : rawValue)
+      }
+    }
+
+    public enum Action: Hashable, Sendable {
+      case reviewChanges
+      case fillIn
+      case signIn
+      case openServer
+    }
+
+    public var id: String
+    public var why: Why
+
+    public var action: Action {
+      switch why {
+      case .held: .reviewChanges
+      case .key: .fillIn
+      case .signIn: .signIn
+      case .failed, .other: .openServer
+      }
+    }
+
+    public init(id: String, why: Why) {
+      self.id = id
+      self.why = why
+    }
+
+    static func decodeLenient(from value: JSONValue?) -> McpServer? {
+      guard let obj = value?.objectValue, let rawId = obj["id"]?.stringValue else { return nil }
+      let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return nil }
+      return McpServer(id: trimmed, why: Why(rawWhy: obj["why"]?.stringValue))
+    }
+  }
+
   public var id: String
   public var severity: Severity
   public var title: String
@@ -1018,12 +1092,96 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var restarted: Bool?
   public var runsOn: JSONValue?
   public var backgroundEnded: Bool?
+  public var mcpServer: McpServer?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, severity, title, description, cause, retryTurnId
+    case titleTemplate, descriptionTemplate, routeTemplate, link, detail
+    case configWarning, restarted, runsOn, backgroundEnded, mcpServer
+  }
+
+  public init(
+    id: String,
+    severity: Severity,
+    title: String,
+    description: String? = nil,
+    cause: String? = nil,
+    retryTurnId: String? = nil,
+    titleTemplate: HostMessage? = nil,
+    descriptionTemplate: HostMessage? = nil,
+    routeTemplate: HostMessage? = nil,
+    link: String? = nil,
+    detail: String? = nil,
+    configWarning: JSONValue? = nil,
+    restarted: Bool? = nil,
+    runsOn: JSONValue? = nil,
+    backgroundEnded: Bool? = nil,
+    mcpServer: McpServer? = nil
+  ) {
+    self.id = id
+    self.severity = severity
+    self.title = title
+    self.description = description
+    self.cause = cause
+    self.retryTurnId = retryTurnId
+    self.titleTemplate = titleTemplate
+    self.descriptionTemplate = descriptionTemplate
+    self.routeTemplate = routeTemplate
+    self.link = link
+    self.detail = detail
+    self.configWarning = configWarning
+    self.restarted = restarted
+    self.runsOn = runsOn
+    self.backgroundEnded = backgroundEnded
+    self.mcpServer = mcpServer
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    severity = try c.decode(Severity.self, forKey: .severity)
+    title = try c.decode(String.self, forKey: .title)
+    description = try c.decodeIfPresent(String.self, forKey: .description)
+    cause = try c.decodeIfPresent(String.self, forKey: .cause)
+    retryTurnId = try c.decodeIfPresent(String.self, forKey: .retryTurnId)
+    titleTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .titleTemplate)
+    descriptionTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .descriptionTemplate)
+    routeTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .routeTemplate)
+    link = try c.decodeIfPresent(String.self, forKey: .link)
+    detail = try c.decodeIfPresent(String.self, forKey: .detail)
+    configWarning = try c.decodeIfPresent(JSONValue.self, forKey: .configWarning)
+    restarted = try c.decodeIfPresent(Bool.self, forKey: .restarted)
+    runsOn = try c.decodeIfPresent(JSONValue.self, forKey: .runsOn)
+    backgroundEnded = try c.decodeIfPresent(Bool.self, forKey: .backgroundEnded)
+    mcpServer = McpServer.decodeLenient(from: try? c.decodeIfPresent(JSONValue.self, forKey: .mcpServer))
+  }
 }
 
 public struct CompactionEntry: Codable, Hashable, Sendable {
   public var id: String
   public var status: String
   public var summary: String
+  /// What initiated compaction: `"idle"`, `"threshold"`, `"user"`, or nil when omitted/older host.
+  public var trigger: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, status, summary, trigger
+  }
+
+  public init(id: String, status: String, summary: String, trigger: String? = nil) {
+    self.id = id
+    self.status = status
+    self.summary = summary
+    self.trigger = trigger
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    status = try c.decode(String.self, forKey: .status)
+    summary = try c.decode(String.self, forKey: .summary)
+    trigger = (try? c.decodeIfPresent(String.self, forKey: .trigger)) ?? nil
+  }
 }
 
 public struct TurnEndEntry: Codable, Hashable, Sendable {
@@ -1205,6 +1363,36 @@ public struct TakeoverEntry: Codable, Hashable, Sendable {
   public var carried: String?
   /// It was asked to summarize the earlier conversation before carrying on.
   public var summarize: Bool?
+  /// Structured details for an automatic quota-limit takeover; nil for manual handoffs.
+  public var atLimit: AtLimitTakeoverDetails?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, agentId, turns, omitted, carried, summarize, atLimit
+  }
+
+  public init(
+    id: String, agentId: String, turns: Int, omitted: Int? = nil, carried: String? = nil,
+    summarize: Bool? = nil, atLimit: AtLimitTakeoverDetails? = nil
+  ) {
+    self.id = id
+    self.agentId = agentId
+    self.turns = turns
+    self.omitted = omitted
+    self.carried = carried
+    self.summarize = summarize
+    self.atLimit = atLimit
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    turns = try c.decode(Int.self, forKey: .turns)
+    omitted = try c.decodeIfPresent(Int.self, forKey: .omitted)
+    carried = try c.decodeIfPresent(String.self, forKey: .carried)
+    summarize = try c.decodeIfPresent(Bool.self, forKey: .summarize)
+    atLimit = try? c.decodeIfPresent(AtLimitTakeoverDetails.self, forKey: .atLimit)
+  }
 }
 
 /// A message another session sent to this one: a sub-agent's instructions from its parent.

@@ -9,6 +9,7 @@
 
 import {
   allBotChats,
+  archivedChatCount,
   botChannelTitle,
   botMemoryScope,
   botRequestAwaitsDeliveryAction,
@@ -1179,12 +1180,16 @@ export struct BotArchivedChatsView {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -1205,15 +1210,19 @@ export struct BotArchivedChatsView {
             .placeholderColor(this.palette.faint)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
-            .height(34)
+            .constraintSize({ minHeight: 38 })
             .padding(0)
             .onChange((val: string): void => { this.query = val; });
           if (this.query.length > 0) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+              YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+                .accessibilityLevel('no-hide-descendants');
             }
-            .width(24)
-            .height(24)
+            .width(28)
+            .height(28)
+            .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang).close)
             .onClick((): void => { this.query = ''; });
           }
         }
@@ -1362,7 +1371,7 @@ export struct BotChatSwitcherSheet {
   }
 
   private archivedCount(): number {
-    return allBotChats(this.bot).filter((c: BotChat): boolean => c.archived).length;
+    return archivedChatCount(this.bot);
   }
 
   private currentChat(): BotChat | undefined {
@@ -1499,12 +1508,16 @@ export struct BotChatSwitcherSheet {
           .alignItems(HorizontalAlign.Start);
 
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -1773,13 +1786,17 @@ export struct BotColumnSheet {
         // Top row: Settings gear + title + Close
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'settings', iconSize: 16, tint: this.palette.ink });
+            YuyuIcon({ icon: 'settings', iconSize: 16, tint: this.palette.ink })
+              .accessibilityLevel('no-hide-descendants');
           }
           .width(32)
           .height(32)
           .borderRadius(16)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).botSettings)
           .onClick((): void => {
             this.onDismiss();
             this.onOpenSettings('brain');
@@ -1793,13 +1810,17 @@ export struct BotColumnSheet {
             .layoutWeight(1);
 
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
           .width(32)
           .height(32)
           .borderRadius(16)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')

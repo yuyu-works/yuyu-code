@@ -13,6 +13,96 @@ afterEach(() => {
 })
 
 describe('RelayHost auth refusal and resume recovery', () => {
+  it('renews in place if a grant rotates before the relay answers ready', async () => {
+    const relays = new FakeRelays()
+    relays.accounts.set('first', 'account-1')
+    relays.accounts.set('next', 'account-1')
+    const key = await importRelayKey(await newRelaySeed())
+    const host = new RelayHost({
+      main: MAIN,
+      id: await relayHostId(key.publicKey),
+      key,
+      openSocket: (url) => {
+        const socket = relays.openSocket(url)
+        const send = socket.send.bind(socket)
+        socket.send = (data) => {
+          send(data)
+          if (String(data).includes('"sign-in"')) host.setToken('next')
+        }
+        return socket
+      },
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      log,
+    })
+    cleanups.push(() => host.stop())
+    host.start()
+    host.setToken('first')
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    expect(relays.relay(MAIN).sockets).toHaveLength(1)
+    expect(relays.relay(MAIN).sockets[0]?.sent).toContain(
+      JSON.stringify({ type: 'token', token: 'next' }),
+    )
+  })
+
+  it('uses the latest credential after signing a pending challenge', async () => {
+    const relays = new FakeRelays()
+    relays.accounts.set('fresh', 'account-1')
+    const key = await importRelayKey(await newRelaySeed())
+    const host = new RelayHost({
+      main: MAIN,
+      id: await relayHostId(key.publicKey),
+      key: {
+        ...key,
+        sign: (data) => {
+          host.setToken('fresh')
+          return key.sign(data)
+        },
+      },
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      log,
+    })
+    cleanups.push(() => host.stop())
+    host.start()
+    host.setToken('previous')
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    expect(relays.relay(MAIN).sockets).toHaveLength(1)
+    expect(relays.relay(MAIN).sockets[0]?.sent.join('')).not.toContain('previous')
+  })
+
+  it('does not attribute a closing socket refusal to its unsent replacement', async () => {
+    const relays = new FakeRelays()
+    relays.accounts.set('first', 'account-1')
+    relays.accounts.set('next', 'account-1')
+    const key = await importRelayKey(await newRelaySeed())
+    const unauthorized: string[] = []
+    const host = new RelayHost({
+      main: MAIN,
+      id: await relayHostId(key.publicKey),
+      key,
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      unauthorized: (_, token) => unauthorized.push(token),
+      log,
+    })
+    cleanups.push(() => host.stop())
+    host.start()
+    host.setToken('first')
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    const socket = relays.relay(MAIN).sockets[0]!
+    socket.readyState = socket.CLOSING
+    host.setToken('next')
+    socket.closed(4401)
+    await expect.poll(() => unauthorized).toEqual(['first'])
+    expect(socket.sent.join('')).not.toContain('next')
+  })
+
   it('reports unauthorized (4401) and reconnects immediately when a fresh token is supplied', async () => {
     const relays = new FakeRelays()
     const key = await importRelayKey(await newRelaySeed())
@@ -47,7 +137,7 @@ describe('RelayHost auth refusal and resume recovery', () => {
     expect(relays.relay(MAIN).hosts.has(id)).toBe(true)
   })
 
-  it('immediately retries without reporting unauthorized when a newer token arrived while 4401 was in flight', async () => {
+  it('reports only the sent token and immediately retries a late 4401', async () => {
     const relays = new FakeRelays()
     relays.accounts.set('fresh-token', 'account-1')
     const key = await importRelayKey(await newRelaySeed())
@@ -90,7 +180,7 @@ describe('RelayHost auth refusal and resume recovery', () => {
     host.setToken('stale-token')
 
     await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
-    expect(unauthorized).toEqual([])
+    expect(unauthorized).toEqual(['stale-token'])
     expect(connected).toEqual([true])
   })
 

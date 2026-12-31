@@ -55,6 +55,13 @@ extension View {
     modifier(DrawerPresenter(shown: isPresented, drawer: content))
   }
 
+  /// Run before the closing animation, including when the user pulls the drawer down.
+  func drawer<C: View>(
+    isPresented: Binding<Bool>, willDismiss: @escaping @MainActor () -> Void, @ViewBuilder content: @escaping () -> C
+  ) -> some View {
+    modifier(DrawerPresenter(shown: isPresented, willDismiss: willDismiss, drawer: content))
+  }
+
   /// Opens a drawer for the item set.
   func drawer<Item: Identifiable, C: View>(item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> C)
     -> some View
@@ -66,9 +73,23 @@ extension View {
   /// whether it stands at its tall height; `dragLocked` pauses the sheet's pull gesture while a
   /// row inside it is being dragged to reorder.
   func drawerHeight(
-    _ height: DrawerHeight, pulledUp: Binding<Bool>? = nil, dragLocked: Bool = false, fill: Color = Palette.desk
+    _ height: DrawerHeight, pulledUp: Binding<Bool>? = nil, dragLocked: Bool = false, fill: Color = Palette.desk,
+    cornerRadius: CGFloat = 38, handleTop: CGFloat = 5
   ) -> some View {
-    modifier(DrawerBody(size: height, given: pulledUp, dragLocked: dragLocked, fill: fill))
+    modifier(DrawerBody(size: height, given: pulledUp, dragLocked: dragLocked, fill: fill,
+      cornerRadius: cornerRadius, handleTop: handleTop))
+  }
+
+  /// Blocks tapping outside, pressing Escape, or pulling down to dismiss a custom `.drawer(...)`.
+  func drawerDismissDisabled(_ disabled: Bool = true) -> some View {
+    preference(key: DrawerDismissDisabledKey.self, value: disabled)
+  }
+}
+
+private nonisolated struct DrawerDismissDisabledKey: PreferenceKey {
+  static let defaultValue = false
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
   }
 }
 
@@ -86,6 +107,7 @@ private struct ItemDrawerPresenter<Item: Identifiable, C: View>: ViewModifier {
 
 private struct DrawerPresenter<C: View>: ViewModifier {
   @Binding var shown: Bool
+  var willDismiss: (@MainActor () -> Void)? = nil
   @ViewBuilder let drawer: () -> C
   @Environment(\.inSplitLayout) private var inSplitLayout
   @State private var source = CGRect.zero
@@ -98,7 +120,7 @@ private struct DrawerPresenter<C: View>: ViewModifier {
         if inSplitLayout { source = frame }
       }
       .fullScreenCover(isPresented: $shown) {
-        DrawerStage(shown: $shown, source: inSplitLayout ? source : nil, content: drawer)
+        DrawerStage(shown: $shown, source: inSplitLayout ? source : nil, willDismiss: willDismiss, content: drawer)
           .presentationBackground(.clear)
       }
       .transaction(value: shown) { $0.disablesAnimations = true }
@@ -109,9 +131,11 @@ private struct DrawerStage<C: View>: View {
   @Binding var shown: Bool
   /// The control a card hangs from; nil for a drawer.
   let source: CGRect?
+  let willDismiss: (@MainActor () -> Void)?
   @ViewBuilder let content: () -> C
   @State private var out = false
   @State private var leaving = false
+  @State private var dismissLocked = false
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var still
 
@@ -161,6 +185,7 @@ private struct DrawerStage<C: View>: View {
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape, away)
     .tint(Palette.control)
+    .onPreferenceChange(DrawerDismissDisabledKey.self) { dismissLocked = $0 }
     .onAppear {
       withAnimation(still ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0.12)) { out = true }
     }
@@ -172,8 +197,9 @@ private struct DrawerStage<C: View>: View {
   }
 
   private func away() {
-    guard !leaving else { return }
+    guard !leaving, !dismissLocked else { return }
     leaving = true
+    willDismiss?()
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     withAnimation(.spring(duration: 0.32, bounce: 0)) {
       out = false
@@ -212,6 +238,8 @@ private struct DrawerBody: ViewModifier {
   let given: Binding<Bool>?
   let dragLocked: Bool
   let fill: Color
+  let cornerRadius: CGFloat
+  let handleTop: CGFloat
   @Environment(\.putAway) private var putAway
   @Environment(\.drawerStage) private var stage
   @Environment(\.colorScheme) private var scheme
@@ -240,7 +268,7 @@ private struct DrawerBody: ViewModifier {
   }
 
   func body(content: Content) -> some View {
-    let radius: CGFloat = stage.card ? 30 : 38
+    let radius: CGFloat = stage.card ? 30 : cornerRadius
     let shape = UnevenRoundedRectangle(
       topLeadingRadius: radius, bottomLeadingRadius: stage.card ? radius : 0,
       bottomTrailingRadius: stage.card ? radius : 0, topTrailingRadius: radius, style: .continuous)
@@ -250,7 +278,7 @@ private struct DrawerBody: ViewModifier {
       .background(fill)
       .overlay(alignment: .top) {
         if !stage.card {
-          DrawerHandle().frame(width: 36, height: 5).padding(.top, 5)
+          DrawerHandle().frame(width: 36, height: 5).padding(.top, handleTop)
             .allowsHitTesting(false)
         }
       }
@@ -599,8 +627,15 @@ private struct DrawerDragBridge: UIViewRepresentable {
 /// usually a `DrawerBarGroup`.
 struct DrawerBar<Trail: View>: View {
   let title: Text
-  @ViewBuilder var trail: Trail
+  let canClose: Bool
+  let trail: Trail
   @Environment(\.putAway) private var putAway
+
+  init(title: Text, canClose: Bool = true, @ViewBuilder trail: () -> Trail) {
+    self.title = title
+    self.canClose = canClose
+    self.trail = trail()
+  }
 
   var body: some View {
     ZStack {
@@ -608,7 +643,11 @@ struct DrawerBar<Trail: View>: View {
         .lineLimit(1).padding(.horizontal, 96)
         .accessibilityAddTraits(.isHeader)
       HStack(spacing: 8) {
-        GlassButton(.close, label: "Close", action: putAway)
+        GlassButton(.close, label: "Close") {
+          if canClose { putAway() }
+        }
+        .disabled(!canClose)
+        .opacity(canClose ? 1 : 0.4)
         Spacer(minLength: 0)
         trail
       }
@@ -620,8 +659,8 @@ struct DrawerBar<Trail: View>: View {
 }
 
 extension DrawerBar where Trail == EmptyView {
-  init(title: Text) {
-    self.init(title: title) { EmptyView() }
+  init(title: Text, canClose: Bool = true) {
+    self.init(title: title, canClose: canClose) { EmptyView() }
   }
 }
 

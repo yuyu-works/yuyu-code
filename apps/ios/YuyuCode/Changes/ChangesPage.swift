@@ -197,6 +197,34 @@ struct ChangesPage: View {
     )
     .padding(.horizontal, 16)
     .padding(.top, 6)
+    if let refreshFailure = model.refreshFailure {
+      Banner(tone: .warn, icon: .alert) {
+        HStack(alignment: .center, spacing: 10) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: refreshFailureTitle(refreshFailure.action))
+              .fontWeight(.medium)
+              .foregroundStyle(Palette.ink)
+            Text(verbatim: refreshFailure.message)
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink2)
+          }
+          Spacer(minLength: 8)
+          Button {
+            Task { await model.retryRefresh() }
+          } label: {
+            if model.refreshing {
+              ProgressView().controlSize(.mini)
+            } else {
+              Text("Try again")
+            }
+          }
+          .buttonStyle(.secondary(.small))
+          .disabled(model.refreshing || model.offline)
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 10)
+    }
     files(status)
     if let pr = model.pullRequest {
       SectionTitle(text: Text("Pull request"), count: nil) {
@@ -334,6 +362,18 @@ struct ChangesPage: View {
     let name = repoName.trimmingCharacters(in: .whitespaces)
     guard !name.isEmpty else { return }
     Task { await model.publishRepository(name: name, isPublic: isPublic) }
+  }
+
+  private func refreshFailureTitle(_ action: GitMove?) -> String {
+    switch action {
+    case .commit: String(localized: "Committed, but couldn't refresh changes")
+    case .push: String(localized: "Pushed, but couldn't refresh changes")
+    case .pull: String(localized: "Pulled, but couldn't refresh changes")
+    case .publish: String(localized: "Published, but couldn't refresh changes")
+    case .discard: String(localized: "Discarded, but couldn't refresh changes")
+    case .switchBranch: String(localized: "Switched branch, but couldn't refresh changes")
+    case .fetch, nil: String(localized: "Couldn't refresh changes")
+    }
   }
 }
 

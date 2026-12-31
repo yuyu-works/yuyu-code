@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   AgentsApi,
@@ -16,6 +16,7 @@ import type {
   BotWorkRequestEntry,
   DecisionEntry,
   PendingPermission,
+  ProjectMcpEntry,
   SessionSnapshot,
   SshExecEntry,
   SshExecPhase,
@@ -25,19 +26,28 @@ import type {
 } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ChatWaitingRow } from '@renderer/features/bots/bot-task-rows'
-import { entryToInboxItem, type InboxRequestItem } from '@renderer/features/overview/inbox-model'
+import { botTaskLists, botTodayCount } from '@renderer/features/bots/bot-tasks'
+import {
+  entryToInboxItem,
+  isEntryWaiting,
+  type InboxRequestItem,
+} from '@renderer/features/inbox/requests-model'
 import {
   inboxHostOpened,
-  isCurrentBatchRequest,
+  isCurrentRequest,
   observeInboxSessionSummary,
   resetInboxRequestsStore,
   useInboxRequests,
   useInboxRequestsStore,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
+import OverviewPage from '@renderer/features/overview/overview-page'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { BotList } from '@renderer/features/sidebar/bot-group'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
-import { flushFrame } from '@renderer/stores/frame-batch'
+import { useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { flushFrame } from '@renderer/stores/frame-batch'
 import {
   focusSession,
   forgetSession,
@@ -46,6 +56,7 @@ import {
   rewatchAll,
   useThreadsStore,
 } from '@renderer/stores/threads'
+import { openOverview, useViewStore } from '@renderer/stores/view'
 import { resetSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -370,6 +381,98 @@ function renderRow({
 }
 
 describe('ChatWaitingRow', () => {
+  it('opens the waiting Bot chat from both the sidebar and Overview', async () => {
+    await settle()
+    const summary = makeSummary({ title: 'Release thread', updatedAt: Date.now() })
+    useSessionsStore.getState().setAll([summary])
+    const { chatShown, byId } = useBotsStore.getState()
+    const { expandedBots } = useViewStore.getState()
+    const other = { ...makeChat('Planning'), id: 'other', kind: 'user' as const, sessionId: null }
+    useBotsStore.setState({
+      byId: { [BOT_ID]: { ...byId[BOT_ID]!, chats: [makeChat(), other] } },
+      chatShown: { [BOT_ID]: other.id },
+    })
+    useViewStore.setState({ expandedBots: { [BOT_ID]: true } })
+    useOverviewUiStore.getState().resetForTests()
+    openOverview()
+    installRequestsMock(async () => ({
+      entries: [questionEntry('release', 'Publish the release?')],
+      askedAt: { release: Date.now() },
+      suggestions: [],
+    }))
+    const expectChat = () => {
+      expect(useViewStore.getState().main).toMatchObject({ kind: 'bot', botId: BOT_ID })
+      expect(useBotsStore.getState().chatShown[BOT_ID]).toBe('main')
+    }
+    try {
+      const sidebar = render(
+        <TooltipProvider>
+          <BotList hostId={null} away={false} />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      const row = sidebar.container.querySelector(
+        '.kettu-bot-subchat[data-row-title="Release thread"]',
+      )!
+      expect(row.querySelector('[data-status="waiting"]')).toBeTruthy()
+      fireEvent.click(row)
+      await settle()
+      expectChat()
+      sidebar.unmount()
+
+      useBotsStore.getState().showChat(BOT_ID, other.id)
+      openOverview()
+      const overview = render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      const item = overview.container.querySelector('[data-overview-row="session:bot-main"]')!
+      expect(item.querySelector('[data-s="wait"]')).toBeTruthy()
+      expect(item.textContent).toContain('Release Bot')
+      const tag = item.querySelector('.k-ov-tag')
+      expect(tag?.textContent?.trim()).toBeTruthy()
+      expect(tag?.querySelector('.k-ov-dot')).toBeNull()
+      fireEvent.click(item)
+      await settle()
+      fireEvent.click(overview.container.querySelector('.k-ov-pane__open')!)
+      await settle()
+      expectChat()
+    } finally {
+      cleanup()
+      useBotsStore.setState({ chatShown, byId })
+      useViewStore.setState({ expandedBots })
+      useOverviewUiStore.getState().resetForTests()
+    }
+  })
+
+  it('leaves cancelled Bot work out of the count for today, as its list does', () => {
+    const now = new Date(2026, 11, 23, 15).getTime()
+    function request(id: string, overrides: Partial<BotRequest>): BotRequest {
+      return {
+        id,
+        botId: BOT_ID,
+        title: id,
+        status: 'running',
+        createdAt: now - 60_000,
+        updatedAt: now,
+        startedAt: now - 50_000,
+        endedAt: null,
+        archivedAt: null,
+        ...overrides,
+      } as BotRequest
+    }
+    const requests = [
+      request('works', {}),
+      request('done', { status: 'delivered', endedAt: now }),
+      request('cancelled', { status: 'cancelled', endedAt: now }),
+    ]
+    expect(botTodayCount(botTaskLists(requests, now), now)).toBe(2)
+  })
+
   it('shows the waiting question or command approval in English', async () => {
     const fullQuestion = 'Should we cut v0.2.15 now? Release notes are ready.'
     installRequestsMock(async () => ({
@@ -556,6 +659,28 @@ describe('ChatWaitingRow', () => {
       'Should we notify the release channel?',
     )
     expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+
+    const { chatShown } = useBotsStore.getState()
+    const { target } = useRevealStore.getState()
+    try {
+      act(() => {
+        useBotsStore.getState().showChat(BOT_ID, 'other')
+        useRevealStore.setState({ target: null })
+      })
+      fireEvent.click(view.container.querySelector('.kbp-ask__acts button')!)
+      expect(useBotsStore.getState().chatShown[BOT_ID]).toBe('main')
+      const shown = { sessionId: SESSION_ID, entryId: 'direct-q-1' }
+      expect(useRevealStore.getState().target).toMatchObject(shown)
+
+      act(() => useRevealStore.setState({ target: null }))
+      fireEvent.keyDown(view.container.querySelector('.kbp-ask')!, { key: 'Enter' })
+      expect(useRevealStore.getState().target).toMatchObject(shown)
+    } finally {
+      act(() => {
+        useBotsStore.setState({ chatShown })
+        useRevealStore.setState({ target })
+      })
+    }
   })
 
   it('falls back to the chat title while loading, offline, or when reading fails', async () => {
@@ -809,7 +934,7 @@ describe('ChatWaitingRow', () => {
 
     let latest: InboxRequestItem[] = []
     function InboxProbe() {
-      latest = useInboxRequests([], 'en')
+      latest = useInboxRequests('en')
       return null
     }
 
@@ -869,7 +994,7 @@ describe('ChatWaitingRow', () => {
 
     let latest: InboxRequestItem[] = []
     function InboxProbe() {
-      latest = useInboxRequests([], 'en')
+      latest = useInboxRequests('en')
       return null
     }
 
@@ -983,7 +1108,7 @@ describe('ChatWaitingRow', () => {
       summary: SessionSummary
       waitingCount: number
     }) {
-      latest = useInboxRequests([], 'en')
+      latest = useInboxRequests('en')
       return renderRow({ summary, waitingCount })
     }
 
@@ -1137,7 +1262,7 @@ describe('ChatWaitingRow', () => {
 
     let latest: InboxRequestItem[] = []
     function InboxProbe() {
-      latest = useInboxRequests([], 'en')
+      latest = useInboxRequests('en')
       return null
     }
     render(<InboxProbe />, guard.rootOptions)
@@ -1200,7 +1325,7 @@ describe('ChatWaitingRow', () => {
 
     let latest: InboxRequestItem[] = []
     function InboxProbe() {
-      latest = useInboxRequests([], 'en')
+      latest = useInboxRequests('en')
       return null
     }
 
@@ -1231,7 +1356,7 @@ describe('ChatWaitingRow', () => {
     let renders = 0
     function InboxProbe() {
       renders++
-      useInboxRequests([], 'en')
+      useInboxRequests('en')
       return null
     }
 
@@ -1273,7 +1398,7 @@ describe('ChatWaitingRow', () => {
 
     let latest: InboxRequestItem[] = []
     function InboxProbe() {
-      latest = useInboxRequests([], 'en')
+      latest = useInboxRequests('en')
       return null
     }
 
@@ -1301,7 +1426,7 @@ describe('ChatWaitingRow', () => {
 
     let latest: InboxRequestItem[] = []
     function InboxProbe() {
-      latest = useInboxRequests([], 'en')
+      latest = useInboxRequests('en')
       return null
     }
 
@@ -1327,7 +1452,7 @@ describe('ChatWaitingRow', () => {
     })
   })
 
-  it('isCurrentBatchRequest rejects stale replica-only cards once host requests load cleanly', () => {
+  it('isCurrentRequest rejects stale replica-only cards once host requests load cleanly', () => {
     const readTool: ToolEntry = {
       kind: 'tool',
       id: 'tool-read-1',
@@ -1340,8 +1465,9 @@ describe('ChatWaitingRow', () => {
       permissionResult: null,
     }
     const summary = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summary])
     const item = entryToInboxItem(readTool, summary, 2_000)!
-    expect(item.batchOptions).not.toBeNull()
+    expect(item.entry).toMatchObject({ kind: 'tool', permission: readTool.permission })
 
     setReplicaEntries([readTool])
     useThreadsStore.setState((s) => ({
@@ -1361,7 +1487,7 @@ describe('ChatWaitingRow', () => {
         },
       },
     })
-    expect(isCurrentBatchRequest(item)).toBe(false)
+    expect(isCurrentRequest(item)).toBe(false)
 
     // When sessions.requests failed, batch recheck falls back to the replica just like Overview.
     useInboxRequestsStore.setState({
@@ -1378,7 +1504,7 @@ describe('ChatWaitingRow', () => {
         },
       },
     })
-    expect(isCurrentBatchRequest(item)).toBe(true)
+    expect(isCurrentRequest(item)).toBe(true)
 
     // Once the replica is fresh, a live replica-only card is eligible again.
     setReplicaEntries([readTool])
@@ -1396,7 +1522,7 @@ describe('ChatWaitingRow', () => {
         },
       },
     })
-    expect(isCurrentBatchRequest(item)).toBe(true)
+    expect(isCurrentRequest(item)).toBe(true)
   })
 
   it('keeps replica stale when receiveSnapshot overflows until the follow-up snapshot lands', async () => {
@@ -1584,7 +1710,7 @@ describe('ChatWaitingRow', () => {
 
       const summaryBefore = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
       const w1Item = entryToInboxItem(w1, summaryBefore, 1_000)!
-      expect(w1Item.batchOptions).not.toBeNull()
+      expect(w1Item.entry).toMatchObject({ kind: 'tool', permission: w1.permission })
 
       useSessionsStore.getState().setAll([summaryBefore])
       await settle()
@@ -1599,7 +1725,7 @@ describe('ChatWaitingRow', () => {
         summary: SessionSummary
         waitingCount: number
       }) {
-        latest = useInboxRequests([], 'en')
+        latest = useInboxRequests('en')
         return renderRow({ summary, waitingCount })
       }
 
@@ -1657,7 +1783,7 @@ describe('ChatWaitingRow', () => {
       ])
       expect(view.container.querySelector('.kbp-it__t')?.textContent).toBe('Choose rollout window')
       expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
-      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+      expect(isCurrentRequest(w1Item)).toBe(false)
 
       // A brand-new real-time card arriving while W1 is still unverified shows immediately.
       act(() => {
@@ -1675,7 +1801,7 @@ describe('ChatWaitingRow', () => {
         'w3',
         'w2',
       ])
-      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+      expect(isCurrentRequest(w1Item)).toBe(false)
 
       // Boundary reread resolves first; W1 stays hidden until its own reread finishes.
       await act(async () => {
@@ -1689,7 +1815,7 @@ describe('ChatWaitingRow', () => {
         'w3',
         'w2',
       ])
-      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+      expect(isCurrentRequest(w1Item)).toBe(false)
 
       // Once W1's reread confirms W1 is still waiting on the host, it reappears and is batchable.
       await act(async () => {
@@ -1702,7 +1828,98 @@ describe('ChatWaitingRow', () => {
         'w3',
         'w2',
       ])
-      expect(isCurrentBatchRequest(w1Item)).toBe(true)
+      expect(isCurrentRequest(w1Item)).toBe(true)
     })
   }
+})
+
+describe('Inbox request titles', () => {
+  it('excludes notices and completed project setup cards', () => {
+    const entry: ProjectMcpEntry = {
+      kind: 'project_mcp',
+      id: 'pmcp-1',
+      servers: [{ name: 'local-tool', target: 'npx tool' }],
+      decision: null,
+      after: null,
+    }
+    const notice: ProjectMcpEntry = { ...entry, notice: true }
+    const summary = makeSummary()
+    expect(isEntryWaiting(notice)).toBe(false)
+    expect(entryToInboxItem(notice, summary, 1)).toBeNull()
+    expect(isEntryWaiting(entry)).toBe(true)
+    expect(entryToInboxItem(entry, summary, 1)?.entryId).toBe(entry.id)
+    expect(isEntryWaiting({ ...entry, decision: 'skip' })).toBe(false)
+  })
+
+  it('keeps JSON parameters out of execute and delete titles', () => {
+    const tool = (kind: ToolKind, title: string, rawInput: string) =>
+      entryToInboxItem(toolApprovalEntry('tool', kind, title, rawInput), makeSummary(), 1)
+    const secret = '{"secret":"top-secret"}'
+    const execute = tool('execute', 'Run vault_lookup', secret)
+    expect(execute?.title).toBe('vault_lookup')
+    expect(execute?.title).not.toContain('top-secret')
+    expect(execute?.monoTitle).toBe(false)
+    const labeled = tool(
+      'execute',
+      'Run vault_lookup',
+      '{"secret":"top-secret","toolSummary":"Check signing key"}',
+    )
+    expect(labeled?.title).toBe('Check signing key')
+    expect(labeled?.title).not.toContain('top-secret')
+    const deleted = tool('delete', 'delete_credential', secret)
+    expect(deleted?.title).toBe('delete_credential')
+    expect(deleted?.title).not.toContain('top-secret')
+    const command = tool('execute', 'Bash', 'pnpm test')
+    expect(command?.title).toBe('pnpm test')
+    expect(command?.monoTitle).toBe(true)
+  })
+
+  it('uses the built-in display names in session and delegated request titles', () => {
+    const summary = makeSummary()
+    const title = (entry: ToolEntry | BotWorkRequestEntry) =>
+      entryToInboxItem(entry, summary, 1)?.title
+    const mixed = title(
+      toolApprovalEntry('mixed', 'other', 'kettu.a_tool_added_later, github.search_issues'),
+    )
+    expect(mixed).toContain('a_tool_added_later')
+    expect(mixed).toContain('github: search_issues')
+    expect(mixed).not.toMatch(/kettu/i)
+    const mcp = toolApprovalEntry('mcp', 'execute', 'mcp__kettu__browser_click', '{"ref":"e1"}')
+    expect(title(mcp)).not.toMatch(/kettu/i)
+
+    const toolName = 'kettu: read_kettu_guide'
+    for (const entry of [
+      toolApprovalEntry('tool', 'other', toolName),
+      { ...escalatedWorkEntry('work', ''), toolKind: 'other' as const, toolTitle: toolName },
+    ]) {
+      const serverTitle = (server: string) =>
+        title({
+          ...entry,
+          permission: {
+            ...permission('elicit'),
+            elicitation: { kind: 'form', server, message: '', fields: [] },
+          },
+        })
+      expect(serverTitle('kettu')).not.toMatch(/kettu/i)
+      expect(serverTitle('kettu-fork')).toContain('kettu-fork')
+      const question = title({
+        ...entry,
+        permission: {
+          ...permission('q'),
+          questions: [
+            {
+              header: '',
+              question: '',
+              multiSelect: false,
+              options: [],
+              allowsText: false,
+              secret: false,
+            },
+          ],
+        },
+      })
+      expect(question).toContain('read_guide')
+      expect(question).not.toMatch(/kettu/i)
+    }
+  })
 })

@@ -237,6 +237,7 @@ struct AccountPairingAlert {
     case .updateHost: Text("Update Kettu on \(name) to pair with this \(model).")
     case .notSaved: Text("This \(model) couldn't save the pairing.")
     case .otherAccount: Text("Sign in with that account to use it.")
+    case .companyBlocked: Text("Your company hasn’t allowed this relay.")
     case .wrongAccount, .hostOffline, .unreachable:
       if let origin = ownRelayOrigin {
         Text(

@@ -1,7 +1,7 @@
 // Sends a run's result to the chat its owner picked, and notes on the run's record what became of
 // it. The notice of the run goes out either way.
 
-import type { RunDelivery } from '@shared/routine-delivery'
+import { sameRoutineChat, type RunDelivery } from '@shared/routine-delivery'
 import type { Routine, RoutineRun } from '@shared/routines'
 import type { LogFn } from '../storage'
 import type { RoutineCalls } from './calls'
@@ -21,12 +21,21 @@ export async function deliverRun(
   routine: Routine,
   run: RoutineRun,
   text: string,
+  started: Routine = routine,
 ): Promise<RoutineRun | null> {
   const { deliverTo } = routine
   const missed = run.status === 'failed' || run.status === 'timed_out'
   // One that never got a session is told all the same: nothing else in the chat would say so.
   const told = missed || (run.status === 'succeeded' && run.sessionId !== null)
   if (!deliverTo || !bots?.deliverResult || !told) return null
+  if (
+    started.botId !== routine.botId ||
+    !started.deliverTo ||
+    started.deliverTo.direct !== deliverTo.direct ||
+    !sameRoutineChat(started.deliverTo, deliverTo)
+  ) {
+    return null
+  }
   const { direct, channelTitle, chatTitle } = deliverTo
   let delivery: RunDelivery
   try {

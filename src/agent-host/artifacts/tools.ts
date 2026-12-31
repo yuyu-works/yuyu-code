@@ -53,6 +53,7 @@ import {
 import { CLI_AGENTS_DEFAULT_LABEL, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { isExternalStarter } from '@shared/external-mcp'
 import { pluginOfStarter } from '@shared/plugin-caller'
+import { compatibleWorkbookText } from '@shared/artifact-sheet'
 import {
   ARTIFACT_TYPES,
   type ArtifactTypeInfo,
@@ -1538,6 +1539,20 @@ export class ArtifactTools {
     if (canvas) {
       sizes.set(CANVAS_FILE, canvas.length)
       changed.set(CANVAS_FILE, canvas)
+    }
+    if (type?.name === 'sheet') {
+      const path = CONTENT_ENTRIES.sheet
+      const bytes = changed.get(path)
+      const text = bytes && utf8(bytes)
+      if (text) {
+        const stored = compatibleWorkbookText(text)
+        if (stored !== text) {
+          const data = Buffer.from(stored)
+          if (data.length > DISK_FILE_BYTES) throw tooLarge(path, data.length, DISK_FILE_BYTES)
+          sizes.set(path, data.length)
+          changed.set(path, data)
+        }
+      }
     }
     if (!type && !sizes.has(ARTIFACT_ENTRY) && !sizes.has(CANVAS_FILE)) {
       throw invalid(

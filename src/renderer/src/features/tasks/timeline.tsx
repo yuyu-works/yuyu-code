@@ -7,6 +7,7 @@ import { displayWorkflowToolName } from '@shared/yuyu/tool-labels'
 import { isBackArrow, type RoundView, type TaskView } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -43,6 +44,7 @@ export function RoundCard({ view, round }: { view: TaskView; round: RoundView })
   const now = useNow()
   const hostId = round.hostId ?? hostOfPath(view.projectPath)
   const models = useModelText(hostId, round.by)
+  const line = useModelLine()
   const name = stepTitle(view.workflow, round.stepId)
   const several = view.rounds.filter((r) => r.stepId === round.stepId).length > 1
   const title = several ? t('timeline.round', { step: name, n: round.n }) : name
@@ -56,7 +58,7 @@ export function RoundCard({ view, round }: { view: TaskView; round: RoundView })
     round.startedAt !== null ? runningFor((round.endedAt ?? now) - round.startedAt) : null
   const reason = pickReason(round)
   const who = [
-    round.by ? pickLine(round.by, hostId, models) : null,
+    round.by ? pickLine(line, round.by, hostId, models) : null,
     round.hostName ?? null,
     pickedByText(round.pickedBy, view),
   ]

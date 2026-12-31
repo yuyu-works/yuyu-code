@@ -1,3 +1,4 @@
+import { usagePage } from './usage-page-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -284,6 +285,13 @@ test('an ordinary account card still opens its own limits through the shell', as
   assert.doesNotMatch(detail, /23%|315 credits|No plan limits/);
 });
 
+test('a place opened from the usage list goes to its agent even on the original computer', async () => {
+  const visits = [];
+  const view = await usageCardRoute(visits)(card(), [card()]);
+  controls(view).find(c => c.label.includes(host.hostName)).press();
+  assert.deepEqual(visits, [[host.hostId, 'agents', host.agentId]]);
+});
+
 test('choosing another account from a usage card opens the original agent instead of backing out to usage', async () => {
   const visits = [];
   const stopped = card({ subscription: { renews: false, stoppedAt: now, routines: 1 }, stoppedPlaces: [host] });
@@ -321,7 +329,7 @@ test('Usage on this account opens statistics for the current matching profiles w
     ...usage, reportedPlans, UsageFeed, UsageLimitsFeed, UsageCalendar, initialAccountState: () => ({}),
     accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'official',
     i18n: { getCalendar: () => ({ getFirstDayOfWeek: () => 1 }), getTimeZone: () => ({ getID: () => 'UTC' }) },
-    YuyuUsagePage: props => { child = props; },
+    YuyuUsagePage: props => { child = { ...props, input: props.readInput() }; },
     usageRequest: async (_, id, method, params) => {
       if (method === 'agents.list') return listing.promise;
       if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: now };
@@ -342,9 +350,7 @@ test('Usage on this account opens statistics for the current matching profiles w
   listing.resolve(profiles);
   await new Promise(setImmediate);
   textOn(shell);
-  const { YuyuUsagePage } = load('yuyu/parity/YuyuUsagePage.ets', { ...usage,
-    PersistentStorage: { persistProp() {} }, setInterval: () => 0, clearInterval() {} });
-  const stats = open(YuyuUsagePage, child);
+  const stats = open(usagePage(), child);
   assert.equal(stats.stats, true);
   assert.equal(stats.board.today, 10);
   assert.deepEqual(stats.board.page.summary.agents, [host.agentId, 'claude-code~second']);

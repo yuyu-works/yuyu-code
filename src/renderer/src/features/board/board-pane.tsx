@@ -31,6 +31,7 @@ import { arrange } from '@shared/theme-components/layout'
 import type { BackgroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { toast } from '@renderer/components/ui/toast'
+import { useHistoryHold } from '@renderer/features/session/live-history-guard'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
@@ -241,8 +242,8 @@ export function BoardContent({
   // 按需细粒度订阅看板所需切片，避免流式文本 delta 触发整块 BoardContent 每帧重渲染。
   const tasks = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.background ?? NO_TASKS)
   const written = useThreadsStore((s) => {
-    const state = s.replicas[sessionId]?.state
-    return state ? threadArtifacts(state) : NO_ARTIFACTS
+    const replica = s.replicas[sessionId]
+    return replica?.state ? threadArtifacts(replica.state, replica) : NO_ARTIFACTS
   })
   const liveThreadRefs = useThreadsStore(
     useShallow((s) => {
@@ -274,6 +275,7 @@ export function BoardContent({
   }, [toolEntries])
   const children = useSessionsStore(useShallow((s) => boardChildren(s.byId, sessionId)))
   const [openLogRunId, setOpenLogRunId] = useState<string | null>(null)
+  useHistoryHold(sessionId, openLogRunId !== null)
   const artifacts = useArtifactsStore(
     useShallow((s) => written.filter((a) => artifactStanding(s, a.artifactId) === 'live')),
   )

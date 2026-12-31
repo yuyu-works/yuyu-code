@@ -133,7 +133,12 @@ afterEach(async () => {
 })
 
 async function load(
-  options: { cipher?: IdentityCipher; plainTextAllowed?: boolean; now?: () => number } = {},
+  options: {
+    cipher?: IdentityCipher
+    plainTextAllowed?: boolean
+    now?: () => number
+    maxSealedChars?: number
+  } = {},
 ): Promise<MarketKeys> {
   const keys = await MarketKeys.load({
     file: marketKeysFile(dir),
@@ -142,6 +147,7 @@ async function load(
     servers: () => servers,
     changed: (contents) => pushed.push(contents),
     log: silent,
+    maxSealedChars: options.maxSealedChars,
     ...(options.now ? { now: options.now } : {}),
   })
   loaded.push(keys)
@@ -150,7 +156,140 @@ async function load(
 
 const fileText = (): Promise<string> => readFile(marketKeysFile(dir), 'utf8')
 
+describe('the sealed key store size limit', () => {
+  const seal = (value: unknown) => flip(Buffer.from(JSON.stringify(value))).toString('base64')
+
+  async function seed() {
+    const keys = await load()
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'local' } })
+    await keys.setOAuth(linear.id, SIGN_IN)
+    const local = keys.contentsForHost()
+    await keys.applySyncSecrets({
+      mcpValues: { [notes.id]: { NOTES_TOKEN: 'local', EXTRA: 'waiting' } },
+      mcpTargets: { [notes.id]: { EXTRA: [mcpTargetOf(notes)] } },
+      mcpOauth: { absent: SIGN_IN },
+    })
+    return { local, all: keys.contentsForHost() }
+  }
+
+  it('drops only waiting inputs and sign-ins when upgrading a full legacy file', async () => {
+    const { local, all } = await seed()
+    const contents = seal(all)
+    const limit = contents.length
+    const file = marketKeysFile(dir)
+    await writeFile(file, JSON.stringify({ version: 3, encrypted: true, contents }))
+    const upgraded = await load({ maxSealedChars: limit })
+    await upgraded.flush()
+    expect(upgraded.contentsForHost()).toEqual(local)
+    const saved = await fileText()
+    expect(JSON.parse(saved).contents).toBe(seal({ ...local, early: {} }))
+    for (let i = 0; i < 2; i++) {
+      const again = await load({ maxSealedChars: limit })
+      await again.flush()
+      expect(again.contentsForHost()).toEqual(local)
+      expect(await fileText()).toBe(saved)
+    }
+  })
+
+  it('keeps a full legacy file intact while the server list is unreadable', async () => {
+    const { local } = await seed()
+    const contents = seal(local)
+    const original = JSON.stringify({ version: 3, encrypted: true, contents })
+    const file = marketKeysFile(dir)
+    await writeFile(file, original)
+    const error = vi.fn()
+    const keys = await MarketKeys.load({
+      file,
+      cipher: cipher(),
+      plainTextAllowed: false,
+      servers: () => null,
+      changed: () => {},
+      log: { ...silent, error },
+      maxSealedChars: contents.length,
+    })
+    await keys.flush()
+    expect(error).toHaveBeenCalledWith(expect.any(String), expect.any(MarketKeysError))
+    expect(await fileText()).toBe(original)
+    expect(keys.contentsForHost()).toEqual(local)
+  })
+
+  it('leaves the original readable file and memory intact if local values alone exceed the limit', async () => {
+    const { all } = await seed()
+    const original = await fileText()
+    const maxSealedChars = JSON.parse(original).contents.length
+    const keys = await load({ maxSealedChars })
+    await expect(
+      keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'x'.repeat(1024) } }),
+    ).rejects.toBeInstanceOf(MarketKeysError)
+    expect(await fileText()).toBe(original)
+    expect(keys.contentsForHost()).toEqual(all)
+    const again = await load({ maxSealedChars })
+    await again.flush()
+    expect(again.contentsForHost()).toEqual(all)
+  })
+
+  it('keeps the same encoded contents at the exact limit', async () => {
+    const { all } = await seed()
+    const expected = seal({ ...all, early: { [notes.id]: ['EXTRA'], absent: [''] } })
+    expect(JSON.parse(await fileText()).contents).toBe(expected)
+    const keys = await load({ maxSealedChars: expected.length })
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'local' } })
+    expect(JSON.parse(await fileText()).contents).toBe(expected)
+    expect(keys.contentsForHost()).toEqual(all)
+  })
+})
+
 describe('the Marketplace key store', () => {
+  it('keeps early sign-ins until declared and then lets them go on uninstall', async () => {
+    servers = [notes]
+    const keys = await load()
+    await keys.applySyncSecrets({ mcpOauth: { [linear.id]: SIGN_IN } })
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'one' } })
+    const again = await load()
+    await again.flush()
+    expect(again.contentsForHost().oauth[linear.id]).toBe(SIGN_IN)
+    servers.push(linear)
+    again.prune()
+    await again.flush()
+    servers = [notes]
+    again.prune([linear])
+    await again.flush()
+    expect(again.contentsForHost().oauth).toEqual({})
+  })
+
+  it('makes room for a local value before discarding an entire early entry', async () => {
+    const keys = await load()
+    await keys.applySyncSecrets({
+      mcpValues: {
+        [notes.id]: Object.fromEntries(
+          Array.from({ length: 64 }, (_, i) => ['OTHER_' + i, 'external']),
+        ),
+      },
+    })
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'local' } })
+    const again = await load()
+    await again.flush()
+    expect(again.values()[notes.id]?.NOTES_TOKEN).toBe('local')
+    expect(Object.keys(again.values()[notes.id]!)).toHaveLength(64)
+    expect(again.state()[notes.id]).toEqual(['NOTES_TOKEN'])
+  })
+
+  it('recognizes early values on upgrade and forgets them on a remote deletion', async () => {
+    const keys = await load()
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'old' } })
+    const raw = JSON.parse(await fileText())
+    const contents = JSON.parse(flip(Buffer.from(raw.contents, 'base64')).toString())
+    delete contents.early
+    raw.contents = flip(Buffer.from(JSON.stringify(contents))).toString('base64')
+    await writeFile(marketKeysFile(dir), JSON.stringify(raw))
+    servers = []
+    const again = await load()
+    await again.flush()
+    expect(again.values()[notes.id]?.NOTES_TOKEN).toBe('old')
+    await again.applySyncSecrets({ mcpValues: { [notes.id]: null } })
+    expect(again.values()).toEqual({})
+  })
+
   it('keeps the backup key sealed, for good, once one is asked for', async () => {
     const keys = await load()
     expect(keys.contentsForHost().backupKey).toBeUndefined()

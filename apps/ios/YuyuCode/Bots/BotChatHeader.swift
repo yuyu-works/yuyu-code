@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
 /// What a Bot's chat hands to the session screen and its composer.
@@ -27,8 +28,14 @@ final class BotHeaderState {
   private(set) var tight = false
   /// How much lower the header ends when it is not drawn in.
   var lift: CGFloat = 0
+  /// Measured height of the top `safeAreaInset` stack reserved for the header and any state bar,
+  /// used to pull the underlying `List` up into the inset so touches below a drawn-in header land
+  /// inside the list's hit-testing frame.
+  var insetHeight: CGFloat = 0
   /// The middle of the bar's buttons on the screen, which the header is level with once drawn in.
-  var barMiddle: CGFloat?
+  private(set) var barMiddle: CGFloat?
+  /// The clear button in the bar, whose place says where the bar's buttons are.
+  @ObservationIgnored fileprivate weak var barButton: UIView?
   /// How wide the picture and the name are next to each other.
   var rowWidth: CGFloat = 0
   @ObservationIgnored private var movedUp = false
@@ -75,7 +82,17 @@ final class BotHeaderState {
 
   private func settle() {
     let next = (movedUp || typing) && !atTop
-    if tight != next { tight = next }
+    guard tight != next else { return }
+    // The bar moves its buttons while a page comes in or the phone is folded and says nothing after,
+    // so where they are is read as the header goes there.
+    if next { readBar() }
+    tight = next
+  }
+
+  fileprivate func readBar() {
+    guard let barButton, barButton.window != nil else { return }
+    let middle = barButton.convert(barButton.bounds, to: nil).midY
+    if middle > 0, abs(middle - (barMiddle ?? 0)) > 0.5 { barMiddle = middle }
   }
 
   static func motion(calm: Bool) -> Animation {
@@ -141,20 +158,23 @@ struct BotChatHeader: View {
   /// The middle of the drawn in header, from the header's top.
   private var rowMiddle: CGFloat {
     guard let bar = state.barMiddle else { return 22 }
-    return min(max(bar - Self.screenTop, 15), max(barHeight - 15, 22))
+    return min(max(bar - screenTop, 15), max(barHeight - 15, 22))
   }
 
   var body: some View {
     let tight = state.tight
     Color.clear
+      .allowsHitTesting(false)
       .frame(height: max(0, tallHeight + 13 - barHeight))
       .frame(maxWidth: .infinity)
       .onGeometryChange(for: CGRect.self) {
         $0.frame(in: .global)
       } action: { frame in
-        let next = max(0, min(frame.minY - Self.screenTop, 80))
+        guard GeometrySafety.isValidRect(frame) else { return }
+        let next = GeometrySafety.clamped(frame.minY - screenTop, min: 0, max: 80)
         if abs(next - barHeight) > 0.5 { barHeight = next }
-        if abs(frame.width - width) > 0.5 { width = frame.width }
+        let safeWidth = GeometrySafety.nonNegativeFinite(frame.width)
+        if abs(safeWidth - width) > 0.5 { width = safeWidth }
       }
       .overlay(alignment: .top) {
         ZStack(alignment: .top) {
@@ -163,6 +183,9 @@ struct BotChatHeader: View {
         }
         .offset(y: -barHeight)
         .animation(BotHeaderState.motion(calm: reduceMotion), value: tight)
+        // Drawn in, it lies under the bar, whose clear button takes its touches (`BotNavTitleView`);
+        // what is below belongs to the thread.
+        .allowsHitTesting(!tight)
       }
       .onChange(of: tallHeight - tightHeight, initial: true) { _, less in state.lift = less - 1 }
       .onChange(of: nameSize.width, initial: true) { _, name in
@@ -220,6 +243,7 @@ struct BotChatHeader: View {
         .onGeometryChange(for: CGSize.self) {
           $0.size
         } action: {
+          guard GeometrySafety.isValidSize($0) else { return }
           nameSize = $0
         }
         .lineLimit(1)
@@ -244,6 +268,8 @@ struct BotChatHeader: View {
     .accessibilityLabel(accessibilityTitle(isPersonal: isPersonal))
     .accessibilityHint("Opens what this Bot is and can do")
     .accessibilityAddTraits(.isButton)
+    // VoiceOver opens it drawn in too, where it takes no touches.
+    .accessibilityAction { open() }
     .modifier(
       BotPokeAccessibilityActionModifier(enabled: canPoke) {
         pokeToken &+= 1
@@ -261,7 +287,8 @@ struct BotChatHeader: View {
   }
 
   /// The status bar's height, or the cutout's.
-  private static var screenTop: CGFloat {
+  private var screenTop: CGFloat {
+    if let window = state.barButton?.window { return window.safeAreaInsets.top }
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     let window = scenes.first { $0.activationState == .foregroundActive }?.keyWindow ?? scenes.first?.keyWindow
     return window?.safeAreaInsets.top ?? 0
@@ -348,13 +375,27 @@ struct BotNavTitleView: View {
       Color.clear.frame(width: head.tight ? max(120, head.rowWidth) : 120, height: 44).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .background { BarButtonSpot(head: head) }
     .onGeometryChange(for: CGFloat.self) {
       $0.frame(in: .global).midY
-    } action: {
-      if $0 > 0 { head.barMiddle = $0 }
+    } action: { _ in
+      head.readBar()
     }
     .accessibilityHidden(true)
   }
+}
+
+/// Stands where the clear button in the bar is, for the header to ask UIKit where that is now.
+private struct BarButtonSpot: UIViewRepresentable {
+  let head: BotHeaderState
+
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    return view
+  }
+
+  func updateUIView(_ view: UIView, context: Context) { head.barButton = view }
 }
 
 /// The two chat controls share a single toolbar item in both empty and populated chats.

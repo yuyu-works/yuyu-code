@@ -1,18 +1,58 @@
 // OpenClaw's ACP bridge exposes thought level and fast mode, but leaves the model to
 // the Gateway. Use the same CLI and environment as the bridge, including its profile.
 import os from 'node:os'
+import type { HostTemplateKey } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
-import { runProgram } from '../adapter-install'
+import { runProgram, type ProgramRun } from '../adapter-install'
 import type { LaunchSpec } from '../catalog'
-import { AgentRequestError } from '../connection'
-import type { Env } from '../find-command'
-import { t } from '../i18n'
+import { AgentRequestError, type SessionTarget } from '../connection'
+import { named, t } from '../i18n'
+import { limiter } from '../map-limit'
 import { mergeConfig } from '../session-updates'
 import { isRecord } from '../validate/fields'
+import type { AcpHooks } from './connection'
 
 type Row = Record<string, unknown>
 type Choice = NonNullable<ConfigOption['choices']>[number]
+
+const limitReads = limiter(4)
+const READ_MS = 5000
+
+// Queueing and execution share one budget. A slow exit still occupies its slot.
+async function gatewayRead(
+  signal: AbortSignal,
+  run: (timeoutMs: number) => Promise<ProgramRun | null>,
+): Promise<ProgramRun | null | 'timeout'> {
+  const deadline = Date.now() + READ_MS
+  let timer: ReturnType<typeof setTimeout>
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), READ_MS)
+  })
+  const read = limitReads(async () => {
+    if (signal.aborted) return null
+    const remaining = deadline - Date.now()
+    return remaining > 0 ? run(remaining) : ('timeout' as const)
+  })
+  return Promise.race([read, timeout]).finally(() => clearTimeout(timer))
+}
+
+const labels = new Map<string, HostTemplateKey>([
+  ['thought_level', 'codex.option.effort'],
+  ['fast_mode', 'codex.option.fast'],
+  ['verbose_level', 'openclaw.option.verbose'],
+  ['trace_level', 'openclaw.option.trace'],
+  ['reasoning_level', 'openclaw.option.reasoning'],
+  ['response_usage', 'openclaw.option.usage'],
+  ['elevated_level', 'openclaw.option.elevated'],
+])
+
+export function nameOpenClawOptions(config: ConfigOption[]): ConfigOption[] {
+  return config.map((option) => {
+    const key = labels.get(option.id)
+    return key ? { ...option, ...named(key) } : option
+  })
+}
 
 function word(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
@@ -69,72 +109,176 @@ function matchingSession(rows: unknown, id: string): Row | undefined {
   return matches.length === 1 ? matches[0] : undefined
 }
 
+interface Session {
+  id: string
+  key: string
+  controls: ConfigOption[]
+  model: ConfigOption | null
+  controller: AbortController
+  warnings: Set<string>
+  retryAfterTurn: boolean
+  timer?: ReturnType<typeof setTimeout>
+  catalogCalls: number
+  unscoped?: boolean
+}
+
+function options(session: Session): ConfigOption[] {
+  return session.model ? [...session.controls, session.model] : session.controls
+}
+
 export class OpenClawModels {
-  private readonly sessions = new Map<
-    string,
-    { key: string; controls: ConfigOption[]; model: ConfigOption }
-  >()
-  private readonly controller = new AbortController()
+  private readonly sessions = new Map<string, Session>()
 
   constructor(
     private readonly spec: LaunchSpec,
-    private readonly env: Env,
-    private readonly platform: Platform,
+    private readonly hooks: AcpHooks,
+    private readonly targets: ReadonlyMap<string, SessionTarget>,
   ) {}
 
+  private warn(session: Session, method: string, reason: string): null {
+    const message = `OpenClaw Gateway ${method}: ${reason}`
+    if (!session.controller.signal.aborted && !session.warnings.has(message)) {
+      session.warnings.add(message)
+      this.hooks.log('warn', message)
+    }
+    return null
+  }
+
   private async call(
+    session: Session,
     method: 'sessions.list' | 'models.list' | 'sessions.patch',
     params: Row,
   ): Promise<Row | null> {
-    const run = await runProgram({
-      program: this.spec.command,
-      args: [
-        ...this.spec.args.slice(0, -1),
-        'gateway',
-        'call',
-        method,
-        '--json',
-        '--params',
-        JSON.stringify(params),
-      ],
-      env: { ...this.env, ...this.spec.env },
-      cwd: os.homedir(),
-      platform: this.platform,
-      timeoutMs: 8000,
-      probe: { maxBuffer: 4 * 1024 * 1024 },
-      signal: this.controller.signal,
-    }).catch(() => null)
-    if (!run || run.timedOut || run.aborted || run.error) return null
+    const { signal } = session.controller
+    if (signal.aborted) return null
+    if (method === 'models.list') session.catalogCalls++
+    const execute = (timeoutMs: number) =>
+      runProgram({
+        program: this.spec.command,
+        args: [
+          ...this.spec.args.slice(0, -1),
+          'gateway',
+          'call',
+          method,
+          '--json',
+          '--params',
+          JSON.stringify(params),
+        ],
+        env: { ...(this.hooks.env ?? process.env), ...this.spec.env },
+        cwd: os.homedir(),
+        platform: this.hooks.platform ?? (process.platform as Platform),
+        timeoutMs,
+        probe: { maxBuffer: 4 * 1024 * 1024 },
+        signal,
+      }).catch(() => null)
+    const run =
+      method === 'sessions.patch' ? await execute(8000) : await gatewayRead(signal, execute)
+    if (run === 'timeout') return this.warn(session, method, 'timeout')
+    if (signal.aborted || run?.aborted) return null
+    if (run?.timedOut) return this.warn(session, method, 'timeout')
+    if (!run || run.error) return this.warn(session, method, 'command failed')
     if (run.code !== 0) {
       // Older Gateways only accept an unscoped catalog. Never retry a refused write.
       if (
         method === 'models.list' &&
+        session.catalogCalls < 3 &&
         params.sessionKey &&
         /invalid models\.list params/i.test(run.output.toString())
       ) {
-        return this.call('models.list', {})
+        session.unscoped = true
+        return this.call(session, 'models.list', {})
       }
-      return null
+      return this.warn(session, method, `exit code ${run.code}`)
     }
     try {
       const result: unknown = JSON.parse(run.stdout)
-      return isRecord(result) ? result : null
+      if (isRecord(result)) return result
     } catch {
-      return null
+      // The command's output can contain private data.
     }
+    return this.warn(session, method, 'invalid JSON response')
+  }
+
+  /** False means the Gateway was unavailable. A locked or ambiguous session is final. */
+  private async read(session: Session): Promise<boolean> {
+    const { id } = session
+    const list = await this.call(session, 'sessions.list', { search: id, limit: 20 })
+    if (!list) return false
+    if (!Array.isArray(list.sessions)) {
+      this.warn(session, 'sessions.list', 'invalid response')
+      return false
+    }
+    const row = matchingSession(list.sessions, id)
+    // Before 2026.11.1 the bridge registers a new session only on its first prompt.
+    if (!list.sessions.length && !id.startsWith('agent:')) {
+      session.key = id.startsWith('acp-bridge:') ? id : `acp-bridge:${id}`
+    } else if (typeof row?.key === 'string' && row.modelSelectionLocked !== true) {
+      session.key = row.key
+    } else {
+      session.model = null
+      return true
+    }
+    const current = modelRef(row) || modelRef(list.defaults)
+    const params = session.unscoped ? {} : { sessionKey: session.key }
+    const catalog = await this.call(session, 'models.list', params)
+    if (Array.isArray(catalog?.models)) {
+      session.model = modelOption(catalog.models, current)
+      return true
+    }
+    if (catalog) this.warn(session, 'models.list', 'invalid response')
+    if (current && current !== session.model?.value) {
+      session.model = {
+        id: 'model',
+        name: t('agent.openclawModel'),
+        category: 'model',
+        type: 'select',
+        value: current,
+        choices: [{ value: current, name: current }],
+        currentModelOnly: true,
+      }
+    }
+    return false
   }
 
   async open(id: string, config: ConfigOption[]): Promise<ConfigOption[]> {
     this.forget(id)
     if (config.some((o) => o.category === 'model' || o.id === 'model')) return config
-    const list = await this.call('sessions.list', { search: id, limit: 20 })
-    const row = matchingSession(list?.sessions, id)
-    if (!row || typeof row.key !== 'string' || row.modelSelectionLocked === true) return config
-    const catalog = await this.call('models.list', { sessionKey: row.key })
-    const model = modelOption(catalog?.models, modelRef(row) || modelRef(list?.defaults))
-    if (!model) return config
-    this.sessions.set(id, { key: row.key, controls: config, model })
-    return [...config, model]
+    const session: Session = {
+      id,
+      key: '',
+      controls: config,
+      model: null,
+      controller: new AbortController(),
+      warnings: new Set(),
+      retryAfterTurn: false,
+      catalogCalls: 0,
+    }
+    this.sessions.set(id, session)
+    session.retryAfterTurn = !(await this.read(session))
+    return options(session)
+  }
+
+  afterTurn(id: string): void {
+    const session = this.sessions.get(id)
+    if (!session?.retryAfterTurn) return
+    session.retryAfterTurn = false
+    void this.retry(session, true)
+  }
+
+  private async retry(session: Session, again: boolean): Promise<void> {
+    const before = session.model
+    const done = await this.read(session)
+    if (session.controller.signal.aborted) return
+    if (!done && again && session.catalogCalls < 3) {
+      session.timer = setTimeout(() => void this.retry(session, false), 2000)
+      session.timer.unref()
+    }
+    if (session.model !== before) {
+      this.targets.get(session.id)?.apply({
+        patches: [{ op: 'session.update', changes: { config: options(session) } }],
+        effects: [],
+      })
+    }
   }
 
   has(id: string): boolean {
@@ -150,32 +294,39 @@ export class OpenClawModels {
       return config
     }
     session.controls = mergeConfig(session.controls, config)
-    return [...session.controls, session.model]
+    return options(session)
   }
 
   async select(id: string, value: string | boolean): Promise<ConfigOption[]> {
     const session = this.sessions.get(id)
     const failed = () => new AgentRequestError('agent_error', t('agent.openclawModelSwitchFailed'))
-    if (!session?.model.choices?.some((choice) => choice.value === value)) throw failed()
+    if (!session?.model?.choices?.some((choice) => choice.value === value)) throw failed()
     const { key } = session
-    const result = await this.call('sessions.patch', { key, model: value })
-    if (result?.ok !== true || result.key !== key) throw failed()
+    const result = await this.call(session, 'sessions.patch', { key, model: value })
+    if (result?.ok !== true || typeof result.key !== 'string') throw failed()
+    const canonical =
+      key.startsWith('acp-bridge:') && result.key.replace(/^agent:[^:]+:/, '') === key
+    if (result.key !== key && !canonical) throw failed()
     let actual = modelRef(result.resolved)
     if (!actual) {
-      const list = await this.call('sessions.list', { search: key, limit: 20 })
-      actual = modelRef(matchingSession(list?.sessions, key))
+      const list = await this.call(session, 'sessions.list', { search: result.key, limit: 20 })
+      actual = modelRef(matchingSession(list?.sessions, result.key))
     }
     if (this.sessions.get(id) !== session || actual !== value) throw failed()
+    session.key = result.key
     session.model = { ...session.model, value }
-    return [...session.controls, session.model]
+    return options(session)
   }
 
   forget(id: string): void {
+    const session = this.sessions.get(id)
+    if (!session) return
     this.sessions.delete(id)
+    clearTimeout(session.timer)
+    session.controller.abort()
   }
 
   close(): void {
-    this.controller.abort()
-    this.sessions.clear()
+    for (const id of this.sessions.keys()) this.forget(id)
   }
 }

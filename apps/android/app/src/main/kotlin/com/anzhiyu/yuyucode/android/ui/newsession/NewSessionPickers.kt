@@ -89,9 +89,10 @@ import kotlin.math.roundToInt
 
 /** Worktree local draft configuration for New Session. */
 internal data class WorktreeChoice(
-    val enabled: Boolean = false,
+    val picked: Boolean? = null,
     val base: String? = null,
     val customSlug: String = "",
+    val basePicked: Boolean = false,
 )
 
 // ============================================================================
@@ -1090,6 +1091,7 @@ internal fun NewSessionMentionPopup(
 @Composable
 internal fun NewSessionWorktreeSheetContent(
     choice: WorktreeChoice,
+    inWorktree: Boolean,
     settings: ProjectWorktreeSettings,
     branchList: BranchList?,
     gitStatus: GitStatus?,
@@ -1141,7 +1143,7 @@ internal fun NewSessionWorktreeSheetContent(
             YuyuButton(
                 text = YuyuStrings.t("Done"),
                 compact = true,
-                enabled = !choice.enabled || validationError == null,
+                enabled = !inWorktree || validationError == null,
                 onClick = onDone,
             )
         }
@@ -1151,12 +1153,12 @@ internal fun NewSessionWorktreeSheetContent(
                 false to YuyuStrings.t("Local"),
                 true to YuyuStrings.t("New worktree"),
             ),
-            selected = choice.enabled,
-            onSelect = { enabled -> onChange(choice.copy(enabled = enabled)) },
+            selected = inWorktree,
+            onSelect = { picked -> onChange(choice.copy(picked = picked)) },
             modifier = Modifier.fillMaxWidth(),
         )
 
-        if (!choice.enabled) {
+        if (!inWorktree) {
             Text(
                 text = YuyuStrings.t("Work directly in the project's current folder and branch."),
                 style = YuyuType.facts,
@@ -1290,7 +1292,7 @@ internal fun NewSessionWorktreeSheetContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onChange(choice.copy(base = b.name)) }
+                                    .clickable { onChange(choice.copy(base = b.name, basePicked = true)) }
                                     .padding(horizontal = 8.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1332,7 +1334,7 @@ internal fun NewSessionWorktreeSheetContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onChange(choice.copy(base = b.name)) }
+                                    .clickable { onChange(choice.copy(base = b.name, basePicked = true)) }
                                     .padding(horizontal = 8.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

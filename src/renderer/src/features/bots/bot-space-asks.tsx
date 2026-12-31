@@ -86,8 +86,11 @@ export function BotSpaceAsks({
     const from = before.toString().length
     return textPassage(code, from, from + range.toString().length)
   }
+  const scopeKey = `${bot.id}\0${path}`
   return (
     <SelectionActions
+      key={scopeKey}
+      draftKey={scopeKey}
       path={path}
       agent={agent}
       canComment={comment.canComment && !locked}

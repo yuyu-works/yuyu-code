@@ -6,7 +6,7 @@ import { MARKETPLACE_REPORT } from '@shared/yuyu/features'
 import { useCanPublishNow } from './published-hooks'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { useInstalledText } from './use-item-text'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -30,7 +30,7 @@ import { bundledThemesInfo } from 'shiki/themes'
 import { validateThemeCss, type ThemeAssetKind } from '@shared/theme-css'
 import { isComponentPack, packInUse, readThemeMix } from '@shared/theme-mix'
 import { classifyThemeAsset } from '@shared/theme-package'
-import { CoalescedSaveQueue } from '@shared/theme-tweak-queue'
+import { CoalescedSaveQueue, FrameCoalescer } from '@shared/theme-tweak-queue'
 import {
   colorToPickerHex,
   computeDarkenOverlayFixes,
@@ -135,7 +135,7 @@ import { ThemeTweakPreview } from './theme-tweak-preview'
 import { useBackLabel } from './use-item-back'
 
 function cloneTweak(tweak: ThemeTweak): ThemeTweak {
-  return JSON.parse(JSON.stringify(tweak)) as ThemeTweak
+  return structuredClone(tweak)
 }
 
 function ensureVariant(tweak: ThemeTweak, mode: ThemeMode): ThemeVariantTweak {
@@ -300,6 +300,7 @@ function ThemeHomeInner({
   } | null>(null)
 
   const [draftCss, setDraftCss] = useState('')
+  const pendingCss = useRef<string | null>(null)
   const [cssLoaded, setCssLoaded] = useState(false)
   const [cssExpanded, setCssExpanded] = useState(() => storedRecord?.hasCss === true)
   const [bgRegion, setBgRegion] = useState<ThemeBackgroundRegion>('window')
@@ -324,6 +325,11 @@ function ThemeHomeInner({
   // Single-flight coalesced save queue so rapid slider/picker drags keep their debounce window,
   // never flood IPC, and never replay intermediate frames.
   const saveQueueRef = useRef<CoalescedSaveQueue<PendingSave> | null>(null)
+  const draftFrameRef = useRef<FrameCoalescer<{
+    baseKey: string
+    seq: number
+    tweak: ThemeTweak
+  }> | null>(null)
   const seqRef = useRef(0)
   const resetSeqRef = useRef(0)
   const mountedRef = useRef(true)
@@ -331,6 +337,17 @@ function ThemeHomeInner({
   useEffect(() => {
     reasonRef.current = reason
   }, [reason])
+
+  const getDraftFrame = useCallback(() => {
+    if (draftFrameRef.current === null) {
+      draftFrameRef.current = new FrameCoalescer({
+        commit: (next) => {
+          if (mountedRef.current) setLocalDraft(next)
+        },
+      })
+    }
+    return draftFrameRef.current
+  }, [])
 
   const getSaveQueue = useCallback(() => {
     if (saveQueueRef.current === null) {
@@ -367,6 +384,7 @@ function ThemeHomeInner({
                 return { ...prev, baseKey: savedKey }
               })
             }
+            if (next.cssText === pendingCss.current) pendingCss.current = null
             receiveThemes(result.state, { forceCssResync: next.cssText !== undefined })
             return true
           } catch (error) {
@@ -389,24 +407,26 @@ function ThemeHomeInner({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      draftFrameRef.current?.cancel()
       void saveQueueRef.current?.flush()
     }
   }, [])
 
-  // Load user's tweak theme.css when mounted or when external sync changes hasCss.
+  // Follow synced CSS replacements, but never overwrite edits made while the read was pending.
   useEffect(() => {
+    if (pendingCss.current !== null) return
     let cancelled = false
     void window.kettu.themes
       .readTweakCss(id)
       .then((css) => {
-        if (!cancelled) {
+        if (!cancelled && pendingCss.current === null) {
           setDraftCss(css)
           setCssLoaded(true)
           if (css.trim().length > 0) setCssExpanded(true)
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && pendingCss.current === null) {
           setDraftCss('')
           setCssLoaded(true)
         }
@@ -414,26 +434,30 @@ function ThemeHomeInner({
     return () => {
       cancelled = true
     }
-  }, [id, storedRecord?.hasCss])
+  }, [id, storedRecord?.hasCss, storedRecord?.cssHash])
 
   const commitTweak = useCallback(
     (updater: (next: ThemeTweak) => void, immediate = false) => {
       const queue = getSaveQueue()
+      const draftFrame = getDraftFrame()
       const latest = queue.latest()
       const base = latest?.id === id ? latest.tweak : draftTweak
       const next = cloneTweak(base)
       updater(next)
       const pruned = pruneEmptyThemeTweak(next)
       const seq = ++seqRef.current
-      setLocalDraft({ baseKey: storedTweakKey, seq, tweak: pruned })
+      const draftSnapshot = { baseKey: storedTweakKey, seq, tweak: pruned }
       const payload: PendingSave = { id, tweak: pruned, seq }
       if (immediate) {
+        draftFrame.flush(draftSnapshot)
         void queue.flush(payload)
       } else {
+        // Coalesce rapid slider/color ticks to one React render per animation frame and debounce IPC.
+        draftFrame.schedule(draftSnapshot)
         queue.schedule(payload, 160)
       }
     },
-    [draftTweak, getSaveQueue, id, storedTweakKey],
+    [draftTweak, getDraftFrame, getSaveQueue, id, storedTweakKey],
   )
 
   const availableAssetsMap = useMemo(() => {
@@ -456,6 +480,8 @@ function ThemeHomeInner({
 
   const commitCss = useCallback(
     (nextCss: string, immediate = false) => {
+      pendingCss.current = nextCss
+      setCssLoaded(true)
       setDraftCss(nextCss)
       if (nextCss.trim().length > 0) {
         const checked = validateThemeCss(nextCss, availableAssetsMap, { file: 'theme.css' })
@@ -493,16 +519,6 @@ function ThemeHomeInner({
   )
   const legacyCount = useMemo(() => countLegacyThemeTweaks(draftTweak), [draftTweak])
 
-  const allContrastIssues = useMemo(() => themeContrast(effectiveTheme), [effectiveTheme])
-  const modeContrastIssues = useMemo(
-    () => allContrastIssues.filter((issue) => issue.mode === editMode),
-    [allContrastIssues, editMode],
-  )
-  const otherModeContrastCount = useMemo(
-    () => (otherMode ? allContrastIssues.filter((issue) => issue.mode === otherMode).length : 0),
-    [allContrastIssues, otherMode],
-  )
-
   const effectiveResolvedColors = useMemo(
     () => ({
       light: themeColors(effectiveTheme, 'light'),
@@ -515,30 +531,63 @@ function ThemeHomeInner({
     () => resolveThemeBackgrounds(effectiveTheme, editMode),
     [effectiveTheme, editMode],
   )
-  const effectiveModeWindow = useMemo(
-    () => resolveThemeWindow(effectiveTheme, editMode),
-    [effectiveTheme, editMode],
+
+  // Defer contrast auditing and darken-overlay search so continuous slider/color ticks stay at frame rate.
+  const deferredTheme = useDeferredValue(effectiveTheme)
+  const deferredResolvedColors = useMemo(
+    () =>
+      deferredTheme === effectiveTheme
+        ? effectiveResolvedColors
+        : {
+            light: themeColors(deferredTheme, 'light'),
+            dark: themeColors(deferredTheme, 'dark'),
+          },
+    [deferredTheme, effectiveTheme, effectiveResolvedColors],
   )
-  const effectiveCode = effectiveTheme ? themeVariant(effectiveTheme, editMode)?.code : undefined
+  const deferredModeBackgrounds = useMemo(
+    () =>
+      deferredTheme === effectiveTheme
+        ? effectiveModeBackgrounds
+        : resolveThemeBackgrounds(deferredTheme, editMode),
+    [deferredTheme, effectiveTheme, effectiveModeBackgrounds, editMode],
+  )
+  const deferredModeWindow = useMemo(
+    () => resolveThemeWindow(deferredTheme, editMode),
+    [deferredTheme, editMode],
+  )
+  const deferredCode = deferredTheme ? themeVariant(deferredTheme, editMode)?.code : undefined
   const ignoreSyntaxContrast = Boolean(
-    effectiveCode && (isCodeTheme(effectiveCode) || isPackageCodeThemeAsset(effectiveCode)),
+    deferredCode && (isCodeTheme(deferredCode) || isPackageCodeThemeAsset(deferredCode)),
+  )
+
+  const allContrastIssues = useMemo(
+    () => themeContrast(deferredTheme, deferredResolvedColors),
+    [deferredTheme, deferredResolvedColors],
+  )
+  const modeContrastIssues = useMemo(
+    () => allContrastIssues.filter((issue) => issue.mode === editMode),
+    [allContrastIssues, editMode],
+  )
+  const otherModeContrastCount = useMemo(
+    () => (otherMode ? allContrastIssues.filter((issue) => issue.mode === otherMode).length : 0),
+    [allContrastIssues, otherMode],
   )
 
   const darkenFixes = useMemo(
     () =>
       computeDarkenOverlayFixes(
-        effectiveResolvedColors,
+        deferredResolvedColors,
         editMode,
-        effectiveModeBackgrounds,
-        effectiveModeWindow,
+        deferredModeBackgrounds,
+        deferredModeWindow,
         undefined,
         { ignoreSyntax: ignoreSyntaxContrast },
       ),
     [
-      effectiveResolvedColors,
+      deferredResolvedColors,
       editMode,
-      effectiveModeBackgrounds,
-      effectiveModeWindow,
+      deferredModeBackgrounds,
+      deferredModeWindow,
       ignoreSyntaxContrast,
     ],
   )
@@ -573,6 +622,8 @@ function ThemeHomeInner({
     [commitTweak, darkenFixes, editMode, effectiveModeBackgrounds, t],
   )
 
+  const handleDarkenAll = useCallback(() => applyDarkenOverlay(), [applyDarkenOverlay])
+
   const applyTheme = async () => {
     const { colorTheme, themeComponents } = useSettingsStore.getState().settings.appearance
     try {
@@ -586,12 +637,14 @@ function ThemeHomeInner({
   const handleResetAll = async () => {
     if (clearing) return
     resetSeqRef.current = ++seqRef.current
+    draftFrameRef.current?.cancel()
     saveQueueRef.current?.cancel()
     setClearing(true)
     setSaveError(null)
     try {
       const nextState = await window.kettu.themes.clearTweak(id)
       setLocalDraft(null)
+      pendingCss.current = null
       setDraftCss('')
       setCssExpanded(false)
       receiveThemes(nextState, { forceCssResync: true })
@@ -772,12 +825,23 @@ function ThemeHomeInner({
     commitTweak((next) => setInlineCodeColors(next, editMode, preset[editMode]), true)
   }
 
-  const updateInlineCodeInput = (channel: 'fg' | 'bg', rawValue: string, immediate = false) => {
+  const updateInlineCodeInput = (
+    channel: 'fg' | 'bg',
+    rawValue: string,
+    immediate = false,
+    fromPicker = false,
+  ) => {
     setCustomInlineCodeMode(editMode)
     if (channel === 'fg') {
-      setCustomFgDraft(immediate ? null : { mode: editMode, value: rawValue })
+      if (immediate || fromPicker) {
+        if (customFgDraft !== null) setCustomFgDraft(null)
+      } else {
+        setCustomFgDraft({ mode: editMode, value: rawValue })
+      }
+    } else if (immediate || fromPicker) {
+      if (customBgDraft !== null) setCustomBgDraft(null)
     } else {
-      setCustomBgDraft(immediate ? null : { mode: editMode, value: rawValue })
+      setCustomBgDraft({ mode: editMode, value: rawValue })
     }
     const trimmed = rawValue.trim()
     if (!parseColor(trimmed)) return
@@ -1033,29 +1097,33 @@ function ThemeHomeInner({
     },
   ]
 
-  const modeSwitcher = pinnedMode ? (
-    <span
-      className="mx-tweak-mode-lock"
-      title={t('marketplace:themes.tweaks.modeLockedHint', {
-        mode: t(`settings:appearance.colorMode.${pinnedMode}`),
-      })}
-    >
-      <Icon icon={LockIcon} size={13} />
-      <span>{t(`marketplace:themes.modeOnly.${pinnedMode}`)}</span>
-    </span>
-  ) : (
-    <SegmentedControl
-      variant="tray"
-      size="sm"
-      className="ui-segc--row"
-      aria-label={t('marketplace:themes.tweaks.editModeLabel')}
-      value={editMode}
-      onChange={setSelectedMode}
-      options={(['light', 'dark'] as const).map((mode) => ({
-        value: mode,
-        label: t(`settings:appearance.colorMode.${mode}`),
-      }))}
-    />
+  const modeSwitcher = useMemo(
+    () =>
+      pinnedMode ? (
+        <span
+          className="mx-tweak-mode-lock"
+          title={t('marketplace:themes.tweaks.modeLockedHint', {
+            mode: t(`settings:appearance.colorMode.${pinnedMode}`),
+          })}
+        >
+          <Icon icon={LockIcon} size={13} />
+          <span>{t(`marketplace:themes.modeOnly.${pinnedMode}`)}</span>
+        </span>
+      ) : (
+        <SegmentedControl
+          variant="tray"
+          size="sm"
+          className="ui-segc--row"
+          aria-label={t('marketplace:themes.tweaks.editModeLabel')}
+          value={editMode}
+          onChange={setSelectedMode}
+          options={(['light', 'dark'] as const).map((mode) => ({
+            value: mode,
+            label: t(`settings:appearance.colorMode.${mode}`),
+          }))}
+        />
+      ),
+    [editMode, pinnedMode, t],
   )
 
   const declaredOptions = baseTheme?.options ?? []
@@ -1151,12 +1219,13 @@ function ThemeHomeInner({
             themeId={id}
             effectiveTheme={effectiveTheme}
             editMode={editMode}
+            modeColors={effectiveModeColors}
             revision={revision}
             contrastIssues={modeContrastIssues}
             otherMode={otherMode}
             otherModeIssueCount={otherModeContrastCount}
             darkenFixes={darkenFixes}
-            onDarkenOverlay={() => applyDarkenOverlay()}
+            onDarkenOverlay={handleDarkenAll}
             headerExtra={modeSwitcher}
             quietOk
             className="mx-theme-home__preview"
@@ -1213,6 +1282,7 @@ function ThemeHomeInner({
                           onChange={(event) =>
                             setOptionValue(option, Number(event.target.value), false)
                           }
+                          onBlur={() => void runQueue()}
                         />
                         <span className="mx-theme-range-val">
                           {formatRangeValue(numValue, option.max, option.unit)}
@@ -1393,6 +1463,7 @@ function ThemeHomeInner({
                               onChange={(event) =>
                                 updateRegionBg({ blur: Number(event.target.value) })
                               }
+                              onBlur={() => void runQueue()}
                             />
                             <span className="mx-theme-range-val">
                               {Math.round(activeRegionBg.blur ?? 0)}px
@@ -1422,6 +1493,7 @@ function ThemeHomeInner({
                                       BUILTIN_COLORS[editMode]['bg-app'])
                                 updateRegionBg({ overlay: fallbackOverlay, overlayOpacity: val })
                               }}
+                              onBlur={() => void runQueue()}
                             />
                             <span className="mx-theme-range-val">
                               {Math.round(
@@ -1594,8 +1666,9 @@ function ThemeHomeInner({
                           aria-label={t('marketplace:themes.home.inlineCode.textColor')}
                           value={inlineFgPickerHex}
                           onChange={(event) =>
-                            updateInlineCodeInput('fg', event.target.value, true)
+                            updateInlineCodeInput('fg', event.target.value, false, true)
                           }
+                          onBlur={() => void runQueue()}
                         />
                         <input
                           type="text"
@@ -1605,9 +1678,7 @@ function ThemeHomeInner({
                           aria-label={t('marketplace:themes.home.inlineCode.textColorValue')}
                           aria-invalid={!inlineFgValid || undefined}
                           value={shownInlineFg}
-                          onChange={(event) =>
-                            updateInlineCodeInput('fg', event.target.value, false)
-                          }
+                          onChange={(event) => updateInlineCodeInput('fg', event.target.value)}
                         />
                       </span>
                     </label>
@@ -1622,8 +1693,9 @@ function ThemeHomeInner({
                           aria-label={t('marketplace:themes.home.inlineCode.bgColor')}
                           value={inlineBgPickerHex}
                           onChange={(event) =>
-                            updateInlineCodeInput('bg', event.target.value, true)
+                            updateInlineCodeInput('bg', event.target.value, false, true)
                           }
+                          onBlur={() => void runQueue()}
                         />
                         <input
                           type="text"
@@ -1633,9 +1705,7 @@ function ThemeHomeInner({
                           aria-label={t('marketplace:themes.home.inlineCode.bgColorValue')}
                           aria-invalid={!inlineBgValid || undefined}
                           value={shownInlineBg}
-                          onChange={(event) =>
-                            updateInlineCodeInput('bg', event.target.value, false)
-                          }
+                          onChange={(event) => updateInlineCodeInput('bg', event.target.value)}
                         />
                       </span>
                     </label>

@@ -429,7 +429,7 @@ internal fun NewSessionProjectBlock(
                         }
                     }
                 }
-                isGitRepo -> {
+                isGitRepo || inWorktree -> {
                     val baseLabel = worktreeBase ?: gitBase
                     val subtitle = when {
                         branchError != null -> YuyuStrings.tf("Invalid branch name: %@", branchError)

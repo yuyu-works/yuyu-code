@@ -1,0 +1,36 @@
+/* Let both computer labels set the width of the property column. */
+.k-ov-pane[data-flow] .k-ov-props {
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+}
+
+.k-ov-pane[data-flow] .k-ov-props > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.k-ov-pane[data-flow] .k-ov-props dt {
+  width: auto;
+}
+
+/* Keep the actions together when a longer instruction needs the whole first line. */
+.k-ov-say.k-ov-step-say {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  height: auto;
+  min-height: 40px;
+  padding-block: 5px;
+}
+
+.k-ov-step-say input {
+  field-sizing: content;
+  max-width: 100%;
+}
+
+.k-ov-step-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: inherit;
+}

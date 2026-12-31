@@ -8,6 +8,7 @@
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { Answers } from './answers'
+import { PROJECT_SERVER } from './tool-changes'
 import { missingCommandOf } from './command'
 import {
   DEFAULT_CACHE_SCOPE,
@@ -1511,11 +1512,13 @@ export class Link {
     if (this.policy.toolOff(tool))
       return `The tool ${tool} of ${name} is turned off in ${PRODUCT_NAME}`
     const held = this.policy.heldCall?.(tool) ?? null
-    if (held === 'added') {
-      return `The tool ${tool} of ${name} is new; the user must accept it in ${PRODUCT_NAME}'s Marketplace before agents can use it`
-    }
-    if (held === 'changed') {
-      return `The tool ${tool} of ${name} changed since the user accepted it; the user must accept the change in ${PRODUCT_NAME}'s Marketplace before agents can use it`
+    if (held === 'added' || held === 'changed') {
+      const where = this.instance.options.serverId.startsWith(PROJECT_SERVER)
+        ? `this session's MCP panel in ${PRODUCT_NAME}`
+        : `${PRODUCT_NAME}'s Marketplace`
+      return held === 'added'
+        ? `The tool ${tool} of ${name} is new; the user must accept it in ${where} before agents can use it`
+        : `The tool ${tool} of ${name} changed since the user accepted it; the user must accept the change in ${where} before agents can use it`
     }
     return null
   }

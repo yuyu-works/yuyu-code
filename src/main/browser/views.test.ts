@@ -319,8 +319,9 @@ const webRequestHooks = vi.hoisted(() => ({
     | null,
   onSendHeaders: null as ((details: Electron.OnSendHeadersListenerDetails) => void) | null,
   onResponseStarted: null as ((details: Electron.OnResponseStartedListenerDetails) => void) | null,
-  onErrorOccurred: null as ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
   onBeforeRedirect: null as ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
+  onCompleted: null as ((details: Electron.OnCompletedListenerDetails) => void) | null,
+  onErrorOccurred: null as ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
 }))
 
 vi.mock('electron', () => ({
@@ -357,13 +358,20 @@ vi.mock('electron', () => ({
         ) => {
           webRequestHooks.onBeforeRequest = listener
         },
-        onErrorOccurred: (listener: typeof webRequestHooks.onErrorOccurred) => {
-          webRequestHooks.onErrorOccurred = listener
-        },
         onBeforeRedirect: (
           listener: ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
         ) => {
           webRequestHooks.onBeforeRedirect = listener
+        },
+        onCompleted: (
+          listener: ((details: Electron.OnCompletedListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onCompleted = listener
+        },
+        onErrorOccurred: (
+          listener: ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onErrorOccurred = listener
         },
       },
       setPermissionRequestHandler: () => {},
@@ -3263,6 +3271,402 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
         },
       },
     ])
+  })
+
+  it('applies desktop CDP device metrics while built-in views are unframed or hidden and clears cleanly when framed and shown (#12222)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-desktop-emulation-12222'
+    const wideBounds: BrowserBounds = { x: 120, y: 48, width: 1440, height: 900, radius: 12 }
+
+    const metricsCalls = (view: FakeWebContentsView, from = 0) =>
+      view.webContents.debugger.commands
+        .slice(from)
+        .filter(
+          (c) =>
+            c.method === 'Emulation.setDeviceMetricsOverride' ||
+            c.method === 'Emulation.clearDeviceMetricsOverride',
+        )
+
+    // 1. Fresh agent desktop tab created while browser pane is unframed and hidden.
+    const tabId = views.agentNewTab(sessionId)!
+    expect(tabId).toBeTruthy()
+    const pendingLoad = views.load(sessionId, 'http://127.0.0.1:3000/check')
+    await new Promise((resolve) => setImmediate(resolve))
+    const view = createdViews[0]!
+    expect(view.visible).toBe(false)
+    expect(metricsCalls(view)).toEqual([
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1280,
+          height: 800,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+
+    // Frame creation re-applies non-zero desktop metrics afresh before layout.
+    const beforeFrame = view.webContents.debugger.commands.length
+    view.webContents.emit('frame-created', {}, { frame: view.webContents.mainFrame })
+    expect(metricsCalls(view, beforeFrame)).toEqual([
+      { method: 'Emulation.clearDeviceMetricsOverride', params: {} },
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1280,
+          height: 800,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+    view.webContents.emit('did-stop-loading')
+    expect(await pendingLoad).toMatchObject({ ok: true, url: 'http://127.0.0.1:3000/check' })
+
+    // 2. Resizing to custom and back to desktop while still unframed/hidden keeps emulation active.
+    await views.resizeAgentTab(tabId, { name: 'custom', width: 1440, height: 920, mobile: false })
+    const beforeBackToDesktop = view.webContents.debugger.commands.length
+    await views.resizeAgentTab(tabId, { name: 'desktop', width: 1280, height: 800, mobile: false })
+    expect(metricsCalls(view, beforeBackToDesktop)).toEqual([
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1280,
+          height: 800,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+
+    // 3. Framing at wide bounds while still hidden keeps emulation updated at the wide size.
+    const beforeHiddenFrame = view.webContents.debugger.commands.length
+    views.setBounds(sessionId, wideBounds)
+    expect(view.visible).toBe(false)
+    expect(metricsCalls(view, beforeHiddenFrame)).toEqual([
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1440,
+          height: 900,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+
+    // 4. Showing the framed wide pane clears emulation cleanly so the page fills natively at 1:1.
+    const beforeShow = view.webContents.debugger.commands.length
+    views.show(sessionId, null, false)
+    expect(view.visible).toBe(true)
+    expect(metricsCalls(view, beforeShow)).toEqual([
+      { method: 'Emulation.clearDeviceMetricsOverride', params: {} },
+    ])
+
+    // 5. Hiding the pane re-applies non-zero desktop emulation; showing again clears it cleanly.
+    const beforeHide = view.webContents.debugger.commands.length
+    views.hide(sessionId)
+    expect(view.visible).toBe(false)
+    expect(metricsCalls(view, beforeHide)).toEqual([
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1440,
+          height: 900,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+
+    const beforeReshow = view.webContents.debugger.commands.length
+    views.show(sessionId, null, false)
+    expect(view.visible).toBe(true)
+    expect(metricsCalls(view, beforeReshow)).toEqual([
+      { method: 'Emulation.clearDeviceMetricsOverride', params: {} },
+    ])
+
+    // 6. Backgrounding the desktop tab via tab switch applies emulation; selecting it back clears it.
+    const beforeTabSwitch = view.webContents.debugger.commands.length
+    const userTabId = views.newTab(sessionId, 'http://127.0.0.1:3000/user')!
+    expect(userTabId).toBeTruthy()
+    expect(view.visible).toBe(false)
+    expect(metricsCalls(view, beforeTabSwitch)).toEqual([
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1440,
+          height: 900,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+    // A user-created fit-mode tab stays unemulated.
+    const userView = createdViews[1]!
+    expect(metricsCalls(userView)).toEqual([])
+
+    const beforeSelectBack = view.webContents.debugger.commands.length
+    views.selectTab(sessionId, tabId)
+    expect(view.visible).toBe(true)
+    expect(metricsCalls(view, beforeSelectBack)).toEqual([
+      { method: 'Emulation.clearDeviceMetricsOverride', params: {} },
+    ])
+
+    // 7. Collapsing the frame (pageFrameHidden) re-applies emulation; restoring bounds clears it.
+    const beforeCollapse = view.webContents.debugger.commands.length
+    views.setBounds(sessionId, null)
+    expect(view.visible).toBe(false)
+    expect(metricsCalls(view, beforeCollapse)).toEqual([
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1440,
+          height: 900,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+
+    const beforeRestoreBounds = view.webContents.debugger.commands.length
+    views.setBounds(sessionId, wideBounds)
+    expect(view.visible).toBe(true)
+    expect(metricsCalls(view, beforeRestoreBounds)).toEqual([
+      { method: 'Emulation.clearDeviceMetricsOverride', params: {} },
+    ])
+
+    // 8. Minimizing the host window keeps desktop emulation active for readyAgentTab and clears on restore.
+    let minimized = true
+    win.isMinimized = () => minimized
+    const beforeMinimizedReady = view.webContents.debugger.commands.length
+    await views.readyAgentTab(sessionId)
+    expect(metricsCalls(view, beforeMinimizedReady)).toEqual([
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1440,
+          height: 900,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+
+    minimized = false
+    const beforeRestoredReady = view.webContents.debugger.commands.length
+    await views.readyAgentTab(sessionId)
+    expect(metricsCalls(view, beforeRestoredReady)).toEqual([
+      { method: 'Emulation.clearDeviceMetricsOverride', params: {} },
+    ])
+  })
+
+  it('applies desktop emulation when shown before first bounds and clears once framed (#12222)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-show-before-frame-12222'
+
+    views.show(sessionId, null, false)
+    expect(views.agentNewTab(sessionId)).toBeTruthy()
+    const pending = views.load(sessionId, 'http://127.0.0.1:3000/unframed')
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const view = createdViews[0]!
+    expect(view.visible).toBe(false)
+    expect(
+      view.webContents.debugger.commands.filter(
+        (c) => c.method === 'Emulation.setDeviceMetricsOverride',
+      ),
+    ).toEqual([
+      {
+        method: 'Emulation.setDeviceMetricsOverride',
+        params: {
+          width: 1280,
+          height: 800,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale: 1,
+          dontSetVisibleSize: true,
+        },
+      },
+    ])
+
+    view.webContents.emit('did-stop-loading')
+    expect(await pending).toMatchObject({ ok: true })
+
+    const beforeFrame = view.webContents.debugger.commands.length
+    views.setBounds(sessionId, { x: 80, y: 40, width: 1440, height: 900, radius: 10 })
+    expect(view.visible).toBe(true)
+    expect(
+      view.webContents.debugger.commands
+        .slice(beforeFrame)
+        .filter(
+          (c) =>
+            c.method === 'Emulation.setDeviceMetricsOverride' ||
+            c.method === 'Emulation.clearDeviceMetricsOverride',
+        ),
+    ).toEqual([{ method: 'Emulation.clearDeviceMetricsOverride', params: {} }])
+  })
+
+  it('keeps background tabs with active uploads alive across releaseFor() eviction and idle release until upload finishes (#12506)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states } = await setup(win, { idleReleaseMs: 50 })
+    const sessionId = 'sess-upload-12506'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+
+    const openLoadedTab = async (url: string) => {
+      const before = createdViews.length
+      views.newTab(sessionId)
+      views.navigate(sessionId, url)
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      const view = createdViews[before]!
+      view.webContents.emit('did-stop-loading')
+      const tabId = states.at(-1)!.selected!
+      return { tabId, view }
+    }
+
+    const t1 = await openLoadedTab('https://upload.example/1')
+    // Start a large file upload on tab 1 before switching away.
+    webRequestHooks.onBeforeRequest?.(
+      {
+        id: 125061,
+        url: 'https://upload.example/files',
+        method: 'POST',
+        webContentsId: t1.view.webContents.id,
+        resourceType: 'xhr',
+        referrer: 'https://upload.example/1',
+        timestamp: Date.now(),
+        uploadData: [{ file: '/tmp/big.bin', bytes: Buffer.alloc(0) }],
+      },
+      () => {},
+    )
+    const t2 = await openLoadedTab('https://upload.example/2')
+    const t3 = await openLoadedTab('https://upload.example/3')
+    const t4 = await openLoadedTab('https://upload.example/4')
+    // Opening a 5th tab exceeds MAX_LIVE_TABS (4): tab 1 is oldest but uploading, so tab 2 is evicted instead.
+    const t5 = await openLoadedTab('https://upload.example/5')
+
+    expect(t1.view.webContents.isDestroyed()).toBe(false)
+    expect(t2.view.webContents.isDestroyed()).toBe(true)
+    expect(t3.view.webContents.isDestroyed()).toBe(false)
+    expect(t4.view.webContents.isDestroyed()).toBe(false)
+    expect(t5.view.webContents.isDestroyed()).toBe(false)
+
+    // When every live tab is protected (uploading or visible), opening another tab keeps all of them alive.
+    for (const [idx, tab] of [t3, t4].entries()) {
+      webRequestHooks.onBeforeRequest?.(
+        {
+          id: 125062 + idx,
+          url: 'https://upload.example/chunk',
+          method: 'PUT',
+          webContentsId: tab.view.webContents.id,
+          resourceType: 'xhr',
+          referrer: 'https://upload.example/',
+          timestamp: Date.now(),
+          uploadData: [{ bytes: Buffer.from('chunk-bytes') }],
+        },
+        () => {},
+      )
+    }
+    const t6 = await openLoadedTab('https://upload.example/6')
+    expect(t1.view.webContents.isDestroyed()).toBe(false)
+    expect(t3.view.webContents.isDestroyed()).toBe(false)
+    expect(t4.view.webContents.isDestroyed()).toBe(false)
+    expect(t6.view.webContents.isDestroyed()).toBe(false)
+
+    // Idle release timer also skips uploading tabs until the upload completes or errors.
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(t1.view.webContents.isDestroyed()).toBe(false)
+    expect(t3.view.webContents.isDestroyed()).toBe(false)
+    expect(t4.view.webContents.isDestroyed()).toBe(false)
+
+    webRequestHooks.onCompleted?.({
+      id: 125061,
+      url: 'https://upload.example/files',
+      method: 'POST',
+      webContentsId: t1.view.webContents.id,
+      resourceType: 'xhr',
+      referrer: 'https://upload.example/1',
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.1 200 OK',
+      error: '',
+    })
+    webRequestHooks.onErrorOccurred?.({
+      id: 125062,
+      url: 'https://upload.example/chunk',
+      method: 'PUT',
+      webContentsId: t3.view.webContents.id,
+      resourceType: 'xhr',
+      referrer: 'https://upload.example/',
+      timestamp: Date.now(),
+      fromCache: false,
+      error: 'net::ERR_ABORTED',
+    })
+
+    await vi.waitFor(() => {
+      expect(t1.view.webContents.isDestroyed()).toBe(true)
+      expect(t3.view.webContents.isDestroyed()).toBe(true)
+    })
+    // Tab 4's upload is still running, so it stays alive.
+    expect(t4.view.webContents.isDestroyed()).toBe(false)
+  })
+
+  it('applies strictIdle protection checks in releaseFor() for loading, dialog, and DevTools tabs (#12506)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-strict-release-12506'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+
+    const openTab = async (url: string, finishLoad: boolean) => {
+      const before = createdViews.length
+      views.newTab(sessionId)
+      views.navigate(sessionId, url)
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      const view = createdViews[before]!
+      if (finishLoad) view.webContents.emit('did-stop-loading')
+      return view
+    }
+
+    // Tab 1 stays loading; tab 2 has a pending JS dialog; tab 3 is idle; tab 4 is idle.
+    const loadingView = await openTab('https://busy.example/loading', false)
+    const dialogView = await openTab('https://busy.example/dialog', true)
+    dialogView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Keep changes?',
+      url: 'https://busy.example/dialog',
+    })
+    const idleOldest = await openTab('https://busy.example/idle-1', true)
+    const idleSecond = await openTab('https://busy.example/idle-2', true)
+
+    // Opening a 5th tab skips both the loading tab and the dialog tab, evicting idleOldest instead.
+    const newest = await openTab('https://busy.example/newest', true)
+    expect(loadingView.webContents.isDestroyed()).toBe(false)
+    expect(dialogView.webContents.isDestroyed()).toBe(false)
+    expect(idleOldest.webContents.isDestroyed()).toBe(true)
+    expect(idleSecond.webContents.isDestroyed()).toBe(false)
+    expect(newest.webContents.isDestroyed()).toBe(false)
   })
 
   it('surfaces media-range-unsupported on ERR_FAILED (-2) without retrying and opens the media URL externally (#12499)', async () => {

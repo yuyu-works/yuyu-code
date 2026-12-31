@@ -14,6 +14,7 @@ import {
   type PermissionScope,
   type RoutineDraft,
   type RoutineOption,
+  type RoutineReportPolicy,
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
@@ -56,6 +57,8 @@ export interface NewRoutineFormState {
   permissionMode: WorkflowPermissionMode | null
   allowSubsessions: boolean
   botId: string | null
+  inheritBotAgent?: boolean
+  reportPolicy?: RoutineReportPolicy
   /** The picked chat of that Bot, set by a call of its own once the Routine is made. */
   deliverTo?: RoutineDelivery | null
   schedule: Schedule
@@ -468,6 +471,12 @@ export function resolveInitialNewRoutineForm(
         permissionMode: scopedDraft.permissionMode,
         allowSubsessions: scopedDraft.allowSubsessions,
         botId,
+        ...(botId !== null && scopedDraft.inheritBotAgent === true
+          ? { inheritBotAgent: true }
+          : {}),
+        ...(botId !== null && scopedDraft.reportPolicy !== undefined
+          ? { reportPolicy: scopedDraft.reportPolicy }
+          : {}),
         deliverTo: botId === null ? null : (scopedDraft.deliverTo ?? null),
         schedule: cloneRoutineSchedule(scopedDraft.schedule),
       },
@@ -558,6 +567,10 @@ export function resolveInitialNewRoutineForm(
       permissionMode: copy?.draft.permissionMode ?? null,
       allowSubsessions: copy?.draft.allowSubsessions === true,
       botId,
+      ...(botId !== null && copy?.draft.inheritBotAgent === true ? { inheritBotAgent: true } : {}),
+      ...(botId !== null && copy?.draft.reportPolicy !== undefined
+        ? { reportPolicy: copy.draft.reportPolicy }
+        : {}),
       schedule: cloneRoutineSchedule(
         copy ? copy.draft.trigger.schedule : (seed?.schedule ?? DEFAULT_SCHEDULE),
       ),

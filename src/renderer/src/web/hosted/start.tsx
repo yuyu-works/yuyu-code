@@ -2,6 +2,8 @@
 // account: then it pairs with a host over the relay, or opens the host it showed last. The account's
 // hosts are kept apart from any other account's that signed in on the same browser.
 
+import { HOSTED_TEAMS, TEAM_INSTANCES } from '@shared/yuyu/features'
+import { hostedWebTeams } from './team-access'
 import type { AccountStatus, SignedOutReason } from '@shared/account'
 import type { YuyuApi } from '@shared/ipc'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
@@ -103,6 +105,7 @@ function localStore(): Storage | null {
 }
 
 const PAIR_FAILURES: Record<RelayProblem, PairFailure> = {
+  relay_not_allowed: 'unreachable',
   host_offline: 'host_offline',
   wrong_account: 'wrong_account',
   unreachable: 'unreachable',
@@ -110,6 +113,7 @@ const PAIR_FAILURES: Record<RelayProblem, PairFailure> = {
 }
 
 const DISCOVERY_FAILURES: Record<RelayProblem, DiscoveryPairFailure> = {
+  relay_not_allowed: 'unreachable',
   host_offline: 'host_offline',
   wrong_account: 'wrong_account',
   unreachable: 'unreachable',
@@ -283,14 +287,18 @@ async function showPairing(
     const key = await deviceKey()
     if (signal?.aborted) return false
     const relays = relaysOf(account)
+    const additional = code.relay.groups?.includes('official')
+      ? relays.ensureRegions(signal).catch(() => null)
+      : undefined
     const paired = await pair(
       {
         dial: relayDial(
           code.relay,
           () => relays.token(),
           () => {},
-          prioritizeRelays(relays, code.relay.urls),
+          prioritizeRelays(relays.pairingRegions(code.relay), code.relay.urls),
           signal,
+          additional,
         ),
         payload: code,
         key,
@@ -308,12 +316,16 @@ async function showPairing(
     }
     return finishPairing(key, code.hostKey, code.relay, paired)
   }
-  const listHosts = (signal?: AbortSignal) => {
+  const listHosts = (signal?: AbortSignal, onHosts?: (hosts: HostedDiscoveredHost[]) => void) => {
     const relays = relaysOf(account)
     return listAccountHosts({
       main: relayUrl,
       token: () => relays.token(),
+      credentials: (token) => relays.credentials(token),
       allowed: (urls) => relays.allowed(urls),
+      relayGroups: () => relays.entitledGroups(),
+      signedRegions: (sig) => relays.ensureRegions(sig),
+      onHosts,
       paired: hosts.hosts,
       accountId,
       isSignedIn: () => account.status().state === 'signed-in',
@@ -481,6 +493,7 @@ async function showApp(
         routeKind: relays.routeKind(end.host().relay.id, url),
         penaltyMs: relays.regionPenalty(url),
         dial: relayDial(end.host().relay, () => relays.token(), missed, {
+          credentials: (token) => relays.credentials(token),
           // Asked after the token, so a region it may not go to is never dialed.
           endpoints: (hostId, named) =>
             relays.endpoints(hostId, named).filter((endpoint) => endpoint.url === url),
@@ -651,7 +664,9 @@ async function showApp(
         })
         return {
           hosted: true,
-          account: accountApi,
+          ...(HOSTED_TEAMS && !TEAM_INSTANCES
+            ? hostedWebTeams(account, accountApi, accountUrl)
+            : { account: accountApi }),
         }
       },
       ready: () => {

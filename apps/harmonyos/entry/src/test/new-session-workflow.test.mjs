@@ -3,19 +3,34 @@ import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { ComposerDrafts } from '../main/ets/state/ComposerDrafts.ts';
+import { newSessionCommands } from '../main/ets/state/ComposerInput.ts';
 import { buildGitProjectPathParams } from '../main/ets/state/GitFilesProtocol.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { appStoreFallbackError } from '../main/ets/state/LanguagePreferenceSync.ts';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
+import { workflowParts } from './workflow-parts.mjs';
 
+const { YuyuSegmented } = load('components/ComposerParts.ets', { scaledFont: n => n });
 const sheetParts = {
-  ...kit, ...load('theme/WorkflowStrings.ets'), ...load('theme/ProjectStrings.ets'), scaledFont: n => n,
+  ...kit, ...load('theme/WorkflowStrings.ets'), ...load('theme/ProjectStrings.ets'), YuyuSegmented, scaledFont: n => n,
 };
-const { WorktreeSheet, resolveNewWorktree } = load('components/WorktreeSheet.ets', sheetParts);
+const { WorktreeSheet, resolveNewWorktree, resolveTaskWorktree } = load('components/WorktreeSheet.ets', sheetParts);
 const { NewSessionWorktreeBlockSheet } = load('components/NewSessionBlocks.ets', sheetParts);
+const captured = { parity: null, projectBlock: null, worktreeSheet: null };
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...kit, attachmentsReady, ATTACHMENT_COUNT: 10, buildGitProjectPathParams, resolveNewWorktree,
+  ...workflowParts(), attachmentsReady, ATTACHMENT_COUNT: 10, buildGitProjectPathParams,
+  resolveNewWorktree, resolveTaskWorktree, newSessionCommands,
+  YuyuNewSessionPage: props => {
+    captured.parity = props;
+    return { layoutWeight() {} };
+  },
+  NewSessionProjectBlock: props => { captured.projectBlock = props; },
+  NewSessionWorktreeBlockSheet: props => {
+    captured.worktreeSheet = props;
+    return NewSessionWorktreeBlockSheet(props);
+  },
 });
 
 function workflowPage() {
@@ -34,6 +49,7 @@ function workflowPage() {
     store, hosts: store.hosts, visible: true, hostId: 'h1', agentId: 'pi', modeTab: 'workflow', optionsReady: true,
     agents: store.hostAgentsByHost.h1, selectedWorkflowId: 'one', prompt: 'first',
     projectPath: '/p', projects: [{ path: '/p' }],
+    strings: { language: 'en', nsStartFailed: 'Failed to start session' },
     effectiveConfig: () => [], currentPreparedConfig: () => undefined, canPickWorktree: () => false,
   });
   const key = page.draftId();
@@ -83,8 +99,9 @@ test('new sessions read the branch from git.status head and clear it on a detach
 test('task creation keeps a valid worktree branch and leaves automatic naming to the host', async () => {
   for (const branch of ['demo-review', 'feat/a-b', '']) {
     const { page, requests, finish } = workflowPage();
-    page.canPickWorktree = () => true;
-    page.worktreeChoice = { mode: 'worktree', base: 'dev', branch };
+    page.projects = [{ path: '/p', isRepository: true }];
+    delete page.canPickWorktree;
+    page.taskWorktreeChoice = { mode: 'worktree', base: 'dev', branch };
     const start = page.start();
     finish();
     await start;
@@ -92,6 +109,7 @@ test('task creation keeps a valid worktree branch and leaves automatic naming to
   }
   for (const branch of ['a..b', 'two words']) {
     assert.equal(resolveNewWorktree({ mode: 'worktree', base: 'dev', branch }), undefined);
+    assert.equal(resolveTaskWorktree({ mode: 'worktree', base: 'dev', branch }), undefined);
   }
 });
 
@@ -303,4 +321,211 @@ test('an unreadable row does not erase the saved workflow for this project', () 
   assert.deepEqual(changes, []);
   assert.equal(page.selectedWorkflowId, 'one');
   assert.equal(page.canStartWorkflow(), false);
+});
+
+
+function repoWorkflowPage(project = { path: '/p', name: 'p', isRepository: true }) {
+  const fixture = workflowPage();
+  const { page, store } = fixture;
+  delete page.canPickWorktree;
+  store.workflows = [{ ...store.workflows[0], name: 'One', workflow: { name: 'One', description: '', steps: [] } }];
+  page.projects = [project];
+  page.projectPath = project.path;
+  page.palette = { desk: '#fff', app: '#fff', card: '#fff', ink: '#111', ink2: '#444', ink3: '#666', line: '#ddd', lineSubtle: '#eee', subtle: '#eee', control: '#06f', disabled: '#999', danger: '#c00', iconInk: '#333', scrim: '#0004' };
+  page.strings = { language: 'en', nsStartFailed: 'Failed', nsClose: 'Close', storageClear: 'Clear', nsModel: 'Model', nsPermissionMode: 'Mode' };
+  store.fetchGitBranches = async () => ({ branches: [{ name: 'main', current: true }], remoteBranches: [], remotes: [] });
+  return fixture;
+}
+
+test('workflow without a picked location omits worktree and defaults where() to a new worktree', async () => {
+  const { page, requests, finish } = repoWorkflowPage();
+  assert.deepEqual(page.where(), { mode: 'worktree', base: '', branch: '' });
+  assert.equal(page.canPickWhere(), true);
+
+  captured.parity = null;
+  textOn(page);
+  assert.equal(captured.parity.canPickWorktree, true);
+  assert.deepEqual(captured.parity.worktree, { mode: 'worktree', base: '', branch: '' });
+
+  const start = page.start();
+  finish();
+  await start;
+  assert.equal(requests[0].method, 'tasks.start');
+  assert.equal('worktree' in requests[0].params, false);
+});
+
+test('picking Local folder in the worktree sheet for a workflow sends worktree: false', async () => {
+  const { page, requests, finish } = repoWorkflowPage();
+  page.showWorktreeSheet = true;
+  captured.worktreeSheet = null;
+  textOn(page);
+  assert.deepEqual(captured.worktreeSheet.initialChoice, { mode: 'worktree', base: '', branch: '' });
+  controls(page).find(c => c.label === 'Local folder').press();
+  controls(page).find(c => c.label === 'Done').press();
+  assert.equal(page.showWorktreeSheet, false);
+  assert.deepEqual(page.taskWorktreeChoice, { mode: 'local', base: '', branch: '' });
+  assert.deepEqual(page.where(), { mode: 'local', base: '', branch: '' });
+
+  const start = page.start();
+  finish();
+  await start;
+  assert.equal(requests[0].method, 'tasks.start');
+  assert.equal(requests[0].params.worktree, false);
+});
+
+test('session mode stays local by default and keeps its worktree choice separate from workflow mode', async () => {
+  const { page, store } = repoWorkflowPage();
+  const created = [];
+  store.createSession = async (...args) => {
+    created.push(args);
+    return 'h1/s1';
+  };
+  page.modeTab = 'session';
+  assert.deepEqual(page.where(), { mode: 'local', base: '', branch: '' });
+  await page.start();
+  assert.equal(created.length, 1);
+  assert.equal(created[0][6], undefined);
+
+  // Picking Local in workflow mode leaves session mode untouched.
+  page.modeTab = 'workflow';
+  page.showWorktreeSheet = true;
+  textOn(page);
+  controls(page).find(c => c.label === 'Local folder').press();
+  controls(page).find(c => c.label === 'Done').press();
+  assert.deepEqual(page.taskWorktreeChoice, { mode: 'local', base: '', branch: '' });
+  assert.equal(page.worktreeChoice, undefined);
+
+  // Picking a worktree in session mode does not overwrite the task choice.
+  page.modeTab = 'session';
+  page.worktreeChoice = { mode: 'worktree', base: 'dev', branch: 'feat/session' };
+  assert.deepEqual(page.where(), { mode: 'worktree', base: 'dev', branch: 'feat/session' });
+  await page.start();
+  assert.deepEqual(created[1][6], { base: 'dev', branch: 'feat/session' });
+
+  page.modeTab = 'workflow';
+  assert.deepEqual(page.where(), { mode: 'local', base: '', branch: '' });
+});
+
+test('switching project or computer clears taskWorktreeChoice back to unset', async () => {
+  const { page, store } = repoWorkflowPage();
+  page.prepare = async () => {};
+  page.refreshGitSummary = async () => {};
+  page.loadRoles = async () => {};
+  page.discardCurrentPrepared = () => {};
+  page.projects = [
+    { path: '/p', name: 'p', isRepository: true },
+    { path: '/p2', name: 'p2', isRepository: true },
+  ];
+  page.worktreeChoice = { mode: 'worktree', base: 'dev', branch: 'feat/s' };
+  page.taskWorktreeChoice = { mode: 'local', base: '', branch: '' };
+
+  await page.chooseProject('/p2');
+  assert.equal(page.taskWorktreeChoice, undefined);
+  assert.equal(page.worktreeChoice, undefined);
+
+  page.worktreeChoice = { mode: 'worktree', base: 'dev', branch: 'feat/s' };
+  page.taskWorktreeChoice = { mode: 'local', base: '', branch: '' };
+  store.hosts = [
+    ...store.hosts,
+    { id: 'h2', name: 'Other', connection: 'offline', online: false },
+  ];
+  page.hosts = store.hosts;
+  await page.chooseHost('h2', true);
+  assert.equal(page.taskWorktreeChoice, undefined);
+  assert.equal(page.worktreeChoice, undefined);
+});
+
+test('a multi-repo folder without a root repo hides the workflow worktree picker while session mode still allows it', async () => {
+  const multi = { path: '/multi', name: 'multi', isRepository: false, repositories: ['a', 'b'] };
+  const { page, store, requests, finish } = repoWorkflowPage(multi);
+  assert.equal(page.canPickWorktree(), true);
+  assert.equal(page.canPickWhere(), false);
+
+  captured.parity = null;
+  textOn(page);
+  assert.equal(captured.parity.canPickWorktree, false);
+
+  page.taskWorktreeChoice = { mode: 'local', base: '', branch: '' };
+  const start = page.start();
+  finish();
+  await start;
+  assert.equal(requests[0].method, 'tasks.start');
+  assert.equal('worktree' in requests[0].params, false);
+
+  const created = [];
+  store.createSession = async (...args) => {
+    created.push(args);
+    return 'h1/s2';
+  };
+  page.modeTab = 'session';
+  assert.equal(page.canPickWhere(), true);
+  page.worktreeChoice = { mode: 'worktree', base: 'main', branch: '' };
+  await page.start();
+  assert.deepEqual(created[0][6], { base: 'main' });
+});
+
+test('task worktree drafts persist Local, migrate legacy workflow drafts, and drop malformed values', async () => {
+  // 1. Round-trip Local choice through draft persistence.
+  const { page, store, disk, key } = repoWorkflowPage();
+  page.taskWorktreeChoice = { mode: 'local', base: '', branch: '' };
+  page.keepOptions();
+  assert.equal(await store.persistDraft(key), true);
+
+  const { store: reopened } = openApp(disk, { writeAppearancePref() {} });
+  const restored = repoWorkflowPage();
+  Object.assign(restored.page, { store: reopened, hosts: reopened.hosts, hostId: 'h1' });
+  restored.page.restoreOptions();
+  assert.deepEqual(restored.page.taskWorktreeChoice, { mode: 'local', base: '', branch: '' });
+  assert.deepEqual(restored.page.where(), { mode: 'local', base: '', branch: '' });
+
+  // 2. Legacy draft with workflowId + worktree.mode === 'worktree' migrates to taskWorktreeChoice.
+  const legacyWorktree = repoWorkflowPage();
+  legacyWorktree.store.setDraftOptions(legacyWorktree.key, {
+    hostId: 'h1',
+    projectPath: '/p',
+    workflowId: 'one',
+    worktree: { mode: 'worktree', base: 'dev', branch: 'feat/legacy' },
+  });
+  legacyWorktree.page.restoreOptions();
+  assert.deepEqual(legacyWorktree.page.taskWorktreeChoice, { mode: 'worktree', base: 'dev', branch: 'feat/legacy' });
+
+  // 3. Legacy draft with workflowId + worktree.mode === 'local' stays unset.
+  const legacyLocal = repoWorkflowPage();
+  legacyLocal.store.setDraftOptions(legacyLocal.key, {
+    hostId: 'h1',
+    projectPath: '/p',
+    workflowId: 'one',
+    worktree: { mode: 'local', base: '', branch: '' },
+  });
+  legacyLocal.page.restoreOptions();
+  assert.equal(legacyLocal.page.taskWorktreeChoice, undefined);
+
+  // 4. Malformed taskWorktree in stored draft is ignored without losing text or valid options.
+  const rawDisk = new Map();
+  const storage = {
+    read: id => rawDisk.get(id) ?? '',
+    async write(id, encoded) {
+      if (encoded === null) rawDisk.delete(id);
+      else rawDisk.set(id, encoded);
+    },
+    async removePrefix() {},
+  };
+  rawDisk.set('new-session', JSON.stringify({
+    text: 'keep me',
+    held: [],
+    options: {
+      hostId: 'h1',
+      projectPath: '/p',
+      workflowId: 'one',
+      worktree: { mode: 'local', base: '', branch: '' },
+      taskWorktree: { mode: 'bogus', base: 123, branch: null },
+    },
+  }));
+  const problems = [];
+  const drafts = new ComposerDrafts(storage, (_id, p) => problems.push(p), 10);
+  const loaded = drafts.load('new-session');
+  assert.deepEqual(problems, []);
+  assert.equal(loaded.text, 'keep me');
+  assert.equal(loaded.options?.taskWorktree, undefined);
+  assert.deepEqual(loaded.options?.worktree, { mode: 'local', base: '', branch: '' });
 });

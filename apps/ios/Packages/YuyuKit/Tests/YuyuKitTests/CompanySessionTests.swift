@@ -568,6 +568,36 @@ private final class Screen: Sendable {
   }
 }
 
+@Suite struct CompanyRelayLoginTests {
+  @Test func appliesTheVerifiedListBeforeReconnectingSavedComputers() async throws {
+    let phone = try Phone()
+    let app = phone.start()
+    let file = FileManager.default.temporaryDirectory.appending(path: "instances-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let store = InstanceStore(file: file, managedConfig: { nil })
+    var previous = try InstanceDiscovery.parse(
+      data: Data(Company.description(renews: true).utf8), expectedOrigin: Company.origin)
+    previous.policyFlags = InstancePolicyFlags(allowedRelayOrigins: ["https://relay.shanque.example"])
+    try store.upsertCompany(discovery: previous, origin: Company.origin, pinnedCertificate: nil)
+    let web: YuyuAccount.WebSignIn = { url in
+      // The company's new reply no longer names any relays. The browser can finish immediately.
+      #expect(store.companyInstances.first?.policyFlags?.allowedRelayOrigins == nil)
+      return phone.company.approve(url)
+    }
+    let result = await app.account.signIn(
+      applyingDiscovery: { reply in
+        try store.upsertCompany(discovery: reply, origin: Company.origin, pinnedCertificate: nil)
+      }, with: web)
+    try #require(result.account != nil)
+    let saved = try #require(store.companyInstances.first)
+    let check = InstanceEgressGuard.relayCheck(
+      instance: phone.server, policy: { InstancePolicy.evaluate(instance: saved, appVersion: "1.2") },
+      account: { app.account.pairingAccount })
+    let url = try #require(URL(string: "wss://relay.shanque.example/v1/join"))
+    #expect(throws: (any Error).self) { try check(url) }
+  }
+}
+
 @Suite(.timeLimit(.minutes(1))) struct CompanySessions {
   @Test func renewsBeforeTheAccessRunsOut() async throws {
     let phone = try Phone()

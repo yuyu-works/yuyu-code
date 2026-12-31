@@ -232,6 +232,9 @@ export struct ConnectionSettings {
     if (!this.regions.relayOn && relayStatus !== null && relayStatus.usesOfficial && relayStatus.ownOrigin === null) {
       return this.strings.connPausedLanOnly;
     }
+    if (host.signal === 'unreachable' && host.connectionReason === 'company_relay') {
+      return yuyuInstanceCopy(this.strings.language).ownRelayDenied;
+    }
     if (host.signal === 'unreachable' && host.connectionReason === 'account_unreachable') {
       return accountUnreachableText(this.strings.language);
     }

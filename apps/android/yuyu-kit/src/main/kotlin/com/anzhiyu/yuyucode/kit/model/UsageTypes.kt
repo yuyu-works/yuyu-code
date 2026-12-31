@@ -585,7 +585,9 @@ private val TRAILING_MODEL_VERSION_REGEX = Regex("""\s+\d+(?:\.\d+)*$""")
 private val WHOLE_PLAN_LENGTH_REGEX = Regex("""^\d+_(?:minute|hour|day)$""")
 private val LEADING_PERIOD_PREFIX_REGEX = Regex("""^(?:five_hour|seven_day)_""")
 private val LEADING_PERIOD_LABEL_REGEX = Regex("""^(?:Weekly|5-hour) (.+)$""")
-private val TRAILING_PERIOD_SUFFIX_REGEX = Regex("""_(five_hour|seven_day|monthly|annual|\d+_(?:minute|hour|day))$""")
+private val TRAILING_PERIOD_SUFFIX_REGEX =
+    Regex("""_(five_hour|seven_day|monthly|annual|budget|usage|unlimited|\d+_(?:minute|hour|day))$""")
+private val TRAILING_NON_LENGTH_SUFFIXES: Set<String> = setOf("budget", "usage", "unlimited")
 private val WHOLE_PLAN_LENGTHS: Set<String> = setOf(
     "five_hour", "rolling", "seven_day", "weekly", "daily", "1_day", "monthly", "annual",
 )
@@ -644,8 +646,11 @@ internal val PlanLimit.matchingScope: String?
 
         if (named != null) {
             val ending = TRAILING_PERIOD_SUFFIX_REGEX.find(id)
-            if (ending != null && isWholePlanLength(ending.groupValues[1])) {
-                return named
+            if (ending != null) {
+                val suffix = ending.groupValues[1]
+                if (isWholePlanLength(suffix) || suffix in TRAILING_NON_LENGTH_SUFFIXES) {
+                    return named
+                }
             }
         }
 
@@ -914,6 +919,49 @@ fun List<PlanLimit>.tightest(now: Double): CardWindow? =
 /** 返回指定窗口时长下最紧张的窗口。 */
 fun List<PlanLimit>.tightest(now: Double, lengthMs: Double): CardWindow? =
     cardWindows(now)
+        .filter { it.limit.lengthMs == lengthMs }
+        .maxWithOrNull { a, b ->
+            if (a.reached != b.reached) {
+                if (a.reached) 1 else -1
+            } else {
+                a.percent.compareTo(b.percent)
+            }
+        }
+
+/** Paid use beyond the plan, with a cap of its own. */
+val PlanLimit.isExtraUsage: Boolean
+    get() = window.substringAfter(':') == "overage"
+
+/**
+ * Windows in the account's primary percentage-based group (the first non-extra-usage group
+ * from [cardGroups], keeping only whole-plan windows without a [matchingScope] when the primary
+ * group is whole-plan); falls back to the full group or all [cardWindows] when empty.
+ */
+fun List<PlanLimit>.leadCardWindows(now: Double): List<CardWindow> {
+    val primary = filterNot { it.isExtraUsage }.cardGroups(now).firstOrNull()
+    if (primary != null && primary.windows.isNotEmpty()) {
+        if (primary.scope == null) {
+            val wholePlan = primary.windows.filter { it.limit.matchingScope == null }
+            if (wholePlan.isNotEmpty()) return wholePlan
+        }
+        return primary.windows
+    }
+    return cardWindows(now)
+}
+
+/** 返回主组内最紧张的窗口（已耗尽者优先，否则百分比最高者）；无主组时退回全部窗口。 */
+fun List<PlanLimit>.leadTightest(now: Double): CardWindow? =
+    leadCardWindows(now).maxWithOrNull { a, b ->
+        if (a.reached != b.reached) {
+            if (a.reached) 1 else -1
+        } else {
+            a.percent.compareTo(b.percent)
+        }
+    }
+
+/** 返回主组内指定窗口时长下最紧张的窗口；无主组时退回全部窗口。 */
+fun List<PlanLimit>.leadTightest(now: Double, lengthMs: Double): CardWindow? =
+    leadCardWindows(now)
         .filter { it.limit.lengthMs == lengthMs }
         .maxWithOrNull { a, b ->
             if (a.reached != b.reached) {
@@ -1405,6 +1453,8 @@ data class PlanLimitSource(
     val primaryHostId: String,
     val hostAgentRefs: List<Pair<String, String>>,
     val status: PlanStatus = PlanStatus(),
+    /** Unlike the detail subtitle, the list must not fall back to an agent's email. */
+    val listAccountLabel: String? = null,
 )
 
 /** One limit pool of a plan, by the window of it that is used the most. */
@@ -1499,6 +1549,7 @@ fun summarizePlanLimitSources(
     hosts: List<HostPlanSnapshot>,
     hostFilter: String? = null,
     subscriptions: Boolean = subscriptionPlansEnabled,
+    includeUnreported: Boolean = false,
 ): List<PlanLimitSource> {
     val scopedHosts = if (hostFilter == null) {
         hosts
@@ -1523,7 +1574,8 @@ fun summarizePlanLimitSources(
             val resolvedBalances = agent.balances.orEmpty().ifEmpty { agent.balance?.balances.orEmpty() }
 
             // 1. 常规 Agent（带限额、余额或 Reset Credits）
-            val hasStatus = subscriptions && (agent.subscription != null || agent.needsPlanLogin ||
+            val hasStatus = subscriptions && ((includeUnreported && agent.account?.kind == "account") ||
+                agent.subscription != null || agent.needsPlanLogin ||
                 agent.limitsError != null || (accKey != null && accKey in planKeys))
             if (hasStatus || resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
                 val cardKey = if (accKey != null) "account:$accKey" else "agent:$hostId:${agent.id}"
@@ -1554,6 +1606,8 @@ fun summarizePlanLimitSources(
                         title = agent.name,
                         previewLabel = previewLabel,
                         subtitle = agent.account?.email ?: agent.account?.label?.takeIf { it != agent.name },
+                        listAccountLabel = agent.account?.takeIf { agent.harnessKey == "deveco" && it.kind == "external" }
+                            ?.label?.takeIf { it.isNotBlank() && it != agent.name && '@' !in it },
                         planTier = agent.account?.planTier ?: agent.account?.tier,
                         limits = resolvedLimits,
                         balances = resolvedBalances,
@@ -1571,12 +1625,14 @@ fun summarizePlanLimitSources(
                 if (usage.state != "ready") continue
                 if (usage.limits.isEmpty() && usage.balances.isEmpty()) continue
                 val pKey = "provider:$hostId:${agent.id}:${provider.id}"
+                val accountLabel = provider.activeAccount?.label ?: agent.name
                 byKey[pKey] = PlanLimitSource(
                     cardKey = pKey,
                     agentId = agent.id,
                     title = provider.name,
                     previewLabel = provider.name,
-                    subtitle = provider.activeAccount?.label ?: agent.name,
+                    subtitle = accountLabel,
+                    listAccountLabel = accountLabel,
                     planTier = null,
                     limits = usage.limits,
                     balances = usage.balances,

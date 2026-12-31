@@ -3,6 +3,7 @@
 import { workflowReturnsOf, type WorkflowReturn } from './sessions/workflow-returns'
 import { access, copyFile, link, open, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { parseStoredSessionGoal, type SessionGoal } from '@shared/session-goal'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   sanitizeContinuePaused,
@@ -25,6 +26,7 @@ import {
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { parsePendingIdleReports, type PendingIdleReport } from './sessions/idle-reports'
+import { parseStoredArchiveFields, type SessionAutoArchived } from './sessions/auto-archive'
 import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
 import { storedDelivery } from '@shared/routine-delivery'
 import { isRoutineHold } from '@shared/routine-hold'
@@ -665,13 +667,25 @@ export class JsonFile<T> {
     return this.persistedGeneration
   }
 
-  /** `flush`, resolving to whether the last write reached the disk. */
-  flushWritten(): Promise<boolean> {
-    if (this.timer) {
+  /**
+   * Cancels any scheduled debounce or retry timer without dropping dirty data (`this.pending`),
+   * so an upcoming `save()` or `flush()` can coalesce additional changes into one disk write.
+   */
+  deferPendingSave(): void {
+    if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
       this.timerDueAt = 0
     }
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+  }
+
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    this.deferPendingSave()
     return this.writePending()
   }
 }
@@ -716,6 +730,8 @@ export interface ProjectRecord {
  * or removed both; a record that does not read keeps the session read-only as `branch`.
  */
 export interface WorktreeRecord {
+  /** A later worktree can reuse both the same path and branch. */
+  localFilesId?: string
   path: string
   /** Working directory inside a task folder matching projectPath; omitted when equal to `path`. */
   cwd?: string
@@ -917,6 +933,7 @@ export interface SessionRecord {
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
+  autoArchived?: SessionAutoArchived
   /** When it was last restored or imported, from which its time without activity counts anew. */
   unarchivedAt?: number
   /** Who holds an unsent draft for it: paired devices by id, `local` for this computer's windows. */
@@ -986,6 +1003,12 @@ export interface SessionRecord {
   lastTurn?: LastTurn
   /** Host-only fingerprint of the account, session and turn that produced a quota pause. */
   limitActivityOwner?: string
+  /** Private binding of a provisional quota retry to its original agent, model and login. */
+  limitRetryTarget?: string
+  /** Existing thread entry whose initial connection failed before the prompt went out. */
+  limitUnsentEntryId?: string
+  /** True when the user explicitly clicked "continue at the reset" on a stopped session. */
+  manualContinue?: true
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
   cancelledLimit?: CancelledLimitWindow
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
@@ -1020,6 +1043,8 @@ export interface SessionRecord {
   externalWorktree?: true
   /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
   importInfo?: SessionImportInfo
+  /** Active or paused native harness goal (e.g. Kimi Code); absent when none. */
+  goal?: SessionGoal
   /** Entry ids of non-blocking decision cards still waiting for an answer while not live. */
   waitingDecisions?: string[]
   /** True once the session has recorded at least one conversation message or dispatch card. */
@@ -2122,6 +2147,7 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
       branch: value.branch,
       base: value.base,
       baseOid: value.baseOid,
+      ...(isString(value.localFilesId) ? { localFilesId: value.localFilesId } : {}),
       ...(repositories ? { repositories } : {}),
       ...agentCopiesOf(value.agentCopies),
       ...(value.removed === undefined ? {} : { removed: value.removed }),
@@ -2443,10 +2469,9 @@ export function parseSessionsFile(
         : isTime(item.pinnedAt) && item.pinScope === 'sidebar'
           ? { pinScope: 'sidebar' as const }
           : {}),
-      ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...parseStoredArchiveFields(item.archivedAt, item.autoArchived, item.unarchivedAt),
       ...sideRecordOf(item.side),
       ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
-      ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
         ? { draftedOn: item.draftedOn.filter(isString) }
         : {}),
@@ -2486,6 +2511,13 @@ export function parseSessionsFile(
       ...(isString(item.limitActivityOwner) && /^[a-f0-9]{64}$/.test(item.limitActivityOwner)
         ? { limitActivityOwner: item.limitActivityOwner }
         : {}),
+      ...(isString(item.limitRetryTarget) && /^[a-f0-9]{64}$/.test(item.limitRetryTarget)
+        ? { limitRetryTarget: item.limitRetryTarget }
+        : {}),
+      ...(isString(item.limitUnsentEntryId) && item.limitUnsentEntryId
+        ? { limitUnsentEntryId: item.limitUnsentEntryId }
+        : {}),
+      ...(item.manualContinue === true ? { manualContinue: true as const } : {}),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),
@@ -2504,6 +2536,7 @@ export function parseSessionsFile(
       ...(item.importTitleChecked === true ? { importTitleChecked: true as const } : {}),
       ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
       ...importInfoOf(item.importInfo),
+      ...parseStoredSessionGoal(item.goal),
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
@@ -2985,6 +3018,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       ...(waitingBackground ? { waitingBackground } : {}),
       ...(scheduled ? { scheduled } : {}),
       ...(fromVersion ? { fromVersion } : {}),
+      ...(value.hostOnly === true ? { hostOnly: true } : {}),
     },
   }
 }

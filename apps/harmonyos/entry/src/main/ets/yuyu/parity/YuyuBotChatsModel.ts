@@ -1,4 +1,4 @@
-import { allBotChats, canPinSessionSummary, defaultBotChat, isBotChatDefaultCandidate } from '../../../../../../yuyu_kit/src/main/ets/index';
+import { allBotChats, archivedChatCount, canPinSessionSummary, chatCursor, defaultBotChat, isBotChatDefaultCandidate, openChatCount } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { BotChat, BotView, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { attachListChildren, dispatchedByBot, homeCan } from './YuyuHomeModel';
 import type { HomeInput, HomeTab } from './YuyuHomeModel';
@@ -9,6 +9,7 @@ import type { ListAction, ListPhase, ListRow, ListSource, ListView } from './Yuy
 export interface BotChatsInput extends ListSource {
   botId: string;
   home: HomeInput;
+  botListCurrent?: boolean;
   // For a project drill-down, distinguish the work computer from the Bot's home.
   workHostId?: string;
   workPath?: string;
@@ -24,10 +25,14 @@ export interface BotTabCount {
   count?: number;
 }
 
+export type BotChatsLoadPhase = 'idle' | 'loading' | 'failed';
+
 export interface BotChatsView extends ListView {
   bot?: BotView;
   tab: HomeTab;
   tabs: BotTabCount[];
+  totalChats?: number;
+  hasMore?: boolean;
 }
 
 export type ChatAction = 'rename' | 'makeMain' | 'read' | 'unread' | 'archive' | 'restore' | 'confirmDelete';
@@ -86,9 +91,9 @@ export function botChatsView(input: BotChatsInput, requested: HomeTab, query: st
   const work = hasSent ? dispatched(input, language) : [];
   const tabs: BotTabCount[] = [];
   if (!scoped) {
-    tabs.push({ tab: 'chats', count: bot && input.phase === 'ready' ? active.length : undefined });
+    tabs.push({ tab: 'chats', count: bot && input.phase === 'ready' ? openChatCount(bot) : undefined });
     if (hasSent) tabs.push({ tab: 'sent', count: tabPhase(input, 'sent') === 'ready' ? work.length : undefined });
-    tabs.push({ tab: 'archived', count: bot && tabPhase(input, 'archived') === 'ready' ? archived.length : undefined });
+    tabs.push({ tab: 'archived', count: bot && tabPhase(input, 'archived') === 'ready' ? archivedChatCount(bot) : undefined });
   }
   const rows: ListRow[] = [];
   if (tab === 'sent') {
@@ -110,7 +115,13 @@ export function botChatsView(input: BotChatsInput, requested: HomeTab, query: st
   const unavailable = !bot || (tab === 'sent' && !hasSent);
   const state = phase !== 'ready' ? phase : unavailable ? 'failed' : rows.length ? 'ready' : 'empty';
   const shown = rows.filter(row => listMatches(row, query)).sort((a, b) => b.updatedAt - a.updatedAt);
-  return { bot, tab, tabs, state, total: rows.length, groups: listGroups(shown, nowMs, tab === 'sent' && !scoped) };
+  const totalChats = tab === 'chats' && bot ? openChatCount(bot) :
+    tab === 'archived' && bot ? archivedChatCount(bot) : rows.length;
+  const hasMore = !scoped && tab !== 'sent' && bot !== undefined && chatCursor(bot, tab === 'archived') !== null;
+  return {
+    bot, tab, tabs, state, total: rows.length, totalChats, hasMore,
+    groups: listGroups(shown, nowMs, tab === 'sent' && !scoped),
+  };
 }
 
 export function chatActions(input: BotChatsInput, row: ListRow): ChatAction[] {

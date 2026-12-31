@@ -1,13 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.main
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -20,10 +18,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
@@ -37,7 +35,6 @@ import com.anzhiyu.yuyucode.android.ui.instances.ServerCondition
 import com.anzhiyu.yuyucode.android.ui.instances.conditionOf
 import com.anzhiyu.yuyucode.android.ui.instances.rowStatus
 import com.anzhiyu.yuyucode.android.ui.teams.HomePlace
-import com.anzhiyu.yuyucode.android.ui.teams.TeamDot
 import com.anzhiyu.yuyucode.android.ui.teams.TeamLine
 import com.anzhiyu.yuyucode.android.ui.teams.beforeTeams
 import com.anzhiyu.yuyucode.android.ui.teams.homePlace
@@ -103,7 +100,7 @@ internal fun PickerTeams(
     val inUse = ui.activeInstance
     val openTeam = app.homePlace() as? HomePlace.Team
     val mayUseOwn = ui.instancePolicy.allowPersonalOfficialInstance
-    val servers = ui.instances.sortedByDescending { it.isOfficial }
+    val servers = ui.instances.filter { YuyuBrand.TEAM_INSTANCES || it.isOfficial }.sortedByDescending { it.isOfficial }
         .filter { !it.isOfficial || mayUseOwn || it.key == inUse.key }
         .map { server ->
             key(server.key) {
@@ -156,25 +153,27 @@ internal fun PickerTeams(
                 showChevron = false,
                 onClick = { onNavigate(AppRoute.JoinTeam) },
             )
-            PickerDivider()
-            PickerActionRow(
-                icon = YuyuIcon.Plus,
-                iconTint = Palette.colors.primaryInk,
-                title = YuyuInstanceStrings.t("Add company server…"),
-                titleColor = Palette.colors.primaryInk,
-                showChevron = false,
-                onClick = { onNavigate(AppRoute.AddServer()) },
-            )
-            if (ui.instances.any { !it.isOfficial } || !inUse.isOfficial) {
+            if (YuyuBrand.TEAM_INSTANCES) {
                 PickerDivider()
                 PickerActionRow(
-                    icon = YuyuIcon.ServerStack,
-                    iconTint = Palette.colors.iconInk,
-                    title = YuyuInstanceStrings.t("Manage servers…"),
-                    titleColor = Palette.colors.ink,
-                    showChevron = true,
-                    onClick = { onNavigate(AppRoute.Servers) },
+                    icon = YuyuIcon.Plus,
+                    iconTint = Palette.colors.primaryInk,
+                    title = YuyuInstanceStrings.t("Add company server…"),
+                    titleColor = Palette.colors.primaryInk,
+                    showChevron = false,
+                    onClick = { onNavigate(AppRoute.AddServer()) },
                 )
+                if (ui.instances.any { !it.isOfficial } || !inUse.isOfficial) {
+                    PickerDivider()
+                    PickerActionRow(
+                        icon = YuyuIcon.ServerStack,
+                        iconTint = Palette.colors.iconInk,
+                        title = YuyuInstanceStrings.t("Manage servers…"),
+                        titleColor = Palette.colors.ink,
+                        showChevron = true,
+                        onClick = { onNavigate(AppRoute.Servers) },
+                    )
+                }
             }
         }
     }
@@ -247,11 +246,10 @@ private fun TeamRow(entry: PickerServer, team: TeamView, isOpen: Boolean, onClic
         RowTexts(
             title = team.title,
             detail = "${entry.server.nameForTeams} · $status",
-            dot = when {
-                entry.line == TeamLine.BLOCKED -> null
+            detailColor = when {
+                entry.line == TeamLine.BLOCKED -> colors.ink3
                 state == TeamRowState.ENDED || state == TeamRowState.STOPPED -> colors.danger
-                state == TeamRowState.NOT_APPROVED || state == TeamRowState.WAITING_FOR_ME -> colors.attDot
-                else -> null
+                else -> colors.ink3
             },
         )
     }
@@ -294,7 +292,7 @@ private fun PickerDivider() {
 }
 
 @Composable
-private fun RowTexts(title: String, detail: String, detailColor: Color = Palette.colors.ink3, dot: Color? = null) {
+private fun RowTexts(title: String, detail: String, detailColor: Color = Palette.colors.ink3) {
     Text(
         text = title,
         style = YuyuType.rowTitle.copy(fontSize = 15.sp, lineHeight = 20.sp),
@@ -302,22 +300,11 @@ private fun RowTexts(title: String, detail: String, detailColor: Color = Palette
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(5.5.dp)) {
-        if (dot != null) {
-            // Beside the first line, also where the text goes on in another one.
-            Box(
-                modifier = Modifier.height(with(LocalDensity.current) { DETAIL_LINE.toDp() }),
-                contentAlignment = Alignment.Center,
-            ) { TeamDot(dot) }
-        }
-        Text(
-            text = detail,
-            style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = DETAIL_LINE),
-            color = detailColor,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    Text(
+        text = detail,
+        style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+        color = detailColor,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
-
-private val DETAIL_LINE = 17.sp

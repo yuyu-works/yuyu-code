@@ -160,10 +160,12 @@ private fun Asked(view: TaskView) {
             )
         }
         if (folded && !whole) WorkflowTextButton(YuyuStrings.t("Show more"), { whole = true })
-        YuyuTag(
-            paceName(view.pace), color = colors.ink2, background = colors.subtle,
-            modifier = Modifier.padding(top = if (folded && !whole) 0.dp else 8.dp),
-        )
+        view.pace?.let { pace ->
+            YuyuTag(
+                paceName(pace), color = colors.ink2, background = colors.subtle,
+                modifier = Modifier.padding(top = if (folded && !whole) 0.dp else 8.dp),
+            )
+        }
     }
 }
 

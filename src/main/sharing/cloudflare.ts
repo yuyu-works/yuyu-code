@@ -8,6 +8,7 @@ import { CLOUDFLARE_ACCOUNT_ID, type CloudflareAccountChoice } from '@shared/sha
 import { createLogger } from '../log'
 import { headersFile } from './page'
 import {
+  checkPublishing,
   PublishRollbackError,
   SharingError,
   type PageFile,
@@ -68,6 +69,7 @@ export interface CloudflareRequestOptions {
 }
 
 export interface CloudflareDeps {
+  allowPublishing?: () => boolean
   accountId: string
   /** The account's workers.dev subdomain. */
   subdomain: string
@@ -449,9 +451,11 @@ export class Cloudflare implements SharingProvider {
     try {
       await this.deploy(worker, files, headers, async () => {
         await options?.onBeforeScriptWrite?.(worker)
+        checkPublishing(this.deps.allowPublishing)
         scriptWriteAttempted = true
       })
       scriptDeployed = true
+      checkPublishing(this.deps.allowPublishing)
       await this.call(
         `${this.scripts}/${worker}/subdomain`,
         json('POST', { enabled: true, previews_enabled: false }),
@@ -546,6 +550,7 @@ export class Cloudflare implements SharingProvider {
       asset('/_headers', Buffer.from(headersText, 'utf8'), 'text/plain; charset=utf-8'),
     ]
     const manifest = Object.fromEntries(assets.map((a) => [a.path, { hash: a.hash, size: a.size }]))
+    checkPublishing(this.deps.allowPublishing)
     const upload = await this.call<{ jwt?: unknown; buckets?: unknown }>(
       `${this.scripts}/${worker}/assets-upload-session`,
       json('POST', { manifest }),
@@ -567,6 +572,7 @@ export class Cloudflare implements SharingProvider {
         form.append(file.hash, new Blob([file.base64], { type: file.type }), file.hash)
       }
       // Only the answer to the last bucket carries the completion token.
+      checkPublishing(this.deps.allowPublishing)
       const { result } = await send<{ jwt?: unknown } | null>(
         this.deps.fetch,
         upload.jwt,
@@ -590,7 +596,12 @@ export class Cloudflare implements SharingProvider {
       new Blob([WORKER_MODULE], { type: 'application/javascript+module' }),
       'index.js',
     )
-    await onBeforeScriptWrite?.()
+    if (onBeforeScriptWrite) {
+      // Do not start recording a pending Worker after the policy has changed.
+      checkPublishing(this.deps.allowPublishing)
+      await onBeforeScriptWrite()
+    }
+    checkPublishing(this.deps.allowPublishing)
     await this.call(
       `${this.scripts}/${worker}`,
       { method: 'PUT', body: form },

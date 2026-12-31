@@ -205,6 +205,16 @@ enum RoutineFormat {
     }
   }
 
+  static func permissionModeName(_ mode: String) -> String {
+    switch mode {
+    case "ask": String(localized: "Ask each time")
+    case "accept-edits": String(localized: "Accept edits")
+    case "auto": String(localized: "Auto")
+    case "full-access": String(localized: "Full access")
+    default: mode
+    }
+  }
+
   static func levelDetail(_ level: PermissionScope.Level) -> String {
     switch level {
     case .read: String(localized: "Read and search the project.")
@@ -283,9 +293,11 @@ extension RoutineFormat {
     }
   }
 
-  /// One of the next runs: "Today · 17:00", else "Sun, Nov 22 · 17:00".
-  static func preview(_ at: Double, now: Date = .now) -> String {
-    dayDelta(at, now: now) == 0
-      ? String(localized: "Today · \(clock(at))") : String(localized: "\(day(at)) · \(clock(at))")
+  /// One of the next runs on its schedule's clock: "Today · 17:00", else "Sun, Nov 22 · 17:00".
+  static func preview(_ at: Double, now: Date = .now, clock: RoutineScheduleClock) -> String {
+    let run = date(at)
+    let time = clock.format(run, .dateTime.hour().minute())
+    return clock.dayDelta(run, now: now) == 0
+      ? String(localized: "Today · \(time)") : String(localized: "\(clock.day(run, now: now)) · \(time)")
   }
 }

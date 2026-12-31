@@ -313,6 +313,12 @@ export class BotShareQueue {
     this.discard(this.items.filter((item: QueuedBotShare): boolean => item.hostId === hostId && this.onServer(item)));
   }
 
+  /** The storage writer has already committed this removal and checked the other owners of each file. */
+  forgetScope(scope: string): void {
+    this.lastAccounts.delete(scope);
+    this.set(this.items.filter((item: QueuedBotShare): boolean => item.scope !== scope));
+  }
+
   removeBot(hostId: string, botId: string): void {
     this.discard(this.items.filter((item: QueuedBotShare): boolean =>
       item.hostId === hostId && item.botId === botId && this.canDeliver(item)));
@@ -537,6 +543,16 @@ export function parseStoredBotShares(raw: string): QueuedBotShare[] | undefined 
         if (Array.isArray(parts) && typeof parts[0] === 'string') read.scope = parts[0];
       } catch {
         // A missing identity cannot be used to send.
+      }
+    }
+    if (read.scope === undefined && item.id.startsWith('[')) {
+      // A handoff receipt can name the server even when there is no longer a pairing.
+      try {
+        const claim = JSON.parse(item.id) as string[];
+        if (Array.isArray(claim) && claim.length === 3 && claim.every(part => typeof part === 'string') &&
+          /^inst_[0-9a-f]{24}$/.test(claim[0]) && /^share-[a-z0-9-]+$/i.test(claim[2])) read.scope = claim[0];
+      } catch {
+        // Older entries can also have opaque ids.
       }
     }
     if (item.recipientChange === 'pairing' || item.recipientChange === 'account' || item.recipientChange === 'legacy') {

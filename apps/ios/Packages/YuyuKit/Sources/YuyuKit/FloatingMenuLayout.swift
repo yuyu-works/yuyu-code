@@ -13,6 +13,26 @@ public struct FloatingMenuFit: Equatable, Sendable {
   }
 }
 
+/// Resolved vertical direction, available height, and viewport bounds for a button-anchored
+/// popover menu, accounting for safe areas and an active software keyboard.
+public struct PopoverVerticalPlacement: Equatable, Sendable {
+  /// True when the menu opens upward above the trigger button; false when opening downward.
+  public let opensUpward: Bool
+  /// Maximum height available for the menu card in its chosen direction.
+  public let availableHeight: CGFloat
+  /// Upper vertical clamp inside the container (below top safe area and margin).
+  public let minY: CGFloat
+  /// Lower vertical clamp inside the container (above bottom safe area or active keyboard).
+  public let maxY: CGFloat
+
+  public init(opensUpward: Bool, availableHeight: CGFloat, minY: CGFloat, maxY: CGFloat) {
+    self.opensUpward = opensUpward
+    self.availableHeight = availableHeight
+    self.minY = minY
+    self.maxY = maxY
+  }
+}
+
 /// Pure geometric sizing and placement rules for custom floating menu overlays.
 ///
 /// Bottom-anchored menus expand upward from a trigger button and must stop below the page's top
@@ -235,6 +255,71 @@ public enum FloatingMenuLayout {
     let room = maxHeightAbove(anchorY: cardBottom, containerTop: containerTop, topMargin: 0)
     guard room >= minimumDockedCardHeight + findBarReserve else { return 0 }
     return max(minimumDockedCardHeight, room - conversationReserve - (finding ? findBarReserve : 0))
+  }
+
+  /// Resolves whether a button-anchored popover should expand upward or downward and how much
+  /// vertical height is available after deducting top/bottom safe areas and any docked soft keyboard.
+  public static func popoverVerticalPlacement(
+    anchorMinY: CGFloat,
+    anchorMaxY: CGFloat,
+    containerHeight: CGFloat,
+    topInset: CGFloat = 0,
+    bottomInset: CGFloat = 0,
+    keyboardOverlap: CGFloat = 0,
+    gap: CGFloat = 6,
+    topMargin: CGFloat = defaultTopMargin,
+    bottomMargin: CGFloat = defaultTopMargin
+  ) -> PopoverVerticalPlacement {
+    let safeHeight = containerHeight.isFinite ? max(0, containerHeight) : 0
+    let safeTopInset = topInset.isFinite ? max(0, topInset) : 0
+    let safeBottomInset = bottomInset.isFinite ? max(0, bottomInset) : 0
+    let safeKeyboard = keyboardOverlap.isFinite ? max(0, keyboardOverlap) : 0
+    let safeGap = gap.isFinite ? max(0, gap) : 0
+    let safeTopMargin = topMargin.isFinite ? max(0, topMargin) : 0
+    let safeBottomMargin = bottomMargin.isFinite ? max(0, bottomMargin) : 0
+
+    let minY = min(safeHeight, safeTopInset + safeTopMargin)
+    let bottomObstruction = max(safeBottomInset, safeKeyboard)
+    let maxY = max(minY, safeHeight - bottomObstruction - safeBottomMargin)
+
+    let safeAnchorMinY = anchorMinY.isFinite ? anchorMinY : safeHeight / 2
+    let safeAnchorMaxY = anchorMaxY.isFinite ? max(safeAnchorMinY, anchorMaxY) : safeAnchorMinY
+
+    let roomAbove = max(0, safeAnchorMinY - safeGap - minY)
+    let roomBelow = max(0, maxY - (safeAnchorMaxY + safeGap))
+    let opensUpward = safeKeyboard > 0 ? roomAbove >= roomBelow : roomAbove > roomBelow
+    let available = opensUpward ? roomAbove : roomBelow
+    return PopoverVerticalPlacement(
+      opensUpward: opensUpward,
+      availableHeight: available,
+      minY: minY,
+      maxY: maxY
+    )
+  }
+
+  /// Clamps a popover's top-leading Y coordinate within `[minY, maxY - menuHeight]` so the menu
+  /// stays below top chrome and strictly above any active software keyboard.
+  public static func popoverOriginY(
+    anchorMinY: CGFloat,
+    anchorMaxY: CGFloat,
+    menuHeight: CGFloat,
+    opensUpward: Bool,
+    minY: CGFloat,
+    maxY: CGFloat,
+    gap: CGFloat = 6
+  ) -> CGFloat {
+    let safeMinY = minY.isFinite ? minY : 0
+    let safeMaxY = maxY.isFinite ? max(safeMinY, maxY) : safeMinY
+    let safeHeight = menuHeight.isFinite ? max(0, menuHeight) : 0
+    let safeGap = gap.isFinite ? max(0, gap) : 0
+    let rawY: CGFloat =
+      if opensUpward {
+        (anchorMinY.isFinite ? anchorMinY : safeMinY) - safeGap - safeHeight
+      } else {
+        (anchorMaxY.isFinite ? anchorMaxY : safeMinY) + safeGap
+      }
+    let maxOrigin = max(safeMinY, safeMaxY - safeHeight)
+    return min(max(rawY, safeMinY), maxOrigin)
   }
 
   private static func applyCap(_ value: CGFloat, cap: CGFloat?) -> CGFloat {

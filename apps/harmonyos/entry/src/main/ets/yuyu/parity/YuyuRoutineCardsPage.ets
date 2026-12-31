@@ -2,7 +2,7 @@ import BuildProfile from 'BuildProfile';
 import { i18n } from '@kit.LocalizationKit';
 import {
   AccountViewState, initialAccountState, isDestructivePermission, isRunFailed, isWorkflowSuggestionWaiting,
-  permissionTarget, routineExamples, routineRunTime, yuyuActivityTitle,
+  permissionTarget, routineExamples, routineOwedWait, routineRunTime, yuyuActivityTitle,
 } from '@yuyu/kit';
 import type { BotAvatar, HostSummary, Routine, RoutineExample } from '@yuyu/kit';
 import { AccountAvatar } from '../../components/AccountParts';
@@ -55,6 +55,7 @@ import type { RoutineReading } from './YuyuRoutinesPage';
 import { youProfile } from './YuyuYouModel';
 import type { YouProfile } from './YuyuYouModel';
 import { routinesWords } from './YuyuRoutinesText';
+import { minTouchRegion } from '../../theme/TouchRegion';
 
 @Component
 export struct RoutineChecklist {
@@ -512,7 +513,12 @@ export struct RoutineChecklist {
       case 'waiting':
       case 'queued': return routineRunStatusLabel(entry.row.line, this.language);
       case 'paused': return percent === undefined ? words.nearLimit : words.paused.replace('{percent}', String(percent) + '%');
-      case 'owed': return words.owed;
+      case 'owed': {
+        const wait = routineOwedWait(card.routine);
+        if (wait === 'overlap') return words.waitOverlap;
+        if (wait === 'bot_slots' || wait === 'bot_daily') return words.waitBot;
+        return words.owed;
+      }
       case 'lastRan': {
         const at = last ? last.endedAt ?? routineRunTime(last) : undefined;
         return (at ? words.last.replace('{day}', routineDate(at, this.language)) : '') + this.result(source);
@@ -780,10 +786,12 @@ export struct RoutineChecklist {
   @Builder
   private Header() {
     Column({ space: 4 }) {
-      Row({ space: 8 }) {
-        Text(routineCopy(this.language).routinesTitle).layoutWeight(1).fontWeight(700)
+      Flex({
+        wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+      }) {
+        Text(routineCopy(this.language).routinesTitle).fontWeight(700)
           .fontSize(scaledFont(30, this.textSizeIndex)).lineHeight(scaledFont(38, this.textSizeIndex))
-          .fontColor(this.palette.ink);
+          .fontColor(this.palette.ink).margin({ right: 8, bottom: 4 });
         if (this.onlyHostId || this.view.filters.length > 1) {
           Row({ space: 6 }) {
             if (this.scope()) {
@@ -792,14 +800,14 @@ export struct RoutineChecklist {
               YuyuIcon({ icon: 'laptop', iconSize: 16, tint: this.palette.ink2 });
             }
             Text(this.hostName()).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink)
-              .constraintSize({ maxWidth: 112 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
             if (!this.onlyHostId) {
               YuyuIcon({ icon: 'unfold-more', iconSize: 12, tint: this.palette.ink2 });
             }
-          }.id('routine-filter').constraintSize({ minHeight: 34, maxWidth: '48%' }).borderRadius(20)
+          }.id('routine-filter').constraintSize({ minHeight: 34, maxWidth: '100%' }).borderRadius(20)
           .padding({ left: 12, right: 10 }).backgroundColor(this.onlyHostId ? this.palette.desk : this.palette.card)
           .border({ width: this.onlyHostId ? 0 : 0.5, color: this.palette.line }).accessibilityGroup(true)
-          .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
+          .responseRegion(minTouchRegion(34))
           .onClick((): void => { if (!this.onlyHostId) this.showMenu(); });
         }
       }.width('100%');

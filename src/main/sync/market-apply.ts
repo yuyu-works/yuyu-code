@@ -276,13 +276,15 @@ export async function applySyncedCustomSkillUpserts(params: {
   if (stage1.appliedCustomSkills.length > 0) {
     const list = params.ensureList()
     for (const applied of stage1.appliedCustomSkills) {
+      // Keep a local source available for future refreshes. A new copy has no source here.
+      const kept = list.find((item) => item.id === applied.id && item.source === 'local')
       const entry: MarketSkill = {
         id: applied.id,
         name: applied.name,
         ...localParts(list, applied.id, applied.name, params.originals),
         description: applied.description,
         source: 'local',
-        origin: applied.managedDir,
+        origin: kept?.name === applied.name ? kept.origin : applied.managedDir,
         version: null,
         agents: applied.agents === 'all' ? 'all' : [...applied.agents],
         on: applied.on,

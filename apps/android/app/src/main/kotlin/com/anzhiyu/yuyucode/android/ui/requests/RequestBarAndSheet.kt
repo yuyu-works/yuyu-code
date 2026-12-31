@@ -305,7 +305,11 @@ internal fun FloatingRequestBar(
                 hostStates = hostStates,
                 activeHostFilter = appState.hostFilter,
                 snapshot = requestSnapshot,
-                onClick = { app.requests.openSheet() },
+                onClick = {
+                    val only = entries.singleOrNull()
+                    if (only == null) app.openInbox()
+                    else app.openInbox(only.host.id, "blocking:${only.id}", only.sessionId)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
@@ -1445,7 +1449,7 @@ internal fun NeedItemMark(
                         .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AgentMark(agentId = kind.routine.agentId, size = size * 0.56f)
+                    AgentMark(agentId = item.hostState.runAgentId(kind.routine), size = size * 0.56f)
                 }
             }
         }

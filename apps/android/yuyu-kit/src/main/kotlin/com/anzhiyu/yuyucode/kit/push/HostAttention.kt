@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.push
 
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.intOrNull
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.int
@@ -74,9 +75,8 @@ data class HostAttention(
             val kind = Kind.entries.firstOrNull { it.rawValue == attention.str("kind") } ?: return null
             val sessionId = attention.str("sessionId")?.takeIf(::isId) ?: return null
             val bodyTemplate = HostMessage.fromJson(attention["bodyTemplate"])
-            val title = attention.str("title")?.let { HostMessage.fromJson(attention["titleTemplate"])?.text ?: it }
-                ?: return null
-            val body = attention.str("body")?.let { bodyTemplate?.text ?: it } ?: return null
+            val title = attention.attentionTitle() ?: return null
+            val body = attention.attentionBody(bodyTemplate) ?: return null
             val allow = attention.obj("allowOnce")
             val requestId = allow.str("requestId")?.takeIf(::isId)
             val optionId = allow.str("optionId")?.takeIf(::isId)
@@ -111,8 +111,8 @@ data class HostAttention(
             return HostAttention(
                 kind = kind,
                 sessionId = sessionId,
-                title = clip(title, MAX_TITLE),
-                body = clip(body, MAX_BODY),
+                title = title,
+                body = body,
                 bodyTemplate = bodyTemplate,
                 allowOnce = parsedAllowOnce,
                 risk = parsedRisk,
@@ -134,9 +134,9 @@ data class HostAttention(
             )
         }
 
-        private fun isId(value: String): Boolean = value.isNotEmpty() && value.length <= MAX_ID
+        internal fun isId(value: String): Boolean = value.isNotEmpty() && value.length <= MAX_ID
 
-        private fun clip(text: String, max: Int): String {
+        internal fun clip(text: String, max: Int): String {
             if (text.length <= max) return text
             var end = max - 1
             // Never split a surrogate pair at the cut.
@@ -145,3 +145,9 @@ data class HostAttention(
         }
     }
 }
+
+internal fun JsonObject.attentionTitle(): String? =
+    str("title")?.let { HostAttention.clip(HostMessage.fromJson(this["titleTemplate"])?.text ?: it, HostAttention.MAX_TITLE) }
+
+internal fun JsonObject.attentionBody(template: HostMessage? = HostMessage.fromJson(this["bodyTemplate"])): String? =
+    str("body")?.let { HostAttention.clip(template?.text ?: it, HostAttention.MAX_BODY) }

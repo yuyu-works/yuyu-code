@@ -438,7 +438,7 @@ struct BotTasksView: View {
           )
           .lineLimit(1)
         } else if let doing = summary?.activity?.shownText {
-          Text(verbatim: doing).lineLimit(1)
+          HomeCardDetail.activity(doing)
         }
         HStack(spacing: 6) {
           DotMatrix(phase: .chase, size: 11, tint: Palette.fox)
@@ -1024,6 +1024,7 @@ struct BotTaskDetailView: View {
                 branch: req.branch,
                 busy: busyAction || answer.busy,
                 disabled: !online,
+                workActive: !req.status.isTerminal,
                 onAction: { action in performDeliveryAction(req, action: action) }
               )
             }
@@ -1065,7 +1066,7 @@ struct BotTaskDetailView: View {
       }
     }
     .failureAlert($failure)
-    .deliveryAnswer(answer, delivery: request?.delivery)
+    .deliveryAnswer(answer, delivery: request?.delivery, workActive: request?.status.isTerminal == false)
   }
 
   @ViewBuilder
@@ -1294,6 +1295,8 @@ private struct BotTaskProgressTimeline: View {
       if let d = request.delivery {
         if d.isPassed {
           .done
+        } else if d.triaging == true {
+          .active
         } else if d.steps.contains(where: { $0.state == .failed }) {
           .failed
         } else if d.steps.contains(where: { $0.state == .running }) || d.waitsForUser {
@@ -1488,9 +1491,11 @@ struct BotDeliveryDetailBlock: View {
   var branch: String? = nil
   var busy: Bool = false
   var disabled: Bool = false
+  let workActive: Bool
   let onAction: (BotDeliveryAction) -> Void
 
   var body: some View {
+    let canAct = delivery.canAct(workActive: workActive)
     VStack(alignment: .leading, spacing: 10) {
       if !delivery.summary.isEmpty {
         Text(verbatim: delivery.summary)
@@ -1554,15 +1559,18 @@ struct BotDeliveryDetailBlock: View {
         Text("Worktree cleaned up.")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
-      } else if delivery.isPassed {
+      } else if delivery.isPassed && !canAct {
         Text("Continued in chat")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
-      } else if delivery.isUnfinished {
+      } else if canAct && delivery.hasSteps {
         VStack(alignment: .leading, spacing: 8) {
           Text("Turn ended with delivery steps left unfinished.")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
             .foregroundStyle(Palette.warning)
+          Button("Push & PR") { onAction(.pushPr) }
+            .buttonStyle(.secondary(.regular, fill: true))
+            .disabled(busy || disabled)
           HStack(spacing: 8) {
             Button("Continue delivery") { onAction(.continue) }
               .buttonStyle(.secondary(.regular, fill: true))
@@ -1572,7 +1580,7 @@ struct BotDeliveryDetailBlock: View {
               .disabled(busy || disabled)
           }
         }
-      } else if delivery.awaitsChoice {
+      } else if canAct {
         HStack(spacing: 8) {
           Button("Push & PR") { onAction(.pushPr) }
             .buttonStyle(.secondary(.regular, fill: true))
@@ -1600,7 +1608,7 @@ struct BotDeliveryDetailBlock: View {
             .buttonStyle(.plain)
             .disabled(busy || disabled)
         }
-      } else if let choice = delivery.choice {
+      } else if !workActive, let choice = delivery.choice {
         let fallbackBase = String(
           localized: "base branch", table: "Yuyu",
           bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)

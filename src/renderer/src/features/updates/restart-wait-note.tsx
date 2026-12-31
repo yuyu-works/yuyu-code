@@ -3,10 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { BusySession } from '@shared/host-control'
 import { needsYou, userWaitingCount } from '@shared/session-groups'
 import { restartWaitsFor } from '@shared/updates'
-import {
-  openRequestSession,
-  useInboxRequests,
-} from '@renderer/features/overview/use-inbox-requests'
+import { openRequestSession, useInboxRequests } from '@renderer/features/inbox/use-requests'
 import {
   hostOfSession,
   subagentOwner,
@@ -14,8 +11,6 @@ import {
   waitingSessionSummaries,
 } from '@renderer/stores/sessions'
 import { useUpdatesStore } from '@renderer/stores/updates'
-
-const NO_TASKS = [] as const
 
 /** The dialog has the actual work list. After it closes the updater reports only counts. */
 export function RestartWaitNote({
@@ -40,7 +35,7 @@ export function RestartWaitNote({
         : [],
     ),
   )
-  const requests = useInboxRequests(NO_TASKS, i18n.language, candidates).filter(
+  const requests = useInboxRequests(i18n.language, candidates).filter(
     (item) => item.source === 'entry' || item.source === 'loading',
   )
 
@@ -78,7 +73,11 @@ export function RestartWaitNote({
     0,
   )
   const prompt = pending.every(
-    (item) => item.source === 'entry' && item.filterKind === 'permission',
+    (item) =>
+      item.source === 'entry' &&
+      (item.requestKind === 'permission' ||
+        item.requestKind === 'access' ||
+        item.requestKind === 'step'),
   )
     ? t('app.waitingApproval', { count })
     : pending.every((item) => item.requestKind === 'question')

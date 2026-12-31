@@ -15,6 +15,9 @@ struct TeamPage: View {
     Group {
       if let team, !isOver { page(of: team) } else { Palette.app.ignoresSafeArea() }
     }
+    .safeAreaInset(edge: .bottom) {
+      if team?.requiresUpdate == true, !isOver { TeamAppUpdate().padding(.horizontal, 16) }
+    }
     // The team's home, or the list of teams, says what became of it.
     .onChange(of: isOver, initial: true) { if isOver { app.teams.closePages(in: route.team) } }
   }
@@ -54,6 +57,7 @@ private struct EmptyLine: View {
 
 /// Somebody in a list: their mark, what they are called, and a line on them.
 private struct PersonRow<Trail: View>: View {
+  @Environment(AppModel.self) private var app
   let team: TeamDetail
   let account: String
   let note: String?
@@ -64,8 +68,10 @@ private struct PersonRow<Trail: View>: View {
       TeamAvatar(account: account, name: team.name(of: account), size: 30)
       TeamLine {
         VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: team.listedName(of: account)).foregroundStyle(Palette.ink)
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+          Text(verbatim: team.listedName(of: account, hosted: app.activeInstance.isOfficial)).foregroundStyle(
+            Palette.ink
+          )
+          .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
           if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
         }
       } trail: {
@@ -267,8 +273,8 @@ struct NewKeyButton: View {
         isBusy = false
       }
     }
-    .disabled(isBusy || team.isRestoring)
-    if let obstacle { TeamStepNote(text: note(on: obstacle), ink: Palette.danger) }
+    .disabled(isBusy || team.isRestoring || team.requiresUpdate)
+    if let obstacle, obstacle != .updateRequired { TeamStepNote(text: note(on: obstacle), ink: Palette.danger) }
   }
 
   private func note(on obstacle: TeamObstacle) -> String {
@@ -276,7 +282,8 @@ struct NewKeyButton: View {
       ? yuyuText("Updated too often. Try again later.")
       : obstacle.note(
         server: app.activeInstance.nameInText,
-        whileUpdating: yuyuText("You can read, but not change anything yet. It usually takes a few minutes."))
+        whileUpdating: yuyuText("You can read, but not change anything yet. It usually takes a few minutes."),
+        hosted: app.activeInstance.isOfficial)
   }
 }
 
@@ -287,7 +294,9 @@ private struct TeamKeyCard: View {
   var body: some View {
     let words = team.words(for: project.key)
     TeamCard(icon: .key, title: words.title, text: words.text) {
-      if project.key == .damaged { NewKeyButton(team: team, projects: [project.id]) } else { TryAgainButton() }
+      if project.key == .damaged {
+        NewKeyButton(team: team, projects: [project.id])
+      } else if !team.requiresUpdate { TryAgainButton() }
     }
   }
 }
@@ -306,7 +315,9 @@ private struct TeamKeyPage: View {
         Tile(icon: .key, size: .large)
       }
     } actions: {
-      if key == .damaged { NewKeyButton(team: team, projects: projects.map(\.id)) } else { TryAgainButton() }
+      if key == .damaged {
+        NewKeyButton(team: team, projects: projects.map(\.id))
+      } else if !team.requiresUpdate { TryAgainButton() }
     }
     .navigationBarTitleDisplayMode(.inline)
     .onChange(of: projects.isEmpty) { if projects.isEmpty { dismiss() } }
@@ -321,7 +332,7 @@ private struct TeamMembersPage: View {
   var body: some View {
     Form {
       TeamHoldup(team: team)
-      if !team.waiting.isEmpty {
+      if !team.requiresUpdate, !team.waiting.isEmpty {
         Section {
           ForEach(team.waiting) { device in
             TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -455,8 +466,8 @@ private struct TeamResourcePage: View {
     )
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      if text != nil {
-        ToolbarItem(placement: .topBarTrailing) { CopyTextButton { shown?.text(in: current) } }
+      if shown?.copyableText(in: team) != nil {
+        ToolbarItem(placement: .topBarTrailing) { CopyTextButton { shown?.copyableText(in: current) } }
       }
     }
     // Another look at the team may bring a text that was not here.
@@ -474,15 +485,17 @@ private struct TeamResourcePage: View {
 private struct CopyTextButton: View {
   let text: () -> String?
   @State private var copied = false
+  @State private var revision = 0
 
   var body: some View {
     Button {
       guard let text = text() else { return }
       UIPasteboard.general.string = text
       copied = true
-      Task {
+      revision += 1
+      Task { [revision] in
         try? await Task.sleep(for: .seconds(2))
-        copied = false
+        if self.revision == revision { copied = false }
       }
     } label: {
       Label(copied ? "Copied" : "Copy", image: copied ? .check : .copy)
@@ -547,10 +560,11 @@ private struct ReadingText: UIViewRepresentable {
 
 /// Why nothing can be let in or taken out for now, over the buttons for that.
 private struct TeamHoldup: View {
+  @Environment(AppModel.self) private var app
   let team: TeamDetail
 
   var body: some View {
-    if let holdup = team.holdup {
+    if team.standing != .updateRequired, let holdup = team.holdup(hosted: app.activeInstance.isOfficial) {
       Section {
         TeamRemark(icon: team.pause == nil ? .serverStack : .alert, title: holdup.title, text: holdup.text ?? "")
       }
@@ -615,7 +629,7 @@ private struct TeamDevicesPage: View {
               .labelStyle(TintedLabelStyle())
             }
           }
-          .disabled(team.holdup != nil)
+          .disabled(team.holdup(hosted: app.activeInstance.isOfficial) != nil)
         }
       }
       Section {
@@ -633,7 +647,7 @@ private struct TeamDevicesPage: View {
         let title = Text("My other devices", tableName: "Yuyu")
         if others.isEmpty { title } else { CountedHeader(title: title, count: others.count) }
       } footer: {
-        if let note = removal.note(server: app.activeInstance.nameInText) {
+        if let note = removal.note(server: app.activeInstance.nameInText, hosted: app.activeInstance.isOfficial) {
           FormFootnoteMark { TeamStepNote(text: note, ink: Palette.danger) }
         }
         if !others.isEmpty {
@@ -645,7 +659,8 @@ private struct TeamDevicesPage: View {
         Section {
           ForEach(read) { notice in
             TwoLineLabel(
-              title: Text(verbatim: notice.title(in: team)), note: Text(verbatim: notice.text(in: team)),
+              title: Text(verbatim: notice.title(in: team, hosted: app.activeInstance.isOfficial)),
+              note: Text(verbatim: notice.text(in: team, hosted: app.activeInstance.isOfficial)),
               icon: notice.icon
             )
             .accessibilityElement(children: .combine)
@@ -675,7 +690,7 @@ private struct TeamDevicesPage: View {
           Text("Revoke", tableName: "Yuyu")
         }
         .buttonStyle(.danger(.small, pill: true))
-        .disabled(removal.isBusy || team.holdup != nil)
+        .disabled(removal.isBusy || team.holdup(hosted: app.activeInstance.isOfficial) != nil)
       }
     }
   }
@@ -729,9 +744,9 @@ private struct TeamDevicePage: View {
         TeamHoldup(team: team)
         Section {
           DestructiveRow(title: Text("Revoke this phone", tableName: "Yuyu")) { ask() }
-            .disabled(removal.isBusy || team.holdup != nil)
+            .disabled(removal.isBusy || team.holdup(hosted: app.activeInstance.isOfficial) != nil)
         } footer: {
-          if let note = removal.note(server: app.activeInstance.nameInText) {
+          if let note = removal.note(server: app.activeInstance.nameInText, hosted: app.activeInstance.isOfficial) {
             FormFootnoteMark { TeamStepNote(text: note, ink: Palette.danger) }
           }
         }
@@ -772,7 +787,8 @@ private struct TeamDevicePage: View {
 
   private var approval: String {
     guard let by = device.approvedBy else { return device.approved }
-    return "\(device.approved) · \(yuyuText("Approved by \(team.listedName(of: by))"))"
+    return
+      "\(device.approved) · \(yuyuText("Approved by \(team.listedName(of: by, hosted: app.activeInstance.isOfficial))"))"
   }
 }
 

@@ -120,10 +120,10 @@ class SubscriptionAlertsTest {
     private var receiptWrites = 0
     private var today = 22_000L
     private fun restart(owner: SubscriptionLogin = login) = SubscriptionAlerts(
-        restoredSeen = receipts,
-        saveSeen = {
-            receipts = it
+        load = { SavedSubscriptionAlerts(receipts = receipts) },
+        save = {
             receiptWrites++
+            receipts = it.receipts
         },
         epochDay = { today },
     ) { id, alert -> actions.add(id to alert) }.apply { syncLogin(owner) }
@@ -199,12 +199,14 @@ class SubscriptionAlertsTest {
         val original = restart()
         original.receive(first.id, stopped, { choices }) { paired }
         original.receive(first.id, batch, { choices }) { paired }
+        // One initial save and two for replacement (retire old members, then record delivery).
+        assertEquals(3, receiptWrites)
         today += 13
         original.receive(second.id, presence(false), { choices.copy(onlyAway = true) }) { paired }
-        assertEquals(3, receiptWrites)
+        assertEquals(4, receiptWrites)
         original.receive(second.id, presence(false), { choices.copy(onlyAway = true) }) { paired }
         restart().receive(first.id, stopped, { choices.copy(subscriptionExpiry = false) }) { paired }
-        assertEquals(3, receiptWrites)
+        assertEquals(4, receiptWrites)
         assertEquals(2, actions.size)
 
         today += 13
@@ -278,20 +280,83 @@ class SubscriptionAlertsTest {
     private var issued = emptySet<String>()
     private var members: String? = null
     private fun reopen(writable: Boolean = true, failWrite: (String?) -> Boolean = { false }) = SubscriptionAlerts(
-        restored = issued,
-        restoredShown = members,
-        save = { tags, shown ->
-            check(writable && !failWrite(shown))
-            issued = tags
-            members = shown
-        },
-        restoredSeen = receipts,
-        saveSeen = {
-            check(writable)
-            receipts = it
+        load = { SavedSubscriptionAlerts(issued, members, receipts) },
+        save = {
+            check(writable && !failWrite(it.shown))
+            issued = it.tags
+            members = it.shown
+            receipts = it.receipts
         },
         epochDay = { today },
     ) { id, alert -> actions.add(id to alert) }.apply { syncLogin(login) }
+
+    @Test
+    fun `one failed batch write still lets a renewal retire its tap after restart`() = runBlocking {
+        var fail = true
+        reopen { fail.also { fail = false } }.receive(first.id, batch, { choices }) { paired }
+        val tap = requireNotNull(actions.single().second).notice
+        reopen().receive(first.id, soon, { choices }) { paired }
+        assertEquals(first.id to null, actions.last())
+        assertNull(reopen().target(tap, paired))
+    }
+
+    @Test
+    fun `a failed receipt write cannot repeat a delivered alert on another computer after restart`() = runBlocking {
+        var attempts = 0
+        reopen { ++attempts == 1 }.receive(first.id, stopped, { choices }) { paired }
+        assertEquals(2, attempts)
+        reopen().receive(second.id, stopped, { choices }) { paired }
+        assertEquals(first.id, actions.single().first)
+    }
+
+    @Test
+    fun `one failed removal write does not mute the paired computer after restart`() = runBlocking {
+        reopen().receive(first.id, stopped, { choices }) { paired }
+        val old = requireNotNull(actions.single().second).notice
+        var fail = true
+        reopen { fail.also { fail = false } }.removeHost(first.id)
+        val again = reopen()
+        assertNull(again.target(old, paired))
+        again.receive(first.id, stopped, { choices }) { paired }
+        assertEquals(2, actions.count { it.second != null })
+    }
+
+    @Test
+    fun `an unreadable receipt book is retried without publishing or overwriting it`() = runBlocking {
+        reopen().receive(first.id, stopped, { choices }) { paired }
+        var writes = 0
+        var failures = 3
+        val receiver = SubscriptionAlerts(
+            load = {
+                check(failures-- <= 0)
+                SavedSubscriptionAlerts(issued, members, receipts)
+            },
+            save = { writes++ },
+            epochDay = { today },
+        ) { id, alert -> actions.add(id to alert) }
+        receiver.syncLogin(login)
+        receiver.receive(first.id, stopped, { choices }) { paired }
+        receiver.syncLogin(login)
+        receiver.receive(first.id, stopped, { choices }) { paired }
+        assertEquals(1, actions.size)
+        assertEquals(0, writes)
+        assertEquals(first.id, receiver.target(requireNotNull(actions.single().second).notice, paired))
+    }
+
+    @Test
+    fun `damaged or non-object receipts allow one new delivery and deduplicate after restart`() = runBlocking {
+        for (bad in listOf("{", "[]", "null", "false", "42", "\"old\"")) {
+            actions.clear()
+            receipts = bad
+            val receiver = restart()
+            assertTrue(receiver.isCurrent(login), bad)
+            receiver.receive(first.id, stopped, { choices }) { paired }
+            assertEquals(first.id, actions.single().first)
+            assertTrue(YuyuJson.parseToJsonElement(requireNotNull(receipts)) is JsonObject)
+            restart().receive(second.id, stopped, { choices }) { paired }
+            assertEquals(1, actions.size, bad)
+        }
+    }
 
     @Test
     fun `a failed replacement write cannot make a renewal withdraw the new notice after restart`() = runBlocking {
@@ -399,7 +464,9 @@ class SubscriptionAlertsTest {
     @Test
     fun `a tap stays with the original pairing and login across a restart`() = runBlocking {
         var saved = emptySet<String>()
-        fun receiver() = SubscriptionAlerts(saved, { tags, _ -> saved = tags }) { id, alert -> actions.add(id to alert) }
+        fun receiver() = SubscriptionAlerts(
+            load = { SavedSubscriptionAlerts(saved) }, save = { saved = it.tags },
+        ) { id, alert -> actions.add(id to alert) }
         val original = receiver()
         original.syncLogin(login)
         original.receive(first.id, stopped, { choices }) { paired }
@@ -417,12 +484,12 @@ class SubscriptionAlertsTest {
     @Test
     fun `a restored alert checks the login even when the local pairing did not change`() = runBlocking {
         var saved = emptySet<String>()
-        val original = SubscriptionAlerts(save = { tags, _ -> saved = tags }) { id, alert -> actions.add(id to alert) }
+        val original = SubscriptionAlerts(save = { saved = it.tags }) { id, alert -> actions.add(id to alert) }
         original.syncLogin(login)
         original.receive(first.id, stopped, { choices }) { paired }
         val tap = actions.single().second!!.notice
         for (other in listOf(login.copy(server = "other"), login.copy(account = "other"), login.copy(account = null))) {
-            val changed = SubscriptionAlerts(restored = saved) { _, _ -> true }
+            val changed = SubscriptionAlerts(load = { SavedSubscriptionAlerts(saved) }) { _, _ -> true }
             changed.syncLogin(other)
             assertNull(changed.target(tap, paired))
         }

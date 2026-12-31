@@ -146,6 +146,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { formatReportSubmitError } from '../yuyu/YuyuReportText';
 import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { formatCount } from '../state/CountWords';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { botV2Strings, grantLevelTitle, sshLevelTitle } from '../theme/BotV2Strings';
@@ -223,6 +224,7 @@ export struct RequestDock {
     return resolveProtectedPalette(this.isDark);
   }
   @State activeIndex: number = 0;
+  private pageChoice: number = 0;
   // Dock-wide busy flag used solely by extension-approval submissions.
   @State busy: boolean = false;
   @State private pendingTick: number = 0;
@@ -282,6 +284,7 @@ export struct RequestDock {
   onOpenRequest: (entryId: string) => void = () => {};
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onAnswered: () => void = () => {};
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
   @State private comparison: DockComparison | undefined = undefined;
@@ -402,7 +405,11 @@ export struct RequestDock {
     let outcome: AnswerOutcome | undefined = undefined;
     const result = await this.pendingActions.run(
       `${this.pendingGroup(reqId)}:${actionId}`,
-      async (): Promise<void> => { outcome = await send(); },
+      async (): Promise<void> => {
+        const reading = this.pendingRead?.();
+        if (reading && (!await reading || key !== this.shownKey())) return;
+        outcome = await send();
+      },
       { groupKey: this.pendingGroup(reqId), timeoutMs: url ? 15000 : undefined },
     );
     // A late answer must never dismiss another request or overwrite its draft.
@@ -780,6 +787,8 @@ export struct RequestDock {
   private stepPage(delta: number): void {
     // While requests come up by themselves, a tap on the arrows was meant for the message too.
     if (this.requests.length <= 1 || this.pause.comesUp) return;
+    // An automatic advance can already have removed the link whose receipt is pending.
+    this.pageChoice++;
     const permission = this.current()?.entry?.permission;
     if (permission?.elicitation?.url) this.store.cancelLinkOpening(this.sessionId, permission.requestId);
     const len = this.requests.length;
@@ -1313,9 +1322,12 @@ export struct RequestDock {
           if (perm !== undefined) {
             const opt = perm.options.find((o: PermissionOption): boolean => o.optionId === actionId);
             const url = opt !== undefined && permissionAllows(opt.kind) ? perm.elicitation?.url : undefined;
+            const page = this.pageChoice;
+            const visible = this.linkVisible;
             outcome = url
               ? await this.store.resolveLink(this.sessionId, perm.requestId, actionId, url, this.permissionCheck(), {
-                context: this.getUIContext().getHostContext() as common.UIAbilityContext, visible: this.linkVisible,
+                context: this.getUIContext().getHostContext() as common.UIAbilityContext,
+                visible: (): boolean => this.pageChoice === page && visible(),
               })
               : await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }
@@ -1858,10 +1870,14 @@ export struct RequestDock {
 
         if (this.showsPermissionLine()) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: this.targetOpen() ? 'chevron-down' : 'chevron-up', iconSize: 13, tint: this.approvalPalette().ink2 });
+            YuyuIcon({ icon: this.targetOpen() ? 'chevron-down' : 'chevron-up', iconSize: 13, tint: this.approvalPalette().ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(26)
-          .height(26)
+          .width(48)
+          .height(48)
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.targetOpen() ? stringsFor(this.lang).taskCollapse : stringsFor(this.lang).taskExpand)
           .onClick((): void => { this.setTargetOpen(!this.targetOpen()); });
         }
 
@@ -1876,14 +1892,22 @@ export struct RequestDock {
         }
 
         if (this.requests.length > 1) {
-          Row({ space: 4 }) {
+          Row({ space: 0 }) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(this.approvalPalette().subtle);
             }
-            .width(26)
-            .height(26)
-            .borderRadius(13)
-            .backgroundColor(this.approvalPalette().subtle)
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(yuyuUiCopy(this.lang).previousItem)
             .onClick((): void => this.stepPage(-1));
 
             Text(requestStrings(this.lang).requestOf
@@ -1893,12 +1917,20 @@ export struct RequestDock {
               .fontColor(this.approvalPalette().ink2);
 
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(this.approvalPalette().subtle);
             }
-            .width(26)
-            .height(26)
-            .borderRadius(13)
-            .backgroundColor(this.approvalPalette().subtle)
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(requestStrings(this.lang).next)
             .onClick((): void => this.stepPage(1));
           }
           .alignItems(VerticalAlign.Center);

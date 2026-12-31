@@ -1,12 +1,74 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+
 /**
  * Bilingual copy for teams, kept apart from the generated `YuyuStrings.kt` like that for company
  * servers. The English text is the key.
  */
 object YuyuTeamStrings {
+    const val updateRequired =
+        "This team uses a newer feature. Update Yuyu Code to open it again."
+    const val hostedAccount =
+        "Yuyu Code account"
+    const val hostedRestoring =
+        "The team is being restored"
+    const val hostedRetry =
+        "Try again later. Ask the team owner if it persists. If that doesn’t help, use “Report a problem”."
+    const val hostedMismatch =
+        "Nothing was sent. Choose “They don’t match” on the new device, request again and compare the numbers. If they still differ, ask the team owner, then use “Report a problem” if needed."
+    const val hostedJoinMismatch =
+        "This code no longer works. Request again and compare the numbers. If they still differ, ask whoever invited you, then use “Report a problem” if needed."
+    const val hostedUnproven =
+        "The request keys were deleted. Request again and check the security code. If this happens again, ask the team owner, then use “Report a problem” if needed."
+    const val hostedChanged =
+        "Team keys were removed from this phone. Don’t reuse this invite. Ask whoever invited you. If that doesn’t help, use “Report a problem”."
+    const val hostedBadLink =
+        "You haven’t joined. Don’t reuse this link. Ask whoever invited you. If that doesn’t help, use “Report a problem”."
+    const val hostedStopped =
+        "The server record differs from the one this phone checked. Contact the team owner. If that doesn’t help, use “Report a problem”."
+    const val hostedPaused =
+        "Don’t approve devices for now. Send the details to the team owner. If that doesn’t help, use “Report a problem”."
+    const val hostedDiffers =
+        "Not approved. Team actions are paused. Don’t retry. Send the details to the team owner. If that doesn’t help, use “Report a problem”."
+    const val hostedNotMine =
+        "Someone used your Yuyu Code account to add a device. Secure your account and contact the team owner. If you still need help, use “Report a problem”."
+    const val hostedOwner =
+        "Team ownership changed"
+    const val hostedOwnerHelp =
+        "The owner changed from %@ to %@. If you didn’t expect this change, contact the team owner. If that doesn’t help, use “Report a problem”."
+    const val ownerOnly =
+        "You’re the only member of this team. You can dissolve it under My account › Teams on the website without transferring ownership."
+    const val owner =
+        "You own this team. Transfer ownership to another member first. To dissolve the team, remove all other members, then go to My account › Teams on the website."
+    const val hostedEmpty =
+        "These projects will be empty. Only a project recovery code can reopen them."
+    const val hostedUnsupported =
+        "This version only supports invites from Yuyu Code."
+    const val hostedRetryOne =
+        "This can’t be done right now. Try again later. Ask the team owner if it persists. If that doesn’t help, use “Report a problem”."
+
     private val zh: Map<String, String> = mapOf(
+        updateRequired to "这个团队用到了新版功能，更新鱼鱼 Code 后再打开",
+        hostedAccount to "鱼鱼 Code 账号",
+        hostedRestoring to "团队正在恢复",
+        hostedRetry to "请稍后再试。仍有问题请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedMismatch to "没有发送任何内容。请在新设备上选「对不上」，重新申请并核对数字。仍对不上请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedJoinMismatch to "这组数字已失效。请重新申请并核对数字。仍对不上请联系邀请你的人，还不行请用「报告问题」告诉我们。",
+        hostedUnproven to "已删除本次申请的密钥。请重新申请并核对安全码。再次遇到请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedChanged to "已清除本机的团队密钥。请勿再用这份邀请。请联系邀请你的人，还不行请用「报告问题」告诉我们。",
+        hostedBadLink to "你还没加入。请勿再用这条链接。请联系邀请你的人，还不行请用「报告问题」告诉我们。",
+        hostedStopped to "服务器的记录和本机核对过的不一致。请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedPaused to "请暂停批准设备，把详情发给团队所有者。还不行请用「报告问题」告诉我们。",
+        hostedDiffers to "未批准，团队操作已暂停。请勿重试。请把详情发给团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedNotMine to "有人用你的鱼鱼 Code 账号添加设备。请立即检查账号安全并联系团队所有者。还需要帮助请用「报告问题」告诉我们。",
+        hostedOwner to "团队所有者已变更",
+        hostedOwnerHelp to "团队所有者已从 %@ 变为 %@。如果你不知道这次变更，请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedEmpty to "这些项目将没有成员，只能用项目恢复码重新打开。",
+        hostedUnsupported to "此版本只支持来自鱼鱼 Code 官方服务的邀请。",
+        hostedRetryOne to "现在无法操作。请稍后再试。仍有问题请联系团队所有者，还不行请用「报告问题」告诉我们。",
         // The list of computers and teams
+        "Company server invites aren’t supported in this version." to "这个版本暂不支持公司服务器的邀请。",
         "Computers & teams" to "电脑和团队",
         "Computers" to "电脑",
         "%@ project" to "%@ 个项目",
@@ -24,6 +86,7 @@ object YuyuTeamStrings {
         "Project" to "项目",
         "You" to "你",
         // Leaving the team or one project
+        "You can’t leave from this phone yet. Leave from a computer." to "暂时无法在手机上退出团队。请在电脑上退出。",
         "Leave team" to "退出团队",
         "Leave project" to "退出项目",
         "Leave the team “%@”?" to "退出团队「%@」？",
@@ -33,8 +96,8 @@ object YuyuTeamStrings {
             "你也会退出这个团队的所有项目。这台手机会清除该团队和项目的密钥及缓存。重新加入需要新的邀请。",
         "You’ll stay in the team. This phone will clear only this project’s keys and saved content. Ask a lead to add you back." to
             "你仍在团队里。这台手机只会清除该项目的密钥及缓存。重新加入需要请项目负责人把你加回来。",
-        "Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept. You may lose access to it in the app." to
-            "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留，退出后可能无法再从应用里找到它们。",
+        "Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer." to
+            "电脑上的代码和未交付的改动都会保留，但退出后可能无法再从应用里找到它们。要先检查或交付，请取消退出，去电脑上处理。",
         "These projects will be empty. Only a project recovery code or the company’s recovery key can reopen them." to
             "以下项目将不再有成员，只能用项目恢复码或公司的恢复密钥重新打开。",
         "You’re not in any projects in this team." to "你未加入这个团队的任何项目。",
@@ -43,8 +106,9 @@ object YuyuTeamStrings {
         "%@ member" to "%@ 名成员",
         "%@ members" to "%@ 名成员",
         "Leave and keep code" to "退出并保留代码",
-        "You own this team. Transfer ownership to another member or dissolve the team first." to
-            "你是团队所有者，请先把团队转让给其他成员或解散团队。",
+        ownerOnly to "团队里只有你一个人，不用转让。到官网「我的账号 › 团队」里解散它就行。",
+        owner to "你是团队所有者。先把团队转让给另一位成员；想解散，先移出其他成员，再到官网「我的账号 › 团队」里解散。",
+        "Dissolve on the website" to "去官网解散",
         "You’re the only lead. Make another member a lead on each affected project first." to
             "你是唯一的项目负责人，请先为每个受影响的项目指定另一名负责人。",
         "You’re the only member. Add another member and make them a lead, or leave the whole team." to
@@ -277,6 +341,7 @@ object YuyuTeamStrings {
         "Your own skills, prompts, memory and sessions stay private" to "个人的技能、提示词、记忆和会话不会带进团队",
         "The team can’t see or change them." to "团队看不到，也不会被改。",
         "Task details unlock once %@ checks your device" to "%@核对你的设备以后，才看得到任务内容",
+        "You’ll see shared skills and prompts once %@ checks your device" to "%@核对你的设备以后，才看得到共享的技能和提示词",
         "Until then, only IDs and status are shown." to "在那之前只有编号和状态。",
         "Join team" to "加入团队",
         "The team’s keys are updating. You’ll join once that’s done." to "团队正在更新密钥，做完会接着加入。",
@@ -620,6 +685,20 @@ object YuyuTeamStrings {
 
     /** [t] with the names, dates and numbers of [key] filled in. */
     fun tf(key: String, vararg args: Any?): String = fillPlaces(t(key), args)
+
+    internal fun computerReview(tasks: Boolean = YuyuBrand.TEAM_TASKS): String? =
+        if (tasks) t("Every task waits for your review and confirmation before running on your computer.") else null
+
+    internal fun deviceApproval(inviter: String, tasks: Boolean = YuyuBrand.TEAM_TASKS): String = tf(
+        if (tasks) "Task details unlock once %@ checks your device"
+        else "You’ll see shared skills and prompts once %@ checks your device",
+        inviter,
+    )
+
+    // The phone's leave preview cannot confirm a running task.
+    internal val leaveCode: String get() = t(
+        "Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer.",
+    )
 
     // These are the same words in English as others that are not the same in Chinese.
 

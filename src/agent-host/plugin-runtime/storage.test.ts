@@ -25,6 +25,46 @@ function errno(code: string, message: string): NodeJS.ErrnoException {
 }
 
 describe('PluginStorage', () => {
+  it.each(['{"background":', 'null'])(
+    'preserves a malformed schedule list before accepting new schedules (%s)',
+    async (damaged) => {
+      const folder = path.join(root, 'demo')
+      const name = 'background.json'
+      await writeFile(path.join(folder, name), damaged)
+      const open = () =>
+        new PluginStorage(
+          () => folder,
+          () => {},
+          name,
+        )
+      const storage = open()
+      expect(await storage.get('demo', 'background')).toBeNull()
+      const next = { schedules: { once: { every: null, nextAt: 60_000, own: true } } }
+      await storage.set('demo', 'background', next)
+      expect(await open().get('demo', 'background')).toEqual(next)
+      const copy = (await readdir(folder)).find((file) => file.startsWith(name + '.corrupt-'))
+      expect(await readFile(path.join(folder, copy!), 'utf8')).toBe(damaged)
+    },
+  )
+
+  it('retries a transient schedule read without replacing its contents', async () => {
+    const folder = path.join(root, 'demo')
+    let busy = true
+    const storage = new PluginStorage(
+      () => folder,
+      () => {},
+      'background.json',
+      async () => {
+        if (busy) throw errno('EBUSY', 'busy')
+        return '{"background":{"lastWokeAt":10}}'
+      },
+    )
+    await expect(storage.get('demo', 'background')).rejects.toThrow('busy')
+    busy = false
+    expect(await storage.get('demo', 'background')).toEqual({ lastWokeAt: 10 })
+    expect(await readdir(folder)).toEqual([])
+  })
+
   it('initializes empty storage only on ENOENT and persists writes normally', async () => {
     const logs: { level: string; message: string }[] = []
     const storage = new PluginStorage(

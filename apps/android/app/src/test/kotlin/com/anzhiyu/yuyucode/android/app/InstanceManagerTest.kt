@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.android.share.discard
 import com.anzhiyu.yuyucode.android.share.promoteToPersistentShareCopy
 import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.AccountStore
@@ -15,6 +16,7 @@ import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryClient
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgress
 import com.anzhiyu.yuyucode.kit.instance.InstanceEndpoints
@@ -22,6 +24,7 @@ import com.anzhiyu.yuyucode.kit.instance.InstanceIdentityProvider
 import com.anzhiyu.yuyucode.kit.instance.InstanceMode
 import com.anzhiyu.yuyucode.kit.instance.InstancePolicyDocument
 import com.anzhiyu.yuyucode.kit.instance.InstanceRecoveryPolicy
+import com.anzhiyu.yuyucode.kit.instance.InstanceRegistryStore
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
 import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
@@ -89,6 +92,8 @@ class InstanceManagerTest {
 
     /** A device whose folders outlive the app process, as they do across a restart. */
     private class DeviceContext(private val root: File) : ContextWrapper(null) {
+        var deletePrefs: (String) -> Boolean = { true }
+        override fun deleteSharedPreferences(name: String): Boolean = deletePrefs(name)
         override fun getFilesDir(): File = File(root, "files").apply { mkdirs() }
         override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
         override fun getNoBackupFilesDir(): File = File(root, "no_backup").apply { mkdirs() }
@@ -96,6 +101,7 @@ class InstanceManagerTest {
 
     /** Stands in for the Keystore: one secret store per vault name, kept across restarts. */
     private class Vaults(context: Context) : AndroidInstanceSecretStoreFactory(context) {
+        var unavailable = false
         val byName = HashMap<String, MemorySecretStore>()
         var decorate: ((InstanceStorageLayout, SecretStore) -> SecretStore)? = null
 
@@ -111,6 +117,7 @@ class InstanceManagerTest {
         override fun teamStoreFor(layout: InstanceStorageLayout): SecretStore = store(layout, layout.teamVaultName)
 
         override fun destroyVault(layout: InstanceStorageLayout) {
+            if (unavailable) throw IOException("Vault unavailable")
             byName -= setOf(layout.secureVaultName, layout.teamVaultName)
         }
     }
@@ -150,6 +157,25 @@ class InstanceManagerTest {
         vaultFactory = vaults,
         hasTeams = hasTeams,
     )
+
+    @Test
+    fun `a departing scope cannot erase or replace a new relay grant`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val layout = startApp(context, vaults).layoutFor(ServerInstance.OFFICIAL_KEY)
+        val login = vaults.secretStoreFor(layout)
+        val previous = checkNotNull(vaults.relayStoreFor(layout))
+        val key = "relay"
+        previous.write(byteArrayOf(1), key)
+        assertNull(login.read(key))
+        val next = checkNotNull(vaults.relayStoreFor(layout))
+        assertTrue(byteArrayOf(1).contentEquals(next.read(key)))
+        next.write(byteArrayOf(2), key)
+        previous.delete(key)
+        previous.write(byteArrayOf(3), key)
+        assertNull(previous.read(key))
+        assertTrue(byteArrayOf(2).contentEquals(next.read(key)))
+    }
 
     @Test
     fun `a damaged server list leaves the official sign-in and computers alone`(@TempDir root: File) {
@@ -217,7 +243,7 @@ class InstanceManagerTest {
                 ),
             )
 
-            suspend fun dialUnder(policy: InstancePolicyDocument) {
+            suspend fun dialUnder(policy: InstancePolicyDocument): ConnectionState.Failed {
                 connections.set(0)
                 val server = startApp(context, Vaults(context)).createScope(company(policy))
                 val deviceKey = NoiseKeyPair.generate()
@@ -229,8 +255,8 @@ class InstanceManagerTest {
                     timing = RemoteChannel.Timing(attemptMs = 1_000L, reconnectingMs = 100L),
                 )
                 channel.start()
-                try {
-                    withTimeout(10_000) { channel.connectionState.first { it is ConnectionState.Failed } }
+                return try {
+                    withTimeout(10_000) { channel.connectionState.first { it is ConnectionState.Failed } as ConnectionState.Failed }
                 } finally {
                     channel.stop()
                 }
@@ -240,6 +266,9 @@ class InstanceManagerTest {
             assertTrue(connections.get() > 0, "the allowed relay was never dialed")
             dialUnder(InstancePolicyDocument(allowedRelayOrigins = listOf("https://relay.corp.example")))
             assertEquals(0, connections.get(), "a relay outside the server's list was dialed")
+            val missing = dialUnder(InstancePolicyDocument())
+            assertEquals(0, connections.get(), "a saved relay was dialed without a company list")
+            assertEquals("company_relay_denied", missing.failure?.rawValue)
         }
     }
 
@@ -460,6 +489,98 @@ class InstanceManagerTest {
     }
 
     @Test
+    fun `company sign-in records the new relay list before opening the browser`(@TempDir root: File) = runBlocking {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            val context = DeviceContext(root)
+            val manager = startApp(context, Vaults(context))
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val old = InstancePolicyDocument(allowedRelayOrigins = listOf("https://former.example"))
+            val saved = manager.save(company(old, origin))
+            val response = discovery(origin, null).dropLast(1) +
+                ""","policy":{"policyVersion":2,"allowedRelayOrigins":["https://current.example"]}}"""
+            thread(isDaemon = true) { server.accept().use { it.answer(response) } }
+            withTimeout(20_000) { leaveInBrowser(manager, saved, origin) }
+            val latest = checkNotNull(manager.registry.findByKey(saved.key))
+            assertEquals(listOf("https://current.example"), latest.discovery?.policy?.allowedRelayOrigins)
+            assertTrue(manager.registry.activeInstance.isOfficial)
+            val restored = startApp(context, Vaults(context)).registry.findByKey(saved.key)
+            assertEquals(latest.discovery?.policy, restored?.discovery?.policy)
+        }
+    }
+
+    @Test
+    fun `a late answer from either sign-in or monitoring cannot restore an older relay list`(@TempDir root: File) = runBlocking {
+        for (loginFirst in listOf(false, true)) withTimeout(20_000) {
+            ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+                server.soTimeout = 10_000
+                val context = DeviceContext(File(root, "login-first-$loginFirst"))
+                val manager = startApp(context, Vaults(context))
+                val origin = "http://127.0.0.1:${server.localPort}"
+                val saved = manager.save(company(InstancePolicyDocument(), origin))
+                val account = manager.createScope(saved).account
+                fun response(first: Boolean): String {
+                    val relay = if (first) "former" else "current"
+                    return discovery(origin, null).dropLast(1) +
+                        ""","policy":{"policyVersion":2,"allowedRelayOrigins":["https://$relay.example"]}}"""
+                }
+                val checking = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val recorded = CompletableDeferred<Unit>()
+                val monitor = CompanyServerMonitor(
+                    scope = this,
+                    isDeviceOnline = { true },
+                    discover = {
+                        InstanceDiscoveryClient.fetch(origin) {
+                            checking.complete(Unit)
+                            if (!loginFirst) release.await()
+                            AccountHttpResponse(200, response(!loginFirst).toByteArray())
+                        }
+                    },
+                    probe = { error("Unexpected certificate probe") },
+                    record = { target, answer ->
+                        manager.registry.recordAnswer(target.key, answer, System.currentTimeMillis())
+                        recorded.complete(Unit)
+                    },
+                    onCertificateChanged = {},
+                    renewSignIn = {},
+                    onAnswered = { null },
+                    teams = TeamReads {},
+                )
+                monitor.follow(saved)
+                try {
+                    if (!loginFirst) {
+                        monitor.setInFront(true)
+                        checking.await()
+                    }
+                    val opened = async(Dispatchers.IO) {
+                        var shown = false
+                        account.signIn {
+                            shown = true
+                            throw SignInCancelledException()
+                        }
+                        shown
+                    }
+                    withContext(Dispatchers.IO) { server.accept() }.use { login ->
+                        if (loginFirst) {
+                            monitor.setInFront(true)
+                            recorded.await()
+                        }
+                        withContext(Dispatchers.IO) { login.answer(response(loginFirst)) }
+                    }
+                    assertTrue(opened.await())
+                    release.complete(Unit)
+                    recorded.await()
+                    val restored = InstanceRegistryStore(File(context.filesDir, InstanceManager.REGISTRY_FILENAME))
+                    val answer = checkNotNull(restored.findByKey(saved.key))
+                    assertEquals(listOf("https://current.example"), answer.discovery?.policy?.allowedRelayOrigins)
+                } finally {
+                    monitor.setInFront(false)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a sign-in goes by what the company server says just then`(@TempDir root: File) = runBlocking {
         ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
             val context = DeviceContext(root)
@@ -484,6 +605,14 @@ class InstanceManagerTest {
             val (outcome, none) = signInAfter(503, """{"error":"server_error"}""")
             assertEquals(AccountStatus.SignedOut(failure = SignInFailure.SERVER_ERROR), outcome)
             assertNull(none)
+
+            val fresh = "/api/auth/oidc/new-start"
+            val (changed, stale) = signInAfter(
+                200, discovery(origin, session = null).replace("/api/auth/oidc/start", fresh),
+            )
+            assertNull(stale)
+            assertEquals(AccountStatus.SignedOut(failure = SignInFailure.SERVER_ERROR), changed)
+            assertEquals(fresh, manager.registry.findByOrigin(origin)?.discovery?.oidcProvider?.start)
         }
     }
 
@@ -647,6 +776,139 @@ class InstanceManagerTest {
     }
 
     @Test
+    fun `an official-only start has no company cleanup`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val deletions = mutableListOf<String>()
+        context.deletePrefs = { deletions.add(it) }
+        val manager = startApp(context, vaults)
+        assertTrue(manager.registry.activeInstance.isOfficial)
+        assertTrue(deletions.isEmpty())
+        assertFalse(File(context.filesDir, InstanceManager.REGISTRY_FILENAME).exists())
+    }
+
+    @Test
+    fun `company cleanup must finish before the same storage can be used again`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val server = manager.save(company(InstancePolicyDocument()))
+        val layout = manager.layoutFor(server.key)
+        vaults.secretStoreFor(layout).write(signIn(server), AccountStore.ITEM_KEY)
+        manager.registry.remove(server.key)
+        context.deletePrefs = { false }
+        assertFalse(manager.destroyCompanyInstanceStorage(server.key))
+        assertThrows(IOException::class.java) { manager.save(server) }
+        assertNull(manager.registry.findByKey(server.key))
+        assertEquals(listOf(server.key), manager.registry.currentState.removedKeys)
+
+        context.deletePrefs = { throw IOException("Unavailable") }
+        val restarted = startApp(context, vaults)
+        assertThrows(IOException::class.java) { restarted.save(server) }
+        assertTrue(server.key in restarted.registry.currentState.removedKeys)
+        context.deletePrefs = { true }
+        vaults.unavailable = true
+        assertThrows(IOException::class.java) { restarted.save(server) }
+        assertTrue(server.key in restarted.registry.currentState.removedKeys)
+        vaults.unavailable = false
+        assertEquals(server.key, restarted.save(server).key)
+        assertNull(vaults.secretStoreFor(layout).read(AccountStore.ITEM_KEY))
+        assertTrue(startApp(context, vaults).registry.currentState.removedKeys.isEmpty())
+    }
+
+    @Test
+    fun `an unreadable removal list survives personal selection and a failed add`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val old = manager.save(company(InstancePolicyDocument()))
+        val layout = manager.layoutFor(old.key)
+        manager.createScope(old).knownHostStore.save(computer("Removed"))
+        manager.registry.remove(old.key)
+        val file = File(context.filesDir, InstanceManager.REGISTRY_FILENAME)
+        val intact = file.readText()
+        val truncated = intact.dropLast(2)
+        file.writeText(truncated)
+        val restarted = startApp(context, vaults)
+        assertTrue(restarted.registry.currentState.recoveryBlocked)
+        assertTrue(restarted.registry.select(ServerInstance.OFFICIAL_KEY)!!.isOfficial)
+        assertThrows(IOException::class.java) { restarted.save(old) }
+        assertEquals(truncated, file.readText())
+        assertTrue(layout.knownHostsFile.exists())
+
+        file.writeText(intact)
+        context.deletePrefs = { false }
+        assertThrows(IOException::class.java) { restarted.save(old) }
+        assertTrue(old.key in restarted.registry.currentState.removedKeys)
+        context.deletePrefs = { true }
+        assertTrue(restarted.createScope(restarted.save(old)).knownHostStore.hosts.isEmpty())
+        assertTrue(restarted.registry.activeInstance.isOfficial)
+    }
+
+    @Test
+    fun `recovering the server list honors the personal choice even if adding a server still fails`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val former = manager.save(company(InstancePolicyDocument()))
+        val removed = manager.save(company(InstancePolicyDocument(), "https://other.corp.example"))
+        manager.registry.select(former.key)
+        manager.registry.remove(removed.key)
+        val layout = manager.layoutFor(former.key)
+        val account = vaults.secretStoreFor(layout)
+        val teams = vaults.teamStoreFor(layout)
+        val login = renewedSignIn(former)
+        val pending = "{}".toByteArray()
+        account.write(login, AccountStore.ITEM_KEY)
+        account.write(pending, AccountStore.PENDING_KEY)
+        teams.write(byteArrayOf(1), "team")
+
+        val file = File(context.filesDir, InstanceManager.REGISTRY_FILENAME)
+        val intact = file.readText()
+        file.writeText(intact.dropLast(2))
+        val restarted = startApp(context, vaults)
+        assertTrue(restarted.registry.select(ServerInstance.OFFICIAL_KEY)!!.isOfficial)
+        assertThrows(IOException::class.java) { restarted.save(removed) }
+        assertArrayEquals(login, account.read(AccountStore.ITEM_KEY))
+
+        file.writeText(intact)
+        context.deletePrefs = { false }
+        assertThrows(IOException::class.java) { restarted.save(removed) }
+        assertNull(account.read(AccountStore.ITEM_KEY))
+        assertArrayEquals(pending, account.read(AccountStore.PENDING_KEY))
+        assertArrayEquals(byteArrayOf(1), teams.read("team"))
+        assertFalse(restarted.createScope(former).account.status.value is AccountStatus.SignedIn)
+        assertTrue(restarted.registry.activeInstance.isOfficial)
+        val recovered = InstanceRegistryStore(file)
+        assertTrue(recovered.activeInstance.isOfficial)
+        assertTrue(removed.key in recovered.currentState.removedKeys)
+    }
+
+    @Test
+    fun `adding a new address retries removed addresses without touching another registration`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val former = manager.save(company(InstancePolicyDocument()))
+        val kept = manager.save(company(InstancePolicyDocument(), "https://other.corp.example"))
+        val privateFile = File(manager.createScope(kept).layout.filesRoot, "keep")
+        privateFile.writeText("retained")
+        val old = manager.createScope(former).layout
+        manager.registry.remove(former.key)
+        context.deletePrefs = { it != old.prefsName }
+        assertFalse(manager.destroyCompanyInstanceStorage(former.key))
+        old.filesRoot.mkdirs()
+        File(old.filesRoot, "late").writeText("removed")
+        context.deletePrefs = { true }
+        val next = manager.save(company(InstancePolicyDocument(), "https://new.corp.example"))
+        assertEquals(former.instanceId, next.instanceId)
+        assertFalse(old.filesRoot.exists())
+        assertTrue(manager.registry.currentState.removedKeys.isEmpty())
+        assertEquals("retained", privateFile.readText())
+        assertEquals(kept.key, manager.registry.findByKey(kept.key)?.key)
+    }
+
+    @Test
     fun `a server added again starts empty and keeps what it saves`(@TempDir root: File) {
         val context = DeviceContext(root)
         val vaults = Vaults(context)
@@ -767,6 +1029,43 @@ class InstanceManagerTest {
         assertFalse(reads.last())
         advanceTimeBy(60_000)
         assertTrue(reads.last())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `hosted teams know the phone is offline before the first refresh`() = runTest {
+        var online = false
+        val reads = mutableListOf<Boolean>()
+        val teams = TeamReads { reads.add(it) }
+        val monitor = CompanyServerMonitor(
+            scope = backgroundScope,
+            isDeviceOnline = { online },
+            discover = { error("Hosted teams need no company discovery") },
+            probe = { error("No company certificate") },
+            record = { _, _ -> },
+            onCertificateChanged = {},
+            renewSignIn = {},
+            onAnswered = { null },
+            teams = teams,
+        )
+        backgroundScope.launch { teams.poll(60_000) }
+        monitor.follow(null)
+        monitor.setInFront(true)
+        runCurrent()
+        assertEquals(ServerReach.DeviceOffline, monitor.watch.value.reach)
+        assertTrue(reads.isEmpty())
+
+        online = true
+        monitor.checkNow()
+        runCurrent()
+        assertEquals(ServerReach.Unknown, monitor.watch.value.reach)
+        assertEquals(listOf(false), reads)
+
+        online = false
+        monitor.checkNow()
+        runCurrent()
+        assertEquals(ServerReach.DeviceOffline, monitor.watch.value.reach)
+        assertEquals(listOf(false), reads)
     }
 
     @Test

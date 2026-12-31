@@ -1915,9 +1915,34 @@ describe('the sample plugin and the published types', () => {
         views: () => pkg.contents.views,
         permissionsOf: () => [],
       },
+      platform: 'darwin',
+      projects: {
+        list: () => [{ path: '/work', name: 'Work', missing: false, archivedAt: null }],
+        find: (folder: string) => (folder === '/work' ? { path: '/work' } : undefined),
+      },
+      projectRefs: {
+        of: async (folders: readonly string[]) =>
+          folders.map((folder) =>
+            folder === '/work'
+              ? { projectKey: 'repo:work', projectName: 'Work' }
+              : { projectKey: null, projectName: null },
+          ),
+      },
+      workflows: {
+        list: async () => [
+          {
+            id: 'bugfix',
+            name: 'Bugfix',
+            workflow: { steps: [] },
+            problems: [],
+            approval: 'approved',
+            enabled: true,
+          },
+        ],
+      },
       artifacts: { get: async () => null },
       sessions: { pluginSessions: { get: (id: string) => (id === 's1' ? session : null) } },
-      settings: { locale: 'en' },
+      settings: { locale: 'en', workflow: { enabled: true } },
       log: () => {},
     } as unknown as PluginHostParts
     const hold: { ui?: PluginInterface } = {}
@@ -1955,6 +1980,13 @@ describe('the sample plugin and the published types', () => {
         told.push(asked)
         await kettu.call('ui.setBadge', 'digest', told.length)
         if (asked.text === 'go') await kettu.call('ui.focusSession', 's1')
+        if (asked.text === 'compose') {
+          await kettu.call('ui.compose', {
+            project: 'repo:work',
+            workflowId: 'bugfix',
+            text: 'From click',
+          })
+        }
       })`)
     const click = (text: string, port = 'window') =>
       ui.run(
@@ -1996,6 +2028,23 @@ describe('the sample plugin and the published types', () => {
     await click('one')
     expect(await client.call('sample', 'jump', [])).toBe('went')
     expect(sent).toHaveLength(2)
+
+    await click('compose')
+    expect(sent.at(-1)).toEqual({
+      ports: ['window'],
+      event: {
+        type: 'plugins.ui',
+        pluginId: 'sample',
+        title: 'Digest',
+        request: {
+          kind: 'compose',
+          projectPath: '/work',
+          workflowId: 'bugfix',
+          text: 'From click',
+          focus: true,
+        },
+      },
+    })
   })
 
   it('shows the line it set, lists its results and makes a file of a long text, part by part', async () => {
@@ -2525,6 +2574,43 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     } finally {
       client.stop()
       await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('reports the same script retry time across the port until a busy file can be read', async () => {
+    let now = 1_000_000
+    let reads = 0
+    const service = createPluginService({
+      engine,
+      readScript: async () => {
+        if (++reads === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+        return 'exports.ready = () => true'
+      },
+      statScript: async () => ({ size: 26, mtimeMs: 100 }),
+      log: () => {},
+      now: () => now,
+    })
+    const client = new PluginHostClient({ want: () => {}, functions: {}, log: () => {} })
+    const [agentEnd, hostEnd] = pair()
+    service.connect(hostEnd)
+    const starting = client.start()
+    client.attach(agentEnd)
+    await starting
+    try {
+      client.register({ id: 'busy', scriptPath: '/busy.js', activation: ['background'] }, [])
+      const load = () => client.activate('busy', 'background')
+      const failure = { code: 'failed', scriptReadRetryAt: now + 5_000 }
+      await expect(load()).rejects.toMatchObject(failure)
+      now += 1_000
+      await expect(load()).rejects.toMatchObject(failure)
+      expect(reads).toBe(1)
+      now += 4_000
+      await load()
+      expect(await client.call('busy', 'ready', [])).toBe(true)
+      expect(reads).toBe(2)
+    } finally {
+      client.stop()
+      service.stop()
     }
   })
 

@@ -183,6 +183,7 @@ export const TEAM_TASK_ERROR_CODES = [
   'attempt_ended',
   /** The company wants the member to sign in again. */
   'reauth_required',
+  'client_upgrade_required',
   /** The team has shut this computer out, which has to ask to be let in again. */
   'device_not_allowed',
   /** Waiting does not help, closing tasks may; see `quota`. */
@@ -231,6 +232,65 @@ export interface TeamTaskRef {
   teamId: string
   projectId: string
   taskId: string
+}
+
+export interface LocalTaskProject {
+  teamId: string
+  projectId: string
+  myAccountId: string
+}
+
+/** A local attempt, addressed through the member's own run record. */
+export interface LocalTaskAttempt extends LocalTaskProject {
+  /** Retry only the local write, and only when the member asks. */
+  retrySave?: boolean
+  taskId: string
+  attemptId: string
+}
+
+/** What was kept here when the server last showed a shorter history. Local paths only. */
+export interface TeamTaskRecovery {
+  taskId: string
+  detectedAt: number
+  localSteps: number
+  serverSteps: number
+  missingSteps: number
+  recordPath: string
+  /** A task can have a record here even if its code was never on this computer. */
+  missingCopies?: Array<{ attemptId: string; attemptNo: number }>
+  copies: Array<{ attemptId: string; attemptNo: number; path: string }>
+}
+
+export interface TeamTaskRecoveryList {
+  rows: TeamTaskRecovery[]
+  /** Files or copies we could not verify. An unreadable folder fails the whole inquiry. */
+  unreadable: number
+}
+
+/** Only the running member can request this. It is never a task event or a delivery. */
+export interface TeamTaskLocalResult {
+  /** A new run tried to save an answer. Earlier runs simply have no file. */
+  saveFailed?: true
+  /** False only when the host has confirmed it no longer holds the original answer. */
+  canRetrySave?: boolean
+  reply: string | null
+  /** Paths relative to the isolated copy at the end of the run. Null if unreadable. */
+  changedFiles: string[] | null
+  /** Earlier copies have no record of these. Neither list is part of a task event. */
+  steps?: TeamTaskLocalStep[]
+  tests?: TeamTaskTestResult[]
+}
+
+export interface TeamTaskLocalStep {
+  requestId: string
+  description: string
+  action: 'tool_confirmation_allowed' | 'tool_confirmation_rejected' | 'tool_confirmation_timeout'
+  at: number
+}
+
+export interface TeamTaskTestResult {
+  command: string
+  passed: boolean
 }
 
 export interface TeamTaskPerson {
@@ -531,7 +591,12 @@ export interface TeamTaskInboxItem extends TeamTaskRef {
 export interface TeamTaskInbox {
   items: TeamTaskInboxItem[]
   /** Per server: `items` holds what it last said. */
-  servers: Array<{ instanceId: string; connection: TeamConnection; syncedAt: number | null }>
+  servers: Array<{
+    instanceId: string
+    connection: TeamConnection
+    syncedAt: number | null
+    updateRequired?: boolean
+  }>
 }
 
 /** One line per member: which computers they have stays between them and the server. */
@@ -546,6 +611,8 @@ export interface TeamTaskPresence extends TeamTaskPerson {
 // ---------------------------------------------------------------------------------------------
 
 export interface TeamTaskCommandInput extends TeamTaskRef {
+  /** The member shown when the window asked, checked again before signing. */
+  myAccountId?: string
   /**
    * A new UUIDv4 for each thing the member does. A double click and another try after
    * `unconfirmed` give the same one, and it is done once.
@@ -556,6 +623,7 @@ export interface TeamTaskCommandInput extends TeamTaskRef {
 }
 
 export interface CreateTeamTaskInput {
+  myAccountId?: string
   /** As in `TeamTaskCommandInput`. */
   requestId: string
   teamId: string
@@ -766,8 +834,27 @@ export interface AnswerTeamTaskConfirmationInput {
 // Between the window and the main process
 // ---------------------------------------------------------------------------------------------
 
+export interface ModelMember {
+  teamId: string
+  myAccountId: string
+}
+
+export interface ModelAddress {
+  origin: string
+  cidrs?: string[]
+}
+export interface ModelPolicy {
+  policyVersion: number
+  modelOrigins: ModelAddress[]
+}
+export interface OriginCheck {
+  state: 'local' | 'private' | 'public' | 'unknown'
+  suggested: string[]
+}
+
 /** Read again what is on the page. Also sent when a project opens or closes to this computer. */
 export interface TeamTasksChange {
+  policyChanged?: boolean
   teamId: string
   projectId: string
   /** Null when any task of the project may have changed. */
@@ -806,11 +893,38 @@ export interface TeamRemovalReceipt {
   report?: TeamDeletionReport
 }
 
+export interface TeamCopyFile {
+  path: string
+  bytes: number
+  kind: 'text' | 'binary' | 'large'
+  patch: string | null
+}
+export interface TeamCopyChanges {
+  committed: TeamCopyFile[]
+  pending: TeamCopyFile[]
+  fileCount: number
+  limited: boolean
+  sensitive: boolean
+  /** The exact bytes reviewed. Null when the complete patch would exceed a limit. */
+  patch: ArrayBuffer | null
+}
+export interface InspectTaskCopy {
+  runId: string
+  /** A recovery read must not settle a run or forget a missing copy. */
+  recovery?: LocalTaskProject & { taskId: string }
+}
+export type CopyRequest = Omit<LocalTaskAttempt, 'retrySave'>
+
 /**
  * `window.kettu.teamTasks`, only on the desktop and only when team tasks are on. A command answers
  * with the task as it stands after it.
  */
 export interface TeamTasksApi {
+  copyChanges(input: CopyRequest): Promise<TeamTaskResult<TeamCopyChanges>>
+  modelPolicy(
+    input: ModelMember & { replace?: ModelPolicy },
+  ): Promise<TeamTaskResult<ModelPolicy & { conflict?: true }>>
+  inspectOrigin(input: ModelMember & { origin: string }): Promise<TeamTaskResult<OriginCheck>>
   /** Answers with what this computer has when the server cannot be reached. */
   list(input: TeamTaskListInput): Promise<TeamTaskResult<TeamTaskList>>
   get(input: TeamTaskRef): Promise<TeamTaskResult<TeamTaskDetail>>
@@ -858,7 +972,13 @@ export interface TeamTasksApi {
   answerConfirmation(input: AnswerTeamTaskConfirmationInput): Promise<TeamTaskResult<void>>
   /** Always works for a run on this computer, with or without the server. */
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult<void>>
-  inspectWorktree(input: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>>
+  /** Older executors leave no result. */
+  localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>>
+  /** Read only. Neither rechecks a lock nor resumes a run. */
+  recoveryCopies(
+    input: LocalTaskProject & { includeMissing?: boolean },
+  ): Promise<TeamTaskResult<TeamTaskRecoveryList>>
+  inspectWorktree(input: InspectTaskCopy): Promise<TeamTaskResult<TeamWorktreeInspection>>
   /** Shows a run's worktree in the file manager. */
   openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
   /** Deletes the worktree of a run that is over, with the changes in it that were not pushed. */
@@ -900,6 +1020,11 @@ export const TEAM_TASK_CHANNELS = {
   answerConfirmation: 'team-tasks:answer-confirmation',
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',
+  modelPolicy: 'team-tasks:model-policy',
+  inspectOrigin: 'team-tasks:inspect-origin',
+  copyChanges: 'team-tasks:copy-changes',
+  localResult: 'team-tasks:local-result',
+  recoveryCopies: 'team-tasks:recovery-copies',
   openWorktree: 'team-tasks:open-worktree',
   removeWorktree: 'team-tasks:remove-worktree',
 } as const satisfies Record<TeamTaskMethod, `team-tasks:${string}`>

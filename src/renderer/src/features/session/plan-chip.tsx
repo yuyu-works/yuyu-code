@@ -134,6 +134,7 @@ export function PlanChip({
             plan={state.plan}
             items={state.items}
             tone={state.tone}
+            ownTurn={state.ownTurn}
           />
         </motion.div>
       )}
@@ -152,7 +153,7 @@ export function PlanChipPopoverContent({
   onClose,
 }: {
   sessionId: string
-  state: Pick<SessionPlanState, 'plan' | 'items' | 'tone'>
+  state: Pick<SessionPlanState, 'plan' | 'items' | 'tone' | 'ownTurn'>
   open: boolean
   /** Drops the trail's own card when another panel already frames it. */
   flat?: boolean
@@ -160,8 +161,15 @@ export function PlanChipPopoverContent({
 }) {
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
   const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const { items, plan, tone } = state
+  const lastTurnEndedAt = useSessionsStore((s) => s.byId[sessionId]?.lastTurn?.endedAt)
+  const waitingBackground = threadState?.session.waitingBackground === true
+  const { items, plan, tone, ownTurn } = state
   const waitingText = useWaitingText(sessionId) // yuyu
+  // Stopped time comes strictly from the plan's own turn endedAt and only when truly stopped.
+  const stoppedAt =
+    tone === 'ended' && ownTurn && !waitingBackground && typeof lastTurnEndedAt === 'number'
+      ? lastTurnEndedAt
+      : undefined
 
   const hasExplicitLinks = useMemo(
     () => items.some((item) => (item.sessionIds?.length ?? 0) > 0),
@@ -237,6 +245,7 @@ export function PlanChipPopoverContent({
     <PlanPopoverBody
       items={items}
       updatedAt={plan.updatedAt}
+      stoppedAt={stoppedAt}
       stepTimes={stepTimes}
       stepSessions={stepSessions}
       parentAgentId={parentAgentId}
@@ -256,8 +265,10 @@ function Chip({
   plan,
   items,
   tone,
+  ownTurn,
 }: {
   sessionId: string
+  ownTurn: boolean
   plan: PlanEntry
   items: PlanItem[]
   tone: Tone
@@ -303,7 +314,7 @@ function Chip({
               initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: 0.18, ease: EASE_OUT_QUART }}
+              transition={{ duration: reduceMotion ? 0 : 0.18, ease: EASE_OUT_QUART }}
               className="block truncate"
             >
               {text}
@@ -320,7 +331,7 @@ function Chip({
   const content = (
     <PlanChipPopoverContent
       sessionId={sessionId}
-      state={{ plan, items, tone }}
+      state={{ plan, items, tone, ownTurn }}
       open={open}
       onClose={() => setOpen(false)}
     />
@@ -390,6 +401,7 @@ function Chip({
 export function PlanPopoverBody({
   items,
   updatedAt,
+  stoppedAt,
   stepTimes,
   stepSessions,
   parentAgentId,
@@ -401,6 +413,7 @@ export function PlanPopoverBody({
   items: readonly PlanItem[]
   /** When the agent last set the plan; absent for one from before the host kept it. */
   updatedAt?: number
+  stoppedAt?: number
   stepTimes: ReadonlyArray<{ startedAt?: number; durationMs?: number }>
   stepSessions: readonly (readonly SessionSummary[])[]
   parentAgentId: SessionSummary['agentId'] | null
@@ -527,9 +540,11 @@ export function PlanPopoverBody({
           steps={steps}
           title={t('planChip.title')}
           note={
-            updatedAt === undefined
-              ? undefined
-              : t('planChip.updated', { ago: longAgo(updatedAt, minute) })
+            stoppedAt !== undefined
+              ? t('planChip.stoppedAgo', { ago: longAgo(stoppedAt, minute) })
+              : updatedAt !== undefined
+                ? t('planChip.updated', { ago: longAgo(updatedAt, minute) })
+                : undefined
           }
           formatTime={shortDuration}
           className="ks-plan-trail"

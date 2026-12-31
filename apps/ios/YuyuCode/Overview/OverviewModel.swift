@@ -1,45 +1,11 @@
 import SwiftUI
 import YuyuKit
 
-/// Navigation payload pushed when tapping any row in the Inbox list (or selected in iPad Column 3).
-enum InboxDetailRoute: Hashable {
-  case message(hostId: String, itemId: String)
-  case doneBlocking(id: String)
-}
+/// Home still uses the same classification for its greeting and totals.
+enum OverviewRow {
+  enum State { case ready, you, running, stopped }
 
-/// A row's state on Home / Overview summaries (retained for Home greeting ready count & totals).
-enum OverviewState: CaseIterable, Hashable {
-  case ready, you, running, stopped
-
-  var title: LocalizedStringKey {
-    switch self {
-    case .ready: "Ready to deliver"
-    case .you: "Needs you"
-    case .running: "Running"
-    case .stopped: "Stopped"
-    }
-  }
-
-  var color: Color {
-    switch self {
-    case .ready: Palette.ok
-    case .you: TaskInk.waits
-    case .running: Palette.attDot
-    case .stopped: Palette.dangerStrong
-    }
-  }
-}
-
-/// A task or top-level session tracked across paired hosts (used by Home greeting & Running now).
-struct OverviewRow: Identifiable {
-  let node: HomeNode
-  let state: OverviewState
-
-  var id: String { node.id }
-  var host: HostModel { node.host }
-  var updatedAt: Double { node.updatedAt }
-
-  static func state(_ node: HomeNode) -> OverviewState? {
+  static func state(_ node: HomeNode) -> State? {
     switch node.kind {
     case .task(let task):
       if task.archivedAt != nil { return nil }
@@ -58,89 +24,42 @@ struct OverviewRow: Identifiable {
       return unread ? .ready : nil
     }
   }
-
-  static func rows(_ hosts: [HostModel]) -> [OverviewRow] {
-    let order = OverviewState.allCases
-    return hosts.flatMap { host in
-      host.homeTree.compactMap { node in state(node).map { OverviewRow(node: node, state: $0) } }
-    }
-    .sorted { a, b in
-      let (x, y) = (order.firstIndex(of: a.state) ?? 0, order.firstIndex(of: b.state) ?? 0)
-      return x != y ? x < y : a.updatedAt > b.updatedAt
-    }
-  }
-
-  static func key(_ rows: [OverviewRow]) -> String {
-    rows.map { "\($0.id)/\($0.updatedAt)/\($0.host.state.isConnected)" }.joined(separator: ",")
-  }
 }
 
-/// Cached session outputs & task views read on demand for Inbox task cards and last agent messages.
+/// Session output is only requested while a detail page is visible.
 @Observable
 final class OverviewReads {
-  private var outputs: [String: (updatedAt: Double, value: SessionOutputs)] = [:]
-  let views = TaskViews()
+  private var cache: [SessionRef: (updatedAt: Double, value: SessionOutputs)] = [:]
+  @ObservationIgnored private var epoch = UUID()
 
   func outputs(hostId: String, sessionId: String) -> SessionOutputs? {
-    outputs["\(hostId)/\(sessionId)"]?.value
+    cache[SessionRef(hostId: hostId, sessionId: sessionId)]?.value
   }
 
-  func reply(hostId: String, sessionId: String) -> String? {
-    let raw = outputs["\(hostId)/\(sessionId)"]?.value.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return raw?.isEmpty == false ? raw : nil
+  func clear(hostId: String? = nil) {
+    if let hostId {
+      cache = cache.filter { $0.key.hostId != hostId }
+    } else {
+      epoch = UUID()
+      cache.removeAll()
+    }
   }
 
-  func refresh(hosts: [HostModel], rows: [OverviewRow]) async {
-    await views.refresh(rows.map(\.node).filter(\.isTask))
-    let targets: [(key: String, client: HostClient, sessionId: String, updatedAt: Double)] = rows.compactMap { row in
-      guard let summary = row.node.session, row.host.state.isConnected else { return nil }
-      let key = "\(row.host.id)/\(summary.id)"
-      guard outputs[key]?.updatedAt != summary.updatedAt else { return nil }
-      return (key, row.host.client, summary.id, summary.updatedAt)
-    }
-    guard !targets.isEmpty else { return }
-    var fetched: [String: (updatedAt: Double, value: SessionOutputs)] = [:]
-    await withTaskGroup(of: (String, Double, SessionOutputs)?.self) { group in
-      for target in targets {
-        group.addTask {
-          guard let read = try? await target.client.sessionOutputs(target.sessionId) else { return nil }
-          return (target.key, target.updatedAt, read)
-        }
-      }
-      for await result in group {
-        if let (key, updatedAt, read) = result { fetched[key] = (updatedAt, read) }
-      }
-    }
-    guard !fetched.isEmpty else { return }
-    var next = outputs
-    for (key, entry) in fetched { next[key] = entry }
-    if next.count > 200 {
-      let kept = Set(rows.compactMap { row in row.node.session.map { "\(row.host.id)/\($0.id)" } })
-      next = next.filter { kept.contains($0.key) }
-    }
-    outputs = next
-  }
-
-  /// Ensures one specific session's outputs are loaded when opening its Inbox reading detail page.
   func loadSessionOutputs(host: HostModel, sessionId: String, updatedAt: Double) async {
-    guard host.state.isConnected else { return }
-    let key = "\(host.id)/\(sessionId)"
-    if outputs[key]?.updatedAt == updatedAt { return }
-    guard let read = try? await host.client.sessionOutputs(sessionId) else { return }
-    outputs[key] = (updatedAt, read)
-  }
-
-  /// Ensures one specific task's full view is loaded when opening its Inbox reading detail page.
-  func loadTaskView(host: HostModel, taskId: String) async {
-    guard host.state.isConnected else { return }
-    if let task = host.tasks[taskId] {
-      let node = HomeNode(host: host, kind: .task(task), children: [], subagents: [])
-      await views.refresh([node])
-    }
+    let key = SessionRef(hostId: host.id, sessionId: sessionId)
+    guard host.state.isConnected, cache[key]?.updatedAt != updatedAt else { return }
+    let scope = epoch
+    let connection = host.welcomeGeneration
+    guard let read = try? await host.client.sessionOutputs(sessionId),
+      !Task.isCancelled, scope == epoch, host.welcomeGeneration == connection,
+      host.app?.host(host.id) === host, !host.wasRemoved,
+      (host.summary(sessionId)?.updatedAt ?? 0) == updatedAt
+    else { return }
+    cache[key] = (updatedAt, read)
   }
 }
 
-/// One live item shown in the Inbox **Running now** sheet (`Needs you` first, then `Running`).
+/// Live work used by Home and the request drawer.
 struct RunningNowItem: Identifiable {
   enum Destination {
     case task(TaskSummary)

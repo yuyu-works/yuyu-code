@@ -3,7 +3,17 @@ import YuyuKit
 
 extension BotChatList {
   @MainActor init(_ bot: BotView, on host: HostModel) {
-    self.init(bot) { host.summary($0) }
+    // Keep the shared list's priorities and the computer's order for waiting and running chats.
+    // Only the timestamps used to rank recent chats change, never the summaries in the host cache.
+    var bySession: [String: BotChat] = [:]
+    for chat in bot.allChats where !chat.archived {
+      if let id = chat.sessionId { bySession[id] = chat }
+    }
+    self.init(bot) { id in
+      guard var summary = host.summary(id) else { return nil }
+      if let chat = bySession[id] { summary.updatedAt = chat.activityTimestamp(summary: summary) }
+      return summary
+    }
   }
 }
 
@@ -69,7 +79,7 @@ private struct BotChatDot: View {
     let unread = summary?.attention == .unread && !on
     let working = summary.map(OverviewRunningNowLogic.sessionWorks) == true
     // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
-    let at = summary?.updatedAt ?? chat.updatedAt
+    let at = chat.activityTimestamp(summary: summary)
     let time =
       isMain || warm || working || unread || on || !at.isFinite || at <= 0
       ? nil : RelativeTime.brief(host.clock.local(at))

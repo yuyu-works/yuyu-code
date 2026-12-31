@@ -10,6 +10,7 @@ import {
 } from './OpenRequests';
 import type { OpenRequest } from './OpenRequests';
 import { permissionTarget, permissionTargetLine } from './PermissionTarget';
+import { ReplyCard } from './ReplyCard';
 import { sanitizeSessionMarkdown } from './SessionSanitizer';
 
 export type InboxNeedFilter = 'all' | 'permissions' | 'questions' | 'plans';
@@ -108,13 +109,13 @@ export function extractLastAgentMessage(entries?: ThreadEntry[], outputReply?: s
     for (let i = entries.length - 1; i >= 0; i--) {
       const entry = entries[i];
       if (entry.kind === 'assistant' && entry.text !== undefined) {
-        const cleaned = sanitizeSessionMarkdown(entry.text).trim();
+        const cleaned = sanitizeSessionMarkdown(ReplyCard.plain(entry.text)).trim();
         if (cleaned.length > 0) return cleaned;
       }
     }
   }
   if (outputReply !== undefined) {
-    const cleaned = sanitizeSessionMarkdown(outputReply).trim();
+    const cleaned = sanitizeSessionMarkdown(ReplyCard.plain(outputReply)).trim();
     if (cleaned.length > 0) return cleaned;
   }
   return '';

@@ -36,10 +36,11 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
+import com.anzhiyu.yuyucode.android.ui.tasks.taskBlockedElsewhereText
+import com.anzhiyu.yuyucode.android.ui.tasks.taskBlockedReasonText
 import com.anzhiyu.yuyucode.kit.client.WorkflowContinueOutcome
 import com.anzhiyu.yuyucode.kit.client.continueInterruptedWorkflow
 import com.anzhiyu.yuyucode.kit.client.task
-import com.anzhiyu.yuyucode.kit.model.BlockedReason
 import com.anzhiyu.yuyucode.kit.model.CircuitBreakerKind
 import com.anzhiyu.yuyucode.kit.model.SessionInterruptedBannerState
 import com.anzhiyu.yuyucode.kit.model.StuckReason
@@ -117,7 +118,10 @@ internal suspend fun executeWorkflowContinue(
     }
 }
 
-private fun workflowInterruptionDetail(interruption: WorkflowTaskInterruption): String? {
+private fun workflowInterruptionDetail(
+    interruption: WorkflowTaskInterruption,
+    agentName: (String) -> String = { it },
+): String? {
     return when (interruption.kind) {
         WorkflowInterruptionKind.STUCK -> {
             val head = when (interruption.stuckReason) {
@@ -139,13 +143,8 @@ private fun workflowInterruptionDetail(interruption: WorkflowTaskInterruption): 
                 else -> null
             }
         }
-        WorkflowInterruptionKind.BLOCKED -> when (val r = interruption.blockedReason) {
-            is BlockedReason.Limit -> YuyuStrings.tf("%@ has reached its plan limit.", r.agentId)
-            is BlockedReason.Unusable -> YuyuStrings.tf("%@ can't run: %@", r.agentId, r.why)
-            BlockedReason.NoAgent -> YuyuStrings.t("No available agent for this step.")
-            BlockedReason.NoPicker -> YuyuStrings.t("No agent is allowed to pick who runs next.")
-            is BlockedReason.Picking -> YuyuStrings.t("Waiting for the previous step to pick an agent.")
-            BlockedReason.Unknown, null -> null
+        WorkflowInterruptionKind.BLOCKED -> interruption.blockedReason?.let { reason ->
+            taskBlockedReasonText(reason, agentName = agentName)
         }
         WorkflowInterruptionKind.END_MERGE -> interruption.detail?.trim()?.takeIf { it.isNotEmpty() }
             ?: YuyuStrings.t("The task's branch didn't merge at the end")
@@ -193,6 +192,7 @@ internal fun WorkflowInterruptedCard(
     error: String?,
     canOpenStepSession: Boolean,
     showTaskLink: Boolean = true,
+    agentName: (String) -> String = { it },
     onContinue: () -> Unit,
     onOpenStepSession: () -> Unit,
     onOpenTask: (() -> Unit)? = null,
@@ -220,7 +220,12 @@ internal fun WorkflowInterruptedCard(
         WorkflowInterruptionKind.CIRCUIT_BREAKER -> YuyuStrings.t("Task paused by circuit breaker")
         else -> YuyuStrings.t("Workflow interrupted")
     }
-    val detail = workflowInterruptionDetail(interruption)
+    val detail = workflowInterruptionDetail(interruption, agentName)
+    val elsewhere = if (interruption.kind == WorkflowInterruptionKind.BLOCKED) {
+        interruption.blockedReason?.let { taskBlockedElsewhereText(it) }
+    } else {
+        null
+    }
     val canContinue = interruption.continueAction != null && isOnline &&
         interruption.circuitBreakerNeed?.reason != CircuitBreakerKind.UNKNOWN
     val showStepSessionButton = canOpenStepSession &&
@@ -305,6 +310,16 @@ internal fun WorkflowInterruptedCard(
             if (!detail.isNullOrBlank()) {
                 Text(
                     text = detail,
+                    style = YuyuType.facts.copy(fontSize = 13.sp),
+                    color = colors.ink2,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (!elsewhere.isNullOrBlank()) {
+                Text(
+                    text = elsewhere,
                     style = YuyuType.facts.copy(fontSize = 13.sp),
                     color = colors.ink2,
                     maxLines = 3,

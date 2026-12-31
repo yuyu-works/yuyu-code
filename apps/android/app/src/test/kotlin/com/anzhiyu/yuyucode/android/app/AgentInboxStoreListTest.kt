@@ -1,0 +1,512 @@
+package com.anzhiyu.yuyucode.android.app
+
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.core.HostChannel
+import com.anzhiyu.yuyucode.kit.core.PlacedAnswer
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
+import com.anzhiyu.yuyucode.kit.model.AgentInboxChangedPayload
+import com.anzhiyu.yuyucode.kit.model.AgentInboxDone
+import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
+import com.anzhiyu.yuyucode.kit.model.CachedLists
+import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class AgentInboxStoreListTest {
+    private fun host(channel: HostChannel, key: Int = 42) = HostModel(
+        knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { key.toByte() }),
+        channel = channel, deviceCache = null, dispatcher = Dispatchers.Unconfined, nowMs = { 10_000L },
+    )
+
+    private fun message(id: String) = AgentInboxItem(
+        id = id, sessionId = "s", kind = AgentInboxKind.HAND_OFF,
+        renderKind = AgentInboxRenderKind.QUESTION, title = id, unread = true,
+    )
+
+    private fun response(vararg items: AgentInboxItem) = buildJsonObject {
+        put("items", JsonArray(items.map { YuyuJson.encodeToJsonElement(it) }))
+        put("muted", JsonArray(emptyList()))
+    }
+
+    @Test
+    fun markAllReadsOncePerOnlineComputerAndOnlyRollsBackUnchangedMessagesOnFailure() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val accepted = FixtureChannel().handle("agentInbox.markAllRead") {
+            gate.await()
+            buildJsonObject { put("count", 2) }
+        }
+        val failed = FixtureChannel().handle("agentInbox.markAllRead") {
+            gate.await()
+            error("disconnected")
+        }.respond("agentInbox.list", response(message("a"), message("b")))
+        val offline = FixtureChannel()
+        val first = host(accepted)
+        val second = host(failed, 43)
+        val third = host(offline, 44)
+        val hosts = listOf(first, second, third)
+        try {
+            third.loadOfflineDemoLists(CachedLists(savedAt = 0L), lastOnlineAtMs = 0L)
+            val store = AgentInboxStore(this)
+            fun unread(host: HostModel, id: String) = store.state.value.itemFor(host.id, id)?.unread
+            for (host in hosts) for (id in listOf("a", "b")) {
+                store.receive(host.id, AgentInboxChangedPayload(item = message(id)))
+            }
+            store.markAllRead(hosts)
+            assertEquals(false, unread(first, "a"))
+            assertEquals(false, unread(second, "b"))
+            assertEquals(true, unread(third, "a"))
+            testScheduler.runCurrent()
+            store.load(second)
+            assertEquals(false, unread(second, "b"))
+            store.receive(second.id, AgentInboxChangedPayload(item = message("b").copy(unread = false)))
+            store.receive(first.id, AgentInboxChangedPayload(item = message("new")))
+            store.receive(first.id, AgentInboxChangedPayload(item = message("b").copy(title = "Updated")))
+            store.markAllRead(hosts)
+            store.receive(first.id, AgentInboxChangedPayload(allRead = true))
+            assertEquals(true, unread(first, "new"))
+            assertEquals(true, unread(first, "b"))
+            gate.complete(Unit)
+            testScheduler.runCurrent()
+            assertEquals(false, unread(first, "a"))
+            assertEquals(true, unread(first, "new"))
+            assertEquals(true, unread(second, "a"))
+            assertEquals(false, unread(second, "b"))
+            for (channel in listOf(accepted, failed)) {
+                assertTrue(channel.recorded.single { it.method == "agentInbox.markAllRead" }.params.isEmpty())
+                assertFalse(channel.recorded.any { it.method == "agentInbox.markRead" })
+            }
+            assertFalse(offline.recorded.any { it.method == "agentInbox.markAllRead" })
+        } finally {
+            gate.complete(Unit)
+            hosts.forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun anEarlierSingleReadFailureCannotUndoTheLaterMarkAll() = runTest {
+        for (singleFirst in listOf(true, false)) {
+            val single = CompletableDeferred<Unit>()
+            val all = CompletableDeferred<Unit>()
+            val host = host(FixtureChannel().handle("agentInbox.markRead") {
+                single.await()
+                error("lost single receipt")
+            }.handle("agentInbox.markAllRead") {
+                all.await()
+                buildJsonObject { put("count", 2) }
+            })
+            try {
+                val store = AgentInboxStore(this)
+                for (id in listOf("a", "b")) store.receive(host.id, AgentInboxChangedPayload(item = message(id)))
+                store.markRead(host, "a")
+                store.markAllRead(listOf(host))
+                testScheduler.runCurrent()
+                if (singleFirst) single.complete(Unit) else all.complete(Unit)
+                testScheduler.runCurrent()
+                if (singleFirst) all.complete(Unit) else single.complete(Unit)
+                testScheduler.runCurrent()
+                assertTrue(store.state.value.hostItems(host.id).none { it.unread })
+            } finally {
+                single.complete(Unit)
+                all.complete(Unit)
+                host.stop()
+            }
+        }
+    }
+
+    @Test
+    fun missingOrUnsupportedMarkAllReceiptsLeaveTheMessagesUnread() = runTest {
+        for (channel in listOf(
+            FixtureChannel().fail("agentInbox.markAllRead", "unknown_method"),
+            FixtureChannel().respond("agentInbox.markAllRead", buildJsonObject {}),
+        )) {
+            val host = host(channel)
+            try {
+                val store = AgentInboxStore(this)
+                store.receive(host.id, AgentInboxChangedPayload(item = message("a")))
+                store.markAllRead(listOf(host))
+                testScheduler.runCurrent()
+                assertTrue(store.state.value.itemFor(host.id, "a")!!.unread)
+            } finally {
+                host.stop()
+            }
+        }
+    }
+
+    @Test
+    fun delayedAllReadEchoDoesNotConsumeNewMailOrSuppressAnIndependentRead() = runTest {
+        val channel = object : HostChannel by FixtureChannel() {
+            override suspend fun requestPlaced(method: String, params: JsonObject): PlacedAnswer =
+                PlacedAnswer(buildJsonObject { put("count", 1) }, 7L)
+        }
+        for (echoArrives in listOf(true, false)) {
+            val host = host(channel)
+            try {
+                val store = AgentInboxStore(this)
+                store.receive(host.id, AgentInboxChangedPayload(item = message("old")))
+                store.markAllRead(listOf(host))
+                testScheduler.runCurrent()
+                store.receive(host.id, AgentInboxChangedPayload(item = message("new")), order = 5L)
+                if (echoArrives) store.receive(host.id, AgentInboxChangedPayload(allRead = true), order = 7L)
+                assertTrue(store.state.value.itemFor(host.id, "new")!!.unread)
+                store.receive(host.id, AgentInboxChangedPayload(allRead = true), order = 8L)
+                assertFalse(store.state.value.itemFor(host.id, "new")!!.unread)
+            } finally {
+                host.stop()
+            }
+        }
+    }
+
+    @Test
+    fun anIndependentMarkCanReachTheCollectorBeforeTheRequestCoroutineResumes() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val host = host(object : HostChannel by FixtureChannel() {
+            override suspend fun requestPlaced(method: String, params: JsonObject): PlacedAnswer {
+                gate.await()
+                return PlacedAnswer(buildJsonObject { put("count", 1) }, 7L)
+            }
+        })
+        try {
+            val store = AgentInboxStore(this)
+            store.receive(host.id, AgentInboxChangedPayload(item = message("old")))
+            store.markAllRead(listOf(host))
+            testScheduler.runCurrent()
+            store.receive(host.id, AgentInboxChangedPayload(item = message("before")), order = 8L)
+            store.receive(host.id, AgentInboxChangedPayload(allRead = true), order = 9L)
+            store.receive(host.id, AgentInboxChangedPayload(item = message("after")), order = 10L)
+            gate.complete(Unit)
+            testScheduler.runCurrent()
+            assertFalse(store.state.value.itemFor(host.id, "before")!!.unread)
+            assertTrue(store.state.value.itemFor(host.id, "after")!!.unread)
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun losingTheConnectionRollsBackUnreadItemsUnlessTheirReadWasConfirmed() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val host = host(FixtureChannel().handle("agentInbox.markAllRead") {
+            gate.await()
+            error("disconnected")
+        })
+        try {
+            val store = AgentInboxStore(this)
+            store.receive(host.id, AgentInboxChangedPayload(item = message("a")))
+            store.receive(host.id, AgentInboxChangedPayload(item = message("b")))
+            store.markAllRead(listOf(host))
+            testScheduler.runCurrent()
+            store.receive(host.id, AgentInboxChangedPayload(item = message("b").copy(unread = false)))
+            host.loadOfflineDemoLists(CachedLists(savedAt = 0L), lastOnlineAtMs = 0L)
+            gate.complete(Unit)
+            testScheduler.runCurrent()
+            assertTrue(store.state.value.itemFor(host.id, "a")!!.unread)
+            assertFalse(store.state.value.itemFor(host.id, "b")!!.unread)
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun removedComputerCannotRollBackAnIdenticalOptimisticReadOnItsReplacement() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val old = host(FixtureChannel().handle("agentInbox.markAllRead") { gate.await(); error("old owner") })
+        val replacement = host(FixtureChannel().respond("agentInbox.markAllRead", buildJsonObject { put("count", 0) }))
+        try {
+            val store = AgentInboxStore(this)
+            for (host in listOf(old, replacement)) {
+                store.receive(host.id, AgentInboxChangedPayload(item = message("a")))
+                store.markAllRead(listOf(host))
+                testScheduler.runCurrent()
+                if (host === old) store.removeHost(host.id)
+            }
+            gate.complete(Unit)
+            testScheduler.runCurrent()
+            assertFalse(store.state.value.itemFor(replacement.id, "a")!!.unread)
+            store.receive(replacement.id, AgentInboxChangedPayload(item = message("new")))
+            store.receive(replacement.id, AgentInboxChangedPayload(allRead = true))
+            assertFalse(store.state.value.itemFor(replacement.id, "new")!!.unread)
+        } finally {
+            gate.complete(Unit)
+            old.stop()
+            replacement.stop()
+        }
+    }
+
+    @Test
+    fun archivingAnAlreadyAnsweredMessageDoesNotOfferUndoForSomeoneElsesDecision() = runTest {
+        val question = message("question")
+        val answered = question.copy(
+            status = AgentInboxStatus.DONE, unread = false,
+            done = AgentInboxDone(AgentInboxAnswer.Decline, 2_000.0, "Declined"),
+        )
+        val channel = FixtureChannel().handle("agentInbox.archive") {
+            buildJsonObject { put("item", YuyuJson.encodeToJsonElement(answered)) }
+        }
+        val host = host(channel)
+        try {
+            val store = AgentInboxStore(this)
+            store.receive(host.id, AgentInboxChangedPayload(item = question))
+            val receipt = store.archive(host, question.id, reviewed = question)
+            assertEquals(answered, store.state.value.itemFor(host.id, question.id))
+            assertTrue(receipt.isFailure)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun aConsumedFollowUpCannotBeSentAgainBeforeTheButtonRefreshes() = runTest {
+        val channel = FixtureChannel().respondOk("sessions.queue")
+        val host = host(channel)
+        try {
+            val store = AgentInboxStore(this)
+            val closed = message("report").copy(status = AgentInboxStatus.DONE)
+            store.receive(host.id, AgentInboxChangedPayload(item = closed))
+            store.editDraft(host.id, closed.id) { it.copy(text = "Please continue") }
+            val sent = store.draft(host.id, closed.id)
+            assertTrue(store.sendFollowUp(host, closed, sent).isSuccess)
+            assertFalse(store.sendFollowUp(host, closed, sent).isSuccess)
+            store.editDraft(host.id, closed.id) { it.copy(text = sent.text) }
+            val fresh = store.draft(host.id, closed.id)
+            assertFalse(store.sendFollowUp(host, closed, sent).isSuccess)
+            assertEquals(1, channel.recorded.count { it.method == "sessions.queue" })
+            assertTrue(store.sendFollowUp(host, closed, fresh).isSuccess)
+            assertEquals(2, store.localReplies(host.id, closed.id).size)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun removalReceiptCannotDeleteAnItemAlreadyRestoredOnAnotherDevice() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val original = message("report")
+        val host = host(FixtureChannel().handle("agentInbox.removeSender") {
+            gate.await()
+            buildJsonObject {
+                put("removedIds", YuyuJson.encodeToJsonElement(listOf(original.id)))
+                put("undoUntil", 12_000L)
+            }
+        })
+        try {
+            val store = AgentInboxStore(this)
+            store.receive(host.id, AgentInboxChangedPayload(item = original, muted = emptyList()))
+            val thread = store.state.value.senderThreads().single()
+            val remove = async(start = CoroutineStart.UNDISPATCHED) { store.removeSender(host, thread) }
+            store.receive(host.id, AgentInboxChangedPayload(removedId = original.id))
+            store.receive(host.id, AgentInboxChangedPayload(item = original))
+            store.editDraft(host.id, original.id) { it.copy(text = "New draft") }
+            gate.complete(Unit)
+            assertTrue(remove.await().isSuccess)
+            assertEquals(original, store.state.value.itemFor(host.id, original.id))
+            assertEquals("New draft", store.draft(host.id, original.id).text)
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun restoreReceiptCannotReopenAQuestionAlreadyAnsweredAfterTheRestoreEvent() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val original = message("question")
+        val host = host(FixtureChannel().handle("agentInbox.restoreSender") {
+            gate.await()
+            response(original)
+        })
+        try {
+            val store = AgentInboxStore(this)
+            store.receive(host.id, AgentInboxChangedPayload(item = original, muted = emptyList()))
+            val thread = store.state.value.senderThreads().single()
+            store.receive(host.id, AgentInboxChangedPayload(removedId = original.id))
+            val restore = async(start = CoroutineStart.UNDISPATCHED) {
+                store.restoreSender(host, thread, emptyMap())
+            }
+            store.receive(host.id, AgentInboxChangedPayload(item = original))
+            val done = original.copy(status = AgentInboxStatus.DONE, updatedAt = 42.0)
+            store.receive(host.id, AgentInboxChangedPayload(item = done))
+            gate.complete(Unit)
+            assertTrue(restore.await().isSuccess)
+            assertEquals(done, store.state.value.itemFor(host.id, original.id))
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun aFailedAutomaticReadWaitsForTheNextVisitInsteadOfRetryingItsRollback() = runTest {
+        val channel = FixtureChannel().fail("agentInbox.markRead", "offline")
+        val host = host(channel)
+        try {
+            val store = AgentInboxStore(this)
+            val tracker = InboxDetailReadTracker()
+            store.receive(host.id, AgentInboxChangedPayload(item = message("q")))
+            fun visible(foreground: Boolean = true) {
+                store.markVisibleSenderRead(host, store.state.value.senderThreads().single(), tracker, foreground)
+            }
+            visible()
+            // A frame showing the optimistic change can arrive well before the failure.
+            assertFalse(store.state.value.senderThreads().single().latest.unread)
+            visible()
+            testScheduler.runCurrent()
+            assertTrue(store.state.value.senderThreads().single().latest.unread)
+            visible()
+            testScheduler.runCurrent()
+            assertEquals(1, channel.recorded.count { it.method == "agentInbox.markRead" })
+            visible(false)
+            visible()
+            testScheduler.runCurrent()
+            assertEquals(2, channel.recorded.count { it.method == "agentInbox.markRead" })
+            host.loadOfflineDemoLists(CachedLists(savedAt = 0L), lastOnlineAtMs = 0L)
+            tracker.reset()
+            visible()
+            testScheduler.runCurrent()
+            assertEquals(2, channel.recorded.count { it.method == "agentInbox.markRead" })
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun lateListKeepsLiveChangesEvenWhenRemovedMessageWasNotLoadedYet() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val host = host(FixtureChannel().handle("agentInbox.list") {
+            gate.await()
+            response(message("removed"), message("edited"), message("in-list"))
+        })
+        try {
+            val store = AgentInboxStore(this)
+            val list = async(start = CoroutineStart.UNDISPATCHED) { store.load(host) }
+            val edited = message("edited").copy(title = "Updated on the computer")
+            val added = message("new")
+            val muted = listOf(edited.effectiveSender)
+            store.receive(host.id, AgentInboxChangedPayload(removedId = "removed"))
+            store.receive(host.id, AgentInboxChangedPayload(item = edited))
+            store.receive(host.id, AgentInboxChangedPayload(allRead = true, muted = muted))
+            store.receive(host.id, AgentInboxChangedPayload(item = added))
+            gate.complete(Unit)
+            list.await()
+            val state = store.state.value
+            assertNull(state.itemFor(host.id, "removed"))
+            assertEquals(edited.copy(unread = false), state.itemFor(host.id, "edited"))
+            assertEquals(message("in-list").copy(unread = false), state.itemFor(host.id, "in-list"))
+            assertEquals(added, state.itemFor(host.id, "new"))
+            assertEquals(muted, state.mutedByHost[host.id])
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun refreshOnEitherSideOfAnOptimisticAnswerKeepsItsReceipt() = runTest {
+        for (readFirst in listOf(true, false)) {
+            val readGate = CompletableDeferred<Unit>()
+            val answerGate = CompletableDeferred<Unit>()
+            val open = message("question")
+            val done = open.copy(status = AgentInboxStatus.DONE, unread = false, updatedAt = 4_000.0)
+            val host = host(FixtureChannel()
+                .handle("agentInbox.list") {
+                    readGate.await()
+                    response(open, message("other"))
+                }
+                .handle("agentInbox.answer") {
+                    answerGate.await()
+                    buildJsonObject { put("item", YuyuJson.encodeToJsonElement(done)) }
+                })
+            try {
+                val store = AgentInboxStore(this)
+                store.receive(host.id, AgentInboxChangedPayload(item = open))
+                fun list() = async(start = CoroutineStart.UNDISPATCHED) { store.load(host) }
+                val firstRead = if (readFirst) list() else null
+                val answer = async(start = CoroutineStart.UNDISPATCHED) {
+                    store.answer(host, open.id, AgentInboxAnswer.Decline, reviewed = open)
+                }
+                val optimistic = store.state.value.itemFor(host.id, open.id)
+                assertEquals(AgentInboxStatus.DONE, optimistic?.status)
+                val read = firstRead ?: list()
+                readGate.complete(Unit)
+                read.await()
+                assertSame(optimistic, store.state.value.itemFor(host.id, open.id))
+                assertEquals(message("other"), store.state.value.itemFor(host.id, "other"))
+                answerGate.complete(Unit)
+                assertTrue(answer.await().isSuccess)
+                assertEquals(done, store.state.value.itemFor(host.id, open.id))
+            } finally {
+                readGate.complete(Unit)
+                answerGate.complete(Unit)
+                host.stop()
+            }
+        }
+    }
+
+    @Test
+    fun onlyTheLatestReadOnTheCurrentComputerCanPublish() = runTest {
+        for (replaceHost in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val channel = FixtureChannel().handle("agentInbox.list") {
+                gate.await()
+                response(message("old"))
+            }
+            val first = host(channel)
+            val current = if (replaceHost) host(FixtureChannel().respond("agentInbox.list", response(message("new")))) else first
+            try {
+                val store = AgentInboxStore(this)
+                val read = async(start = CoroutineStart.UNDISPATCHED) { store.load(first) }
+                if (replaceHost) store.removeHost(first.id)
+                else channel.respond("agentInbox.list", response(message("new")))
+                store.load(current)
+                gate.complete(Unit)
+                read.await()
+                assertEquals(listOf(message("new")), store.state.value.hostItems(first.id))
+            } finally {
+                gate.complete(Unit)
+                first.stop()
+                if (current !== first) current.stop()
+            }
+        }
+    }
+
+    @Test
+    fun disconnectedComputerCannotPublishTheOldConnectionList() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val host = host(FixtureChannel().handle("agentInbox.list") {
+            gate.await()
+            response(message("old"))
+        })
+        try {
+            val store = AgentInboxStore(this)
+            val read = async(start = CoroutineStart.UNDISPATCHED) { store.load(host) }
+            host.loadOfflineDemoLists(CachedLists(savedAt = 0L), lastOnlineAtMs = 0L)
+            gate.complete(Unit)
+            read.await()
+            assertFalse(host.id in store.state.value.loadedHosts)
+            assertTrue(store.state.value.hostItems(host.id).isEmpty())
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+}

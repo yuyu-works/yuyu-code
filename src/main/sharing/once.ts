@@ -4,6 +4,7 @@
 
 import type { ProxyConfig } from 'electron'
 import type { Fetch } from './yuyu'
+import { checkPublishing } from './provider'
 
 /** What this needs of an Electron session. */
 export interface OnceSession {
@@ -17,7 +18,11 @@ export interface OnceSession {
  * request has a session to itself until its whole answer is there; there are only as many sessions
  * as there were requests at one time.
  */
-export function onceFetch(open: (index: number) => OnceSession, proxy: () => ProxyConfig): Fetch {
+export function onceFetch(
+  open: (index: number) => OnceSession,
+  proxy: () => ProxyConfig,
+  allowPublishing?: () => boolean,
+): Fetch {
   const idle: OnceSession[] = []
   let opened = 0
   return async (url, init) => {
@@ -25,6 +30,7 @@ export function onceFetch(open: (index: number) => OnceSession, proxy: () => Pro
     try {
       await session.setProxy(proxy())
       await session.closeAllConnections()
+      checkPublishing(allowPublishing)
       const response = await session.fetch(url, init)
       const { status, headers } = response
       const body = await response.arrayBuffer().catch((error: unknown) => {

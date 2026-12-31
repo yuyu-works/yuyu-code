@@ -1,7 +1,7 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ToolEntry } from '@shared/thread'
-import type { RoundView, TaskView, WorkflowStep } from '@shared/workflow'
+import type { RoundView, TaskNeed, TaskView, WorkflowStep } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { CommandLogsDialog } from '@renderer/features/board/command-logs-dialog'
 import {
@@ -14,9 +14,12 @@ import { TaskInspector } from '@renderer/features/tasks/task-inspector'
 import { learnTaskHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore, type Replica } from '@renderer/stores/threads'
+import trayCss from '../styles/affect/tray.css?raw'
+import workflowCss from '../features/tasks/workflow-page.css?raw'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const requests: {
@@ -122,8 +125,7 @@ describe('completing one of two parallel steps (#9813)', () => {
       asking: false,
       merge: null,
     }) as unknown as RoundView
-  const taskOf = (id: string) => {
-    const steps = [step('front', 'Frontend'), step('back', 'Backend')]
+  const taskOf = (id: string, steps = [step('front', 'Frontend'), step('back', 'Backend')]) => {
     return {
       id,
       projectPath: '/Users/me/code/app',
@@ -148,7 +150,7 @@ describe('completing one of two parallel steps (#9813)', () => {
       workflow: { format: 2, name: 'W', description: '', locales: {}, sendBackLimit: 3, steps },
       pins: {},
       notes: [],
-      rounds: [round('front'), round('back')],
+      rounds: steps.map((item) => round(item.id)),
       waiting: [],
       arrows: [],
       needs: [],
@@ -205,6 +207,24 @@ describe('completing one of two parallel steps (#9813)', () => {
     )
     return view
   }
+
+  it('keeps the attachment action and full rerun hint readable on a finished task', () => {
+    openTask('done')
+    const tray = document.querySelector<HTMLElement>('.k-wfp__foot .kettu-tray')!
+    const attach = within(tray).getByRole('button', { name: 'Attach image or file' })
+    const hint = within(tray).getByText(/Reruns .*Backend.*refreshes downstream steps/)
+    const style = document.createElement('style')
+    style.textContent = [trayCss, workflowCss].join('\n')
+    document.head.append(style)
+    onTestFinished(() => style.remove())
+
+    expect.soft(getComputedStyle(tray).height).toBe('auto')
+    expect.soft(getComputedStyle(tray).flexWrap).toBe('wrap')
+    expect.soft(getComputedStyle(attach).flexShrink).toBe('0')
+    expect.soft(hint.classList.contains('truncate')).toBe(false)
+    expect.soft(getComputedStyle(hint).whiteSpace).toBe('normal')
+    expect.soft(getComputedStyle(hint).overflowWrap).toBe('anywhere')
+  })
 
   const pairedHost = 'a'.repeat(32)
   it.each([
@@ -290,12 +310,12 @@ describe('completing one of two parallel steps (#9813)', () => {
     guard.expectNoCrash('TaskPage')
   })
 
-  const panel = (view: TaskView, stepId: string) => (
+  const panel = (view: TaskView, stepId: string, tab: 'step' | 'needs' = 'step') => (
     <TooltipProvider>
       <TaskInspector
         view={view}
         selectedStepId={stepId}
-        tab="step"
+        tab={tab}
         onTabChange={() => {}}
         onClose={() => {}}
         source={{ kind: 'none' }}
@@ -307,6 +327,28 @@ describe('completing one of two parallel steps (#9813)', () => {
   )
   const field = () => screen.getByPlaceholderText<HTMLInputElement>(/handoff|note/i)
   const complete = () => screen.getByRole<HTMLButtonElement>('button', { name: /complete/i })
+
+  it('spaces Chinese review titles only at the boundary with a Latin step name or number', async () => {
+    await applyLanguage('zh-CN')
+    const steps = ['Web', '网页', '前端v2'].map((name, i) => ({
+      ...step(`part-${i}`, name),
+      youReview: true,
+    }))
+    const view = taskOf('review-titles', steps)
+    view.rounds = view.rounds.map<RoundView>((item) => ({ ...item, state: 'reviewing' }))
+    view.needs = view.rounds.map<TaskNeed>(({ id, stepId }) => ({
+      kind: 'review',
+      stepId,
+      roundId: id,
+    }))
+    render(panel(view, 'part-0', 'needs'), guard.rootOptions)
+    await settle()
+    guard.expectNoCrash('TaskInspector')
+    const titles = queryProtectedOverlayLayers('.ui-apc__title').map((el) => el.textContent)
+    expect(titles).toEqual(
+      expect.arrayContaining(['Web 在等你审阅', '网页在等你审阅', '前端v2 在等你审阅']),
+    )
+  })
 
   it('sends no note typed for the other step, and keeps that one', async () => {
     const view = taskOf('parallel')

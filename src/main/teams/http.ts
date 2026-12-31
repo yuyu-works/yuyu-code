@@ -13,6 +13,7 @@ export interface TeamHttpError {
   errorCode: string
   /** False when nothing answered, or a gateway, sign-in or maintenance page did. */
   fromServer: boolean
+  retryAfterMs?: number
   projectIds?: string[]
   message?: string
   /** The whole answer of the server, for what only some routes say with an error. */
@@ -72,6 +73,14 @@ export interface WireProjectMetadataRecord extends WireObjectRecord {
   code?: string
   role?: string
 }
+
+export type WireListWrite = Pick<WireObjectRecord, 'header' | 'ciphertext' | 'signature'> &
+  (
+    | { commit: WireSignedCommit; restoredGap?: { publishedVersion: number } }
+    | { commit?: never; restoredGap?: never }
+  )
+
+type ListReply = TeamHttpResult<{ id: string; version: number; seq?: number; receipt?: string }>
 
 export interface WireDeviceRecord {
   deviceId: string
@@ -147,6 +156,7 @@ export interface WireTeamSummary {
 
 export interface WireMemberRecord {
   accountId: string
+  accountStatus?: 'active' | 'disabled'
   displayName?: string | null
   role: 'owner' | 'admin' | 'member'
   status: string
@@ -253,6 +263,16 @@ async function readJsonBody(res: Response): Promise<Record<string, unknown> | nu
   }
 }
 
+// The service also sends the interval in JSON, which survives a proxy stripping the header.
+function retryDelay(header: string | null, fallback: unknown): number | undefined {
+  for (const seconds of [header && /^\d+$/.test(header) ? Number(header) : null, fallback]) {
+    if (typeof seconds !== 'number' || seconds <= 0) continue
+    const ms = Math.ceil(seconds * 1000)
+    if (Number.isSafeInteger(ms)) return ms
+  }
+  return undefined
+}
+
 export class TeamHttpClient {
   /** How many requests in a row got no answer at all. */
   private unanswered = 0
@@ -315,6 +335,10 @@ export class TeamHttpClient {
         ok: false,
         status: res.status,
         errorCode: serverCode,
+        retryAfterMs:
+          res.status === 429
+            ? retryDelay(res.headers.get('retry-after'), parsed?.retryAfter)
+            : undefined,
         fromServer: true,
         projectIds: Array.isArray(parsed?.projectIds)
           ? parsed.projectIds.filter((id): id is string => typeof id === 'string')
@@ -362,6 +386,16 @@ export class TeamHttpClient {
 
   postSecurityAlarm(teamId: string, alarm: WireSecurityAlarm): Promise<TeamHttpResult<unknown>> {
     return this.request('POST', `/api/v1/teams/${teamId}/security-alarms`, alarm)
+  }
+
+  replaceModelOrigins(
+    teamId: string,
+    body: { modelOrigins: WireModelOrigin[]; policyVersion: number },
+  ): Promise<TeamHttpResult<typeof body>> {
+    return this.request('PUT', `/api/v1/teams/${teamId}/model-origins`, body, {
+      lists: ['modelOrigins'],
+      fields: ['policyVersion'],
+    })
   }
 
   getModelOrigins(
@@ -499,7 +533,15 @@ export class TeamHttpClient {
       backfillEnvelopes?: WireBackfillEnvelopeItem[]
       approvalId?: string
     },
-  ): Promise<TeamHttpResult<{ seq: number; hash: string; epoch: number; receipt: string }>> {
+  ): Promise<
+    TeamHttpResult<{
+      seq: number
+      hash: string
+      epoch: number
+      receipt: string
+      pendingRekeys?: WireRekeyTask[]
+    }>
+  > {
     return this.request('POST', `/api/v1/teams/${teamId}/chain`, body)
   }
 
@@ -806,6 +848,14 @@ export class TeamHttpClient {
     return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/envelopes`, body)
   }
 
+  updateProjectMetadata(
+    teamId: string,
+    projectId: string,
+    body: { header: string; ciphertext: string; signature: string; commit: WireSignedCommit },
+  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+    return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}`, body)
+  }
+
   registerProjectRepo(
     teamId: string,
     projectId: string,
@@ -959,38 +1009,20 @@ export class TeamHttpClient {
   putProjectActivations(
     teamId: string,
     projectId: string,
-    body: {
-      header: string
-      ciphertext: string
-      signature: string
-      commit: WireSignedCommit
-    },
-  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+    body: WireListWrite,
+  ): Promise<ListReply> {
     return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}/activations`, body)
   }
 
-  putTeamWithdrawals(
-    teamId: string,
-    body: {
-      header: string
-      ciphertext: string
-      signature: string
-      commit: WireSignedCommit
-    },
-  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+  putTeamWithdrawals(teamId: string, body: WireListWrite): Promise<ListReply> {
     return this.request('PUT', `/api/v1/teams/${teamId}/withdrawals`, body)
   }
 
   putProjectWithdrawals(
     teamId: string,
     projectId: string,
-    body: {
-      header: string
-      ciphertext: string
-      signature: string
-      commit: WireSignedCommit
-    },
-  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+    body: WireListWrite,
+  ): Promise<ListReply> {
     return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}/withdrawals`, body)
   }
 

@@ -199,6 +199,8 @@ export interface SshPortForwardStartOptions {
   remoteHost?: string
   remotePort: number
   localPort?: number
+  /** Binds an explicit confirmation to this listener. Never sent to clients. */
+  approval?: string
   acquireLease: () => Promise<SshForwardClientLease>
 }
 
@@ -217,6 +219,7 @@ export interface SshPortForwardManagerOptions {
 
 interface ActiveTunnelEntry {
   info: SshPortForward
+  approval?: string
   server: net.Server
   lease: SshForwardClientLease
   sockets: Set<net.Socket>
@@ -261,6 +264,21 @@ export class SshPortForwardManager {
     return entry ? { ...entry.info } : null
   }
 
+  /** A retry may return the existing listener, but must never start another one. */
+  findApproved(approval: string, localPort?: number): SshPortForward | null {
+    for (const entry of this.entries.values()) {
+      if (
+        entry.approval === approval &&
+        (!localPort || entry.info.localPort === localPort) &&
+        entry.server.listening &&
+        !entry.lease.isClosed()
+      ) {
+        return { ...entry.info }
+      }
+    }
+    return null
+  }
+
   /**
    * 建立一条仅指向远端回环地址、本地严格绑定 127.0.0.1 的 TCP 端口转发隧道。
    */
@@ -298,6 +316,7 @@ export class SshPortForwardManager {
         existing.info.remotePort === options.remotePort &&
         (requestedLocalPort === undefined || existing.info.localPort === requestedLocalPort)
       ) {
+        if (options.approval) existing.approval = options.approval
         return { forward: { ...existing.info }, reused: true }
       }
     }
@@ -409,6 +428,7 @@ export class SshPortForwardManager {
 
       const entry: ActiveTunnelEntry = {
         info,
+        approval: options.approval,
         server,
         lease,
         sockets,

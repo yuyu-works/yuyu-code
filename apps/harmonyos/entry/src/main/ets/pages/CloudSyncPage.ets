@@ -344,6 +344,10 @@ export struct CloudSyncPage {
         .height(36)
         .backgroundColor(this.palette.card)
         .border({ width: 0.5, color: this.palette.line })
+        .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.lang === 'zh-CN' ? '返回' : 'Back')
         .onClick(() => this.onBack())
 
         Column({ space: 2 }) {
@@ -369,12 +373,16 @@ export struct CloudSyncPage {
               TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
             } else {
               YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
+                .accessibilityLevel('no-hide-descendants')
             }
           }
-          .width(34)
-          .height(34)
+          .width(36)
+          .height(36)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '刷新' : 'Refresh')
           .onClick(() => { void this.reload(); })
         }
       }

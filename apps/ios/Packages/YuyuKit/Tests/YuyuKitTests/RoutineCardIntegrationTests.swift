@@ -10,6 +10,13 @@ import YuyuKit
     return try String(contentsOf: root.appending(path: "YuyuCode/Routines/Cards/" + file), encoding: .utf8)
   }
 
+  private func requestSource(_ file: String) throws -> String {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    return try String(contentsOf: root.appending(path: "YuyuCode/Requests/" + file), encoding: .utf8)
+  }
+
   @Test func quickAnswersFollowTheRequestsInDisplayOrder() throws {
     let list = try source("RoutineCardList.swift")
     let results = try source("RoutineCardResults.swift")
@@ -28,5 +35,48 @@ import YuyuKit
     #expect(bot.contains("clock.spent(routine.trigger, state: routine.state, now:"))
     let toggle = try #require(bot.range(of: "Toggle(isOn:"))
     #expect(bot[..<toggle.lowerBound].suffix(60).contains("if !spent"))
+  }
+
+  @Test func standalonePresetDisplaysNamesRedWarningAndClearsOnSameLevel() throws {
+    let sheet = try source("RoutineLevelSheet.swift")
+    #expect(sheet.contains("case preset(String)"))
+    #expect(sheet.contains("case .preset:"))
+    #expect(sheet.contains("current.standalonePermissionMode != nil"))
+    #expect(sheet.contains("choice == .preset(\"full-access\")"))
+    #expect(sheet.contains("RoutineScopeNote(bot: false, fullAccess: true)"))
+
+    let settings = try source("RoutineCardSettings.swift")
+    #expect(settings.contains("routine.standalonePermissionMode"))
+    #expect(settings.contains("routine.hasStandaloneFullAccess"))
+
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let format = try String(contentsOf: root.appending(path: "YuyuCode/Routines/RoutineFormat.swift"), encoding: .utf8)
+    #expect(format.contains("\"Ask each time\""))
+    #expect(format.contains("\"Accept edits\""))
+    #expect(format.contains("\"Auto\""))
+    #expect(format.contains("\"Full access\""))
+
+    let changeCards = try String(
+      contentsOf: root.appending(path: "YuyuCode/Routines/RoutineChangeCards.swift"), encoding: .utf8)
+    #expect(changeCards.contains("case .ask?: return String(localized: \"Ask each time\")"))
+
+    let routinesView = try String(
+      contentsOf: root.appending(path: "YuyuCode/Routines/RoutinesView.swift"), encoding: .utf8)
+    #expect(routinesView.contains("var standalonePermissionMode: String?"))
+    #expect(routinesView.contains("RoutineFormat.permissionModeName(mode)"))
+  }
+
+  @Test func routineCardsAndRequestsResolveBotRunAgentId() throws {
+    for file in ["RoutineCardList.swift", "RoutineCardResults.swift"] {
+      let page = try source(file)
+      #expect(!page.contains("agentName(routine.agentId)"), "\(file) should use host.runAgentId(routine)")
+      #expect(!page.contains("agentId: routine.agentId"), "\(file) should use host.runAgentId(routine)")
+    }
+    for file in ["NeedItem.swift", "NeedParts.swift"] {
+      let page = try requestSource(file)
+      #expect(!page.contains("need.routine.agentId"), "\(file) should use host.runAgentId(need.routine)")
+    }
   }
 }

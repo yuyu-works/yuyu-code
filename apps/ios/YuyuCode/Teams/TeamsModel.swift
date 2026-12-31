@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import YuyuKit
-import os
 
 /// The teams of whoever is signed in to the server in use: which there are, which one is on the screen, and when the
 /// server is asked for them. `TeamSync` reads and checks them.
@@ -13,13 +12,20 @@ final class TeamsModel {
   private(set) var elsewhere: [String: [TeamDetail]] = [:]
   /// Whether the server said which teams there are.
   private(set) var isListed = false
+  /// The list itself needs a newer client. Keep the last known teams and stop polling.
+  private(set) var listNeedsUpdate = false
   /// How many attempts in a row got nothing.
   private(set) var failures = 0
   /// The attempt in progress has gone on for ten seconds.
   private(set) var isSlow = false
   /// What covers the screen for a team.
   var flow: TeamFlow? {
-    didSet { if flow == nil { openNextInvite() } }
+    didSet {
+      if flow == nil {
+        if !hostedVisible, app?.companyServersEnabled == false, isFollowing { hideHosted() }
+        openNextInvite()
+      }
+    }
   }
   /// An invite that was opened while something else covered the screen.
   @ObservationIgnored var nextInvite: String?
@@ -59,7 +65,12 @@ final class TeamsModel {
   /// one on a server that has no computers.
   var shown: TeamDetail? {
     guard let app, app.teamInstancesEnabled, !app.isSample else { return nil }
-    if let chosen { return team(chosen) ?? TeamDetail(id: chosen) }
+    if let chosen {
+      if let known = team(chosen) { return known }
+      var placeholder = TeamDetail(id: chosen)
+      placeholder.requiresUpdate = listNeedsUpdate
+      return placeholder
+    }
     return app.showsCompanyHome ? all.first : nil
   }
 
@@ -81,7 +92,8 @@ final class TeamsModel {
   /// The devices that wait for the user in the teams on the server in use, the latest first. A team that can only be
   /// read for now has none to see to.
   var waiting: [TeamRequest<TeamWaitingDevice>] {
-    all.filter { $0.pause == nil && $0.ending == nil }
+    guard isOn else { return [] }
+    return all.filter { !$0.requiresUpdate && $0.pause == nil && $0.ending == nil }
       .flatMap { team in team.waiting.map { TeamRequest(team: team, device: $0) } }
       .filter { $0.device.expiresAt > .now }
       .sorted { $0.device.askedAt > $1.device.askedAt }
@@ -89,7 +101,8 @@ final class TeamsModel {
 
   /// What became of the devices that did wait, the latest first.
   var handled: [TeamRequest<TeamHandledDevice>] {
-    all.flatMap { team in team.handled.map { TeamRequest(team: team, device: $0) } }
+    guard isOn else { return [] }
+    return all.flatMap { team in team.handled.map { TeamRequest(team: team, device: $0) } }
       .sorted { $0.device.at > $1.device.at }
   }
 
@@ -153,13 +166,116 @@ final class TeamsModel {
     replace(with: nil)
   }
 
+  private var allowedID: String?
+  @ObservationIgnored private var owner: PairingAccount?
+  @ObservationIgnored private var probe: Task<Void, Never>?
+  @ObservationIgnored private let gate = HostedTeamGate()
+  @ObservationIgnored private var isFollowing = false
+
+  var hostedVisible: Bool {
+    guard let app, let allowedID, app.account.account?.profile.id.lowercased() == allowedID else { return false }
+    return owner === app.account.pairingAccount && owner?.isCurrent == true
+  }
+
+  func foregrounded() {
+    guard let app else { return }
+    if app.companyServersEnabled { restart() }
+    else { follow(app.account.status, foreground: true) }
+  }
+
   /// Follows whoever is signed in to the server in use, or was last: what is saved of their teams stays readable.
-  func follow(_ status: AccountStatus) {
-    guard isOn, let account = app?.account else { return }
+  func follow(_ status: AccountStatus, foreground: Bool = false) {
+    guard let app, !app.isSample else { return }
+    if app.companyServersEnabled {
+      if isOn { attach(status) }
+      return
+    }
+    guard YuyuBrand.HOSTED_TEAMS, app.activeInstance.isOfficial, status != .signingIn else { return }
+    let account = app.account
+    let current = account.pairingAccount
+    let id = status.account?.profile.id.lowercased()
+    guard HostedTeamGate.matches(current, id) else { return }
+    if owner !== current {
+      listNeedsUpdate = false
+      probe?.cancel()
+      probe = nil
+      _ = gate.begin(nil)
+      // Keep an invite across first sign-in and cancelled retries, never across a previous user's session.
+      if let owner, HostedTeamGate.wasSignedIn(owner) {
+        nextInvite = nil
+        hideHosted()
+        flow = nil
+      }
+      owner = current
+    } else if !foreground { return }
+    guard app.isInFront, !listNeedsUpdate else { return }
+    guard let id, probe == nil, gate.begin(id) else {
+      if foreground && hostedVisible && probe == nil { go(after: gate.resumeDelay(hasTeams: !all.isEmpty)) }
+      return
+    }
+    // Once allowed, the normal list refresh itself checks for withdrawal.
+    if hostedVisible && isFollowing {
+      go(after: all.isEmpty ? 0 : gate.resumeDelay(hasTeams: true))
+      return
+    }
+    probe = Task { [weak self] in
+      let answer = await account.hostedListing(id)
+      guard let self, !Task.isCancelled, self.owner === current, current.isCurrent else { return }
+      self.probe = nil
+      let key = "hostedTeams." + id
+      let allowed = self.gate.finish(id, answer: answer, cached: self.defaults.bool(forKey: key)) { value in
+        if value { self.defaults.set(true, forKey: key) } else { self.defaults.removeObject(forKey: key) }
+      }
+      if answer.requiresUpdate, self.isFollowing || !allowed {
+        self.following.apply(answer, for: current)
+        self.blockList()
+      }
+      guard allowed else { return }
+      self.allowedID = id
+      self.attach(status, first: answer)
+    }
+  }
+
+  /// An explicit invitation can be previewed without starting the periodic team reader.
+  func prepareInvite() {
+    guard let app, !app.companyServersEnabled, !isFollowing, !listNeedsUpdate, app.account.isSignedIn else { return }
+    follow(app.account.status)
+    guard owner === app.account.pairingAccount else { return }
+    attach(app.account.status)
+  }
+
+  func joined() {
+    guard let app, !app.companyServersEnabled, let id = app.account.account?.profile.id.lowercased(),
+      owner === app.account.pairingAccount, owner?.isCurrent == true else { return }
+    probe?.cancel()
+    probe = nil
+    allowedID = id
+    defaults.set(true, forKey: "hostedTeams." + id)
+    restart()
+  }
+
+  private func hideHosted() {
+    allowedID = nil
+    guard isFollowing else { return }
+    isFollowing = false
+    following.reset()
+    all = []
+    chosen = nil
+    passed = []
+    reminders = [:]
+    app?.paths[.home]?.removeAll { if case .team = $0 { true } else { false } }
+    replace(with: nil)
+  }
+
+  private func attach(_ status: AccountStatus, first: HostedTeamListing? = nil) {
+    guard let app else { return }
+    let account = app.account
+    isFollowing = true
     let server = account.scope.instanceKey
     switch following.follow(
       status, owner: account.pairingAccount, server: server,
-      lastAccount: { TeamSync.lastAccount(on: server) }, account: account.teamAccount
+      lastAccount: { TeamSync.lastAccount(on: server) },
+      account: { account.teamAccount($0, hosted: !app.companyServersEnabled, first: first) }
     ) {
     case .ignore: return
     case .restart:
@@ -182,6 +298,7 @@ final class TeamsModel {
     sync = nil
     isReady = false
     isListed = false
+    listNeedsUpdate = false
     failures = 0
     changes += 1
     change = Task { [weak self, before = change, turn = changes] in
@@ -205,8 +322,16 @@ final class TeamsModel {
   }
 
   private func take(_ teams: [TeamDetail], from sync: TeamSync) {
-    guard sync === self.sync, all != teams else { return }
-    all = teams
+    guard sync === self.sync else { return }
+    if all != teams { all = teams }
+    if sync.requiresUpdate() { blockList() }
+  }
+
+  private func blockList() {
+    for index in all.indices where !all[index].requiresUpdate { all[index].requiresUpdate = true }
+    guard !listNeedsUpdate else { return }
+    listNeedsUpdate = true
+    if all.isEmpty, flow == nil, app?.showsCompanyHome != true { flow = .updateRequired }
   }
 
   /// Reads what is saved of the teams on the servers that are not in use. Nothing is asked of those.
@@ -234,27 +359,28 @@ final class TeamsModel {
 
   /// Takes this phone out of the teams on a server that is about to go, where that can still be asked for it. It
   /// takes a few seconds at most.
-  func leave(_ server: ServerInstance) async {
-    guard server.id == app?.activeInstance.id, let sync, all.contains(where: { $0.phone == .approved }) else { return }
+  func leave(_ server: ServerInstance, then remove: () throws -> Void) async rethrows {
+    guard server.id == app?.activeInstance.id, let sync, all.contains(where: { $0.phone == .approved }) else {
+      return try remove()
+    }
     stop()
     await sync.revokeThisPhone()
+    do { try remove() } catch {
+      // Only restart what this removal paused. A different account has its own loop.
+      if self.sync === sync { restart() }
+      throw error
+    }
   }
 
-  /// Forgets the teams of a server that was taken off this device: before this returns, so that nothing is left
-  /// however the app ends, and once more when nothing is written any longer.
-  func forget(_ server: ServerInstance) {
-    let scope = server.storageScope
-    defaults.removeObject(forKey: scope.openTeamDefaultsKey)
+  /// The registry already remembers the removal. Finish after the last sync and any read of saved teams.
+  func forget(_ server: ServerInstance, in store: InstanceStore) {
     elsewhere[server.id] = nil
-    let forget = {
-      do { try TeamSync.forget(server: scope.instanceKey) } catch {
-        Logger.server.error("Could not forget a server's teams: \(error.localizedDescription)")
-      }
-    }
-    forget()
-    change = Task { [before = change] in
+    change = Task { [weak self, before = change] in
       await before?.value
-      forget()
+      self?.elsewhere[server.id] = nil
+      await Task.detached(priority: .utility) {
+        store.retryCompanyRemovals(afterClosing: server)
+      }.value
     }
   }
 
@@ -262,7 +388,7 @@ final class TeamsModel {
 
   private var canRead: Bool {
     guard let app else { return false }
-    return app.isInFront && app.online && app.phase == .main && sync != nil
+    return isOn && app.isInFront && app.online && app.phase == .main && sync != nil
   }
 
   /// Asks now, then again: each minute while there are teams, sooner after a failure.
@@ -290,7 +416,7 @@ final class TeamsModel {
   /// Asks for a pull on the page, which goes on until the answer is there.
   func refresh() async {
     stop()
-    guard canRead else { return }
+    guard canRead, !listNeedsUpdate else { return }
     // A pull is stopped by the same background and network changes as a poll.
     let pull = Task { [weak self] in
       guard let wait = await self?.look(), !Task.isCancelled else { return }
@@ -302,7 +428,7 @@ final class TeamsModel {
 
   private func go(after wait: Double) {
     stop()
-    guard canRead else { return }
+    guard canRead, !listNeedsUpdate, all.isEmpty || all.contains(where: { !$0.requiresUpdate }) else { return }
     loop = Task { [weak self] in
       var next: Double? = wait
       while let wait = next {
@@ -321,14 +447,24 @@ final class TeamsModel {
     late = Task { [weak self] in
       if (try? await Task.sleep(for: .seconds(10))) != nil { self?.isSlow = true }
     }
+    gate.didRead()
     let listing = await sync.refresh(open: shown?.id, timed: timed)
     guard !Task.isCancelled, canRead, sync === self.sync else { return nil }
+    if case .refused = listing, let id = allowedID, await sync.listUnavailable,
+      sync === self.sync, hostedVisible {
+      defaults.removeObject(forKey: "hostedTeams." + id)
+      hideHosted()
+      return nil
+    }
     let teams = await sync.load()
     guard !Task.isCancelled, canRead, sync === self.sync else { return nil }
     late?.cancel()
     isSlow = false
     take(teams, from: sync)
     switch listing {
+    case .updateRequired:
+      failures = 0
+      return nil
     case .unreached:
       failures += 1
       let waits: [Double] = [5, 15, 30, 60, 300, 600]
@@ -340,6 +476,7 @@ final class TeamsModel {
     case .signInNeeded: break
     }
     failures = 0
+    if !all.isEmpty, all.allSatisfy(\.requiresUpdate) { return nil }
     return all.isEmpty ? 600 : 60
   }
 
@@ -416,6 +553,7 @@ final class TeamsModel {
   func run<Outcome>(
     _ work: (TeamSync) async throws(TeamObstacle) -> Outcome
   ) async throws(TeamObstacle) -> Outcome {
+    guard !listNeedsUpdate else { throw .updateRequired }
     guard let sync else { throw .unreached }
     let outcome: Result<Outcome, TeamObstacle>
     do throws(TeamObstacle) { outcome = .success(try await work(sync)) } catch { outcome = .failure(error) }

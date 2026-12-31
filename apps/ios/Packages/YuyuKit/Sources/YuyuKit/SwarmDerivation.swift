@@ -19,11 +19,22 @@ public enum SwarmMemberColorKey: String, Codable, Hashable, Sendable, CaseIterab
   public static let workerCycle: [SwarmMemberColorKey] = [.purple, .green, .cyan, .pink]
 }
 
+/// Unique composite identifier for a Swarm pending approval scoped to `(sessionId, entryId)`.
+public struct SwarmApprovalKey: Hashable, Sendable {
+  public let sessionId: String
+  public let entryId: String
+
+  // Lane task ids are strings. A length prefix keeps dashes in either identifier unambiguous.
+  var laneTaskId: String { "ask-\(sessionId.utf8.count):\(sessionId)-\(entryId)" }
+
+  public init(sessionId: String, entryId: String) {
+    self.sessionId = sessionId
+    self.entryId = entryId
+  }
+}
+
 /// Pending approval request owned by a Swarm member's Kettu session.
 public struct SwarmPendingApproval: Codable, Hashable, Sendable, Identifiable {
-  // Entry IDs (including "pending") are local to the session. Both IDs can contain dashes.
-  public var id: String { "ask-\(sessionId.utf8.count):\(sessionId)-\(entryId)" }
-
   public var memberName: String
   public var sessionId: String
   public var entryId: String
@@ -40,6 +51,10 @@ public struct SwarmPendingApproval: Codable, Hashable, Sendable, Identifiable {
   public var requestedAt: Double
   public var approveOptionId: String?
   public var rejectOptionId: String?
+
+  public var id: SwarmApprovalKey {
+    SwarmApprovalKey(sessionId: sessionId, entryId: entryId)
+  }
 
   public init(
     memberName: String,
@@ -1157,7 +1172,7 @@ public func deriveSwarmLanes(
       tasks.append(
         InternalTask(
           task: SwarmLaneTask(
-            id: activeApproval.id,
+            id: activeApproval.id.laneTaskId,
             agentId: member.name,
             title: activeApproval.title.isEmpty ? member.name : activeApproval.title,
             status: .waiting,

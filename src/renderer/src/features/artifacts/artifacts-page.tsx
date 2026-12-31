@@ -92,6 +92,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   artifactListShown,
+  artifactsErrorForWindow,
   askArtifactDialog,
   dismissImportFailure,
   importArtifact,
@@ -254,7 +255,11 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     const hostId = artifactHost(id)
     return namesHosts && windowHost.kind === 'all' && hostId !== null ? hostName(hostId) : null
   }
-  const error = useArtifactsStore((s) => s.error)
+  const error = useArtifactsStore((s) => artifactsErrorForWindow(s, windowHost))
+  const retry = () => {
+    if (windowHost.kind === 'one') retryArtifacts(windowHost.hostId)
+    else retryArtifacts()
+  }
   const filter = useArtifactsStore((s) => s.filter)
   const kindFilter = useArtifactsStore((s) => s.kindFilter)
   const projectFilter = useArtifactsStore((s) => s.projectFilter)
@@ -1034,14 +1039,21 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const any = list !== null && list.length > 0
   const binTabbable = trash?.some((a) => a.id === active) ? active : (trash?.[0]?.id ?? null)
   if (away && !read) body = null
-  else if (list === null && error) body = <ListError error={error} />
+  else if (list === null && error) body = <ListError error={error} onRetry={retry} />
   else if (list === null) body = <LoadingList />
-  else if (list.length === 0) body = away ? null : <NoArtifacts />
-  else if (shown.length === 0) body = <NoMatch query={filter} onClear={clearFilters} />
+  else if (list.length === 0)
+    body = error ? <ListError error={error} onRetry={retry} /> : away ? null : <NoArtifacts />
+  else if (shown.length === 0)
+    body = (
+      <>
+        {error && <ListError error={error} onRetry={retry} />}
+        <NoMatch query={filter} onClear={clearFilters} />
+      </>
+    )
   else {
     body = (
       <>
-        {error && <ListError error={error} />}
+        {error && <ListError error={error} onRetry={retry} />}
         <div
           ref={cardsBox}
           {...liveCardsProps}
@@ -1987,7 +1999,7 @@ function NoMatch({ query, onClear }: { query: string; onClear: () => void }) {
   )
 }
 
-function ListError({ error }: { error: string }) {
+function ListError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation(['artifacts', 'common'])
   const onHost = useHostContext()
   return (
@@ -1996,7 +2008,7 @@ function ListError({ error }: { error: string }) {
       mark={<Icon icon={Alert02Icon} size={16} />}
       title={t('page.errorTitle')}
       action={
-        <Button size="md" variant="secondary" onClick={retryArtifacts}>
+        <Button size="md" variant="secondary" onClick={onRetry}>
           {t('common:actions.retry')}
         </Button>
       }

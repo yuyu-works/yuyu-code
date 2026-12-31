@@ -14,7 +14,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption, ToolEntry } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
@@ -142,6 +142,14 @@ async function createCodexHarness(params?: {
   const providerA = makeCodexProvider('op844', 'Provider A', 'gpt-5-a')
   const providerB = makeCodexProvider('844621257-qq-com', 'Provider B', 'gpt-5-b')
   const providers = params?.providers ?? [providerA, providerB]
+  const port = {
+    listComplete: true,
+    listProviders: async () => providers,
+    getProvider: async (id: string) => providers.find((p) => p.id === id) ?? null,
+    listPresets: async () => [],
+    readProviderKey: async (id: string) => `sk-${id}`,
+    importProvider: async () => providers[0]!,
+  }
   const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
     codex: params?.agentProvidersConfig ?? {
       bindings: [
@@ -168,13 +176,7 @@ async function createCodexHarness(params?: {
     },
     platform: 'darwin',
     home: dir,
-    port: {
-      listProviders: async () => providers,
-      getProvider: async (id) => providers.find((p) => p.id === id) ?? null,
-      listPresets: async () => [],
-      readProviderKey: async (id) => `sk-${id}`,
-      importProvider: async () => providers[0]!,
-    },
+    port,
     backups: new SealedConfigBackups({
       folder: path.join(dir, 'backups'),
       ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), () => {}),
@@ -329,7 +331,7 @@ async function createCodexHarness(params?: {
     }
   }
 
-  const fakeConnection: Partial<AgentConnection> = {
+  const fakeConnection = {
     isClosed: false,
     newSession: async (_cwd, options) => {
       const { inlineConfig, requestedProvider, available } = resolveEffectiveCodexRequest(options)
@@ -408,7 +410,7 @@ async function createCodexHarness(params?: {
     },
     reopen: () => {},
     closeSession: async () => {},
-  }
+  } satisfies Partial<AgentConnection>
 
   const store = sessionsFile(dir, () => {})
   if (params?.seedSessions) {
@@ -530,6 +532,8 @@ async function createCodexHarness(params?: {
 
   return {
     sessions,
+    targets,
+    fakeConnection,
     agentProviders,
     store,
     dir,
@@ -926,6 +930,78 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     expect(h.injectedHistory[0]?.sessionId).toBe(h.starts[1]!.sessionId)
     expect(h.injectedHistory[0]?.messages.some((m) => m.text.includes('turn 1 on A'))).toBe(true)
   })
+
+  it.each(['running', 'awaiting_permission'])(
+    '[provider guard] changes mode on the original Codex thread after deletion while %s',
+    async (status) => {
+      const providers = [makeCodexProvider('op844', 'Provider A', 'gpt-5-a')]
+      const h = await createCodexHarness({
+        providers,
+        deferPrompts: true,
+        codexConfig: { signedInOpenAI: false },
+      })
+      const { id } = await h.sessions.create(
+        {
+          agentId: 'codex',
+          projectPath: h.repoDir,
+          provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+        },
+        'win-1',
+      )
+      await h.sessions.queue(id, [{ type: 'text', text: 'Run the tests' }], 'win-1')
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+      const prompt = h.prompts[0]!
+      const target = h.targets.get(prompt.sessionId)!
+      const controller = new AbortController()
+      try {
+        if (status === 'awaiting_permission') {
+          const entry: ToolEntry = {
+            kind: 'tool',
+            id: 'test',
+            title: 'Run tests',
+            toolKind: 'execute',
+            status: 'pending',
+            content: [],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+          }
+          void target
+            .requestPermission(
+              {
+                toolCallId: 'call',
+                toolEntryId: entry.id,
+                mustAsk: true,
+                options: [
+                  { id: 'allow', name: 'Allow', kind: 'allow_once' },
+                  { id: 'deny', name: 'Deny', kind: 'reject_once' },
+                ],
+                output: { patches: [{ op: 'entry.add', entry }], effects: [] },
+              },
+              controller.signal,
+            )
+            .catch(() => {})
+        }
+        await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe(status))
+        const change = vi.spyOn(h.fakeConnection, 'setConfigOption')
+        const unregister = vi.spyOn(h.fakeConnection, 'unregister')
+        providers.length = 0
+        await h.sessions.setConfigOption(id, 'mode', 'read-only')
+        expect(unregister).not.toHaveBeenCalled()
+        expect(change).toHaveBeenCalledWith(prompt.sessionId, 'mode', 'read-only')
+        expect(h.sessions.summary(id)).toMatchObject({
+          status,
+          provider: { providerId: h.providerA.id },
+        })
+      } finally {
+        controller.abort()
+        prompt.deferred!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      }
+      await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+      expect(h.starts).toHaveLength(1)
+      expect(h.resumes).toHaveLength(0)
+    },
+  )
 
   it('A -> B (mid-turn queued switch): finishes turn on A then hands off to fresh thread on B (#5523)', async () => {
     const h = await createCodexHarness({

@@ -1,32 +1,49 @@
-// Workflow detail screen with iOS PR #88 Approved Snapshot Unified Diff &
-// tap-to-toggle relative/exact approval & change timestamps.
+// Workflow detail screen with approved snapshot unified diff, pending version comparison,
+// and tap-to-toggle relative/exact approval & change timestamps.
 // Ported 1:1 from Kettu for iOS WorkflowPage.swift & WorkflowParts.swift.
 
 import {
+  AnswerPause,
+  computeWorkflowVersionDiff,
+  currentWorkflowApprovalHash,
   diffPlanLines,
   displayWorkflowUsedTool,
+  evaluateWorkflowVersionReview,
+  phoneStepPick,
   planDiffStats,
+  verifyBeforeApprovePendingWorkflow,
   wordedText,
   workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
   workflowStepDisplayName,
+  workflowStepDisplayTools,
   workflowUsedToolKey,
   workflowUsedTools,
 } from '@yuyu/kit';
 import type {
+  PendingWorkflowRead,
   PlanDiffLine,
   PlanDiffStats,
   StepPick,
+  WorkflowAddedStep,
   WorkflowEntry,
   WorkflowFile,
+  WorkflowModifiedStep,
   WorkflowProblem,
+  WorkflowRemovedStep,
   WorkflowStep,
   WorkflowUsedTool,
+  WorkflowVersionDecision,
+  WorkflowVersionDiff,
 } from '@yuyu/kit';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import { friendlyErrorWords } from '../state/ErrorWords';
+import { HostCallError, ownAnswers } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
+import { scaledFont } from '../theme/Typography';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import {
   formatExactTimestamp,
@@ -44,9 +61,21 @@ import {
   removeBrokenWorkflowFile,
   unreadableWorkflowText,
   workflowLimitsText,
+  workflowPendingBannerBody,
+  workflowPendingBannerTitle,
+  workflowStepChangeSummary,
   workflowStepReviewText,
+  workflowVersionAddedTools,
+  workflowVersionApprovedToast,
+  workflowVersionCopy,
+  workflowVersionEditNoteText,
+  workflowVersionInUseLabel,
+  workflowVersionNewLabel,
+  workflowVersionStepCountsText,
+  workflowVersionStepReviewLines,
 } from '../yuyu/YuyuWorkflowText';
 import type { BrokenWorkflowTarget } from '../yuyu/YuyuWorkflowText';
+import { ANSWER_WAIT_OPACITY } from '../components/AnswerSwitch';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TurnDots } from '../components/TurnDots';
@@ -55,10 +84,11 @@ import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
 
 type YamlViewMode = 'changes' | 'full';
+type WorkflowModalMode = 'current' | 'version';
 
 @Component
 export struct WorkflowDetailPage {
-  @ObjectLink @Watch('checkRemoveTarget') store: AppStore;
+  @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop hostId: string = '';
   @Prop workflowId: string = '';
   @Prop topInset: number = 0;
@@ -73,26 +103,55 @@ export struct WorkflowDetailPage {
   @State loadingFile: boolean = true;
   @State showExactTimes: boolean = false;
   @State showFileModal: boolean = false;
+  @State modalMode: WorkflowModalMode = 'current';
+  @State expectedPendingHash: string = '';
+  @State versionNotice: string = '';
   @State yamlTab: YamlViewMode = 'full';
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State approving: boolean = false;
   @State refreshingSource: boolean = false;
+  @State barHeight: number = 0;
   @State confirmRemove: boolean = false;
   @State removing: boolean = false;
   @State removeUnsupported: boolean = false;
   @State togglingEnabled: boolean = false;
   @State errorText: string = '';
+  @State answersWait: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+  });
   private closed: boolean = false;
+  private loadSeq: number = 0;
+  private loadInFlight: boolean = false;
   private removeGuard?: () => boolean;
   private pendingBrokenTarget?: BrokenWorkflowTarget;
 
   aboutToAppear(): void {
+    this.pause.setActive(this.hostForeground);
     void this.loadFile();
   }
 
   aboutToDisappear(): void {
     this.closed = true;
+    this.pause.dispose();
     this.cancelRemove();
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  onStoreChanged(): void {
+    this.checkRemoveTarget();
+    if (this.showFileModal && this.modalMode === 'version' && !this.loadingFile && !this.approving) {
+      const livePending = this.store.workflowFor(this.hostId, this.workflowId)?.pending;
+      if (livePending !== undefined && this.expectedPendingHash.length > 0 && livePending.hash !== this.expectedPendingHash) {
+        this.versionNotice = workflowVersionCopy(this.lang).conflictNotice;
+        this.pause.reveal();
+        void this.loadFile(true);
+      }
+    }
   }
 
   private entry(): WorkflowEntry | undefined {
@@ -100,24 +159,70 @@ export struct WorkflowDetailPage {
     return this.store.workflowFor(this.hostId, this.workflowId);
   }
 
+  private liveEntry(): WorkflowEntry | undefined {
+    return this.store.workflowFor(this.hostId, this.workflowId) ?? this.wfFile?.entry;
+  }
+
   private hostOnline(): boolean {
     return this.store.isHostConnected(this.hostId);
   }
 
-  private async loadFile(): Promise<void> {
+  private canReviewVersion(file: WorkflowFile | undefined, errorText: string): boolean {
+    if (file === undefined || errorText.length > 0) return false;
+    const decision = evaluateWorkflowVersionReview(
+      this.expectedPendingHash,
+      file,
+      true,
+      false,
+      false,
+      '',
+    );
+    return decision.canApprove;
+  }
+
+  private async loadFile(preserveNotice: boolean = false): Promise<void> {
+    const seq = ++this.loadSeq;
+    this.loadInFlight = true;
     this.loadingFile = true;
     this.errorText = '';
+    if (!preserveNotice) {
+      this.versionNotice = '';
+    }
     try {
       const file = await this.store.readWorkflowFile(this.hostId, this.workflowId);
+      if (this.closed || seq !== this.loadSeq) return;
       if (file !== undefined) {
         this.wfFile = file;
-        // PR #88: Changed workflows open directly on the unified diff against the approved snapshot!
-        this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
+        if (this.showFileModal && this.modalMode === 'version') {
+          const nextHash = file.pending?.hash ?? '';
+          const hashChanged = nextHash.length > 0 &&
+            this.expectedPendingHash.length > 0 &&
+            nextHash !== this.expectedPendingHash;
+          if (hashChanged) {
+            this.expectedPendingHash = nextHash;
+            this.versionNotice = workflowVersionCopy(this.lang).conflictNotice;
+          } else if (nextHash.length > 0 && this.expectedPendingHash.length === 0) {
+            this.expectedPendingHash = nextHash;
+          } else if (nextHash.length === 0) {
+            this.expectedPendingHash = '';
+          }
+          if (hashChanged || this.canReviewVersion(file, '')) {
+            this.pause.reveal();
+          }
+        } else {
+          // Changed workflows open directly on the unified diff against the approved snapshot.
+          this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
+        }
       }
     } catch (e) {
-      this.errorText = friendlyErrorWords(e, this.lang);
+      if (!this.closed && seq === this.loadSeq) {
+        this.errorText = friendlyErrorWords(e, this.lang);
+      }
     } finally {
-      this.loadingFile = false;
+      if (!this.closed && seq === this.loadSeq) {
+        this.loadInFlight = false;
+        this.loadingFile = false;
+      }
     }
   }
 
@@ -138,6 +243,143 @@ export struct WorkflowDetailPage {
 
   private diffStats(): PlanDiffStats {
     return planDiffStats(this.diffLines());
+  }
+
+  private versionDecision(): WorkflowVersionDecision {
+    return evaluateWorkflowVersionReview(
+      this.expectedPendingHash,
+      this.wfFile,
+      this.hostOnline(),
+      this.approving || this.loadingFile,
+      this.answersWait,
+      this.errorText,
+    );
+  }
+
+  private versionMatchedPending(): PendingWorkflowRead | undefined {
+    return this.versionDecision().matchedPending;
+  }
+
+  private versionDiff(): WorkflowVersionDiff | undefined {
+    const pending = this.versionMatchedPending();
+    if (pending === undefined || pending.workflow === undefined) return undefined;
+    return computeWorkflowVersionDiff(
+      this.wfFile?.entry.workflow,
+      pending.workflow,
+      this.wfFile?.entry.pins ?? {},
+    );
+  }
+
+  private versionDiffPairKey(): string {
+    const currentHash = this.wfFile?.entry.hash ?? '';
+    const pendingHash = this.versionMatchedPending()?.hash ?? '';
+    return `${currentHash}:${pendingHash}`;
+  }
+
+  private versionDiffLines(): PlanDiffLine[] {
+    const pending = this.versionMatchedPending();
+    const currentText = this.wfFile?.text;
+    if (pending === undefined || currentText === undefined) return [];
+    return diffPlanLines(currentText, pending.text);
+  }
+
+  private versionDiffStats(): PlanDiffStats {
+    return planDiffStats(this.versionDiffLines());
+  }
+
+  private versionAddedTools(): string[] {
+    const diff = this.versionDiff();
+    if (diff === undefined) return [];
+    return workflowVersionAddedTools(diff, this.lang);
+  }
+
+  private versionConfirmationNames(): string[] {
+    const pending = this.versionMatchedPending();
+    const diff = this.versionDiff();
+    if (pending?.workflow === undefined || diff === undefined) return [];
+    const out: string[] = [];
+    for (let i = 0; i < diff.confirmationStepIds.length; i++) {
+      out.push(workflowStepDisplayName(pending.workflow, diff.confirmationStepIds[i], this.lang));
+    }
+    return out;
+  }
+
+  private versionEditNote(): string {
+    const pending = this.versionMatchedPending();
+    if (pending === undefined) return '';
+    // HarmonyOS omits Keep mine / Undo until AppStore exposes keepMine and undoApprove,
+    // so never claim the replacement can be undone here.
+    return workflowVersionEditNoteText(pending, this.lang, false);
+  }
+
+  private versionModalTitle(): string {
+    const pending = this.versionMatchedPending() ?? this.entry()?.pending;
+    if (pending !== undefined) {
+      return workflowPendingBannerTitle(pending, this.lang);
+    }
+    return this.wfFile?.entry.file ?? this.workflowId;
+  }
+
+  private versionModalSubtitle(): string {
+    const e = this.entry();
+    const pending = this.versionMatchedPending() ?? e?.pending;
+    if (e === undefined || pending === undefined) return '';
+    const decision = this.versionDecision();
+    const left = workflowVersionInUseLabel(e, decision.choosesVersion, this.lang);
+    const right = workflowVersionNewLabel(pending, this.lang);
+    return `${left} → ${right}`;
+  }
+
+  private versionHasStructuredItems(): boolean {
+    const diff = this.versionDiff();
+    if (diff === undefined) return false;
+    return diff.stepsAdded.length > 0 ||
+      diff.stepsRemoved.length > 0 ||
+      diff.stepsModified.length > 0 ||
+      diff.metaChanged.length > 0 ||
+      diff.toolsAddedMcp.length > 0 ||
+      diff.toolsAddedSkills.length > 0 ||
+      diff.promptChanged ||
+      diff.reviewGateRemoved ||
+      diff.remoteHostChanged;
+  }
+
+  private openCurrentModal(tab: YamlViewMode): void {
+    this.modalMode = 'current';
+    this.expectedPendingHash = '';
+    this.versionNotice = '';
+    this.yamlTab = tab;
+    this.showFileModal = true;
+  }
+
+  private openVersionCompare(): void {
+    const pending = this.entry()?.pending;
+    if (pending === undefined) return;
+    this.modalMode = 'version';
+    this.expectedPendingHash = pending.hash;
+    this.versionNotice = '';
+    this.yamlTab = 'changes';
+    this.showFileModal = true;
+    this.pause.reveal();
+    if (
+      this.wfFile === undefined ||
+      this.wfFile.pending === undefined ||
+      this.wfFile.pending.hash !== pending.hash ||
+      this.wfFile.entry.pending?.hash !== pending.hash ||
+      !this.canReviewVersion(this.wfFile, this.errorText)
+    ) {
+      if (this.hostOnline() && !this.loadInFlight) {
+        void this.loadFile(true);
+      }
+    }
+  }
+
+  private closeFileModal(): void {
+    this.showFileModal = false;
+    this.modalMode = 'current';
+    this.expectedPendingHash = '';
+    this.versionNotice = '';
+    this.pause.leave();
   }
 
   private problemText(problem: WorkflowProblem): string {
@@ -204,11 +446,6 @@ export struct WorkflowDetailPage {
     this.confirmRemove = true;
   }
 
-  private canCheckUpdate(): boolean {
-    const e = this.entry();
-    return e !== undefined && e.origin?.kind === 'github' && this.hostOnline();
-  }
-
   private pinLabelFor(step: WorkflowStep): string {
     const e = this.entry();
     if (step.by === 'you') return this.lang === 'zh-CN' ? '由你处理' : 'You';
@@ -226,19 +463,89 @@ export struct WorkflowDetailPage {
 
   private async handleApprove(): Promise<void> {
     const e = this.entry();
-    if (e === undefined || this.approving || !this.hostOnline()) return;
+    const hash = currentWorkflowApprovalHash(e);
+    if (e === undefined || hash === undefined || this.approving || !this.hostOnline()) return;
     this.approving = true;
     this.errorText = '';
     try {
-      const updated = await this.store.approveWorkflow(this.hostId, e.id, e.hash);
+      const updated = await this.store.approveWorkflow(this.hostId, e.id, hash);
+      if (this.closed) return;
       if (this.wfFile !== undefined) {
-        this.wfFile = { entry: updated, text: this.wfFile.text };
+        const keepPending = updated.pending !== undefined &&
+          this.wfFile.pending !== undefined &&
+          updated.pending.hash === this.wfFile.pending.hash
+          ? this.wfFile.pending
+          : undefined;
+        this.wfFile = {
+          entry: updated,
+          text: this.wfFile.text,
+          pending: keepPending,
+        };
       }
-      this.showFileModal = false;
+      if (this.modalMode === 'current') {
+        this.closeFileModal();
+      }
     } catch (err) {
-      this.errorText = friendlyErrorWords(err, this.lang);
+      if (this.closed) return;
+      if (err instanceof HostCallError && err.code === 'conflict') {
+        this.errorText = workflowVersionCopy(this.lang).conflictNotice;
+        void this.loadFile(true);
+      } else {
+        this.errorText = friendlyErrorWords(err, this.lang);
+      }
     } finally {
-      this.approving = false;
+      if (!this.closed) {
+        this.approving = false;
+      }
+    }
+  }
+
+  private async handleApproveVersion(): Promise<void> {
+    if (this.approving || this.answersWait || !this.hostOnline()) return;
+    const decision = this.versionDecision();
+    const shownHash = decision.approveHash;
+    const matched = decision.matchedPending;
+    if (!decision.canApprove || shownHash === undefined || matched === undefined || this.wfFile === undefined) {
+      return;
+    }
+    if (!verifyBeforeApprovePendingWorkflow(shownHash, this.liveEntry(), this.wfFile, this.hostOnline())) {
+      this.versionNotice = workflowVersionCopy(this.lang).conflictNotice;
+      this.pause.reveal();
+      void this.loadFile(true);
+      return;
+    }
+    const e = this.wfFile.entry;
+    const approvedText = matched.text;
+    this.approving = true;
+    this.errorText = '';
+    this.versionNotice = '';
+    try {
+      const updated = await this.store.approveWorkflow(this.hostId, e.id, shownHash);
+      if (this.closed) return;
+      this.wfFile = { entry: updated, text: approvedText };
+      this.closeFileModal();
+      this.store.showToast(
+        workflowVersionApprovedToast(workflowEntryShownName(updated, this.lang), this.lang),
+        '',
+        undefined,
+        'check',
+      );
+      if (updated.pending !== undefined) {
+        void this.loadFile(true);
+      }
+    } catch (err) {
+      if (this.closed) return;
+      if (err instanceof HostCallError && err.code === 'conflict') {
+        this.versionNotice = workflowVersionCopy(this.lang).conflictNotice;
+        this.pause.reveal();
+        void this.loadFile(true);
+      } else {
+        this.errorText = friendlyErrorWords(err, this.lang);
+      }
+    } finally {
+      if (!this.closed) {
+        this.approving = false;
+      }
     }
   }
 
@@ -260,6 +567,7 @@ export struct WorkflowDetailPage {
       } else if (e.origin?.listingId !== undefined && e.origin.listingId.length > 0) {
         const detail = await this.store.fetchCommunityListing(this.hostId, e.origin.listingId);
         await this.store.refreshWorkflows(this.hostId);
+        await this.loadFile();
         const latest = detail?.version ?? '';
         const currentVer = e.origin.version ?? '';
         if (latest.length > 0 && currentVer.length > 0 && latest !== currentVer) {
@@ -274,6 +582,7 @@ export struct WorkflowDetailPage {
         }
       } else {
         await this.store.refreshWorkflows(this.hostId);
+        await this.loadFile();
         this.store.showToast(ms.installedUpToDateToast, '', undefined, 'check');
       }
     } catch (err) {
@@ -376,10 +685,14 @@ export struct WorkflowDetailPage {
           Stack({ alignContent: Alignment.Center }) {
             BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
+          .width(40)
+          .height(40)
+          .borderRadius(20)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(stringsFor(this.lang).back)
           .onClick((): void => this.onBack());
 
           Text(this.entry() !== undefined
@@ -397,12 +710,15 @@ export struct WorkflowDetailPage {
               if (this.refreshingSource) {
                 TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12 });
               } else {
-                YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+                YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink })
+                  .accessibilityLevel('no-hide-descendants');
               }
             }
-            .width(36)
-            .height(36)
+            .width(40)
+            .height(40)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+            .accessibilityText(marketplaceStrings(this.lang).installedMoreActions)
             .bindMenu(this.OverflowMenu);
           }
         }
@@ -430,20 +746,20 @@ export struct WorkflowDetailPage {
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center);
         } else {
-          this.DetailContent(this.entry()!);
+          this.DetailContent();
         }
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette.desk);
 
-      // Liquid-glass bottom bar (Approve / Remove / Start task)
+      // Liquid-glass bottom bar (Approve current / Remove / Start task)
       if (this.entry() !== undefined) {
-        this.BottomBar(this.entry()!);
+        this.BottomBar();
       }
 
-      // Full-screen / sheet YAML & Unified Diff viewer
-      if (this.showFileModal && this.wfFile !== undefined) {
+      // Full-screen / sheet YAML & Unified Diff viewer (current file or staged version comparison)
+      if (this.showFileModal && (this.modalMode === 'version' || this.wfFile !== undefined)) {
         this.YamlDiffModal();
       }
 
@@ -469,10 +785,16 @@ export struct WorkflowDetailPage {
             const e = this.entry();
             this.pickingStep = undefined;
             if (target === undefined || e === undefined) return;
-            void this.store.pinWorkflowStep(this.hostId, e.id, target.id, pick)
+            const sent = phoneStepPick(pick, e.pins[target.id]);
+            void this.store.pinWorkflowStep(this.hostId, e.id, target.id, sent)
               .then((updated: WorkflowEntry): void => {
                 if (this.wfFile !== undefined) {
-                  this.wfFile = { entry: updated, text: this.wfFile.text, approved: this.wfFile.approved };
+                  this.wfFile = {
+                    entry: updated,
+                    text: this.wfFile.text,
+                    approved: this.wfFile.approved,
+                    pending: this.wfFile.pending,
+                  };
                 }
               })
               .catch((err: Error): void => {
@@ -513,9 +835,17 @@ export struct WorkflowDetailPage {
           approvedAt: e.approvedAt,
           changedAt: e.changedAt,
           enabled: nextOn,
+          edited: e.edited,
+          pending: e.pending,
+          replacedCopy: e.replacedCopy,
           pins: e.pins,
         };
-        this.wfFile = { entry: updatedEntry, text: this.wfFile.text, approved: this.wfFile.approved };
+        this.wfFile = {
+          entry: updatedEntry,
+          text: this.wfFile.text,
+          approved: this.wfFile.approved,
+          pending: this.wfFile.pending,
+        };
       }
     } catch (err) {
       this.errorText = friendlyErrorWords(err, this.lang);
@@ -525,326 +855,635 @@ export struct WorkflowDetailPage {
   }
 
   @Builder
-  private DetailContent(e: WorkflowEntry) {
-    Scroll() {
-      Column({ space: 14 }) {
-        if (this.errorText.length > 0) {
-          Text(this.errorText)
-            .fontSize(12.5)
-            .fontColor(this.palette.danger)
-            .padding(10)
-            .width('100%')
-            .borderRadius(10)
-            .backgroundColor(this.palette.dangerTint);
-          if (this.wfFile === undefined) {
-            this.RetryFile();
-          }
-        }
-
-        // Head summary card
-        Column({ space: 8 }) {
-          Row({ space: 8 }) {
-            Text(workflowSourceLabel(e.source, this.lang))
-              .fontSize(11.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink2)
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(8)
-              .backgroundColor(this.palette.subtle);
-
-            Text(workflowApprovalLabel(e.approval, this.lang))
-              .fontSize(11.5)
-              .fontWeight(600)
-              .fontColor(workflowAwaitsApproval(e) ? this.palette.att : this.palette.ok)
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(8)
-              .backgroundColor(workflowAwaitsApproval(e) ? this.palette.attTint : this.palette.successTint);
-          }
-          .alignItems(VerticalAlign.Center);
-
-          if ((workflowEntryShownDescription(e, this.lang) ?? '').length > 0) {
-            Text(workflowEntryShownDescription(e, this.lang) ?? '')
-              .fontSize(14)
-              .lineHeight(20)
-              .fontColor(this.palette.prose);
-          }
-
-          if (e.workflow !== undefined && workflowLimitsText(e.workflow, this.lang).length > 0) {
-            Text(workflowLimitsText(e.workflow, this.lang))
-              .fontSize(13)
-              .fontColor(this.palette.ink2);
-          }
-
-          // Tap-to-toggle relative / exact approval & change timestamps (PR #88)
-          if (e.approvedAt !== undefined || e.changedAt !== undefined) {
-            Column({ space: 3 }) {
-              if (e.approvedAt !== undefined) {
-                Text(`${workflowCopy(this.lang).workflowApprovedLabel} ${this.formatStamp(e.approvedAt)}`)
-                  .fontSize(12)
-                  .fontColor(this.palette.ink3);
-              }
-              if (e.changedAt !== undefined) {
-                Text(`${workflowCopy(this.lang).workflowChangedLabel} ${this.formatStamp(e.changedAt)}`)
-                  .fontSize(12)
-                  .fontWeight(e.approval === 'changed' ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(e.approval === 'changed' ? this.palette.warning : this.palette.ink3);
-              }
-            }
-            .alignItems(HorizontalAlign.Start)
-            .padding({ top: 2 })
-            .onClick((): void => { this.showExactTimes = !this.showExactTimes; });
-          }
+  private PendingVersionCard() {
+    if (this.entry() !== undefined && this.entry()!.pending !== undefined) {
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'git-compare', iconSize: 16, tint: this.palette.att });
+          Text(workflowPendingBannerTitle(this.entry()!.pending!, this.lang))
+            .fontSize(14)
+            .fontWeight(600)
+            .fontColor(this.palette.att)
+            .layoutWeight(1);
         }
         .width('100%')
-        .padding(14)
-        .borderRadius(14)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.75, color: this.palette.lineSubtle })
-        .alignItems(HorizontalAlign.Start);
-
-        // Turned on switch card (Kettu blue Toggle via workflows.setEnabled)
-        Row({ space: 12 }) {
-          Column({ space: 2 }) {
-            Text(marketplaceStrings(this.lang).workflowEnabledLabel)
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink);
-            Text(marketplaceStrings(this.lang).workflowEnabledSub)
-              .fontSize(12)
-              .fontColor(this.palette.ink3);
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1);
-
-          Toggle({ type: ToggleType.Switch, isOn: e.enabled !== false })
-            .selectedColor(this.palette.switchOn)
-            .enabled(this.hostOnline() && !this.togglingEnabled)
-            .onChange((isOn: boolean): void => {
-              const cur = e.enabled !== false;
-              if (isOn !== cur) {
-                void this.handleToggleEnabled(e, isOn);
-              }
-            });
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-        .borderRadius(20)
-        .backgroundColor(this.palette.card)
         .alignItems(VerticalAlign.Center);
 
-        // Approval / Changed warning banner with direct "View changes" unified diff button (PR #88)
-        if (workflowAwaitsApproval(e)) {
-          Column({ space: 8 }) {
-            Row({ space: 8 }) {
-              YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.att });
-              Text(e.approval === 'changed'
-                ? workflowCopy(this.lang).approvalChangedBannerTitle
-                : workflowCopy(this.lang).approvalNewBannerTitle)
-                .fontSize(14)
+        Text(workflowPendingBannerBody(this.entry()!, this.entry()!.pending!, this.lang))
+          .fontSize(12.5)
+          .lineHeight(18)
+          .fontColor(this.palette.ink2);
+
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              YuyuIcon({ icon: 'git-compare', iconSize: 14, tint: this.palette.control });
+              Text(workflowVersionCopy(this.lang).compareNewVersion)
+                .flexShrink(1)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
                 .fontWeight(600)
-                .fontColor(this.palette.att)
-                .layoutWeight(1);
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center);
-
-            Text(e.approval === 'changed'
-              ? workflowCopy(this.lang).approvalChangedBannerBody
-              : workflowCopy(this.lang).approvalNewBannerBody)
-              .fontSize(12.5)
-              .lineHeight(18)
-              .fontColor(this.palette.ink2);
-
-            if (this.wfFile?.text !== undefined) {
-              Row({ space: 8 }) {
-                Button({ type: ButtonType.Normal }) {
-                  Row({ space: 6 }) {
-                    YuyuIcon({ icon: this.hasApprovedDiff() ? 'git-compare' : 'doc', iconSize: 14, tint: this.palette.control });
-                    Text(this.hasApprovedDiff()
-                      ? workflowCopy(this.lang).workflowViewChanges
-                      : workflowCopy(this.lang).workflowViewFile)
-                      .fontSize(13)
-                      .fontWeight(600)
-                      .fontColor(this.palette.control);
-                    if (this.hasApprovedDiff()) {
-                      Text(`+${this.diffStats().added} -${this.diffStats().removed}`)
-                        .fontSize(11.5)
-                        .fontColor(this.palette.ink3);
-                    }
-                  }
-                }
-                .height(34)
-                .padding({ left: 12, right: 12 })
-                .borderRadius(10)
-                .backgroundColor(this.palette.card)
-                .onClick((): void => {
-                  this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
-                  this.showFileModal = true;
-                });
-              }
+                .fontColor(this.palette.control);
             }
           }
-          .width('100%')
-          .padding(14)
-          .borderRadius(14)
-          .backgroundColor(this.palette.attTint)
-          .border({ width: 0.75, color: this.palette.attRing })
-          .alignItems(HorizontalAlign.Start);
-        } else if (this.wfFile?.text !== undefined) {
-          Row({ space: 10 }) {
-            YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.ink2 });
-            Text(workflowCopy(this.lang).workflowViewFile)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
-              .layoutWeight(1);
-            YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint });
+          .constraintSize({ minHeight: 34 })
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .borderRadius(10)
+          .backgroundColor(this.palette.card)
+          .onClick((): void => {
+            this.openVersionCompare();
+          });
+        }
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(14)
+      .backgroundColor(this.palette.attTint)
+      .border({ width: 0.75, color: this.palette.attRing })
+      .alignItems(HorizontalAlign.Start);
+    }
+  }
+
+  @Builder
+  private DetailContent() {
+    if (this.entry() !== undefined) {
+      Scroll() {
+        Column({ space: 14 }) {
+          if (this.errorText.length > 0) {
+            Text(this.errorText)
+              .fontSize(12.5)
+              .fontColor(this.palette.danger)
+              .padding(10)
+              .width('100%')
+              .borderRadius(10)
+              .backgroundColor(this.palette.dangerTint);
+            if (this.wfFile === undefined) {
+              this.RetryFile();
+            }
+          }
+
+          // Top staged-version notice card (never approves directly from banner)
+          this.PendingVersionCard();
+
+          // Head summary card
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              Text(workflowSourceLabel(this.entry()!.source, this.lang))
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink2)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(8)
+                .backgroundColor(this.palette.subtle);
+
+              Text(workflowApprovalLabel(this.entry()!.approval, this.lang))
+                .fontSize(11.5)
+                .fontWeight(600)
+                .fontColor(workflowAwaitsApproval(this.entry()!) ? this.palette.att : this.palette.ok)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(8)
+                .backgroundColor(workflowAwaitsApproval(this.entry()!) ? this.palette.attTint : this.palette.successTint);
+            }
+            .alignItems(VerticalAlign.Center);
+
+            if ((workflowEntryShownDescription(this.entry()!, this.lang) ?? '').length > 0) {
+              Text(workflowEntryShownDescription(this.entry()!, this.lang) ?? '')
+                .fontSize(14)
+                .lineHeight(20)
+                .fontColor(this.palette.prose);
+            }
+
+            if (this.entry()!.workflow !== undefined && workflowLimitsText(this.entry()!.workflow!, this.lang).length > 0) {
+              Text(workflowLimitsText(this.entry()!.workflow!, this.lang))
+                .fontSize(13)
+                .fontColor(this.palette.ink2);
+            }
+
+            // Tap-to-toggle relative / exact approval & change timestamps
+            if (this.entry()!.approvedAt !== undefined || this.entry()!.changedAt !== undefined) {
+              Column({ space: 3 }) {
+                if (this.entry()!.approvedAt !== undefined) {
+                  Text(`${workflowCopy(this.lang).workflowApprovedLabel} ${this.formatStamp(this.entry()!.approvedAt!)}`)
+                    .fontSize(12)
+                    .fontColor(this.palette.ink3);
+                }
+                if (this.entry()!.changedAt !== undefined) {
+                  Text(`${workflowCopy(this.lang).workflowChangedLabel} ${this.formatStamp(this.entry()!.changedAt!)}`)
+                    .fontSize(12)
+                    .fontWeight(this.entry()!.approval === 'changed' ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.entry()!.approval === 'changed' ? this.palette.warning : this.palette.ink3);
+                }
+              }
+              .alignItems(HorizontalAlign.Start)
+              .padding({ top: 2 })
+              .onClick((): void => { this.showExactTimes = !this.showExactTimes; });
+            }
           }
           .width('100%')
           .padding(14)
           .borderRadius(14)
           .backgroundColor(this.palette.card)
           .border({ width: 0.75, color: this.palette.lineSubtle })
-          .onClick((): void => {
-            this.yamlTab = 'full';
-            this.showFileModal = true;
-          });
-        }
+          .alignItems(HorizontalAlign.Start);
 
-        // Problems section if any
-        if (e.problems.length > 0 || isBrokenWorkflowEntry(e)) {
-          Column({ space: 6 }) {
-            Text(workflowCopy(this.lang).workflowProblemsSection)
-              .fontSize(12.5)
-              .fontWeight(600)
-              .fontColor(this.palette.danger)
-              .padding({ left: 4 });
-
-            if (isBrokenWorkflowEntry(e)) {
-              Text(unreadableWorkflowText(this.lang))
-                .fontSize(12.5)
-                .fontColor(this.palette.danger)
-                .padding({ left: 4 });
+          // Turned on switch card (via workflows.setEnabled)
+          Row({ space: 12 }) {
+            Column({ space: 2 }) {
+              Text(marketplaceStrings(this.lang).workflowEnabledLabel)
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink);
+              Text(marketplaceStrings(this.lang).workflowEnabledSub)
+                .fontSize(12)
+                .fontColor(this.palette.ink3);
             }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1);
 
-            ForEach(
-              e.problems,
-              (prob: WorkflowProblem, idx: number) => {
-                Row({ space: 8 }) {
-                  YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.danger });
-                  Text(this.problemText(prob))
-                    .fontSize(12.5)
-                    .fontColor(this.palette.danger)
-                    .layoutWeight(1);
+            Toggle({ type: ToggleType.Switch, isOn: this.entry()!.enabled !== false })
+              .selectedColor(this.palette.switchOn)
+              .enabled(this.hostOnline() && !this.togglingEnabled)
+              .onChange((isOn: boolean): void => {
+                const curEntry = this.entry();
+                if (curEntry === undefined) return;
+                const cur = curEntry.enabled !== false;
+                if (isOn !== cur) {
+                  void this.handleToggleEnabled(curEntry, isOn);
                 }
-                .width('100%')
-                .padding(10)
-                .borderRadius(10)
-                .backgroundColor(this.palette.dangerTint);
-              },
-              (prob: WorkflowProblem, idx: number): string => `${idx}:${prob.message}`,
-            );
+              });
           }
           .width('100%')
-          .alignItems(HorizontalAlign.Start);
-        }
+          .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+          .borderRadius(20)
+          .backgroundColor(this.palette.card)
+          .alignItems(VerticalAlign.Center);
 
-        // Steps section (tap any agent step to pin via StepPickSheet)
-        if (e.workflow !== undefined && e.workflow.steps.length > 0) {
-          Column({ space: 8 }) {
-            Text(workflowCopy(this.lang).workflowStepsSection)
-              .fontSize(12.5)
-              .fontWeight(600)
-              .fontColor(this.palette.ink3)
-              .padding({ left: 4 });
+          // Approval / Changed warning banner for the active version
+          if (workflowAwaitsApproval(this.entry()!)) {
+            Column({ space: 8 }) {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.att });
+                Text(this.entry()!.approval === 'changed'
+                  ? workflowCopy(this.lang).approvalChangedBannerTitle
+                  : workflowCopy(this.lang).approvalNewBannerTitle)
+                  .fontSize(14)
+                  .fontWeight(600)
+                  .fontColor(this.palette.att)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center);
 
-            Column({ space: 0 }) {
-              ForEach(
-                e.workflow.steps,
-                (step: WorkflowStep, idx: number) => {
-                  Column() {
-                    if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 40 });
-                    Row({ space: 10 }) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        Text(String(idx + 1))
-                          .fontSize(11.5)
-                          .fontWeight(600)
+              Text(this.entry()!.approval === 'changed'
+                ? workflowCopy(this.lang).approvalChangedBannerBody
+                : workflowCopy(this.lang).approvalNewBannerBody)
+                .fontSize(12.5)
+                .lineHeight(18)
+                .fontColor(this.palette.ink2);
+
+              if (this.wfFile?.text !== undefined) {
+                Row({ space: 8 }) {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 6 }) {
+                      YuyuIcon({ icon: this.hasApprovedDiff() ? 'git-compare' : 'doc', iconSize: 14, tint: this.palette.control });
+                      Text(this.hasApprovedDiff()
+                        ? workflowCopy(this.lang).workflowViewChanges
+                        : workflowCopy(this.lang).workflowViewFile)
+                        .flexShrink(1)
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontWeight(600)
+                        .fontColor(this.palette.control);
+                      if (this.hasApprovedDiff()) {
+                        Text(`+${this.diffStats().added} -${this.diffStats().removed}`)
+                          .flexShrink(1)
+                          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                           .fontColor(this.palette.ink3);
                       }
-                      .width(22)
-                      .height(22)
-                      .borderRadius(11)
-                      .backgroundColor(this.palette.subtle);
-
-                      Column({ space: 2 }) {
-                        Text(workflowStepDisplayName(e.workflow!, step.id, this.lang))
-                          .fontSize(14)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.ink);
-                        Text(this.pinLabelFor(step))
-                          .fontSize(12)
-                          .fontColor(e.pins[step.id] !== undefined ? this.palette.control : this.palette.ink3);
-                        if (workflowStepReviewText(e, step, this.lang).length > 0) {
-                          Text(workflowStepReviewText(e, step, this.lang))
-                            .fontSize(12.5)
-                            .fontColor(this.palette.ink2);
-                        }
-                      }
-                      .alignItems(HorizontalAlign.Start)
-                      .layoutWeight(1);
-
-                      if (step.by !== 'you' && this.hostOnline()) {
-                        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
-                      }
                     }
-                    .width('100%')
-                    .padding({ left: 12, right: 12, top: 11, bottom: 11 })
-                    .alignItems(VerticalAlign.Center)
-                    .onClick((): void => {
-                      if (step.by !== 'you' && this.hostOnline()) {
-                        this.pickingStep = step;
-                      }
-                    });
                   }
-                  .width('100%');
-                },
-                (step: WorkflowStep): string => `${e.hash}:${e.approval}:${step.id}:${e.pins[step.id]?.agentId ?? ''}:${e.pins[step.id]?.model ?? ''}`,
-              );
+                  .constraintSize({ minHeight: 34 })
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .borderRadius(10)
+                  .backgroundColor(this.palette.card)
+                  .onClick((): void => {
+                    this.openCurrentModal(this.hasApprovedDiff() ? 'changes' : 'full');
+                  });
+                }
+              }
             }
             .width('100%')
+            .padding(14)
+            .borderRadius(14)
+            .backgroundColor(this.palette.attTint)
+            .border({ width: 0.75, color: this.palette.attRing })
+            .alignItems(HorizontalAlign.Start);
+          } else if (this.wfFile?.text !== undefined) {
+            Row({ space: 10 }) {
+              YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.ink2 });
+              Text(workflowCopy(this.lang).workflowViewFile)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
+                .layoutWeight(1);
+              YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint });
+            }
+            .width('100%')
+            .padding(14)
             .borderRadius(14)
             .backgroundColor(this.palette.card)
             .border({ width: 0.75, color: this.palette.lineSubtle })
-            .clip(true);
+            .onClick((): void => {
+              this.openCurrentModal('full');
+            });
           }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start);
+
+          // Problems section if any
+          if (this.entry()!.problems.length > 0 || isBrokenWorkflowEntry(this.entry()!)) {
+            Column({ space: 6 }) {
+              Text(workflowCopy(this.lang).workflowProblemsSection)
+                .fontSize(12.5)
+                .fontWeight(600)
+                .fontColor(this.palette.danger)
+                .padding({ left: 4 });
+
+              if (isBrokenWorkflowEntry(this.entry()!)) {
+                Text(unreadableWorkflowText(this.lang))
+                  .fontSize(12.5)
+                  .fontColor(this.palette.danger)
+                  .padding({ left: 4 });
+              }
+
+              ForEach(
+                this.entry()!.problems,
+                (prob: WorkflowProblem, idx: number) => {
+                  Row({ space: 8 }) {
+                    YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.danger });
+                    Text(this.problemText(prob))
+                      .fontSize(12.5)
+                      .fontColor(this.palette.danger)
+                      .layoutWeight(1);
+                  }
+                  .width('100%')
+                  .padding(10)
+                  .borderRadius(10)
+                  .backgroundColor(this.palette.dangerTint);
+                },
+                (prob: WorkflowProblem, idx: number): string => `${idx}:${prob.message}`,
+              );
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+
+          // Steps section (tap any agent step to pin via StepPickSheet)
+          if (this.entry()!.workflow !== undefined && this.entry()!.workflow!.steps.length > 0) {
+            Column({ space: 8 }) {
+              Text(workflowCopy(this.lang).workflowStepsSection)
+                .fontSize(12.5)
+                .fontWeight(600)
+                .fontColor(this.palette.ink3)
+                .padding({ left: 4 });
+
+              Column({ space: 0 }) {
+                ForEach(
+                  this.entry()!.workflow!.steps,
+                  (step: WorkflowStep, idx: number) => {
+                    Column() {
+                      if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+                      Row({ space: 10 }) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          Text(String(idx + 1))
+                            .fontSize(11.5)
+                            .fontWeight(600)
+                            .fontColor(this.palette.ink3);
+                        }
+                        .width(22)
+                        .height(22)
+                        .borderRadius(11)
+                        .backgroundColor(this.palette.subtle);
+
+                        Column({ space: 2 }) {
+                          Text(workflowStepDisplayName(this.entry()!.workflow!, step.id, this.lang))
+                            .fontSize(14)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.ink);
+                          Text(this.pinLabelFor(step))
+                            .fontSize(12)
+                            .fontColor(this.entry()!.pins[step.id] !== undefined ? this.palette.control : this.palette.ink3);
+                          if (workflowStepReviewText(this.entry()!, step, this.lang).length > 0) {
+                            Text(workflowStepReviewText(this.entry()!, step, this.lang))
+                              .fontSize(12.5)
+                              .fontColor(this.palette.ink2);
+                          }
+                        }
+                        .alignItems(HorizontalAlign.Start)
+                        .layoutWeight(1);
+
+                        if (step.by !== 'you' && this.hostOnline()) {
+                          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+                        }
+                      }
+                      .width('100%')
+                      .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+                      .alignItems(VerticalAlign.Center)
+                      .onClick((): void => {
+                        if (step.by !== 'you' && this.hostOnline()) {
+                          this.pickingStep = step;
+                        }
+                      });
+                    }
+                    .width('100%');
+                  },
+                  (step: WorkflowStep): string => `${this.entry()!.hash}:${this.entry()!.approval}:${step.id}:${this.entry()!.pins[step.id]?.agentId ?? ''}:${this.entry()!.pins[step.id]?.model ?? ''}`,
+                );
+              }
+              .width('100%')
+              .borderRadius(14)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.75, color: this.palette.lineSubtle })
+              .clip(true);
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+
+          // Tools used section
+          if (this.entry()!.workflow !== undefined && workflowUsedTools(this.entry()!.workflow!).length > 0) {
+            Column({ space: 8 }) {
+              Text(workflowCopy(this.lang).workflowToolsSection)
+                .fontSize(12.5)
+                .fontWeight(600)
+                .fontColor(this.palette.ink3)
+                .padding({ left: 4 });
+
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(
+                  workflowUsedTools(this.entry()!.workflow!),
+                  (tool: WorkflowUsedTool) => {
+                    Text(displayWorkflowUsedTool(tool, this.lang === 'zh-CN'))
+                      .fontSize(12)
+                      .fontFamily('monospace')
+                      .fontColor(this.palette.ink2)
+                      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                      .margin({ right: 6, bottom: 6 })
+                      .borderRadius(8)
+                      .backgroundColor(this.palette.card)
+                      .border({ width: 0.75, color: this.palette.lineSubtle });
+                  },
+                  (tool: WorkflowUsedTool): string => workflowUsedToolKey(tool, this.lang),
+                );
+              }
+              .width('100%');
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 14, bottom: Math.max(this.bottomInset + 96, this.barHeight + 12) })
+        .alignItems(HorizontalAlign.Start);
+      }
+      .align(Alignment.Top)
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring);
+    }
+  }
+
+  @Builder
+  private BottomBar() {
+    if (this.entry() !== undefined) {
+      Column() {
+        Row({ space: 8 }) {
+          if (this.canRemove()) {
+            Button({ type: ButtonType.Normal }) {
+              Text(workflowCopy(this.lang).workflowDelete)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.danger);
+            }
+            .constraintSize({ minHeight: 40, maxWidth: '42%' })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .borderRadius(12)
+            .backgroundColor(this.palette.dangerTint)
+            .onClick((): void => { this.openRemoveConfirm(); });
+          }
+
+          if (currentWorkflowApprovalHash(this.entry()) !== undefined) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.approving) {
+                  TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
+                } else {
+                  YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
+                }
+                Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
+                  .flexShrink(1)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(600)
+                  .fontColor(this.palette.onFill);
+              }
+            }
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .layoutWeight(1)
+            .borderRadius(12)
+            .backgroundColor(this.hostOnline() ? this.palette.control : this.palette.disabled)
+            .enabled(this.hostOnline() && !this.approving)
+            .onClick((): void => { void this.handleApprove(); });
+          } else if (this.onStartTask !== undefined && this.entry()!.problems.length === 0 && !workflowAwaitsApproval(this.entry()!)) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                YuyuIcon({ icon: 'play', iconSize: 14, tint: this.hostOnline() ? this.palette.onFill : '#FFFFFF' });
+                Text(workflowCopy(this.lang).workflowRunNow)
+                  .flexShrink(1)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(600)
+                  .fontColor(this.hostOnline() ? this.palette.onFill : '#FFFFFF');
+              }
+            }
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .layoutWeight(1)
+            .borderRadius(12)
+            .backgroundColor(this.hostOnline() ? this.palette.control : this.palette.disabled)
+            .enabled(this.hostOnline())
+            .onClick((): void => {
+              const e = this.entry();
+              if (this.onStartTask !== undefined && e !== undefined) this.onStartTask(this.hostId, e.id);
+            });
+          }
+        }
+        .width('100%')
+        .padding(10)
+        .borderRadius(18)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+          policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+          colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+          inactiveColor: this.palette.card,
+        })
+        .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
+        .shadow({ radius: 12, color: this.isDark ? '#40000000' : '#16000000', offsetY: 3 })
+        .clip(true);
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, bottom: this.bottomInset + 10 })
+      .onAreaChange((_old: Area, area: Area): void => { this.barHeight = Number(area.height); });
+    }
+  }
+
+  @Builder
+  private VersionDiffSummary() {
+    if (this.versionDiff() !== undefined) {
+      Column({ space: 8 }) {
+        Text(workflowVersionCopy(this.lang).whatChanged)
+          .fontSize(12.5)
+          .fontWeight(600)
+          .fontColor(this.palette.ink3);
+
+        if (workflowVersionStepCountsText(this.versionDiff()!, this.lang).length > 0) {
+          Text(workflowVersionStepCountsText(this.versionDiff()!, this.lang))
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(this.palette.ink);
+        } else if (!this.versionHasStructuredItems()) {
+          Text(workflowVersionCopy(this.lang).noStructuredChanges)
+            .fontSize(12.5)
+            .fontColor(this.palette.ink2);
+        } else if (this.versionDiff()!.metaChanged.length > 0) {
+          Text(workflowVersionCopy(this.lang).workflowDetailsChanged)
+            .fontSize(12.5)
+            .fontColor(this.palette.ink2);
         }
 
-        // Tools used section
-        if (e.workflow !== undefined && workflowUsedTools(e.workflow).length > 0) {
-          Column({ space: 8 }) {
-            Text(workflowCopy(this.lang).workflowToolsSection)
-              .fontSize(12.5)
-              .fontWeight(600)
-              .fontColor(this.palette.ink3)
-              .padding({ left: 4 });
+        if (this.versionDiff()!.promptChanged || this.versionDiff()!.reviewGateRemoved || this.versionDiff()!.remoteHostChanged) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            if (this.versionDiff()!.promptChanged) {
+              Text(workflowVersionCopy(this.lang).promptChanged)
+                .fontSize(11.5)
+                .fontWeight(600)
+                .fontColor(this.palette.warning)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .margin({ right: 6, bottom: 6 })
+                .borderRadius(8)
+                .backgroundColor(this.palette.warningTint);
+            }
+            if (this.versionDiff()!.reviewGateRemoved) {
+              Text(workflowVersionCopy(this.lang).reviewGateRemoved)
+                .fontSize(11.5)
+                .fontWeight(600)
+                .fontColor(this.palette.danger)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .margin({ right: 6, bottom: 6 })
+                .borderRadius(8)
+                .backgroundColor(this.palette.dangerTint);
+            }
+            if (this.versionDiff()!.remoteHostChanged) {
+              Text(workflowVersionCopy(this.lang).remoteHostChanged)
+                .fontSize(11.5)
+                .fontWeight(600)
+                .fontColor(this.palette.att)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .margin({ right: 6, bottom: 6 })
+                .borderRadius(8)
+                .backgroundColor(this.palette.attTint);
+            }
+          }
+          .width('100%');
+        }
 
+        if (this.versionDiff()!.stepsAdded.length > 0) {
+          ForEach(
+            this.versionDiff()!.stepsAdded,
+            (step: WorkflowAddedStep) => {
+              Row({ space: 6 }) {
+                Text(workflowVersionCopy(this.lang).addedStepBadge)
+                  .fontSize(11)
+                  .fontWeight(600)
+                  .fontColor(this.palette.added)
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(6)
+                  .backgroundColor(this.palette.diffAdd);
+                Text(step.name)
+                  .fontSize(12.5)
+                  .fontColor(this.palette.ink)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center);
+            },
+            (step: WorkflowAddedStep): string => `add:${this.versionDiffPairKey()}:${step.id}:${step.name}`,
+          );
+        }
+
+        if (this.versionDiff()!.stepsRemoved.length > 0) {
+          ForEach(
+            this.versionDiff()!.stepsRemoved,
+            (step: WorkflowRemovedStep) => {
+              Row({ space: 6 }) {
+                Text(workflowVersionCopy(this.lang).removedStepBadge)
+                  .fontSize(11)
+                  .fontWeight(600)
+                  .fontColor(this.palette.removed)
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(6)
+                  .backgroundColor(this.palette.diffDel);
+                Text(step.name)
+                  .fontSize(12.5)
+                  .fontColor(this.palette.ink)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center);
+            },
+            (step: WorkflowRemovedStep): string => `rem:${this.versionDiffPairKey()}:${step.id}:${step.name}`,
+          );
+        }
+
+        if (this.versionDiff()!.stepsModified.length > 0) {
+          ForEach(
+            this.versionDiff()!.stepsModified,
+            (step: WorkflowModifiedStep) => {
+              Row({ space: 6 }) {
+                Text(workflowVersionCopy(this.lang).modifiedStepBadge)
+                  .fontSize(11)
+                  .fontWeight(600)
+                  .fontColor(this.palette.warning)
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(6)
+                  .backgroundColor(this.palette.warningTint);
+                Text(`${step.name} · ${workflowStepChangeSummary(step, this.lang)}`)
+                  .fontSize(12.5)
+                  .fontColor(this.palette.ink)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center);
+            },
+            (step: WorkflowModifiedStep): string => `mod:${this.versionDiffPairKey()}:${step.id}:${step.name}:${step.changes.join(',')}`,
+          );
+        }
+
+        if (this.versionAddedTools().length > 0) {
+          Column({ space: 4 }) {
+            Text(workflowVersionCopy(this.lang).newToolsLabel)
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette.ink3);
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(
-                workflowUsedTools(e.workflow),
-                (tool: WorkflowUsedTool) => {
-                  Text(displayWorkflowUsedTool(tool, this.lang === 'zh-CN'))
-                    .fontSize(12)
+                this.versionAddedTools(),
+                (toolName: string) => {
+                  Text(toolName)
+                    .fontSize(11.5)
                     .fontFamily('monospace')
-                    .fontColor(this.palette.ink2)
-                    .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-                    .margin({ right: 6, bottom: 6 })
-                    .borderRadius(8)
-                    .backgroundColor(this.palette.card)
-                    .border({ width: 0.75, color: this.palette.lineSubtle });
+                    .fontColor(this.palette.att)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .margin({ right: 6, bottom: 4 })
+                    .borderRadius(6)
+                    .backgroundColor(this.palette.attTint);
                 },
-                (tool: WorkflowUsedTool): string => workflowUsedToolKey(tool, this.lang),
+                (toolName: string): string => `newtool:${this.versionDiffPairKey()}:${toolName}`,
               );
             }
             .width('100%');
@@ -852,235 +1491,593 @@ export struct WorkflowDetailPage {
           .width('100%')
           .alignItems(HorizontalAlign.Start);
         }
+
+        Column({ space: 4 }) {
+          Text(workflowVersionCopy(this.lang).confirmationStepsLabel)
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.palette.ink3);
+          if (this.versionConfirmationNames().length > 0) {
+            Text(this.versionConfirmationNames().join(this.lang === 'zh-CN' ? '、' : ', '))
+              .fontSize(12.5)
+              .fontColor(this.palette.ink);
+          } else {
+            Text(workflowVersionCopy(this.lang).noConfirmationSteps)
+              .fontSize(12.5)
+              .fontColor(this.palette.warning);
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start);
+
+        if (this.versionDiff()!.pinsDropped.length > 0) {
+          Text(`${workflowVersionCopy(this.lang).pinsDroppedLabel}: ${this.versionDiff()!.pinsDropped.join(', ')}`)
+            .fontSize(12)
+            .fontColor(this.palette.ink2);
+        }
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 14, bottom: this.bottomInset + 96 })
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor(this.palette.card)
+      .border({ width: 0.75, color: this.palette.lineSubtle })
       .alignItems(HorizontalAlign.Start);
     }
-    .align(Alignment.Top)
-    .width('100%')
-    .layoutWeight(1)
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring);
   }
 
   @Builder
-  private BottomBar(e: WorkflowEntry) {
-    Column() {
-      Row({ space: 8 }) {
-        if (this.canRemove()) {
-          Button({ type: ButtonType.Normal }) {
-            Text(workflowCopy(this.lang).workflowDelete)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.danger);
-          }
-          .height(40)
-          .padding({ left: 16, right: 16 })
-          .borderRadius(12)
-          .backgroundColor(this.palette.dangerTint)
-          .onClick((): void => { this.openRemoveConfirm(); });
-        }
+  private VersionStepsSection() {
+    if (this.versionMatchedPending()?.workflow !== undefined && this.versionMatchedPending()!.workflow!.steps.length > 0) {
+      Column({ space: 8 }) {
+        Text(workflowVersionCopy(this.lang).newVersionSteps)
+          .fontSize(12.5)
+          .fontWeight(600)
+          .fontColor(this.palette.ink3)
+          .padding({ left: 4 });
 
-        if (workflowAwaitsApproval(e)) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              if (this.approving) {
-                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
-              } else {
-                YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
+        Column({ space: 0 }) {
+          ForEach(
+            this.versionMatchedPending()!.workflow!.steps,
+            (step: WorkflowStep, idx: number) => {
+              Column() {
+                if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+                Row({ space: 10 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    Text(String(idx + 1))
+                      .fontSize(11.5)
+                      .fontWeight(600)
+                      .fontColor(this.palette.ink3);
+                  }
+                  .width(22)
+                  .height(22)
+                  .borderRadius(11)
+                  .backgroundColor(this.palette.subtle);
+
+                  Column({ space: 4 }) {
+                    Row({ space: 6 }) {
+                      Text(workflowStepDisplayName(this.versionMatchedPending()!.workflow!, step.id, this.lang))
+                        .fontSize(13.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.ink);
+                      if (step.by === 'you') {
+                        Text(workflowVersionCopy(this.lang).youStepTag)
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(this.palette.ok)
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(6)
+                          .backgroundColor(this.palette.successTint);
+                      } else if (step.youReview) {
+                        Text(workflowVersionCopy(this.lang).youReviewTag)
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(this.palette.ok)
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(6)
+                          .backgroundColor(this.palette.successTint);
+                      }
+                    }
+                    .alignItems(VerticalAlign.Center);
+
+                    if (workflowVersionStepReviewLines(this.versionMatchedPending()!.workflow!, step, this.lang).length > 0) {
+                      Text(workflowVersionStepReviewLines(this.versionMatchedPending()!.workflow!, step, this.lang))
+                        .fontSize(12)
+                        .lineHeight(17)
+                        .fontColor(this.palette.ink2);
+                    }
+
+                    if (workflowStepDisplayTools(step, this.lang === 'zh-CN').length > 0) {
+                      Flex({ wrap: FlexWrap.Wrap }) {
+                        ForEach(
+                          workflowStepDisplayTools(step, this.lang === 'zh-CN'),
+                          (toolLabel: string) => {
+                            Text(toolLabel)
+                              .fontSize(11)
+                              .fontFamily('monospace')
+                              .fontColor(this.palette.ink2)
+                              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                              .margin({ right: 5, bottom: 4 })
+                              .borderRadius(6)
+                              .backgroundColor(this.palette.subtle);
+                          },
+                          (toolLabel: string): string => `${this.versionDiffPairKey()}:${step.id}:tool:${toolLabel}`,
+                        );
+                      }
+                      .width('100%');
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1);
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                .alignItems(VerticalAlign.Top);
               }
-              Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
-                .fontSize(14)
-                .fontWeight(600)
-                .fontColor(this.palette.onFill);
-            }
-          }
-          .height(40)
-          .layoutWeight(1)
-          .borderRadius(12)
-          .backgroundColor(this.palette.control)
-          .enabled(this.hostOnline() && !this.approving)
-          .onClick((): void => { void this.handleApprove(); });
-        } else if (this.onStartTask !== undefined && e.problems.length === 0) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              YuyuIcon({ icon: 'play', iconSize: 14, tint: this.hostOnline() ? this.palette.onFill : '#FFFFFF' });
-              Text(workflowCopy(this.lang).workflowRunNow)
-                .fontSize(14)
-                .fontWeight(600)
-                .fontColor(this.hostOnline() ? this.palette.onFill : '#FFFFFF');
-            }
-          }
-          .height(40)
-          .layoutWeight(1)
-          .borderRadius(12)
-          .backgroundColor(this.hostOnline() ? this.palette.control : this.palette.disabled)
-          .enabled(this.hostOnline())
-          .onClick((): void => {
-            if (this.onStartTask !== undefined) this.onStartTask(this.hostId, e.id);
-          });
+              .width('100%');
+            },
+            (step: WorkflowStep, idx: number): string => `${this.versionDiffPairKey()}:${idx}:${step.id}:${step.prompt.length}`,
+          );
         }
+        .width('100%')
+        .borderRadius(12)
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.75, color: this.palette.lineSubtle })
+        .clip(true);
       }
       .width('100%')
-      .padding(10)
-      .borderRadius(18)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
-        policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-        colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-        inactiveColor: this.palette.card,
-      })
-      .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
-      .shadow({ radius: 12, color: this.isDark ? '#40000000' : '#16000000', offsetY: 3 })
-      .clip(true);
+      .alignItems(HorizontalAlign.Start);
     }
-    .width('100%')
-    .padding({ left: 14, right: 14, bottom: this.bottomInset + 10 });
   }
 
-  /** Modal showing Unified Diff against Approved Snapshot (`Changes`) + `Full file` toggle (iOS PR #88). */
+  @Builder
+  private VersionLineDiff() {
+    if (this.versionMatchedPending() !== undefined && this.wfFile?.text !== undefined) {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          Text(workflowVersionCopy(this.lang).fileChanges)
+            .fontSize(12.5)
+            .fontWeight(600)
+            .fontColor(this.palette.ink3)
+            .layoutWeight(1);
+          Text(`+${this.versionDiffStats().added}`)
+            .fontSize(11.5)
+            .fontWeight(600)
+            .fontColor(this.palette.added);
+          Text(`-${this.versionDiffStats().removed}`)
+            .fontSize(11.5)
+            .fontWeight(600)
+            .fontColor(this.palette.removed);
+        }
+        .width('100%')
+        .padding({ left: 4, right: 4 });
+
+        Column({ space: 0 }) {
+          if (this.versionDiffStats().added === 0 && this.versionDiffStats().removed === 0) {
+            Text(workflowVersionCopy(this.lang).noDiff)
+              .fontSize(12.5)
+              .fontColor(this.palette.ink3)
+              .padding(12);
+          } else {
+            ForEach(
+              this.versionDiffLines(),
+              (line: PlanDiffLine, idx: number) => {
+                Row({ space: 6 }) {
+                  Text(line.kind === 'added' ? '+' : (line.kind === 'removed' ? '-' : ' '))
+                    .fontSize(11.5)
+                    .fontFamily('monospace')
+                    .fontColor(line.kind === 'added'
+                      ? this.palette.added
+                      : (line.kind === 'removed' ? this.palette.removed : this.palette.faint))
+                    .width(12);
+                  Text(line.text.length > 0 ? line.text : ' ')
+                    .fontSize(11.5)
+                    .lineHeight(17)
+                    .fontFamily('monospace')
+                    .fontColor(line.kind === 'added'
+                      ? this.palette.added
+                      : (line.kind === 'removed' ? this.palette.removed : this.palette.prose))
+                    .layoutWeight(1);
+                }
+                .width('100%')
+                .padding({ left: 10, right: 10, top: 2, bottom: 2 })
+                .backgroundColor(line.kind === 'added'
+                  ? this.palette.diffAdd
+                  : (line.kind === 'removed' ? this.palette.diffDel : Color.Transparent))
+                .alignItems(VerticalAlign.Top);
+              },
+              (line: PlanDiffLine, idx: number): string => `vdiff:${this.versionDiffPairKey()}:${idx}:${line.kind}:${line.text.slice(0, 20)}`,
+            );
+          }
+        }
+        .width('100%')
+        .padding({ top: 6, bottom: 6 })
+        .borderRadius(12)
+        .backgroundColor(this.palette.codeBlock)
+        .border({ width: 0.75, color: this.palette.lineSubtle });
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+  }
+
+  /** Modal showing either current YAML / Approved Snapshot Diff OR staged new-version comparison. */
   @Builder
   private YamlDiffModal() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.showFileModal = false; } });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.closeFileModal(); } });
 
       Column({ space: 12 }) {
         Row({ space: 8 }) {
-          Text(this.wfFile?.entry.file ?? this.workflowId)
-            .fontSize(15)
-            .fontWeight(600)
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1);
+          Column({ space: 2 }) {
+            Text(this.modalMode === 'version'
+              ? this.versionModalTitle()
+              : (this.wfFile?.entry.file ?? this.workflowId))
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(this.palette.ink)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.modalMode === 'version' && this.versionModalSubtitle().length > 0) {
+              Text(this.versionModalSubtitle())
+                .fontSize(12)
+                .fontColor(this.palette.ink3);
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
 
           Text(workflowCopy(this.lang).close)
             .fontSize(14.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control)
-            .onClick((): void => { this.showFileModal = false; });
-        }
-        .width('100%');
-
-        if (this.hasApprovedDiff()) {
-          Row({ space: 8 }) {
-            Row({ space: 3 }) {
-              Text(workflowCopy(this.lang).workflowTabChanges)
-                .fontSize(12.5)
-                .fontWeight(this.yamlTab === 'changes' ? 600 : 500)
-                .fontColor(this.yamlTab === 'changes' ? this.palette.ink : this.palette.ink3)
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                .borderRadius(8)
-                .backgroundColor(this.yamlTab === 'changes' ? this.palette.card : Color.Transparent)
-                .onClick((): void => { this.yamlTab = 'changes'; });
-
-              Text(workflowCopy(this.lang).workflowTabFullFile)
-                .fontSize(12.5)
-                .fontWeight(this.yamlTab === 'full' ? 600 : 500)
-                .fontColor(this.yamlTab === 'full' ? this.palette.ink : this.palette.ink3)
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                .borderRadius(8)
-                .backgroundColor(this.yamlTab === 'full' ? this.palette.card : Color.Transparent)
-                .onClick((): void => { this.yamlTab = 'full'; });
-            }
-            .padding(3)
-            .borderRadius(11)
-            .backgroundColor(this.palette.subtle);
-
-            Column().layoutWeight(1);
-
-            Text(`+${this.diffStats().added}`)
-              .fontSize(12)
-              .fontWeight(600)
-              .fontColor(this.palette.added);
-            Text(`-${this.diffStats().removed}`)
-              .fontSize(12)
-              .fontWeight(600)
-              .fontColor(this.palette.removed);
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center);
-        }
-
-        Scroll() {
-          if (this.yamlTab === 'changes' && this.hasApprovedDiff()) {
-            if (this.diffStats().added === 0 && this.diffStats().removed === 0) {
-              Text(workflowCopy(this.lang).workflowNoDiff)
-                .fontSize(13)
-                .fontColor(this.palette.ink3)
-                .padding(14);
-            } else {
-              Column({ space: 0 }) {
-                ForEach(
-                  this.diffLines(),
-                  (line: PlanDiffLine, idx: number) => {
-                    Row({ space: 6 }) {
-                      Text(line.kind === 'added' ? '+' : (line.kind === 'removed' ? '-' : ' '))
-                        .fontSize(11.5)
-                        .fontFamily('monospace')
-                        .fontColor(line.kind === 'added'
-                          ? this.palette.added
-                          : (line.kind === 'removed' ? this.palette.removed : this.palette.faint))
-                        .width(12);
-                      Text(line.text.length > 0 ? line.text : ' ')
-                        .fontSize(11.5)
-                        .lineHeight(17)
-                        .fontFamily('monospace')
-                        .fontColor(line.kind === 'added'
-                          ? this.palette.added
-                          : (line.kind === 'removed' ? this.palette.removed : this.palette.prose))
-                        .layoutWeight(1);
-                    }
-                    .width('100%')
-                    .padding({ left: 10, right: 10, top: 2, bottom: 2 })
-                    .backgroundColor(line.kind === 'added'
-                      ? this.palette.diffAdd
-                      : (line.kind === 'removed' ? this.palette.diffDel : Color.Transparent))
-                    .alignItems(VerticalAlign.Top);
-                  },
-                  (line: PlanDiffLine, idx: number): string => `${idx}:${line.kind}:${line.text.slice(0, 20)}`,
-                );
-              }
-              .width('100%')
-              .padding({ top: 8, bottom: 8 });
-            }
-          } else {
-            Text(this.wfFile?.text ?? '')
-              .fontSize(12)
-              .lineHeight(18)
-              .fontFamily('monospace')
-              .fontColor(this.palette.prose)
-              .width('100%')
-              .padding(12);
-          }
+            .onClick((): void => { this.closeFileModal(); });
         }
         .width('100%')
-        .constraintSize({ maxHeight: 440 })
-        .borderRadius(12)
-        .backgroundColor(this.palette.codeBlock)
-        .border({ width: 0.75, color: this.palette.lineSubtle })
-        .scrollBar(BarState.Auto);
+        .alignItems(VerticalAlign.Top);
 
-        if (this.entry() !== undefined && workflowAwaitsApproval(this.entry()!)) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              if (this.approving) {
-                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
-              } else {
-                YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
+        if (this.modalMode === 'version') {
+          if (this.versionMatchedPending() !== undefined) {
+            Row({ space: 8 }) {
+              Row({ space: 3 }) {
+                Text(workflowVersionCopy(this.lang).tabChanges)
+                  .fontSize(12.5)
+                  .fontWeight(this.yamlTab === 'changes' ? 600 : 500)
+                  .fontColor(this.yamlTab === 'changes' ? this.palette.ink : this.palette.ink3)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(8)
+                  .backgroundColor(this.yamlTab === 'changes' ? this.palette.card : Color.Transparent)
+                  .onClick((): void => { this.yamlTab = 'changes'; });
+
+                Text(workflowVersionCopy(this.lang).tabFullNew)
+                  .fontSize(12.5)
+                  .fontWeight(this.yamlTab === 'full' ? 600 : 500)
+                  .fontColor(this.yamlTab === 'full' ? this.palette.ink : this.palette.ink3)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(8)
+                  .backgroundColor(this.yamlTab === 'full' ? this.palette.card : Color.Transparent)
+                  .onClick((): void => { this.yamlTab = 'full'; });
               }
-              Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
-                .fontSize(14)
+              .padding(3)
+              .borderRadius(11)
+              .backgroundColor(this.palette.subtle);
+
+              Column().layoutWeight(1);
+
+              if (this.wfFile?.text !== undefined) {
+                Text(`+${this.versionDiffStats().added}`)
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette.added);
+                Text(`-${this.versionDiffStats().removed}`)
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette.removed);
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center);
+          }
+
+          Scroll() {
+            Column({ space: 12 }) {
+              if (this.versionNotice.length > 0) {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'alert-circle', iconSize: 15, tint: this.palette.warning });
+                  Text(this.versionNotice)
+                    .fontSize(12.5)
+                    .lineHeight(18)
+                    .fontColor(this.palette.warning)
+                    .layoutWeight(1);
+                }
+                .width('100%')
+                .padding(10)
+                .borderRadius(10)
+                .backgroundColor(this.palette.warningTint);
+              }
+
+              if (this.errorText.length > 0) {
+                Column({ space: 8 }) {
+                  Text(this.errorText)
+                    .fontSize(12.5)
+                    .fontColor(this.palette.danger)
+                    .width('100%');
+                  this.RetryFile();
+                }
+                .width('100%')
+                .padding(10)
+                .borderRadius(10)
+                .backgroundColor(this.palette.dangerTint)
+                .alignItems(HorizontalAlign.Start);
+              }
+
+              if (this.loadingFile && this.versionMatchedPending() === undefined) {
+                Column() {
+                  TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
+                }
+                .width('100%')
+                .padding(24)
+                .alignItems(HorizontalAlign.Center);
+              } else {
+                if (this.versionDecision().problems.length > 0) {
+                  Column({ space: 6 }) {
+                    Text(workflowCopy(this.lang).workflowProblemsSection)
+                      .fontSize(12.5)
+                      .fontWeight(600)
+                      .fontColor(this.palette.danger);
+                    ForEach(
+                      this.versionDecision().problems,
+                      (prob: WorkflowProblem, idx: number) => {
+                        Row({ space: 8 }) {
+                          YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.danger });
+                          Text(this.problemText(prob))
+                            .fontSize(12.5)
+                            .fontColor(this.palette.danger)
+                            .layoutWeight(1);
+                        }
+                        .width('100%')
+                        .padding(10)
+                        .borderRadius(10)
+                        .backgroundColor(this.palette.dangerTint);
+                      },
+                      (prob: WorkflowProblem, idx: number): string => `vprob:${this.versionDiffPairKey()}:${idx}:${prob.at}:${prob.message}`,
+                    );
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }
+
+                if (this.versionDecision().unreadable) {
+                  Column({ space: 8 }) {
+                    Row({ space: 8 }) {
+                      YuyuIcon({ icon: 'alert-circle', iconSize: 15, tint: this.palette.danger });
+                      Text(this.versionDecision().incomplete
+                        ? workflowVersionCopy(this.lang).incomplete
+                        : workflowVersionCopy(this.lang).unreadable)
+                        .fontSize(12.5)
+                        .lineHeight(18)
+                        .fontColor(this.palette.danger)
+                        .layoutWeight(1);
+                    }
+                    .width('100%');
+                    this.RetryFile();
+                  }
+                  .width('100%')
+                  .padding(12)
+                  .borderRadius(12)
+                  .backgroundColor(this.palette.dangerTint)
+                  .alignItems(HorizontalAlign.Start);
+                }
+
+                if (this.versionMatchedPending() !== undefined) {
+                  if (this.yamlTab === 'changes') {
+                    if (!this.versionDecision().unreadable) {
+                      if (this.entry() !== undefined) {
+                        Text(workflowPendingBannerBody(this.entry()!, this.versionMatchedPending()!, this.lang))
+                          .fontSize(12.5)
+                          .lineHeight(18)
+                          .fontColor(this.palette.ink2)
+                          .width('100%');
+                      }
+                      this.VersionDiffSummary();
+                      this.VersionStepsSection();
+                      this.VersionLineDiff();
+                    }
+                  } else {
+                    Text(this.versionMatchedPending()!.text)
+                      .fontSize(12)
+                      .lineHeight(18)
+                      .fontFamily('monospace')
+                      .fontColor(this.palette.prose)
+                      .width('100%')
+                      .padding(12)
+                      .borderRadius(12)
+                      .backgroundColor(this.palette.codeBlock)
+                      .border({ width: 0.75, color: this.palette.lineSubtle });
+                  }
+                }
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 460 })
+          .flexShrink(1)
+          .scrollBar(BarState.Auto);
+
+          if (this.versionEditNote().length > 0) {
+            Text(this.versionEditNote())
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(this.palette.ink2)
+              .width('100%');
+          }
+
+          Row({ space: 10 }) {
+            Button({ type: ButtonType.Normal }) {
+              Text(workflowVersionCopy(this.lang).later)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink);
+            }
+            .constraintSize({ minHeight: 40, maxWidth: '42%' })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .borderRadius(12)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => { this.closeFileModal(); });
+
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.approving) {
+                  TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
+                } else {
+                  YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
+                }
+                Text(this.approving
+                  ? workflowCopy(this.lang).workflowApproving
+                  : (this.versionDecision().choosesVersion
+                    ? workflowVersionCopy(this.lang).useNew
+                    : workflowVersionCopy(this.lang).approveNew))
+                  .flexShrink(1)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(600)
+                  .fontColor(this.palette.onFill);
+              }
+            }
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .layoutWeight(1)
+            .borderRadius(12)
+            .backgroundColor(this.versionDecision().canApprove ? this.palette.control : this.palette.disabled)
+            .enabled(this.versionDecision().canApprove)
+            .onClick((): void => { void this.handleApproveVersion(); });
+          }
+          .width('100%')
+          .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1);
+        } else {
+          if (this.hasApprovedDiff()) {
+            Row({ space: 8 }) {
+              Row({ space: 3 }) {
+                Text(workflowCopy(this.lang).workflowTabChanges)
+                  .fontSize(12.5)
+                  .fontWeight(this.yamlTab === 'changes' ? 600 : 500)
+                  .fontColor(this.yamlTab === 'changes' ? this.palette.ink : this.palette.ink3)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(8)
+                  .backgroundColor(this.yamlTab === 'changes' ? this.palette.card : Color.Transparent)
+                  .onClick((): void => { this.yamlTab = 'changes'; });
+
+                Text(workflowCopy(this.lang).workflowTabFullFile)
+                  .fontSize(12.5)
+                  .fontWeight(this.yamlTab === 'full' ? 600 : 500)
+                  .fontColor(this.yamlTab === 'full' ? this.palette.ink : this.palette.ink3)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(8)
+                  .backgroundColor(this.yamlTab === 'full' ? this.palette.card : Color.Transparent)
+                  .onClick((): void => { this.yamlTab = 'full'; });
+              }
+              .padding(3)
+              .borderRadius(11)
+              .backgroundColor(this.palette.subtle);
+
+              Column().layoutWeight(1);
+
+              Text(`+${this.diffStats().added}`)
+                .fontSize(12)
                 .fontWeight(600)
-                .fontColor(this.palette.onFill);
+                .fontColor(this.palette.added);
+              Text(`-${this.diffStats().removed}`)
+                .fontSize(12)
+                .fontWeight(600)
+                .fontColor(this.palette.removed);
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center);
+          }
+
+          Scroll() {
+            if (this.yamlTab === 'changes' && this.hasApprovedDiff()) {
+              if (this.diffStats().added === 0 && this.diffStats().removed === 0) {
+                Text(workflowCopy(this.lang).workflowNoDiff)
+                  .fontSize(13)
+                  .fontColor(this.palette.ink3)
+                  .padding(14);
+              } else {
+                Column({ space: 0 }) {
+                  ForEach(
+                    this.diffLines(),
+                    (line: PlanDiffLine, idx: number) => {
+                      Row({ space: 6 }) {
+                        Text(line.kind === 'added' ? '+' : (line.kind === 'removed' ? '-' : ' '))
+                          .fontSize(11.5)
+                          .fontFamily('monospace')
+                          .fontColor(line.kind === 'added'
+                            ? this.palette.added
+                            : (line.kind === 'removed' ? this.palette.removed : this.palette.faint))
+                          .width(12);
+                        Text(line.text.length > 0 ? line.text : ' ')
+                          .fontSize(11.5)
+                          .lineHeight(17)
+                          .fontFamily('monospace')
+                          .fontColor(line.kind === 'added'
+                            ? this.palette.added
+                            : (line.kind === 'removed' ? this.palette.removed : this.palette.prose))
+                          .layoutWeight(1);
+                      }
+                      .width('100%')
+                      .padding({ left: 10, right: 10, top: 2, bottom: 2 })
+                      .backgroundColor(line.kind === 'added'
+                        ? this.palette.diffAdd
+                        : (line.kind === 'removed' ? this.palette.diffDel : Color.Transparent))
+                      .alignItems(VerticalAlign.Top);
+                    },
+                    (line: PlanDiffLine, idx: number): string => `${this.wfFile?.approved?.hash ?? ''}:${this.wfFile?.entry.hash ?? ''}:${idx}:${line.kind}:${line.text.slice(0, 20)}`,
+                  );
+                }
+                .width('100%')
+                .padding({ top: 8, bottom: 8 });
+              }
+            } else {
+              Text(this.wfFile?.text ?? '')
+                .fontSize(12)
+                .lineHeight(18)
+                .fontFamily('monospace')
+                .fontColor(this.palette.prose)
+                .width('100%')
+                .padding(12);
             }
           }
-          .height(40)
           .width('100%')
+          .constraintSize({ maxHeight: 440 })
+          .flexShrink(1)
           .borderRadius(12)
-          .backgroundColor(this.palette.control)
-          .enabled(this.hostOnline() && !this.approving)
-          .onClick((): void => { void this.handleApprove(); });
+          .backgroundColor(this.palette.codeBlock)
+          .border({ width: 0.75, color: this.palette.lineSubtle })
+          .scrollBar(BarState.Auto);
+
+          if (currentWorkflowApprovalHash(this.entry()) !== undefined) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.approving) {
+                  TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
+                } else {
+                  YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
+                }
+                Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
+                  .flexShrink(1)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(600)
+                  .fontColor(this.palette.onFill);
+              }
+            }
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .width('100%')
+            .borderRadius(12)
+            .backgroundColor(this.hostOnline() ? this.palette.control : this.palette.disabled)
+            .enabled(this.hostOnline() && !this.approving)
+            .onClick((): void => { void this.handleApprove(); });
+          }
         }
       }
       .width('100%')
@@ -1097,42 +2094,48 @@ export struct WorkflowDetailPage {
     Stack({ alignContent: Alignment.Center }) {
       Scrim({ tint: this.palette.scrim, onBack: (): void => { this.cancelRemove(); } });
 
-      Column({ space: 12 }) {
-        Text(workflowCopy(this.lang).workflowDelete)
-          .fontSize(16)
-          .fontWeight(600)
-          .fontColor(this.palette.ink);
-        Text(workflowCopy(this.lang).workflowDeleteConfirm)
-          .fontSize(13.5)
-          .lineHeight(19)
-          .fontColor(this.palette.ink2);
-        Row({ space: 10 }) {
-          Button({ type: ButtonType.Normal }) {
-            Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
-          }
-          .height(38)
-          .layoutWeight(1)
-          .borderRadius(10)
-          .backgroundColor(this.palette.subtle)
-          .onClick((): void => { this.cancelRemove(); });
+      Scroll() {
+        Column({ space: 12 }) {
+          Text(workflowCopy(this.lang).workflowDelete)
+            .fontSize(scaledFont(16, this.store.textSizeIndex))
+            .fontWeight(600)
+            .fontColor(this.palette.ink);
+          Text(workflowCopy(this.lang).workflowDeleteConfirm)
+            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+            .lineHeight(scaledFont(19, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2);
+          Row({ space: 10 }) {
+            Button({ type: ButtonType.Normal }) {
+              Text(workflowCopy(this.lang).cancel).fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+            }
+            .constraintSize({ minHeight: 38 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .layoutWeight(1)
+            .borderRadius(10)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => { this.cancelRemove(); });
 
-          Button({ type: ButtonType.Normal }) {
-            Text(workflowCopy(this.lang).workflowDelete).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
+            Button({ type: ButtonType.Normal }) {
+              Text(workflowCopy(this.lang).workflowDelete).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor('#FFFFFF');
+            }
+            .constraintSize({ minHeight: 38 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .layoutWeight(1)
+            .borderRadius(10)
+            .backgroundColor(this.palette.danger)
+            .enabled(!this.removing)
+            .onClick((): void => { void this.handleRemove(); });
           }
-          .height(38)
-          .layoutWeight(1)
-          .borderRadius(10)
-          .backgroundColor(this.palette.danger)
-          .enabled(!this.removing)
-          .onClick((): void => { void this.handleRemove(); });
+          .width('100%');
         }
-        .width('100%');
+        .width('100%')
+        .padding(18)
+        .alignItems(HorizontalAlign.Start);
       }
       .width('86%')
-      .padding(18)
+      .constraintSize({ maxHeight: '85%' })
       .borderRadius(16)
-      .backgroundColor(this.palette.card)
-      .alignItems(HorizontalAlign.Start);
+      .backgroundColor(this.palette.card);
     }
     .width('100%')
     .height('100%');

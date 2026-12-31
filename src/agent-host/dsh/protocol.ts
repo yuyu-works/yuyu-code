@@ -1,6 +1,8 @@
-// The parts of DeepSeek Harness's SDK wire (`dsh --profile sdk`, @deepseek-ai/dsh 0.3.0) that Kettu
+// The parts of DeepSeek Harness's SDK wire (`dsh --profile sdk`, @deepseek-ai/dsh 0.2-0.4) that Kettu
 // reads and sends, written from its sources since Kettu depends on none of its packages. Every
 // session event the runtime logs reaches the client; unknown types are read as nothing.
+
+export { mcpPatch, providerPatch } from './patch'
 
 export type JsonValue =
   string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
@@ -166,6 +168,7 @@ export interface EventData {
   'model/selection': { provider: string; model: string; reasoningEffort?: string }
   'permission/preset': { preset: string }
   'plan/mode': { active: boolean }
+  'agent-preset/selected': { agentPreset: string }
   'todo/write': { todos: TodoItem[] }
   'session/title': { title: string }
   'compaction/start': { compactionId: string; turn: number | null }

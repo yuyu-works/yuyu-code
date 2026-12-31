@@ -18,6 +18,7 @@ import {
   sshExecutionAction,
   sshExecutionMessage,
   sshExecutionTarget,
+  botHandleCannotBeClearedText,
   sshServerChangedText,
 } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -31,6 +32,7 @@ import {
   BOT_SSH_GRANT_LEVELS,
   botChannelConnectionFor,
   botChannelEffectiveMode,
+  botChannelTakesPrivateChats,
   botChannelTitle,
   botGrantDisplayLabel,
   botGrantId,
@@ -499,6 +501,22 @@ export struct BotSettingsPage {
     return changed ? changes : undefined;
   }
 
+  private handleCleared(b?: BotView): boolean {
+    const live = b ?? this.bot();
+    if (live === undefined) return false;
+    const currentHandle = sanitizeBotHandleInput(live.handle ?? '');
+    const baseHandle = this.identityBaseHandle ?? currentHandle;
+    const cleanHandle = sanitizeBotHandleInput(this.handleDraft ?? '');
+    return (baseHandle.length > 0 || currentHandle.length > 0) && cleanHandle.length === 0;
+  }
+
+  private canSaveIdentity(): boolean {
+    if (this.nameDraft.trim().length === 0 || this.savingIdentity || !this.online()) return false;
+    const b = this.bot();
+    if (b !== undefined && this.handleCleared(b) && this.buildIdentityChanges(b) === undefined) return false;
+    return true;
+  }
+
   private personalCopy(): YuyuPersonalAgentCopy {
     return personalAgentCopy(this.lang());
   }
@@ -715,6 +733,7 @@ export struct BotSettingsPage {
     if (this.nameDraft.trim().length === 0) return;
     const changes = this.buildIdentityChanges(b);
     if (changes === undefined) {
+      if (this.handleCleared(b)) return;
       this.identitySheetOpen = false;
       this.clearIdentityBase();
       return;
@@ -905,16 +924,21 @@ export struct BotSettingsPage {
   }
 
   private currentChannelStatus(ch: BotChannelView): string {
-    if (botChannelEffectiveMode(ch) === 'connections') {
-      const conn = botChannelConnectionFor(ch, this.botId);
-      return conn?.identity?.label ??
-        (conn !== undefined
-          ? botV2Strings(this.lang()).channelConnectedStatus
-          : botV2Strings(this.lang()).channelNotConnectedStatus);
+    const s = botV2Strings(this.lang());
+    const isPrivate = this.currentCollab().isPrivate;
+    const isConnections = botChannelEffectiveMode(ch) === 'connections';
+    const conn = isConnections ? botChannelConnectionFor(ch, this.botId) : undefined;
+    const connected = isConnections ? conn !== undefined : ch.state === 'connected';
+    const base = isConnections
+      ? (conn?.identity?.label ?? (connected ? s.channelConnectedStatus : s.channelNotConnectedStatus))
+      : (connected ? s.channelConnectedStatus : s.channelNotConnectedStatus);
+    if (!isPrivate || !connected || conn?.conflict === true) {
+      return base;
     }
-    return ch.state === 'connected'
-      ? botV2Strings(this.lang()).channelConnectedStatus
-      : botV2Strings(this.lang()).channelNotConnectedStatus;
+    if (botChannelTakesPrivateChats(ch, this.botId)) {
+      return `${base} · ${this.lang() === 'zh-CN' ? '只听你的' : 'only you'}`;
+    }
+    return this.lang() === 'zh-CN' ? '已关闭，私密' : 'Off, private';
   }
 
   private currentGrantAsks(): BotGrantAsk[] {
@@ -1677,6 +1701,9 @@ export struct BotSettingsPage {
             .height(30)
             .borderRadius(15)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang()).close)
             .onClick((): void => { if (!this.savingIdentity) this.identitySheetOpen = false; });
           }
           .width('100%')
@@ -1702,14 +1729,22 @@ export struct BotSettingsPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
-                .height(38)
-                .padding(0)
+                .constraintSize({ minHeight: 38 })
+                .padding({ top: 6, bottom: 6 })
                 .onChange((v: string): void => { this.handleDraft = sanitizeBotHandleInput(v); });
             }
             .width('100%')
             .padding({ left: 12, right: 12 })
             .backgroundColor(this.palette.subtle)
             .borderRadius(11);
+
+            if (this.handleCleared()) {
+              Text(botHandleCannotBeClearedText(this.lang()))
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.dangerStrong)
+                .width('100%')
+                .padding({ left: 4, right: 4 });
+            }
 
             TextInput({ text: this.descDraft, placeholder: botStrings(this.lang()).oneLineRolePlaceholder })
               .placeholderColor(this.palette.faint)
@@ -1746,7 +1781,8 @@ export struct BotSettingsPage {
               .height(42)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(12)
-              .enabled(this.nameDraft.trim().length > 0 && !this.savingIdentity && this.online())
+              .opacity(this.canSaveIdentity() ? 1 : 0.45)
+              .enabled(this.canSaveIdentity())
               .onClick((): void => { void this.saveIdentity(); });
             }
             .width('100%')
@@ -1780,6 +1816,9 @@ export struct BotSettingsPage {
           .borderRadius(18)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang()).close)
           .onClick((): void => { this.roleEditorOpen = false; });
 
           Text('ROLE.md')
@@ -1882,7 +1921,7 @@ export struct BotSettingsPage {
                 HostMarkdownText({
                   store: this.store,
                   hostId: this.hostId,
-                  blocks: parseMarkdown(this.currentRolePreviewMarkdown()),
+                  blocks: parseMarkdown(this.currentRolePreviewMarkdown(), { allowReplyCards: false }),
                   palette: this.palette,
                   language: this.lang(),
                   textSizeIndex: this.store.textSizeIndex,
@@ -1932,6 +1971,9 @@ export struct BotSettingsPage {
             .height(30)
             .borderRadius(15)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang()).close)
             .onClick((): void => { if (!this.savingMemory) this.addMemoryOpen = false; });
           }
           .width('100%')
@@ -2996,34 +3038,36 @@ export struct BotSettingsPage {
 
       // Collaboration & Private mode card
       Column({ space: 0 }) {
-        Row({ space: 10 }) {
-          Column({ space: 2 }) {
-            Text(botV2Strings(this.lang()).acceptHandoffsLabel)
-              .id(this.rowAnchor('others'))
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink);
-            Text(botV2Strings(this.lang()).acceptHandoffsBody)
-              .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
+        if (!this.currentCollab().isPrivate) {
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text(botV2Strings(this.lang()).acceptHandoffsLabel)
+                .id(this.rowAnchor('others'))
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink);
+              Text(botV2Strings(this.lang()).acceptHandoffsBody)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            .opacity(this.online() ? 1 : 0.45);
+            HostSwitch({
+              on: this.currentCollab().acceptHandoffs,
+              usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('collab-accept')),
+              palette: this.palette,
+              language: this.lang(),
+              current: (): boolean => this.currentCollab().acceptHandoffs,
+              change: async (v: boolean): Promise<void> => {
+                await this.updateCollab(v, undefined, undefined, 'collab-accept');
+              },
+            });
           }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-          .opacity(this.online() ? 1 : 0.45);
-          HostSwitch({
-            on: this.currentCollab().acceptHandoffs,
-            usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('collab-accept')),
-            palette: this.palette,
-            language: this.lang(),
-            current: (): boolean => this.currentCollab().acceptHandoffs,
-            change: async (v: boolean): Promise<void> => {
-              await this.updateCollab(v, undefined, undefined, 'collab-accept');
-            },
-          });
-        }
-        .width('100%')
-        .padding(14);
+          .width('100%')
+          .padding(14);
 
-        Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+          Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+        }
 
         Row({ space: 10 }) {
           Column({ space: 2 }) {
@@ -3049,6 +3093,7 @@ export struct BotSettingsPage {
             },
           });
         }
+        .id(this.currentCollab().isPrivate ? this.rowAnchor('others') : '')
         .width('100%')
         .padding(14);
 
@@ -3065,12 +3110,10 @@ export struct BotSettingsPage {
           .alignItems(VerticalAlign.Top);
         }
 
-        if (this.peerBots().length > 0) {
+        if (this.currentCollab().isPrivate && this.peerBots().length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
           Column({ space: 8 }) {
-            Text(this.currentCollab().isPrivate
-              ? botV2Strings(this.lang()).collabAllowExceptions
-              : botV2Strings(this.lang()).collabBlockExceptions)
+            Text(botV2Strings(this.lang()).collabAllowExceptions)
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
               .width('100%');
@@ -3545,7 +3588,7 @@ export struct BotSettingsPage {
           isDark: this.isDark,
           onDismiss: (): void => { this.avatarPickerOpen = false; },
           onPickAvatar: (avatar: BotAvatar): void => {
-            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
+            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.crop?.x ?? ''}:${avatar.crop?.y ?? ''}:${avatar.crop?.scale ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
             void this.queueBotPatch(`avatar:${avatarKey}`, (): BotChanges => ({ avatar }));
           },
           onPhotoUploaded: (): void => {},

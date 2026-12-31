@@ -17,14 +17,20 @@
   /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-pins", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline",
-      "overview",
-      "inbox",
-      "inbox-sheet",
-      "inbox-pick",
-      "inbox-handoff", "remote-desktop",
+      "home", "home-pins", "home-tree", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps",
+      "home-offline", "home-commands",
+      "overview", "remote-desktop",
     ]
-    static var isOn: Bool { page.map { modes.contains($0) } ?? false || NewSessionGallery.isOn }
+    private static let inboxModes: Set<String> = [
+      "inbox", "inbox-empty", "inbox-read", "inbox-sent", "inbox-todo", "inbox-fail", "inbox-bot",
+      "inbox-sheet", "inbox-pick", "inbox-handoff", "inbox-library", "inbox-routines",
+      "overview-v2", "overview-v2-away", "overview-v2-flow", "overview-v2-fork", "overview-v2-wait",
+      "overview-v2-cut", "overview-v2-pick", "overview-v2-persist",
+    ]
+    static var isOn: Bool {
+      NewSessionGallery.isOn
+        || (page.map { modes.contains($0) || inboxModes.contains($0) } ?? false)
+    }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
     private static var overviewOnly: Bool { page == "overview" }
     /// Only the command waits, for the bar with one request.
@@ -35,6 +41,8 @@
     private static var botsOnly: Bool { page == "home-bots" }
     /// Global, per-computer, and in-project pins across three computers (one offline).
     private static var pinsOnly: Bool { page == "home-pins" }
+    /// Sessions with folded, auto-expanded running/waiting, and 2-level nested child sub-sessions.
+    private static var treeOnly: Bool { page == "home-tree" }
     /// Lists that cannot be read, on computers that are connected.
     private static var gaps: Bool { page == "home-gaps" }
     /// Optional primary host display name override for screenshot verification (e.g. `m5-max.local`).
@@ -64,6 +72,22 @@
       }
       if detailOverride == "host", let hostId = app.hostFilter ?? app.hosts.first?.id {
         app.open(.host(hostId))
+      } else if detailOverride == "project", let hostId = app.hostFilter ?? app.hosts.first?.id {
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host(hostId)?.loaded == true { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.project(hostId: hostId, path: tracker))
+        }
+      } else if detailOverride == "sessions", let hostId = app.hostFilter ?? app.hosts.first?.id {
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host(hostId)?.loaded == true { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.hostSessions(hostId, filter: .all))
+        }
       }
       if let targetId = openPinSession {
         Task { @MainActor in
@@ -89,7 +113,20 @@
           }
         }
       }
+      if let page, inboxModes.contains(page) {
+        // yuyu: A fresh simulator has no network onboarding state. Only these fixture
+        // channels need to publish their lists before a gallery can open a detail.
+        app.allHosts.forEach { $0.start() }
+        stageInbox(app)
+        return
+      }
       switch page {
+      case "home-commands":
+        UserDefaults.standard.register(defaults: [SubagentList.showFinishedKey: true])
+        app.folds.setMany([
+          (homeHostFoldKey("home-mac"), true),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/官网"), true),
+        ])
       case "home-new", "home-cards":
         app.folds.setMany([
           (homeHostFoldKey("home-mac"), true), (homeHostFoldKey("home-studio"), true),
@@ -101,35 +138,8 @@
           (homeProjectFoldKey(hostId: "home-studio", projectPath: "/客服知识库"), false),
           (homeProjectFoldKey(hostId: "home-studio", projectPath: "/产品文档"), false),
         ])
-      case "inbox":
-        app.open(.overview)
-        seedDoneRecords(in: app)
-      case "inbox-sheet":
-        Task { @MainActor in
-          for _ in 0..<120 {
-            if !app.requests.items(in: app).isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(100))
-          }
-          app.openNeeds()
-        }
-      case "inbox-pick":
-        app.open(.overview)
-        Task { @MainActor in
-          for _ in 0..<120 {
-            if app.agentInbox.item(hostId: "gallery-macbook", itemId: "msg-pick") != nil { break }
-            try? await Task.sleep(for: .milliseconds(100))
-          }
-          app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-pick")))
-        }
-      case "inbox-handoff":
-        app.open(.overview)
-        Task { @MainActor in
-          for _ in 0..<120 {
-            if app.agentInbox.item(hostId: "gallery-macbook", itemId: "msg-handoff") != nil { break }
-            try? await Task.sleep(for: .milliseconds(100))
-          }
-          app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-handoff")))
-        }
+      case "overview":
+        app.showOverview()
       case "remote-desktop":
         Task { @MainActor in
           try? await Task.sleep(for: .seconds(1))
@@ -140,11 +150,170 @@
       }
     }
 
+    @MainActor private static func stageInbox(_ app: AppModel) {
+      switch page {
+      case "inbox", "inbox-empty":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+      case "overview-v2":
+        app.section = .inbox
+        app.overviewStore.side = .overview
+        app.overviewStore.kind = .all
+        app.overviewStore.exitEditMode()
+      case "overview-v2-persist":
+        app.section = .inbox
+        app.overviewStore.kind = .all
+        app.overviewStore.exitEditMode()
+      case "overview-v2-away":
+        app.section = .inbox
+        app.overviewStore.side = .overview
+        app.overviewStore.kind = .all
+        app.overviewStore.exitEditMode()
+        let nowMs = Date.now.timeIntervalSince1970 * 1000
+        app.overviewStore.seedAwayForGallery(durationMs: 2 * 3_600_000 + 14 * 60_000, sinceMs: nowMs - 3 * 3_600_000)
+      case "overview-v2-flow":
+        app.section = .inbox
+        app.overviewStore.side = .overview
+        app.overviewStore.kind = .workflow
+        app.overviewStore.exitEditMode()
+      case "overview-v2-fork":
+        app.section = .inbox
+        app.overviewStore.side = .overview
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host("gallery-macbook")?.tasks["t-multi-surface"] != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.overviewDetail(.workflow(hostId: "gallery-macbook", taskId: "t-multi-surface")))
+        }
+      case "overview-v2-wait":
+        app.section = .inbox
+        app.overviewStore.side = .overview
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host("gallery-macbook")?.summary("g-command") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.overviewDetail(.session(hostId: "gallery-macbook", sessionId: "g-command")))
+        }
+      case "overview-v2-cut":
+        app.section = .inbox
+        app.overviewStore.side = .overview
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host("gallery-macbook")?.summary("g-interrupted") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.overviewDetail(.session(hostId: "gallery-macbook", sessionId: "g-interrupted")))
+        }
+      case "overview-v2-pick":
+        app.section = .inbox
+        app.overviewStore.side = .overview
+        app.overviewStore.kind = .all
+        app.overviewStore.enterEditMode()
+        app.overviewStore.selectedIds = ["session:gallery-macbook/g-destructive", "session:gallery-macbook/g-command"]
+      case "inbox-library":
+        app.section = .library
+      case "inbox-routines":
+        app.section = .library
+        app.paths[.home] = [.routines(hostId: nil)]
+      case "inbox-sheet":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if !app.requests.items(in: app).isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.openNeeds()
+        }
+      case "inbox-read":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+        Task { @MainActor in
+          let sender = AgentInboxSender(kind: .session, id: "g-ready")
+          for _ in 0..<120 {
+            if app.agentInbox.senderThread(hostId: "gallery-macbook", sender: sender) != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.sender(hostId: "gallery-macbook", sender: sender)))
+        }
+      case "inbox-sent":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+        Task { @MainActor in
+          let sender = AgentInboxSender(kind: .session, id: "g-ready")
+          for _ in 0..<120 {
+            if app.agentInbox.senderThread(hostId: "gallery-macbook", sender: sender) != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.agentInbox.seedSentReplyForGallery(
+            hostId: "gallery-macbook", sender: sender, text: "Merge it",
+            at: Date.now.timeIntervalSince1970 * 1000)
+          app.open(.inboxDetail(.sender(hostId: "gallery-macbook", sender: sender)))
+        }
+      case "inbox-todo":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+        Task { @MainActor in
+          let sender = AgentInboxSender(kind: .routine, id: "r-deps")
+          for _ in 0..<120 {
+            if app.agentInbox.senderThread(hostId: "gallery-box", sender: sender) != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.sender(hostId: "gallery-box", sender: sender)))
+        }
+      case "inbox-fail":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+        Task { @MainActor in
+          let sender = AgentInboxSender(kind: .routine, id: "r-sweep")
+          for _ in 0..<120 {
+            if app.agentInbox.senderThread(hostId: "gallery-macbook", sender: sender) != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.sender(hostId: "gallery-macbook", sender: sender)))
+        }
+      case "inbox-bot":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host("gallery-macbook")?.bot("b-scout") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.bot(BotRef(hostId: "gallery-macbook", botId: "b-scout")))
+        }
+      case "inbox-pick":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.agentInbox.item(hostId: "gallery-macbook", itemId: "msg-pick") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-pick")))
+        }
+      case "inbox-handoff":
+        app.section = .inbox
+        app.overviewStore.side = .inbox
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.agentInbox.item(hostId: "gallery-macbook", itemId: "msg-handoff") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-handoff")))
+        }
+      default: break
+      }
+    }
+
     static func hosts() -> [HostModel] {
       if NewSessionGallery.isOn { return NewSessionGallery.hosts() }
       if page == "home-offline" { return awayHosts() }
       if pinsOnly { return pinHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
+      if page == "home-commands" { return [homeHost(mac: true, now: now)] }
       if page == "home-new" || page == "home-cards" {
         return [homeHost(mac: true, now: now), homeHost(mac: false, now: now)]
       }
@@ -156,19 +325,99 @@
         ? overviewSessions
         : botsOnly
           ? botSessions
-          : macSessions + [botWork] + working(grid: "Paginate GET /notes", sync: "Benchmark the batch writer")
+          : treeOnly
+            ? treeSessions
+            : macSessions + [botWork] + working(grid: "Paginate GET /notes", sync: "Benchmark the batch writer")
+      let emptyInbox = page == "inbox-empty"
       let macList =
-        readyOnly
+        (readyOnly || emptyInbox)
         ? macAll.filter { $0.entry == nil }
         : oneOnly ? macAll.filter { $0.entry == nil || $0.id == "g-command" } : macAll
       let boxList =
-        overviewOnly ? [] : (oneOnly || readyOnly) ? boxSessions.filter { $0.entry == nil } : boxSessions
-      mac["sessions.list"] = .array(macList.map { $0.summary(now) })
+        overviewOnly
+        ? [] : (oneOnly || readyOnly || emptyInbox) ? boxSessions.filter { $0.entry == nil } : boxSessions
+      let isOverviewV2 = page?.hasPrefix("overview-v2") == true
+      var macSessionValues = macList.map { $0.summary(now) }
+      if isOverviewV2 {
+        macSessionValues.append(overviewV2InterruptedSession(now))
+      }
+      mac["sessions.list"] = .array(macSessionValues)
       box["sessions.list"] = .array(boxList.map { $0.summary(now) })
-      mac["tasks.list"] = (oneOnly || readyOnly) ? [] : .array([.object(taskSummary(now))])
-      let runWaits = !overviewOnly && !oneOnly && !readyOnly
-      mac["routines.list"] = ["routines": runWaits ? [sweepRoutine(now)] : [], "problem": nil]
-      box["routines.list"] = ["routines": [], "problem": nil]
+      if isOverviewV2 {
+        mac["tasks.list"] = .array([
+          .object(overviewV2MultiSurfaceSummary(now)),
+          .object(overviewV2SendBackSummary(now)),
+        ])
+        let multiView = overviewV2MultiSurfaceView(now)
+        mac["tasks.get#t-multi-surface"] = multiView
+        mac["tasks.get#t-onboarding-flow"] = overviewV2SendBackView(now)
+        var cancelledView = multiView
+        if case .object(var obj) = cancelledView {
+          obj["status"] = "cancelled"
+          obj["running"] = false
+          obj["needsYou"] = false
+          cancelledView = .object(obj)
+        }
+        var reviewedView = multiView
+        if case .object(var obj) = reviewedView {
+          obj["needsYou"] = false
+          obj["needs"] = []
+          if case .array(var steps)? = obj["steps"] {
+            steps = steps.map { item in
+              guard case .object(var s) = item, s["id"] == "web" else { return item }
+              s["state"] = "done"
+              return .object(s)
+            }
+            obj["steps"] = .array(steps)
+          }
+          if case .array(var rounds)? = obj["rounds"] {
+            rounds = rounds.map { item in
+              guard case .object(var r) = item, r["id"] == "r-ms-web" else { return item }
+              r["state"] = "done"
+              return .object(r)
+            }
+            obj["rounds"] = .array(rounds)
+          }
+          reviewedView = .object(obj)
+        }
+        let reviewDocMarkdown = """
+          # Web checkout mockup
+
+          Inline coupon row sits right above the order total so shoppers can combine up to two eligible coupons; incompatible offers dim automatically with a short reason.
+
+          ## Refund behavior
+
+          Partial refunds allocate coupon discounts proportionally across line items.
+          """
+        let reviewDocBytes = Data(reviewDocMarkdown.utf8)
+        mac["artifacts.read"] = [
+          "title": "Web checkout mockup", "version": 1, "html": "",
+          "files": [["path": "document.md", "size": .int(reviewDocBytes.count), "type": "text/markdown"]],
+          "type": ["name": "document", "format": 1],
+        ]
+        mac["artifacts.file"] = ["bytes": .string(reviewDocBytes.base64EncodedString())]
+        mac["artifacts.comments"] = []
+        mac["artifacts.watch"] = .null
+        mac["artifacts.unwatch"] = .null
+        mac["tasks.cancel"] = cancelledView
+        mac["tasks.update"] = multiView
+        mac["tasks.review"] = reviewedView
+        mac["tasks.answer"] = reviewedView
+        mac["tasks.note"] = multiView
+        mac["sessions.cancel"] = .null
+      } else {
+        mac["tasks.list"] = (oneOnly || readyOnly || emptyInbox) ? [] : .array([.object(taskSummary(now))])
+      }
+      let runWaits = !overviewOnly && !oneOnly && !readyOnly && !emptyInbox && !treeOnly
+      if page == "inbox-library" {
+        let demoRoutines = RoutinesGallery.demo()
+        mac["routines.list"] = ["routines": librarySampleRoutines(now), "problem": nil]
+        box["routines.list"] = ["routines": [], "problem": nil]
+        _ = demoRoutines
+      } else {
+        mac["routines.list"] = ["routines": runWaits ? [sweepRoutine(now)] : [], "problem": nil]
+        box["routines.list"] = ["routines": [], "problem": nil]
+      }
       if runWaits { mac["sessions.requests#\(sweep.id)"] = sweep.requests(now) }
       for method in answerMethods {
         mac[method] = .null
@@ -181,16 +430,38 @@
         box["projects.noProject"] = ["pinnedAt": nil, "sessionSort": "activity", "sessionOrder": []]
         mac["projects.move"] = .null
         box["projects.move"] = .null
-        mac["bots.list"] = bots(now)
+        if treeOnly, case .object(let botPayload) = bots(now), case .array(let allBots)? = botPayload["bots"],
+          let firstBot = allBots.first
+        {
+          mac["bots.list"] = ["bots": .array([firstBot]), "requests": [], "channels": []]
+        } else {
+          mac["bots.list"] = bots(now)
+        }
       }
       box["tasks.list"] = []
       mac["tasks.get#\(taskId)"] = taskView(now)
       mac["git.pullRequest"] = readyPullRequest(now)
       mac["artifacts.list"] = [readyArtifact(now)]
-      mac["agentInbox.list"] = galleryAgentInbox(now, host: "mac")
-      box["agentInbox.list"] = galleryAgentInbox(now, host: "box")
+      mac["agentInbox.list"] = emptyInbox ? ["items": [], "muted": []] : galleryAgentInbox(now, host: "mac")
+      box["agentInbox.list"] = emptyInbox ? ["items": [], "muted": []] : galleryAgentInbox(now, host: "box")
       mac["agentInbox.markAllRead"] = ["count": 3]
       box["agentInbox.markAllRead"] = ["count": 1]
+      mac["agentInbox.answer"] = [
+        "id": "msg-answered", "sessionId": "g-ready", "kind": "report", "title": "Answered", "taskTitle": "Answered",
+        "createdAt": .double(now), "updatedAt": .double(now), "unread": false, "status": "done",
+      ]
+      box["agentInbox.answer"] = [
+        "id": "msg-routine-todo", "sessionId": "g-box-deps", "routineId": "r-deps",
+        "sender": ["kind": "routine", "id": "r-deps"], "kind": "hand_off",
+        "title": "Rotate the staging API token", "taskTitle": "Dependency audit",
+        "createdAt": .double(now - 35 * 60_000), "updatedAt": .double(now), "unread": false, "status": "done",
+      ]
+      mac["agentInbox.mute"] = ["muted": []]
+      box["agentInbox.mute"] = ["muted": []]
+      mac["agentInbox.removeSender"] = ["removedIds": [], "undoUntil": .double(now + 10_000)]
+      box["agentInbox.removeSender"] = ["removedIds": [], "undoUntil": .double(now + 10_000)]
+      mac["agentInbox.restoreSender"] = ["items": []]
+      box["agentInbox.restoreSender"] = ["items": []]
       for session in macList {
         mac["sessions.requests#\(session.id)"] = session.requests(now)
         mac["sessions.outputs#\(session.id)"] = session.outputs(now)
@@ -202,12 +473,26 @@
       if gaps, case .array(let projects)? = box["projects.list"] {
         box["projects.list"] = .array(projects + [["path": "/srv/unnamed"]])
       }
+      let batchFail = UserDefaults.standard.bool(forKey: "KettuGalleryBatchFail")
+      if page == "inbox-bot" {
+        // yuyu: The avatar list has no main chat. Reuse Scout's sample conversation.
+        mac.merge(BotsGallery.studio) { _, reply in reply }
+        for method in ["sessions.watch", "sessions.unwatch", "sessions.markRead"] { mac[method] = .null }
+      }
       let macChannel = FixtureChannel(answers: mac, offline: false)
+      let effectiveMac: any HostChannel
+      if gaps {
+        effectiveMac = BrokenListChannel(macChannel, breaks: "sessions.list")
+      } else if batchFail {
+        effectiveMac = BrokenListChannel(macChannel, breaks: "tasks.cancel")
+      } else {
+        effectiveMac = macChannel
+      }
       let macbook = HostModel(
         info: HostInfo(
           id: "gallery-macbook", name: hostNameOverride ?? "MacBook Pro", kind: .laptop, system: "macOS",
           version: "0.2.4"),
-        channel: gaps ? BrokenListChannel(macChannel, breaks: "sessions.list") : macChannel)
+        channel: effectiveMac)
       if overviewOnly { return [macbook] }
       let boxChannel = FixtureChannel(answers: box, offline: false)
       return [
@@ -319,6 +604,7 @@
             [
               "kind": "agent", "id": "a-1", "at": .double(now - 120_000),
               "markdown": "Three highlights are ready for v2.3: three-tier pricing, faster search, and upload fixes.",
+              "attachments": [], "streaming": false,
             ],
           ],
           "seq": 2,
@@ -525,7 +811,7 @@
         mainSessionId: chats.first?.sessionId, defaultChatId: chats.first?.id, chats: chats,
         createdAt: now - 7 * 86_400_000, updatedAt: now, status: mac ? .running : .idle,
         activeCount: mac ? (cards ? 8 : 2) : 0, lastActivityAt: chats.first?.updatedAt)
-      let paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
+      var paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
       if mac {
         sessions += [
           Session(
@@ -543,7 +829,11 @@
         sessions += macSessions.filter { $0.id == "g-command" || $0.id == "g-question" }
       }
       var bots = [bot]
-      if cards {
+      if page == "home-commands" {
+        paths = [paths[0]]
+        sessions = commandSessions(path: paths[0], now: now)
+        bots = []
+      } else if cards {
         if mac {
           sessions += cardSessions(home: info.id, bot: bot, path: paths[0])
         } else {
@@ -580,7 +870,7 @@
       withNewChat.chats = chats + [BotChat(id: "new", kind: .user, createdAt: now, updatedAt: now)]
       answers["bots.newChat"] = try? JSONValue(encoding: BotNewChatResult(chatId: "new", bot: withNewChat))
       answers["tasks.list"] = []
-      if cards && mac {
+      if mac && (cards || page == "home-commands") {
         answers["tasks.list"] = .array([.object(taskSummary(now))])
         answers["tasks.get#\(taskId)"] = taskView(now)
       }
@@ -595,6 +885,31 @@
         ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example", region: nil)
       return HostModel(
         info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
+    }
+
+    /// -KettuGallery home-commands: two long commands, an idle row and a workflow with inline progress.
+    private static func commandSessions(path: String, now: Double) -> [Session] {
+      let command = """
+        cd 'Demo && Samples' && cd web; npm run test -- --reporter=verbose
+          --coverage --include=src/components/navigation --include=src/components/settings
+        """
+      let activity: JSONValue = [
+        "entryId": "shell", "toolKind": "execute", "title": "Shell", "detail": .string(command),
+        "startedAt": .double(now - 5_000),
+      ]
+      let plan: JSONValue = ["done": 1, "total": 6, "current": ["index": 1, "text": "Run tests"]]
+      var rows = [
+        Session(id: "group", title: "检查导航栏", project: path, minutes: 1, running: true, plan: plan, activity: activity),
+        Session(id: "solo", title: "检查设置页", project: path, minutes: 2, running: true, plan: plan, activity: activity),
+        Session(id: "idle", title: "整理测试结果", project: path, minutes: 10, seen: true),
+      ]
+      for i in 1...5 {
+        rows.append(
+          Session(
+            id: "agent-\(i)", title: "测试 \(i)", project: path, parent: i <= 4 ? "group" : "idle",
+            minutes: 3, running: i <= 4, seen: true, isSubagent: true))
+      }
+      return rows
     }
 
     /// -KettuGallery home-cards: a large active Bot, an idle one, all three chats of a small
@@ -709,6 +1024,8 @@
       var seen = false
       /// The running turn's plan, as the summary carries it.
       var plan: JSONValue = .null
+      var activity: JSONValue = .null
+      var isSubagent = false
       /// The Bot it works for, or the Bot whose chat it is.
       var bot: JSONValue?
       var entry: JSONValue?
@@ -764,13 +1081,13 @@
           "scratch": .bool(project == nil), "title": .string(title),
           "status": status, "attention": attention, "permissionCount": waits ? 1 : 0,
           "createdAt": .double(at - 600_000), "updatedAt": .double(at),
-          "parentId": parent.map(JSONValue.string) ?? .null, "origin": .string(origin),
+          "parentId": parent.map(JSONValue.string) ?? .null, "origin": isSubagent ? "subagent" : .string(origin),
           "bot": bot ?? .null, "routine": nil, "task": nil,
           "description": nil, "missing": false, "branch": branch.map(JSONValue.string) ?? .null, "pr": pullRequest,
           "prs": pulls, "cache": nil, "model": nil, "pinnedAt": pinned ? .double(at - 86_400_000) : .null,
           "pinScope": pinned ? (pinScope.map(JSONValue.string) ?? .null) : .null,
           "archivedAt": nil, "acpSessionId": nil, "plan": plan,
-          "turnStartedAt": run == .asks || run == .running ? .double(turnStarted(now)) : .null, "activity": nil,
+          "turnStartedAt": run == .asks || run == .running ? .double(turnStarted(now)) : .null, "activity": activity,
           "phase": nil, "lastTurn": lastTurn,
         ]
       }
@@ -936,6 +1253,51 @@
           minutes: 5),
         Session(
           id: "g-changelog", title: "Draft the changelog entry", project: tracker, parent: "g-ready", minutes: 4),
+      ]
+    }
+
+    private static var treeSessions: [Session] {
+      [
+        // Pinned session with a running child sub-session (auto-expanded under top-level Pinned).
+        Session(
+          id: "t-pin-parent", title: "Release checklist v0.2", agent: "claude-code", project: tracker,
+          branch: "release/0.2", pinned: true, pinScope: "global", minutes: 8, seen: true),
+        Session(
+          id: "t-pin-child", title: "Verify TestFlight archive notes", agent: "codex", project: tracker,
+          parent: "t-pin-parent", minutes: 2, running: true),
+        // Project session with 2-level nested child sessions (auto-expanded because one runs & one waits).
+        Session(
+          id: "t-active-parent", title: "Refactor sync & offline cache", agent: "claude-code", project: tracker,
+          branch: "feat/sync-v2", minutes: 14, seen: true),
+        Session(
+          id: "t-active-c1", title: "Audit relay reconnect backoff", agent: "codex", project: tracker,
+          parent: "t-active-parent", minutes: 3, running: true),
+        Session(
+          id: "t-active-gc1", title: "Check jitter bounds on standby", agent: "gemini", project: tracker,
+          parent: "t-active-c1", minutes: 1, seen: true),
+        Session(
+          id: "t-active-c2", title: "Run migration smoke tests", agent: "claude-code", project: tracker,
+          parent: "t-active-parent", minutes: 2,
+          entry: [
+            "kind": "tool", "id": "t-tree-cmd", "title": "Run swift test --filter SyncCache", "toolKind": "execute",
+            "status": "pending", "content": [], "locations": [],
+            "permission": ["requestId": "r-tree-cmd", "options": permissionOptions, "risk": "safe"],
+            "permissionResult": nil, "rawInput": "swift test --filter SyncCache",
+          ]),
+        // Project session with 2 finished child sessions (folded by default, showing inline count toggle).
+        Session(
+          id: "t-folded-parent", title: "JSON flag for habits report", agent: "claude-code", project: tracker,
+          branch: "feat/report-json", pr: 214, minutes: 35, seen: true),
+        Session(
+          id: "t-folded-c1", title: "Review CLI flag edge cases", agent: "codex", project: tracker,
+          parent: "t-folded-parent", minutes: 28, seen: true),
+        Session(
+          id: "t-folded-c2", title: "Draft changelog entry", agent: "claude-code", project: tracker,
+          parent: "t-folded-parent", minutes: 22, seen: true),
+        // Plain session without children (should show no toggle).
+        Session(
+          id: "t-plain", title: "Fix dark mode hairline contrast", agent: "gemini", project: tracker,
+          minutes: 51, seen: true),
       ]
     }
 
@@ -1244,6 +1606,12 @@
     private static let taskId = "t-export-shortcut"
 
     private static var stepNames: [(String, String)] {
+      if page == "home-commands" {
+        return [
+          ("spec", "定方案"), ("design", "检查不同屏幕尺寸下导航栏和菜单的布局"), ("build", "写代码"),
+          ("review", "检查代码"), ("test", "写测试"),
+        ]
+      }
       if page == "home-cards" {
         return [
           ("spec", "定方案"), ("design", "设计界面"), ("build", "写代码"), ("review", "检查代码"), ("test", "写测试"), ("ship", "合并"),
@@ -1255,24 +1623,26 @@
       ]
     }
 
-    /// Spec ran from 22 to 16 minutes ago, Design from 16 until it handed in 8 minutes ago.
+    /// Design is still working in home-commands. Other samples have a review waiting.
     private static func taskSummary(_ now: Double) -> JSONObject {
       let at = now - 8 * 60_000
+      let designing = page == "home-commands"
       let times: [(Double, Double)] = [(now - 22 * 60_000, now - 16 * 60_000), (now - 16 * 60_000, at)]
       let steps: [JSONValue] = stepNames.enumerated().map { index, step in
         [
           "id": .string(step.0), "name": .string(step.1),
-          "state": .string(index == 0 ? "done" : index == 1 ? "needs_you" : "not_reached"),
+          "state": .string(index == 0 ? "done" : index == 1 ? (designing ? "running" : "needs_you") : "not_reached"),
           "rounds": .int(index < 2 ? 1 : 0), "agentId": index < 2 ? "claude-code" : nil,
           "sessionId": index < 2 ? .string("g-step-\(step.0)") : nil,
-          "startedAt": index < 2 ? .double(times[index].0) : nil, "endedAt": index < 2 ? .double(times[index].1) : nil,
+          "startedAt": index < 2 ? .double(times[index].0) : nil,
+          "endedAt": index == 0 || (index == 1 && !designing) ? .double(times[index].1) : nil,
         ]
       }
       return [
-        "id": .string(taskId), "projectPath": .string(page == "home-cards" ? "/官网" : tracker),
-        "title": page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
+        "id": .string(taskId), "projectPath": .string(page == "home-cards" || designing ? "/官网" : tracker),
+        "title": designing ? "调整导航栏布局" : page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
         "workflowId": "feature-development", "workflowName": "Feature development", "status": "running",
-        "end": nil, "steps": .array(steps), "at": 2, "needsYou": true, "error": false, "running": true,
+        "end": nil, "steps": .array(steps), "at": 2, "needsYou": .bool(!designing), "error": false, "running": true,
         "branch": "kettu/export-shortcut", "worktreePath": nil, "agents": ["claude-code"], "pinnedAt": nil,
         "archivedAt": nil, "unread": false, "createdAt": .double(at - 3_600_000), "updatedAt": .double(at),
       ]
@@ -1280,6 +1650,7 @@
 
     private static func taskView(_ now: Double) -> JSONValue {
       let at = now - 8 * 60_000
+      let designing = page == "home-commands"
       var view = taskSummary(now)
       view["text"] = "Add an export shortcut to the habit list."
       view["pace"] = "balanced"
@@ -1303,22 +1674,491 @@
       view["notes"] = []
       view["rounds"] = [
         [
-          "id": "r-design", "stepId": "design", "n": 1, "state": "reviewing",
+          "id": "r-design", "stepId": "design", "n": 1, "state": designing ? "working" : "reviewing",
           "by": ["agentId": "claude-code", "model": "opus", "effort": nil], "pickedBy": ["kind": "first"],
           "reason": nil, "sessionId": "g-step-design", "branch": "kettu/export-shortcut",
-          "queuedAt": .double(now - 16 * 60_000), "startedAt": .double(now - 16 * 60_000), "endedAt": .double(at),
-          "outcome": "Done", "note": nil,
-          "document": ["artifactId": "art_gallery", "version": 1, "title": "Export shortcut design"], "sentBack": nil,
+          "queuedAt": .double(now - 16 * 60_000), "startedAt": .double(now - 16 * 60_000),
+          "endedAt": designing ? nil : .double(at),
+          "outcome": designing ? nil : "Done", "note": nil,
+          "document": designing ? nil : ["artifactId": "art_gallery", "version": 1, "title": "Export shortcut design"],
+          "sentBack": nil,
           "stuck": nil, "asking": false, "merge": nil,
         ]
       ]
       view["waiting"] = []
       view["arrows"] = []
-      view["needs"] = [["kind": "review", "stepId": "design", "roundId": "r-design"]]
+      view["needs"] = designing ? [] : [["kind": "review", "stepId": "design", "roundId": "r-design"]]
       return .object(view)
     }
 
+    private static func overviewV2InterruptedSession(_ now: Double) -> JSONValue {
+      [
+        "id": "g-interrupted",
+        "agentId": "codex",
+        "projectPath": .string(tracker),
+        "scratch": false,
+        "title": "Merge guest cart on sign-in",
+        "status": "ready",
+        "attention": "none",
+        "permissionCount": 0,
+        "createdAt": .double(now - 3 * 3_600_000),
+        "updatedAt": .double(now - 2 * 3_600_000),
+        "parentId": nil,
+        "origin": "user",
+        "description": "Merge items added before sign-in into the signed-in cart.",
+        "missing": false,
+        "branch": "feat/cart-merge",
+        "pinnedAt": nil,
+        "archivedAt": nil,
+        "interrupted": [:],
+      ]
+    }
+
+    private static func overviewV2MultiSurfaceSummary(_ now: Double) -> JSONObject {
+      [
+        "id": "t-multi-surface",
+        "projectPath": .string(tracker),
+        "title": "Coupon stacking rules",
+        "workflowId": "wf-multi-surface",
+        "workflowName": "Multi-surface",
+        "workflowShortName": "Multi-surface",
+        "status": "running",
+        "end": nil,
+        "at": 5,
+        "needsYou": true,
+        "needKinds": ["review"],
+        "error": false,
+        "running": true,
+        "branch": "kettu/coupon-stacking",
+        "worktreePath": nil,
+        "agents": ["claude-code", "codex"],
+        "pinnedAt": nil,
+        "archivedAt": nil,
+        "unread": false,
+        "createdAt": .double(now - 37 * 60_000),
+        "updatedAt": .double(now - 5 * 60_000),
+        "sendBackLimit": 3,
+        "steps": [
+          [
+            "id": "rule", "name": "Rules", "displayName": "Rules", "mode": "review", "state": "done", "rounds": 1,
+            "agentId": "claude-code", "sessionId": "g-ms-rule",
+            "startedAt": .double(now - 37 * 60_000), "endedAt": .double(now - 25 * 60_000),
+          ],
+          [
+            "id": "api", "name": "Backend", "displayName": "Backend", "mode": "auto", "state": "done", "rounds": 1,
+            "agentId": "codex", "sessionId": "g-ms-api",
+            "startedAt": .double(now - 25 * 60_000), "endedAt": .double(now - 9 * 60_000),
+          ],
+          [
+            "id": "web", "name": "Web", "displayName": "Web", "mode": "review", "state": "needs_you", "rounds": 1,
+            "agentId": "claude-code", "sessionId": "g-ms-web",
+            "startedAt": .double(now - 25 * 60_000), "endedAt": nil,
+          ],
+          [
+            "id": "app", "name": "Mobile", "displayName": "Mobile", "mode": "auto", "state": "running", "rounds": 1,
+            "agentId": "claude-code", "sessionId": "g-ms-app",
+            "startedAt": .double(now - 8 * 60_000), "endedAt": nil,
+          ],
+          [
+            "id": "load", "name": "Load test", "displayName": "Load test", "mode": "auto", "state": "running",
+            "rounds": 1, "agentId": "codex", "sessionId": "g-ms-load",
+            "startedAt": .double(now - 3 * 60_000), "endedAt": nil,
+          ],
+          ["id": "join", "name": "Integration", "displayName": "Integration", "state": "not_reached", "rounds": 0],
+          ["id": "check", "name": "Review", "displayName": "Review", "state": "not_reached", "rounds": 0],
+          ["id": "ship", "name": "Ship", "displayName": "Ship", "state": "not_reached", "rounds": 0],
+        ],
+        "edges": [
+          ["from": "rule", "outcome": "Done", "to": ["api", "web", "app"], "back": false, "taken": 1],
+          ["from": "api", "outcome": "Done", "to": ["load"], "back": false, "taken": 1],
+          ["from": "web", "outcome": "Done", "to": ["join"], "back": false, "taken": 0],
+          ["from": "app", "outcome": "Done", "to": ["join"], "back": false, "taken": 0],
+          ["from": "load", "outcome": "Fast enough", "to": ["join"], "back": false, "taken": 0],
+          ["from": "load", "outcome": "Too slow", "to": ["api"], "back": true, "taken": 0, "limit": 3],
+          ["from": "join", "outcome": "Pass", "to": ["check"], "back": false, "taken": 0],
+          ["from": "join", "outcome": "Mismatch", "to": ["rule"], "back": true, "taken": 0, "limit": 3],
+          ["from": "check", "outcome": "Approve", "to": ["ship"], "back": false, "taken": 0],
+          ["from": "check", "outcome": "Changes", "to": ["join"], "back": true, "taken": 0, "limit": 3],
+          ["from": "ship", "outcome": "Merged", "to": [], "end": "done", "back": false, "taken": 0],
+        ],
+      ]
+    }
+
+    private static func overviewV2MultiSurfaceView(_ now: Double) -> JSONValue {
+      var view = overviewV2MultiSurfaceSummary(now)
+      view["text"] = "Allow combining two coupons on one order while keeping refunds accurate."
+      view["workflow"] = [
+        "format": 1, "name": "Multi-surface", "description": "Parallel backend, web, and mobile delivery.",
+        "locales": [:], "sendBackLimit": 3,
+        "steps": [
+          [
+            "id": "rule", "name": "Rules", "prompt": "Define rules.", "by": "agent", "handIn": "document",
+            "outcomes": [["name": "Done", "to": ["api", "web", "app"], "end": nil, "limit": nil]],
+            "youReview": true, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "api", "name": "Backend", "prompt": "Build API.", "by": "agent", "handIn": "note",
+            "outcomes": [["name": "Done", "to": ["load"], "end": nil, "limit": nil]],
+            "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "web", "name": "Web", "prompt": "Build web UI.", "by": "agent", "handIn": "document",
+            "outcomes": [["name": "Done", "to": ["join"], "end": nil, "limit": nil]],
+            "youReview": true, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "app", "name": "Mobile", "prompt": "Build mobile UI.", "by": "agent", "handIn": "note",
+            "outcomes": [["name": "Done", "to": ["join"], "end": nil, "limit": nil]],
+            "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "load", "name": "Load test", "prompt": "Run load test.", "by": "agent", "handIn": "note",
+            "outcomes": [
+              ["name": "Fast enough", "to": ["join"], "end": nil, "limit": nil],
+              ["name": "Too slow", "to": ["api"], "end": nil, "limit": 3],
+            ],
+            "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "join", "name": "Integration", "prompt": "Integrate surfaces.", "by": "agent", "handIn": "note",
+            "outcomes": [
+              ["name": "Pass", "to": ["check"], "end": nil, "limit": nil],
+              ["name": "Mismatch", "to": ["rule"], "end": nil, "limit": 3],
+            ],
+            "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "check", "name": "Review", "prompt": "Code review.", "by": "agent", "handIn": "note",
+            "outcomes": [
+              ["name": "Approve", "to": ["ship"], "end": nil, "limit": nil],
+              ["name": "Changes", "to": ["join"], "end": nil, "limit": 3],
+            ],
+            "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "ship", "name": "Ship", "prompt": "Ship PR.", "by": "agent", "handIn": "note",
+            "outcomes": [["name": "Merged", "to": [], "end": "done", "limit": nil]],
+            "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+        ],
+      ]
+      view["workflowHash"] = "gallery-ms"
+      view["pins"] = [:]
+      view["notes"] = []
+      view["rounds"] = [
+        [
+          "id": "r-ms-rule", "stepId": "rule", "n": 1, "state": "done",
+          "by": ["agentId": "claude-code", "model": "opus", "effort": nil], "pickedBy": ["kind": "first"],
+          "sessionId": "g-ms-rule", "queuedAt": .double(now - 37 * 60_000), "startedAt": .double(now - 37 * 60_000),
+          "endedAt": .double(now - 25 * 60_000), "outcome": "Done",
+          "note": "Threshold discounts apply before percentage coupons; approved at 10:48.",
+        ],
+        [
+          "id": "r-ms-api", "stepId": "api", "n": 1, "state": "done",
+          "by": ["agentId": "codex", "model": "o3", "effort": nil], "pickedBy": ["kind": "first"],
+          "sessionId": "g-ms-api", "queuedAt": .double(now - 25 * 60_000), "startedAt": .double(now - 25 * 60_000),
+          "endedAt": .double(now - 9 * 60_000), "outcome": "Done",
+          "note": "Implemented stacking pricing endpoint with 14 tests.",
+        ],
+        [
+          "id": "r-ms-web", "stepId": "web", "n": 1, "state": "reviewing",
+          "by": ["agentId": "claude-code", "model": "opus", "effort": nil], "pickedBy": ["kind": "first"],
+          "sessionId": "g-ms-web", "queuedAt": .double(now - 25 * 60_000), "startedAt": .double(now - 25 * 60_000),
+          "endedAt": .double(now - 5 * 60_000), "outcome": "Done",
+          "note": "Select up to two coupons directly on checkout without leaving the page.",
+          "document": ["artifactId": "art_report", "version": 1, "title": "Web checkout mockup"],
+        ],
+        [
+          "id": "r-ms-app", "stepId": "app", "n": 1, "state": "working",
+          "by": ["agentId": "claude-code", "model": "opus", "effort": nil], "pickedBy": ["kind": "first"],
+          "sessionId": "g-ms-app", "queuedAt": .double(now - 8 * 60_000), "startedAt": .double(now - 8 * 60_000),
+          "note": "Building the coupon picker sheet and incompatible-coupon hint.",
+        ],
+        [
+          "id": "r-ms-load", "stepId": "load", "n": 1, "state": "working",
+          "by": ["agentId": "codex", "model": "o3", "effort": nil], "pickedBy": ["kind": "first"],
+          "sessionId": "g-ms-load", "queuedAt": .double(now - 3 * 60_000), "startedAt": .double(now - 3 * 60_000),
+          "note": "Ramping load test to 500 orders/sec (200/s steady at 38ms).",
+        ],
+      ]
+      view["waiting"] = []
+      view["arrows"] = [
+        ["from": "rule", "outcome": "Done", "to": ["api", "web", "app"], "back": false, "taken": 1],
+        ["from": "api", "outcome": "Done", "to": ["load"], "back": false, "taken": 1],
+      ]
+      view["needs"] = [["kind": "review", "stepId": "web", "roundId": "r-ms-web"]]
+      view["deliverables"] = [
+        ["kind": "document", "artifactId": "art_report", "version": 1, "title": "Web checkout mockup"]
+      ]
+      return .object(view)
+    }
+
+    private static func overviewV2SendBackSummary(_ now: Double) -> JSONObject {
+      [
+        "id": "t-onboarding-flow",
+        "projectPath": "/Users/me/Dev/habits-web",
+        "title": "First-run onboarding",
+        "workflowId": "wf-feature",
+        "workflowName": "Feature",
+        "workflowShortName": "Feature",
+        "status": "running",
+        "end": nil,
+        "at": 4,
+        "needsYou": false,
+        "error": false,
+        "running": true,
+        "branch": "kettu/onboarding",
+        "agents": ["claude-code", "codex"],
+        "unread": false,
+        "createdAt": .double(now - 60 * 60_000),
+        "updatedAt": .double(now - 3 * 60_000),
+        "sendBackLimit": 3,
+        "steps": [
+          [
+            "id": "look", "name": "Research", "state": "done", "rounds": 1, "agentId": "codex",
+            "startedAt": .double(now - 60 * 60_000), "endedAt": .double(now - 51 * 60_000),
+          ],
+          [
+            "id": "draw", "name": "Design", "state": "done", "rounds": 1, "agentId": "claude-code",
+            "startedAt": .double(now - 51 * 60_000), "endedAt": .double(now - 29 * 60_000),
+          ],
+          [
+            "id": "plan", "name": "Plan", "state": "done", "rounds": 1, "agentId": "claude-code",
+            "startedAt": .double(now - 29 * 60_000), "endedAt": .double(now - 25 * 60_000),
+          ],
+          [
+            "id": "make", "name": "Build", "state": "running", "rounds": 2, "agentId": "claude-code",
+            "startedAt": .double(now - 25 * 60_000), "roundStartedAt": .double(now - 6 * 60_000),
+          ],
+          ["id": "check", "name": "Review", "state": "not_reached", "rounds": 0],
+          ["id": "ship", "name": "Ship", "state": "not_reached", "rounds": 0],
+        ],
+        "edges": [
+          ["from": "look", "outcome": "Design", "to": ["draw"], "back": false, "taken": 1],
+          [
+            "from": "look", "outcome": "Small change", "label": "Small change", "to": ["make"], "back": false,
+            "taken": 0,
+          ],
+          ["from": "draw", "outcome": "Done", "to": ["plan"], "back": false, "taken": 1],
+          ["from": "plan", "outcome": "Done", "to": ["make"], "back": false, "taken": 1],
+          ["from": "make", "outcome": "Done", "to": ["check"], "back": false, "taken": 1],
+          ["from": "check", "outcome": "Approve", "to": ["ship"], "back": false, "taken": 0],
+          ["from": "check", "outcome": "Changes", "to": ["make"], "back": true, "taken": 1, "limit": 3],
+          ["from": "ship", "outcome": "Merged", "to": [], "end": "done", "back": false, "taken": 0],
+        ],
+      ]
+    }
+
+    private static func overviewV2SendBackView(_ now: Double) -> JSONValue {
+      var view = overviewV2SendBackSummary(now)
+      view["text"] = "Build a lightweight three-step onboarding flow."
+      view["workflow"] = [
+        "format": 1, "name": "Feature", "description": "Standard feature workflow.", "locales": [:],
+        "sendBackLimit": 3,
+        "steps": [
+          [
+            "id": "look", "name": "Research", "prompt": "Research.", "by": "agent", "handIn": "note",
+            "outcomes": [
+              ["name": "Design", "to": ["draw"]],
+              ["name": "Small change", "to": ["make"]],
+            ], "youReview": false, "reviewOf": [],
+            "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "draw", "name": "Design", "prompt": "Design.", "by": "agent", "handIn": "document",
+            "outcomes": [["name": "Done", "to": ["plan"]]], "youReview": true, "reviewOf": [],
+            "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "plan", "name": "Plan", "prompt": "Plan.", "by": "agent", "handIn": "note",
+            "outcomes": [["name": "Done", "to": ["make"]]], "youReview": true, "reviewOf": [],
+            "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "make", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+            "outcomes": [["name": "Done", "to": ["check"]]], "youReview": false, "reviewOf": [],
+            "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "check", "name": "Review", "prompt": "Review.", "by": "agent", "handIn": "note",
+            "outcomes": [["name": "Approve", "to": ["ship"]], ["name": "Changes", "to": ["make"], "limit": 3]],
+            "youReview": false, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ],
+          [
+            "id": "ship", "name": "Ship", "prompt": "Ship.", "by": "agent", "handIn": "note",
+            "outcomes": [["name": "Merged", "to": [], "end": "done"]], "youReview": false, "reviewOf": [],
+            "tools": ["mcp": [], "skills": []],
+          ],
+        ],
+      ]
+      view["workflowHash"] = "gallery-sb"
+      view["pins"] = [:]
+      view["notes"] = []
+      view["rounds"] = [
+        [
+          "id": "r-sb-make-2", "stepId": "make", "n": 2, "state": "working",
+          "by": ["agentId": "claude-code", "model": "opus", "effort": nil], "pickedBy": ["kind": "first"],
+          "sessionId": "g-sb-make", "queuedAt": .double(now - 6 * 60_000), "startedAt": .double(now - 6 * 60_000),
+          "note": "Replaced blur animation with lighter transition and re-testing on low-end devices.",
+          "sentBack": [
+            "stepId": "check", "roundId": "r-sb-check-1", "outcome": "Changes",
+            "note": "Blur animation drops frames on older devices", "comments": [], "by": "agent", "count": 1,
+            "limit": 3,
+          ],
+        ]
+      ]
+      view["waiting"] = []
+      view["arrows"] = [
+        ["from": "look", "outcome": "Design", "to": ["draw"], "back": false, "taken": 1],
+        ["from": "draw", "outcome": "Done", "to": ["plan"], "back": false, "taken": 1],
+        ["from": "plan", "outcome": "Done", "to": ["make"], "back": false, "taken": 1],
+        ["from": "check", "outcome": "Changes", "to": ["make"], "back": true, "taken": 1, "limit": 3],
+      ]
+      view["needs"] = []
+      return .object(view)
+    }
+
+    private static func librarySampleRoutines(_ now: Double) -> JSONValue {
+      let hour = 3_600_000.0
+      let day = 86_400_000.0
+      return [
+        [
+          "id": "r-lib-fail",
+          "name": "Sync job benchmark",
+          "prompt": "Run the nightly sync benchmark.",
+          "agentId": "claude-code",
+          "projectPath": "/Users/dev/habit-tracker",
+          "options": [],
+          "trigger": [
+            "kind": "schedule", "schedule": ["kind": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "time": "16:00"],
+          ],
+          "scope": ["level": "read", "web": false],
+          "timeLimitMinutes": 30,
+          "enabled": true,
+          "createdAt": 0,
+          "updatedAt": 0,
+          "checkedThrough": 0,
+          "state": "on",
+          "nextRunAt": .double(now + 4 * hour),
+          "pause": nil,
+          "activeRun": nil,
+          "lastRun": [
+            "id": "run-fail-1", "routineId": "r-lib-fail", "trigger": "schedule", "scheduledFor": .double(now - hour),
+            "count": 1, "status": "failed", "reason": nil, "sessionId": "s-lib-fail",
+            "startedAt": .double(now - hour), "endedAt": .double(now - hour + 4_000), "workingMs": 4_000,
+            "stopReason": nil, "error": ["message": "pnpm bench exited with code 1"], "output": nil,
+            "usage": nil, "changedFiles": [], "seen": false,
+          ],
+          "unseen": ["failed": 3, "ended": 0],
+          "sessions": 12,
+        ],
+        [
+          "id": "r-lib-daily",
+          "name": "Dependency audit",
+          "prompt": "Check outdated packages.",
+          "agentId": "codex",
+          "projectPath": "/Users/dev/habit-tracker",
+          "options": [],
+          "trigger": [
+            "kind": "schedule", "schedule": ["kind": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "time": "08:00"],
+          ],
+          "scope": ["level": "read", "web": false],
+          "timeLimitMinutes": 30,
+          "enabled": true,
+          "createdAt": 0,
+          "updatedAt": 0,
+          "checkedThrough": 0,
+          "state": "on",
+          "nextRunAt": .double(now + day),
+          "pause": nil,
+          "activeRun": nil,
+          "lastRun": nil,
+          "unseen": ["failed": 0, "ended": 0],
+          "sessions": 8,
+        ],
+        [
+          "id": "r-lib-weekly",
+          "name": "Weekly digest",
+          "prompt": "Summarize merged PRs.",
+          "agentId": "claude-code",
+          "projectPath": "/Users/dev/habit-tracker",
+          "options": [],
+          "trigger": ["kind": "schedule", "schedule": ["kind": "weekly", "days": [1], "time": "09:00"]],
+          "scope": ["level": "read", "web": false],
+          "timeLimitMinutes": 30,
+          "enabled": true,
+          "createdAt": 0,
+          "updatedAt": 0,
+          "checkedThrough": 0,
+          "state": "on",
+          "nextRunAt": .double(now + 3 * day),
+          "pause": nil,
+          "activeRun": nil,
+          "lastRun": nil,
+          "unseen": ["failed": 0, "ended": 0],
+          "sessions": 5,
+        ],
+        [
+          "id": "r-lib-off",
+          "name": "Docs link check",
+          "prompt": "Scan docs links.",
+          "agentId": "claude-code",
+          "projectPath": "/Users/dev/habit-tracker",
+          "options": [],
+          "trigger": [
+            "kind": "schedule", "schedule": ["kind": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "time": "10:00"],
+          ],
+          "scope": ["level": "read", "web": false],
+          "timeLimitMinutes": 30,
+          "enabled": false,
+          "createdAt": 0,
+          "updatedAt": 0,
+          "checkedThrough": 0,
+          "state": "off",
+          "nextRunAt": nil,
+          "pause": nil,
+          "activeRun": nil,
+          "lastRun": nil,
+          "unseen": ["failed": 0, "ended": 0],
+          "sessions": 3,
+        ],
+      ]
+    }
+
     private static func galleryAgentInbox(_ now: Double, host: String) -> JSONValue {
+      // yuyu: Each routine detail needs a message from its own sender. Keep these
+      // single-page fixtures out of the regular overview and inbox counts.
+      if page == "inbox-todo" && host == "box" {
+        return [
+          "muted": [],
+          "items": [
+            [
+              "id": "msg-routine-todo", "sessionId": "g-box-deps", "routineId": "r-deps",
+              "agentId": "codex", "agentName": "Codex", "kind": "hand_off", "renderKind": "question",
+              "title": "Rotate the staging API token", "taskTitle": "Dependency audit",
+              "context": "Update the token in deployment settings so I can retry the staging deployment.",
+              "suggestions": ["Done, try again", "Hold the deployment"],
+              "createdAt": .double(now - 35 * 60_000), "updatedAt": .double(now - 35 * 60_000),
+              "unread": true, "status": "open",
+            ]
+          ],
+        ]
+      }
+      if page == "inbox-fail" && host == "mac" {
+        return [
+          "muted": [],
+          "items": [
+            [
+              "id": "msg-routine-fail", "sessionId": "s-sweep-previous", "routineId": "r-sweep",
+              "agentId": "claude-code", "agentName": "Claude Code", "kind": "failed", "renderKind": "report",
+              "title": "The midnight streak test failed", "taskTitle": "Nightly test sweep",
+              "context": "The streak reset a day early in two time zones. The other 48 tests passed.",
+              "createdAt": .double(now - 52 * 60_000), "updatedAt": .double(now - 52 * 60_000),
+              "unread": true, "status": "open",
+            ]
+          ],
+        ]
+      }
       if host == "box" {
         return [
           "items": [
@@ -1385,12 +2225,12 @@
             "createdAt": .double(now - 3 * 60_000),
             "updatedAt": .double(now - 3 * 60_000),
             "unread": false,
-            "status": "open",
+            "status": page == "inbox-sent" ? "done" : "open",
           ],
           [
             "id": "msg-handoff",
-            "sessionId": "g-ready",
-            "projectPath": "/Users/dev/kettu-ios",
+            "sessionId": "g-mobile-release",
+            "projectPath": "/Users/dev/habits-ios",
             "agentId": "claude-code",
             "agentName": "Claude Code",
             "kind": "hand_off",
@@ -1406,14 +2246,14 @@
             "link": [
               "label": "Open App Store Connect",
               "url": "https://appstoreconnect.apple.com",
-              "subtitle": "kettu-ios · Version 0.0.10 (30)",
+              "subtitle": "Habits · Version 1.2 (30)",
             ],
             "suggestions": ["Done, it’s submitted", "Remind me tonight", "Hold this release"],
           ],
           [
             "id": "msg-pick",
-            "sessionId": "g-ready",
-            "projectPath": "/Users/dev/kettu-ios",
+            "sessionId": "g-project-icons",
+            "projectPath": "/Users/dev/habits-ios",
             "agentId": "codex",
             "agentName": "Codex",
             "kind": "default_chosen",
@@ -1474,50 +2314,6 @@
           ],
         ]
       ]
-    }
-
-    @MainActor private static func seedDoneRecords(in app: AppModel) {
-      let now = Date.now.timeIntervalSince1970 * 1000
-      app.agentInbox.seedDoneBlockingForGallery([
-        DoneBlockingRecord(
-          id: "done-1",
-          hostId: "gallery-macbook",
-          sessionId: "g-ready",
-          taskId: nil,
-          botId: nil,
-          agentId: "claude-code",
-          agentName: "Claude Code",
-          title: "Push the grid fixes",
-          taskTitle: "Weekly habit grid view",
-          projectName: "habit-tracker",
-          branch: "feat/grid-view",
-          context: nil,
-          tagLabel: "Permission",
-          tagTone: .wait,
-          outcomeLabel: "Allowed once",
-          outcomeTone: .ok,
-          answeredAt: now - 45 * 60_000
-        ),
-        DoneBlockingRecord(
-          id: "done-2",
-          hostId: "gallery-macbook",
-          sessionId: "g-ready",
-          taskId: nil,
-          botId: nil,
-          agentId: "codex",
-          agentName: "Codex",
-          title: "Delete the old exports folder",
-          taskTitle: "Clean up the CSV exports",
-          projectName: "habit-tracker",
-          branch: nil,
-          context: nil,
-          tagLabel: "Permission · Destructive",
-          tagTone: .danger,
-          outcomeLabel: "Denied",
-          outcomeTone: .danger,
-          answeredAt: now - 75 * 60_000
-        ),
-      ])
     }
   }
 #endif

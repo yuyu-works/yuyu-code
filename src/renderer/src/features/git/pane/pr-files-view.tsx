@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { isMergeRequest, type ChangedFile, type GitStatus, type PullRequest } from '@shared/git'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { openSessionLink, useLinkSessionId } from '@renderer/features/session/open-link'
+import { hostOfPath } from '@renderer/lib/host-paths'
+import { useOlderHostMessage } from '@renderer/lib/older-host-state'
 import { isMod } from '@renderer/lib/platform'
 import { diffId } from '@renderer/stores/files'
 import { sameRepoPath } from '@renderer/stores/project-repos'
@@ -30,7 +32,8 @@ export function PrFilesView({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const sessionId = useLinkSessionId()
-  const { data, loading, error } = usePullRequestFiles(status.projectPath, pr, true)
+  const { data, loading, error, unsupported } = usePullRequestFiles(status.projectPath, pr, true)
+  const olderHostMsg = useOlderHostMessage(hostOfPath(status.projectPath))
   const mr = isMergeRequest(pr)
   const files = data?.files ?? null
   const baseRef = data?.baseOid ?? null
@@ -117,9 +120,11 @@ export function PrFilesView({
             <Skeleton className="h-4 w-2/3" />
             <Skeleton className="h-4 w-4/5" />
           </div>
-        ) : error !== null || files === null ? (
+        ) : unsupported || error !== null || files === null ? (
           <div className="kg-pr-empty">
-            <b className="kg-pr-empty__title">{t('pane.pr.filesLoadFailed')}</b>
+            <b className="kg-pr-empty__title">
+              {unsupported ? olderHostMsg : t('pane.pr.filesLoadFailed')}
+            </b>
             <GitButton
               primary
               icon={LinkSquare02Icon}

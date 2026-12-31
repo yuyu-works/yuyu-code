@@ -3,6 +3,7 @@
 import { Message01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { MarketListingRef } from '@shared/market-people'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { IssueRow } from './feedback-parts'
 import { filterIssues, isOpenIssue, useIssueFilters } from './feedback-words'
 import { IssueBones } from './feedback-tab'
@@ -87,7 +88,7 @@ function WorkPick({ works }: { works: readonly MarketListingRef[] }) {
               show(null)
             }}
           />
-          <div className="mx-menu__sep" role="separator" />
+          <DropdownMenuSeparator />
           {each.map((work) => (
             <MarketChoice
               key={work.id}

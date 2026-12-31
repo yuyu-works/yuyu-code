@@ -9,7 +9,7 @@ const shared = ['GlassParts', 'Drawer', 'PopMenu'];
 const pages = [
   'ShellPage', 'ShellTabs', 'ArchiveBar', 'BotAboutPage', 'BotChatHeader', 'ComputersPage',
   'LibraryPage', 'NeedPage', 'NewSessionPage', 'ProjectPage', 'RoutinesPage', 'SearchPage',
-  'SessionHeader', 'YouPage',
+  'OverviewShell', 'OverviewView', 'OverviewDetailPage', 'SessionHeader', 'YouPage',
 ];
 const sources = Object.fromEntries([...shared, ...pages].map(name => {
   const prefix = shared.includes(name) ? 'components/' : 'yuyu/parity/Yuyu';
@@ -79,8 +79,10 @@ test('long English labels can wrap and single-line secondary text uses an ellips
     assert.match(sources[name], /wrap:\s*FlexWrap\.Wrap/, name);
   }
   assert.match(sources.LibraryPage, /Text\(art\.hostName\)[^;]+wordBreak\(WordBreak\.BREAK_WORD\)/);
-  const chip = nodes.find(node => node.name === 'ComputersPage' && node.attrs.get('id')?.includes('computer-chip-'));
-  assert.match(chip?.attrs.get('constraintSize') ?? '', /maxWidth:.*headingWidth/);
+  const chipRail = nodes.find(node => node.name === 'ComputersPage' && node.kind === 'Scroll' &&
+    node.attrs.get('id')?.includes('computer-chips'));
+  assert.match(chipRail?.attrs.get('align') ?? '', /Alignment\.Start/);
+  assert.match(chipRail?.attrs.get('scrollable') ?? '', /ScrollDirection\.Horizontal/);
   const panels = nodes.find(node => node.name === 'BotAboutPage' && node.kind === 'Flex' &&
     node.children.includes('this.profile.panels'));
   assert.match(panels?.args ?? '', /alignItems:\s*ItemAlign\.Stretch/);
@@ -112,7 +114,8 @@ test('controls have button roles and readable names, grouped separately from dec
 });
 
 test('selection, expansion, unread and activity are announced with the row', () => {
-  for (const name of ['ComputersPage', 'RoutinesPage', 'SearchPage', 'ShellTabs', 'YouPage', 'PopMenu']) {
+  for (const name of ['ComputersPage', 'NeedPage', 'OverviewShell', 'OverviewView', 'RoutinesPage', 'SearchPage',
+    'ShellTabs', 'YouPage', 'PopMenu']) {
     assert.match(sources[name], /\.accessibilitySelected\(/, name);
   }
   const chooser = nodes.find(node => node.name === 'BotChatHeader' && node.attrs.has('bindPopup'));
@@ -120,8 +123,23 @@ test('selection, expansion, unread and activity are announced with the row', () 
   assert.match(sources.NewSessionPage, /spokenState: this\.showRecent/);
   assert.match(sources.GlassParts, /\.accessibilityDescription\(this\.spokenState\)/);
   assert.match(sources.LibraryPage, /\.accessibilityDescription\([^;]*Expanded/);
-  assert.match(sources.NeedPage, /\.accessibilityText\([^;]*unread[^;]*state/);
-  assert.match(sources.NeedPage, /this\.onOpenJob\([^;]*\.liveStatusRunning[^;]*\.liveStatusPaused/);
+  assert.match(sources.OverviewView, /\.accessibilityDescription\([^;]*homeDoubleTapExpand[^;]*homeDoubleTapCollapse/);
+  const inbox = clickable.find(node => node.name === 'NeedPage' && node.attrs.get('onClick').includes('this.onOpen(row)'));
+  assert.equal(inbox?.attrs.get('accessibilitySelected'), 'this.selected(row)');
+  assert.equal(inbox.attrs.get('accessibilityText'), 'this.spoken(row)');
+  const spoken = sources.NeedPage.match(/private spoken\(row: NeedReview\): string \{([^]*?)\n  \}/)?.[1] ?? '';
+  for (const field of ['title', 'detail', 'status', 'unread']) assert.ok(spoken.includes('row.' + field), field);
+  // Work moved out of the inbox. Its spoken row must include the displayed status and activity.
+  const work = clickable.find(node => node.name === 'OverviewView' && node.attrs.get('onClick').includes('this.open(item)'));
+  assert.match(work?.attrs.get('accessibilitySelected') ?? '', /this\.selected\.includes\(item\.id\)/);
+  assert.equal(work.attrs.get('accessibilityText'), 'this.spoken(item)');
+  const summary = sources.OverviewView.match(/private spoken\(item: OverviewWorkItem\): string \{([^]*?)\n  \}/)?.[1] ?? '';
+  for (const part of ['item.title', 'this.subtitle(item)', 'overviewStatus(item, this.w())', 'item.activity']) {
+    assert.ok(summary.includes(part), part);
+  }
+  assert.match(sources.OverviewView, /private subtitle\([^]*?item\.unread \? this\.w\(\)\.unread/);
+  const statuses = blankComments(readFileSync(new URL('yuyu/parity/YuyuOverviewStore.ets', root), 'utf8'));
+  assert.match(statuses, /function overviewStatus\([^]*?OverviewBucket\.running\) return w\.running;[^]*?OverviewBucket\.stopped\)[^]*?return w\.stopped;/);
   assert.match(sources.RoutinesPage, /\.accessibilityText\([^;]*this\.status\(row\)[^;]*\.unread/);
   assert.match(sources.NewSessionPage, /\.accessibilityText\([^;]*row\.unread/);
 });

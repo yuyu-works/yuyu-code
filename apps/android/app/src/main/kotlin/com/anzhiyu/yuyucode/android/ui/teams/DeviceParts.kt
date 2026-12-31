@@ -241,16 +241,17 @@ internal fun rememberOwnerCheck(app: AppModel, activity: AppCompatActivity): Own
 }
 
 /** Why something the user asked for was not done, in one line. */
-internal fun troubleText(trouble: TeamTrouble): String = YuyuTeamStrings.t(
+internal fun troubleText(trouble: TeamTrouble, hosted: Boolean): String = YuyuTeamStrings.t(
     when (trouble) {
-        TeamTrouble.RESTORING -> "Your company is restoring the server"
+        TeamTrouble.UPDATE_REQUIRED -> YuyuTeamStrings.updateRequired
+        TeamTrouble.RESTORING -> if (hosted) YuyuTeamStrings.hostedRestoring else "Your company is restoring the server"
         TeamTrouble.STOPPED -> "Team actions are paused for safety"
         TeamTrouble.TOO_OFTEN -> "That was too quick. Try again in a bit."
         TeamTrouble.CHANGED -> "Someone else just changed the team. Try once more."
         TeamTrouble.OTHER_PROJECT ->
             "The project this person would join has changed, so nothing was approved. Check the one shown now, then approve again."
         TeamTrouble.STORAGE -> "This phone can’t store team keys right now"
-        else -> "This can’t be done right now. Try again in a bit, and ask your company’s IT if it keeps happening."
+        else -> if (hosted) YuyuTeamStrings.hostedRetryOne else "This can’t be done right now. Try again in a bit, and ask your company’s IT if it keeps happening."
     },
 )
 

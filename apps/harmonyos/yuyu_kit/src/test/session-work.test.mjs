@@ -160,7 +160,11 @@ test('host attention parser reads session notices and gates old hosts cleanly', 
 
   assert.equal(mod.hostSupportsAttentionEvents('0.1.107', false), false);
   assert.equal(mod.hostSupportsAttentionEvents('v0.0.10', false), false);
-  assert.equal(mod.hostSupportsAttentionEvents('0.2.17', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.13', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.14', false), true);
+  assert.equal(mod.hostSupportsAttentionEvents('v0.2.14+build', false), true);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.14-beta.1', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.17', false), true);
   assert.equal(mod.hostSupportsAttentionEvents('0.2.18', false), true);
   assert.equal(mod.hostSupportsAttentionEvents('v0.2.18+build', false), true);
   assert.equal(mod.hostSupportsAttentionEvents('0.2.18-beta.1', false), false);
@@ -168,4 +172,19 @@ test('host attention parser reads session notices and gates old hosts cleanly', 
   assert.equal(mod.hostSupportsAttentionEvents('', false), false);
   assert.equal(mod.hostSupportsAttentionEvents(undefined, false), false);
   assert.equal(mod.hostSupportsAttentionEvents('0.0.9', true), true);
+});
+
+test('a workflow that ended is read from its own event', async () => {
+  const { parseTaskEndedEvent } = await import('../main/ets/index.ts');
+  const event = (attention, type = 'attention') => ({ type, attention });
+  const ended = { kind: 'task-ended', taskId: 't1', title: 'Ship it is done', body: 'Review · 3 steps' };
+  assert.deepEqual(parseTaskEndedEvent(event(ended)), { taskId: 't1', title: 'Ship it is done', body: 'Review · 3 steps' });
+  assert.deepEqual(parseTaskEndedEvent(event({ kind: 'task-ended', taskId: 't1', title: 7 })), { taskId: 't1', title: '', body: '' });
+  for (const other of [
+    event({ ...ended, kind: 'task-needs-you' }), event({ ...ended, kind: 'turn-ended', sessionId: 's1' }),
+    event({ ...ended, taskId: '' }), event({ ...ended, taskId: ' ' }), event({ kind: 'task-ended' }),
+    event(null), event(ended, 'other'), null, [],
+  ]) {
+    assert.equal(parseTaskEndedEvent(other), null);
+  }
 });

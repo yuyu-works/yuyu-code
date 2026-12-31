@@ -187,6 +187,25 @@ test('one that could not be read is shown before anything of it goes', async () 
   assert.ok(store.workflowNoteRevision > workflowNoteRevision);
 });
 
+test('an overview note still targets the selected workflow step at the first write', async () => {
+  for (const step of ['step-1', '']) {
+    const mac = computer();
+    const store = device(mac).start();
+    const note = noteOf(store);
+    note.write(WORDS);
+    let selected = true;
+    store.clients.get('h1').call = async (message, upload, current, mode) => {
+      if (message.method === 'sessions.queue' || message.method === 'tasks.note') {
+        selected = false;
+        if (mode === 'noReplay' && current && !current()) throw new HostRequestNotStarted('changed');
+      }
+      return mac.call(message);
+    };
+    await assert.rejects(store.sendWorkflowNote('h1', 'run', step, () => selected), HostRequestNotStarted);
+    assert.deepEqual([mac.ran, note.text(), note.unanswered()], [[], WORDS, undefined]);
+  }
+});
+
 test('nothing is told or stopped for someone else who signed in while the computer was asked', async () => {
   const mac = computer();
   const store = device(mac).start();

@@ -48,7 +48,7 @@ private struct TeamHome: View {
   private var list: some View {
     List {
       Group {
-        if let trouble, team.people.isEmpty {
+        if let trouble, team.people.isEmpty, !team.requiresUpdate {
           CompanyTroubleView(trouble: trouble)
         } else {
           if let trouble { CompanyTroubleBanner(trouble: trouble) } else { signIn }
@@ -66,11 +66,11 @@ private struct TeamHome: View {
           .padding(.bottom, 4)
           cards
           if !team.people.isEmpty {
-            waiting
+            if !team.requiresUpdate { waiting }
             projects
             remarks
             if team.phone == .approved { pages }
-          } else if team.pause == nil, team.joining == nil, !isAway {
+          } else if !team.requiresUpdate, team.pause == nil, team.joining == nil, !isAway {
             ForEach(0..<3, id: \.self) { TeamGrayRow(index: $0) }.padding(.top, 8)
           }
         }
@@ -109,6 +109,7 @@ private struct TeamHome: View {
   private var isAway: Bool { app.companyTrouble?.isAway == true || team.reach == .unreached }
 
   private var line: String {
+    if team.requiresUpdate { return yuyuText("Read-only for now") }
     if isAway { return team.awayLine(server: app.activeInstance.nameInText) }
     if team.pause != nil || team.isRestoring { return yuyuText("Read-only for now") }
     // Nothing of its record is read before somebody new is let in.
@@ -145,17 +146,18 @@ private struct TeamHome: View {
 
   @ViewBuilder private var cards: some View {
     Group {
+      if team.requiresUpdate { TeamAppUpdate(team: team) }
       ForEach(team.notices.filter { !$0.isRead }) { notice in
-        TeamCard(icon: notice.icon, tone: .warn, title: notice.title(in: team), text: notice.text(in: team)) {
+        TeamCard(icon: notice.icon, tone: .warn, title: notice.title(in: team, hosted: app.activeInstance.isOfficial), text: notice.text(in: team, hosted: app.activeInstance.isOfficial)) {
           WideButton(title: String(localized: "Got it")) { app.teams.dismiss(notice, in: team.id) }
         }
       }
       if let pause = team.pause {
         TeamPauseCard(team: team, pause: pause)
-      } else {
+      } else if !team.requiresUpdate {
         if team.isRestoring {
           TeamCard(
-            icon: .serverStack, title: yuyuText("Your company is restoring the server"),
+            icon: .serverStack, title: app.activeInstance.isOfficial ? yuyuText("The team is being restored") : yuyuText("Your company is restoring the server"),
             text: yuyuText("You can read, but not change anything for now. It picks up on its own."))
         }
         if team.phone == .unapproved, !team.people.isEmpty || team.joining != nil { TeamJoinCard(team: team) }

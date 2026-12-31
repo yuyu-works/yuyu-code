@@ -30,6 +30,7 @@ class VolcengineAsrClient internal constructor(
     private var finishing = false
     private var socket: WebSocket? = null
     private var failure: VolcengineAsrException? = null
+    private var owner: YuyuAccount.Session? = null
 
     /**
      * Last words received by this recording, even if the UI queue is already gone.
@@ -44,16 +45,18 @@ class VolcengineAsrClient internal constructor(
         onError: (VolcengineErrorKind) -> Unit = {},
         account: YuyuAccount.Session? = null,
     ) {
+        if (account?.allowsCloudVoice == false) throw CancellationException()
         val request = VolcengineAsrProtocol.upgrade(credentials)
         // Close the socket synchronously, even if the recording UI has not recomposed yet.
         if (account != null) {
-            val observer = account.ended.invokeOnCompletion { cancel() }
+            val observer = account.onCloudVoiceEnd { cancel() }
             result.invokeOnCompletion { observer.dispose() }
         }
         try {
             synchronized(this) {
-                if (result.isCancelled) throw CancellationException()
+                if (result.isCancelled || account?.allowsCloudVoice == false) throw CancellationException()
                 check(socket == null && !result.isCompleted)
+                owner = account
                 socket = factory.newWebSocket(request, Listener(onPartial, onError))
             }
             withTimeoutOrNull(12_000) { opened.await() } ?: throw VolcengineAsrException(VolcengineErrorKind.NETWORK)
@@ -90,7 +93,9 @@ class VolcengineAsrClient internal constructor(
                     send(VolcengineAsrProtocol.audio(-sequence, buffer.copyOf(buffered)))
                 }
             }
-            return withTimeoutOrNull(8_000) { result.await() } ?: throw VolcengineAsrException(VolcengineErrorKind.NETWORK)
+            val text = withTimeoutOrNull(8_000) { result.await() } ?: throw VolcengineAsrException(VolcengineErrorKind.NETWORK)
+            if (owner?.allowsCloudVoice == false) throw CancellationException()
+            return text
         } finally {
             cancel()
         }
@@ -104,11 +109,12 @@ class VolcengineAsrClient internal constructor(
         socket = null
     }
 
-    suspend fun test() {
+    suspend fun test(account: YuyuAccount.Session? = null) {
         try {
-            start(onPartial = {})
+            start(onPartial = {}, account = account)
             val sample = VolcengineAsrProtocol.testAudio()
             for (offset in sample.indices step buffer.size) {
+                if (account?.allowsCloudVoice == false) throw CancellationException()
                 append(sample.copyOfRange(offset, offset + buffer.size))
                 delay(200)
             }
@@ -119,6 +125,7 @@ class VolcengineAsrClient internal constructor(
     }
 
     private fun send(frame: ByteString) {
+        if (owner?.allowsCloudVoice == false) throw CancellationException()
         failure?.let { throw it }
         if (socket?.send(frame) != true) throw VolcengineAsrException(VolcengineErrorKind.NETWORK)
     }
@@ -140,6 +147,7 @@ class VolcengineAsrClient internal constructor(
             }
             synchronized(this@VolcengineAsrClient) {
                 if (result.isCompleted) return
+                if (owner?.allowsCloudVoice == false) return cancel()
                 val words = reply.text?.takeIf { it.isNotBlank() }
                 if (words != null) latestTranscript = words
                 if (reply.final) {

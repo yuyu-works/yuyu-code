@@ -637,10 +637,18 @@ extension SessionsSnapshot.Row {
     case .session(let summary):
       self.init(running: summary, on: node.host, faceKey: faceKey)
     case .task(let task):
-      let step = task.steps.first { $0.state == .running }
+      let waits = node.needsYou
+      let step =
+        waits
+        ? task.steps.first { $0.state == .needsYou }
+        : task.steps.first { $0.state == .running }
+      let line =
+        waits
+        ? step.map { String(localized: "\($0.name) is waiting for you") }
+        : step?.name
       self.init(
         hostId: node.host.id, itemId: task.id, isTask: true, title: task.title, steps: task.steps.map(\.state),
-        waits: false, line: step?.name, since: node.host.clock.local(step?.startedAt ?? task.updatedAt),
+        waits: waits, line: line, since: node.host.clock.local(step?.startedAt ?? task.updatedAt),
         hostName: node.host.displayName, platform: node.host.info.system)
       projectPath = task.projectPath
       projectName = node.host.projectName(task.projectPath)

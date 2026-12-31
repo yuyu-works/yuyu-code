@@ -36,6 +36,12 @@ struct HarnessOffer: Hashable {
 
   /// The user's own program updates by its command; Kettu's package by Kettu.
   var updatesProgram: Bool { command != nil }
+
+  /// The offered update when the harness is still installed and not skipped.
+  static func offered(_ status: AgentStatus) -> HarnessOffer? {
+    guard status.uninstalled != true, status.updateSkipped != true else { return nil }
+    return HarnessOffer(status)
+  }
 }
 
 /// The harness updates asked for on one computer, as the desktop runs them: one after another,
@@ -94,11 +100,14 @@ final class HarnessUpdates {
     Task { await drain() }
   }
 
-  /// Stops the harness's running turns, then updates it at once.
-  func updateNow(_ agentId: String) async {
+  /// Stop only the sessions covered by the confirmation. The update may already have started
+  /// by the time the last acknowledgement arrives.
+  func updateNow(_ agentId: String, sessions: [String]) async {
     guard let host else { return }
-    for session in running(agentId) { try? await host.client.cancel(session.id) }
-    request([agentId], now: true)
+    let ready = await HarnessUpdateStops.finish(
+      sessions, isWaiting: { self.waiting.contains(agentId) },
+      cancel: { try await host.client.cancel($0) })
+    if ready { request([agentId], now: true) }
   }
 
   /// Retries a failed update the way it ran.

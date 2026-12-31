@@ -15,7 +15,7 @@ import { Trans } from '@renderer/components/trans'
 import { markHidden } from '@shared/hidden-text'
 import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import { isHeldBack } from '@shared/routine-hold'
-import { WORKING_RUNS, type RoutineHold } from '@shared/routines'
+import { effectiveRoutineReportPolicy, WORKING_RUNS, type RoutineHold } from '@shared/routines'
 import type { RoutineAction, RoutineCardFields, RoutineChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -75,6 +75,7 @@ export const RoutineChangeEntry = memo(function RoutineChangeEntry({
 type Field =
   | 'name'
   | 'bot'
+  | 'reportPolicy'
   | 'schedule'
   | 'project'
   | 'agent'
@@ -90,6 +91,7 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
   create: [
     'name',
     'bot',
+    'reportPolicy',
     'schedule',
     'project',
     'agent',
@@ -102,6 +104,7 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
   update: [
     'name',
     'bot',
+    'reportPolicy',
     'enabled',
     'schedule',
     'project',
@@ -113,13 +116,22 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
     'timeLimit',
   ],
   delete: ['name', 'bot', 'schedule', 'project', 'agent'],
-  run: ['name', 'bot', 'scope', 'readRoots', 'permissionMode', 'allowSubsessions'],
+  run: [
+    'name',
+    'bot',
+    'project',
+    'agent',
+    'scope',
+    'readRoots',
+    'permissionMode',
+    'allowSubsessions',
+  ],
 }
 
 /** Words for a Routine's settings, in the window's language, for the session's host. */
 function useWords(hostId: string | null) {
   const levelName = useLevelName()
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'yuyu'])
   const { t: tr } = useTranslation('routines')
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
@@ -138,6 +150,9 @@ function useWords(hostId: string | null) {
         return routine.name
       case 'bot':
         return botDisplay(routine)?.label ?? t('routineChange.noBot')
+      case 'reportPolicy':
+        if (!routine.botId) return t('routineChange.noBot')
+        return t(`yuyu:routineReportPolicy.${effectiveRoutineReportPolicy(routine.reportPolicy)}`)
       case 'schedule':
         return scheduleWords(routine.schedule)
       case 'project': {
@@ -199,11 +214,12 @@ function useWords(hostId: string | null) {
 }
 
 function useLabels(): Record<Field | 'prompt', string> {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'yuyu'])
   const { t: tr } = useTranslation('routines')
   return {
     name: t('routineChange.name'),
     bot: t('routineChange.bot'),
+    reportPolicy: t('yuyu:routineReportPolicy.label'),
     enabled: t('routineChange.state'),
     schedule: tr('routine.schedule'),
     project: tr('routine.project'),
@@ -261,7 +277,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
   const rows: { field: Field; from: string | null; to: string; danger?: boolean }[] = []
   for (const field of FIELDS[entry.action]) {
     if (!before) {
-      if (field === 'bot' && !routine.botId) continue
+      if ((field === 'bot' || field === 'reportPolicy') && !routine.botId) continue
       if (field === 'readRoots' && (!routine.readRoots || routine.readRoots.length === 0)) continue
       if (field === 'permissionMode' && !routine.permissionMode) continue
       if (field === 'allowSubsessions' && !routine.allowSubsessions) continue
@@ -277,7 +293,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
     })
   }
   const promptChanged = before !== null && before.prompt !== routine.prompt
-  const showPrompt = entry.action === 'create' || promptChanged
+  const showPrompt = entry.action === 'create' || entry.action === 'run' || promptChanged
   const note: ReactNode =
     entry.action === 'delete'
       ? entry.sessions

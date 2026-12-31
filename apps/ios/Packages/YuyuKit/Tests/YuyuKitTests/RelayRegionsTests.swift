@@ -727,6 +727,78 @@ private final class TokenAsk: Sendable {
     relays.main.open()
   }
 
+  @Test func aLegacyGrantJustIssuedIsOfferedToMainEvenWithAFastWallClock() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    relays.state.withLock {
+      $0.relayTokenLife = -3600
+      $0.nodes = []
+    }
+    let service = relays.service()
+    await service.setActive(true)
+    let main = RelayEndpoint(origin: file.regions.main)
+    let value = try #require(await service.token(refused: nil))
+    #expect(value == "kr1.1")
+    #expect(await service.credential(for: main, offered: value, owner: nil) == value)
+    await service.refuse(value)
+    #expect(await service.credential(for: main, offered: value, owner: nil) == nil)
+    #expect(await service.token(refused: nil) == "kr1.2")
+  }
+
+  @Test func theMainReceivesAFreshLegacyGrantOnceOnAClockOneHourFast() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    // A one-hour grant received after 50 ms on a phone one hour ahead.
+    relays.state.withLock {
+      $0.relayTokenLife = -0.05
+      $0.nodes = []
+    }
+    let service = relays.service()
+    await service.setActive(true)
+    let sockets = FakeRelays()
+    let setup = await Setup(addresses: [])
+    let id = Relay.hostId(publicKey: setup.host.key.publicKey)
+    sockets.accept("kr1.1")
+    sockets.online(id, host: setup.host)
+    let main = RelayEndpoint(origin: file.regions.main)
+    let result = try await Relay.dial(
+      relays: [main], id: id, token: { await service.token(refused: nil) },
+      timeout: .seconds(2), regions: service, open: sockets.open)
+    guard case .joined(let socket, _) = result else { Issue.record("Expected legacy main access"); return }
+    socket.close()
+    #expect(sockets.connects.map(\.token) == ["kr1.1"])
+    #expect(relays.exchanges == 1)
+    #expect(await service.token(refused: nil) == "kr1.2")
+    #expect(relays.exchanges == 2)
+    #expect(await service.credential(for: main, offered: "kr1.1", owner: nil) == nil)
+  }
+
+  @Test func aLegacyGrantFallsBackToAccessWhenOpeningCrossesExpiry() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = relays.service()
+    await service.setActive(true)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    relays.clock.withLock { $0 += 3599 }
+    relays.state.withLock { $0.exchangeFails = true }
+    let sockets = FakeRelays()
+    let setup = await Setup(addresses: [])
+    let id = Relay.hostId(publicKey: setup.host.key.publicKey)
+    sockets.accept("access")
+    sockets.online(id, host: setup.host)
+    let result = try await Relay.dial(
+      relays: [RelayEndpoint(origin: file.regions.main)], id: id, token: { await service.token(refused: nil) },
+      timeout: .seconds(2), regions: service,
+      open: { url, pin in
+        relays.clock.withLock { $0 += 2 }
+        return try sockets.open(url, pin)
+      })
+    guard case .joined(let socket, _) = result else { Issue.record("Expected access fallback"); return }
+    socket.close()
+    #expect(sockets.connects.map(\.token) == ["access"])
+    #expect(relays.exchanges == 2)
+  }
+
   @Test func aLoneSponsorWaitsFromRenewalEvenWithANodeTokenInThePlan() async throws {
     let file = try #require(RegionVectors.file)
     let relays = FakeRegionRelays(file)

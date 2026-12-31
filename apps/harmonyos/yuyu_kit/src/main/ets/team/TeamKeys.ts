@@ -82,6 +82,10 @@ export interface TeamOwnRequest {
   nonce: TeamSecret;
   /** What only the code has that another phone of the account reads, or null when no code lets this device in. */
   scan: TeamSecret | null;
+  /** Local to this request. Empty when the previous decline named nobody, absent for other requests. */
+  previousDeclineBy?: string;
+  /** A decline awaiting a durable mark. The original request stays here until then. */
+  declinedBy?: string;
   body: Uint8Array;
   signature: Uint8Array;
   /** What kind of phone this is, '' when nobody is told. */
@@ -102,6 +106,8 @@ export interface TeamOwnRequest {
 export interface TeamOwnInvite {
   /** The server's ID for it, or '' when requests go without it. */
   id: string;
+  /** Identifies a second opening of this link without keeping its token. */
+  tokenHash?: Uint8Array;
   /** What only the link has. It shows whoever made that this device has it. Null for a link on the web. */
   secret: TeamSecret | null;
   /** The commit that the link names, which the team's record has to have, or null. */
@@ -154,6 +160,8 @@ export interface TeamKeys {
   scopes: Map<string, TeamScopeKeys>;
   request: TeamOwnRequest | null;
   invite: TeamOwnInvite | null;
+  /** Previously declined links may not be presented as a different invitation. Only sealed hashes are retained. */
+  declinedLinks: Uint8Array[];
   /** By request. */
   checks: Map<string, TeamGivenCheck>;
 }
@@ -177,6 +185,7 @@ export function newTeamKeys(): TeamKeys {
     scopes: new Map<string, TeamScopeKeys>(),
     request: null,
     invite: null,
+    declinedLinks: [],
     checks: new Map<string, TeamGivenCheck>(),
   };
 }
@@ -272,6 +281,8 @@ function encodeRequest(request: TeamOwnRequest): TeamCborValue {
     request.check !== null ? encodeCheck(request.check) : undefined,
     request.facts !== null ? encodeFacts(request.facts) : undefined,
     encodeFlag(request.isReviewed),
+    request.previousDeclineBy === undefined ? undefined : TeamCborValue.text(request.previousDeclineBy),
+    request.declinedBy === undefined ? undefined : TeamCborValue.text(request.declinedBy),
   ]);
 }
 
@@ -285,6 +296,7 @@ function encodeInvite(invite: TeamOwnInvite): TeamCborValue {
     preview !== null ? TeamCborValue.text(preview.fingerprint) : undefined,
     encodeId(invite.inviterId), TeamCborValue.text(invite.inviterName), TeamCborValue.text(invite.teamName),
     encodeFlag(invite.isOpen), TeamCborValue.uint(invite.expiresAt), encodeFlag(invite.isTaken),
+    invite.tokenHash === undefined ? undefined : TeamCborValue.bytes(invite.tokenHash),
   ]);
 }
 
@@ -335,6 +347,8 @@ export function encodeTeamKeys(keys: TeamKeys): Uint8Array {
     keys.request !== null ? encodeRequest(keys.request) : undefined,
     TeamCborValue.array(checks),
     keys.invite !== null ? encodeInvite(keys.invite) : undefined,
+    keys.declinedLinks.length === 0 ? undefined :
+      TeamCborValue.array(keys.declinedLinks.map((hash: Uint8Array): TeamCborValue => TeamCborValue.bytes(hash))),
   ]), true);
 }
 
@@ -396,13 +410,15 @@ function readRequest(request: Fields): TeamOwnRequest {
     check: check === undefined ? null : readCheck(check.asMap()),
     facts: facts === undefined ? null : readFacts(facts.asMap()),
     isReviewed: readFlag(request, 10),
+    previousDeclineBy: request.get(11)?.asText(),
+    declinedBy: request.get(12)?.asText(),
   };
 }
 
 function readInvite(invite: Fields): TeamOwnInvite {
   const secret = invite.get(1);
   const anchor = invite.get(2);
-  return {
+  const own: TeamOwnInvite = {
     id: invite.has(0) ? readId(invite, 0) : '',
     secret: secret === undefined ? null : new TeamSecret(secret.asBytes(16)),
     anchor: anchor === undefined ? null : parseTeamHead(anchor),
@@ -410,6 +426,8 @@ function readInvite(invite: Fields): TeamOwnInvite {
     inviterId: readId(invite, 5), inviterName: field(invite, 6).asText(), teamName: field(invite, 7).asText(),
     isOpen: readFlag(invite, 8), expiresAt: field(invite, 9).asUint(), isTaken: readFlag(invite, 10),
   };
+  if (invite.has(11)) own.tokenHash = field(invite, 11).asBytes(32);
+  return own;
 }
 
 function readGivenCheck(check: Fields): TeamGivenCheck {
@@ -469,6 +487,7 @@ export function decodeTeamKeys(plain: Uint8Array): TeamKeys | null {
     scopes,
     request: request === undefined ? null : readRequest(request.asMap()),
     invite: invite === undefined ? null : readInvite(invite.asMap()),
+    declinedLinks: (map.get(7)?.asArray() ?? []).map((hash: TeamCborValue): Uint8Array => hash.asBytes(32)),
     checks,
   };
 }

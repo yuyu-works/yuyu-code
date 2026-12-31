@@ -19,13 +19,17 @@ async function folder(): Promise<string> {
 describe('Sends', () => {
   it('runs a send once and answers its repeats alike, while it runs and after', async () => {
     const sends = new Sends(null)
+    expect(await sends.receipt('s1', 'r1')).toBeUndefined()
     let finish!: (answer: string) => void
     const send = vi.fn(() => new Promise<string>((resolve) => (finish = resolve)))
     const first = sends.once('s1', 'r1', send)
     const second = sends.once('s1', 'r1', send)
     const asked = sends.ran('s1', 'r1')
+    const receipt = sends.receipt('s1', 'r1')
     finish('item')
     expect(await Promise.all([first, second, asked])).toEqual(['item', 'item', true])
+    expect(await receipt).toBe('item')
+    expect(await sends.receipt('s1', 'r1')).toBe('item')
     expect(await sends.once('s1', 'r1', send)).toBe('item')
     expect(send).toHaveBeenCalledTimes(1)
   })
@@ -101,11 +105,11 @@ describe('Sends', () => {
     await before.once('s1', 'r1', async () => 'item', pending)
     await before.flush()
     const after = await open()
-    expect(after.receipt('s1', 'r1')?.pendingBatch).toEqual(pending)
+    expect(after.storedReceipt('s1', 'r1')?.pendingBatch).toEqual(pending)
     after.batchRecorded('s1', 'r1')
     await after.flush()
     const recorded = await open()
-    expect(recorded.receipt('s1', 'r1')?.pendingBatch).toBeUndefined()
+    expect(recorded.storedReceipt('s1', 'r1')?.pendingBatch).toBeUndefined()
     expect(await recorded.once('s1', 'r1', async () => 'other')).toBe('item')
   })
 

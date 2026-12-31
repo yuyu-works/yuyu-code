@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +56,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.failureWords
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.ProviderMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -70,6 +72,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.ProviderSaveOutcome
@@ -117,6 +120,7 @@ import com.anzhiyu.yuyucode.kit.model.ProviderTestOutcome
 import com.anzhiyu.yuyucode.kit.model.ProviderTestResult
 import com.anzhiyu.yuyucode.kit.model.ProviderUpdatePatch
 import com.anzhiyu.yuyucode.kit.model.ResolvedProviderImport
+import com.anzhiyu.yuyucode.kit.model.consoleInText
 
 /**
  * Model Providers management screen for one computer (`g11-computers`).
@@ -132,6 +136,7 @@ fun ModelProvidersScreen(
     host: HostModel,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    initialProviderId: String? = null,
     onOpenDetail: ((String) -> Unit)? = null,
 ) {
     val _lang = LocalLanguageVersion.current
@@ -139,7 +144,7 @@ fun ModelProvidersScreen(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    var selectedProviderId by remember(host.id) { mutableStateOf<String?>(null) }
+    var selectedProviderId by remember(host.id, initialProviderId) { mutableStateOf(initialProviderId) }
     var providers by remember(host.id) { mutableStateOf<List<HostModelProvider>>(emptyList()) }
     var discovered by remember(host.id) { mutableStateOf<List<DiscoveredConfigProvider>>(emptyList()) }
     var presets by remember(host.id) { mutableStateOf<ProviderPresetsState?>(null) }
@@ -262,6 +267,9 @@ fun ModelProvidersScreen(
                             unimportedDiscovered.forEachIndexed { idx, disc ->
                                 if (idx > 0) HostCardDivider()
                                 val importing = importingId == disc.id
+                                val matched = presets?.presets?.firstOrNull { it.id == disc.matchedPresetId }
+                                val providerName = matched?.displayName(YuyuStrings.isChinese())
+                                    ?: disc.matchedPresetName ?: disc.effectiveHostLabel
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -280,7 +288,7 @@ fun ModelProvidersScreen(
                                     }
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = disc.matchedPresetName ?: disc.effectiveHostLabel,
+                                            text = providerName,
                                             style = YuyuType.rowTitle,
                                             color = colors.ink,
                                             maxLines = 1,
@@ -314,7 +322,7 @@ fun ModelProvidersScreen(
                                                             ProviderImportInput(
                                                                 agentId = disc.agentId,
                                                                 discoveredId = disc.id,
-                                                                name = disc.matchedPresetName ?: disc.effectiveHostLabel,
+                                                                name = providerName,
                                                                 bindAgent = false,
                                                             ),
                                                         )
@@ -470,7 +478,7 @@ private fun ProviderListRow(
                 .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Chip, size = 18.dp, tint = colors.ink2)
+            ProviderMark(provider, size = 20.dp)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -714,7 +722,7 @@ fun ModelProviderDetailScreen(
                                     .background(colors.subtle),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Chip, size = 22.dp, tint = colors.ink)
+                                ProviderMark(p, size = 28.dp)
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(text = p.name, style = YuyuType.navTitle, color = colors.ink)
@@ -1409,13 +1417,17 @@ private fun AddModelProviderSheet(
     val scope = rememberCoroutineScope()
 
     val presetsList = presetsState?.presets.orEmpty()
-    val resolvedImport = remember(initialImport, presetsList) {
-        initialImport?.let { ProviderImportGuard.resolveImport(it, presetsList) }
+    val _lang = LocalLanguageVersion.current
+    val chinese = YuyuStrings.isChinese()
+    val resolvedImport = remember(initialImport, presetsList, chinese) {
+        initialImport?.let { ProviderImportGuard.resolveImport(it, presetsList, chinese) }
     }
 
     var step by remember(initialImport) { mutableStateOf(if (initialImport != null) 1 else 0) }
     var selectedPreset by remember(initialImport) { mutableStateOf(resolvedImport?.verifiedPreset) }
-    var name by remember(initialImport) { mutableStateOf(resolvedImport?.name.orEmpty()) }
+    // Only the default follows the app language. Keep explicit link names and edits verbatim.
+    var nameOverride by remember(initialImport) { mutableStateOf(initialImport?.name) }
+    val name = nameOverride ?: selectedPreset?.displayName(chinese) ?: resolvedImport?.name.orEmpty()
     var apiKey by remember(initialImport) { mutableStateOf(resolvedImport?.apiKey.orEmpty()) }
     var authKind by remember(initialImport) {
         mutableStateOf(resolvedImport?.authKind ?: ProviderAuthKind.BEARER)
@@ -1449,7 +1461,6 @@ private fun AddModelProviderSheet(
         val verified = resolved.verifiedPreset ?: return@LaunchedEffect
         if (selectedPreset == null && !endpointsEdited) {
             selectedPreset = verified
-            if (name.isBlank()) name = resolved.name
             if (initialImport?.authKind == null) authKind = resolved.authKind
             if (anthropicUrl.isBlank()) anthropicUrl = resolved.endpoints.anthropic.orEmpty()
             if (chatUrl.isBlank()) chatUrl = resolved.endpoints.chat.orEmpty()
@@ -1517,7 +1528,7 @@ private fun AddModelProviderSheet(
         addressChanged()
         apiKey = ""
         selectedPreset = preset
-        name = preset?.name.orEmpty()
+        nameOverride = if (preset == null) "" else null
         authKind = preset?.authKind ?: ProviderAuthKind.BEARER
         anthropicUrl = preset?.endpoints?.anthropic.orEmpty()
         chatUrl = preset?.endpoints?.chat.orEmpty()
@@ -1553,9 +1564,12 @@ private fun AddModelProviderSheet(
                 Text(
                     text = when (step) {
                         0 -> YuyuStrings.t("Add model provider")
-                        1 -> YuyuStrings.t("Configure endpoint")
+                        1 -> effectivePreset?.displayName(chinese) ?: YuyuStrings.t("Configure endpoint")
                         else -> YuyuStrings.t("Agents and models")
                     },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = YuyuType.navTitle,
                     color = colors.ink,
                 )
@@ -1603,10 +1617,17 @@ private fun AddModelProviderSheet(
                                     YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                                         list.forEachIndexed { idx, preset ->
                                             if (idx > 0) HostCardDivider()
+                                            val label = preset.displayName(chinese)
                                             HostNavRow(
-                                                title = preset.name,
-                                                subtitle = preset.endpoints.primaryHost ?: YuyuStrings.tf("%lld models", preset.models.size),
-                                                icon = YuyuIcon.Chip,
+                                                title = label,
+                                                subtitle = preset.displayDescription(chinese)?.takeIf { it.isNotEmpty() }
+                                                    ?: preset.endpoints.primaryHost
+                                                    ?: YuyuStrings.tf("%lld models", preset.models.size),
+                                                leading = {
+                                                    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                                                        ProviderMark(label, preset.icon, preset.id, cat == ProviderPresetCategory.LOCAL)
+                                                    }
+                                                },
                                                 onClick = { applyPreset(preset) },
                                             )
                                         }
@@ -1629,7 +1650,7 @@ private fun AddModelProviderSheet(
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 HostTextField(
                                     value = name,
-                                    onValueChange = { name = it },
+                                    onValueChange = { nameOverride = it },
                                     placeholder = YuyuStrings.t("Provider name"),
                                 )
                                 HostTextField(
@@ -1643,6 +1664,7 @@ private fun AddModelProviderSheet(
                                     mono = true,
                                     secret = true,
                                 )
+                                if (effectivePreset != null) ProviderKeyLink(effectivePreset, chinese)
                                 YuyuSegmentedControl(
                                     options = listOf(
                                         ProviderAuthKind.BEARER to "Bearer",
@@ -1896,6 +1918,23 @@ private fun AddModelProviderSheet(
     }
 }
 
+@Composable
+private fun ProviderKeyLink(preset: ProviderPreset, chinese: Boolean) {
+    val url = preset.keyUrl ?: return
+    val safe = remember(url) {
+        runCatching {
+            val uri = java.net.URI(url)
+            uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.userInfo == null
+        }.getOrDefault(false)
+    }
+    if (!safe) return
+    val context = LocalContext.current
+    val console = consoleInText(preset.displayConsoleName(chinese), chinese)
+    TextButton(onClick = { openExternalUrl(context, url) }) {
+        Text(if (chinese) "去${console}获取 API 密钥" else "Get an API key from $console")
+    }
+}
+
 /**
  * Verification and warning banners shown when importing a provider from a link or configuring
  * endpoints that diverge from an official preset or use unencrypted `http://`.
@@ -1912,15 +1951,16 @@ private fun ProviderImportVerificationBanners(
     val mismatched = assessment.mismatchedPreset
 
     if (mismatched != null) {
+        val label = mismatched.displayName(YuyuStrings.isChinese())
         val officialHosts = assessment.expectedOfficialHosts.joinToString(", ")
         val actualAddresses = assessment.endpointUrls.joinToString("\n")
         ProviderImportNoticeCard(
             tone = "warn",
             icon = YuyuIcon.Alert,
-            title = YuyuStrings.tf("Address does not match %@", mismatched.name),
+            title = YuyuStrings.tf("Address does not match %@", label),
             body = buildString {
                 if (officialHosts.isNotEmpty()) {
-                    append(YuyuStrings.tf("Official %@ host: %@", mismatched.name, officialHosts))
+                    append(YuyuStrings.tf("Official %@ host: %@", label, officialHosts))
                     append('\n')
                 }
                 append(

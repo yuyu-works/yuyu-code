@@ -2,7 +2,13 @@ import SwiftUI
 import YuyuKit
 
 /// The page's two parts, which its two tiles switch.
-enum UsagePart: Hashable { case stats, quota }
+enum UsagePart: Hashable, Sendable { case stats, quota }
+
+/// Repeated links must also reset the selection when the destination is already visible.
+struct UsageRequest: Hashable, Sendable {
+  let id = UUID()
+  let part: UsagePart
+}
 
 /// The agents the statistics keep to: one agent on every computer that has it, or the agents
 /// signed in to one account.
@@ -71,9 +77,9 @@ final class UsagePageModel {
   @ObservationIgnored private static var keptRange = UsageRange.days(30)
   @ObservationIgnored private static var keptMetric = UsageMetric.tokens
   @ObservationIgnored private static var keptGroup = UsageGroup.model
-  /// Shared across page visits and sheets so automatic limit refreshes coalesce and stay
-  /// rate-limited per account/agent key, while manual refreshes always run immediately.
-  @ObservationIgnored private static var sharedReads = PlanLimitReadTracker()
+  /// Shared across page visits and windows so automatic limit refreshes coalesce, stay
+  /// rate-limited per account/agent key, and broadcast completion to every active Usage view.
+  @ObservationIgnored private static let sharedReads = PlanLimitReadStore()
 
   private(set) var range: UsageRange
   private(set) var window: UsageWindow?
@@ -103,8 +109,9 @@ final class UsagePageModel {
   private(set) var error: String?
   /// Why a filter was taken off again, for a toast.
   var refusal: String?
-  /// By `PlanCard.readKey`.
-  private(set) var limitReads: [String: LimitRead] = [:]
+  /// By `PlanCard.readKey`. Reads directly from the shared observable store so reopened or
+  /// parallel Usage views always receive completion updates for in-flight refreshes.
+  var limitReads: [String: LimitRead] { Self.sharedReads.states }
   /// Each host's agents with usage, by the host's id.
   private(set) var used: [String: [String]] = [:]
   /// When the newest answer came.
@@ -168,6 +175,17 @@ final class UsagePageModel {
 
   // MARK: Filters
 
+  func showRecentCost() {
+    let previous = ask
+    resetFiltersForHostChange()
+    scope = .computer
+    range = .days(30)
+    Self.keptRange = range
+    metric = .cost
+    Self.keptMetric = metric
+    if previous == ask { draw() } else { load() }
+  }
+
   func choose(range next: UsageRange) {
     guard next != range || window != nil else { return }
     window = nil
@@ -226,6 +244,8 @@ final class UsagePageModel {
     load()
   }
 
+  /// Clears host-scoped filters when the selected computer scope changes so filters bound to one
+  /// host cannot zero out statistics on another host or drop hosts from All computers.
   func resetFiltersForHostChange() {
     focus = nil
     window = nil
@@ -418,6 +438,9 @@ final class UsagePageModel {
     guard active else { return }
     let live = hosts.filter { $0.state.isConnected }
     await withTaskGroup(of: Void.self) { group in
+      for host in live where !host.providers.isEmpty {
+        group.addTask { await self.refreshBalances(host) }
+      }
       group.addTask { await self.readLimits(live, force: true) }
       group.addTask { await QuotaSources.shared.read(live, again: true) }
       for host in live {
@@ -428,12 +451,26 @@ final class UsagePageModel {
     }
   }
 
+  private func refreshBalances(_ host: HostModel) async {
+    for provider in host.providers where !provider.isLocal && provider.balanceSpec != nil {
+      guard !Task.isCancelled, shows(host) else { return }
+      _ = try? await host.client.refreshProviderBalance(provider.id)
+    }
+    await host.refreshProviders()
+  }
+
   @discardableResult
   private func readStatus(_ host: HostModel) async -> Bool {
     guard let status = try? await host.client.usageStatus(), !Task.isCancelled, shows(host) else { return false }
     statuses[host.id] = status
     showStatus()
     return true
+  }
+
+  @ObservationIgnored private var visibleCards = Set<String>()
+
+  func markVisible(_ id: String, _ visible: Bool) {
+    if visible { visibleCards.insert(id) } else { visibleCards.remove(id) }
   }
 
   /// Asks for the plan limits once the computers said which agents they have. The page opens again
@@ -509,54 +546,64 @@ final class UsagePageModel {
     _ hosts: [HostModel], force: Bool = false, quiet: Bool = false, bypassCooldown: Bool = false,
     only: (String, String) -> Bool = { _, _ in true }
   ) async {
-    var own: [(key: String, client: HostClient, agentId: String)] = []
+    var indices: [String: Int] = [:]
     var accounts: [(key: String, through: [(running: Bool, client: HostClient, agentId: String)])] = []
     let identities =
       hosts.first?.app?.planReadings.accounts ?? AccountKeys(hosts.flatMap(\.agents).map(\.accountIdentity))
     for host in hosts {
       for agent in host.agents.listedAgents where only(host.id, agent.id) {
         if agent.providers != nil {
-          own.append((PlanCard.readKey(host.id, agent.id), host.client, agent.id))
+          accounts.append((PlanCard.readKey(host.id, agent.id), [(true, host.client, agent.id)]))
         } else if let account = identities.key(of: agent.accountIdentity),
           agent.state == "ready" || agent.state == "available",
           !agent.limits.isEmpty || agent.capabilities?.reports == true
         {
           let key = PlanCard.accountPrefix + account
           let way = (running: agent.state == "ready", client: host.client, agentId: agent.id)
-          if let index = accounts.firstIndex(where: { $0.key == key }) {
+          if let index = indices[key] {
             accounts[index].through.append(way)
           } else {
+            indices[key] = accounts.count
             accounts.append((key, [way]))
           }
         } else if agent.state == "ready" && !agent.limits.isEmpty {
-          own.append((PlanCard.readKey(host.id, agent.id), host.client, agent.id))
+          accounts.append((PlanCard.readKey(host.id, agent.id), [(true, host.client, agent.id)]))
         }
       }
     }
     let started = Set(
       Self.sharedReads.start(
-        own.map(\.key) + accounts.map(\.key), force: force, quiet: quiet, bypassCooldown: bypassCooldown))
-    own.removeAll { !started.contains($0.key) }
+        accounts.map(\.key), force: force, quiet: quiet, bypassCooldown: bypassCooldown))
     accounts.removeAll { !started.contains($0.key) }
-    // Marked in one go: each change draws the accounts again.
-    if Self.sharedReads.states != limitReads { limitReads = Self.sharedReads.states }
-    guard !own.isEmpty || !accounts.isEmpty else { return }
+    guard !accounts.isEmpty else { return }
+    await Task.yield()
     await withTaskGroup(of: (String, Bool).self) { group in
-      for read in own {
-        group.addTask { (read.key, (try? await read.client.refreshLimits(read.agentId, force: force)) != nil) }
-      }
-      for account in accounts {
-        let ways = account.through.filter(\.running) + account.through.filter { !$0.running }
-        group.addTask {
-          for way in ways where !Task.isCancelled {
-            if (try? await way.client.refreshLimits(way.agentId, force: force)) != nil { return (account.key, true) }
+      // Put visible accounts into the next available slot without adding another request.
+      let queue = accounts
+      let byKey = Dictionary(queue.enumerated().map { ($0.element.key, $0.offset) }, uniquingKeysWith: { a, _ in a })
+      var pending = Set(queue.indices)
+      var cursor = 0
+      var active = 0
+      while !pending.isEmpty || active > 0 {
+        while active < 8 && !pending.isEmpty {
+          let visible = visibleCards.lazy.compactMap { byKey[$0] }.first { pending.contains($0) }
+          while cursor < queue.count && !pending.contains(cursor) { cursor += 1 }
+          let index = visible ?? cursor
+          pending.remove(index)
+          let account = queue[index]
+          active += 1
+          let ways = account.through.filter(\.running) + account.through.filter { !$0.running }
+          group.addTask {
+            for way in ways where !Task.isCancelled {
+              if (try? await way.client.refreshLimits(way.agentId, force: force)) != nil { return (account.key, true) }
+            }
+            return (account.key, false)
           }
-          return (account.key, false)
         }
-      }
-      for await (key, ok) in group {
-        Self.sharedReads.finish(key, ok: ok, quiet: quiet, cancelled: Task.isCancelled)
-        if Self.sharedReads.states != limitReads { limitReads = Self.sharedReads.states }
+        if let (key, ok) = await group.next() {
+          active -= 1
+          Self.sharedReads.finish(key, ok: ok, quiet: quiet, cancelled: Task.isCancelled)
+        }
       }
     }
   }

@@ -15,9 +15,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 
 /** The task and artifact sheets share a document's receipts even after changing the target session. */
@@ -28,16 +30,18 @@ class CommentDelivery internal constructor(
     private val store: CommentDeliveryStore?,
 ) {
     private inner class Document(val id: String) {
+        private val owner = store?.account
+        fun current() = store?.current(owner) != false
         val sending = Mutex()
         val writing = Mutex()
         @Volatile var batches = emptyList<CommentBatch>()
 
         suspend fun load() {
-            batches = store?.load(id) ?: batches
+            batches = store?.load(id, owner) ?: batches
         }
 
         suspend fun save(next: List<CommentBatch>) {
-            store?.save(id, next)
+            store?.save(id, next, owner)
             batches = next
         }
 
@@ -48,12 +52,34 @@ class CommentDelivery internal constructor(
 
     private val documents = ConcurrentHashMap<String, Document>()
 
-    suspend fun reply(id: String, threadId: String, body: String): CommentThread =
-        documents.getOrPut(id) { Document(id) }.writing.withLock { client.reply(id, threadId, body) }
+    // The paired computer can finish signing in while the same host model stays alive.
+    private fun document(id: String): Document = documents.compute(id) { _, previous ->
+        previous?.takeIf { it.current() } ?: Document(id)
+    }!!
 
-    // Delivery needs a complete read. A partial preview is not a receipt.
-    private suspend fun read(id: String): Map<String, CommentThread> =
-        client.call<List<CommentThread>>("artifacts.comments", buildJsonObject { put("id", id) }).associateBy { it.id }
+    suspend fun reply(id: String, threadId: String, body: String): CommentThread {
+        val document = document(id)
+        return document.writing.withLock {
+            if (!document.current()) throw CancellationException()
+            client.reply(id, threadId, body)
+        }
+    }
+
+    private data class Snapshot(val threads: Map<String, CommentThread>, val complete: Boolean)
+
+    private suspend fun read(id: String): Snapshot {
+        val rows = client.call<JsonArray>("artifacts.comments", buildJsonObject { put("id", id) })
+        val threads = rows.mapNotNull { row ->
+            try {
+                ModelJson.decodeFromJsonElement<CommentThread>(row).takeIf { thread ->
+                    !thread.indexed || thread.drafts.all { validCommentReference(it.n, it.createdAt) }
+                }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        return Snapshot(threads.associateBy { it.id }, complete = threads.size == rows.size)
+    }
 
     // A pending, missing or unreadable result is not a miss.
     private suspend fun receipt(send: PendingSend): Boolean {
@@ -77,13 +103,14 @@ class CommentDelivery internal constructor(
         session: String,
         onConfirmed: suspend () -> Unit = {},
     ): Boolean {
-        val document = documents.getOrPut(id) { Document(id) }
+        val document = document(id)
         return document.sending.withLock {
             document.load()
             val ids = shown.mapTo(mutableSetOf()) { it.id }
             val missed = mutableListOf<CommentBatch>()
             for (batch in document.batches) {
                 if (batch.received || batch.threads.none { it.id in ids }) continue
+                if (!document.current()) throw CancellationException()
                 val received = try {
                     receipt(batch.send)
                 } catch (e: CancellationException) {
@@ -98,7 +125,8 @@ class CommentDelivery internal constructor(
                 if (received) document.received(batch) else missed.add(batch)
             }
 
-            val current = read(id)
+            if (!document.current()) throw CancellationException()
+            val current = read(id).threads
             val selected = shown.distinctBy { it.id }.mapNotNull { thread ->
                 current[thread.id]?.let { thread.selection(it) }
             }
@@ -143,7 +171,7 @@ class CommentDelivery internal constructor(
 
     private fun confirm(document: Document, batch: CommentBatch, onConfirmed: suspend () -> Unit) {
         scope.launch {
-            val received = batch.send.confirmVia({ batch in document.batches }, wait) { receipt(batch.send) }
+            val received = batch.send.confirmVia({ document.current() && batch in document.batches }, wait) { receipt(batch.send) }
             if (!received) return@launch
             document.sending.withLock {
                 runCatching {
@@ -201,14 +229,26 @@ class CommentDelivery internal constructor(
         return if (added.isEmpty()) null else copy(comments = added)
     }
 
-    private suspend fun mark(document: Document, ids: Set<String>) = document.writing.withLock {
+    private suspend fun mark(document: Document, ids: Set<String>) {
         val delivered = document.batches.filter { it.received && it.threads.any { thread -> thread.id in ids } }
-        if (delivered.isEmpty()) return@withLock
+        if (delivered.isEmpty()) return
+        // Only a legacy whole-thread mark could include a reply that arrives during the write.
+        if (delivered.any { batch -> batch.threads.any { it.legacyFingerprint != null } }) {
+            document.writing.withLock { markDelivered(document, delivered) }
+        } else {
+            markDelivered(document, delivered)
+        }
+    }
+
+    private suspend fun markDelivered(document: Document, delivered: List<CommentBatch>) {
+        if (!document.current()) throw CancellationException()
         val latest = read(document.id)
         for ((session, batches) in delivered.groupBy { it.send.scope }) {
             val done = mutableSetOf<String>()
             val ready = batches.flatMap { it.threads }.groupBy { it.id }.mapNotNull { (id, scopes) ->
-                val live = latest[id]
+                val live = latest.threads[id]
+                // A missing row in a partial read is not proof that the thread was deleted.
+                if (live == null && !latest.complete) return@mapNotNull null
                 if (live == null || !live.isPending) {
                     done.add(id)
                     return@mapNotNull null
@@ -222,6 +262,7 @@ class CommentDelivery internal constructor(
                 val remaining = live.drafts.filter { it in covered }
                 if (remaining.isEmpty()) null else live.copy(comments = remaining)
             }
+            if (!document.current()) throw CancellationException()
             if (ready.isNotEmpty()) client.markSent(document.id, ready, session)
             if (done.isNotEmpty()) {
                 document.save(document.batches.mapNotNull { batch ->

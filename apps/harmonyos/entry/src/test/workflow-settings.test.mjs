@@ -27,7 +27,7 @@ test('the library passes the selected computer to the workflow controls', () => 
   let shown;
   const { store } = openApp();
   const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', {
-    ...kit, ...load('theme/WorkflowStrings.ets', kit), WorkflowRunSettings(props) { shown = props; },
+    ...kit, ...load('theme/Strings.ets'), ...load('theme/WorkflowStrings.ets', kit), WorkflowRunSettings(props) { shown = props; },
   });
   const page = Object.assign(new WorkflowLibraryPage.struct(), { store, hostId: 'h1', palette: {}, lang: 'en' });
   textOn(page);

@@ -197,6 +197,7 @@ export function agentsValidators(
     },
     'agents.readFirstOptions': agent,
     'agents.refreshOptions': agent,
+    'agents.checkOptions': none,
     'agents.gatewayModels': agent,
     'agents.refreshGateway': agentWithForce,
     'agents.updateGateway': (params) => validateGatewayUpdate(fields(params), agentId),

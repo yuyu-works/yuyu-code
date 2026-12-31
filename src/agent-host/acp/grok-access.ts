@@ -8,8 +8,9 @@
 // 本模块将四档权限模式组装为标准 `mode` 配置项，供 Kettu 桌面端、移动端、Bot 与 Workflow 统一驱动。
 
 import { isFullAccessMode } from '@shared/agents'
+import { LOCALES } from '@shared/locale'
 import type { ConfigOption } from '@shared/thread'
-import { named } from '../i18n'
+import { named, t } from '../i18n'
 
 /** Grok 托管权限模式配置项 ID，与其它已分级智能体保持一致。 */
 export const GROK_MODE_OPTION = 'mode'
@@ -78,6 +79,31 @@ export function grokModeOption(current: GrokMode): ConfigOption {
       ...named(`grok.mode.${value}.name`, `grok.mode.${value}.description`),
     })),
   }
+}
+
+/** Older caches kept the localized labels without template keys. Native modes can share IDs. */
+export function isManagedGrokMode(option: ConfigOption): boolean {
+  if (
+    option.id !== GROK_MODE_OPTION ||
+    option.category !== 'mode' ||
+    option.type !== 'select' ||
+    option.choices?.length !== GROK_MODES.length
+  ) {
+    return false
+  }
+  return LOCALES.some(
+    (lng) =>
+      option.name === t('grok.option.mode', { lng }) &&
+      option.description === t('grok.option.modeDescription', { lng }) &&
+      GROK_MODES.every((value, index) => {
+        const choice = option.choices?.[index]
+        return (
+          choice?.value === value &&
+          choice.name === t(`grok.mode.${value}.name`, { lng }) &&
+          choice.description === t(`grok.mode.${value}.description`, { lng })
+        )
+      }),
+  )
 }
 
 /**

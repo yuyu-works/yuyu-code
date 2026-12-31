@@ -20,7 +20,7 @@ import {
   parseJoined,
   readOnlyHostKeys,
   splitSettingsPatch,
-  withHostSettings,
+  withReportedHostSettings,
   type DiagnosticsStatus,
   type DiagnosticsStopRecordingResult,
   type HostAdminArgs,
@@ -66,6 +66,7 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   marketPluginsChanged,
   registerMarketplaceStoreForHostResolver,
@@ -273,6 +274,8 @@ function readThemes({ installed, failed, failedPlugins }: HostThemes): HostTheme
 
 interface OtherScope {
   scope: HostScope
+  connection: number
+  sharingLink?: 'resuming' | 'opening'
   part: UseBoundStore<StoreApi<{ part: HostSettingsPart | null }>>
   remote: UseBoundStore<StoreApi<RemoteStore>>
   remoteSync: { rev: number }
@@ -318,6 +321,7 @@ function ensureScope(hostId: string): OtherScope {
   if (!other) {
     other = createScope(hostId)
     scopes.set(hostId, other)
+    watchSharingLink(hostId, other)
     void load(other)
   }
   return other
@@ -615,6 +619,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'market.skillProgress':
       skillProgressed(event, other.scope.useMarketplaceStore)
       break
+    case 'market.pluginProgress':
+      pluginProgressed(event, other.scope.useMarketplaceStore)
+      break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)
         void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
@@ -653,10 +660,41 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
   }
 }
 
+// A short drop keeps the session port. Only watch peers that have sent a policy.
+function watchSharingLink(hostId: string, other: OtherScope): void {
+  const off = other.scope.sharing.useSharingStore.subscribe(({ checksPolicy }) => {
+    if (!checksPolicy) return
+    off()
+    useHostsStore.subscribe(({ status }, previous) => {
+      if (status === previous.status || other.sharingLink === 'opening') return
+      const now = status?.hosts?.find((h) => h.id === hostId)?.connection.state
+      const was = previous.status?.hosts?.find((h) => h.id === hostId)?.connection.state
+      if (!now || now === was) return
+      if (was === 'online') {
+        other.sharingLink = 'resuming'
+        other.scope.sharing.invalidateStatus()
+      } else if (now === 'online' && other.sharingLink === 'resuming') {
+        other.sharingLink = undefined
+        void other.scope.sharing.loadStatus().catch(() => {})
+      }
+    })
+  })
+}
+
+/** The artifact list can arrive before host.info. Retire the old permission immediately. */
+export function invalidateHostSharing(hostId: string): void {
+  const other = scopes.get(hostId)
+  if (!other?.scope.sharing.useSharingStore.getState().checksPolicy) return
+  other.sharingLink = 'opening'
+  other.connection++
+  other.scope.sharing.invalidateStatus()
+}
+
 /** A new session with the host opened: what changed while away is read again. */
 export function hostScopeOpened(hostId: string): void {
   const other = scopes.get(hostId)
   if (other) {
+    other.sharingLink = undefined
     other.scope.useMarketplaceStore.getState().resetCommunity()
     marketPublishedChanged(hostId, true)
     void load(other)
@@ -692,8 +730,12 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
 }
 
 async function load(other: OtherScope): Promise<void> {
-  const { scope } = other
+  const { scope, connection } = other
   const admin = adminCall(scope.hostId!)
+  // A known sharing host can be checked even if its new host.info is slow or unavailable.
+  const checkSharing =
+    scope.sharing.useSharingStore.getState().checksPolicy &&
+    other.info.getState().info?.sharing === true
   const reads: Promise<unknown>[] = [
     admin('settings.get').then(
       (part) => other.part.setState({ part }),
@@ -706,15 +748,10 @@ async function load(other: OtherScope): Promise<void> {
       },
     ),
     admin('host.info').then(async (info) => {
+      if (connection !== other.connection) return
       other.info.setState({ info })
       const extra: Promise<unknown>[] = []
-      if (info.sharing) {
-        extra.push(
-          admin('sharing.status').then((status) => {
-            scope.sharing.setStatus(status)
-          }),
-        )
-      }
+      if (info.sharing && !checkSharing) extra.push(scope.sharing.loadStatus())
       if (info.diagnostics) {
         extra.push(
           admin('diagnostics.status').then((status) => {
@@ -740,6 +777,7 @@ async function load(other: OtherScope): Promise<void> {
     scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
     scope.loadGitTools(),
   ]
+  if (checkSharing) reads.push(scope.sharing.loadStatus())
   marketPluginsChanged(scope.useMarketplaceStore)
   for (const result of await Promise.allSettled(reads)) {
     if (result.status === 'rejected') console.warn('Could not read a host', result.reason)
@@ -795,6 +833,14 @@ function overlay(value: unknown, patch: unknown, key = ''): unknown {
       patch as NonNullable<SettingsPatch['marketplace']>,
     )
   }
+  if (key === 'atLimit' && isRecord(value) && isRecord(patch)) {
+    const next: Record<string, unknown> = { ...value }
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null) delete next[k]
+      else if (v !== undefined) next[k] = structuredClone(v)
+    }
+    return next
+  }
   if (key === 'proxy' || !isRecord(value) || !isRecord(patch)) return structuredClone(patch)
   const next: Record<string, unknown> = { ...value }
   for (const [k, v] of Object.entries(patch)) {
@@ -835,7 +881,7 @@ function createScope(hostId: string): OtherScope {
   // The window's own keys stay this computer's; the host's come from the host, at their
   // defaults until it answers, never this computer's values in their place.
   const merged = (): SettingsFile =>
-    withHostSettings(
+    withReportedHostSettings(
       useSettingsStore.getState().settings,
       pending.reduce<HostSettingsPart>(
         (shown, patch) => overlay(shown, patch) as HostSettingsPart,
@@ -851,7 +897,9 @@ function createScope(hostId: string): OtherScope {
       if (readOnly.length > 0) {
         throw new Error(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
       }
-      const split = splitSettingsPatch(patch)
+      const split = splitSettingsPatch(patch, {
+        remoteGeneral: part.getState().part?.general ?? null,
+      })
       if (split.host) {
         const sent = split.host
         pending.push(sent)
@@ -1173,7 +1221,7 @@ function createScope(hostId: string): OtherScope {
     useSettingsStore: settings,
     useAgentsStore: agents,
     useRemoteStore: remote,
-    sharing: createSharing(() => sharingApi),
+    sharing: createSharing(() => sharingApi, true),
     useUsageStore: usage,
     useGitStore: gitToolsStore(hostId),
     loadGitTools: () => loadGitTools(hostId),
@@ -1186,6 +1234,7 @@ function createScope(hostId: string): OtherScope {
   }
   return {
     scope,
+    connection: 0,
     part,
     remote,
     remoteSync,

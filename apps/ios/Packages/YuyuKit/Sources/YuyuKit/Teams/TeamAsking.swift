@@ -76,15 +76,16 @@ extension TeamSync {
   public func checkRequest(in team: String) async {
     let api = account.api.forOneSync()
     await inTurn(team) {
-      guard !waitingForRestore(team) else { return }
+      guard !requiresUpdate(team), !waitingForRestore(team) else { return }
       // When only the user's word is missing, there is nothing to learn from the server.
       guard !isOver, let held = teams[team], let request = held.request, !held.awaitsWord, !held.isPaused() else {
         return
       }
       let look = Look(api: api, listed: nil, isRecheck: false, isLast: false)
-      if let record = held.record {
+      // Once approval is known it is the record that needs to catch up.
+      if let record = held.record, request.approval == nil {
         do throws(TeamServerError) {
-          let asked = try await api.request(request.id, in: team)
+          let asked = try await requestStatus(request, held, api)
           guard !isOver, held.request?.id == request.id else { return }
           if asked.status == "pending", !hasNews(asked, held, record) {
             await take(asked, held, record, look)
@@ -104,6 +105,7 @@ extension TeamSync {
   /// second one. They show as soon as the server has this phone's part of them, which `checkRequest` sees to when
   /// the network fails here.
   public func reveal(to checker: TeamChecker.ID, in team: String) async throws(TeamObstacle) {
+    guard !requiresUpdate(team) else { throw .updateRequired }
     guard !isOver, let held = teams[team], let request = held.request else { throw .gone }
     if request.check == nil {
       guard let offer = held.offers.first(where: { $0.checker.id == checker }) else { throw .gone }
@@ -123,6 +125,7 @@ extension TeamSync {
   /// Takes down whether the other device has the same digits. It holds without the server: after a yes the approval
   /// of that device counts, and after a no nothing does any more.
   public func answer(_ isSame: Bool, to request: String, in team: String) async throws(TeamObstacle) {
+    guard !requiresUpdate(team) else { throw .updateRequired }
     guard !isOver, let held = teams[team], held.request?.id == request, held.request?.check?.isRevealed == true else {
       throw .gone
     }
@@ -138,6 +141,7 @@ extension TeamSync {
   /// Takes down whether this is the team that the user meant to join. Nothing of it was opened until now, and after a
   /// no its keys are gone.
   public func confirm(_ isRight: Bool, request: String, in team: String) async throws(TeamObstacle) {
+    guard !requiresUpdate(team) else { throw .updateRequired }
     guard !isOver, let held = teams[team], held.request?.id == request, let facts = held.saved.facts else {
       throw .gone
     }
@@ -178,7 +182,21 @@ extension TeamSync {
 
   /// Makes a request with keys of its own and keeps it.
   func begin(_ held: Held, model: String?) async throws(TeamObstacle) {
+    guard held.request == nil else { throw .cannotKeep }
+    // Do not replace the previous outcome or generate a new request during a known wait.
+    guard account.api.canAsk(held.place.team) else { throw .tooOften }
     guard let identity = await identity(), let team = TeamIDs.bytes(held.saved.detail.id) else { throw .unreached }
+    // A previous version may have recorded the decline without marking the next request for digits.
+    var previousDecline: TeamJoining.End?
+    if case .declined? = held.saved.end {
+      previousDecline = held.saved.end
+      held.saved.needsDigits = true
+      if var invite = held.invite, invite.secret != nil {
+        // Keep the project and the anchor, but do not ask for one-tap approval again.
+        invite.secret = nil
+        do { try change(held, to: invite) } catch { throw .cannotKeep }
+      }
+    }
     let id = UUID().uuidString.lowercased()
     let device = TeamSuite.generateDevice()
     let nonce = Self.random()
@@ -198,8 +216,8 @@ extension TeamSync {
         seed: device.signSeed)
       let request = TeamVault.Request(
         id: id, isByInvite: mac != nil, device: TeamVault.Device(device), nonce: TeamSecret(nonce),
-        scan: takesDigits(held) ? nil : TeamSecret(Self.random()), body: signed.body, signature: signed.signature,
-        model: model)
+        scan: takesDigits(held) ? nil : TeamSecret(Self.random()), previousDecline: previousDecline,
+        body: signed.body, signature: signed.signature, model: model)
       try vault.write(request, as: .request, of: held.place)
       held.request = request
     } catch {
@@ -224,8 +242,9 @@ extension TeamSync {
   func send(_ held: Held, _ api: TeamServer) async throws(TeamObstacle) {
     guard let request = held.request else { return }
     let team = held.saved.detail.id
+    guard api.canAsk(team) else { throw .tooOften }
     do {
-      let expiry = try await send(request, to: team, api)
+      let expiry = try await send(request, held, api)
       do { try change(held, request.id) { $0.expiresAt = TeamWire.date(expiry) } } catch {
         // It is looked up again as long as it is not kept.
         Logger.teams.error("Could not keep when a request runs out: \(error.localizedDescription)")
@@ -234,7 +253,8 @@ extension TeamSync {
     } catch {
       // Without an answer the server may well have it.
       guard case .refused(let refusal) = error else { throw TeamObstacle(error) }
-      if held.request?.id == request.id { finish(held, nil) }
+      // A server that did not take this retry has no new outcome to replace a previous decline.
+      if held.request?.id == request.id { finish(held, request.previousDecline) }
       if refusal.status == 400, var invite = held.invite, invite.id != nil {
         // An invite is good for two days, also for one who took it. Then it takes digits.
         (invite.id, invite.secret) = (nil, nil)
@@ -243,7 +263,7 @@ extension TeamSync {
         return try await send(held, api)
       }
       guard refusal.code == "rate_limited" else { throw TeamObstacle(error) }
-      // Asked anew, since a server that wants some peace is left alone for the rest of a sync.
+      // Listing pending devices and submitting an application have separate limits.
       let waiting = (try? await account.api.forOneSync().requests(team))?.filter { $0.accountId == account.id }
       throw waiting.map { $0.count >= Self.mostWaiting } == true ? .tooManyWaiting : .tooOften
     }
@@ -253,9 +273,10 @@ extension TeamSync {
   private static let mostWaiting = 5
 
   /// - Returns: when the request runs out.
-  private func send(_ request: TeamVault.Request, to team: String, _ api: TeamServer)
+  private func send(_ request: TeamVault.Request, _ held: Held, _ api: TeamServer)
     async throws(TeamServerError) -> String
   {
+    let team = held.saved.detail.id
     let signed = TeamSigned(body: request.body, signature: request.signature)
     var model = request.model
     while true {
@@ -266,7 +287,7 @@ extension TeamSync {
           model = nil
         } else if refusal.code == "team_conflict" {
           // It came through, and only the answer got lost.
-          return try await api.request(request.id, in: team).request.expiresAt
+          return try await requestStatus(request, held, api).request.expiresAt
         } else {
           throw error
         }
@@ -291,8 +312,9 @@ extension TeamSync {
         let held = try open(team)
         return held.device == nil && held.request == nil
       }
-      // One that the server does not have is over as well.
       guard error.deniesAccess else { throw TeamObstacle(error) }
+      // A missing request cannot confirm withdrawal once the server has reported approval.
+      if request.approval != nil { throw .unreached }
     }
     if !isOver, held.request?.id == request.id { finish(held, nil) }
     return true
@@ -300,10 +322,44 @@ extension TeamSync {
 
   // MARK: - What became of it
 
+  /// Any read, including a poll, may be the last time the server shows the approval. Keep that fact with this
+  /// request before reading anything else. Admission still requires the signed record and the usual checks.
+  private func requestStatus(_ request: TeamVault.Request, _ held: Held, _ api: TeamServer)
+    async throws(TeamServerError) -> TeamWire.Asked
+  {
+    if request.approval == .unsaved { try keepApproval(request, held) }
+    let asked: TeamWire.Asked
+    do { asked = try await api.request(request.id, in: held.saved.detail.id) } catch {
+      if request.approval != nil, error.deniesAccess { throw .unreached }
+      throw error
+    }
+    guard !isOver, held.request?.id == request.id, asked.request.requestId == request.id else { throw .unreached }
+    switch asked.status {
+    case "approved": try keepApproval(request, held)
+    case "pending":
+      // A stale answer cannot reopen an approved request for another comparison.
+      guard request.approval == nil else { throw .unreached }
+    case "expired", "withdrawn", "declined": break
+    default: throw .unreached
+    }
+    return asked
+  }
+
+  private func keepApproval(_ request: TeamVault.Request, _ held: Held) throws(TeamServerError) {
+    do { try change(held, request.id) { $0.approval = .saved } } catch {
+      // Protect the keys in memory and retry the write before asking again.
+      held.request?.approval = .unsaved
+      throw .unreached
+    }
+  }
+
   /// Finds out what became of this phone's request. Only the record lets it in, so that comes first, and the server's
   /// word tells no more than how it goes on.
   func follow(_ held: Held, _ record: TeamRecord, _ look: Look) async {
     guard let request = held.request else { return }
+    if held.saved.closed == request.id, case .declined? = held.saved.end {
+      return finish(held, held.saved.end)
+    }
     let verdict = record.verdict(on: request, of: account.bytes, invite: held.invite)
     held.awaitsWord = verdict == .unconfirmed
     if case .unreviewed = verdict { held.awaitsWord = true }
@@ -328,7 +384,7 @@ extension TeamSync {
     guard let request = held.request else { return }
     held.saved.end = nil
     let asked: TeamWire.Asked
-    do { asked = try await look.api.request(request.id, in: held.saved.detail.id) } catch {
+    do { asked = try await requestStatus(request, held, look.api) } catch {
       guard error.deniesAccess else { return look.missed(nil, error) }
       // The server keeps a request for a while only.
       if !isOver, held.request?.id == request.id { finish(held, .expired) }
@@ -348,7 +404,7 @@ extension TeamSync {
   private func readRequest(_ held: Held, _ record: TeamRecord, _ look: Look) async {
     guard let request = held.request else { return }
     do {
-      let asked = try await look.api.request(request.id, in: held.saved.detail.id)
+      let asked = try await requestStatus(request, held, look.api)
       guard !isOver, held.request?.id == request.id else { return }
       await take(asked, held, record, look)
     } catch {
@@ -383,16 +439,19 @@ extension TeamSync {
     switch asked.status {
     case "pending": break
     case "approved":
-      // That was after the record was read.
-      if look.isLast { finish(held, .expired) } else { look.isBehind = true }
+      // The record may lag for longer than one pass. Try again on the next refresh.
+      if look.isLast { look.missed(nil) } else { look.isBehind = true }
       return
     case "declined":
       if let account = asked.declinedBy, let name = Self.name(asked.declinedByDisplayName) {
         held.saved.detail.names[account] = name
       }
+      // This is a confirmed decline. Losing contact or timing out does not change how to ask again.
+      held.saved.needsDigits = true
       return finish(held, .declined(by: asked.declinedBy))
     case "withdrawn": return finish(held, nil)
-    default: return finish(held, .expired)
+    case "expired": return finish(held, .expired)
+    default: return look.missed(nil)
     }
     if request.expiresAt == nil, let expiry = TeamWire.date(asked.request.expiresAt) {
       do { try change(held, request.id) { $0.expiresAt = expiry } } catch { look.missed(nil) }
@@ -491,12 +550,24 @@ extension TeamSync {
 
   /// Notes how the request ended and forgets its keys, in this order: `hold` goes on from there.
   func finish(_ held: Held, _ end: TeamJoining.End?) {
+    guard !isOver else { return }
     if let request = held.request {
       held.saved.closed = request.id
       held.saved.past.insert(TeamIDs.text(request.device.id))
     }
     (held.saved.end, held.saved.facts) = (end, nil)
-    save(held)
+    if case .declined? = end, let request = held.request {
+      held.saved.needsDigits = true
+      held.saved.declinedInvite = request.enrollment?.invite.map(TeamIDs.text)
+      do { try persist(held) } catch {
+        // Retain the original request. If the Keychain is writable, even an offline
+        // restart can finish saving the decline without showing the old scan code.
+        try? change(held, request.id) { $0.pendingDecline = end }
+        return save(held)
+      }
+    } else {
+      save(held)
+    }
     forgetRequest(held)
     save(held)
   }
@@ -530,7 +601,8 @@ extension TeamSync {
       step: step(of: request, held),
       request: TeamJoining.Request(
         id: request.id, fingerprint: TeamIdentity.fingerprint(request.device.publicKeys), expiresAt: expiry,
-        isScannable: request.scan != nil, isByInvite: request.isByInvite),
+        isScannable: request.scan != nil, isByInvite: request.isByInvite, followsDecline: request.previousDecline != nil
+      ),
       inviter: held.invite?.inviter)
   }
 
@@ -549,7 +621,7 @@ extension TeamSync {
 }
 
 extension TeamVault.Request {
-  private var enrollment: TeamEnrollment? {
+  fileprivate var enrollment: TeamEnrollment? {
     try? TeamIdentity.verifyEnrollment(TeamSigned(body: body, signature: signature))
   }
 
@@ -576,6 +648,7 @@ extension TeamObstacle {
     switch error {
     case .unreached: self = .unreached
     case .signInNeeded: self = .signInNeeded
+    case .updateRequired: self = .updateRequired
     case .refused(let refusal):
       self =
         switch refusal.code {

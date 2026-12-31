@@ -1,3 +1,9 @@
+import type {
+  RemoteSyncPeerNotificationWire,
+  RemoteSyncHandoffConfirmPrompt,
+  RemoteSyncHandoffResult,
+} from './host-control-sync'
+export * from './host-control-sync'
 import type { ExpiryAttention } from './subscription-expiry'
 import type { AttentionReminder } from './attention'
 import type { AttentionParts } from './attention-parts'
@@ -71,7 +77,6 @@ import type {
   WslStartupMode,
 } from './remote/hosts'
 import type { PushPrimaryDeliverable } from './remote/push'
-import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
 import type {
   HostSyncApplyRequest,
   HostSyncApplyResult,
@@ -93,6 +98,7 @@ import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { NodeTokens, RelayGroup, RelayRoutingMode } from './remote/relay'
+import type { RelayDeadline, RelayGrant } from './remote/relay-time'
 import type {
   DirectSettings,
   HostSettings,
@@ -182,6 +188,9 @@ export interface BusyTerminal {
 /** What the floating label and the stop shortcut ask of the session holding the computer. */
 export type ComputerControlAction = 'take-over' | 'hand-back' | 'stop'
 
+/** After this many failed starts in a row, the agent host starts without its workflow tasks. */
+export const HOLD_TASKS_AFTER = 2
+
 export type MainToHost =
   | {
       type: 'host:init'
@@ -224,6 +233,10 @@ export type MainToHost =
       isDesktopApp?: boolean
       /** Whether a consumer (such as remote access) currently reads `host:live-activity` snapshots. */
       liveActivityEnabled?: boolean
+      /** Leaves running workflow tasks paused, after starts in a row that failed with them. */
+      holdTasks?: boolean
+      /** The user restarted the host before this one, which did not answer any more. */
+      replacesSilent?: boolean
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
@@ -235,6 +248,8 @@ export type MainToHost =
   | { type: 'host:computer-live'; binding: ComputerLiveBinding }
   | { type: 'host:revoke-computer-live'; reason: ComputerLiveReason }
   | { type: 'host:settings'; settings: HostSettings }
+  /** Asks for a sign of life, which the host gives at once with `host:alive`. */
+  | { type: 'host:alive' }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
   // The key store, whole: input values by server id, then input name, and what each was given for;
@@ -518,6 +533,13 @@ export type MainToHost =
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
   | { type: 'host:storage-rebuild-search-request'; requestId: number }
+  // Stop active agent processes and cancel/settle in-flight refreshes before removing an agent folder.
+  | {
+      type: 'host:prepare-agent-remove-request'
+      requestId: number
+      agentId: AgentId
+      release?: boolean
+    }
   | { type: 'host:shutdown' }
 
 /**
@@ -796,6 +818,8 @@ export interface HostActivityFollowTask {
   needsYou?: true
   /** True when the task is stuck or merge-failed with no active parallel work. */
   error?: true
+  /** True while the notice that the task needs the user applies. */
+  told?: true
   steps?: FollowStepState[]
   done?: number
   total?: number
@@ -854,6 +878,8 @@ export type HostToMain =
   // Makes the key store's backup key if it has none; main pushes host:market-keys with it, then answers.
   | { type: 'host:mcp-backup-key'; callId: number }
   | { type: 'host:ready' }
+  /** The answer to main's own `host:alive`. */
+  | { type: 'host:alive' }
   // The harnesses whose user program the host's first start found, in the order to add them: the
   // settings' owner adds their default agents and records the first start as done.
   | { type: 'host:first-start'; harnesses: HarnessId[] }
@@ -871,6 +897,8 @@ export type HostToMain =
       titleTemplate?: MessageTemplate
       bodyTemplate?: MessageTemplate
       sessionId: string
+      /** Originating side-chat session ID when this attention came from a side chat of `sessionId`. */
+      sideSessionId?: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       /** 触发通知的智能体标识，供移动端通知副标题展示。 */
       agentId?: AgentId
@@ -888,12 +916,14 @@ export type HostToMain =
       primaryDeliverable?: PushPrimaryDeliverable
       /** A reminder came due, sent as a turn that ended since older clients know that kind. */
       reminder?: AttentionReminder
+      /** Inbox summary item opened when clicking an auto-archive completion notification. */
+      inboxItemId?: string
       title: string
       body: string
       /** What the title and body are made of, for a device that writes them in its own language. */
       parts?: AttentionParts
       // A request the notification may allow once itself, without opening the session.
-      allowOnce?: { requestId: string; optionId: string }
+      allowOnce?: { requestId: string; optionId: string; targetInTitle?: true }
       request?: AttentionRequest
       front?: AttentionFront
     }
@@ -957,7 +987,7 @@ export type HostToMain =
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
   // It ends itself and wants to be started again at once, which is no crash.
-  | { type: 'host:renewing' }
+  | { type: 'host:renewing'; folderMoveId?: string }
   // It moves stored files before it can be ready, which may take longer than a start does.
   | { type: 'host:slow-start' }
   // Names the startup phase advancing before host:ready, so the parent keeps waiting up to its
@@ -1208,6 +1238,8 @@ export type HostToMain =
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
   // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
   | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
+  // Answer to host:prepare-agent-remove-request once the agent process and refreshes have settled.
+  | { type: 'host:prepare-agent-remove'; requestId: number; ok: boolean; error?: string }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
@@ -1270,10 +1302,15 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:call'; callId: number; call: TerminalCall }
   // The turn of a session whose agent used a terminal ended; null: every turn of the host.
   | { type: 'terminal-host:turn-ended'; sessionId: string | null }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-check'; requestId: number }
   | { type: 'terminal-host:shutdown' }
 
 export type TerminalHostToMain =
   | { type: 'terminal-host:ready' }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-status'; requestId: number; idle: boolean }
+  | { type: 'terminal-host:activity'; activeCount: number }
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }
   | { type: 'terminal-host:handed-back'; sessionId: string; durationMs: number }
@@ -1541,6 +1578,7 @@ export type MainToRemoteHost =
       order?: string[]
       own?: OwnRelayInit | null
       owns?: OwnRelayInit[]
+      allowedRelayOrigins?: string[]
       regions?: string[] | null
     }
   // Whether devices of the account find this host on the relay; off ends the open request.
@@ -1583,6 +1621,11 @@ export type MainToRemoteHost =
       type: 'remote-host:token'
       token: string | null
       relay?: string | null
+      relayDeadline?: RelayDeadline
+      /** This access token may still identify the login for push but was refused by the relay. */
+      accessRefused?: boolean
+      ordinary?: RelayGrant
+      suspended?: boolean
       /** What each listed node gets instead, by region id. */
       nodes?: NodeTokens
     }
@@ -1719,7 +1762,11 @@ export type MainToRemoteHost =
   | { type: 'remote-host:flush-events'; requestId: number }
   // What the agent host says needs the user, what waits and what was seen, for the devices'
   // notifications.
-  | { type: 'remote-host:attention'; attention: Extract<HostToMain, { type: 'host:attention' }> }
+  | {
+      type: 'remote-host:attention'
+      // A workflow task's goes as its step's session; `ofTask` names the task.
+      attention: Extract<HostToMain, { type: 'host:attention' }> & { ofTask?: string }
+    }
   | { type: 'remote-host:waiting'; sessions: Record<string, string[]> }
   | { type: 'remote-host:live-activity'; activity: HostActivitySnapshot }
   | { type: 'remote-host:seen'; sessionId: string }
@@ -1804,45 +1851,6 @@ export type MainToRemoteHost =
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
-/** 跨进程 JSON 安全的配置同步在线热推变更条目载荷。 */
-export interface RemoteSyncPeerChangeWire {
-  domain: ConfigSyncDomain
-  itemId: string
-  revision: number
-  deleted: boolean
-  etag?: string | null
-  schemaVersion?: number
-  ciphertextBase64?: string
-  updatedAt: number
-}
-
-/** 跨进程 JSON 安全的配置同步在线热推通知载荷。 */
-export interface RemoteSyncPeerNotificationWire {
-  accountId: string
-  sourceDeviceId: string
-  vaultGeneration: number
-  changes: RemoteSyncPeerChangeWire[]
-  sentAt: number
-}
-
-/** remote-host 上报给主进程的入站 Noise 密钥交接确认请求上下文。 */
-export interface RemoteSyncHandoffConfirmPrompt {
-  confirmId: number
-  accountId: string
-  targetDeviceId: string
-  requestingDeviceId: string
-  requestingDeviceName: string
-  via: 'direct' | 'relay'
-  sasCode: string
-  createdAt: number
-  expiresAt: number
-}
-
-/** remote-host 响应出向密钥交接拉取的结果。 */
-export type RemoteSyncHandoffResult =
-  | { ok: true; masterKeyBase64: string; envelope: SyncKeyHandoffEnvelope }
-  | { ok: false; code: string; message: string }
-
 export type RemoteHostToMain =
   | { type: 'remote-host:ready' }
   | { type: 'remote-host:status'; status: RemoteHostStatus }
@@ -1926,7 +1934,7 @@ export type RemoteHostToMain =
   | { type: 'remote-host:relay-unauthorized'; token: string }
   | { type: 'remote-host:network-changed' }
   // A listed relay node has no token here, or did not take the one it got; new ones are to be had.
-  | { type: 'remote-host:node-tokens-missing' }
+  | { type: 'remote-host:node-tokens-missing'; refused?: { id: string; token: string } }
   // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
   | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
   // 应答主进程的本机回环监听端口探测请求。

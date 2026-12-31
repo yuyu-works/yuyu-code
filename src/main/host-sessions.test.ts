@@ -889,7 +889,7 @@ describe.each(['ssh', 'wsl'] as const)('on-demand %s file writes', (route) => {
     const wake = vi.fn(async () => ({ ok: true }))
     const relay = new HostSessions({
       holdMs: 60,
-      wakeOnDemand: (id): boolean => waker.trigger(id),
+      wakeOnDemand: (id, method): boolean => waker.trigger(id, method),
     })
     const waker = createOnDemandHostWaker({
       hosts: () => [host],
@@ -962,6 +962,103 @@ describe.each(['ssh', 'wsl'] as const)('on-demand %s file writes', (route) => {
 })
 
 describe('HostSessions on-demand wake', () => {
+  it('allows a named SSH retry without waking on discovery or background inspection', async () => {
+    const { handleBotRemoteCall } = await import('./bot-remote-dispatch')
+    const { handleHostBridgeCall } = await import('./host-bridge')
+    const host = standbyHost('ssh')
+    host.connection = { state: 'offline', sshFailure: { problem: 'unreachable' } }
+    const ensureHostOnline = vi.fn(async () => true)
+    const bridge = {
+      hosts: [host],
+      openHostIds: new Set<string>(),
+      ensureHostOnline,
+      callHost: vi.fn(async () => []),
+    }
+    const bot = { ...bridge, getAccountContext: vi.fn() }
+    const named = await handleHostBridgeCall({ ...bridge, call: { kind: 'list_targets' } })
+    expect(named).toMatchObject({ ok: true, data: [{ online: false, onDemand: true }] })
+    const bots = await handleBotRemoteCall({ ...bot, call: { kind: 'list_targets' } })
+    expect(bots).toMatchObject({
+      ok: true,
+      data: [expect.not.objectContaining({ onDemand: true })],
+    })
+    await handleBotRemoteCall({ ...bot, call: { kind: 'list_remote_bots' } })
+    await handleBotRemoteCall({
+      ...bot,
+      call: { kind: 'session_state', hostId: HOST_A, sessionId: 'work' },
+    })
+    await handleHostBridgeCall({
+      ...bridge,
+      call: { kind: 'inspect_session', hostId: HOST_A, sessionId: 'work' },
+    })
+    await handleHostBridgeCall({ ...bridge, call: { kind: 'list_sessions', hostId: HOST_A } })
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+    expect(bridge.callHost).not.toHaveBeenCalled()
+    const woken = await handleHostBridgeCall({
+      ...bridge,
+      call: { kind: 'wake_host', hostId: HOST_A },
+    })
+    expect(woken).toMatchObject({ ok: true, data: { hostId: HOST_A, online: true } })
+    await handleBotRemoteCall({ ...bot, call: { kind: 'list_remote_bots', hostId: HOST_A } })
+    const send = { kind: 'send_session', hostId: HOST_A, sessionId: 'work', text: 'hi' } as const
+    await handleHostBridgeCall({ ...bridge, call: send })
+    await handleBotRemoteCall({ ...bot, call: send })
+    expect(ensureHostOnline.mock.calls).toEqual([[HOST_A], [HOST_A], [HOST_A], [HOST_A]])
+  })
+
+  it('retries a failed SSH wake for a save or named dispatch without waking on reads', async () => {
+    const host = standbyHost('ssh')
+    const wake = vi.fn(async () => ({ ok: true }))
+    const relay = new HostSessions({
+      wakeOnDemand: (id, method): boolean => waker.trigger(id, method),
+    })
+    const waker = createOnDemandHostWaker({
+      hosts: () => [host],
+      sessions: relay,
+      wakeSsh: wake,
+      wakeWsl: wake,
+    })
+    const update = (connection: HostStatus['connection']) => {
+      host.connection = connection
+      relay.connections([host])
+    }
+    const failure = { state: 'offline', sshFailure: { problem: 'unreachable' } } as const
+    const write = (text: string) => relay.call(HOST_A, 'files.write', { text })
+    try {
+      const first = write('first')
+      update({ state: 'connecting' })
+      update(failure)
+      await expect(first).rejects.toMatchObject({ code: 'host_offline' })
+      await expect(relay.call(HOST_A, 'files.read', {})).rejects.toMatchObject({
+        code: 'host_offline',
+      })
+      expect(wake).toHaveBeenCalledTimes(1)
+      const retry = write('second')
+      update(failure)
+      update({ state: 'connecting' })
+      const [remote, port] = portPair()
+      relay.opened(HOST_A, port)
+      const request = port.sent[0] as { id: number } | undefined
+      if (request) remote.postMessage({ type: 'response', id: request.id, result: 'saved' })
+      await expect(retry).resolves.toBe('saved')
+      expect(port.sent).toMatchObject([{ method: 'files.write', params: { text: 'second' } }])
+      relay.closed(HOST_A, port)
+      update(failure)
+      const named = waker.ensureOnline(HOST_A)
+      const next = new FakePort()
+      relay.opened(HOST_A, next)
+      await expect(named).resolves.toBe(true)
+      expect(wake).toHaveBeenCalledTimes(3)
+      relay.closed(HOST_A, next)
+      update({ ...failure, disconnected: true })
+      await expect(waker.ensureOnline(HOST_A)).resolves.toBe(false)
+      await expect(write('third')).rejects.toMatchObject({ code: 'host_offline' })
+      expect(wake).toHaveBeenCalledTimes(3)
+    } finally {
+      relay.close()
+    }
+  })
+
   it('wakes standby on_demand hosts for explicit interactive RPCs but not passive reads', async () => {
     const woke: string[] = []
     const relay = new HostSessions({
@@ -1201,7 +1298,9 @@ describe('HostSessions in-flight RPC timeout (#11836)', () => {
 describe.each(['ssh', 'wsl'] as const)('on-demand %s dispatch', (route) => {
   function setup(wake: () => Promise<{ ok: boolean }>) {
     const host = standbyHost(route)
-    const relay = new HostSessions({ wakeOnDemand: (id): boolean => waker.trigger(id) })
+    const relay = new HostSessions({
+      wakeOnDemand: (id, method): boolean => waker.trigger(id, method),
+    })
     const waker = createOnDemandHostWaker({
       hosts: () => [host],
       sessions: relay,

@@ -7,6 +7,7 @@ import {
   type SelectLimitBackupAccountInput,
 } from './limit-account-fallback'
 import type { AgentStatus, LastTurn, PlanLimit, SessionSummary } from './agent-host'
+import { isQuotaLimitLastTurn } from './at-limit'
 import {
   compareReachedLimits,
   isResourcePackLimit,
@@ -84,6 +85,8 @@ export interface ResolvedLimitReachedNotice {
   resetsAt: number | null
   /** Scheduled auto-continue timestamp from `lastTurn` when still in the future. */
   continuesAt: number | null
+  /** True when the session stopped without auto-continue and the known reset time has already passed. */
+  resetPassed?: boolean
 }
 
 export function showsStoppedSubscription(input: {
@@ -184,6 +187,8 @@ export type SwitchAgentAvailability =
   | { available: true; alternativeCount: number }
   | { available: false; reason: SwitchAgentBlockedReason; alternativeCount: 0 }
 
+export { isLatestLimitContinueNotice } from './thread'
+
 /** Resolved display state for the error-card auto-continue status line (`LimitContinueLine`). */
 export type LimitContinueDisplayState =
   | { kind: 'planned'; continuesAt: number }
@@ -202,11 +207,13 @@ export type LimitContinueDisplayState =
  */
 export function resolveLimitContinueDisplay(
   lastTurn:
-    Pick<LastTurn, 'reason' | 'continuesAt' | 'continuePaused' | 'limit'> | null | undefined,
-  now: number,
+    | Pick<LastTurn, 'reason' | 'failureReason' | 'continuesAt' | 'continuePaused' | 'limit'>
+    | null
+    | undefined,
+  now = Date.now(),
   fallbackContextTokens?: number | null,
 ): LimitContinueDisplayState | null {
-  if (lastTurn?.reason !== 'limit') return null
+  if (!isQuotaLimitLastTurn(lastTurn)) return null
   if (typeof lastTurn.continuesAt === 'number' && Number.isFinite(lastTurn.continuesAt)) {
     return { kind: 'planned', continuesAt: lastTurn.continuesAt }
   }
@@ -261,7 +268,7 @@ function isActiveReachedLimit(limit: PlanLimit, now: number): boolean {
 
 /**
  * Resolves the reached plan-limit notice to display at the end of a session thread.
- * Only a last turn that ended with `reason: 'limit'` counts as stopped: a used-up window the turn
+ * Only a last turn stopped by a quota limit counts as stopped: a used-up window the turn
  * finished under says nothing. The window comes from the live readings matching the session's active
  * model (the reached one that resets last), else from `lastTurn` when no fresher live reading has
  * cleared or covered that window. A used-up plan that does not count the model is told as such.
@@ -309,7 +316,7 @@ export function resolveLimitReachedNotice(
       }
     : null
   const lastTurn = input.lastTurn
-  if (lastTurn?.reason !== 'limit') return otherModels
+  if (!isQuotaLimitLastTurn(lastTurn)) return otherModels
 
   const anyHasCapacity = modelLiveLimits.some(
     (limit) =>
@@ -340,14 +347,41 @@ export function resolveLimitReachedNotice(
     }
   }
 
-  if (!lastTurn.limit) return otherModels
+  if (!lastTurn.limit) {
+    if (continuesAt !== null || lastTurn.continuesAt === null) {
+      return {
+        kind: 'stopped',
+        source: 'last_turn',
+        window: 'quota',
+        label: '',
+        account,
+        resetsAt: null,
+        continuesAt,
+      }
+    }
+    return otherModels
+  }
 
   const turnLimit = lastTurn.limit
+  const resetPassed =
+    turnLimit.resetsAt !== null &&
+    Number.isFinite(turnLimit.resetsAt) &&
+    turnLimit.resetsAt <= input.now
   if (
     turnLimit.resetsAt !== null &&
     (!Number.isFinite(turnLimit.resetsAt) || turnLimit.resetsAt <= input.now)
   ) {
-    return null
+    if (continuesAt === null && lastTurn.continuesAt !== null) return null
+    return {
+      kind: 'stopped',
+      source: 'last_turn',
+      window: turnLimit.window,
+      label: turnLimit.label,
+      account: firstNonEmpty(input.accountLabel, turnLimit.account, input.agentName),
+      resetsAt: null,
+      continuesAt,
+      ...(resetPassed && continuesAt === null ? { resetPassed: true } : {}),
+    }
   }
 
   const synthetic: PlanLimit = {

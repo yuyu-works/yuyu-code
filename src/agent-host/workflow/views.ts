@@ -2,8 +2,10 @@
 
 import {
   isBackArrow,
+  outcomeName,
   stepIndex,
   stepModeOf,
+  stepName,
   stepPrefixOf,
   workflowShortName,
   type ArrowView,
@@ -14,6 +16,7 @@ import {
   type TaskNeed,
   type TaskStepSummary,
   type TaskSummary,
+  type TaskSummaryEdge,
   type TaskView,
   type WaitingView,
 } from '@shared/workflow'
@@ -177,6 +180,10 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
   return needs
 }
 
+/** Whether the user is told of these needs. A step's session that asks tells of that by itself. */
+export const needsTold = (needs: readonly TaskNeed[]): boolean =>
+  needs.some((need) => need.kind !== 'asking' || Boolean(need.question))
+
 export function summaryOf(task: TaskRecord): TaskSummary {
   const locale = currentLocale()
   const steps: TaskStepSummary[] = task.workflow.steps.map((step) => {
@@ -190,9 +197,11 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     const effectiveProjectPath =
       last?.projectPath !== undefined ? last.projectPath : latestWithSession?.projectPath
     const generatedTitle = last?.generatedTitle ?? latestWithSession?.generatedTitle ?? null
+    const localizedName = stepName(task.workflow, step.id, locale)
     return {
       id: step.id,
       name: step.name,
+      ...(localizedName !== step.name ? { displayName: localizedName } : {}),
       prefix: stepPrefixOf(task.workflow, step.id, locale),
       mode: stepModeOf(step),
       ...(generatedTitle ? { generatedTitle } : {}),
@@ -206,9 +215,28 @@ export function summaryOf(task: TaskRecord): TaskSummary {
       ...(effectiveHostName ? { hostName: effectiveHostName } : {}),
       ...(effectiveProjectPath !== undefined ? { projectPath: effectiveProjectPath } : {}),
       startedAt: rounds[0]?.startedAt ?? null,
+      ...(rounds.length > 1 ? { roundStartedAt: last?.startedAt ?? null } : {}),
       endedAt: last?.endedAt ?? null,
     }
   })
+  const edges: TaskSummaryEdge[] = []
+  for (const step of task.workflow.steps) {
+    for (const outcome of step.outcomes) {
+      const taken = task.arrows[arrowKey(step.id, outcome.name)] ?? 0
+      const back = isBackArrow(task.workflow, step.id, outcome)
+      const label = outcomeName(task.workflow, step.id, outcome.name, locale)
+      edges.push({
+        from: step.id,
+        outcome: outcome.name,
+        ...(label !== outcome.name ? { label } : {}),
+        to: [...outcome.to],
+        ...(outcome.end ? { end: outcome.end } : {}),
+        back,
+        taken,
+        ...(back ? { limit: outcome.limit ?? task.workflow.sendBackLimit } : {}),
+      })
+    }
+  }
   const started = task.rounds.map((round) => stepIndex(task.workflow, round.stepId))
   const needs = needsOf(task)
   const agents: AgentId[] = []
@@ -227,6 +255,8 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     status: task.status,
     end: task.end,
     steps,
+    edges,
+    sendBackLimit: task.workflow.sendBackLimit,
     at: started.length > 0 ? Math.max(...started) + 1 : null,
     needsYou: needs.length > 0,
     needKinds: [...new Set(needs.map((need) => ('question' in need ? 'question' : need.kind)))],

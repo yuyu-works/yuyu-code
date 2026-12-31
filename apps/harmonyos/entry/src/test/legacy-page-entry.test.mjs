@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { REVIEW_FILTER_MIN_ITEMS, resolveDefaultOverviewTab } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { openApp } from './app-store.mjs';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import { sessionCardText } from '../main/ets/yuyu/YuyuSessionCardText.ts';
@@ -13,60 +12,6 @@ function app() {
   const { store } = openApp(new Map(), { securityLock, accountSession, currentHostStorageScope: () => server });
   return { store, securityLock, accountSession, changeServer() { server = 'second'; } };
 }
-
-function overview(props = {}, waiting = 0) {
-  const { store, securityLock } = app();
-  const { OverviewPage } = load('pages/OverviewPage.ets', {
-    REVIEW_FILTER_MIN_ITEMS, resolveDefaultOverviewTab, teamOverviewRows: () => [],
-    buildUnifiedReviewItems: () => Array.from({ length: waiting }, (_, i) => ({ key: String(i) })),
-    reviewItemRevision: row => row.key, filterReviewItems: rows => rows,
-    buildPanoramaLiveJobs: () => [], runningPanoramaLiveJobs: jobs => jobs,
-  });
-  store.requestsCameUp = store.ensureOverviewUsageLimits = store.refreshAgentInbox = () => {};
-  const visit = () => open(OverviewPage, { store, strings: { language: 'en' }, ...props });
-  return { visit, store, securityLock };
-}
-
-test('overview tools choose the requested tab once and leave ordinary landing unchanged', () => {
-  for (const tab of ['review', 'panorama', 'done']) {
-    const waiting = tab === 'review' ? 0 : 1;
-    const route = { initialTab: tab, onInitialConsumed() { route.initialTab = ''; } };
-    const { visit } = overview(route, waiting);
-    const page = visit();
-    assert.equal(page.activeTab, tab);
-    assert.equal(page.initialTab, '');
-    page.switchTab('done');
-    page.refreshReview();
-    assert.equal(page.activeTab, 'done');
-    page.aboutToDisappear();
-    assert.equal(visit().activeTab, resolveDefaultOverviewTab(waiting));
-  }
-});
-
-test('overview sources reveal the existing filters for a short queue and runs go to live work', () => {
-  const { visit, store } = overview({ initialPanel: 'sources' }, 1);
-  const page = visit();
-  assert.equal(page.activeTab, 'review');
-  assert.equal(page.initialPanel, '');
-  assert.equal(page.hasFilterBar(), true);
-  store.selectedHostId = 'h1';
-  page.refreshReview();
-  assert.equal(page.hasFilterBar(), false);
-  assert.equal(overview({}, 1).visit().hasFilterBar(), false);
-  const runs = overview({ initialPanel: 'runs' }, 1).visit();
-  assert.equal(runs.activeTab, 'panorama');
-  assert.equal(runs.initialPanel, '');
-});
-
-test('a locked visit discards the initial overview tool', () => {
-  const { visit, securityLock } = overview({ initialTab: 'done' }, 1);
-  securityLock.isLocked = true;
-  const page = visit();
-  assert.equal(page.initialTab, '');
-  securityLock.isLocked = false;
-  page.aboutToAppear();
-  assert.equal(page.activeTab, 'review');
-});
 
 function computers() {
   const visit = app();

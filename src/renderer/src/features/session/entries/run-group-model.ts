@@ -283,7 +283,9 @@ export interface CachedRunSelection {
   snapshot: RunSnapshot
 }
 
-const runSnapshotCache = new Map<string, CachedRunSelection>()
+// Each selection points to the entire byId dictionary as it stood when the group rendered.
+// Mounted groups own their selections. An unmounted group can reuse one until the next GC.
+const runSnapshotCache = new Map<string, WeakRef<CachedRunSelection>>()
 
 onMediaCacheInvalidate((event) => {
   if (event.kind === 'all' && event.cleared) {
@@ -292,7 +294,8 @@ onMediaCacheInvalidate((event) => {
   }
   if (event.kind === 'session' && event.forgotten) {
     for (const [key, entry] of runSnapshotCache) {
-      if (entry.sessionId === event.sessionId) runSnapshotCache.delete(key)
+      const selection = entry.deref()
+      if (!selection || selection.sessionId === event.sessionId) runSnapshotCache.delete(key)
     }
   }
 })
@@ -314,13 +317,14 @@ function readCachedRunSelection(key: string): CachedRunSelection | undefined {
   const hit = runSnapshotCache.get(key)
   if (!hit) return undefined
   runSnapshotCache.delete(key)
-  runSnapshotCache.set(key, hit)
-  return hit
+  const selection = hit.deref()
+  if (selection) runSnapshotCache.set(key, hit)
+  return selection
 }
 
 function writeCachedRunSelection(selection: CachedRunSelection): void {
   runSnapshotCache.delete(selection.key)
-  runSnapshotCache.set(selection.key, selection)
+  runSnapshotCache.set(selection.key, new WeakRef(selection))
   while (runSnapshotCache.size > MAX_RUN_SNAPSHOT_CACHE) {
     const oldest = runSnapshotCache.keys().next().value
     if (oldest === undefined) break

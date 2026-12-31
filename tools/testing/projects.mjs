@@ -101,6 +101,8 @@ export const INTEGRATION_TESTS = [
   'src/renderer/src/smoke/find-marks.test.ts',
   // Changes the process's time zone, which only takes effect outside a worker thread.
   'src/renderer/src/stores/usage-isolation.test.ts',
+  // A worker thread's larger stack can hide an argument overflow when exporting 150,000 cells.
+  'src/shared/sheet-csv.test.ts',
   'src/terminal-host/shell.test.ts',
 ]
 
@@ -141,6 +143,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/settings-file.test.ts',
   'src/agent-host/shell-env.test.ts', // yuyu: simulates a parent started by Volta.
   'src/agent-host/sqlite.test.ts',
+  'src/agent-host/usage/readers/antigravity.test.ts',
   'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/watch-until-gone.test.ts',
   'src/daemon/control-socket.test.ts',
@@ -202,6 +205,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/remote-desktop/host-system.test.ts',
   'src/main/remote-desktop/mac-screen-lock.test.ts',
   'src/main/remote-desktop/privacy-settings.test.ts',
+  'src/main/remote-desktop/screen-windows.test.ts',
   'src/main/remote-desktop/video-grid.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
@@ -252,7 +256,6 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/git/use-git-data.test.ts',
   'src/renderer/src/features/marketplace/plugin-permission-dialog.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
-  'src/renderer/src/features/overview/auto-failure-localization.test.ts',
   'src/renderer/src/features/plugin-pages/plugin-pages-ui.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/requests/use-model-requests.test.ts',
@@ -280,6 +283,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/usage/plan-limits.test.ts',
   'src/renderer/src/lib/workflow-host-save.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
+  'src/renderer/src/smoke/doc-quote-highlight.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/bots-targets-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
@@ -301,6 +305,10 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/web/sandbox-html.test.ts',
   'src/renderer/src/web/sandbox-shim.test.ts',
   'src/shared/artifact-runtime/runtime.test.ts',
+  // These count or fast-forward every timer in the process, so one another file left behind fails
+  // them or keeps them running until they time out.
+  'src/shared/deep-link-navigation.test.ts',
+  'src/shared/remote/relay-regions.test.ts',
   'src/shared/log/debug-inspector.test.ts',
   'src/shared/log/process-log.test.ts',
   'src/shared/log/requests.test.ts',
@@ -310,5 +318,6 @@ export const ISOLATED_UNIT_TESTS = [
   'src/shared/remote/pairing.test.ts',
   'src/shared/yuyu/service-access.test.ts',
   'src/shared/remote/relay-ui-model.test.ts',
+  'src/shared/reply-cards/prompt.test.ts',
   'src/shared/url-parse-polyfill.test.ts',
 ]

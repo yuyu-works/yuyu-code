@@ -1,4 +1,4 @@
-import { harnessIdOf } from '@yuyu/kit';
+import { harnessIdOf, routineRunAgentId } from '@yuyu/kit';
 import { withAlpha } from '../../theme/PullColors';
 import type { Routine } from '@yuyu/kit';
 import { formatRoutineSchedule } from '../../theme/RoutineStrings';
@@ -15,8 +15,9 @@ import { scaledFont, systemScaleStepIndex } from '../../theme/Typography';
 import { RoutineCardSize, routineCardWords, routineFresh } from './YuyuRoutineCards';
 
 export function routineAgentLabel(store: AppStore, routine: Routine, language: AppLanguage): string {
-  const name = store.agentDisplayName(routine.hostId, routine.agentId).trim();
-  if (name && name !== routine.agentId) return name;
+  const agentId = routineRunAgentId(routine, routine.botId ? store.botById(routine.hostId, routine.botId) : undefined);
+  const name = store.agentDisplayName(routine.hostId, agentId).trim();
+  if (name && name !== agentId) return name;
   return language === 'zh-CN' ? stringsFor(language).agent : 'the agent';
 }
 

@@ -25,6 +25,7 @@ export function formattedPlanPercent(usedPercent: number, mode: PlanLimitDisplay
 }
 
 export interface UsageLimitsWindow {
+  amount?: Object;
   window: string;
   label: string;
   usedPercent?: number | null;
@@ -148,6 +149,7 @@ export interface UsageLimitsCard {
   name: string;
   plan: string | null;
   tier: string | null;
+  signInLabel?: string;
   email: string | null;
   limits: UsageLimitsWindow[];
   balances: UsageLimitsBalance[];
@@ -379,6 +381,9 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
         resets: resets, state: state, readAt: lastRead(limits), readOn: reading?.hostId ?? host.id,
         places: [place], provider: false,
       };
+      if ((agent.harnessId ?? agent.id.split('~')[0]) === 'deveco' && agent.account?.kind === 'external') {
+        card.signInLabel = agent.account.label.trim();
+      }
       if (subscriptions) applySubscription(card, group);
       cards.push(card);
     }
@@ -499,7 +504,7 @@ export function usageLimitsWindows(limits: UsageLimitsWindow[], now: number): Us
     }).map(limit => {
       const stale = limit.resetsAt !== null && limit.resetsAt !== undefined && limit.resetsAt <= now;
       const percent = stale ? 0 : Math.round(limit.usedPercent ?? 0);
-      const reached = limit.resetsAt !== null && limit.resetsAt !== undefined && !stale &&
+      const reached = limit.extraUsage !== true && !stale &&
         (limit.state === 'reached' || percent >= 100);
       const level: 'ok' | 'warn' | 'bad' = stale ? 'ok' : limit.state === 'reached' || percent >= 90 ? 'bad' : percent >= 70 ? 'warn' : 'ok';
       const result: UsageLimitsCardWindow = { limit: limit, percent: percent, reached: reached, level: level };
@@ -525,11 +530,49 @@ export function usageLimitsWide(card: UsageLimitsCard, now: number): boolean {
   return usageLimitsGroups(card.limits, now).some(group => group.scope !== null && group.windows.length > 1);
 }
 
+export function usageLimitsIsExtraUsage(limit: UsageLimitsWindow): boolean {
+  const colon = limit.window.indexOf(':');
+  const own = colon >= 0 ? limit.window.slice(colon + 1) : limit.window;
+  return own === 'overage';
+}
+
+export function usageLimitsLeadWindows(limits: UsageLimitsWindow[], now: number): UsageLimitsCardWindow[] {
+  const groups = usageLimitsGroups(limits.filter(limit => !usageLimitsIsExtraUsage(limit)), now);
+  if (groups.length > 0 && groups[0].windows.length > 0) {
+    const primary = groups[0];
+    if (primary.scope === null) {
+      const wholePlan = primary.windows.filter(
+        (window: UsageLimitsCardWindow): boolean => usageLimitsMatchingScope(window.limit) === null,
+      );
+      if (wholePlan.length > 0) return wholePlan;
+    }
+    return primary.windows;
+  }
+  return usageLimitsWindows(limits, now);
+}
+
+export function usageLimitsPickTightest(windows: UsageLimitsCardWindow[]): UsageLimitsCardWindow | null {
+  if (windows.length === 0) return null;
+  let best = windows[0];
+  for (let i = 1; i < windows.length; i++) {
+    const candidate = windows[i];
+    if (candidate.reached !== best.reached ? candidate.reached : candidate.percent > best.percent) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/** The fullest window in the primary group, a reached window first; falls back to all windows. */
+export function usageLimitsLeadTightest(limits: UsageLimitsWindow[], now: number): UsageLimitsCardWindow | null {
+  return usageLimitsPickTightest(usageLimitsLeadWindows(limits, now));
+}
+
 export function usageLimitsFullest(cards: UsageLimitsCard[], now: number): UsageLimitsFullest | null {
   const candidates: UsageLimitsFullest[] = [];
   for (const card of cards) {
     const title = usageLimitsTitle(card, cards);
-    for (const window of usageLimitsWindows(card.limits, now)) {
+    for (const window of usageLimitsLeadWindows(card.limits, now)) {
       candidates.push({ card: card, title: title, window: window });
     }
   }
@@ -708,9 +751,12 @@ export function usageLimitsMatchingScope(limit: UsageLimitsWindow): string | nul
   }
 
   if (named !== null) {
-    const ending = /_(five_hour|seven_day|monthly|annual|\d+_(?:minute|hour|day))$/.exec(id);
-    if (ending !== null && isWholePlanLength(ending[1])) {
-      return named;
+    const ending = /_(five_hour|seven_day|monthly|annual|budget|usage|unlimited|\d+_(?:minute|hour|day))$/.exec(id);
+    if (ending !== null) {
+      const suffix: string = ending[1];
+      if (isWholePlanLength(suffix) || suffix === 'budget' || suffix === 'usage' || suffix === 'unlimited') {
+        return named;
+      }
     }
   }
   return null;
@@ -913,16 +959,7 @@ export function usageLimitsHolding(limits: UsageLimitsWindow[], option: UsageLim
 
 /** The fullest window, a reached window first (1:1 port of iOS `[PlanLimit].tightest`). */
 export function usageLimitsTightest(limits: UsageLimitsWindow[], now: number): UsageLimitsCardWindow | null {
-  const windows = usageLimitsWindows(limits, now);
-  if (windows.length === 0) return null;
-  let best = windows[0];
-  for (let i = 1; i < windows.length; i++) {
-    const candidate = windows[i];
-    if (candidate.reached !== best.reached ? candidate.reached : candidate.percent > best.percent) {
-      best = candidate;
-    }
-  }
-  return best;
+  return usageLimitsPickTightest(usageLimitsWindows(limits, now));
 }
 
 /**

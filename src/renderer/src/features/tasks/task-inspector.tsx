@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Cancel01Icon,
@@ -40,13 +40,16 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { Markdown } from '@renderer/features/session/markdown'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
+import { namedModelLine } from '@renderer/features/agents/model-origins'
 import { ModelWords } from '@renderer/features/agents/model-words'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -589,6 +592,7 @@ function StepDetailBody({
     round?.by ??
     null
   const models = useModelText(effectiveHostId, pick)
+  const line = useModelLine()
   const homeLabel = useLocalHostLabel(t('pin.thisComputer'))
   // A step that was sent back or ran again keeps what each time came to.
   const earlier = view.rounds.filter(
@@ -726,8 +730,12 @@ function StepDetailBody({
                 ? t('flow.yourCall')
                 : pick
                   ? models.model
-                    ? [models.origin, models.model].filter(Boolean).join(' · ')
-                    : pickLine(pick, effectiveHostId, models)
+                    ? namedModelLine(
+                        line,
+                        { origin: models.origin, name: models.model },
+                        models.effort,
+                      )
+                    : pickLine(line, pick, effectiveHostId, models)
                   : t('flow.picksAtStart')}
             </div>
           </div>
@@ -789,7 +797,7 @@ function StepDetailBody({
                 </span>
                 <Glyph icon={ArrowDown01Icon} size={10} className="shrink-0 text-tertiary" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent side="bottom" align="end" sideOffset={6} className="w-72">
+              <DropdownMenuContent side="bottom" align="end" sideOffset={6} className="min-w-52">
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className="flex flex-col gap-0.5">
                     <span>{t('inspector.permission')}</span>
@@ -810,29 +818,19 @@ function StepDetailBody({
                       const look = modeLook(level)
                       const danger = look === 'full'
                       return (
-                        <DropdownMenuRadioItem
-                          key={level}
-                          value={level}
-                          closeOnClick
-                          className="py-1.5"
-                        >
-                          <Glyph
-                            icon={MODE_GLYPH[look]}
-                            size={14}
-                            className={cn(
-                              'mt-0.5 shrink-0 self-start',
-                              danger ? 'text-danger' : 'text-icon',
-                            )}
-                          />
-                          <span className="flex min-w-0 flex-1 flex-col">
+                        <Fragment key={level}>
+                          {danger && <DropdownMenuSeparator />}
+                          <DropdownMenuRadioItem value={level} closeOnClick>
+                            <Glyph
+                              icon={MODE_GLYPH[look]}
+                              size={14}
+                              className={cn('shrink-0', danger ? 'text-danger' : 'text-icon')}
+                            />
                             <span className={cn('truncate font-medium', danger && 'text-danger')}>
                               {t(`session:workflow.permission.modes.${level}.name`)}
                             </span>
-                            <span className="truncate text-meta text-tertiary">
-                              {t(`session:workflow.permission.modes.${level}.description`)}
-                            </span>
-                          </span>
-                        </DropdownMenuRadioItem>
+                          </DropdownMenuRadioItem>
+                        </Fragment>
                       )
                     })}
                   </DropdownMenuRadioGroup>

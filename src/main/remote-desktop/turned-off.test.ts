@@ -32,12 +32,15 @@ afterEach(async () => {
 })
 
 /** Answers as the helper does, with both permissions missing until they are asked for. */
-function fakeProgram(received: string[]): ManagedNativeProcess {
+function fakeProgram(received: string[], crashAfterReply = false): ManagedNativeProcess {
   const permissions = { screenRecording: false, accessibility: false }
   let stdout: (chunk: Uint8Array) => void = () => {}
   let exit: (code: number | null, signal: string | null) => void = () => {}
   const reply = (message: object) =>
-    queueMicrotask(() => stdout(Buffer.from(`${JSON.stringify(message)}\n`)))
+    queueMicrotask(() => {
+      stdout(Buffer.from(`${JSON.stringify(message)}\n`))
+      if (crashAfterReply && 'id' in message) exit(1, null)
+    })
   return {
     write: (line) => {
       const message = JSON.parse(line) as { type: string; id?: number }
@@ -47,6 +50,10 @@ function fakeProgram(received: string[]): ManagedNativeProcess {
       } else if (message.type === 'quit') {
         queueMicrotask(() => exit(0, null))
       } else if (message.id !== undefined) {
+        if (crashAfterReply) {
+          permissions.screenRecording = true
+          permissions.accessibility = true
+        }
         if (message.type === 'rd.requestPermission') permissions.accessibility = true
         reply({ type: `${message.type}.result`, id: message.id, permissions, displays: [] })
       }
@@ -146,7 +153,7 @@ describe('permissions while Remote Desktop is off', () => {
 
   it('leaves a program that still runs alone once it is off', async () => {
     const h = await setUp()
-    await h.service.handleRequest(LOCAL, PROBE, {})
+    await h.bridge.ensureStarted(BINARY)
     h.settings.enabled = false
     h.received.length = 0
     await h.service.handleRequest(LOCAL, PROBE, {})
@@ -158,6 +165,98 @@ describe('permissions while Remote Desktop is off', () => {
 
   it('checks and asks as before while it is on', async () => {
     const h = await setUp()
+    // Keep the probe in flight so both requests share the running helper until it is idle.
+    const ready = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const probe = h.bridge.probe.bind(h.bridge)
+    vi.spyOn(h.bridge, 'probe').mockImplementationOnce(async () => {
+      const state = await probe()
+      ready.resolve()
+      await release.promise
+      return state
+    })
+    const checking = h.service.handleRequest(LOCAL, PROBE, {})
+    try {
+      await ready.promise
+      expect(await h.service.handleRequest(LOCAL, REQUEST, permission)).toMatchObject({
+        permissions: { screenRecording: false, accessibility: true },
+      })
+      expect(h.spawnProcess).toHaveBeenCalledTimes(1)
+      expect(h.received).toEqual(['kettu.handshake', 'rd.probe', 'rd.requestPermission'])
+    } finally {
+      release.resolve()
+    }
+    expect(await checking).toMatchObject({
+      enabled: true,
+      permissions: { screenRecording: false, accessibility: false },
+    })
+    // yuyu: The status is ready before an idle helper has finished exiting.
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+  })
+
+  it.each([PROBE, REQUEST])('returns %s before the idle helper exits', async (method) => {
+    const h = await setUp()
+    const stopping = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stop = h.bridge.stop.bind(h.bridge)
+    vi.spyOn(h.bridge, 'stop').mockImplementationOnce(async () => {
+      stopping.resolve()
+      await release.promise
+      await stop()
+    })
+    const answer = h.service.handleRequest(LOCAL, method, permission)
+    await stopping.promise
+    try {
+      const result = await Promise.race([answer, new Promise((resolve) => setImmediate(resolve))])
+      expect(result).toMatchObject({ permissions: { screenRecording: false } })
+      const next = h.service.handleRequest(LOCAL, PROBE, {})
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(h.spawnProcess).toHaveBeenCalledOnce()
+      expect(h.received).toHaveLength(2)
+      release.resolve()
+      await expect(next).resolves.toMatchObject({ enabled: true })
+      expect(h.spawnProcess).toHaveBeenCalledTimes(2)
+    } finally {
+      release.resolve()
+      await answer
+    }
+  })
+
+  it.each([PROBE, REQUEST])('discards %s results on immediate helper exit', async (method) => {
+    const h = await setUp()
+    h.spawnProcess.mockImplementationOnce(() => fakeProgram(h.received, true))
+    const status = await h.service.handleRequest(LOCAL, method, permission)
+    expect(h.bridge.runState).toMatchObject({ state: 'failed', reason: 'crashed' })
+    expect(status).toMatchObject({
+      permissionsReady: false,
+      permissions: { screenRecording: false, accessibility: false },
+    })
+    expect(h.service.getStatus().permissionsReady).toBe(false)
+  })
+
+  it('serves cached permissions to a phone after idle shutdown without restarting', async () => {
+    const h = await setUp()
+    await h.service.handleRequest(LOCAL, REQUEST, permission)
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+    const phone = { kind: 'remote', deviceId: 'phone', deviceName: 'Phone', via: 'direct' } as const
+    expect(await h.service.handleRequest(phone, 'remoteDesktop.status', {})).toMatchObject({
+      permissions: { screenRecording: false, accessibility: true },
+    })
+    expect(h.spawnProcess).toHaveBeenCalledOnce()
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    await vi.waitFor(() => expect(h.service.getStatus().permissions.accessibility).toBe(false))
+  })
+
+  it('reuses the helper for consecutive checks and prompts while a window is connected', async () => {
+    const h = await setUp()
+    const close = vi.fn()
+    h.service.connectComputerLiveGate({
+      close,
+      onClose: vi.fn(),
+      onMessage: vi.fn(),
+      send: vi.fn(),
+    })
     expect(await h.service.handleRequest(LOCAL, PROBE, {})).toMatchObject({
       enabled: true,
       permissions: { screenRecording: false, accessibility: false },
@@ -167,6 +266,34 @@ describe('permissions while Remote Desktop is off', () => {
     })
     expect(h.spawnProcess).toHaveBeenCalledTimes(1)
     expect(h.received).toEqual(['kettu.handshake', 'rd.probe', 'rd.requestPermission'])
+    expect(close).not.toHaveBeenCalled()
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    expect(close).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+    expect(h.received.at(-1)).toBe('quit')
+  })
+
+  it('checks and asks as before while it is on, exiting when idle after each probe', async () => {
+    const h = await setUp()
+    expect(await h.service.handleRequest(LOCAL, PROBE, {})).toMatchObject({
+      enabled: true,
+      permissions: { screenRecording: false, accessibility: false },
+    })
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+    expect(await h.service.handleRequest(LOCAL, REQUEST, permission)).toMatchObject({
+      permissions: { screenRecording: false, accessibility: true },
+    })
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+    expect(h.spawnProcess).toHaveBeenCalledTimes(2)
+    expect(h.received).toEqual([
+      'kettu.handshake',
+      'rd.probe',
+      'quit',
+      'kettu.handshake',
+      'rd.requestPermission',
+      'quit',
+    ])
   })
 })
 
@@ -199,9 +326,80 @@ describe('turned off while the program is about to start', () => {
 })
 
 describe('turned off while the program runs', () => {
+  it('keeps a window gate during the screen permission restart', async () => {
+    const h = await setUp()
+    await h.bridge.ensureStarted(BINARY)
+    const close = vi.fn()
+    h.service.connectComputerLiveGate({
+      close,
+      onClose: vi.fn(),
+      onMessage: vi.fn(),
+      send: vi.fn(),
+    })
+    await h.service.screenPermissionGranted()
+    expect(h.received).toContain('quit')
+    expect(close).not.toHaveBeenCalled()
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a new window gate through idle shutdown but closes it on disable', async () => {
+    const h = await setUp()
+    const stopping = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stop = h.bridge.stop.bind(h.bridge)
+    vi.spyOn(h.bridge, 'stop').mockImplementationOnce(async () => {
+      stopping.resolve()
+      await release.promise
+      await stop()
+    })
+    const probe = h.service.handleRequest(LOCAL, PROBE, {})
+    const close = vi.fn()
+    try {
+      await stopping.promise
+      h.service.connectComputerLiveGate({
+        close,
+        onClose: vi.fn(),
+        onMessage: vi.fn(),
+        send: vi.fn(),
+      })
+    } finally {
+      release.resolve()
+      await probe
+    }
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+    expect(close).not.toHaveBeenCalled()
+
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('refuses a viewer waiting for a probe to finish stopping after the switch goes off', async () => {
+    const h = await setUp()
+    const stopping = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stop = h.bridge.stop.bind(h.bridge)
+    vi.spyOn(h.bridge, 'stop').mockImplementationOnce(async () => {
+      stopping.resolve()
+      await release.promise
+      await stop()
+    })
+    const probe = h.service.handleRequest(LOCAL, PROBE, {})
+    await stopping.promise
+    const viewer = h.service.handleRequest(LOCAL, 'remoteDesktop.open', {})
+    h.settings.enabled = false
+    release.resolve()
+    await expect(viewer).rejects.toMatchObject({ code: 'forbidden' })
+    await probe
+    expect(h.spawnProcess).toHaveBeenCalledOnce()
+    expect(h.bridge.runState.state).toBe('off')
+  })
+
   it('stops the program', async () => {
     const h = await setUp()
-    await h.service.handleRequest(LOCAL, PROBE, {})
+    await h.bridge.ensureStarted(BINARY)
     expect(h.bridge.runState.state).toBe('running')
     h.settings.enabled = false
     h.service.onSettingsChanged(h.settings)

@@ -91,7 +91,7 @@ export class FakeHost {
     const { run } = this
     const pendingConfirmations = [
       ...run.pendingConfirmations,
-      { requestId, runId: run.runId } as TeamToolConfirmationRequest,
+      { requestId, runId: run.runId, command: 'pnpm test' } as TeamToolConfirmationRequest,
     ]
     this.change(run, { status: 'awaiting_confirmation', pendingConfirmations })
   }
@@ -127,7 +127,10 @@ export class FakeHost {
         const left = known().pendingConfirmations.filter((c) => c.requestId !== requestId)
         if (left.length === known().pendingConfirmations.length) refuse('not_found', 'Settled')
         const status = left.length ? 'awaiting_confirmation' : 'running'
-        return this.change(known(), { status, pendingConfirmations: left })
+        const action =
+          decision === 'allow_once' ? 'tool_confirmation_allowed' : 'tool_confirmation_rejected'
+        const audit = [...known().audit, { requestId, action, at: 12 } as const]
+        return this.change(known(), { status, pendingConfirmations: left, audit })
       }
       case 'revoke': {
         const { target } = params as { target: { runId: string } }

@@ -1,6 +1,7 @@
 // Pure logic for Archived Sessions: multi-word search, highlight spans, Project/Agent filtering,
 // facet counts, and date bucketing — ported 1:1 from Kettu for iOS ArchivedSessionsModel.swift.
 
+import type { BotSessionRef } from './BotModels';
 import type { SessionSummary } from './DomainModels';
 import { computeDateBucket, projectGroupPath } from './ProjectSessionOrder';
 
@@ -9,6 +10,11 @@ export type ArchivedProjectFilterKind = 'all' | 'project' | 'no_project';
 export interface ArchivedProjectFilter {
   kind: ArchivedProjectFilterKind;
   path?: string;
+}
+
+export interface ArchivedBotFilter {
+  hostId: string;
+  botId: string;
 }
 
 export type ArchivedDateBucketKind = 'today' | 'yesterday' | 'this_week' | 'month';
@@ -66,7 +72,21 @@ function normalizeForMatch(raw: string): string {
   return raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
-/** Filters archived sessions by project, agent, and multi-word query, preserving input order. */
+/** Whether an archived session was dispatched by [bot] (Bot home host + Bot id). */
+export function matchesArchivedBot(
+  session: SessionSummary,
+  bot: ArchivedBotFilter,
+  resolveHomeHost?: (sessionHostId: string, botRef: BotSessionRef | undefined) => string,
+): boolean {
+  if (session.origin !== 'bot_work' || session.bot === undefined) return false;
+  if (session.bot.botId !== bot.botId) return false;
+  const owner = resolveHomeHost !== undefined
+    ? resolveHomeHost(session.hostId, session.bot)
+    : (session.bot.homeHostId || session.hostId);
+  return owner === bot.hostId;
+}
+
+/** Filters archived sessions by project, optional Bot, agent, and multi-word query, preserving input order. */
 export function filterArchivedSessions(
   sessions: ReadonlyArray<SessionSummary>,
   project: ArchivedProjectFilter,
@@ -75,6 +95,8 @@ export function filterArchivedSessions(
   projectName: (path: string) => string,
   agentName: (agentId: string) => string,
   owners?: Map<string, string>,
+  bot?: ArchivedBotFilter | null,
+  resolveHomeHost?: (sessionHostId: string, botRef: BotSessionRef | undefined) => string,
 ): SessionSummary[] {
   const words = archivedQueryWords(query).map(normalizeForMatch);
   const out: SessionSummary[] = [];
@@ -85,6 +107,9 @@ export function filterArchivedSessions(
       if (path !== null) continue;
     } else if (project.kind === 'project') {
       if (path !== project.path) continue;
+    }
+    if (bot !== undefined && bot !== null && !matchesArchivedBot(summary, bot, resolveHomeHost)) {
+      continue;
     }
     if (agentId !== undefined && agentId.length > 0 && summary.agentId !== agentId) {
       continue;

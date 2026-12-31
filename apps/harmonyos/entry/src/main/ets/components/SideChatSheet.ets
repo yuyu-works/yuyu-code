@@ -3,7 +3,7 @@
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import type { SideChatAgent, SideChatEntry, SideChatView } from '@yuyu/kit';
-import { parseMarkdown } from '@yuyu/kit';
+import { ReplyCard, parseMarkdown } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import {
   formatAppActionFailure,
@@ -213,7 +213,7 @@ export struct SideChatSheet {
 
   private copyAnswer(entry: SideChatEntry): void {
     try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, entry.answer);
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, ReplyCard.plain(entry.answer));
       void pasteboard.getSystemPasteboard().setData(data);
       this.copiedId = entry.id;
       clearTimeout(this.copyTimer);
@@ -349,13 +349,17 @@ export struct SideChatSheet {
             .borderRadius(16)
             .backgroundColor(this.palette.inkFill)
             .opacity(this.isActionPending('stop') && !this.isActionSpinning('stop') ? 0.6 : 1)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.composerStop)
             .onClick((): void => { void this.handleStopSide(); });
           } else {
             Row() {
               if (this.isActionSpinning('ask')) {
                 TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 14, reduceMotion: this.store.reduceMotion });
               } else {
-                YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.draft.trim().length > 0 ? this.palette.onFill : this.palette.faint });
+                YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.draft.trim().length > 0 ? this.palette.onFill : this.palette.faint })
+                  .accessibilityLevel('no-hide-descendants');
               }
             }
             .width(32)
@@ -363,6 +367,9 @@ export struct SideChatSheet {
             .justifyContent(FlexAlign.Center)
             .borderRadius(16)
             .backgroundColor(this.draft.trim().length > 0 || this.isActionPending('ask') ? this.palette.inkFill : this.palette.selected)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.composerSend)
             .onClick((): void => { void this.sendQuestion(); });
           }
         }
@@ -523,11 +530,13 @@ export struct SideChatSheet {
       // Answer body
       if (entry.answer.length > 0) {
         MarkdownText({
-          blocks: parseMarkdown(entry.answer),
+          blocks: parseMarkdown(entry.answer, { streaming: entry.status === 'answering' }),
           palette: this.palette,
           language: this.strings.language,
           textSizeIndex: this.store.textSizeIndex,
           onOpenArtifactLink: this.onOpenArtifactLink,
+          isDark: this.isDark,
+          streaming: entry.status === 'answering',
         });
       }
 

@@ -307,6 +307,19 @@ describe('the official relay', () => {
 })
 
 describe('YUYU_STRINGS', () => {
+  it('keeps the Chinese undo, permission and reply labels in the same overview catalog', () => {
+    const resources = {
+      'zh-CN': { overview: upstream('zh-CN', 'overview') },
+    } as Parameters<typeof brandResources>[0]
+    const catalog = brandResources(resources)['zh-CN'].overview
+    expect(at(catalog, 'overview.toast.restored')).toBe('所选项已全部恢复。')
+    expect(at(catalog, 'overview.toast.undoFailed')).toBe('未能恢复已归档的条目。')
+    expect(at(catalog, 'inbox.requests.allowSessionMode')).toBe(
+      '本次会话允许（可能切换到完全访问）',
+    )
+    expect(at(catalog, 'inbox.reply.ariaLabel')).toBe('回复{{name}}')
+  })
+
   it('lets the receiving host determine the webhook key parameter in both languages', () => {
     for (const locale of ['en', 'zh-CN']) {
       const resources = {
@@ -482,6 +495,14 @@ describe('YUYU_STRINGS', () => {
     }
   })
 
+  it('explains a relay refusal by company policy in host and hosted web messages', () => {
+    const branded = brandResources({ en: { hosts: {}, web: {} }, 'zh-CN': { hosts: {}, web: {} } })
+    for (const key of ['hosts.remote.relayNotAllowed', 'web.hosted.problem.relay_not_allowed']) {
+      expect(at(branded.en, key)).toBe('Your company has not allowed this relay')
+      expect(at(branded['zh-CN'], key)).toBe('公司没有允许这个中继')
+    }
+  })
+
   it('replaces only strings upstream still has', () => {
     for (const [locale, namespaces] of Object.entries(YUYU_STRINGS)) {
       for (const [namespace, strings] of Object.entries(namespaces)) {
@@ -491,6 +512,34 @@ describe('YUYU_STRINGS', () => {
         }
       }
     }
+  })
+
+  it('resolves zh-CN hub.own permissions and keeps Yuyu Code.app', () => {
+    const resources = {
+      'zh-CN': {
+        remoteDesktop: upstream('zh-CN', 'remoteDesktop'),
+        settings: upstream('zh-CN', 'settings'),
+      },
+    } as Parameters<typeof brandResources>[0]
+
+    for (const [version, control, screen] of [
+      ['14.5', '辅助功能', '屏幕录制'],
+      ['15.7', '辅助功能', '录屏与系统录音'],
+      ['27.0', '设备控制和数据访问', '录屏与系统录音'],
+      ['27.3', '系统与App保护覆盖', '录屏与系统录音'],
+    ] as const) {
+      const rd = brandResources(resources, version)['zh-CN'].remoteDesktop
+      expect(at(rd, 'hub.own.accessibility')).toBe(`${control}权限`)
+      expect(at(rd, 'hub.own.screenRecording')).toBe(`${screen}权限`)
+      expect(at(rd, 'hub.own.missingAccessibilityDesc')).toBe(`还差${control}权限，现在连不进来`)
+      expect(at(rd, 'hub.own.missingScreenDesc')).toBe(`还差${screen}权限，现在连不进来`)
+      expect(at(rd, 'hub.own.missingBothDesc')).toBe(`还差${screen}和${control}权限，现在连不进来`)
+    }
+
+    const brandedSettings = brandResources(resources)['zh-CN'].settings
+    expect(at(brandedSettings, 'appearance.appIcon.bundleUnwritableHint')).toBe(
+      'Yuyu Code.app 所在位置不可写（如磁盘映像），移到「应用程序」后再试。',
+    )
   })
 
   it('says it in place of upstream as the catalogs load', () => {

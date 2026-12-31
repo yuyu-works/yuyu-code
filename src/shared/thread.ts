@@ -3,6 +3,21 @@
 
 import type { MessageTemplate, NoticeTemplateFields } from './message-templates'
 import { stripLegacyBotContext } from './bot-prompts'
+import {
+  booleanConfigValue,
+  isConfigValue,
+  type ConfigOption,
+  type PendingConfig,
+  type PendingConfigWait,
+} from './config-option'
+export {
+  booleanConfigValue,
+  isConfigValue,
+  type ConfigOption,
+  type PendingConfig,
+  type PendingConfigWait,
+}
+import { isValidUserRefAndQuickReply, type UserQuickReply } from './quick-reply'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
 import type { CommentBatchMessage } from './artifact-comments'
@@ -423,6 +438,8 @@ export interface SessionInterrupted {
   scheduled?: boolean
   /** Previous app version when interrupted by an update restart. */
   fromVersion?: string
+  /** With `restart`: the user restarted the agent host alone, which did not answer any more. */
+  hostOnly?: boolean
 }
 
 /** Placement of an agent extension text widget relative to the session composer. */
@@ -1264,75 +1281,6 @@ export interface SubagentInfo {
   swarmMember?: SwarmMemberInfo | null
 }
 
-/** 挂起的配置切换正在等待什么结束，或已在重启切换中。 */
-export type PendingConfigWait = 'turn' | 'background' | 'restarting'
-
-/** 配置选项计划切换到的目标值（仅内存态，不持久化）。 */
-export interface PendingConfig {
-  value: string
-  wait: PendingConfigWait
-}
-
-export interface ConfigOption {
-  id: string
-  /** A Codex relay default must be revalidated on resume, never replayed as a user choice. */
-  inheritedServiceTier?: true
-  name: string
-  description?: string
-  /** What Kettu wrote, for a viewer in another language; an agent's own words have none. */
-  nameTemplate?: MessageTemplate
-  descriptionTemplate?: MessageTemplate
-  category: 'mode' | 'model' | 'model_config' | 'thought_level' | 'other'
-  type: 'select' | 'boolean'
-  value: string | boolean
-  choices?: {
-    value: string
-    name: string
-    description?: string
-    nameTemplate?: MessageTemplate
-    descriptionTemplate?: MessageTemplate
-    group?: string
-    /** An earlier version the agent still offers, which menus fold under More models. */
-    older?: true
-    /** Part of the agent's primary model scope (such as Pi's enabledModels), kept ahead of other models. */
-    featured?: true
-    /** The value of the choice this one is shown as, the same model under another name. */
-    shownAs?: string
-    /** The model id the choice stands for, as Claude Code's settings key models. */
-    modelId?: string
-    /** Upstream canonical vendor/model id (e.g. `xiaomi/mimo-v2.6-flash`) when reported. */
-    canonicalId?: string
-    /** Upstream model family id (e.g. `mimo-flash-free`) when reported. */
-    family?: string
-    /** Its context window in tokens, for a model of the gateway the agent's configuration names. */
-    contextWindow?: number
-    /** That gateway began to list it within the last week. */
-    isNew?: true
-  }[]
-  idleOnly?: boolean // can change only while no turn runs
-  /** A boolean's inherited value; null until the agent has resolved its settings. */
-  defaultValue?: boolean | null
-  /** Show the option's name beside the model while it is enabled. */
-  indicator?: boolean
-  /** 目标切换已预约但尚未生效（例如需等当前回合或后台任务结束后重启进程）。 */
-  pending?: PendingConfig
-}
-
-export function booleanConfigValue(option: ConfigOption): boolean | undefined {
-  return typeof option.value === 'boolean'
-    ? option.value
-    : option.value === 'default'
-      ? (option.defaultValue ?? undefined)
-      : undefined
-}
-
-export function isConfigValue(option: ConfigOption, value: string | boolean): boolean {
-  if (option.type === 'boolean') {
-    return typeof value === 'boolean' || (value === 'default' && 'defaultValue' in option)
-  }
-  return typeof value === 'string' && !!option.choices?.some((choice) => choice.value === value)
-}
-
 /** The most of a command or a file name that counts as one line, in the cells `textWidth` counts. */
 export const ONE_LINE_CELLS = 60
 
@@ -1441,7 +1389,7 @@ export interface CommandRun {
 }
 
 /** What set a compaction off; clients take one they do not know as none. */
-export type CompactionTrigger = 'idle' | 'user'
+export type CompactionTrigger = 'idle' | 'threshold' | 'user'
 
 export type ThreadEntry =
   // `at`: when the message was sent or began, for live messages only; a replay carries no times.
@@ -1490,6 +1438,7 @@ export type ThreadEntry =
       shown?: true
       /** Completion reports shown separately but sent as one turn, in this order. */
       reportBatch?: { id: string; index: number; size: number }
+      quickReply?: UserQuickReply | null
     }
   | {
       kind: 'agent'
@@ -1564,8 +1513,9 @@ export type ThreadEntry =
       status: 'in_progress' | 'completed' | 'failed' | 'cancelled'
       summary: string
       /**
-       * What set it off: Kettu while the session was idle, or the user's own command. Absent when
-       * neither is known, as in older threads and for one the agent ran on its own.
+       * What set it off: Kettu while the session was idle (`idle`), Kettu after a turn reached the
+       * configured context threshold (`threshold`), or the user's own command (`user`). Absent when
+       * none is known, as in older threads and for one the agent ran on its own.
        */
       trigger?: CompactionTrigger
     }
@@ -2713,6 +2663,7 @@ export interface BotWorkRequestEntry {
   workAgentId: AgentId
   workHostId: string | null
   workHostName: string | null
+  workProjectPath?: string
   toolTitle: string
   /** For a title Kettu wrote, for a viewer in another language. */
   toolTitleTemplate?: MessageTemplate
@@ -3298,6 +3249,8 @@ export function askedAccessOf(request: {
 }
 
 export interface PendingPermission {
+  /** Revision of this prompt on the computer handling the answer. Older hosts omit it. */
+  version?: number
   /** Additional details shortened by the host. Older hosts omit the list. */
   clippedDetails?: ('content' | 'locations')[]
   requestId: string
@@ -4155,7 +4108,7 @@ export function applyPatches(
           if (partial) break
           throw new UnknownEntryError(patch.id)
         }
-        const merged = { ...entry, ...patch.changes } as ThreadEntry & {
+        const merged = updatedEntry(entry, patch.changes) as ThreadEntry & {
           rawInputDigest?: ToolInputDigest
         }
         if (
@@ -4172,7 +4125,6 @@ export function applyPatches(
         ) {
           delete merged.noticeCopy
         }
-        preserveUnchangedTextLineage(entry, merged, patch.changes)
         writableById()[patch.id] = merged
         break
       }
@@ -4234,7 +4186,7 @@ export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState
       if (!isValidEntryId(patch.id)) return state
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
-      const merged = { ...entry, ...patch.changes } as ThreadEntry
+      const merged = updatedEntry(entry, patch.changes)
       if (
         merged.kind === 'notice' &&
         ('title' in patch.changes || 'description' in patch.changes) &&
@@ -4242,7 +4194,6 @@ export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState
       ) {
         delete merged.noticeCopy
       }
-      preserveUnchangedTextLineage(entry, merged, patch.changes)
       state.byId[patch.id] = merged
       return state
     }
@@ -4359,11 +4310,18 @@ export function entryTextLineage(entry: ThreadEntry): symbol {
   return token
 }
 
-function preserveUnchangedTextLineage(
-  prev: ThreadEntry,
-  next: ThreadEntry,
-  changes: EntryChanges,
-): void {
+function updatedEntry(prev: ThreadEntry, changes: EntryChanges): ThreadEntry {
+  const next = { ...prev, ...changes } as ThreadEntry
+  // JSON drops undefined fields, so both appliers clear the failed answer on rollback.
+  if (
+    prev.kind === 'genui' &&
+    prev.status === 'submitted' &&
+    next.kind === 'genui' &&
+    next.status === 'active'
+  ) {
+    delete next.submission
+    delete next.device
+  }
   if (
     (prev.kind === 'agent' || prev.kind === 'thought') &&
     (!('markdown' in changes) || changes.markdown === prev.markdown)
@@ -4375,6 +4333,7 @@ function preserveUnchangedTextLineage(
   ) {
     textLineages.set(next, entryTextLineage(prev))
   }
+  return next
 }
 
 function appendText(entry: ThreadEntry, text: string): ThreadEntry {
@@ -4747,7 +4706,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
             typeof value.reportBatch.size === 'number' &&
             Number.isSafeInteger(value.reportBatch.size) &&
             value.reportBatch.size > value.reportBatch.index)) &&
-        (value.agentRef === undefined || typeof value.agentRef === 'string') &&
+        isValidUserRefAndQuickReply(value) &&
         (value.attached === undefined || isListOf(value.attached, isPluginAttached)) &&
         (value.rewritten === undefined || isPluginRewritten(value.rewritten)) &&
         (value.channel === undefined || parseFromChannel(value.channel) !== undefined)
@@ -5115,6 +5074,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isAgentId(value.workAgentId) &&
         (value.workHostId === null || typeof value.workHostId === 'string') &&
         (value.workHostName === null || typeof value.workHostName === 'string') &&
+        (value.workProjectPath === undefined || typeof value.workProjectPath === 'string') &&
         typeof value.toolTitle === 'string' &&
         typeof value.toolKind === 'string' &&
         isListOf(value.locations, isRecord) &&
@@ -5925,6 +5885,12 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
         }
         break
       case 'entry.update': {
+        // A GenUI rollback must clear the failed answer even if a retry follows in this batch.
+        if ('status' in patch.changes && patch.changes.status === 'active') {
+          open.delete(patch.id)
+          out.push(patch)
+          break
+        }
         const at = open.get(patch.id)
         const earlier = at === undefined ? undefined : out[at]
         if (at !== undefined && earlier?.op === 'entry.update') {

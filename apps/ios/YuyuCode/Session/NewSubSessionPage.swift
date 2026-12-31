@@ -204,7 +204,8 @@ struct NewSubSessionPage: View {
         .buttonStyle(ComposerChipStyle(open: choosingModel))
         .drawer(isPresented: $choosingModel) {
           AgentPanel(
-            host: host, agentId: agent, options: options, activeProvider: activeProv,
+            host: host, agentId: agent, options: options,
+            loading: host.readingLists && !host.known.contains(.agentOptions), activeProvider: activeProv,
             set: { values[$0] = $1 }, pickProvider: { pickProvider($0, for: agent) },
             choose: { picked, chosen, selection in
               agentId = picked
@@ -230,14 +231,30 @@ struct NewSubSessionPage: View {
   }
 
   private func pickProvider(_ selection: ModelMenuProviderSelection, for agent: String) {
-    if let provider = selection.provider {
-      draftProvider = .provider(
-        SessionProviderView(providerId: provider.id, model: selection.modelId, protocol: selection.protocol))
-    } else if !host.isOfficialDisabled(for: agent) {
-      draftProvider = .official
-      if let option = options.first(where: { $0.category == .model }) {
-        values[option.id] = .string(selection.modelId)
+    let explicit: ExplicitProviderChoice =
+      if let provider = selection.provider {
+        .provider(
+          SessionProviderView(providerId: provider.id, model: selection.modelId, protocol: selection.protocol))
+      } else {
+        .official(modelId: selection.modelId)
       }
+    if selection.provider == nil, host.isOfficialDisabled(for: agent) {
+      return
+    }
+    draftProvider = AgentProviderRouting.resolveProviderArg(
+      explicit: explicit,
+      officialDisabled: host.isOfficialDisabled(for: agent),
+      defaultProvider: host.defaultProviderView(for: agent)
+    )
+    let modelOptId =
+      (agent == self.agent ? options : host.startOptions(of: agent, picks: values, provider: nil))
+      .first(where: { $0.category == .model })?.id
+      ?? host.agentOptions.first(where: { $0.agentId == agent })?.config
+      .first(where: { $0.category == .model })?.id
+    if selection.provider != nil {
+      if let modelOptId { values[modelOptId] = nil }
+    } else if let modelOptId, !selection.modelId.isEmpty {
+      values[modelOptId] = .string(selection.modelId)
     }
   }
 
@@ -281,7 +298,9 @@ struct NewSubSessionPage: View {
         attachments?.sent()
         // The message shows at once, while the session's thread is read.
         host.session(summary.id).started(summary, config: config, prompt: content)
-        app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))
+        app.finishPage(.newSubSession(SessionRef(hostId: host.id, sessionId: parentId))) {
+          app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))
+        }
       } catch {
         failure = error.localizedDescription
       }

@@ -159,6 +159,21 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun `a notification can decline a link without a foreground session`() {
+        val card = linkCard("https://example.org/start")
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val answers = RequestAnswerer(
+            client = HostClient(channel), scope = scope, mayAuthorize = { _, _ -> error("Unexpected prompt") },
+            computerName = { "Studio" }, linkOrigin = { { false } },
+            openLink = { error("A denial must never open a link") },
+        )
+        assertTrue(answers.answer("s", card, "reject_once"))
+        val answer = channel.recorded.single { it.method == "permissions.respond" }
+        assertEquals("reject-once", answer.params["optionId"]?.jsonPrimitive?.content)
+        assertEquals(card.answerKey, answer.params["requestId"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun `leaving and returning to the original page does not reopen a link`() {
         val card = linkCard("https://example.org/start")
         val gate = CompletableDeferred<Unit>()

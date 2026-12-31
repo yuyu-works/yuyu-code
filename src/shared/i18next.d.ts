@@ -58,7 +58,7 @@ declare module 'i18next' {
       devices: typeof devices
       files: typeof files
       git: typeof git
-      hosts: typeof hosts
+      hosts: typeof hosts & { remote: { relayNotAllowed: string } }
       marketplace: typeof marketplace
       onboarding: typeof onboarding
       'plugin-pages': typeof pluginPages
@@ -80,7 +80,7 @@ declare module 'i18next' {
       updates: typeof updates
       usage: typeof usage
       viewers: typeof viewers
-      web: typeof web
+      web: typeof web & { hosted: { problem: { relay_not_allowed: string } } }
       // `teamInstances` is typed via `useTeamText` / `teamText` in `features/team/team-i18n.ts`
       // so the global cross-namespace union stays within TypeScript's instantiation budget.
       'mac-permissions': typeof macPermissions

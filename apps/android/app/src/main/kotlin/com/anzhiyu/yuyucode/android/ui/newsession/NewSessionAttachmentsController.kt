@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.app.OpenShareCopies
@@ -25,6 +26,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.isTextAttachmentMimeType
 import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
+import com.anzhiyu.yuyucode.kit.client.PendingSend
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import java.io.File
 import java.util.Locale
@@ -488,6 +490,143 @@ internal class NewSessionAttachmentsController(
             ),
             source = source,
         )
+    }
+}
+
+/**
+ * Holds remote attachment records uploaded by one New Session screen so a retry after an
+ * unanswered `sessions.create` reuses the same host attachment IDs without re-uploading or
+ * deleting files the host may already have attached to the created session.
+ *
+ * Entries are keyed by [NewSessionPendingAttachment.id] (never by filename). Remote copies are
+ * removed on deterministic host refusal, attachment edits, host switches, or leaving the screen
+ * without sending.
+ */
+internal class NewSessionUploadedAttachments(
+    private val discardRemote: (host: HostModel, attachmentId: String) -> Unit = { host, id ->
+        host.discardAttachment(id)
+    },
+) {
+    private var host: HostModel? = null
+    private val byItemId = LinkedHashMap<String, Attachment>()
+    private var newlyUploadedIds: List<String> = emptyList()
+    private var inFlight: Boolean = false
+    private var disposed: Boolean = false
+
+    /**
+     * Resolves remote [Attachment] records in [items] order for [targetHost], reusing kept
+     * records for matching pending item IDs and uploading only missing items.
+     */
+    suspend fun resolveForSubmit(
+        targetHost: HostModel,
+        items: List<NewSessionPendingAttachment>,
+        uploadMissing: suspend (List<NewSessionPendingAttachment>) -> List<Attachment>,
+    ): List<Attachment> {
+        inFlight = true
+        newlyUploadedIds = emptyList()
+        try {
+            if (host != null && host?.id != targetHost.id) {
+                discardAll()
+            }
+            val wantedIds = items.map { it.id }
+            if (byItemId.isNotEmpty() && byItemId.keys.toList() != wantedIds) {
+                discardAll()
+            }
+            if (items.isEmpty()) return emptyList()
+            val missing = items.filter { it.id !in byItemId }
+            if (missing.isNotEmpty()) {
+                val uploaded = uploadMissing(missing)
+                require(uploaded.size == missing.size) { "Attachment upload count mismatch" }
+                host = targetHost
+                missing.zip(uploaded).forEach { (item, attachment) ->
+                    byItemId[item.id] = attachment
+                }
+                newlyUploadedIds = missing.map { it.id }
+            }
+            return items.map { byItemId.getValue(it.id) }
+        } catch (err: Throwable) {
+            inFlight = false
+            newlyUploadedIds = emptyList()
+            if (disposed) discardAll()
+            throw err
+        }
+    }
+
+    /** Drops kept records without deleting them on the host once `sessions.create` succeeded. */
+    fun markSent() {
+        inFlight = false
+        newlyUploadedIds = emptyList()
+        host = null
+        byItemId.clear()
+    }
+
+    /**
+     * Finalizes a failed submit attempt. Keeps remote records when `sessions.create` may have
+     * reached the host; deletes them on deterministic host refusal, and rolls back only newly
+     * uploaded records if failure happened before `sessions.create` ran.
+     */
+    fun onSubmitFailure(
+        error: Throwable,
+        createAttempted: Boolean,
+        keepUnsure: Boolean = false,
+    ) {
+        inFlight = false
+        val addedThisTry = newlyUploadedIds
+        newlyUploadedIds = emptyList()
+        if (createAttempted) {
+            if (!PendingSend.mayHaveArrived(error) && !keepUnsure) {
+                discardAll()
+            }
+            return
+        }
+        if (addedThisTry.isNotEmpty()) {
+            val target = host
+            val removed = addedThisTry.mapNotNull { id -> byItemId.remove(id)?.id }
+            if (byItemId.isEmpty()) host = null
+            if (target != null) {
+                removed.forEach { id -> discardRemote(target, id) }
+            }
+        }
+        if (disposed) {
+            discardAll()
+        }
+    }
+
+    /** Discards kept remote uploads when the staged attachment list changes. */
+    fun onStagedItemsChanged(currentItemIds: List<String>) {
+        if (inFlight || byItemId.isEmpty()) return
+        if (byItemId.keys.toList() != currentItemIds) {
+            discardAll()
+        }
+    }
+
+    /** Discards kept remote uploads when the selected computer changes. */
+    fun onHostChanged(selectedHostId: String?) {
+        if (inFlight) return
+        val keptHostId = host?.id ?: return
+        if (selectedHostId != null && selectedHostId != keptHostId) {
+            discardAll()
+        }
+    }
+
+    /** Called when the owning New Session screen leaves composition. */
+    fun dispose() {
+        disposed = true
+        if (!inFlight) {
+            discardAll()
+        }
+    }
+
+    /** Deletes every kept remote upload on its host and clears local state. */
+    fun discardAll() {
+        val target = host
+        val ids = byItemId.values.map { it.id }
+        host = null
+        byItemId.clear()
+        newlyUploadedIds = emptyList()
+        if (target != null) {
+            ids.forEach { id -> discardRemote(target, id) }
+        }
     }
 }
 

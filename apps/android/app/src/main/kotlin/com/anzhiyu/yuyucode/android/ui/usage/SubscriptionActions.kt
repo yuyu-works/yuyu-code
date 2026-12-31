@@ -26,8 +26,10 @@ import kotlinx.coroutines.launch
 internal fun planRouteKey(key: String): String =
     Base64Url.encode(CryptoPrimitives.sha256(key.toByteArray()))
 
-internal fun AgentStatus.planKey(hostId: String): String =
-    planRouteKey(accountKey?.let { "account:$it" } ?: "agent:$hostId:$id")
+internal fun AgentStatus.rawPlanKey(hostId: String): String =
+    accountKey?.let { "account:$it" } ?: "agent:$hostId:$id"
+
+internal fun AgentStatus.planKey(hostId: String): String = planRouteKey(rawPlanKey(hostId))
 
 /** Only a retry carries forward failures that cannot be attempted on the current account card. */
 internal fun subscriptionTargets(

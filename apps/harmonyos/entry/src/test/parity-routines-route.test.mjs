@@ -9,7 +9,7 @@ import * as protocol from '../main/ets/state/RoutineProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
-import { yuyuRoutineText } from '../main/ets/yuyu/YuyuRoutineText.ts';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../main/ets/yuyu/YuyuRoutineText.ts';
 
 const scope = {
   emptySecuritySnapshot: () => ({ locked: false }), securityLock: { locked: false, lockCount: 0 },
@@ -386,7 +386,7 @@ for (const source of ['automatic', 'pull']) {
     const verify = t.mock.fn(async () => true);
     const { page, refresh, writes, dialogs, displayed } = await openDetail(t, undefined, verify, {
       TextArea: ({ text }) => { drawn = text; return input; },
-      RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, yuyuRoutineText }).RoutineScopeRows,
+      RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, routinePermissionModeLabel, yuyuRoutineText }).RoutineScopeRows,
     });
     const button = () => controls(page).find(c => c.label.startsWith('Full access ')).press;
     const pull = all(page, 'Refresh')[0].onRefreshing[0];
@@ -414,7 +414,7 @@ for (const source of ['automatic', 'pull']) {
 
 async function openScopeDetail(t, save) {
   const detail = await openDetail(t, save, undefined, {
-    RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, yuyuRoutineText }).RoutineScopeRows,
+    RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, routinePermissionModeLabel, yuyuRoutineText }).RoutineScopeRows,
   });
   const level = name => controls(detail.page).find(c => c.label.startsWith(name + ' ')).press;
   const web = () => all(detail.page, 'Toggle').at(-1).onChange[0];
@@ -875,7 +875,110 @@ test('duplicate requests an off copy and only disables it separately on older ho
     assert.equal(row.enabled, true);
     assert.equal('enabled' in client.wire.createRoutine({ ...row, schedule: row.trigger.schedule,
       enabled: undefined }).params, false);
+    assert.equal('botId' in writes[0][1], false);
+    assert.equal('inheritBotAgent' in writes[0][1], false);
+    assert.equal('botFullAccess' in writes[0][1], false);
+    assert.equal('permissionMode' in writes[0][1], false);
+    assert.equal('allowSubsessions' in writes[0][1], false);
+    assert.equal('readRoots' in writes[0][1], false);
   }
+});
+
+test('duplicate preserves Bot ownership, timezone, folders, and settings while stripping full access and narrowing holds', async () => {
+  const { store, client, off } = copyFixture();
+  const writes = [];
+  client.call = async (request) => {
+    writes.push(request.params);
+    return { routineChanged: off };
+  };
+  const source = protocol.parseRoutine({
+    id: 'r-bot',
+    name: 'a'.repeat(kit.ROUTINE_NAME_CHARS),
+    prompt: 'Check status',
+    agentId: 'claude-code',
+    projectPath: '/repo',
+    readRoots: ['/docs', '/notes'],
+    botId: 'bot-1',
+    inheritBotAgent: true,
+    botFullAccess: true,
+    permissionMode: 'auto',
+    allowSubsessions: true,
+    reportPolicy: 'on_error',
+    options: [{ id: 'model', value: 'opus' }],
+    trigger: {
+      kind: 'schedule',
+      schedule: { kind: 'weekly', days: [1, 3, 5], time: '09:30', timeZone: 'Asia/Tokyo' },
+    },
+    scope: { level: 'commands', web: true },
+    timeLimitMinutes: 120,
+    keptRunSessions: 25,
+    enabled: true,
+    state: 'on',
+  }, 'h1');
+  await store.duplicateRoutine('h1', source, 'copy', () => true);
+  assert.equal(writes.length, 1);
+  const sent = writes[0];
+  assert.equal(sent.enabled, false);
+  assert.equal(sent.botId, 'bot-1');
+  assert.equal(sent.inheritBotAgent, true);
+  assert.deepEqual(sent.readRoots, ['/docs', '/notes']);
+  assert.equal(sent.permissionMode, 'auto');
+  assert.equal(sent.allowSubsessions, true);
+  assert.equal(sent.reportPolicy, 'on_error');
+  assert.equal(sent.keptRunSessions, 25);
+  assert.equal('botFullAccess' in sent, false);
+  assert.equal(sent.trigger.schedule.timeZone, 'Asia/Tokyo');
+  assert.equal(sent.name.endsWith(' copy'), true);
+  assert.equal(sent.name.length, kit.ROUTINE_NAME_CHARS);
+
+  // 120-char name clamps while preserving suffix (including Chinese suffix and emoji).
+  const maxCopy = protocol.parseRoutine({ id: 'r-max', name: 'x'.repeat(120), prompt: 'Run', agentId: 'claude-code',
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false } }, 'h1');
+  await store.duplicateRoutine('h1', maxCopy, '副本', () => true);
+  assert.equal(writes[1].name.length, kit.ROUTINE_NAME_CHARS);
+  assert.equal(writes[1].name.endsWith(' 副本'), true);
+
+  // Standalone full-access permissionMode is stripped and inheritBotAgent without botId is dropped.
+  const standaloneFull = protocol.parseRoutine({
+    id: 'r-full', name: 'Full', prompt: 'Run', agentId: 'claude-code',
+    inheritBotAgent: true, permissionMode: 'full-access',
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'commands', web: true },
+  }, 'h1');
+  await store.duplicateRoutine('h1', standaloneFull, 'copy', () => true);
+  assert.equal('botId' in writes[2], false);
+  assert.equal('inheritBotAgent' in writes[2], false);
+  assert.equal('permissionMode' in writes[2], false);
+  assert.equal('botFullAccess' in writes[2], false);
+
+  // Held outside read routine: scope narrowed to read/web=false, permissionMode capped to ask, allowSubsessions dropped.
+  const heldOutside = protocol.parseRoutine({
+    id: 'r-held', name: 'Held', prompt: 'Run', agentId: 'claude-code',
+    botId: 'bot-1', botFullAccess: true, permissionMode: 'auto', allowSubsessions: true,
+    hold: { outside: true, level: 'read' },
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'commands', web: true },
+  }, 'h1');
+  await store.duplicateRoutine('h1', heldOutside, 'copy', () => true);
+  assert.deepEqual(writes[3].scope, { level: 'read', web: false });
+  assert.equal(writes[3].permissionMode, 'ask');
+  assert.equal('allowSubsessions' in writes[3], false);
+  assert.equal('botFullAccess' in writes[3], false);
+
+  // Unreadable/future hold fails closed.
+  const heldUnread = protocol.parseRoutine({
+    id: 'r-unread', name: 'Future', prompt: 'Run', agentId: 'claude-code',
+    readRoots: ['/docs'], permissionMode: 'auto', allowSubsessions: true,
+    hold: { outside: false, level: 'future-tier' },
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'commands', web: true },
+  }, 'h1');
+  await store.duplicateRoutine('h1', heldUnread, 'copy', () => true);
+  assert.deepEqual(writes[4].scope, { level: 'read', web: false });
+  assert.equal(writes[4].permissionMode, 'ask');
+  assert.equal('allowSubsessions' in writes[4], false);
+  assert.equal('readRoots' in writes[4], false);
 });
 
 test('a failed or unconfirmed disable keeps the enabled copy visible without recreating it', async () => {

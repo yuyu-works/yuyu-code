@@ -1,6 +1,7 @@
 // Which request each notification of the app shows, so that its buttons answer that one and no other.
 
-import type { AgentQuestion, NotificationActionKind, QuestionAnswer } from '../../../../../yuyu_kit/src/main/ets/index';
+import { currentCryptoPrimitives, utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { AgentQuestion, HomeMessageDraft, NotificationActionKind, QuestionAnswer } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem } from './RequestStore';
 export { evaluateAnswerOutcome } from './RequestAnswerFeedback';
 
@@ -13,6 +14,8 @@ export interface NoticeSubject {
   /** Empty for a notification of a turn. */
   requestId: string;
   entryId: string;
+  itemId?: string;
+  digest?: string;
   /** What its buttons offer. */
   actions: NotificationActionKind[];
   /** Trimmed quick-option labels shown on the notification, indexed by choice index. */
@@ -30,6 +33,8 @@ export interface NoticePress {
   sessionId: string;
   requestId: string;
   entryId: string;
+  itemId?: string;
+  digest?: string;
   replyText: string;
   /** Which choice of the question, for the button of one. */
   optionIndex?: number;
@@ -55,6 +60,7 @@ function openOnlyPress(press: NoticePress): NoticePress {
     sessionId: press.sessionId,
     requestId: press.requestId,
     entryId: press.entryId,
+    itemId: press.itemId,
     replyText: '',
   };
 }
@@ -136,6 +142,52 @@ function savedNotice(raw: KeptNotice | null | undefined): boolean {
 
 /** The notifications whose buttons were not pressed yet, kept across restarts. */
 export class NoticeSubjects {
+  // Never persist a command, plan, prompt or diff to identify a button after a restart.
+  static content(item: NeedItem, owner: string, pairing: (id: string) => string): string {
+    const worker = pairing(item.hostId);
+    const homeId = item.botHomeHostId || item.botWork?.homeHostId || item.session?.bot?.homeHostId;
+    const home = homeId ? pairing(homeId) : '';
+    const forwarded = item.request?.entry?.botWorkRequest;
+    const targetId = forwarded?.workHostId || item.botWork?.targetHostId;
+    const target = targetId ? pairing(targetId) : '';
+    if (!owner || !worker || (homeId && !home) || (targetId && !target)) return '';
+    const req = item.request?.asks ?? item.request;
+    const job = item.botWork?.request;
+    return JSON.stringify([owner, worker, home, target, item.id, item.hostId, item.sessionId, item.session?.createdAt,
+      item.kind, homeId, item.botId, item.session?.bot, item.botWork?.id, job?.id,
+      job?.createdAt, job?.escalatedSessionId, job?.escalatedEntryId,
+      item.askedAt, item.folder, item.title, item.request?.id, item.request?.entryId, forwarded,
+      req?.kind, req?.entryId, req?.entry?.permission, req?.entry?.question]);
+  }
+
+  // A reply written in the shade belongs to that particular question. A cold start may not have
+  // loaded it yet. Only the original request can recover the text, never the session composer.
+  static rememberReply(notes: Map<string, HomeMessageDraft>, hostId: string, press: NoticePress): void {
+    if (press.action !== 'reply' || !press.digest || !press.replyText || !hostId) return;
+    const key = hostId + '/notice/' + press.digest;
+    const previous = notes.get(key)?.text;
+    notes.set(key, { text: previous && previous !== press.replyText ? previous + '\n' + press.replyText : press.replyText });
+  }
+
+  static async replyKey(item: NeedItem, owner: string, pairing: (id: string) => string): Promise<string> {
+    const question = (item.request?.asks ?? item.request)?.entry?.question;
+    if (!question || question.secret || question.prompts?.some(prompt => prompt.secret)) return '';
+    const digest = await NoticeSubjects.digest(NoticeSubjects.content(item, owner, pairing));
+    return digest ? item.hostId + '/notice/' + digest : '';
+  }
+
+  static async digest(content: string): Promise<string> {
+    if (!content) return '';
+    try {
+      const bytes = await currentCryptoPrimitives().sha256(utf8Encode(content));
+      let hex = '';
+      for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+      return hex;
+    } catch {
+      return '';
+    }
+  }
+
   private kept: KeptNotice[] = [];
   private readonly save: (text: string) => void;
   private readonly newKey: () => string;
@@ -160,6 +212,7 @@ export class NoticeSubjects {
     // other choices it is another thing, as the button of one names it by its place.
     const before = this.kept.find((it: KeptNotice): boolean => it.subject.id === subject.id &&
       it.subject.sessionId === subject.sessionId && it.subject.requestId === subject.requestId &&
+      it.subject.digest === subject.digest && it.subject.entryId === subject.entryId &&
       sameOptions(it.subject.options, subject.options));
     const key = before?.key ?? this.newKey();
     this.kept = this.kept.filter((it: KeptNotice): boolean => it.subject.id !== subject.id)
@@ -175,6 +228,10 @@ export class NoticeSubjects {
     this.kept = this.kept.filter((it: KeptNotice): boolean => it.key !== key);
     this.store();
     return action !== undefined && found.subject.actions.includes(action) ? found.subject : null;
+  }
+
+  hasId(id: number): boolean {
+    return this.kept.some((it: KeptNotice): boolean => it.subject.id === id);
   }
 
   /** Drops all tokens issued for a withdrawn notification id so stale buttons only open the session. */
@@ -200,12 +257,13 @@ export class NoticeSubjects {
  */
 export function noticedRequest(items: NeedItem[], sessionId: string, requestId: string): NeedItem | undefined {
   if (requestId.length === 0) return undefined;
-  return items.find((item: NeedItem): boolean => {
+  const found = items.filter((item: NeedItem): boolean => {
     if (item.sessionId !== sessionId) return false;
     const req = item.request?.asks ?? item.request;
     return req?.entry?.permission?.requestId === requestId ||
       req?.entry?.question?.requestId === requestId;
   });
+  return found.length === 1 ? found[0] : undefined;
 }
 
 

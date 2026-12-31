@@ -36,6 +36,7 @@
       "subagent": "子智能体没有侧聊",
       "archived": "先恢复这个会话，才能在旁边问",
       "busy": "上一个侧聊问题还没答完",
+      "keepReadOnly": "本轮侧聊只能查看。请等回答结束，或先在权限菜单选择「跟随主对话」。",
       "queueFull": "侧聊最多同时排队 {{max}} 条问题",
       "pickAgent": "{{agent}} 不能侧聊，请选一个智能体来答",
       "cannotAnswer": "{{agent}} 不能替别的会话回答侧聊",
@@ -218,6 +219,7 @@
         "answered": "这个方案已经回答过了",
         "invalidOption": "所选方案不存在",
         "noteRequired": "请先写下修改意见，再让它改一版",
+        "changed": "决策卡已更新，请看过新版再选择。",
         "cannotUndo": "这个选择当前无法撤回"
       },
       "routine": {
@@ -287,6 +289,10 @@
   },
   "notice": {
     "pluginHeld": "{{plugin}} 拦下了这条消息",
+    "toolLoopAborted": {
+      "title": "已停止重复的工具调用",
+      "description": "连续 {{count}} 次调用相同的 `{{tool}}` 且结果不变（上限 {{cap}} 次），已自动停止本轮。"
+    },
     "commitsSaved": {
       "title_other": "保留了已删除工作树的 {{count}} 个提交",
       "description": "它们已经不在任何分支上，会在 {{repo}} 里以 {{ref}} 保留 {{days}} 天。要找回，在那里运行：git branch recovered {{ref}}"
@@ -376,6 +382,7 @@
     },
     "effortLowered": {
       "title": "思考强度已从 {{from}} 降至 {{to}}",
+      "titleChanged": "思考强度已从 {{from}} 调整为 {{to}}",
       "titleCleared": "思考强度 {{from}} 当前不可用",
       "description": "该模型当前不再提供 {{from}} 档位。如果后续恢复提供，Kettu 会自动还原为 {{from}}。"
     },
@@ -473,6 +480,17 @@
       "key": "它需要的值还没有填。在市场里打开这个服务器的页面填好，然后重启会话。",
       "signIn": "它需要你登录。在市场里打开这个服务器的页面登录，然后重启会话。",
       "failed": "{{server}} 没有连上",
+      "workflowFallback": {
+        "title": "{{agent}} 未连上 Kettu MCP",
+        "description": "这个会话没能通过 HTTP 连上 Kettu MCP，无法调用 report_step 上报步骤。{{agent}} 后续的新会话会自动改用 stdio 桥接，重试这一步即可打开新会话。"
+      },
+      "profer": {
+        "name": "Profer 不支持这个服务器名称。",
+        "command": "Profer 需要完整的命令路径，不能超过 8192 个字符或包含控制字符。",
+        "arguments": "Profer 最多接受 256 个参数，每个参数不能超过 8192 个字符或包含空字符。",
+        "environment": "Profer 无法使用这个服务器，有一个环境变量的名称或值不符合要求。",
+        "address": "Profer 不支持这个服务器的地址或请求头。"
+      },
       "commandNotFound": "这台电脑上找不到命令 {{command}}。装好它，或者在市场里打开这个服务器改路径，再重启会话。",
       "held": {
         "title_other": "{{server}} 有 {{count}} 个工具被拦下",
@@ -508,6 +526,14 @@
       "heldOutside": "此会话正在外部终端中打开，请在外部退出后再手动继续。",
       "failed": "自动恢复失败：{{reason}}"
     },
+    "atLimit": {
+      "waitTitle": "{{time}} 自动继续",
+      "waitOwnBody": "{{session}} · {{from}} 额度用完",
+      "stopTitle": "已停下，等你处理",
+      "stopBody": "{{session}} · {{from}} 额度用完",
+      "resumedTitle": "{{agent}} 已继续",
+      "resumedBody": "{{session}} · 额度已重置"
+    },
     "continueColdCachePaused": {
       "title": "已暂停自动继续（提示词缓存已过期）",
       "description": "等待限额重置期间，当前会话的提示词缓存已过期且上下文较大（约 {{tokens}} tokens）。为避免冷缓存全量重写消耗大量额度，已暂停自动继续。你可以选择手动继续、压缩上下文或开启新会话。"
@@ -529,6 +555,7 @@
     }
   },
   "attention": {
+    "projectUnknown": "未提供项目路径",
     "expiry": {
       "generic": "这个智能体",
       "days": "{{agent}} {{count}} 天后到期",
@@ -618,7 +645,9 @@
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
     "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
     "botHandoffAsk": "「{{bot}}」想把一件事交给「{{to}}」",
-    "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」"
+    "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」",
+    "notDone": "没做的：{{text}}",
+    "changedFiles_other": "改了 {{count}} 个文件"
   },
   "routines": {
     "busy": "此定时任务已经有一个运行正在工作",
@@ -628,6 +657,9 @@
     "unnamed": "定时任务",
     "ended": "已完成",
     "failed": "{{name}} 没跑成",
+    "childWorkFailed": "委派的子任务失败了。",
+    "sessionAuthRequired": "定时任务所在的会话需要登录。",
+    "sessionFailed": "定时任务所在的会话运行失败。",
     "timedOut": "运行达到了时间上限",
     "runAt": "运行时间：{{time}}",
     "chatBlocked": "这个渠道不能把结果发到这个会话，请重新选择。",
@@ -1402,6 +1434,18 @@
       "loginDescription": "在这台电脑上登录 Devin"
     }
   },
+  "doubao": {
+    "auth": {
+      "login": "使用豆包账号登录",
+      "loginDescription": "在终端运行 `doubao login` 扫码登录"
+    }
+  },
+  "gitlabDuo": {
+    "auth": {
+      "config": "登录 GitLab",
+      "configDescription": "在终端运行 `duo config edit` 配置 GitLab 地址和个人访问令牌（也支持 `glab auth login` 或 `GITLAB_TOKEN`）"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "使用 TRAE 账号登录",
@@ -1800,6 +1844,27 @@
       "fullAccess": "完全访问",
       "fullAccessDescription": "什么都不问直接运行"
     },
+    "agentPreset": {
+      "name": "智能体预设",
+      "description": "为新会话选择智能体的工具集和工作方式",
+      "locked": "会话开始后不能再改预设，新建会话即可切换。",
+      "group": {
+        "builtIn": "内置",
+        "custom": "自定义"
+      },
+      "builtIn": {
+        "standard": "标准模式",
+        "standardDescription": "处理代码、文件和资料，适合大多数任务。智能体会按需使用搜索、编辑和终端等工具。",
+        "chat": "聊天模式",
+        "chatDescription": "接近 DeepSeek 网页端的对话体验：按需联网搜索、阅读链接后作答，不读写文件也不运行命令。",
+        "ptc": "PTC 模式",
+        "ptcDescription": "包含标准模式的全部能力，更适合批量调用工具，再筛选、整理、去重、统计或汇总结果的任务。",
+        "minimal": "极简模式",
+        "minimalDescription": "使用终端和图片读取工具，并支持上下文压缩，适合测试和对比基础表现。",
+        "cordis": "创造模式",
+        "cordisDescription": "用对话定制 DeepSeek Harness：编写插件添加能力，或组合工具和提示词创建自定义预设。"
+      }
+    },
     "model": "模型",
     "effort": {
       "name": "推理强度",
@@ -1906,6 +1971,15 @@
     "noEvents": "OpenCode 没有发来事件",
     "answered": "OpenCode 返回了 {{status}}",
     "usageFailed": "读不了用量。"
+  },
+  "openclaw": {
+    "option": {
+      "verbose": "工具详细程度",
+      "trace": "插件跟踪",
+      "reasoning": "推理过程显示",
+      "usage": "用量详情",
+      "elevated": "提权操作"
+    }
   },
   "omp": {
     "mode": {
@@ -2213,6 +2287,7 @@
   "tasks": {
     "notFound": "没有这个需求",
     "noStep": "这个需求里没有这一步",
+    "heldAtStart": "Kettu 带着这个需求连续两次没能启动，所以先暂停了这一步。点「重试」继续。",
     "cannotStep": "{{agent}} 不能做 工作流 的步骤",
     "missingRole": "{{role}}（{{steps}}）",
     "missingRoleStepOn": "{{host}} 上的 {{step}}",
@@ -3203,7 +3278,8 @@
     "fileTooLarge": "文件超过 {{mb}} MB。",
     "scheduleUnsupported": "Kettu 不支持它的定时规则：{{schedule}}",
     "scriptProjectMissing": "它所属的项目不在 Kettu 中：{{path}}",
-    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}"
+    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}",
+    "memoryFull_other": "这个 Bot 的记忆已满，从“{{title}}”起有 {{count}} 条未导入。"
   },
   "bot": {
     "external": {

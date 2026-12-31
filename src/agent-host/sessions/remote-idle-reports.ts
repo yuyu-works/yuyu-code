@@ -369,6 +369,51 @@ export interface RemoteIdleCoordinatorHost {
   ): Promise<void>
 }
 
+/** A dispatch can have both its first report and its final idle report in flight. */
+export class PendingRemoteReports {
+  private readonly counts = new Map<PersistedRemoteDispatch, number>()
+
+  constructor(private readonly released: (originSessionId: string) => void) {}
+
+  get size(): number {
+    return this.counts.size
+  }
+
+  hasOrigin(id: string): boolean {
+    for (const item of this.counts.keys()) {
+      if (item.originSessionId === id) return true
+    }
+    return false
+  }
+
+  has(item: PersistedRemoteDispatch): boolean {
+    return this.counts.has(item)
+  }
+
+  add(item: PersistedRemoteDispatch): void {
+    this.counts.set(item, (this.counts.get(item) ?? 0) + 1)
+  }
+
+  finish(item: PersistedRemoteDispatch): void {
+    const count = this.counts.get(item)
+    if (!count) return
+    if (count > 1) this.counts.set(item, count - 1)
+    else this.drop(item)
+  }
+
+  stop(hostId: string, ids: ReadonlySet<string>, origin?: string): void {
+    for (const item of this.counts.keys()) {
+      if (origin !== undefined && item.originSessionId !== origin) continue
+      if (item.targetHostId === hostId && ids.has(item.targetSessionId)) this.drop(item)
+    }
+  }
+
+  private drop(item: PersistedRemoteDispatch): void {
+    this.counts.delete(item)
+    if (!this.hasOrigin(item.originSessionId)) this.released(item.originSessionId)
+  }
+}
+
 /** Coordinates deferred remote idle verification and final completion delivery per session. */
 export class RemoteIdleCoordinator {
   private readonly teardownEpoch = new Map<string, number>()

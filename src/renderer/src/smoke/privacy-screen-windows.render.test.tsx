@@ -1,6 +1,7 @@
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { ThisComputerStatusButton } from '@renderer/features/remote-desktop/this-computer-popover'
 import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings } from '@renderer/stores/view'
@@ -30,4 +31,36 @@ it('omits privacy on Windows before and after a failed host request', async () =
   expect(request).toHaveBeenCalledWith('remoteDesktop.probePermissions', {})
   expect(result.current).not.toContain('remote-desktop-privacy')
   expect(request).not.toHaveBeenCalledWith('remoteDesktop.privacyInfo', {})
+})
+
+it('offers PC settings without macOS permissions or privacy in the hub', async () => {
+  const settings = structuredClone(DEFAULT_SETTINGS)
+  settings.remote.enabled = true
+  settings.remoteDesktop.enabled = true
+  useSettingsStore.setState({ loaded: true, settings })
+  const request = vi.fn()
+  Object.assign(window.kettu, { remoteDesktop: { request, onEvent: () => () => {} } })
+  render(
+    <ThisComputerStatusButton
+      status={{
+        supported: true,
+        installed: true,
+        enabled: true,
+        permissionsReady: true,
+        permissions: { screenRecording: true, accessibility: true },
+        hardwareEncoder: false,
+        displays: [],
+        viewerCount: 0,
+        activeController: null,
+        agentOperator: null,
+      }}
+    />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'This PC can be connected to' }))
+  await act(async () => {})
+  expect(screen.getByRole('switch', { name: 'Share the clipboard' })).toBeTruthy()
+  expect(
+    screen.queryByText(/Screen Recording permission|Accessibility permission|Privacy screen/),
+  ).toBeNull()
+  expect(request).not.toHaveBeenCalled()
 })

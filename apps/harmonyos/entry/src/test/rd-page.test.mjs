@@ -442,9 +442,12 @@ async function dictating(t, { cloud = false, offline = true } = {}) {
   const events = [], heard = [], writes = [], logs = [], engines = [];
   const storage = { foreground: true, inactive: false, security: { locked: false }, cloud };
   const watchers = new Set();
+  const accountWatchers = new Set();
   const voiceVault = {
     revision: 1, load: () => ({ selected: storage.cloud }),
     watch(stop) { watchers.add(stop); return () => watchers.delete(stop); },
+    watchAccount(stop) { accountWatchers.add(stop); return () => accountWatchers.delete(stop); },
+    switchCompany() { accountWatchers.forEach(stop => stop(kit.newSessionDraftKey('inst_a', 'alice'))); },
     invalidate() { this.revision++; watchers.forEach(stop => stop()); storage.cloud = false; },
   };
   class Engine {
@@ -469,6 +472,7 @@ async function dictating(t, { cloud = false, offline = true } = {}) {
       off(name, cb) { assert.equal(cb, callChanged); callChanged = undefined; },
     },
     hilog: { info: (...args) => logs.push(args) },
+    showAppToast: message => f.notices.push(message),
     createVoiceEngine: async () => new System(),
   };
   const f = switching('rdRelay', { ...system, ...load('components/VoiceRecordingBar.ets', system) });
@@ -492,6 +496,7 @@ async function dictating(t, { cloud = false, offline = true } = {}) {
     assert.doesNotMatch(JSON.stringify([logs, f.notices, stage.info]), /private words/);
     assert.equal(callChanged, undefined);
     assert.equal(watchers.size, 0);
+    assert.equal(accountWatchers.size, 0);
     assert.equal(backSteps.back(), false);
   });
   press(panel, 'Voice input');
@@ -509,6 +514,21 @@ test('desktop dictation uses the selected cloud engine even without offline reco
   f.preview();
   assert.equal(f.stage.preview, 'private words');
   assert.deepEqual(f.writes, []);
+});
+
+test('a company switch closes desktop dictation or its unsent preview with one warning and no write', async t => {
+  for (const phase of ['recording', 'preview', 'cancelled']) {
+    const f = await dictating(t);
+    if (phase === 'recording') f.heard[0].result('partial');
+    else f.preview();
+    if (phase === 'cancelled') f.stage.closeVoice();
+    f.voiceVault.switchCompany();
+    f.voiceVault.invalidate();
+    assert.equal(f.stage.voiceStep, 0);
+    assert.equal(f.stage.preview, null);
+    assert.deepEqual(f.notices, phase === 'cancelled' ? [] : [voiceText('en').interrupted]);
+    assert.deepEqual(f.writes, []);
+  }
 });
 
 test('switching recognition or revoking the grant stops desktop dictation and discards previews', async t => {

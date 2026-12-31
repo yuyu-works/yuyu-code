@@ -39,6 +39,14 @@ export class McpProblems {
     this.ownRuns.delete(sessionId)
   }
 
+  failed(sessionId: string, server: MarketServer, reason: string): void {
+    const list = this.skipped.get(sessionId) ?? []
+    this.skipped.set(sessionId, [
+      ...list,
+      { id: server.id, server: server.name, why: 'failed', reason },
+    ])
+  }
+
   skip(sessionId: string, server: MarketServer, why: McpSkip): void {
     const list = this.skipped.get(sessionId) ?? []
     this.skipped.set(sessionId, [...list, { id: server.id, server: server.name, why }])

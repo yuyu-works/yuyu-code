@@ -3,7 +3,9 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { sessionStrings } from '../theme/SessionStrings';
+import { boardStatusLabel } from '../yuyu/BoardStrings';
 import { YuyuIcon } from './YuyuIcon';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct BoardWorkButton {
@@ -72,7 +74,7 @@ export struct BoardWorkButton {
         Row({ space: this.tiny() ? 4 : (this.available < 364 ? 6 : 9) }) {
           if (!this.work.live) {
             if (!this.short()) {
-              Text(this.zh() ? '连接中断' : 'Disconnected').fontColor(this.palette.ink3).fontSize(14);
+              Text(boardStatusLabel(this.work.status, this.language)).fontColor(this.palette.ink3).fontSize(14);
             }
             Text(this.last()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink);
           } else {
@@ -110,11 +112,11 @@ export struct BoardWorkButton {
         .borderRadius(24)
         .border({ width: 0.6, color: this.palette.line })
         .shadow({ radius: 7, color: this.palette.line, offsetY: 2 })
-        .responseRegion({ x: 0, y: this.short() ? -6 : 0, width: '100%', height: 44 })
+        .responseRegion(minTouchRegion(this.short() ? 32 : 44))
         .accessibilityGroup(true)
         .accessibilityText(sessionStrings(this.language).panelBoard + ', ' +
           (this.work.live ? (this.zh() ? '运行中 ' : 'Running ') + this.label(true, true) + ' ' + this.label(false, true)
-            : (this.zh() ? '连接中断 ' : 'Disconnected ') + this.last()))
+            : boardStatusLabel(this.work.status, this.language) + ' ' + this.last()))
         .onClick((): void => this.onOpen());
       }
       .constraintSize({ minHeight: 44 })

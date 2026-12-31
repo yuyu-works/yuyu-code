@@ -67,7 +67,7 @@
     "emptyInline": "· None",
     "newShort": "New",
     "add": "New Bot",
-    "empty": "Create a persistent Bot to coordinate projects, receive Telegram, Feishu, GitHub & Routine triggers, and dispatch real sessions.",
+    "empty": "Runs jobs on a schedule",
     "pendingHost": "{{count}} pending offline",
     "subReady": "Ready",
     "subNeedsYou": "{{count}} waiting for you",
@@ -113,6 +113,7 @@
     "hiddenPaused_one": "{{count}} paused Bot hidden",
     "hiddenPaused_other": "{{count}} paused Bots hidden",
     "showPaused": "Show paused Bots",
+    "externalBadge": "External",
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
     "workCount_one": "{{count}} task",
@@ -122,6 +123,8 @@
     "toggleChats": "Show or hide {{count}} chats of {{name}}",
     "expandChats": "Show chats",
     "collapseChats": "Hide chats",
+    "expandWork": "Show tasks",
+    "collapseWork": "Hide tasks",
     "moreChats_one": "{{count}} more",
     "moreChats_other": "{{count}} more",
     "fewerChats": "Show less",
@@ -139,7 +142,7 @@
       "offline": "{{host}} offline",
       "private": "Private · only you",
       "roleTag": "Role",
-      "readyHint": "· Ready to chat",
+      "readyHint": "Ready to chat",
       "idle": "Idle"
     }
   },
@@ -154,6 +157,7 @@
     "running": "Working",
     "waiting_limit": "Waiting for limit reset",
     "waiting_user": "Needs approval",
+    "paused": "Paused",
     "delivered": "Done",
     "failed": "Failed",
     "cancelled": "Cancelled",
@@ -195,6 +199,7 @@
     "waitingBotHandles": "{{bot}} is handling this request",
     "openInBot": "Open in {{bot}}",
     "escalatedFrom": "From",
+    "projectUnknown": "Project not provided",
     "botFallback": "Bot",
     "repliedExternal": "Replied to external channel",
     "attempt": "Attempt {{count}}",
@@ -205,7 +210,7 @@
     "copyConfirmSub": "“{{bot}}”’s original session stops and stays under its name; it won’t touch your copy."
   },
   "channels": {
-    "managePlugins": "Plugins",
+    "managePlugins": "Channel plugins",
     "routineAssignTitle": "Run as a Bot",
     "routineAssignHint": "Each run is a session of this Bot, with its persona, memory and grants; its level is the Bot’s grant, which you can narrow here. Runs stay under this routine and also show in the Bot’s Tasks.",
     "routineAssignNone": "No Bot"
@@ -1201,6 +1206,7 @@
     "roleEdit": "Edit",
     "roleDone": "Done",
     "roleMarkdown": "Written in Markdown",
+    "roleWorkRulesHint": "Orchestrator rules stay in this Bot’s chat; add a ## Work Rules or ## Coding Rules section for rules shared with all work sub-sessions",
     "roleKeepsDescription": "Saving the role leaves the description as it is",
     "description": "Description",
     "descriptionNote": "Shows which Bot to ask.",
@@ -1723,6 +1729,7 @@
     "retry": "Try again",
     "retryShort": "Retry",
     "dismiss": "Dismiss",
+    "dismissNamed": "Dismiss {{title}}",
     "dismissAll": "Dismiss all",
     "cleanup": "Clean up",
     "stopAndCleanup": "Stop & clean up",
@@ -1892,6 +1899,7 @@
       "queued": "Queued",
       "host": "Waiting for computer",
       "needs": "Needs you",
+      "paused": "Paused",
       "done": "Done",
       "failed": "Not done",
       "stopped": "Stopped",
@@ -2037,6 +2045,12 @@
     "resize": "Resize browser panel",
     "newTab": "New tab",
     "closeTab": "Close tab"
+  },
+  "terminal": {
+    "button": "Terminal",
+    "needsPassword": "Terminal · Password",
+    "open": "Open terminal",
+    "close": "Hide terminal (keep tabs running)"
   },
   "swarm": {
     "title": "Swarm",

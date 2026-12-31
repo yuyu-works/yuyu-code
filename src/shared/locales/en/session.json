@@ -71,6 +71,7 @@
     },
     "showMore_one": "Show {{count}} more",
     "showMore_other": "Show {{count}} more",
+    "viewError": "View error",
     "own": "built into {{agent}}",
     "size": "{{width}} × {{height}}"
   },
@@ -189,7 +190,7 @@
     "switch_session_agent": "Switch session agent",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
-    "post_inbox": "Post to Overview",
+    "post_inbox": "Post to Inbox",
     "save_card": "Make a card",
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
@@ -422,6 +423,7 @@
       "denyAlways": "Always deny",
       "unlisted": "The access it asks for isn’t listed here. Find out what it needs before you allow it.",
       "truncated": "Input is too long; only the beginning is shown.",
+      "truncatedArgs": "The arguments are too long. The end is not shown.",
       "hiddenText": "Hidden or reordered characters are marked.",
       "changesOmitted": "The changes aren’t shown here. <a>Open the work session</a> to review them.",
       "touches": "What it touches",
@@ -1039,10 +1041,10 @@
     },
     "decisionUndo": "Undid the last choice",
     "inboxAnswer": {
-      "withLabel": "Replied from Overview: {{label}}",
-      "withLabelAndNote": "Replied from Overview: {{label}} — {{note}}",
-      "withNote": "Replied from Overview: {{note}}",
-      "bare": "Replied from Overview"
+      "withLabel": "Replied from Inbox: {{label}}",
+      "withLabelAndNote": "Replied from Inbox: {{label}} — {{note}}",
+      "withNote": "Replied from Inbox: {{note}}",
+      "bare": "Replied from Inbox"
     },
     "fileAccessReopened": "Kettu reopened with Full Disk Access · continuing the task",
     "fileAccessAllowed": "Allowed reading {{label}}, continue the task"
@@ -1094,6 +1096,10 @@
     "inProgressIdle": "Compacting context automatically while idle…",
     "failedIdle": "Couldn't compact the context automatically while idle",
     "cancelledIdle": "Automatic compaction while idle cancelled",
+    "completedThreshold": "Context compacted automatically at threshold",
+    "inProgressThreshold": "Context reached threshold, compacting automatically…",
+    "failedThreshold": "Couldn’t compact the context automatically at threshold",
+    "cancelledThreshold": "Automatic compaction at threshold cancelled",
     "completedByUser": "Context compacted at your request",
     "failed": "Couldn't compact the context",
     "cancelled": "Compaction cancelled",
@@ -1131,11 +1137,34 @@
   },
   "planChip": {
     "label": "Plan: step {{step}} of {{total}}, {{content}}",
+    "labelWaiting": "Plan: step {{step}} of {{total}}, {{content}}, needs your answer",
     "labelDone": "Plan: all {{total}} steps done",
     "title": "Plan",
     "updated": "Updated {{ago}}",
     "count": "{{step}}/{{total}}",
+    "meterLabel": "{{done}} of {{total}} steps done",
+    "waiting": "Needs your answer",
+    "stopped": "Stopped",
+    "stoppedAgo": "Stopped {{ago}}",
+    "soFar": "{{time}} so far",
+    "took": "Took {{time}}",
+    "subsessionsWaiting_one": "{{count}} needs approval",
+    "subsessionsWaiting_other": "{{count}} need approval",
+    "subsessionsFailed_one": "{{count}} failed",
+    "subsessionsFailed_other": "{{count}} failed",
+    "earlySteps": "First {{count}} steps",
+    "moreSubsessions": "{{count}} more",
+    "lessSubsessions": "Show less",
     "openSubagent": "Open sub-session {{title}}",
+    "stepStatusOnly": ", {{status}}",
+    "stepStatusBeforeTime": ", {{status}}, ",
+    "stepStatus": {
+      "done": "Done",
+      "running": "In progress",
+      "waiting": "Needs your answer",
+      "ended": "Stopped",
+      "pending": "Not started"
+    },
     "subagentStatus": {
       "running": "Running",
       "waiting": "Needs approval",
@@ -1157,6 +1186,66 @@
       "count": "{done} of {total} steps done"
     }
   },
+  "goalChip": {
+    "title": "Goal",
+    "chipLabel": "Goal ({{status}}): {{objective}}",
+    "activeTurns": "Active · {{count}}t",
+    "objective": "Objective",
+    "criteria": "Completion criteria",
+    "criteriaProgress": "Criteria progress",
+    "criteriaCount": "{{done}}/{{total}}",
+    "criteriaMeterLabel": "{{done}} of {{total}} completion criteria met",
+    "turnsSummary_one": "{{count}} turn",
+    "turnsSummary_other": "{{count}} turns",
+    "status": {
+      "active": "Active",
+      "paused": "Paused",
+      "blocked": "Blocked",
+      "complete": "Complete"
+    },
+    "fact": {
+      "autoContinuing": "Auto-continuing",
+      "inherited": "Inherited",
+      "completed": "Goal met",
+      "overBudget": "Budget reached"
+    },
+    "actor": {
+      "user": "by user",
+      "model": "by agent",
+      "runtime": "by runtime",
+      "system": "by system"
+    },
+    "budget": {
+      "tokensTitle": "Token budget",
+      "tokensLabel": "Token budget: {{used}} of {{limit}} ({{percent}}%)",
+      "turnsTitle": "Turn budget",
+      "turnsLabel": "Turn budget: {{used}} of {{limit}} ({{percent}}%)",
+      "timeTitle": "Time budget",
+      "timeLabel": "Time budget: {{used}} of {{limit}} ({{percent}}%)",
+      "none": "No budget limit"
+    },
+    "metrics": {
+      "turns": "Turns",
+      "tokens": "Tokens",
+      "elapsed": "Elapsed"
+    },
+    "actions": {
+      "pause": "Pause goal",
+      "resume": "Resume goal",
+      "cancel": "Cancel goal",
+      "clear": "Clear goal"
+    }
+  },
+  "goalBar": {
+    "gapTitle": "Goal active · continuing next turn",
+    "gapMetrics": "{{turns}} turns · {{tokens}} tokens · {{elapsed}}",
+    "pause": "Pause goal",
+    "cancel": "Cancel",
+    "inheritedTitle": "Inherited goal paused",
+    "inheritedHint": "From an earlier session · won’t auto-continue until resumed",
+    "resume": "Resume goal",
+    "clear": "Clear goal"
+  },
   "userActions": {
     "steered": "Steered",
     "copyMessage": "Copy message",
@@ -1164,6 +1253,12 @@
     "edit": "Edit from here",
     "editSteered": "Can't edit a steered message. Edit the one that started this turn.",
     "editShort": "Edit"
+  },
+  "quickReply": {
+    "label": "Quick reply",
+    "waitingMain": "Main task handles next",
+    "replying": "Replying…",
+    "interruptNow": "Interrupt now"
   },
   "editFrom": {
     "title": "Edit from here?",
@@ -1231,6 +1326,7 @@
     "undone": "Undone",
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
+    "undoPartiallyCommitted": "Some files in this turn are already committed or reverted, so the whole turn cannot be undone",
     "review": "View diff",
     "reviewRepo": "View diff in {{repo}}",
     "commit": "Commit and open PR",
@@ -1357,7 +1453,8 @@
       "symlink_not_allowed": "Symbolic links cannot be modified or deleted by turn undo.",
       "directory_in_way": "A directory exists at this path.",
       "too_large": "This file is too large to verify safely.",
-      "unsupported_operation": "This file operation cannot be reversed automatically."
+      "unsupported_operation": "This file operation cannot be reversed automatically.",
+      "already_committed": "This file has already been committed or reverted in Git."
     }
   },
   "queue": {
@@ -1437,6 +1534,11 @@
     "couldntStart": "Couldn't start {{agent}}"
   },
   "newSession": {
+    "glow": {
+      "label": "Background glow",
+      "off": "Turn off background glow",
+      "on": "Turn on background glow"
+    },
     "title": "New session",
     "subSessionTitle": "New sub-session",
     "subSessionProject": "A sub-session works in its parent's project",
@@ -2000,7 +2102,9 @@
     "agentTurnedOff": "{{agent}} is turned off",
     "openAgent": "Open agent",
     "botMovedComposer": "This Bot has moved to another computer. The chat stays here and can only be read.",
-    "archivedComposer": "Archived, only here to read",
+    "archivedComposer": "This session is archived.",
+    "autoArchivedLine": "Summary sent to Inbox, session archived",
+    "archivedReplyPlaceholder": "Say something to restore and keep going…",
     "leftBotChatComposer": "“{{bot}}” moved to {{host}}. You can read this chat but not continue it.",
     "archivedProjectComposer": "This session's project ({{project}}) is archived and no longer takes messages.",
     "restore": "Restore",
@@ -2012,6 +2116,7 @@
     "interrupted": {
       "titleUpdate": "Interrupted by update restart",
       "titleRestart": "Interrupted by restart",
+      "titleHost": "Interrupted by a background restart",
       "titleCrash": "Interrupted when Kettu exited unexpectedly",
       "note": "Review where it left off, then continue",
       "noteWaiting": "It was waiting for your input",
@@ -2048,6 +2153,12 @@
     "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
     "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
   },
+  "remoteCompat": {
+    "stoppedTurnOnly": "The older version on that computer can only stop the current turn. The goal may continue.",
+    "hostTooOld": "That computer needs Yuyu Code {{version}} or newer for this action. Update Yuyu Code there and try again.",
+    "hostTooOldNamed": "Update Yuyu Code on “{{host}}” to {{version}} or newer to use this action.",
+    "hostTooOldNamedVersion": "“{{host}}” is running Yuyu Code {{currentVersion}}, which does not support this action yet. Update Yuyu Code on “{{host}}” to {{version}} or newer."
+  },
   "continueTurn": {
     "continue": "Continue",
     "nowPlanned": "Continue now · continues automatically at {{time}}",
@@ -2080,7 +2191,20 @@
     "offline": "Reconnect to the computer running this session to switch agents.",
     "unavailable": "You can’t switch agents in this session right now.",
     "noOtherAgent": "No other available agents to switch to",
-    "heldOutside": "Release this session from the terminal before switching agents"
+    "heldOutside": "Release this session from the terminal before switching agents",
+    "hold": {
+      "waitingTitle": "Continues at {{time}}",
+      "stoppedTitle": "Quota reached, stopped",
+      "waitingOwn": "{{agent}}’s quota resets then.",
+      "waitingRetry": "Will retry {{agent}} automatically then.",
+      "stoppedWithReset": "{{agent}}’s quota resets at {{time}}. Won’t continue automatically.",
+      "stoppedAfterReset": "{{agent}}’s quota has reset. Won’t continue automatically.",
+      "stoppedUnknown": "{{agent}}’s quota is used up. Won’t continue automatically.",
+      "dontContinue": "Don’t continue",
+      "continueAtReset": "Continue at reset",
+      "continueNow": "Continue now",
+      "switchAgent": "Switch agent"
+    }
   },
   "thread": {
     "label": "Thread",
@@ -3165,6 +3289,7 @@
     "more": "More",
     "rename": "Rename",
     "keep": "Turn into a session",
+    "keepReadOnly": "Turning this read-only chat into a session uses the main chat’s permissions. Review the mode in the permissions menu and choose “Match main chat” first.",
     "delete": "Delete",
     "hide": "Hide",
     "waiting": "Needs you",
@@ -3994,13 +4119,21 @@
       "body": "Text",
       "edit": "Edit the text",
       "tones": "Shorter, More formal, Say it another way",
-      "send": "Send",
+      "send": "Ask agent to send",
+      "useEdit": "Ask agent to use edit",
+      "asking": "Asking agent…",
+      "editRequested": "Asked agent to use edit",
       "use": "Use this",
       "saySend": "Send it",
+      "saySendNamed": "Send it ({{name}})",
       "sayUse": "Use this draft",
+      "sayUseNamed": "Use this draft ({{name}})",
       "sayEdited": "Use my edited version:",
+      "sayEditedNamed": "Use my edited version ({{name}}):",
       "sayChange": "Change the draft: {{how}}",
-      "sent": "Sent",
+      "sayChangeNamed": "Change the draft: {{how}} ({{name}})",
+      "nth": "draft {{n}}",
+      "sent": "Asked agent to send",
       "used": "Used"
     },
     "form": {

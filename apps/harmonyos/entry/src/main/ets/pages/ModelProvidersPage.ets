@@ -1,6 +1,7 @@
 // Model Providers management page (`g11-computers`): each provider with its key, addresses, balance and
 // models, and the agents it is on for.
 
+import { common } from '@kit.AbilityKit';
 import type {
   AgentProviderBindingConfig,
   AgentProvidersConfig,
@@ -16,9 +17,13 @@ import type {
   RichAgentStatus,
 } from '@yuyu/kit';
 import {
+  consoleInText,
   formatProviderBalance,
   formatProviderCompactPrice,
   formatProviderContextTokens,
+  presetConsoleName,
+  presetDescription,
+  presetDisplayName,
   PROVIDER_CONTEXT_PRESETS,
   providerEnabledModelCount,
 } from '@yuyu/kit';
@@ -39,7 +44,6 @@ import {
   removeProviderNow,
   saveProviderEdit,
   saveProviderKey,
-  saveProviderKeyConfirmed,
   saveProviderSync,
   settingEdit,
   syncGoneModels,
@@ -72,6 +76,8 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { ProviderMark } from '../components/ProviderMark';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import {
   agentsTakingProviders,
   ProviderAgentPicks,
@@ -539,7 +545,7 @@ export struct ModelProvidersPage {
 
   private chooseWizardPreset(preset: ProviderPreset | null): void {
     this.wizardPreset = preset;
-    this.wizardName = preset?.name ?? '';
+    this.wizardName = preset === null ? '' : presetDisplayName(preset, this.lang);
     this.wizardAnthropic = preset?.endpoints.anthropic ?? '';
     this.wizardChat = preset?.endpoints.openaiChat ?? '';
     this.wizardResponses = preset?.endpoints.openaiResponses ?? '';
@@ -568,7 +574,7 @@ export struct ModelProvidersPage {
     if (this.importingId.length > 0) return;
     this.importingId = `${item.agentId}:${item.id}`;
     try {
-      await importDiscoveredProvider(this.rpc(), item);
+      await importDiscoveredProvider(this.rpc(), item, this.discoveredName(item));
       this.store.showToast(providersThemesStrings(this.lang).providersImported, '', undefined, 'check');
       await this.reloadAll();
     } catch (err) {
@@ -601,18 +607,6 @@ export struct ModelProvidersPage {
     this.savingDetail = true;
     if (await this.change(p, (): Promise<ProviderSaveOutcome> => saveProviderKey(this.rpc(), p.id, key))) {
       if (this.selectedId === p.id && this.apiKeyDraft.trim() === key) this.apiKeyDraft = '';
-      this.store.showToast(providersThemesStrings(this.lang).providersKeySet, '', undefined, 'check');
-    }
-    this.savingDetail = false;
-  }
-
-  private async useSavedKey(p: HostModelProvider): Promise<void> {
-    if (this.savingDetail) return;
-    this.savingDetail = true;
-    // The addresses on the page now, not the ones the computer may have when the request goes out.
-    const shown = p.endpoints;
-    if (await this.change(p, (): Promise<ProviderSaveOutcome> => saveProviderKeyConfirmed(this.rpc(), p.id, shown))) {
-      if (this.selectedId === p.id) this.testResult = null;
       this.store.showToast(providersThemesStrings(this.lang).providersKeySet, '', undefined, 'check');
     }
     this.savingDetail = false;
@@ -769,6 +763,55 @@ export struct ModelProvidersPage {
 
   private presetsInCategory(cat: ProviderCategory): ProviderPreset[] {
     return filterPresetsByCategory(this.presets, cat, this.wizardPresetQuery);
+  }
+
+  private presetFor(id?: string): ProviderPreset | undefined {
+    return this.presets.find((preset: ProviderPreset): boolean => preset.id === id);
+  }
+
+  private discoveredName(item: DiscoveredConfigProvider): string {
+    const preset = this.presetFor(item.presetId);
+    return preset === undefined ? item.name : presetDisplayName(preset, this.lang);
+  }
+
+  private pageTitle(): string {
+    const words = providersThemesStrings(this.lang);
+    if (this.viewMode === 'detail') return this.selectedProvider()?.name ?? words.providersTitle;
+    if (this.viewMode !== 'wizard') return words.providersTitle;
+    return this.wizardStep > 1 && this.wizardPreset !== null
+      ? presetDisplayName(this.wizardPreset, this.lang) : words.providersWizardTitle;
+  }
+
+  private keyPreset(): ProviderPreset | undefined {
+    return this.viewMode === 'wizard' ? this.wizardPreset ?? undefined : this.presetFor(this.detail().presetId);
+  }
+
+  private keyUrl(): string {
+    const address = this.keyPreset()?.apiKeyUrl ?? '';
+    return address.toLowerCase().startsWith('https://') ? address : '';
+  }
+
+  private keyLinkText(): string {
+    const preset = this.keyPreset();
+    if (preset === undefined) return '';
+    const name = consoleInText(presetConsoleName(preset, this.lang), this.lang);
+    return yuyuUiCopy(this.lang).providerGetKey.replace('{console}', () => name);
+  }
+
+  @Builder
+  private KeyLink() {
+    if (this.keyUrl().length > 0) {
+      Text(this.keyLinkText())
+        .fontSize(scaledFont(13, this.textScaleIndex))
+        .fontColor(this.palette.control)
+        .width('100%')
+        .padding({ top: 4, bottom: 4 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick(() => {
+          const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+          openGuardedExternalLink(context, this.keyUrl(), this.lang, { appLinkingOnly: false });
+        })
+    }
   }
 
   private hasSyncPicks(): boolean {
@@ -1101,8 +1144,12 @@ export struct ModelProvidersPage {
                     Divider().color(this.palette.lineSubtle).margin({ left: 16 })
                   }
                   Row({ space: 10 }) {
+                    ProviderMark({
+                      palette: this.palette, name: this.discoveredName(d), presetId: d.presetId ?? '',
+                      icon: this.presetFor(d.presetId)?.icon ?? '',
+                    })
                     Column({ space: 2 }) {
-                      Text(d.name)
+                      Text(this.discoveredName(d))
                         .fontSize(scaledFont(15, this.textScaleIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.ink)
@@ -1134,7 +1181,8 @@ export struct ModelProvidersPage {
                   }
                   .width('100%')
                   .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-                }, (d: DiscoveredConfigProvider) => `${d.agentId}:${d.id}`)
+                }, (d: DiscoveredConfigProvider) =>
+                  JSON.stringify([d.agentId, d.id, d.presetId, this.discoveredName(d), d.source]))
               }
               .width('100%')
               .borderRadius(16)
@@ -1192,6 +1240,10 @@ export struct ModelProvidersPage {
                   Divider().color(this.palette.lineSubtle).margin({ left: 16 })
                 }
                 Row({ space: 12 }) {
+                  ProviderMark({
+                    palette: this.palette, name: p.name, icon: p.icon ?? '',
+                    presetId: p.presetId ?? '', local: p.category === 'local',
+                  })
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
                       Text(p.name)
@@ -1246,7 +1298,8 @@ export struct ModelProvidersPage {
                 .padding({ left: 16, right: 14, top: 14, bottom: 14 })
                 .onClick(() => this.openDetail(p))
               }, (p: HostModelProvider) => JSON.stringify([
-                p.id, p.name, p.enabled, p.hasKey, p.keyHint, p.keyUnconfirmed, p.balance, p.endpoints, providerEnabledModelCount(p),
+                p.id, p.name, p.icon, p.presetId, p.category, p.enabled, p.hasKey, p.keyHint, p.keyUnconfirmed,
+                p.balance, p.endpoints, providerEnabledModelCount(p),
               ]))
             }
             .width('100%')
@@ -1372,17 +1425,6 @@ export struct ModelProvidersPage {
                   .wordBreak(WordBreak.BREAK_ALL)
                   .width('100%')
               }, (url: string) => url)
-              if (this.detail().keyHeld !== true) {
-                Button(providersThemesStrings(this.lang).providersKeyUseSaved)
-                  .width('100%')
-                  .constraintSize({ minHeight: 38 })
-                  .borderRadius(10)
-                  .fontSize(scaledFont(14, this.textScaleIndex))
-                  .fontColor(this.palette.control)
-                  .backgroundColor(this.palette.card)
-                  .enabled(!this.savingDetail)
-                  .onClick(() => { void this.useSavedKey(this.detail()); })
-              }
             }
             .width('100%')
             .padding(12)
@@ -1402,6 +1444,7 @@ export struct ModelProvidersPage {
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .onChange((v: string) => { this.apiKeyDraft = v; })
+          this.KeyLink()
 
           Row({ space: 10 }) {
             Button(this.detail().hasKey
@@ -1703,13 +1746,13 @@ export struct ModelProvidersPage {
               .placeholderColor(this.palette.faint)
               .backgroundColor(Color.Transparent)
               .layoutWeight(1)
-              .height(36)
-              .padding(0)
+              .constraintSize({ minHeight: 38 })
+              .padding({ top: 6, bottom: 6 })
               .onChange((v: string) => { this.wizardPresetQuery = v; })
           }
           .width('100%')
-          .height(40)
-          .padding({ left: 12, right: 12 })
+          .constraintSize({ minHeight: 40 })
+          .padding({ left: 12, right: 12, top: 2, bottom: 2 })
           .borderRadius(12)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
@@ -1732,14 +1775,18 @@ export struct ModelProvidersPage {
                     if (idx > 0) {
                       Divider().color(this.palette.lineSubtle).margin({ left: 16 })
                     }
-                    Row() {
+                    Row({ space: 12 }) {
+                      ProviderMark({
+                        palette: this.palette, name: presetDisplayName(pr, this.lang), icon: pr.icon ?? '',
+                        presetId: pr.id, local: pr.category === 'local',
+                      })
                       Column({ space: 2 }) {
-                        Text(pr.name)
+                        Text(presetDisplayName(pr, this.lang))
                           .fontSize(scaledFont(15, this.textScaleIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.ink)
-                        if (pr.description !== undefined) {
-                          Text(pr.description)
+                        if ((presetDescription(pr, this.lang) ?? '').length > 0) {
+                          Text(presetDescription(pr, this.lang) ?? '')
                             .fontSize(scaledFont(12.5, this.textScaleIndex))
                             .fontColor(this.palette.ink3)
                             .maxLines(1)
@@ -1753,7 +1800,9 @@ export struct ModelProvidersPage {
                     .width('100%')
                     .padding({ left: 16, right: 14, top: 13, bottom: 13 })
                     .onClick(() => this.chooseWizardPreset(pr))
-                  }, (pr: ProviderPreset) => pr.id)
+                  }, (pr: ProviderPreset) => JSON.stringify([
+                    pr.id, pr.icon, presetDisplayName(pr, this.lang), presetDescription(pr, this.lang),
+                  ]))
                 }
                 .width('100%')
                 .borderRadius(16)
@@ -1763,7 +1812,7 @@ export struct ModelProvidersPage {
               .width('100%')
               .alignItems(HorizontalAlign.Start)
             }
-          }, (cat: ProviderCategory) => cat)
+          }, (cat: ProviderCategory) => `${cat}:${this.lang}`)
 
           // Custom provider entry
           Row() {
@@ -1806,6 +1855,7 @@ export struct ModelProvidersPage {
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
               .onChange((v: string) => { this.wizardApiKey = v; })
+            this.KeyLink()
 
             TextInput({
               text: this.wizardAnthropic,
@@ -1989,14 +2039,25 @@ export struct ModelProvidersPage {
           .height(36)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '返回' : 'Back')
           .onClick((): void => this.goBack())
 
+          if (this.viewMode === 'detail' && this.selectedProvider() !== undefined) {
+            ProviderMark({
+              palette: this.palette, name: this.detail().name, icon: this.detail().icon ?? '',
+              presetId: this.detail().presetId ?? '', local: this.detail().category === 'local',
+            })
+          } else if (this.viewMode === 'wizard' && this.wizardStep > 1 && this.wizardPreset !== null) {
+            ProviderMark({
+              palette: this.palette, name: this.pageTitle(), icon: this.wizardPreset?.icon ?? '',
+              presetId: this.wizardPreset?.id ?? '', local: this.wizardPreset?.category === 'local',
+            })
+          }
           Column({ space: 2 }) {
-            Text(this.viewMode === 'wizard'
-              ? providersThemesStrings(this.lang).providersWizardTitle
-              : this.viewMode === 'detail' && this.selectedProvider() !== undefined
-                ? (this.selectedProvider() as HostModelProvider).name
-                : providersThemesStrings(this.lang).providersTitle)
+            Text(this.pageTitle())
               .fontSize(scaledFont(17, this.textScaleIndex))
               .fontWeight(600)
               .fontColor(this.palette.ink)
@@ -2020,12 +2081,16 @@ export struct ModelProvidersPage {
                 TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
               } else {
                 YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
+                  .accessibilityLevel('no-hide-descendants')
               }
             }
-            .width(34)
-            .height(34)
+            .width(36)
+            .height(36)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.lang === 'zh-CN' ? '刷新' : 'Refresh')
             .enabled(!this.loading)
             .onClick(() => { void this.reloadAll(); })
 

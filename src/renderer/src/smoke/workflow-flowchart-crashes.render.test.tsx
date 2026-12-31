@@ -1,17 +1,51 @@
-import { cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { HostEvent } from '@shared/agent-host'
+// Regression tests for workflow flowchart & task page crashes:
+// - #13054: useModelText unstable origin snapshot causing React error #185 on provider/gateway models
+// - #13543: TaskPage (flow: true) crashing on open with React error #185 when paused on input step
+// - #13472: remote task.changed corrupting TaskStepSummary.id (sessionId: null) and factsOf null safety
+
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
+import type { AgentOptions, HostEvent } from '@shared/agent-host'
+import type { ModelProvider } from '@shared/providers'
 import { sessionKey } from '@shared/session-keys'
-import type { RoundView, TaskStepSummary, TaskView, WorkflowStep } from '@shared/workflow'
+import type { AgentId } from '@shared/thread'
+import type { RoundView, StepPick, TaskStepSummary, TaskView, WorkflowStep } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Flowchart } from '@renderer/features/tasks/flowchart'
+import { useModelText } from '@renderer/features/tasks/model'
+import { TaskInspector } from '@renderer/features/tasks/task-inspector'
+import TaskPage from '@renderer/features/tasks/task-page'
 import { forgetHostSessions, fromHostEvent, sessionHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const REMOTE_HOST = 'a'.repeat(32)
 const STEP_HOST = 'b'.repeat(32)
+
+const DEMO_PROVIDER: ModelProvider = {
+  id: 'demo',
+  name: 'Demo',
+  endpoints: {},
+  models: [{ id: 'demo-model', name: 'Demo Model', enabled: true }],
+} as unknown as ModelProvider
+
+const PROVIDER_PICK: StepPick = {
+  agentId: 'codex' as AgentId,
+  model: encodeProviderModelChoice('demo', 'demo-model'),
+  effort: null,
+}
+
+const GATEWAY_PICK: StepPick = {
+  agentId: 'codex' as AgentId,
+  model: 'openrouter/anthropic/claude-4',
+  effort: 'high',
+}
 
 function makeStep(overrides: Partial<WorkflowStep> & { id: string; name: string }): WorkflowStep {
   return {
@@ -149,7 +183,7 @@ function makeTaskView(overrides: Partial<TaskView> = {}): TaskView {
         id: 'r-audit',
         stepId: 'audit',
         state: 'done',
-        by: { agentId: 'codex', model: null, effort: null },
+        by: PROVIDER_PICK,
         sessionId: 'sess-audit',
       }),
       makeRound({
@@ -175,9 +209,33 @@ function chart(view: TaskView, selectedStepId: string) {
   return (
     <TooltipProvider>
       <div style={{ width: 900, height: 600 }}>
-        <Flowchart view={view} source={{ kind: 'none' }} selectedStepId={selectedStepId} />
+        <Flowchart
+          view={view}
+          source={{ kind: 'none' }}
+          selectedStepId={selectedStepId}
+          onSelectStep={() => {}}
+        />
       </div>
     </TooltipProvider>
+  )
+}
+
+function ModelTextProbe({
+  hostId,
+  pick,
+  onRender,
+}: {
+  hostId: string | null
+  pick: StepPick | null
+  onRender?: () => void
+}) {
+  onRender?.()
+  const text = useModelText(hostId, pick)
+  return (
+    <div data-testid="model-probe">
+      {text.model ?? 'none'}|{text.origin?.source ?? ''}|{text.origin?.upstream ?? ''}|
+      {text.effort ?? ''}
+    </div>
   )
 }
 
@@ -186,6 +244,19 @@ let guard: ReturnType<typeof mountGuard>
 beforeEach(async () => {
   applyLanguage('en')
   seedStores()
+  useAgentOptionsStore.setState({ byId: {}, hosts: {}, loaded: true })
+  useAgentProvidersStore.setState({
+    byHost: {
+      __local__: {
+        providers: [DEMO_PROVIDER],
+        configs: {},
+        loaded: true,
+        loading: false,
+        error: null,
+      },
+    },
+  })
+  useTasksStore.setState({ summaries: {}, views: {}, hosts: {}, loaded: true })
   await settle()
   guard = mountGuard()
 })
@@ -193,11 +264,160 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   guard.restore()
+  vi.restoreAllMocks()
   forgetHostSessions(REMOTE_HOST)
   forgetHostSessions(STEP_HOST)
+  useAgentOptionsStore.setState({ byId: {}, hosts: {}, loaded: false })
+  useAgentProvidersStore.setState({ byHost: {} })
+  useTasksStore.setState({ summaries: {}, views: {}, hosts: {}, loaded: false })
 })
 
-describe('workflow flowchart step transition null-safety and remote qualification', () => {
+describe('workflow flowchart model snapshot stability (#13054, #13543)', () => {
+  it('keeps useModelText stable for custom provider models, gateway own models, inline picks, and null picks', async () => {
+    const gatewayOptions: AgentOptions = {
+      agentId: 'codex' as AgentId,
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'openrouter/anthropic/claude-4',
+          choices: [
+            {
+              value: 'openrouter/anthropic/claude-4',
+              name: 'Claude 4',
+              description: 'via openrouter',
+            },
+            {
+              value: 'openrouter/openai/gpt-5',
+              name: 'GPT-5',
+              description: 'via openrouter',
+            },
+          ],
+        },
+        {
+          id: 'effort',
+          name: 'Effort',
+          category: 'thought_level',
+          type: 'select',
+          value: 'high',
+          choices: [{ value: 'high', name: 'High' }],
+        },
+      ],
+      levels: {},
+      remembered: {},
+    } as unknown as AgentOptions
+
+    useAgentOptionsStore.setState({
+      byId: { codex: gatewayOptions },
+      loaded: true,
+    })
+
+    let providerRenders = 0
+    const first = render(
+      <ModelTextProbe
+        hostId={null}
+        pick={PROVIDER_PICK}
+        onRender={() => {
+          providerRenders += 1
+        }}
+      />,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(providerRenders).toBeLessThan(5)
+    expect(screen.getByTestId('model-probe').textContent).toBe('Demo Model|Demo||')
+    first.unmount()
+
+    let gatewayRenders = 0
+    const second = render(
+      <ModelTextProbe
+        hostId={null}
+        pick={GATEWAY_PICK}
+        onRender={() => {
+          gatewayRenders += 1
+        }}
+      />,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(gatewayRenders).toBeLessThan(5)
+    expect(screen.getByTestId('model-probe').textContent).toBe('Claude 4|Openrouter|anthropic|High')
+    second.unmount()
+
+    let inlineRenders = 0
+    const third = render(
+      <ModelTextProbe
+        hostId={null}
+        pick={{ ...PROVIDER_PICK }}
+        onRender={() => {
+          inlineRenders += 1
+        }}
+      />,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(inlineRenders).toBeLessThan(5)
+    third.unmount()
+
+    const fourth = render(<ModelTextProbe hostId={null} pick={null} />, guard.rootOptions)
+    await settle()
+    expect(screen.getByTestId('model-probe').textContent).toBe('none|||')
+    fourth.unmount()
+
+    guard.expectNoCrash('useModelText')
+  })
+
+  it('mounts Flowchart and TaskInspector with a custom provider model without hitting React error #185', async () => {
+    const view = makeTaskView()
+    render(
+      <TooltipProvider>
+        <div style={{ width: 900, height: 600 }}>
+          <Flowchart
+            view={view}
+            source={{ kind: 'none' }}
+            selectedStepId="audit"
+            onSelectStep={() => {}}
+          />
+        </div>
+        <TaskInspector
+          view={view}
+          source={{ kind: 'none' }}
+          redoing={false}
+          onRedo={() => {}}
+          selectedStepId="audit"
+          tab="step"
+          onTabChange={() => {}}
+          onClose={() => {}}
+          overlay={false}
+        />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('Flowchart + TaskInspector with provider model')
+  })
+
+  it('opens TaskPage (flow: true) for a workflow paused at a mode: input step after a provider-model step (#13543)', async () => {
+    const view = makeTaskView({ id: 't-612a984b9f80' })
+    useTasksStore.getState().receive(view, null)
+    render(
+      <TooltipProvider>
+        <TaskPage taskId="t-612a984b9f80" flow />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('TaskPage flow mode paused on input step')
+    const inputs = getProtectedOverlayRoots().flatMap((root) =>
+      Array.from(root.querySelectorAll('textarea[placeholder="Select items"]')),
+    )
+    expect(inputs).toHaveLength(1)
+  })
+})
+
+describe('workflow flowchart step transition null-safety and remote qualification (#13472)', () => {
   it('does not rewrite TaskStepSummary.id on remote task.changed when agentId is assigned before sessionId exists', async () => {
     const rawEvent: HostEvent = {
       type: 'task.changed',

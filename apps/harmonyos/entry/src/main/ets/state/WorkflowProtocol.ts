@@ -2,18 +2,21 @@
 // task delivery blocks, git branches, artifact comments, and session outputs.
 // Mirrors YuyuKit/WorkflowTypes.swift, HostClient+Tasks.swift, ProjectTypes.swift, HostClient+Overview.swift.
 
-import { parseSessionPinScope } from '../../../../../yuyu_kit/src/main/ets/index';
+import { STEP_PICK_EXTRA_KEYS, parseSessionPinScope, parseTaskSummaryEdges, readStepPickExtra } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ApprovedWorkflow,
   ArrowView,
   ArtifactCommentItem,
   ArtifactCommentThread,
+  BlockedPoolIssue,
   BlockedReason,
   BranchInfo,
   BranchList,
   BranchRemote,
   HandedDocument,
   HeldPick,
+  PendingWorkflowRead,
+  PendingWorkflowVersion,
   PickedBy,
   PlanStep,
   PullRequestRef,
@@ -125,7 +128,7 @@ function parseStepState(value: unknown): StepState {
 function parseNeedKind(value: unknown): TaskNeedKind {
   const s = str(value);
   if (s === 'person' || s === 'review' || s === 'asking' ||
-    s === 'blocked' || s === 'stuck' || s === 'end_merge') {
+    s === 'blocked' || s === 'stuck' || s === 'end_merge' || s === 'circuit_breaker') {
     return s;
   }
   return 'unknown';
@@ -155,7 +158,8 @@ function parseRoundState(value: unknown): RoundState {
 function parseStuckReason(value: unknown): StuckReason {
   const s = str(value);
   if (s === 'send_back_limit' || s === 'no_report' || s === 'no_pick' ||
-    s === 'picks_refused' || s === 'session_gone' || s === 'start_failed' || s === 'merge_failed') {
+    s === 'picks_refused' || s === 'session_gone' || s === 'start_failed' ||
+    s === 'merge_failed' || s === 'paths_outside') {
     return s;
   }
   return 'unknown';
@@ -213,17 +217,27 @@ export function parseStepPick(value: unknown): StepPick | undefined {
   if (agentId.length === 0) return undefined;
   const model = typeof raw.model === 'string' && raw.model.length > 0 ? raw.model : null;
   const effort = typeof raw.effort === 'string' && raw.effort.length > 0 ? raw.effort : null;
-  return { agentId, model, effort };
+  const pick: StepPick = { agentId, model, effort };
+  const extra = readStepPickExtra(raw as Object);
+  if (extra !== undefined) pick.extra = extra;
+  return pick;
 }
 
 export function encodeStepPick(pick: StepPick | null): WireObj | null {
   if (pick === null) return null;
   // The computer refuses a pick without both; null leaves them to the agent.
-  return {
-    agentId: pick.agentId,
-    model: pick.model !== undefined && pick.model !== null && pick.model.length > 0 ? pick.model : null,
-    effort: pick.effort !== undefined && pick.effort !== null && pick.effort.length > 0 ? pick.effort : null,
-  };
+  const wire: WireObj = {};
+  if (pick.extra !== undefined) {
+    const keys = Object.keys(pick.extra);
+    for (let i = 0; i < STEP_PICK_EXTRA_KEYS.length; i++) {
+      const key = STEP_PICK_EXTRA_KEYS[i];
+      if (keys.includes(key) && pick.extra[key] !== undefined) wire[key] = pick.extra[key];
+    }
+  }
+  wire.agentId = pick.agentId;
+  wire.model = pick.model !== undefined && pick.model !== null && pick.model.length > 0 ? pick.model : null;
+  wire.effort = pick.effort !== undefined && pick.effort !== null && pick.effort.length > 0 ? pick.effort : null;
+  return wire;
 }
 
 function parsePinsMap(value: unknown): Record<string, StepPick> {
@@ -324,9 +338,23 @@ export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | un
     };
     const hint = optStr(s.hint);
     if (hint !== undefined) step.hint = hint;
+    const role = optStr(s.role);
+    if (role !== undefined) step.role = role;
+    const host = optStr(s.host);
+    if (host !== undefined) step.host = host;
+    const project = optStr(s.project);
+    if (project !== undefined) step.project = project;
+    const permission = optStr(s.permission);
+    if (permission !== undefined) step.permission = permission;
+    if (Array.isArray(s.allowedPaths)) step.allowedPaths = strArray(s.allowedPaths);
+    if (typeof s.interactive === 'boolean') step.interactive = s.interactive;
+    const mode = optStr(s.mode);
+    if (mode !== undefined) step.mode = mode;
+    const output = optStr(s.output);
+    if (output !== undefined) step.output = output;
     steps.push(step);
   }
-  return {
+  const def: WorkflowDefinition = {
     format: Math.max(1, Math.round(num(raw.format, 1))),
     name: str(raw.name),
     description: str(raw.description),
@@ -336,6 +364,9 @@ export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | un
     maxDurationMinutes: positiveLimit(optNum(raw.maxDurationMinutes)),
     steps,
   };
+  const parallel = positiveLimit(optNum(raw.parallel));
+  if (parallel !== undefined) def.parallel = parallel;
+  return def;
 }
 
 function parseWorkflowOrigin(value: unknown): WorkflowOrigin | undefined {
@@ -355,6 +386,28 @@ function parseWorkflowOrigin(value: unknown): WorkflowOrigin | undefined {
     };
   }
   return { kind: 'unknown' };
+}
+
+export function parsePendingWorkflowVersion(value: unknown): PendingWorkflowVersion | undefined {
+  if (value === undefined || value === null) return undefined;
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const hash = optStr(raw.hash);
+  if (hash === undefined) return undefined;
+  if (raw.version !== undefined && raw.version !== null && typeof raw.version !== 'string') return undefined;
+  if (raw.at !== undefined && raw.at !== null && (typeof raw.at !== 'number' || !Number.isFinite(raw.at))) {
+    return undefined;
+  }
+  if (raw.edited !== undefined && raw.edited !== null && typeof raw.edited !== 'boolean') return undefined;
+  if (raw.keepable !== undefined && raw.keepable !== null && typeof raw.keepable !== 'boolean') return undefined;
+  const pending: PendingWorkflowVersion = { hash };
+  const version = optStr(raw.version);
+  if (version !== undefined) pending.version = version;
+  const at = optNum(raw.at);
+  if (at !== undefined) pending.at = at;
+  if (typeof raw.edited === 'boolean') pending.edited = raw.edited;
+  if (typeof raw.keepable === 'boolean') pending.keepable = raw.keepable;
+  return pending;
 }
 
 export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntry | undefined {
@@ -384,6 +437,8 @@ export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntr
   const addedAt = optNum(raw.addedAt);
   const approvedAt = optNum(raw.approvedAt);
   const changedAt = optNum(raw.changedAt);
+  const pending = parsePendingWorkflowVersion(raw.pending);
+  const replacedCopy = optStr(raw.replacedCopy);
   if (workflow !== undefined) entry.workflow = workflow;
   if (origin !== undefined) entry.origin = origin;
   if (file !== undefined) entry.file = file;
@@ -391,6 +446,9 @@ export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntr
   if (approvedAt !== undefined) entry.approvedAt = approvedAt;
   if (changedAt !== undefined) entry.changedAt = changedAt;
   if (typeof raw.enabled === 'boolean') entry.enabled = raw.enabled;
+  if (typeof raw.edited === 'boolean') entry.edited = raw.edited;
+  if (pending !== undefined) entry.pending = pending;
+  if (replacedCopy !== undefined) entry.replacedCopy = replacedCopy;
   return entry;
 }
 
@@ -411,6 +469,21 @@ function validWorkflowStep(step: WireObj): boolean {
   return true;
 }
 
+function validWorkflowDefinition(wf: WireObj | undefined): boolean {
+  if (wf === undefined || typeof wf.name !== 'string' || !Number.isInteger(wf.format) ||
+    typeof wf.description !== 'string' || asObj(wf.locales) === undefined ||
+    positiveLimit(optNum(wf.sendBackLimit)) === undefined ||
+    (wf.parallel != null && positiveLimit(optNum(wf.parallel)) === undefined) ||
+    (wf.maxRounds != null && positiveLimit(optNum(wf.maxRounds)) === undefined) ||
+    (wf.maxDurationMinutes != null && positiveLimit(optNum(wf.maxDurationMinutes)) === undefined) ||
+    !Array.isArray(wf.steps) || wf.steps.length === 0) return false;
+  for (const item of wf.steps) {
+    const step = asObj(item);
+    if (step === undefined || !validWorkflowStep(step)) return false;
+  }
+  return true;
+}
+
 function parseLibraryEntry(raw: WireObj | undefined, hostId: string): WorkflowEntry | undefined {
   if (raw === undefined || str(raw.id).trim().length === 0 || typeof raw.name !== 'string' ||
     typeof raw.source !== 'string' || typeof raw.hash !== 'string' || typeof raw.approval !== 'string' ||
@@ -421,21 +494,149 @@ function parseLibraryEntry(raw: WireObj | undefined, hostId: string): WorkflowEn
     if (p === undefined || typeof p.at !== 'string' || typeof p.message !== 'string') return undefined;
   }
   if (raw.workflow != null) {
-    const wf = asObj(raw.workflow);
-    if (wf === undefined || typeof wf.name !== 'string' || !Number.isInteger(wf.format) ||
-      typeof wf.description !== 'string' || asObj(wf.locales) === undefined ||
-      positiveLimit(optNum(wf.sendBackLimit)) === undefined ||
-      (wf.maxRounds != null && positiveLimit(optNum(wf.maxRounds)) === undefined) ||
-      (wf.maxDurationMinutes != null && positiveLimit(optNum(wf.maxDurationMinutes)) === undefined) ||
-      !Array.isArray(wf.steps) || wf.steps.length === 0) return undefined;
-    for (const item of wf.steps) {
-      const step = asObj(item);
-      if (step === undefined || !validWorkflowStep(step)) return undefined;
-    }
+    if (!validWorkflowDefinition(asObj(raw.workflow))) return undefined;
   } else if (raw.problems.length === 0) {
     return undefined;
   }
   return parseWorkflowEntry(raw, hostId);
+}
+
+const RECOGNIZED_PENDING_PERMISSIONS = new Set<string>(['read-only', 'ask', 'accept-edits', 'auto']);
+const RECOGNIZED_PENDING_STEP_BYS = new Set<string>(['agent', 'you']);
+const RECOGNIZED_PENDING_HAND_INS = new Set<string>(['document', 'outcome', 'note']);
+const RECOGNIZED_PENDING_TASK_ENDS = new Set<string>(['done', 'dropped']);
+
+function isNonEmptyStringArray(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (typeof item !== 'string' || item.trim().length === 0) return false;
+  }
+  return true;
+}
+
+function isRequiredInt(value: unknown, min: number, max?: number): boolean {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min) return false;
+  if (max !== undefined && value > max) return false;
+  return true;
+}
+
+function isOptionalPositiveInt(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  return isRequiredInt(value, 1);
+}
+
+function validPendingWorkflowStep(step: WireObj, seenIds: Set<string>, seenTrimmedIds: Set<string>): boolean {
+  if (typeof step.id !== 'string') return false;
+  const trimmedId = step.id.trim();
+  if (trimmedId.length === 0 || seenIds.has(step.id) || seenTrimmedIds.has(trimmedId)) return false;
+  seenIds.add(step.id);
+  seenTrimmedIds.add(trimmedId);
+
+  if (typeof step.name !== 'string' || typeof step.prompt !== 'string') return false;
+  if (typeof step.by !== 'string' || !RECOGNIZED_PENDING_STEP_BYS.has(step.by)) return false;
+  if (typeof step.youReview !== 'boolean') return false;
+  if (typeof step.handIn !== 'string' || !RECOGNIZED_PENDING_HAND_INS.has(step.handIn)) return false;
+  if (!Array.isArray(step.outcomes)) return false;
+  for (let i = 0; i < step.outcomes.length; i++) {
+    const outcome = asObj(step.outcomes[i]);
+    if (outcome === undefined || typeof outcome.name !== 'string' || !isNonEmptyStringArray(outcome.to)) {
+      return false;
+    }
+    if (outcome.end !== undefined && outcome.end !== null) {
+      if (typeof outcome.end !== 'string' || !RECOGNIZED_PENDING_TASK_ENDS.has(outcome.end)) return false;
+    }
+    if (!isOptionalPositiveInt(outcome.limit)) return false;
+  }
+  if (!isNonEmptyStringArray(step.reviewOf)) return false;
+  const tools = asObj(step.tools);
+  if (tools === undefined || !isNonEmptyStringArray(tools.mcp) || !isNonEmptyStringArray(tools.skills)) {
+    return false;
+  }
+  if (step.permission !== undefined && step.permission !== null) {
+    if (typeof step.permission !== 'string' || !RECOGNIZED_PENDING_PERMISSIONS.has(step.permission)) {
+      return false;
+    }
+  }
+  if (step.allowedPaths !== undefined && step.allowedPaths !== null && !isNonEmptyStringArray(step.allowedPaths)) {
+    return false;
+  }
+  if (step.host !== undefined && step.host !== null && typeof step.host !== 'string') return false;
+  if (step.project !== undefined && step.project !== null && typeof step.project !== 'string') return false;
+  if (step.role !== undefined && step.role !== null && typeof step.role !== 'string') return false;
+  if (step.mode !== undefined && step.mode !== null && typeof step.mode !== 'string') return false;
+  if (step.output !== undefined && step.output !== null && typeof step.output !== 'string') return false;
+  if (step.interactive !== undefined && step.interactive !== null && typeof step.interactive !== 'boolean') {
+    return false;
+  }
+  return true;
+}
+
+/** Validates the raw staged workflow payload so malformed/unrecognized fields never pass silently. */
+function validPendingWorkflowDefinition(wf: WireObj | undefined): boolean {
+  if (wf === undefined || typeof wf.name !== 'string') return false;
+  if (!isRequiredInt(wf.format, 1, 2)) return false;
+  if (wf.description !== undefined && wf.description !== null && typeof wf.description !== 'string') return false;
+  if (wf.locales !== undefined && wf.locales !== null && asObj(wf.locales) === undefined) return false;
+  if (!isRequiredInt(wf.sendBackLimit, 1)) return false;
+  if (!isOptionalPositiveInt(wf.parallel)) return false;
+  if (!isOptionalPositiveInt(wf.maxRounds)) return false;
+  if (!isOptionalPositiveInt(wf.maxDurationMinutes)) return false;
+  if (!Array.isArray(wf.steps) || wf.steps.length === 0) return false;
+
+  const seenIds = new Set<string>();
+  const seenTrimmedIds = new Set<string>();
+  for (let i = 0; i < wf.steps.length; i++) {
+    const step = asObj(wf.steps[i]);
+    if (step === undefined || !validPendingWorkflowStep(step, seenIds, seenTrimmedIds)) return false;
+  }
+  return true;
+}
+
+export function parsePendingWorkflowRead(value: unknown): PendingWorkflowRead | undefined {
+  if (value === undefined || value === null) return undefined;
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const meta = parsePendingWorkflowVersion(raw);
+  if (meta === undefined) return undefined;
+  if (typeof raw.text !== 'string') return undefined;
+  let unreadablePayload = false;
+  let workflow: WorkflowDefinition | undefined = undefined;
+  if (raw.workflow !== undefined && raw.workflow !== null) {
+    const wfObj = asObj(raw.workflow);
+    if (validPendingWorkflowDefinition(wfObj)) {
+      workflow = parseWorkflowDefinition(wfObj);
+    } else {
+      unreadablePayload = true;
+    }
+  }
+  const problems: WorkflowProblem[] = [];
+  if (raw.problems !== undefined && raw.problems !== null) {
+    if (!Array.isArray(raw.problems)) {
+      unreadablePayload = true;
+    } else {
+      for (const item of raw.problems) {
+        const p = asObj(item);
+        if (p === undefined || typeof p.at !== 'string' || typeof p.message !== 'string') {
+          unreadablePayload = true;
+          continue;
+        }
+        problems.push({ at: p.at, message: p.message, hostMessage: hostMessage(p.code, p.params) });
+      }
+    }
+  }
+  const read: PendingWorkflowRead = {
+    hash: meta.hash,
+    text: raw.text,
+    problems,
+  };
+  if (meta.version !== undefined) read.version = meta.version;
+  if (meta.at !== undefined) read.at = meta.at;
+  if (meta.edited !== undefined) read.edited = meta.edited;
+  if (meta.keepable !== undefined) read.keepable = meta.keepable;
+  if (workflow !== undefined) read.workflow = workflow;
+  if (unreadablePayload) read.unreadablePayload = true;
+  return read;
 }
 
 export function parseWorkflowList(value: unknown, hostId: string, unreadable: UnreadableWorkflow[] = []): WorkflowEntry[] {
@@ -467,6 +668,10 @@ export function parseWorkflowList(value: unknown, hostId: string, unreadable: Un
         row.removable = !!parsed && raw?.workflow === null && !!usableId && !!file &&
           parsed.approval !== 'official' && parsed.approval !== 'unknown' && source !== 'official' &&
           source !== 'unknown' && parsed.origin?.kind !== 'unknown';
+        if (row.removable && parsed !== undefined) {
+          row.filePath = parsed.file;
+          row.hash = parsed.hash;
+        }
       }
       unreadable.push(row);
     }
@@ -499,6 +704,8 @@ export function parseWorkflowFile(value: unknown, hostId: string): WorkflowFile 
   if (typeof raw.text === 'string') file.text = raw.text;
   const approved = parseApprovedWorkflow(raw.approved);
   if (approved !== undefined) file.approved = approved;
+  const pending = parsePendingWorkflowRead(raw.pending);
+  if (pending !== undefined) file.pending = pending;
   return file;
 }
 
@@ -551,6 +758,12 @@ function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
   const roundSessions = asArr(raw.roundSessions)
     .map((round: unknown): string => str(asObj(round)?.sessionId))
     .filter((session: string): boolean => session.length > 0);
+  const displayName = optStr(raw.displayName);
+  const mode = optStr(raw.mode);
+  const roundStartedAt = optNum(raw.roundStartedAt);
+  if (displayName !== undefined) step.displayName = displayName;
+  if (mode !== undefined) step.mode = mode;
+  if (roundStartedAt !== undefined) step.roundStartedAt = roundStartedAt;
   if (roundSessions.length > 0) step.roundSessions = roundSessions;
   if (agentId !== undefined) step.agentId = agentId;
   if (sessionId !== undefined) step.sessionId = sessionId;
@@ -593,6 +806,12 @@ export function parseTaskSummary(value: unknown, hostId: string, hostName: strin
     createdAt: num(raw.createdAt, 0),
     updatedAt: num(raw.updatedAt, 0),
   };
+  const workflowShortName = optStr(raw.workflowShortName);
+  const sendBackLimit = optNum(raw.sendBackLimit);
+  const edges = parseTaskSummaryEdges(raw.edges as Object | undefined);
+  if (workflowShortName !== undefined) summary.workflowShortName = workflowShortName;
+  if (sendBackLimit !== undefined) summary.sendBackLimit = sendBackLimit;
+  if (edges !== undefined) summary.edges = edges;
   const end = parseTaskEnd(raw.end);
   const at = optNum(raw.at);
   const needKinds = Array.isArray(raw.needKinds) ? strArray(raw.needKinds) : undefined;
@@ -660,6 +879,18 @@ function parsePickedBy(value: unknown): PickedBy {
   return { kind: 'unknown' };
 }
 
+function parseBlockedPoolIssues(value: unknown): BlockedPoolIssue[] {
+  const out: BlockedPoolIssue[] = [];
+  for (const item of asArr(value)) {
+    const obj = asObj(item);
+    if (obj === undefined) continue;
+    if (typeof obj.agentId === 'string' && typeof obj.model === 'string' && typeof obj.why === 'string') {
+      out.push({ agentId: obj.agentId, model: obj.model, why: obj.why });
+    }
+  }
+  return out;
+}
+
 function parseBlockedReason(value: unknown): BlockedReason | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -670,9 +901,43 @@ function parseBlockedReason(value: unknown): BlockedReason | undefined {
   if (kind === 'unusable') {
     return { kind: 'unusable', agentId: str(raw.agentId), why: str(raw.why) };
   }
+  if (kind === 'tools') {
+    const missing = strArray(raw.missing);
+    return missing.length > 0 ? { kind: 'tools', missing } : { kind: 'unknown' };
+  }
   if (kind === 'no_agent') return { kind: 'no_agent' };
   if (kind === 'no_picker') return { kind: 'no_picker' };
   if (kind === 'picking') return { kind: 'picking', roundId: str(raw.roundId) };
+  if (kind === 'host_offline') {
+    const host = optStr(raw.host);
+    return host !== undefined ? { kind: 'host_offline', host } : { kind: 'unknown' };
+  }
+  if (kind === 'host_unknown') {
+    const host = optStr(raw.host);
+    return host !== undefined ? { kind: 'host_unknown', host } : { kind: 'unknown' };
+  }
+  if (kind === 'project_unknown') {
+    const host = optStr(raw.host);
+    const project = optStr(raw.project);
+    return host !== undefined && project !== undefined
+      ? { kind: 'project_unknown', host, project }
+      : { kind: 'unknown' };
+  }
+  if (kind === 'pool_unavailable') {
+    const empty = raw.empty === true;
+    const issues = parseBlockedPoolIssues(raw.issues);
+    return empty || issues.length > 0 ? { kind: 'pool_unavailable', empty, issues } : { kind: 'unknown' };
+  }
+  if (kind === 'pool_conflict') {
+    const conflict = optStr(raw.conflict);
+    if (conflict === undefined) return { kind: 'unknown' };
+    const reason: BlockedReason = { kind: 'pool_conflict', conflict };
+    const agentId = optStr(raw.agentId);
+    const model = optStr(raw.model);
+    if (agentId !== undefined) reason.agentId = agentId;
+    if (model !== undefined) reason.model = model;
+    return reason;
+  }
   return { kind: 'unknown' };
 }
 
@@ -919,6 +1184,20 @@ function parseTaskNeed(value: unknown): TaskNeedSummary | undefined {
     const error = optStr(raw.error);
     if (error !== undefined) need.error = error;
     need.errorMessage = hostMessage(raw.errorCode);
+  } else if (kind === 'circuit_breaker') {
+    const pauseKind = str(raw.reason);
+    const rounds = optNum(raw.rounds);
+    const elapsedMs = optNum(raw.elapsedMs);
+    const limit = optNum(raw.limit);
+    if ((pauseKind === 'max_rounds' || pauseKind === 'max_duration') &&
+      rounds !== undefined && elapsedMs !== undefined && limit !== undefined) {
+      need.pause = {
+        kind: pauseKind,
+        rounds: Math.trunc(rounds),
+        elapsedMs,
+        limit: Math.trunc(limit),
+      };
+    }
   }
   return need;
 }
@@ -1006,11 +1285,11 @@ export function encodeTaskStart(input: TaskStartInput): WireObj {
     projectPath: input.projectPath,
     workflowId: input.workflowId,
     text: input.text,
-    pace: input.pace,
     agentId: input.agentId,
     options: input.options,
   };
   if (input.title !== undefined && input.title.length > 0) params.title = input.title;
+  if (input.pace !== undefined) params.pace = input.pace;
   if (input.paceReason !== undefined && input.paceReason.length > 0) params.paceReason = input.paceReason;
   if (input.pins !== undefined) {
     const encodedPins: WireObj = {};
@@ -1019,7 +1298,9 @@ export function encodeTaskStart(input: TaskStartInput): WireObj {
     }
     params.pins = encodedPins;
   }
-  if (input.worktree !== undefined) {
+  if (input.worktree === false) {
+    params.worktree = false;
+  } else if (input.worktree !== undefined) {
     const wt: WireObj = { base: input.worktree.base };
     if (input.worktree.branch !== undefined && input.worktree.branch.length > 0) {
       wt.branch = input.worktree.branch;

@@ -1,7 +1,7 @@
 // Sticky live preview beside the Tweak Editor plus amber contrast warning & "Darken overlay" action.
 
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Alert02Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { resolveThemeFileIcon } from '@shared/theme-icons'
@@ -114,10 +114,11 @@ function fontStackPreview(
   return role === 'code' ? `${quoted}, var(--face-jetbrains-mono)` : `${quoted}, var(--face-inter)`
 }
 
-export function ThemeTweakPreview({
+export const ThemeTweakPreview = memo(function ThemeTweakPreview({
   themeId,
   effectiveTheme,
   editMode,
+  modeColors,
   revision,
   contrastIssues,
   otherMode,
@@ -132,6 +133,7 @@ export function ThemeTweakPreview({
   themeId: string
   effectiveTheme: Theme | null
   editMode: ThemeMode
+  modeColors?: Readonly<Record<string, string>>
   revision: number
   contrastIssues: ContrastIssue[]
   otherMode: ThemeMode | null
@@ -171,7 +173,7 @@ export function ThemeTweakPreview({
   }, [effectiveTheme, variant])
 
   const stageStyle = useMemo(() => {
-    const resolvedColors = themeColors(effectiveTheme, editMode)
+    const resolvedColors = modeColors ?? themeColors(effectiveTheme, editMode)
     const vars: Record<string, string> = {}
     for (const [token, val] of Object.entries(resolvedColors)) {
       vars[`--${token}`] = val
@@ -194,7 +196,7 @@ export function ThemeTweakPreview({
       effectiveTheme?.fonts?.heading ?? effectiveTheme?.fonts?.ui,
     )
     return vars as CSSProperties
-  }, [effectiveTheme, editMode, mergedValueTokens])
+  }, [effectiveTheme, editMode, mergedValueTokens, modeColors])
 
   const cursorStyle = String(mergedValueTokens['terminal-cursor-style'] ?? 'bar')
   const fileIconAsset = resolveThemeFileIcon(icons, 'theme.json', 'file', false)
@@ -483,4 +485,4 @@ export function ThemeTweakPreview({
       ) : null}
     </aside>
   )
-}
+})

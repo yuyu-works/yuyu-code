@@ -121,6 +121,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -173,6 +174,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.buildComposerFooterModel
 import com.anzhiyu.yuyucode.android.ui.composer.buildPromptCacheFooterIndicator
 import com.anzhiyu.yuyucode.android.ui.composer.formatPendingSwitchConfigSummary
 import com.anzhiyu.yuyucode.android.ui.composer.nextPromptCacheTickDelayMs
+import com.anzhiyu.yuyucode.android.ui.composer.VoiceDraft
 import com.anzhiyu.yuyucode.android.ui.composer.insertVoiceTranscript
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
 import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerDraft
@@ -198,6 +200,7 @@ import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
+import com.anzhiyu.yuyucode.kit.model.showingPendingModel
 import java.util.UUID
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -475,11 +478,11 @@ fun BotChatScreen(
         onDispose { host.botDisappear(screenUuid) }
     }
 
-    val sessionModel = remember(host.id, mainSessionId) {
+    val sessionModel = remember(host, mainSessionId) {
         mainSessionId?.let { host.sessionModel(it) }
     }
     if (sessionModel != null) {
-        DisposableEffect(host.id, mainSessionId) {
+        DisposableEffect(host, mainSessionId) {
             onDispose(sessionModel.retainScreen())
         }
     }
@@ -716,7 +719,6 @@ fun BotChatScreen(
     var renamingOpen by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var renameText by remember(bot.id, activeChatId) { mutableStateOf(currentChat?.title.orEmpty()) }
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
-    var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     val workflows = if (sessionModel == null || sessionState == null) null else {
         rememberWorkflowThread(
@@ -918,14 +920,34 @@ fun BotChatScreen(
     val composerAgentId = switchTargetId ?: preSessionAgentId ?: sessionAgentId
     val activeAgentId = sessionAgentId
 
+    var loadingModelOptions by remember(host.id, composerAgentId, host.isOnline) {
+        mutableStateOf(
+            host.isOnline && hostState.agentOptions.none { it.agentId == composerAgentId },
+        )
+    }
+    var modelOptionsLoadFailed by remember(host.id, composerAgentId, host.isOnline) {
+        mutableStateOf(false)
+    }
+
     // Ensure agent options are loaded for pre-session overrides and staged target agent switches.
     LaunchedEffect(host.id, composerAgentId, host.isOnline, hostState.agentOptions) {
         if (host.isOnline && hostState.agentOptions.none { it.agentId == composerAgentId }) {
             loadingModelOptions = true
-            host.refreshAgentOptions()
-            loadingModelOptions = false
+            modelOptionsLoadFailed = false
+            var failed = false
+            try {
+                failed = host.refreshAgentOptions().isFailure
+            } finally {
+                if (isActive) {
+                    loadingModelOptions = false
+                    modelOptionsLoadFailed = failed &&
+                        host.isOnline &&
+                        host.state.value.agentOptions.none { it.agentId == composerAgentId }
+                }
+            }
         } else {
             loadingModelOptions = false
+            modelOptionsLoadFailed = false
         }
     }
 
@@ -1035,7 +1057,7 @@ fun BotChatScreen(
                 picks = sessionState?.pendingSwitchOptions.orEmpty(),
             )
             // A session resolves its own.
-            hasMainSession -> ownModelOptions
+            hasMainSession -> ownModelOptions.showingPendingModel()
             else -> hostState.served(
                 options = ownModelOptions,
                 provider = activeBotProvider,
@@ -1105,6 +1127,7 @@ fun BotChatScreen(
         sessionState?.configOptions,
         sessionState?.pendingSwitchOptions,
         hostState.agentOptions,
+        hostState.effectiveVersion,
         preSessionState.agentId,
         preSessionState.preSessionPicks,
     ) {
@@ -1116,6 +1139,7 @@ fun BotChatScreen(
                 agentOptions = hostState.agentOptions,
                 preSessionPicks = sessionState?.pendingSwitchOptions.orEmpty(),
                 preSessionAgentId = switchTargetId,
+                hostVersion = hostState.effectiveVersion,
             )
         } else {
             resolveBotModeOption(
@@ -1125,6 +1149,7 @@ fun BotChatScreen(
                 agentOptions = hostState.agentOptions,
                 preSessionPicks = preSessionState.preSessionPicks,
                 preSessionAgentId = preSessionState.agentId,
+                hostVersion = hostState.effectiveVersion,
             )
         }
     }
@@ -1568,9 +1593,17 @@ fun BotChatScreen(
         showModelPicker = true
         if (resolvedModelOptions.isEmpty() && host.isOnline && !loadingModelOptions) {
             loadingModelOptions = true
+            modelOptionsLoadFailed = false
             scope.launch {
-                host.refreshAgentOptions()
-                loadingModelOptions = false
+                var failed = false
+                try {
+                    failed = host.refreshAgentOptions().isFailure
+                } finally {
+                    loadingModelOptions = false
+                    modelOptionsLoadFailed = failed &&
+                        host.isOnline &&
+                        host.state.value.agentOptions.none { it.agentId == composerAgentId }
+                }
             }
         }
     }
@@ -1946,13 +1979,21 @@ fun BotChatScreen(
                                 isArchived = false,
                             )
                         }
+                        val botMediaProjectPath = sessionState.sessionView?.projectPath.orEmpty()
                         val openImage: (ConversationImage, ByteArray?) -> Unit = { picked, preloadedBytes ->
                             viewingImages = buildViewerGallery(
                                 entries = sessionState.entries,
                                 expandedTools = expandedTools,
                                 picked = picked,
                                 preloadedFullBytes = preloadedBytes,
-                                loadBytes = { item -> loadConversationImageBytes(host, activeSid, item) },
+                                loadBytes = { item ->
+                                    loadConversationImageBytes(
+                                        host = host,
+                                        sessionId = activeSid,
+                                        image = item,
+                                        projectPath = botMediaProjectPath,
+                                    )
+                                },
                             )
                         }
                         LazyColumn(
@@ -2154,6 +2195,7 @@ fun BotChatScreen(
                                             onAnnotated = { app.showToast(YuyuStrings.t("Added to composer")) },
                                             onAskSideChat = if (sideChat == null) null else ::showSideQuestion,
                                             showStreamingSpinner = turnSpinnerOwner.showsAgentReplySpinner(entry.id),
+                                            projectPath = botMediaProjectPath,
                                         )
 
                                         is ThreadEntry.BotDispatch -> BotDispatchCard(
@@ -2472,8 +2514,9 @@ fun BotChatScreen(
                                             actionBusy = sessionState.noticeActionBusy,
                                             onRetry = { sessionModel?.retryTurn(failure = sessionState.retryFailure) },
                                             onResume = { sessionModel?.resumeTurn() },
-                                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id, quota = true)) },
                                             onLinkClick = { url -> handleBotLink(url) },
+                                            onOpenMcpServer = { serverId -> onNavigate(AppRoute.McpServerDetail(host.id, serverId)) },
                                         )
 
                                         is ThreadEntry.ControlNote -> ControlNoteRow(
@@ -2828,20 +2871,16 @@ fun BotChatScreen(
                             WaitingBelowChip(
                                 direction = active.direction,
                                 onClick = {
-                                    val target = active.target
-                                    if (target != null) {
-                                        val dockIdx = dockMainPendingRequests.indexOfFirst { it.id == target.entryId }
-                                        if (dockIdx >= 0) {
-                                            sessionModel?.setActiveRequestIndex(dockIdx)
-                                        }
-                                        jumpToWaitingCard(
-                                            lazyIndex = target.lazyListIndex,
-                                            entryId = target.entryId,
-                                            animated = true,
-                                        )
-                                    } else {
-                                        jumpToBottom(animated = true)
-                                    }
+                                    val id = active.target?.entryId
+                                    onNavigate(
+                                        AppRoute.OverviewDetail(
+                                            host.id,
+                                            id?.let { "request:$it" }
+                                                ?: mainSessionId?.let { "session:$it" }
+                                                ?: "bot:$botId",
+                                            mainSessionId,
+                                        ),
+                                    )
                                 },
                             )
                         }
@@ -3054,7 +3093,14 @@ fun BotChatScreen(
                         botProjectsLabel = botProjectsLabel,
                         footerMetrics = botFooterMetrics,
                         onOpenSessionInfo = if (sessionModel != null) ({ showSessionInfo = true }) else null,
-                        onOpenBotProjects = if (host.isOnline) ({ showProjectsSheet = true }) else null,
+                        onOpenBotProjects = if (host.isOnline) {
+                            {
+                                val accessRoute = botChatProjectsRoute(host.id, bot)
+                                if (accessRoute != null) onNavigate(accessRoute) else showProjectsSheet = true
+                            }
+                        } else {
+                            null
+                        },
                         agentId = composerAgentId,
                         modeOption = resolvedModeOption,
                         modePickerOpen = showModePicker,
@@ -3081,6 +3127,11 @@ fun BotChatScreen(
                             } else {
                                 botComposer.state.value.draft
                             }
+                        },
+                        saveInterruptedVoice = if (sessionModel != null) {
+                            sessionModel::saveInterruptedVoice
+                        } else {
+                            botComposer::saveInterruptedVoice
                         },
                         onTextChange = { incoming ->
                             if (sessionModel != null) {
@@ -3287,6 +3338,10 @@ fun BotChatScreen(
             sessionId = sessionModel.ref.sessionId,
             sideChat = sideChat,
             initialQuote = sideQuote,
+            projectPath = sessionState?.sessionView?.projectPath.orEmpty(),
+            projectRoots = emptyList(),
+            isOnline = isOnline,
+            onOpenGallery = { viewingImages = it },
             onLinkClick = { url ->
                 showSideChat = false
                 handleBotLink(url)
@@ -3316,13 +3371,29 @@ fun BotChatScreen(
 
     // Model picker sheet (scoped to this Bot conversation; never mutates global Bot settings)
     if (showModelPicker) {
+        val usingMainSession = hasMainSession && switchTargetId == null
+        val mainSessionView = sessionState?.sessionView
+        val modelLoadError = if (usingMainSession) {
+            if (mainSessionView == null) sessionState?.error else null
+        } else if (modelOptionsLoadFailed && hostState.agentOptions.none { it.agentId == composerAgentId }) {
+            YuyuStrings.t("Could not refresh models. Reopen to retry.")
+        } else {
+            null
+        }
         ModelPickerSheet(
             agentId = composerAgentId,
             host = host,
             options = resolvedModelOptions,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isOnline = host.isOnline,
-            loading = loadingModelOptions,
+            loading = if (usingMainSession) {
+                sessionState?.loading == true ||
+                    (mainSessionView == null && sessionState?.error == null) ||
+                    mainSessionView?.status == SessionStatus.STARTING
+            } else {
+                loadingModelOptions
+            },
+            loadError = modelLoadError,
             footerNote = YuyuStrings.t("Applies to this conversation only"),
             activeSwitchSourceAgentId = if (switchTargetId != null) sessionAgentId else null,
             switchAgentFooterNote = if (!hasMainSession) YuyuStrings.t("Applies to this conversation only") else null,
@@ -3379,7 +3450,14 @@ fun BotChatScreen(
             option = resolvedModeOption,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isAllowed = if (isOutsideCapped) {
-                { mode -> BotPermissionMode.isAllowed(composerAgentId, mode, ceiling) }
+                { mode ->
+                    BotPermissionMode.isAllowed(
+                        composerAgentId,
+                        mode,
+                        ceiling,
+                        hostVersion = hostState.effectiveVersion,
+                    )
+                }
             } else {
                 null
             },
@@ -4521,6 +4599,7 @@ private fun BotComposerBar(
     text: String,
     btwCommand: SlashCommand?,
     latestModelDraft: () -> String,
+    saveInterruptedVoice: suspend (String) -> Boolean,
     onTextChange: (String) -> Unit,
     activeSuggestion: String?,
     suggestionHoldingSend: Boolean,
@@ -4644,7 +4723,8 @@ private fun BotComposerBar(
     val canReturnSubmit = hasDraftPayload && readyToSend
     val voice = compositionKey(host, composerKey, isChatArchived) {
         rememberVoiceInput(
-            host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline, draftHost = host,
+            host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline,
+            draft = VoiceDraft(host, latestModelDraft, saveInterruptedVoice),
         ) { text, send ->
             if (!acceptsVoice()) return@rememberVoiceInput
             val next = insertVoiceTranscript(effectiveTextFieldValue, text, latestModelDraft())
@@ -5417,6 +5497,13 @@ private fun BotMissingView(onBack: () -> Unit) {
         }
     }
 }
+
+internal fun botChatProjectsRoute(hostId: String, bot: BotView): AppRoute? =
+    if (bot.grants != null) {
+        AppRoute.BotSettings(hostId = hostId, botId = bot.id, tab = BotSettingsTab.Access)
+    } else {
+        null
+    }
 
 internal fun resolveBotChatFindSessionId(bot: BotView, currentChat: BotChat?): String? {
     val raw = currentChat?.sessionId ?: if (bot.chats.isNullOrEmpty()) bot.mainSessionId else null

@@ -32,6 +32,7 @@ import {
   type CodeHighlightJobResult,
 } from './code-highlight-shared'
 import CodeHighlightWorker from './code-highlight-worker?worker'
+import { onHistoryRelease } from './history-cache'
 
 const CHARS_PER_COST = 64
 const MAX_STREAM_PREFIXES = 8
@@ -85,6 +86,7 @@ interface StreamPrefix {
 
 interface WorkerPendingJob {
   id: number | null
+  generation: number
   key: string
   code: string
   lang: string
@@ -106,6 +108,17 @@ const loadingLangs = new Map<string, Promise<void>>()
 const tokenCache = new Map<string, CacheEntry>()
 let totalCost = 0
 const streamPrefixes: StreamPrefix[] = []
+let cacheGeneration = 0
+
+// Keep the highlighter and workers warm. Late jobs still deliver results to their callers.
+function clearCodeCache(): void {
+  cacheGeneration++
+  tokenCache.clear()
+  totalCost = 0
+  streamPrefixes.length = 0
+}
+
+onHistoryRelease(clearCodeCache)
 
 // Per-task synchronous highlight budget reset at the end of the current JS turn.
 let syncBudgetUsedMs = 0
@@ -376,6 +389,7 @@ function highlightOnMainAsync(
   isIncomplete: boolean,
   callbacks: Iterable<(result: HighlightResult) => void>,
   allowWorkerOffload = false,
+  generation = cacheGeneration,
 ): void {
   const callbackList = Array.isArray(callbacks) ? callbacks : [...callbacks]
   void getSharedHighlighter()
@@ -393,14 +407,15 @@ function highlightOnMainAsync(
           callbackList.length > 0 &&
           isSyncBudgetExhausted() &&
           !hasMatchingStreamPrefix(lang, light, dark, code) &&
-          offloadCallbacksToWorker(key, code, lang, light, dark, themes, callbackList)
+          offloadCallbacksToWorker(key, code, lang, light, dark, themes, callbackList, generation)
         ) {
           return
         }
         const startedAt = nowMs()
-        result = highlightWith(highlighter, code, lang, light, dark, isIncomplete)
+        const current = generation === cacheGeneration
+        result = highlightWith(highlighter, code, lang, light, dark, isIncomplete && current)
         consumeSyncBudget(nowMs() - startedAt)
-        if (!isIncomplete) setCached(key, code, result)
+        if (current && !isIncomplete) setCached(key, code, result)
       }
       for (const cb of callbackList) cb(result)
     })
@@ -434,22 +449,26 @@ function disposeWorker(): void {
   workerSentThemes.clear()
 }
 
+function retryOnMain(job: WorkerPendingJob): void {
+  highlightOnMainAsync(
+    job.key,
+    job.code,
+    job.lang,
+    job.light,
+    job.dark,
+    job.themes,
+    false,
+    job.callbacks,
+    false,
+    job.generation,
+  )
+}
+
 function failAllWorkerJobs(): void {
   const pending = [...workerJobsByKey.values()]
   workerJobsById.clear()
   workerJobsByKey.clear()
-  for (const job of pending) {
-    highlightOnMainAsync(
-      job.key,
-      job.code,
-      job.lang,
-      job.light,
-      job.dark,
-      job.themes,
-      false,
-      job.callbacks,
-    )
-  }
+  for (const job of pending) retryOnMain(job)
 }
 
 function getWorker(): Worker | null {
@@ -465,20 +484,11 @@ function getWorker(): Worker | null {
       workerJobsById.delete(id)
       workerJobsByKey.delete(job.key)
       if (result) {
-        setCached(job.key, job.code, result)
+        if (job.generation === cacheGeneration) setCached(job.key, job.code, result)
         for (const cb of job.callbacks) cb(result)
       } else {
         console.warn('[CodePlugin] Worker highlight failed, falling back to main thread:', error)
-        highlightOnMainAsync(
-          job.key,
-          job.code,
-          job.lang,
-          job.light,
-          job.dark,
-          job.themes,
-          false,
-          job.callbacks,
-        )
+        retryOnMain(job)
       }
     }
     worker.onerror = () => {
@@ -555,16 +565,7 @@ function dispatchWorkerJob(worker: Worker, job: WorkerPendingJob): void {
     .catch(() => {
       if (!workerJobsByKey.has(job.key)) return
       workerJobsByKey.delete(job.key)
-      highlightOnMainAsync(
-        job.key,
-        job.code,
-        job.lang,
-        job.light,
-        job.dark,
-        job.themes,
-        false,
-        job.callbacks,
-      )
+      retryOnMain(job)
     })
 }
 
@@ -576,6 +577,7 @@ function offloadCallbacksToWorker(
   dark: string,
   themes: readonly [ThemeInput, ThemeInput],
   callbacks: Iterable<(result: HighlightResult) => void>,
+  generation = cacheGeneration,
 ): boolean {
   const worker = getWorker()
   if (!worker) return false
@@ -586,6 +588,7 @@ function offloadCallbacksToWorker(
   }
   const job: WorkerPendingJob = {
     id: null,
+    generation,
     key,
     code,
     lang,
@@ -702,9 +705,7 @@ export const _codePluginCacheForTests = {
     workerFactoryOverride = factory
   },
   clear: () => {
-    tokenCache.clear()
-    totalCost = 0
-    streamPrefixes.length = 0
+    clearCodeCache()
     resetSyncBudget()
     tokenizer.reset()
     disposeWorker()

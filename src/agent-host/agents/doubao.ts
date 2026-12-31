@@ -4,26 +4,24 @@ import type { AgentDefinition } from '../catalog'
 import { getEnv } from '../find-command'
 import { packageCli } from '../installed-cli'
 
-// ByteDance's official Doubao CLI (`@bytedance/doubao-cli`) in ACP v1 mode, checked on 2.41.1.
-// Its ACP server declares no in-protocol auth methods; sign in with `doubao login` in a terminal
-// and restart the ACP process when credentials change.
+// Doubao CLI in its ACP mode, checked on @bytedance/doubao-cli 2.42.1. The npm package downloads
+// its native runtime during postinstall, so Kettu installs it globally through npm rather than as
+// an `--ignore-scripts` adapter package.
 export const DOUBAO: AgentDefinition = {
   id: 'doubao',
   name: 'Doubao CLI',
   registryId: 'doubao',
-  launch: {
-    kind: 'binary',
-    command: 'doubao',
-    args: ['acp', 'serve'],
-  },
-  env: {
-    // Keep the wrapper's interactive update check off when spawned as a managed ACP process.
-    DOUBAO_CLI_NO_UPDATE_CHECK: '1',
-  },
+  modelApi: { unsupported: 'vendor-cloud' },
+  launch: { kind: 'binary', command: 'doubao', args: ['acp', 'serve'] },
+  // Suppress the interactive update prompt while running under Kettu.
+  env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' },
+  requiresNode: '>=18',
+  // artifacts.json in @bytedance/doubao-cli 2.42.1 ships native runtimes for these four targets.
+  builds: { darwin: ['arm64'], linux: ['arm64', 'x64'], win32: ['x64'] },
   install: {
     hint: 'yuyu:detect.hint.doubao',
-    url: 'https://www.npmjs.com/package/@bytedance/doubao-cli',
-    guide: 'https://www.npmjs.com/package/@bytedance/doubao-cli',
+    url: 'https://www.doubao.com/work/docs/zh-cn/doubao-cli',
+    guide: 'https://www.doubao.com/work/docs/zh-cn/doubao-cli',
     notice: 'yuyu:detect.doubaoInstallNotice',
   },
   cli: {
@@ -38,24 +36,22 @@ export const DOUBAO: AgentDefinition = {
       return prefix ? [path.posix.join(prefix, 'bin', 'doubao')] : []
     },
   },
+  installs: { npm: '@bytedance/doubao-cli' },
+  // 2.41.1 declares no authMethods; 2.42.1 declares a terminal method that re-invokes `doubao`
+  // with DOUBAO_CLI_ACP_LOGIN=1. Running `doubao login` works consistently before and after
+  // initialize across both versions.
   terminalLogins: [
     {
       id: 'doubao-login',
       name: 'yuyu:doubao.auth.login',
       description: 'yuyu:doubao.auth.description',
       args: ['login'],
+      replaces: ['doubao-login'],
     },
   ],
-  modelApi: { unsupported: 'vendor-models-only' },
   limitsReason: 'not-yet-supported',
 }
 
-// The official `@bytedance/doubao-cli` package ships native runtimes for macOS ARM64,
-// Windows x64 and Linux x64.
 export function supportsDoubao(platform: Platform, arch: string = process.arch): boolean {
-  return (
-    (platform === 'darwin' && arch === 'arm64') ||
-    (platform === 'win32' && arch === 'x64') ||
-    (platform === 'linux' && arch === 'x64')
-  )
+  return DOUBAO.builds?.[platform]?.includes(arch) ?? false
 }

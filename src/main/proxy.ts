@@ -833,9 +833,9 @@ export class CustomProxyAuthHandler {
           : 'Environment proxy'
     const hint =
       sourceKind === 'browser-custom'
-        ? "check the built-in browser's proxy credentials in Settings > Advanced > Proxy."
+        ? "check the built-in browser's proxy credentials in Settings > Advanced > Network proxy."
         : sourceKind === 'global-custom'
-          ? 'check proxy credentials in Settings > Advanced > Proxy.'
+          ? 'check proxy credentials in Settings > Advanced > Network proxy.'
           : 'check proxy credentials in your environment variables.'
 
     // Chromium marks subsequent 407 challenges on the same request with `firstAuthAttempt: false`

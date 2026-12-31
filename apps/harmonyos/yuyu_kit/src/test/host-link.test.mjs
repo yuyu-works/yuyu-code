@@ -6,7 +6,7 @@ import {
   ChannelMessageTooLarge, ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes,
   HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
-  TerminalOutput, Vt100Emulator,
+  OwnRelayAccess, TerminalOutput, Vt100Emulator,
 } from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -18,7 +18,8 @@ import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { buildTerminalsResizeParams } from '../../../entry/src/main/ets/state/TerminalProtocol.ts';
 import { parseBotView } from '../../../entry/src/main/ets/state/BotProtocol.ts';
 import { mayHaveArrived } from '../../../entry/src/main/ets/state/PendingSend.ts';
-import { shareFailureText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import * as kit from '../main/ets/index.ts';
+import { personalAgentCopy, shareFailureText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { GitHubReferences, GitHubReferenceWatch } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
 import { SharePage } from '../../../entry/src/main/ets/yuyu/share/SharePage.ts';
@@ -440,6 +441,72 @@ test('desktop options keep negotiated capabilities, restrict owner routes and ca
     await assert.rejects(next.link.request('remoteDesktop.status', {}), /offline/);
   }
   assert.equal(ended, 4);
+});
+
+test('a comparison does not start on a relay withdrawn just after authentication', async t => {
+  const origin = 'https://candidate.corp.test';
+  let allowed = true;
+  const ownRelayAccess = new OwnRelayAccess(() => allowed);
+  const f = await fixture(t, () => ({ features: ['bytes'] }), { ownRelayAccess });
+  f.dialer.dialRelay = f.dialer.dialDirect;
+  const endpoint = { ...f.host, addresses: [], relay: { id: 'a'.repeat(26), urls: [], own: { url: origin } } };
+  const candidate = f.link.makeConnection();
+  t.after(() => candidate.disconnect());
+  await candidate.prepare(endpoint, f.key, candidate.routes(endpoint, false));
+  allowed = false;
+  await assert.rejects(candidate.openTrial());
+  assert.equal(f.rounds[0].closed, false);
+});
+
+test('a relay withdrawn between its welcome and handoff cannot replace a working route', async t => {
+  const origin = 'https://candidate.corp.test';
+  let allowed = true;
+  const ownRelayAccess = new OwnRelayAccess(() => allowed);
+  const f = await fixture(t, () => ({ features: ['bytes'] }), { ownRelayAccess });
+  const original = f.link.connection;
+  f.dialer.dialRelay = f.dialer.dialDirect;
+  const endpoint = { ...f.host, addresses: [], relay: { id: 'a'.repeat(26), urls: [], own: { url: origin } } };
+  const candidate = f.link.makeConnection();
+  await candidate.prepare(endpoint, f.key, candidate.routes(endpoint, false));
+  const prepared = candidate.connectPrepared.bind(candidate);
+  candidate.connectPrepared = async options => {
+    const welcome = await prepared(options);
+    allowed = false;
+    return welcome;
+  };
+  assert.equal(await f.link.move(original, candidate, false), false);
+  assert.equal(f.link.connection, original);
+  assert.equal(f.rounds[0].closed, false);
+  assert.equal(f.rounds[1].closed, true);
+  assert.equal(f.connections.length, 1);
+});
+
+test('a policy change closes the actual owner lane without closing LAN or the other viewer', async t => {
+  const a = 'https://a.corp.test';
+  const b = 'https://b.corp.test';
+  const relay = { id: 'a'.repeat(26), urls: [], owns: [{ url: a }, { url: b }] };
+  const allowed = new Set([a, b]);
+  const ownRelayAccess = new OwnRelayAccess(origin => allowed.has(origin));
+  const f = await fixture(t, () => ({ ...peerWelcome(), relay }), { ownRelayAccess });
+  const socket = f.dialer.dialDirect;
+  f.dialer.dialDirect = async () => { throw new Error('No direct route'); };
+  f.dialer.dialRelay = async () => socket();
+  const desktop = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const live = f.link.computerLiveConnection(f.host.id, 'r', 's', () => {}, () => {});
+  const lane = await ClientDataLane.dial(desktop.options);
+  assert.equal(lane.route, 'ownRelay');
+  const other = await live.options.dialer.dialRelay(b, relay.id, null);
+  let closed = false;
+  other.onClose(() => { closed = true; });
+  allowed.delete(b);
+  ownRelayAccess.refresh();
+  assert.equal(closed, true);
+  assert.equal(lane.closed, false);
+  allowed.delete(a);
+  ownRelayAccess.refresh();
+  await until(() => lane.closed);
+  assert.equal(f.rounds[0].closed, false);
+  assert.equal(f.link.signal, 'connected');
 });
 
 test('desktop dials a ranked owner with its pin and no token, rechecking policy after the direct race', async t => {
@@ -1177,14 +1244,46 @@ test('network recovery cancels the old dial and resets backoff', async t => {
   assert.equal(f.link.failures, 0);
 });
 
+for (const reason of ['stopping', 'unavailable', undefined]) {
+  test(`board distinguishes a welcomed host closing (${reason ?? 'transport drop'}) during the next dial`, async t => {
+    const f = await fixture(t);
+    const { store } = openApp();
+    const host = { ...f.host, id: 'h1' };
+    store.connections.set(host.id, f.link);
+    store.syncSelection = () => {};
+    f.link.callbacks.onState = (signal, cause) => store.showHost(host, signal, cause);
+    f.link.callbacks.onRoundMissed = () => store.boardRoundMissed(host.id);
+    let rejectDial;
+    f.dialer.dialDirect = () => new Promise((_, reject) => { rejectDial = reject; });
+    if (reason) await f.rounds[0].send({ type: 'closing', reason });
+    else f.rounds[0].drop();
+    await until(() => rejectDial !== undefined);
+    const status = () => store.boardWork('h1/p').status;
+    assert.equal(f.link.signal, 'reconnecting');
+    assert.equal(status(), reason ? 'lost' : 'connecting');
+    store.hostUpdateTrackersByHost.h1 = { status: { phase: 'restarting' } };
+    assert.equal(status(), 'connecting');
+    delete store.hostUpdateTrackersByHost.h1;
+    rejectDial(new Error('No route'));
+    await until(() => f.link.failures > 0);
+    assert.equal(status(), 'lost');
+    const before = rejectDial;
+    await until(() => rejectDial !== before);
+    assert.equal(status(), 'lost');
+  });
+}
+
 test('the next try is told while the signal still says how the last one ended', async t => {
   const f = await fixture(t);
+  let missed = 0;
+  f.link.callbacks.onRoundMissed = () => { missed++; };
   const dial = f.dialer.dialDirect;
   f.dialer.dialDirect = async () => { throw new Error('No route'); };
   f.rounds[0].drop();
   await until(() => f.link.signal === 'reconnecting');
   f.link.retry();
   await until(() => f.link.signal === 'unreachable');
+  assert.ok(missed > 0);
   assert.ok(f.link.timeToDial > 0 && f.link.timeToDial <= 1000, `tries again in ${f.link.timeToDial} ms`);
 
   f.link.setForeground(false);
@@ -3883,4 +3982,89 @@ test('a replayable draft does not delay automatic path selection', async t => {
   assert.equal(next.requests[0].params.source.bytes.$stream, 3);
   await next.send({ type: 'response', id: next.requests[0].id, result: {} });
   await sending;
+});
+
+test('a project share import pauses between upload chunks on lock and resumes the same upload on the rebuilt sheet', async t => {
+  const payload = kit.normalizeIncomingShareRecords('share-pdf', 1, [
+    { uri: 'file:///staged/spec.pdf', title: 'spec.pdf', utd: 'com.adobe.pdf', mimeType: 'application/pdf' },
+  ]);
+  let record = { owner: 'first', payload, note: '', newSession: true, hostId: '', projectPath: '' };
+  const routes = [];
+  const pdfBytes = Uint8Array.from({ length: MAX_CHANNEL_BYTES + 17 }, (_, i) => i % 251);
+  const { store, peer, connection, securityLock } = await linkedApp(t, {
+    shareOwner: () => 'first',
+    pendingShares: () => [record],
+    savePendingShare: (next) => { record = next; return true; },
+    prepareSharedFile: async () => ({ bytes: pdfBytes, mimeType: 'application/pdf', thumb: null }),
+  });
+  connection.carriesBytes = true;
+  connection.setDesktopLocked = () => {};
+  store.refreshDevices = async () => {};
+  store.readChangingLists = () => {};
+  store.loadHostList = async () => {};
+  store.scheduleNotificationSync = () => {};
+  store.pruneExpiredPairingRequests = () => {};
+  store.hostAgentsByHost = { h1: [{ id: 'pi' }] };
+  store.refreshHostAgents = async () => {};
+
+  const { SystemShareSheet } = load('components/SystemShareSheet.ets', {
+    ...kit, personalAgentCopy, scaledFont: size => size,
+  });
+  const mountSheet = () => open(SystemShareSheet, {
+    store, palette: {}, lang: 'en', payload,
+    saved: () => record, save: (next) => { record = next; return true; },
+    onNewSession: (...args) => routes.push(args),
+  });
+  const firstSheet = mountSheet();
+  let lockedAtChunk = false;
+  let uploadsSeen = 0;
+  peer.onMessage = frame => {
+    if (frame.kind === 'bytes' && !lockedAtChunk) {
+      lockedAtChunk = true;
+      securityLock.isLocked = true;
+      securityLock.lockCount++;
+      store.setDesktopLocked(true);
+      firstSheet.aboutToDisappear();
+      return;
+    }
+    const req = frame.value;
+    if (req?.type !== 'request') return;
+    if (req.method === 'projects.list') {
+      return peer.send({ type: 'response', id: req.id, result: [{ name: 'Repo', path: '/p' }] });
+    }
+    if (req.method === 'attachments.add') {
+      uploadsSeen++;
+      return peer.send({
+        type: 'response', id: req.id,
+        result: { id: 'up-pdf-1', type: 'file', name: 'spec.pdf', mimeType: 'application/pdf' },
+      });
+    }
+  };
+
+  await firstSheet.loadProjects('h1');
+  firstSheet.pickProject('/p');
+  const pending = firstSheet.submitSaveDraft();
+  await until(() => lockedAtChunk);
+  await delay(10);
+  // While locked: stream stopped after chunk 1, no attachments.add sent, nothing written to draft.
+  assert.equal(peer.wireMessages.filter(m => m.kind === 'bytes').length, 1);
+  assert.equal(uploadsSeen, 0);
+  assert.equal(store.hasSharedDraft('share-pdf'), false);
+  assert.deepEqual(routes, []);
+
+  // Rebuilt sheet mounts on unlock and takes over the in-flight submission without re-uploading.
+  const rebuiltSheet = mountSheet();
+  assert.equal(rebuiltSheet.submitting, true);
+  securityLock.isLocked = false;
+  store.setDesktopLocked(false);
+  await pending;
+
+  const chunks = peer.wireMessages.filter(m => m.kind === 'bytes');
+  assert.deepEqual(chunks.map(m => m.stream), [1, 1]);
+  assert.deepEqual(Buffer.concat(chunks.map(m => m.data)), Buffer.from(pdfBytes));
+  assert.equal(uploadsSeen, 1);
+  assert.equal(rebuiltSheet.submitting, false);
+  assert.equal(store.hasSharedDraft('share-pdf'), true);
+  assert.deepEqual(routes, [['h1', '/p', 'share-pdf']]);
+  assert.equal(store.sharedDraftForDiscard('share-pdf').attachments[0].id, 'up-pdf-1');
 });

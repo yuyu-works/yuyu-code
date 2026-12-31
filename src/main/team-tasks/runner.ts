@@ -9,11 +9,19 @@ import {
   generateUuidV4,
   toBase64,
   type AnswerTeamTaskConfirmationInput,
+  type CopyRequest,
+  type InspectTaskCopy,
+  type LocalTaskAttempt,
+  type LocalTaskProject,
   type MembershipScope,
   type PreviewTeamTaskRunInput,
   type StartTeamTaskRunInput,
   type StopTeamTaskInput,
+  type TeamCopyChanges,
+  type TeamTaskCopy,
   type TeamTaskFailure,
+  type TeamTaskLocalResult,
+  type TeamTaskRecoveryList,
   type TeamTaskRef,
   type TeamTaskResult,
   type TeamTaskRun,
@@ -32,7 +40,11 @@ import { takeComputerTurn } from './computer-turn'
 import { fail, failureOf, isUnanswered, type TeamTaskLog } from './failures'
 import { taskPath, type DeviceStanding, type ServerStart, type TaskWrite } from './http'
 import { LEASE_MS, systemClock, type LeaseClock } from './lease'
+import { readCopyChanges } from './copy-changes'
+import { readLocalResult } from './local-result'
+import { currentMember, sameMember, taskMember } from './member'
 import { Once } from './once'
+import type { ConfirmedCopies } from './removals'
 import { shownRun, TaskRun, type RunHost } from './run'
 import { CONSENT_SECONDS, planRun, signConsent, type RunPlan } from './run-plan'
 import type { TeamTasks } from './service'
@@ -40,6 +52,8 @@ import { TaskStore, type StoredRun } from './storage'
 
 export interface TeamTaskRunnerOptions {
   enabled: boolean
+  userDataPath?: string
+  listAccounts(): readonly TeamAccount[]
   tasks: Pick<TeamTasks, 'fresh' | 'stopElsewhere'>
   teams: Pick<TeamManager, 'openProject' | 'runContent' | 'snapshot' | 'teamDirs'>
   resolveTransport(instanceId: string): Promise<TeamTransportContext | null>
@@ -66,6 +80,7 @@ interface Known {
 
 /** What was shown, by the ID that starts it. */
 interface Shown {
+  member: TeamAccount
   input: PreviewTeamTaskRunInput
   revision: number
   digest: string
@@ -119,6 +134,7 @@ export class TeamTaskRunner {
       const previewId = generateUuidV4()
       const expiresAt = now + PREVIEW_MS
       this.shown.set(previewId, {
+        member: planned.data.task.scope.account,
         // The choices that were made for the member are theirs once they have seen them.
         input: {
           ...input,
@@ -133,8 +149,14 @@ export class TeamTaskRunner {
 
   start(input: StartTeamTaskRunInput): Promise<TeamTaskResult<TeamTaskRun>> {
     const { requestId, teamId, projectId, taskId, revision, previewId } = input
-    const wish = JSON.stringify([teamId, projectId, taskId, revision, previewId])
-    return this.guarded(() => this.starts.do(requestId, wish, () => this.begin(input)))
+    return this.guarded(async () => {
+      const owner = taskMember(this.options, input)
+      if (!owner.ok) return owner
+      const { instanceId, accountId, storageKey } = owner.data
+      const scope = [instanceId, storageKey, accountId]
+      const wish = JSON.stringify([scope, teamId, projectId, taskId, revision, previewId])
+      return this.starts.do(requestId, wish, () => this.begin(input, owner.data))
+    })
   }
 
   /** The runs of this computer, newest first. */
@@ -144,14 +166,22 @@ export class TeamTaskRunner {
       const read = await this.load(dirs)
       // A partial list is useful in the task board, but not a basis for deleting copies.
       if (scope && (!read || !dirs.length)) return fail('service')
-      const runs = [...this.known.values()].flatMap(({ live, stored, store }) => {
-        if (
-          scope &&
-          (!dirs.includes(store.teamDir) ||
-            stored.teamId !== scope.teamId ||
-            (scope.projectId !== null && stored.projectId !== scope.projectId))
-        )
-          return []
+      if (scope && dirs.some((dir) => !this.options.teams.teamDirs(scope).includes(dir))) {
+        return fail('account_changed')
+      }
+      const runs = [...this.known.values()].flatMap((run) => {
+        const { live, stored, store } = run
+        if (!dirs.includes(store.teamDir)) return []
+        if (scope) {
+          if (stored.teamId !== scope.teamId) return []
+          if (scope.projectId !== null && stored.projectId !== scope.projectId) return []
+        } else {
+          const owner = this.localOwner(run)
+          if (!owner) return []
+          if (owner.access === 'signed-out') {
+            return live && stored.endedAt === null ? [forStop(live.view)] : []
+          }
+        }
         return live ? [live.view] : stored.launched ? [shownRun(stored)] : []
       })
       return ok(runs.sort((a, b) => b.startedAt - a.startedAt))
@@ -161,7 +191,7 @@ export class TeamTaskRunner {
   answerConfirmation(input: AnswerTeamTaskConfirmationInput): Promise<TeamTaskResult> {
     return this.guarded(async () => {
       const run = this.known.get(input.runId)
-      if (!run) return fail('not_found')
+      if (!run || !this.visible(run)) return fail('not_found')
       if (!run.live) return fail('attempt_ended')
       return run.live.answer(input.confirmationId, input.decision)
     })
@@ -169,7 +199,18 @@ export class TeamTaskRunner {
 
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult> {
     return this.guarded(async () => {
-      const run = this.known.get(input.attemptId)?.live
+      const known = this.known.get(input.attemptId)
+      if (known) {
+        const { teamId, projectId, taskId } = known.stored
+        if (
+          teamId !== input.teamId ||
+          projectId !== input.projectId ||
+          taskId !== input.taskId ||
+          !(known.live ? this.localOwner(known) : this.visible(known))
+        )
+          return fail('not_found')
+      }
+      const run = known?.live
       if (!run) return this.options.tasks.stopElsewhere(input)
       const gone = await run.stop('user_stop')
       // A stop before the first snapshot leaves no run ID for the page to inspect.
@@ -178,24 +219,150 @@ export class TeamTaskRunner {
     })
   }
 
-  inspectWorktree({ runId }: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>> {
+  /** Reading the local copy must never load a run into the runner or settle an outstanding stop. */
+  private local<T>(
+    input: LocalTaskProject,
+    read: (store: TaskStore, userDataPath: string) => Promise<TeamTaskResult<T>>,
+  ): Promise<TeamTaskResult<T>> {
+    return this.guarded(async () => {
+      const owner = taskMember(this.options, input)
+      if (!owner.ok) return owner
+      const { teams, userDataPath } = this.options
+      if (!userDataPath) return fail('unsupported')
+      // The runner can know runs of earlier accounts too. Look only in this member's files.
+      const scope = { ...input, instanceId: owner.data.instanceId }
+      const [dir] = teams.teamDirs(scope)
+      if (!dir) return fail('not_found')
+      // Local paths and parser diagnostics are private. An unreadable record can be retried.
+      const result = await read(new TaskStore(dir), userDataPath).catch(() => fail('service'))
+      if (!currentMember(this.options, owner.data) || !teams.teamDirs(scope).includes(dir)) {
+        return fail('account_changed')
+      }
+      return result
+    })
+  }
+
+  recoveryCopies(
+    input: LocalTaskProject & { includeMissing?: boolean },
+  ): Promise<TeamTaskResult<TeamTaskRecoveryList>> {
+    return this.local(input, async (store, userDataPath) =>
+      ok(await store.recoveryCopies(input, userDataPath)),
+    )
+  }
+
+  private readCopy<T>(
+    input: CopyRequest,
+    read: (run: StoredRun, userDataPath: string) => Promise<TeamTaskResult<T>>,
+  ) {
+    return this.local<T>(input, async (store, userDataPath) => {
+      const run = await store.readRun(input.attemptId)
+      if (
+        !run?.launched ||
+        run.teamId !== input.teamId ||
+        run.projectId !== input.projectId ||
+        run.taskId !== input.taskId
+      )
+        return fail('not_found')
+      return read(run, userDataPath)
+    })
+  }
+
+  copyChanges(input: CopyRequest) {
+    return this.readCopy<TeamCopyChanges>(input, async (run, userDataPath) => {
+      if (run.endedAt === null) return fail('not_allowed')
+      return ok(await readCopyChanges(userDataPath, run.attemptId))
+    })
+  }
+
+  localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>> {
+    return this.local<TeamTaskLocalResult | null>(input, async (store, userDataPath) => {
+      const run = await store.readRun(input.attemptId)
+      if (
+        !run?.launched ||
+        run.teamId !== input.teamId ||
+        run.projectId !== input.projectId ||
+        run.taskId !== input.taskId
+      ) {
+        return fail('not_found')
+      }
+      const known = this.known.get(input.attemptId)
+      const local = known?.store.teamDir === store.teamDir ? known : null
+      const live = local?.live
+      // The same full disk may also have kept the last journal update from reaching disk.
+      const unsaved = run.resultSaveFailed || local?.stored.resultSaveFailed
+      let result = await readLocalResult(userDataPath, input)
+      if (result.ok && result.data) return result
+      let snapshot = live?.view.run
+      if (unsaved && (input.retrySave || !snapshot?.resultSaveFailed)) {
+        if (!this.visible({ stored: run, store })) return fail('account_changed')
+        try {
+          // A restarted desktop may reconnect to the old host. Reading must never trigger a save.
+          snapshot = await this.host.request('teamIsolation.getRun', {
+            runId: input.attemptId,
+            ...(input.retrySave ? { retryResultSave: true } : {}),
+          })
+        } catch {
+          // A disconnected host can still have the answer.
+          snapshot = undefined
+        }
+        // Another window may have saved it while we waited.
+        result = await readLocalResult(userDataPath, input)
+        if (result.ok && result.data) return result
+      }
+      const steps = live?.localSteps()
+      if (unsaved) {
+        const canRetrySave =
+          snapshot === undefined
+            ? undefined
+            : !!snapshot?.resultSaveFailed &&
+              snapshot.worktreePreserved &&
+              snapshot.status !== 'revoked'
+        return ok({ reply: null, changedFiles: null, saveFailed: true, canRetrySave, steps })
+      }
+      // The final result is not written until the host has stopped the entire run.
+      if (result.ok && steps?.length) return ok({ reply: null, changedFiles: null, steps })
+      return result
+    })
+  }
+
+  inspectWorktree({
+    runId,
+    recovery,
+  }: InspectTaskCopy): Promise<TeamTaskResult<TeamWorktreeInspection>> {
+    // A folder can disappear between listing and inspection. Its journal still identifies
+    // the member who can recover the reply. Do not load or clean up runs on this path.
+    if (recovery) {
+      return this.readCopy<TeamWorktreeInspection>({ ...recovery, attemptId: runId }, async () => {
+        const found = await this.host.request('teamIsolation.inspectWorktree', { runId })
+        return found.runId === runId ? ok(found) : fail('service')
+      })
+    }
     return this.guarded(async () => {
       const run = await this.find(runId)
-      if (!run) return fail('not_found')
-      // An inspection started during preparation can arrive after the run has stopped.
-      const { live, stored } = run
-      const stopped = live ? live.stopped : stored.launched && stored.endedAt !== null
-      const found = await this.host.request('teamIsolation.inspectWorktree', { runId })
-      if (stopped && found.runId === runId && found.exists === false) await this.forgetCopy(run)
-      return ok(found)
+      if (!run || !this.visible(run)) return fail('not_found')
+      return this.inspectKnown(run, () => this.visible(run))
     })
+  }
+
+  private async inspectKnown(run: Known, current: () => boolean) {
+    // An inspection started during preparation can arrive after the run has stopped.
+    const { live, stored } = run
+    const runId = stored.attemptId
+    const stopped = live ? live.stopped : stored.launched && stored.endedAt !== null
+    const found = await this.host.request('teamIsolation.inspectWorktree', { runId })
+    if (stopped && found.runId === runId && found.exists === false) {
+      if (!current()) return fail('not_found')
+      await this.forgetCopy(run)
+    }
+    return current() ? ok(found) : fail('not_found')
   }
 
   openWorktree({ runId }: { runId: string }): Promise<TeamTaskResult> {
     return this.guarded(async () => {
-      if (!(await this.find(runId))) return fail('not_found')
+      const run = await this.find(runId)
+      if (!run || !this.visible(run)) return fail('not_found')
       await this.host.request('teamIsolation.openWorktree', { runId })
-      return ok(undefined)
+      return this.visible(run) ? ok(undefined) : fail('not_found')
     })
   }
 
@@ -208,17 +375,58 @@ export class TeamTaskRunner {
   }): Promise<TeamTaskResult<void | { recordPending: true }>> {
     return this.guarded<void | { recordPending: true }>(async () => {
       const run = await this.find(runId)
-      if (!run) return fail('not_found')
-      if (run.live && !run.live.stopped) return fail('not_allowed', 'The run goes on')
-      const result = await this.host.request('teamIsolation.cleanupWorktree', {
-        runId,
-        confirmed: true,
-        expectedDigest,
-      })
-      if (!result.removed)
-        return fail(result.reason ?? (expectedDigest ? 'preview_outdated' : 'service'))
-      return ok(await this.forgetCopy(run))
+      if (!run || !this.visible(run)) return fail('not_found')
+      return this.removeKnown(run, expectedDigest)
     })
+  }
+
+  /** Bind a confirmed batch to the member's actual records before the team is forgotten. */
+  confirmedCopies(copies: readonly TeamTaskCopy[]): ConfirmedCopies {
+    const batch = new Map<string, { known: Known; digest: string }>()
+    for (const { run, look } of copies) {
+      const { runId } = run
+      const digest = look?.found?.contentDigest
+      if (!runId || runId !== run.attemptId || !digest) continue
+      const known = this.known.get(runId)
+      if (!known || !this.visible(known)) continue
+      const { live, stored } = known
+      if (
+        stored.teamId !== run.teamId ||
+        stored.projectId !== run.projectId ||
+        stored.taskId !== run.taskId ||
+        (live ? !live.stopped : !stored.launched || stored.endedAt === null)
+      )
+        continue
+      batch.set(runId, { known, digest })
+    }
+    return {
+      inspectWorktree: ({ runId }) =>
+        this.guarded(async () => {
+          const entry = batch.get(runId)
+          if (!entry || this.known.get(runId) !== entry.known) return fail('not_found')
+          return this.inspectKnown(entry.known, () => this.known.get(runId) === entry.known)
+        }),
+      removeWorktree: ({ runId, expectedDigest }) =>
+        this.guarded<void | { recordPending: true }>(async () => {
+          const entry = batch.get(runId)
+          batch.delete(runId)
+          if (!entry || entry.digest !== expectedDigest || this.known.get(runId) !== entry.known)
+            return fail('preview_outdated')
+          return this.removeKnown(entry.known, expectedDigest)
+        }),
+    }
+  }
+
+  private async removeKnown(run: Known, expectedDigest?: string) {
+    if (run.live && !run.live.stopped) return fail('not_allowed', 'The run goes on')
+    const result = await this.host.request('teamIsolation.cleanupWorktree', {
+      runId: run.stored.attemptId,
+      confirmed: true,
+      expectedDigest,
+    })
+    if (!result.removed)
+      return fail(result.reason ?? (expectedDigest ? 'preview_outdated' : 'service'))
+    return ok(await this.forgetCopy(run))
   }
 
   private async forgetCopy(run: Known): Promise<void | { recordPending: true }> {
@@ -327,7 +535,10 @@ export class TeamTaskRunner {
     return planRun(input, { tasks, teams, host, isBusy, lastModel })
   }
 
-  private async begin(input: StartTeamTaskRunInput): Promise<TeamTaskResult<TeamTaskRun>> {
+  private async begin(
+    input: StartTeamTaskRunInput,
+    member: TeamAccount,
+  ): Promise<TeamTaskResult<TeamTaskRun>> {
     const shown = this.shown.get(input.previewId)
     const same = (['teamId', 'projectId', 'taskId'] as const).every(
       (id) => shown?.input[id] === input[id],
@@ -335,9 +546,11 @@ export class TeamTaskRunner {
     if (!shown || !same || shown.revision !== input.revision || shown.expiresAt <= this.now()) {
       return fail('preview_outdated')
     }
+    if (!sameMember(shown.member, member)) return fail('account_changed')
     const planned = await this.plan(shown.input)
     if (!planned.ok) return planned
     const plan = planned.data
+    if (!sameMember(plan.task.scope.account, member)) return fail('account_changed')
     const { status, revision } = plan.task.server
     if (revision !== input.revision) {
       return { ...fail('task_changed'), current: { status, revision } }
@@ -349,6 +562,10 @@ export class TeamTaskRunner {
     const release = await this.takeTurn(plan.task.scope)
     if (!release) return fail('computer_busy')
     try {
+      if (!currentMember(this.options, member)) {
+        release()
+        return fail('account_changed')
+      }
       const begun = await this.ask(plan, release)
       if (begun.ok) {
         this.shown.delete(input.previewId)
@@ -403,6 +620,12 @@ export class TeamTaskRunner {
     // Written first: after a crash it is still known that the server may have given it out.
     await store.writeRun(stored)
 
+    if (!currentMember(this.options, scope.account)) {
+      this.known.delete(attemptId)
+      await store.removeRun(attemptId)
+      release()
+      return fail('account_changed')
+    }
     const write: TaskWrite = {
       method: 'POST',
       path: `${taskPath(ref)}/attempts`,
@@ -418,9 +641,11 @@ export class TeamTaskRunner {
     for (const pause of [1_000, 3_000]) {
       if (answer.ok || !isUnanswered(answer)) break
       await this.wait(pause)
+      if (!currentMember(this.options, scope.account)) break
       answer = await http.startAttempt(write)
     }
-    const wanted = !this.closed && !known.left
+    const current = currentMember(this.options, scope.account)
+    const wanted = current && !this.closed && !known.left
     if (answer.ok && wanted && answer.data.attemptNo === stored.attemptNo) {
       const { teamId, projectId } = ref
       const { resources, latest } = loads
@@ -429,7 +654,15 @@ export class TeamTaskRunner {
         store: { writeRun: (state) => this.saveRun(known, state) },
         loads: { resources: resources.map(({ entry }) => entry), latest },
         readContent: () => this.options.teams.runContent(teamId, projectId),
-        ...{ changed: this.options.changed, gone: release },
+        canReportStop: () =>
+          this.options
+            .listAccounts()
+            .some((a) => a.access === 'open' && sameMember(a, scope.account)),
+        changed: (view) => {
+          const owner = this.localOwner(known)
+          if (owner) this.options.changed(owner.access === 'signed-out' ? forStop(view) : view)
+        },
+        gone: release,
         ...{ log: this.options.log, now: this.now, wait: this.wait },
       })
       known.live = run
@@ -438,6 +671,7 @@ export class TeamTaskRunner {
     }
     if (answer.ok || isUnanswered(answer)) {
       void this.takeBack(known, client).finally(release)
+      if (!current) return fail('unconfirmed')
       if (known.left) return fail('no_access')
       return answer.ok
         ? fail('service', 'The server began another attempt than the one shown')
@@ -463,7 +697,7 @@ export class TeamTaskRunner {
         if (this.closed) return
         if (!client) {
           const scope = await this.options.teams.openProject(teamId, projectId)
-          client = scope && this.clientFor(scope, stored)
+          client = scope?.teamDir === store.teamDir ? this.clientFor(scope, stored) : null
         }
         const stopped = client ? await client.stop() : null
         const answer = stopped?.ok ? await client!.confirmStop(1, false) : stopped
@@ -494,9 +728,26 @@ export class TeamTaskRunner {
   // What is known of runs
   // -------------------------------------------------------------------------------------------
 
+  // Keep earlier members' pending runs alive, but never send them to the current window.
+  // The account can change before the team snapshot and again while the files are read.
+  private localOwner({ stored, store }: Pick<Known, 'stored' | 'store'>): TeamAccount | null {
+    const owner = taskMember(this.options, stored, 'local-stop')
+    if (!owner.ok) return null
+    const { instanceId, accountId: myAccountId } = owner.data
+    const scope = { teamId: stored.teamId, instanceId, myAccountId, projectId: null }
+    return this.options.teams.teamDirs(scope).includes(store.teamDir) ? owner.data : null
+  }
+
+  private visible(run: Pick<Known, 'stored' | 'store'>): boolean {
+    const owner = this.localOwner(run)
+    return !!owner && owner.access !== 'signed-out'
+  }
+
   private async find(runId: string): Promise<Known | null> {
-    const all = await this.load()
+    const dirs = this.options.teams.teamDirs()
+    const all = await this.load(dirs)
     const run = this.known.get(runId) ?? null
+    if (run && !dirs.includes(run.store.teamDir)) return null
     if (!run && !all) throw new Error('It may be among the runs that could not be read')
     return run
   }
@@ -585,6 +836,11 @@ export class TeamTaskRunner {
       return portFailure(error)
     }
   }
+}
+
+// An expired session needs the stop control and its outcome, not the copy or tool questions.
+function forStop(view: TeamTaskRun): TeamTaskRun {
+  return { ...view, run: null, runId: null }
 }
 
 const leaseOf = ({ leaseExpiresAt }: ServerStart) => ({

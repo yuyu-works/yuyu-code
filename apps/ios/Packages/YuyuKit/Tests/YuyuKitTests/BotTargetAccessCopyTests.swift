@@ -287,6 +287,7 @@ import Testing
           struct Unit: Decodable { let value: String? }
           let stringUnit: Unit?
         }
+        let extractionState: String?
         let localizations: [String: Localization]?
       }
       let strings: [String: Entry]
@@ -296,7 +297,14 @@ import Testing
       from: Data(try read("YuyuCode/Resources/Localizable.xcstrings").utf8))
     #expect(catalog.strings[pinnedEn]?.localizations?["zh-Hans"]?.stringUnit?.value == "你新开的对话从这个权限开始。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。")
     #expect(catalog.strings[unpinnedEn]?.localizations?["zh-Hans"]?.stringUnit?.value == "现在跟随各智能体自己的权限模式，选一个就固定成它。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。")
-    #expect(catalog.strings["New chats of your own start at this level. Project work never goes beyond what you granted."] == nil)
+    for retired in [
+      "Direct chats start at this default permission level; dispatched project work stays within Access.",
+      "New chats of your own start at this level. Project work never goes beyond what you granted.",
+    ] {
+      #expect(!settings.contains(retired))
+      #expect(catalog.strings[retired]?.extractionState == "stale")
+      #expect(catalog.strings[retired]?.localizations?["zh-Hans"]?.stringUnit?.value?.isEmpty == false)
+    }
   }
 
   @Test func incompleteRegistrationReceiptsMatchDesktopInEnglishAndChineseAndTolerateBadFields() async throws {

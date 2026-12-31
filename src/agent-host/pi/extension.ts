@@ -15,6 +15,14 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 export const EXTENSION_SINCE = '1.0.0'
 /** A session's MCP servers as JSON, in its process's environment; the extension's only. */
 export const SERVERS_VARIABLE = 'KETTU_MCP_SERVERS'
+/** Set on Pi session resume/rewind so the extension waits briefly for enabled 3rd-party MCP servers. */
+export const MCP_RESUME_WAIT_VARIABLE = 'KETTU_MCP_RESUME_WAIT'
+/** Optional bounded timeout override (ms) for waiting on 3rd-party MCP servers on resume/rewind. */
+export const MCP_RESUME_WAIT_MS_VARIABLE = 'KETTU_MCP_RESUME_WAIT_MS'
+/** Default bounded wait (ms) for enabled 3rd-party MCP servers on Pi session resume/rewind. */
+export const DEFAULT_MCP_RESUME_WAIT_MS = 3_000
+/** Polling interval (ms) while waiting for 3rd-party MCP server tools to register in Pi. */
+export const MCP_RESUME_POLL_MS = 50
 /** 单会话静态模型服务商定义 JSON，扩展加载后立即消费并从环境变量删除。 */
 export const PROVIDERS_VARIABLE = 'KETTU_MODEL_PROVIDERS'
 /** Set for a session whose model scope the extension reports. */
@@ -357,11 +365,97 @@ function sanitizeProviderPayload(payload) {
   }
 }
 
+function parseWaitMs(value) {
+  if (typeof value !== 'string' || value.trim() === '') return ${DEFAULT_MCP_RESUME_WAIT_MS}
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed < 0) return ${DEFAULT_MCP_RESUME_WAIT_MS}
+  return Math.min(10_000, Math.floor(parsed))
+}
+
+function thirdPartyMcpPrefixes(servers) {
+  if (!Array.isArray(servers)) return []
+  const prefixes = new Set()
+  for (const server of servers) {
+    if (!server || typeof server.name !== 'string' || server.name === '') continue
+    if (server.name === ${JSON.stringify(SERVICE_NAME)}) continue
+    if (server.config && typeof server.config === 'object' && server.config.enabled === false) {
+      continue
+    }
+    prefixes.add('mcp__' + server.name.replace(/[^A-Za-z0-9_]/g, '_') + '__')
+  }
+  return [...prefixes]
+}
+
+function hasPriorSessionHistory(ctx) {
+  const manager = ctx?.sessionManager
+  if (!manager || typeof manager !== 'object') return false
+  let entries = null
+  try {
+    if (typeof manager.getBranch === 'function') entries = manager.getBranch()
+    else if (typeof manager.getEntries === 'function') entries = manager.getEntries()
+  } catch {
+    return false
+  }
+  if (!Array.isArray(entries) || entries.length === 0) return false
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue
+    if (entry.type === 'branch_summary' || entry.type === 'compaction') return true
+    if (entry.type === 'message') {
+      const role = entry.message?.role
+      if (role === 'assistant' || role === 'toolResult') return true
+    }
+  }
+  return false
+}
+
+function allThirdPartyMcpReady(pi, prefixes) {
+  const rawTools =
+    typeof pi.getAllTools === 'function'
+      ? pi.getAllTools()
+      : typeof pi.getActiveTools === 'function'
+        ? pi.getActiveTools()
+        : null
+  if (!Array.isArray(rawTools)) return true
+  const names = rawTools
+    .map((tool) => (typeof tool === 'string' ? tool : tool?.name))
+    .filter((name) => typeof name === 'string')
+  return prefixes.every((prefix) => names.some((name) => name.startsWith(prefix)))
+}
+
+async function waitForThirdPartyMcp(pi, prefixes, maxWaitMs, signal) {
+  if (prefixes.length === 0 || maxWaitMs <= 0 || signal?.aborted) return
+  if (allThirdPartyMcpReady(pi, prefixes)) return
+  const deadline = Date.now() + maxWaitMs
+  while (!signal?.aborted) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return
+    const delay = Math.min(${MCP_RESUME_POLL_MS}, remaining)
+    await new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, delay)
+      timer.unref?.()
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    })
+    if (allThirdPartyMcpReady(pi, prefixes)) return
+  }
+}
+
 export default function kettu(pi) {
   const env = process.env
   const skillRootsFile = env.${SKILL_ROOTS_FILE_VARIABLE}
+  const mcpResumeWait = env.${MCP_RESUME_WAIT_VARIABLE} === '1'
   const held = globalThis[HELD] ?? {
     servers: parse(env.${SERVERS_VARIABLE}),
+    mcpResumeWait,
+    mcpWaitPending: mcpResumeWait,
+    mcpResumeWaitMs: parseWaitMs(env.${MCP_RESUME_WAIT_MS_VARIABLE}),
+    mcpFirstTurnChecked: false,
     providers: parse(env.${PROVIDERS_VARIABLE}),
     skillPaths: readSkillPaths(skillRootsFile),
     scope: env.${SCOPE_VARIABLE} === '1',
@@ -384,6 +478,8 @@ export default function kettu(pi) {
   }
   globalThis[HELD] = held
   delete env.${SERVERS_VARIABLE}
+  delete env.${MCP_RESUME_WAIT_VARIABLE}
+  delete env.${MCP_RESUME_WAIT_MS_VARIABLE}
   delete env.${PROVIDERS_VARIABLE}
   delete env.${SKILL_ROOTS_FILE_VARIABLE}
   delete env.${SCOPE_VARIABLE}
@@ -661,6 +757,7 @@ export default function kettu(pi) {
               throw new Error('Tree navigation is unavailable in this Pi version')
             }
             const res = await ctx.navigateTree(targetId, { summarize: false })
+            if (!res?.cancelled) held.mcpWaitPending = true
             if (typeof ctx?.ui?.setStatus === 'function') {
               ctx.ui.setStatus(
                 ${JSON.stringify(NAVIGATE_STATUS)},
@@ -711,13 +808,48 @@ export default function kettu(pi) {
     })
   }
   if (typeof pi.registerMcpServer !== 'function') return
+  const registered = []
   for (const server of held.servers) {
     try {
       pi.registerMcpServer(server.name, server.config)
+      registered.push(server)
     } catch (error) {
       // Pi does not start with an extension that throws; the session goes on without the server.
       console.error('Kettu could not add the MCP server ' + server.name + ': ' + error)
     }
+  }
+  const thirdPartyPrefixes = thirdPartyMcpPrefixes(registered)
+  if (thirdPartyPrefixes.length > 0 && typeof pi.on === 'function') {
+    pi.on('session_start', (event) => {
+      if (event?.reason === 'resume' || event?.reason === 'fork') {
+        held.mcpWaitPending = true
+      }
+    })
+    pi.on('session_tree', () => {
+      held.mcpWaitPending = true
+    })
+    pi.on('before_agent_start', async (event, ctx) => {
+      const shouldWait =
+        held.mcpWaitPending === true || (!held.mcpFirstTurnChecked && hasPriorSessionHistory(ctx))
+      held.mcpFirstTurnChecked = true
+      held.mcpWaitPending = false
+      if (!shouldWait || typeof event?.prompt !== 'string') return undefined
+      // A resource-only server may never expose a tool. Only delay a turn naming one.
+      const names = event.prompt.match(/mcp__[A-Za-z0-9_]+/g)
+      if (!names) return undefined
+      const requested = thirdPartyPrefixes.filter((prefix) =>
+        names.some((name) => name.startsWith(prefix) && name.length > prefix.length),
+      )
+      try {
+        await waitForThirdPartyMcp(
+          pi,
+          requested,
+          held.mcpResumeWaitMs,
+          event?.signal ?? ctx?.signal,
+        )
+      } catch {}
+      return undefined
+    })
   }
 }
 `

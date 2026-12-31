@@ -213,7 +213,7 @@ test('only retry reads a broken workflow, and a later list wins over its reply',
   const kit = await import('@yuyu/kit');
   const copy = await import('../main/ets/yuyu/YuyuWorkflowText.ts');
   const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', {
-    ...kit, ...copy, ...load('theme/WorkflowStrings.ets', kit),
+    ...kit, ...copy, ...load('theme/Strings.ets'), ...load('theme/WorkflowStrings.ets', kit),
   });
   const opened = [];
   const page = Object.assign(new WorkflowLibraryPage.struct(), {

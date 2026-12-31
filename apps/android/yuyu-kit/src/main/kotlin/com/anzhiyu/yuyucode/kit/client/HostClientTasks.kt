@@ -370,6 +370,20 @@ suspend fun HostClient.approveWorkflow(workflowId: String, hash: String): Workfl
         put("hash", hash)
     })
 
+/** Keeps the user's own file over the waiting version identified by [hash]. */
+suspend fun HostClient.keepMyWorkflow(workflowId: String, hash: String): WorkflowEntry =
+    call("workflows.keepMine", buildJsonObject {
+        put("workflowId", workflowId)
+        put("hash", hash)
+    })
+
+/** Restores the backup copy kept when adopting a new version replaced the user's edits. */
+suspend fun HostClient.undoWorkflowApprove(workflowId: String, copyId: String): WorkflowEntry =
+    call("workflows.undoApprove", buildJsonObject {
+        put("workflowId", workflowId)
+        put("copyId", copyId)
+    })
+
 suspend fun HostClient.removeWorkflow(workflowId: String) {
     send("workflows.remove", buildJsonObject { put("workflowId", workflowId) })
 }

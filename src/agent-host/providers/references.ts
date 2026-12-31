@@ -5,13 +5,16 @@
 import type { ProviderMoved } from '@shared/agent-providers'
 import { pluginProvider } from '@shared/plugin-additions'
 import type { ModelProvider } from '@shared/providers'
+import type { SessionRecord } from '../storage'
 
 export interface ProviderReferencesDeps {
   providers(): ModelProvider[]
   /** Whether the saved list was read in full, so that a provider not in it is really gone. */
   listComplete(): boolean
-  /** Told when no agent refers to a provider that is not in the list. */
+  /** Told when neither agents nor saved sessions refer to an unlisted provider. */
   trustList(): void
+  /** A partial session index cannot rule out a saved binding. */
+  sessionRecords(): Iterable<Pick<SessionRecord, 'provider'>> | null
   /** What any agent uses, also one that is not there now. */
   allBound(): readonly string[]
   /** Takes a provider away from every agent. */
@@ -74,8 +77,16 @@ export class ProviderReferences {
     const missing = new Set(
       this.deps.allBound().filter((id) => !listed.has(id) && pluginProvider(id) === null),
     )
-    if (missing.size === 0) this.deps.trustList()
-    if (!this.deps.listComplete()) return
+    if (!this.deps.listComplete()) {
+      if (missing.size > 0) return
+      const sessions = this.deps.sessionRecords()
+      if (!sessions) return
+      for (const { provider } of sessions) {
+        if (provider && !listed.has(provider.providerId)) return
+      }
+      this.deps.trustList()
+      return
+    }
     for (const id of missing) await this.deps.unbind(id)
   }
 }

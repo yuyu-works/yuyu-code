@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.tasks
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.TaskRef
@@ -37,18 +38,29 @@ interface TaskScreenStateBackend {
     fun writeTaskViewModes(modes: Map<String, String>)
 }
 
+/** What is typed and picked for a step that waits, until its answer went. */
+internal data class TaskStepDraft(val text: String = "", val outcome: String? = null)
+
 /** Builds a host-scoped unique key for persisting per-task UI state across computers. */
 internal fun taskStateKey(ref: TaskRef): String = "${ref.hostId}/${ref.taskId}"
 
 /** Keep the chosen ID when a session disappears. Only an explicit pick can change it. */
-internal class TaskCommentTarget(initialId: String) {
-    var sessionId by mutableStateOf(initialId)
+internal class TaskCommentTarget(private val initialId: String) {
+    private var choice by mutableStateOf<String?>(null)
+    val hasChoice get() = choice != null
+    var sessionId: String
+        get() = choice ?: initialId
+        set(value) { choice = value }
 
+    /** The sheet supplies eligible sessions in preferred order. */
     fun resolve(sessions: List<SessionSummary>): SessionSummary? =
-        sessions.firstOrNull { it.id == sessionId && it.archivedAt == null }
+        sessions.firstOrNull { it.archivedAt == null && (!hasChoice || it.id == sessionId) }
 
+    /** The live list is unfiltered. Check the displayed destination without picking a new one. */
     fun canSend(shown: SessionSummary, sessions: List<SessionSummary>): Boolean =
-        shown.id == sessionId && resolve(sessions)?.projectPath == shown.projectPath
+        (!hasChoice || shown.id == sessionId) && sessions.any {
+            it.id == shown.id && it.archivedAt == null && it.projectPath == shown.projectPath
+        }
 }
 
 /**
@@ -67,6 +79,8 @@ class TaskScreenStateStore(
     private val lock = Any()
     private val inMemoryStates = LinkedHashMap<String, TaskUiState>()
     private val commentTargets = LinkedHashMap<Pair<String, String>, TaskCommentTarget>()
+    /** Read while drawing, so every page that shows one follows it. Only what is typed or picked is kept. */
+    private val stepDrafts = mutableStateMapOf<Pair<TaskRef, String>, TaskStepDraft>()
     private val persistedViewModes = LinkedHashMap<String, TaskViewMode>()
     private var defaultViewMode: TaskViewMode = TaskViewMode.fromRaw(backend.readDefaultViewMode())
         ?: TaskViewMode.Timeline
@@ -110,13 +124,25 @@ class TaskScreenStateStore(
         inMemoryStates[taskStateKey(ref)]
     }
 
-    /** The first eligible session is a default only on the first visit to a document. */
+    /** Keep explicit choices across visits. Merely viewing the comments does not select a session. */
     internal fun commentTarget(hostId: String, documentId: String, firstId: String): TaskCommentTarget = synchronized(lock) {
         val key = hostId to documentId
-        val target = commentTargets.remove(key) ?: TaskCommentTarget(firstId)
+        val target = commentTargets.remove(key)?.takeIf { it.hasChoice } ?: TaskCommentTarget(firstId)
         commentTargets[key] = target
         if (commentTargets.size > maxInMemoryStates) commentTargets.remove(commentTargets.keys.first())
         target
+    }
+
+    /** What goes with the answer to [need], named as [taskNeedKey] does, on whichever page it is answered. */
+    internal fun stepDraft(ref: TaskRef, need: String): TaskStepDraft = stepDrafts[ref to need] ?: TaskStepDraft()
+
+    internal fun writeStepDraft(ref: TaskRef, need: String, draft: TaskStepDraft) {
+        if (draft == TaskStepDraft()) stepDrafts.remove(ref to need) else stepDrafts[ref to need] = draft
+    }
+
+    /** The answer went with [sent]. What was changed since then stays. */
+    internal fun stepDraftSent(ref: TaskRef, need: String, sent: TaskStepDraft) {
+        if (stepDrafts[ref to need] == sent) stepDrafts.remove(ref to need)
     }
 
     /** Records where the page of [ref] was left. */
@@ -138,6 +164,7 @@ class TaskScreenStateStore(
     /** Removes all in-memory and persisted state for a deleted or missing task. */
     fun removeTask(ref: TaskRef) = synchronized(lock) {
         val key = taskStateKey(ref)
+        for (draftKey in stepDrafts.keys.filter { it.first == ref }) stepDrafts.remove(draftKey)
         inMemoryStates.remove(key)
         if (persistedViewModes.remove(key) != null) {
             backend.writeTaskViewModes(persistedViewModes.mapValues { it.value.rawValue })
@@ -162,6 +189,9 @@ class TaskScreenStateStore(
     /** Reconciles cached task views for [hostId] against an authoritative `tasks.list` snapshot. */
     fun reconcileHostTasks(hostId: String, liveTasks: Map<String, TaskSummary>) = synchronized(lock) {
         val prefix = "$hostId/"
+        for (draftKey in stepDrafts.keys.filter { it.first.hostId == hostId && it.first.taskId !in liveTasks }) {
+            stepDrafts.remove(draftKey)
+        }
         val missingKeys = ArrayList<String>()
         for ((key, state) in inMemoryStates) {
             if (!key.startsWith(prefix)) continue
@@ -193,6 +223,7 @@ class TaskScreenStateStore(
     /** Clears only in-memory state for a host (e.g. temporarily hidden after an account switch). */
     fun clearInMemoryForHost(hostId: String) = synchronized(lock) {
         val prefix = "$hostId/"
+        for (draftKey in stepDrafts.keys.filter { it.first.hostId == hostId }) stepDrafts.remove(draftKey)
         commentTargets.keys.removeAll { it.first == hostId }
         inMemoryStates.keys.removeAll { it.startsWith(prefix) }
     }
@@ -200,6 +231,7 @@ class TaskScreenStateStore(
     /** Permanently removes all in-memory and persisted state belonging to a removed host. */
     fun removeHost(hostId: String) = synchronized(lock) {
         val prefix = "$hostId/"
+        for (draftKey in stepDrafts.keys.filter { it.first.hostId == hostId }) stepDrafts.remove(draftKey)
         commentTargets.keys.removeAll { it.first == hostId }
         inMemoryStates.keys.removeAll { it.startsWith(prefix) }
         val removedPersisted = persistedViewModes.keys.removeAll { it.startsWith(prefix) }

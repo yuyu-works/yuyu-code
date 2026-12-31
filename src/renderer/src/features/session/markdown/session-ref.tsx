@@ -9,6 +9,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { workerOfSummary } from '@shared/bot-worker'
 import { isBotRequestWaitingLimit } from '@shared/bots'
 import { toClientHostId } from '@shared/bot-session-mentions'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
@@ -29,12 +30,12 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { hasUsableBotSession } from '@renderer/features/bots/bot-tasks'
 import { CopyButton } from '@renderer/features/git/copy-button'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
-import { useModelName } from '@renderer/features/sidebar/use-model-name'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { copyWithToast } from '@renderer/lib/clipboard'
 import { basename } from '@renderer/lib/format'
@@ -305,10 +306,12 @@ function RefCard({
         ? t('sidebar:project.noProject')
         : basename(hostPath(session!.projectPath)))
   const { providers } = useHostModelProviders(hostId)
-  const sessionModel = useModelName(session)
+  const line = useModelLine()
   const agentId = session?.agentId ?? request!.agentId
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId)[agentId])
-  const model = formatBotModelDisplay(sessionModel ?? request?.model, providers, options)
+  const sessionModel = session && workerOfSummary(session).model
+  const requestedModel = request?.agentId === agentId ? request.model : null
+  const model = formatBotModelDisplay(sessionModel ?? requestedModel, providers, options, line)
   return (
     <div className="grid gap-1.5">
       <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -317,7 +320,7 @@ function RefCard({
             <Mark mark={mark} />
           </span>
         )}
-        <span className="truncate">
+        <span className={cn('truncate', mark === 'waiting' && 'text-attention')}>
           {[state, archived && t('threadRef.archived'), offline && t('threadRef.offline')]
             .filter(Boolean)
             .join(' · ')}

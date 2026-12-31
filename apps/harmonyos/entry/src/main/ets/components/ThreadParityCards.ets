@@ -111,6 +111,7 @@ export struct TurnFooter {
             .fontColor(this.justCopied ? this.palette.ok : this.palette.threadMuted);
         }
         .height(26)
+          .responseRegion({ x: 0, y: -11, width: '100%', height: 48 })
         .padding({ left: 7, right: 8 })
         .borderRadius(8)
         .stateStyles({
@@ -133,6 +134,7 @@ export struct TurnFooter {
             .fontColor(this.palette.threadMuted);
         }
         .height(26)
+          .responseRegion({ x: 0, y: -11, width: '100%', height: 48 })
         .padding({ left: 7, right: 8 })
         .borderRadius(8)
         .opacity(this.online ? 1 : 0.45)

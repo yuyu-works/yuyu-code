@@ -70,8 +70,11 @@ final class LiveActivities {
   private var soundGate = LiveActivitySoundGate()
   /// True once the app has written its final background handover state and yielded writes to APNs.
   private var backgroundHandoverActive = false
-  /// Serializes local sync, feedback, and end operations so App Group writes and ActivityKit never race.
+  /// Serializes local sync, feedback, dismissal, and end operations so App Group writes and
+  /// ActivityKit calls never race.
   private var syncTask: Task<Void, Never>?
+  /// Generation and dismissal tombstone guard so in-flight syncs cannot resurrect dismissed cards.
+  private var syncGate = LiveActivitySyncGate()
   /// Wakes reconciliation when the earliest future `staleDate` passes.
   private var expiryTask: Task<Void, Never>?
   /// Flushes trailing-edge throttled local `running` updates once the cooldown elapses.
@@ -144,12 +147,14 @@ final class LiveActivities {
   /// Immediately ends all Live Activities and records an optional terminal `dismissKey` in the
   /// App Group snapshot so subsequent sync cycles do not re-open the dismissed card.
   func dismissCurrent(dismissKey: String?, ifAnswering notice: PushNotice? = nil) async {
-    let task = Task { @MainActor in
+    if notice == nil { syncGate.invalidateForDismiss() }
+    let dismissed = await enqueueAndWait {
       if let notice {
         let active = Waiting.activities
         guard active.count == 1, let target = active.first, self.feedbackTarget?.notice == notice,
           self.feedbackTarget?.id == target.id, self.feedbackTarget?.sealed == target.content.state.sealed
-        else { return }
+        else { return false }
+        self.syncGate.invalidateForDismiss()
       }
       self.feedbackTarget = nil
       self.lastApplied = nil
@@ -170,10 +175,9 @@ final class LiveActivities {
         try? file.write(snapshot)
       }
       await Self.end { _ in true }
-      self.changed()
+      return true
     }
-    enqueue { await task.value }
-    await task.value
+    if dismissed { changed() }
   }
 
   /// Immediately updates the active Live Activity to a brief status or confirmation state (`.feedback`)
@@ -189,93 +193,95 @@ final class LiveActivities {
     pill: String? = nil,
     showsRemainingSubnote: Bool = true
   ) async -> Int {
-    guard let folder = AppGroup.container else { return 0 }
-    let active = Waiting.activities
-    guard let target = active.last else { return 0 }
+    await enqueueAndWait {
+      guard let folder = AppGroup.container else { return 0 }
+      let active = Waiting.activities
+      guard let target = active.last else { return 0 }
 
-    let file = AppGroupFile.liveActivity(in: folder)
-    var snapshot = file.read() ?? LocalActivitySnapshot()
-    let opener = PushOpener.sharedForLiveActivity()
+      let file = AppGroupFile.liveActivity(in: folder)
+      var snapshot = file.read() ?? LocalActivitySnapshot()
+      let opener = PushOpener.sharedForLiveActivity()
 
-    // Inspect current displayed request to carry forward the waiting count across sending and
-    // settled states, while taking the body only from the answered request itself.
-    let previousShown = Self.inspectShown(activity: target, snapshot: snapshot, opener: opener)
-    let signingHostId = notice.host
-    let hostName = notice.hostName
-    if previousShown.kind == .feedback {
-      guard knownPreviousCount != nil, feedbackTarget?.notice == notice, feedbackTarget?.id == target.id,
-        feedbackTarget?.sealed == target.content.state.sealed
-      else { return 0 }
-    } else {
-      guard previousShown.kind == .requests, previousShown.host == signingHostId,
-        let session = notice.sessionId, previousShown.sessionId == session,
-        let request = notice.requestId, previousShown.facts.requestId == request,
-        previousShown.answer?.requestText == notice.requestText
-      else { return 0 }
-    }
-    let feedback = LiveActivityFeedback(
-      requestText: requestText,
-      knownPreviousCount: knownPreviousCount,
-      previousShown: previousShown)
-    let hostKey: String =
-      if let localHost = LocalActivitySnapshot.parseAttributesHostId(target.attributes.sealed) {
-        localHost
-      } else if let marker = LocalActivitySnapshot.parseStateMarker(target.content.state.sealed) {
-        marker.hostId
+      // Inspect current displayed request to carry forward the waiting count across sending and
+      // settled states, while taking the body only from the answered request itself.
+      let previousShown = Self.inspectShown(activity: target, snapshot: snapshot, opener: opener)
+      let signingHostId = notice.host
+      let hostName = notice.hostName
+      if previousShown.kind == .feedback {
+        guard knownPreviousCount != nil, self.feedbackTarget?.notice == notice, self.feedbackTarget?.id == target.id,
+          self.feedbackTarget?.sealed == target.content.state.sealed
+        else { return 0 }
       } else {
-        signingHostId
+        guard previousShown.kind == .requests, previousShown.host == signingHostId,
+          let session = notice.sessionId, previousShown.sessionId == session,
+          let request = notice.requestId, previousShown.facts.requestId == request,
+          previousShown.answer?.requestText == notice.requestText
+        else { return 0 }
       }
-    let platform =
-      snapshot.entries[hostKey]?.platform
-      ?? AppGroupFile.pushHosts(in: folder).read()?.host(signingHostId)?.platform
+      let feedback = LiveActivityFeedback(
+        requestText: requestText,
+        knownPreviousCount: knownPreviousCount,
+        previousShown: previousShown)
+      let hostKey: String =
+        if let localHost = LocalActivitySnapshot.parseAttributesHostId(target.attributes.sealed) {
+          localHost
+        } else if let marker = LocalActivitySnapshot.parseStateMarker(target.content.state.sealed) {
+          marker.hostId
+        } else {
+          signingHostId
+        }
+      let platform =
+        snapshot.entries[hostKey]?.platform
+        ?? AppGroupFile.pushHosts(in: folder).read()?.host(signingHostId)?.platform
 
-    let nowMs = Date.now.timeIntervalSince1970 * 1000
-    var payload: [String: JSONValue] = [
-      "v": 1,
-      "host": .string(signingHostId),
-      "hostName": .string(hostName),
-      "at": .double(nowMs),
-      "tag": "local-feedback",
-      "kind": "feedback",
-      "tone": .string(tone),
-      "title": .string(heading),
-      "feedbackRemaining": .int(feedback.remaining),
-    ]
-    if let pill, !pill.isEmpty {
-      payload["feedbackPill"] = .string(pill)
-    }
-    if showsRemainingSubnote {
-      let subnote =
-        feedback.remaining > 0
-        ? String(localized: "\(feedback.remaining) more waiting…")
-        : String(localized: "Dismissing…")
-      payload["feedbackSubnote"] = .string(subnote)
-    }
-    if let bodyText = feedback.bodyText {
-      payload["body"] = .string(bodyText)
-    }
-    if let actionKind = previousShown.facts.actionKind {
-      payload["actionKind"] = .string(actionKind)
-    }
-    if let agentId {
-      payload["agentId"] = .string(agentId)
-    }
+      let nowMs = Date.now.timeIntervalSince1970 * 1000
+      var payload: [String: JSONValue] = [
+        "v": 1,
+        "host": .string(signingHostId),
+        "hostName": .string(hostName),
+        "at": .double(nowMs),
+        "tag": "local-feedback",
+        "kind": "feedback",
+        "tone": .string(tone),
+        "title": .string(heading),
+        "feedbackRemaining": .int(feedback.remaining),
+      ]
+      if let pill, !pill.isEmpty {
+        payload["feedbackPill"] = .string(pill)
+      }
+      if showsRemainingSubnote {
+        let subnote =
+          feedback.remaining > 0
+          ? String(localized: "\(feedback.remaining) more waiting…")
+          : String(localized: "Dismissing…")
+        payload["feedbackSubnote"] = .string(subnote)
+      }
+      if let bodyText = feedback.bodyText {
+        payload["body"] = .string(bodyText)
+      }
+      if let actionKind = previousShown.facts.actionKind {
+        payload["actionKind"] = .string(actionKind)
+      }
+      if let agentId {
+        payload["agentId"] = .string(agentId)
+      }
 
-    let token = String(UUID().uuidString.prefix(8)).lowercased()
-    let activeToken = LocalActivitySnapshot.parseStateMarker(target.content.state.sealed)?.token
-    let entry = LocalActivityEntry(
-      token: token, appHostId: hostKey, platform: platform, payload: .object(payload))
-    snapshot.set(entry, for: hostKey, preservingToken: activeToken)
-    try? file.write(snapshot)
+      let token = String(UUID().uuidString.prefix(8)).lowercased()
+      let activeToken = LocalActivitySnapshot.parseStateMarker(target.content.state.sealed)?.token
+      let entry = LocalActivityEntry(
+        token: token, appHostId: hostKey, platform: platform, payload: .object(payload))
+      snapshot.set(entry, for: hostKey, preservingToken: activeToken)
+      try? file.write(snapshot)
 
-    let state = WaitingRequestsAttributes.ContentState(
-      sealed: LocalActivitySnapshot.stateMarker(hostId: hostKey, token: token))
-    let content = ActivityContent(
-      state: state, staleDate: Date.now.addingTimeInterval(30), relevanceScore: 100)
-    feedbackTarget = (target.id, state.sealed, notice)
-    await Self.update(id: target.id, content: content)
-    lastApplied = nil
-    return feedback.previousCount
+      let state = WaitingRequestsAttributes.ContentState(
+        sealed: LocalActivitySnapshot.stateMarker(hostId: hostKey, token: token))
+      let content = ActivityContent(
+        state: state, staleDate: Date.now.addingTimeInterval(30), relevanceScore: 100)
+      self.feedbackTarget = (target.id, state.sealed, notice)
+      await Self.update(id: target.id, content: content)
+      self.lastApplied = nil
+      return feedback.previousCount
+    }
   }
 
   /// Immediately sweeps any active Live Activities that are unowned, expired, or carry empty /
@@ -320,37 +326,42 @@ final class LiveActivities {
   }
 
   /// Ends an active waiting Live Activity when a background withdrawal clears its request(s).
+  /// Queries ActivityKit and App Group files directly so cold background wakes work without warm state.
   func endWaitingActivityIfWithdrawn(hostId: String, sessionId: String?) async -> Bool {
-    #if DEBUG
-      if SystemGallery.isOn { return false }
-    #endif
-    let opener = PushOpener.sharedForLiveActivity()
-    let hosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
-    let snapshot = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
-    var idsToEnd: Set<String> = []
-    for activity in Waiting.activities {
-      let descriptor = LiveActivityDescriptor(
-        id: activity.id,
-        owner: Self.owner(of: activity, opener: opener, hosts: hosts),
-        stateSealed: activity.content.state.sealed,
-        staleDate: activity.content.staleDate)
-      if LiveActivityReconciler.shouldEndOnWithdraw(
-        descriptor: descriptor, hostId: hostId, sessionId: sessionId, snapshot: snapshot, opener: opener)
-      {
-        idsToEnd.insert(activity.id)
+    await enqueueAndWait {
+      #if DEBUG
+        if SystemGallery.isOn { return false }
+      #endif
+      let opener = PushOpener.sharedForLiveActivity()
+      let hosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
+      let snapshot = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
+      var idsToEnd: Set<String> = []
+      for activity in Waiting.activities {
+        let descriptor = LiveActivityDescriptor(
+          id: activity.id,
+          owner: Self.owner(of: activity, opener: opener, hosts: hosts),
+          stateSealed: activity.content.state.sealed,
+          staleDate: activity.content.staleDate)
+        if LiveActivityReconciler.shouldEndOnWithdraw(
+          descriptor: descriptor, hostId: hostId, sessionId: sessionId, snapshot: snapshot, opener: opener)
+        {
+          idsToEnd.insert(activity.id)
+        }
       }
+      guard !idsToEnd.isEmpty else { return false }
+      self.syncGate.invalidateForDismiss()
+      let ending = idsToEnd
+      await Self.end { ending.contains($0.id) }
+      if self.lastApplied?.hostId == hostId { self.lastApplied = nil }
+      if self.authoritativeHostId == hostId { self.authoritativeHostId = nil }
+      self.pruneLocalEntries(hostIds: [hostId])
+      return true
     }
-    guard !idsToEnd.isEmpty else { return false }
-    let ending = idsToEnd
-    await Self.end { ending.contains($0.id) }
-    if lastApplied?.hostId == hostId { lastApplied = nil }
-    if authoritativeHostId == hostId { authoritativeHostId = nil }
-    pruneLocalEntries(hostIds: [hostId])
-    return true
   }
 
   /// Immediately ends all Live Activities, then clears local snapshots.
   func endAll() {
+    syncGate.invalidateForDismiss()
     enqueue {
       self.lastApplied = nil
       self.authoritativeHostId = nil
@@ -373,9 +384,11 @@ final class LiveActivities {
     enabled: Bool,
     force: Bool = false
   ) {
+    let generation = syncGate.beginSync()
     enqueue {
       await self.applyGlobalSync(
-        draft: draft, liveHostIds: liveHostIds, activeHostIds: activeHostIds, enabled: enabled, force: force)
+        draft: draft, liveHostIds: liveHostIds, activeHostIds: activeHostIds, enabled: enabled, force: force,
+        generation: generation)
     }
   }
 
@@ -391,6 +404,16 @@ final class LiveActivities {
       guard self != nil, !Task.isCancelled else { return }
       await work()
     }
+  }
+
+  private func enqueueAndWait<T: Sendable>(_ work: @escaping @MainActor () async -> T) async -> T {
+    let previous = syncTask
+    let task = Task<T, Never> { @MainActor in
+      _ = await previous?.value
+      return await work()
+    }
+    syncTask = Task { _ = await task.value }
+    return await task.value
   }
 
   private func handleExternalActivity(_ activity: Waiting) {
@@ -432,15 +455,17 @@ final class LiveActivities {
   }
 
   private func applyGlobalSync(
-    draft: LocalActivityDraft?,
+    draft rawDraft: LocalActivityDraft?,
     liveHostIds: Set<String>,
     activeHostIds: Set<String>,
     enabled: Bool,
-    force: Bool
+    force: Bool,
+    generation: UInt64
   ) async {
     #if DEBUG
       if SystemGallery.isOn { return }
     #endif
+    guard syncGate.isCurrent(generation) else { return }
     // After handing off to APNs during background transition, avoid fighting APNs with stale local writes.
     if backgroundHandoverActive && !force && UIApplication.shared.applicationState == .background {
       return
@@ -450,6 +475,12 @@ final class LiveActivities {
     let file = AppGroup.container.map { AppGroupFile.liveActivity(in: $0) }
     var snapshot = file?.read() ?? LocalActivitySnapshot()
     snapshot.pruneDismissed(now: now)
+    let draft: LocalActivityDraft? =
+      if let rawDraft, syncGate.shouldSuppressDraft(dismissKey: rawDraft.dismissKey, snapshot: snapshot, now: now) {
+        nil
+      } else {
+        rawDraft
+      }
     let opener = PushOpener.sharedForLiveActivity()
     let hosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
 
@@ -484,6 +515,7 @@ final class LiveActivities {
         let ending = plan.idsToEnd
         await Self.end { ending.contains($0.id) }
       }
+      guard syncGate.isCurrent(generation) else { return }
       if !plan.snapshotHostIdsToPrune.isEmpty, let file {
         var cleared = snapshot
         cleared.entries.removeAll()
@@ -504,6 +536,7 @@ final class LiveActivities {
       let ending = plan.idsToEnd
       await Self.end { ending.contains($0.id) }
     }
+    guard syncGate.isCurrent(generation) else { return }
 
     if let draft {
       let hostId = draft.appHostId
@@ -608,6 +641,7 @@ final class LiveActivities {
                 alertConfiguration = nil
               }
               await Self.update(id: primary.id, content: content, alertConfiguration: alertConfiguration)
+              guard syncGate.isCurrent(generation) else { return }
               lastApplied = AppliedState(
                 hostId: hostId, fingerprint: draft.fingerprint,
                 urgentFingerprint: draft.urgentFingerprint, appliedAt: now)

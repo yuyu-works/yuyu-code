@@ -2,6 +2,7 @@
 // ported 1:1 from Kettu for iOS TaskFlowLayout.swift & TaskFlowchart.swift (TaskStepFacts).
 // Pure ArkTS-strict TypeScript with zero Node/DOM globals.
 
+import { estimatedOverviewTextWidth } from './OverviewFlowSummaryLayout';
 import {
   isWorkflowBackArrow,
   workflowStepIndex,
@@ -29,11 +30,12 @@ export const TASK_FLOW_BACK_LABEL_SPACING: number = 4;
 
 const COL_GAP: number = 16;
 const LANE_GAP: number = 14;
-const LABEL_ROOM: number = TASK_FLOW_BACK_LABEL_GAP + TASK_FLOW_BACK_LABEL_WIDTH;
 const SLOT_GAP: number = 14;
 
 /** The sizes that differ between charts. */
 export interface TaskFlowMetrics {
+  columnGap?: number;
+  sideLabelWidth?: number;
   /** A step alone in its row, one of several side by side, and an end beside another. */
   wide: number;
   narrow: number;
@@ -146,6 +148,7 @@ export interface TaskFlowRect {
 }
 
 export interface TaskFlowEdge {
+  sideLabelWidth?: number;
   id: string;
   from: string;
   outcomes: string[];
@@ -170,22 +173,23 @@ export function taskFlowEdgeLabelRect(edge: TaskFlowEdge): TaskFlowRect {
     const tall = taskFlowBackLabelHeight(edge.labelLines ?? 1);
     return { x: edge.label.x - edge.laneLabel / 2, y: edge.label.y - tall / 2, width: edge.laneLabel, height: tall };
   }
+  const width = edge.sideLabelWidth ?? TASK_FLOW_BACK_LABEL_WIDTH;
   if (!edge.back) {
     return {
-      x: edge.label.x - TASK_FLOW_BACK_LABEL_WIDTH / 2,
+      x: edge.label.x - width / 2,
       y: edge.label.y - 9,
-      width: TASK_FLOW_BACK_LABEL_WIDTH,
+      width: width,
       height: 18,
     };
   }
   const height = taskFlowBackLabelHeight(edge.labelLines ?? 1);
   const x = edge.rightLane
     ? edge.label.x + TASK_FLOW_BACK_LABEL_GAP
-    : edge.label.x - TASK_FLOW_BACK_LABEL_GAP - TASK_FLOW_BACK_LABEL_WIDTH;
+    : edge.label.x - TASK_FLOW_BACK_LABEL_GAP - width;
   return {
     x,
     y: edge.label.y - height / 2,
-    width: TASK_FLOW_BACK_LABEL_WIDTH,
+    width: width,
     height,
   };
 }
@@ -420,11 +424,42 @@ export function workflowPlaces(workflow: WorkflowDefinition): WorkflowStep[][] {
   return places;
 }
 
+export type TaskFlowLabel = (from: string, outcomes: string[], back: boolean) => string;
+
+/** Use the full-size layout when it fits, otherwise keep three parallel columns legible on phones. */
+export function adaptiveTaskFlowMetrics(
+  availableWidth: number, workflow: WorkflowDefinition, edgeLabel?: TaskFlowLabel,
+): TaskFlowMetrics {
+  const standard = computeTaskFlowLayout(workflow, (): number => 40, TASK_FLOW_METRICS, edgeLabel);
+  if (standard.width <= availableWidth) return TASK_FLOW_METRICS;
+  const tablet = availableWidth >= 460;
+  let columns = 1;
+  for (const place of workflowPlaces(workflow)) columns = Math.max(columns, place.length);
+  const side = standard.edges.some((e: TaskFlowEdge): boolean => e.back) ? (tablet ? 150 : 140) : 28;
+  const columnGap = tablet ? 12 : 8;
+  const space = Math.floor((availableWidth - side - (columns - 1) * columnGap) / columns);
+  const narrow = Math.min(TASK_FLOW_NARROW, Math.max(104, space));
+  const wide = Math.min(TASK_FLOW_WIDE, Math.max(152, narrow + 44));
+  return {
+    wide, narrow, columnGap, sideLabelWidth: 96, endWidth: narrow, rowGap: tablet ? 20 : 18,
+    endGap: 18, busGap: tablet ? 36 : 32, endSize: TASK_FLOW_END_SIZE, endFoot: 20,
+    laneStart: tablet ? 14 : 12, backOut: tablet ? 18 : 14, backIn: tablet ? 18 : 14,
+    backLines: 1, laneLabel: 0, outRoom: 88, left: tablet ? 14 : 10, top: 10, pad: tablet ? 10 : 8,
+  };
+}
+
 export function computeTaskFlowLayout(
   workflow: WorkflowDefinition,
   heightForStep: (stepId: string) => number,
   metrics: TaskFlowMetrics = TASK_FLOW_METRICS,
+  edgeLabel?: TaskFlowLabel,
 ): TaskFlowLayoutResult {
+  const colGap = metrics.columnGap ?? COL_GAP;
+  const labelWidth = (from: string, names: string[], back: boolean): number => {
+    const cap = metrics.sideLabelWidth ?? TASK_FLOW_BACK_LABEL_WIDTH;
+    if (!edgeLabel) return cap;
+    return Math.min(cap, Math.ceil(estimatedOverviewTextWidth(edgeLabel(from, names, back), 10)) + 12);
+  };
   if (workflow.steps.length === 0) {
     return { width: metrics.wide + metrics.pad * 2, height: 120, nodes: [], ends: [], edges: [], outs: [] };
   }
@@ -478,7 +513,7 @@ export function computeTaskFlowLayout(
   };
 
   const nodeWidthOf = (count: number): number => (count > 1 ? metrics.narrow : metrics.wide);
-  const rowWidthOf = (count: number, w: number): number => count * w + Math.max(0, count - 1) * COL_GAP;
+  const rowWidthOf = (count: number, w: number): number => count * w + Math.max(0, count - 1) * colGap;
 
   let rowsWidth = Math.max(metrics.wide, rowWidthOf(ends.length, metrics.endWidth));
   for (let r = 0; r < byRow.length; r++) {
@@ -554,9 +589,27 @@ export function computeTaskFlowLayout(
   const laneRoom = (lane: BackRef[]): number => {
     if (lane.length === 0) return 0;
     const words = onLane(lane);
-    return metrics.laneStart + (words !== undefined ? words / 2 : (lane.length - 1) * LANE_GAP + LABEL_ROOM);
+    let width = 0;
+    for (const arrow of lane) width = Math.max(width, labelWidth(arrow.from, [arrow.outcome], true));
+    const side = (lane.length - 1) * LANE_GAP + TASK_FLOW_BACK_LABEL_GAP + width;
+    return metrics.laneStart + (words !== undefined ? words / 2 : side);
   };
-  const originX = Math.max(metrics.left, metrics.pad + laneRoom(leftLane));
+  const forwardParents = new Map<string, Set<string>>();
+  let skipRoom = 0;
+  for (const step of workflow.steps) {
+    for (const outcome of step.outcomes) {
+      if (isWorkflowBackArrow(workflow, step.id, outcome)) continue;
+      for (const to of outcome.to) {
+        const parents = forwardParents.get(to) ?? new Set<string>();
+        parents.add(step.id);
+        forwardParents.set(to, parents);
+        if ((rows.get(to) ?? 0) > (rows.get(step.id) ?? 0) + 1) {
+          skipRoom = Math.max(skipRoom, labelWidth(step.id, [outcome.name], false) + 12);
+        }
+      }
+    }
+  }
+  const originX = Math.max(metrics.left, metrics.pad + Math.max(skipRoom, laneRoom(leftLane)));
 
   const rowTops: number[] = [metrics.top];
   for (let r = 0; r < rowCount; r++) {
@@ -564,7 +617,7 @@ export function computeTaskFlowLayout(
   }
 
   const centredX = (count: number, index: number, w: number): number => {
-    return originX + (rowsWidth - rowWidthOf(count, w)) / 2 + index * (w + COL_GAP);
+    return originX + (rowsWidth - rowWidthOf(count, w)) / 2 + index * (w + colGap);
   };
 
   const nodes: TaskFlowNodeBox[] = [];
@@ -573,11 +626,17 @@ export function computeTaskFlowLayout(
     const ids = byRow[r];
     const w = nodeWidthOf(ids.length);
     for (let i = 0; i < ids.length; i++) {
+      let continuation: TaskFlowNodeBox | undefined = undefined;
+      const parents = forwardParents.get(ids[i]);
+      if (ids.length === 1 && parents?.size === 1) {
+        const parent = box.get(Array.from(parents)[0]);
+        if (parent && Math.abs(parent.x + parent.width / 2 - (originX + rowsWidth / 2)) > 1) continuation = parent;
+      }
       const node: TaskFlowNodeBox = {
         id: ids[i],
-        x: centredX(ids.length, i, w),
+        x: continuation?.x ?? centredX(ids.length, i, w),
         y: rowTops[r],
-        width: w,
+        width: continuation?.width ?? w,
         height: rowHeights[r],
         row: r,
       };
@@ -677,8 +736,14 @@ export function computeTaskFlowLayout(
         const targetRow = endBox !== undefined ? rowCount : (target !== undefined ? target.row : 0);
 
         let points: TaskFlowPoint[];
-        if (targetRow > from.row + 1) {
+        const skip = targetRow > from.row + 1;
+        const blocked = skip && nodes.some((n: TaskFlowNodeBox): boolean => n.row > from.row && n.row < targetRow &&
+          n.x - 4 <= exitX && exitX <= n.x + n.width + 4);
+        const sideWidth = labelWidth(step.id, way.names, false);
+        let skipLabel: TaskFlowPoint | undefined = undefined;
+        if (blocked) {
           const lane = originX - 12 - j * 5;
+          skipLabel = { x: originX - 8 - sideWidth / 2, y: (bottom + ty) / 2 };
           const before = ty - gapBelow(targetRow - 1) / 2;
           points = [
             { x: exitX, y: bottom },
@@ -687,6 +752,11 @@ export function computeTaskFlowLayout(
             { x: lane, y: before },
             { x: tx, y: before },
             { x: tx, y: ty },
+          ];
+        } else if (skip) {
+          const before = ty - gapBelow(targetRow - 1) / 2;
+          points = [
+            { x: exitX, y: bottom }, { x: exitX, y: before }, { x: tx, y: before }, { x: tx, y: ty },
           ];
         } else if (Math.abs(exitX - tx) < 0.5) {
           points = [{ x: exitX, y: bottom }, { x: tx, y: ty }];
@@ -707,7 +777,8 @@ export function computeTaskFlowLayout(
           to,
           back: false,
           points,
-          label: ways.length > 1 ? { x: tx, y: ty - 12 } : { x: exitX, y: bottom + 12 },
+          label: skipLabel ?? (ways.length > 1 ? { x: tx, y: ty - 12 } : { x: exitX, y: bottom + 12 }),
+          sideLabelWidth: blocked ? sideWidth : undefined,
           rightLane: false,
           join: false,
         });
@@ -776,6 +847,7 @@ export function computeTaskFlowLayout(
         labelLines: lines,
         labelCompact: false,
         laneLabel: onLane(lane),
+        sideLabelWidth: labelWidth(back.from, [back.outcome], true),
       };
       edges.push(edge);
       const xMin = onRight ? x + TASK_FLOW_BACK_LABEL_GAP : x - TASK_FLOW_BACK_LABEL_GAP - TASK_FLOW_BACK_LABEL_WIDTH;

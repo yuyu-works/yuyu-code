@@ -3712,6 +3712,42 @@ describe('ACP v2 connection end-to-end', () => {
 })
 
 describe('DualAcpConnection protocol negotiation', () => {
+  it('keeps Grok models without advertising v1 permission modes after negotiating v2', async () => {
+    const model = 'grok-4.6'
+    const app = v2Agent({ name: 'grok' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'grok', version: '1.0.0' },
+        capabilities: { session: {} },
+        _meta: { modelState: { currentModelId: model, availableModels: [model] } },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId: 'grok-v2',
+        configOptions: [
+          {
+            configId: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select' as const,
+            currentValue: model,
+            options: [{ value: model, name: model }],
+          },
+        ],
+      }))
+    const { hooks } = makeHooks({ agentId: 'grok', protocol: 'auto' })
+    const conn = DualAcpConnection.connect(inProcessTransport(app), hooks)
+    try {
+      const init = await conn.initialize('1.0.0')
+      expect(init.protocolVersion).toBe(2)
+      expect(conn.unpromptedSessions).toBe(false)
+      const opened = await conn.newSession('/repo')
+      expect(opened.config).toMatchObject([{ category: 'model', value: model }])
+      expect(init.initialConfig).toMatchObject([{ category: 'model', value: model }])
+    } finally {
+      conn.close()
+    }
+  })
+
   it('selects v2 on a dual-stack router with a single wire initialize and no duplicate traffic', async () => {
     const createFakeV2Agent = await loadFakeV2Agent()
     let v1Inits = 0
@@ -6175,6 +6211,496 @@ describe('DualAcpConnection protocol negotiation', () => {
         { server: 'my_docs', tool: 'list_pages', rawInput: { page: 1 } },
         { server: 'figma', tool: 'get_file', rawInput: { fileKey: 'abc' } },
       ])
+    } finally {
+      conn.close()
+    }
+  })
+
+  it.each([
+    'retained',
+    'model reset',
+    'chosen later',
+    'lowered before restart',
+    'lowered during resume',
+    'lowered during omitted mode',
+    'offered no longer',
+    'stale full value',
+    'offer withdrawn',
+    'owner changed',
+    'server only',
+    'server insists',
+    'pending downgrade',
+    'restore refused',
+    'restore timeout',
+    'cancel then retry',
+    'cancel with late reply',
+    'cancel during restore',
+    'mode omitted',
+    'lowered during restore',
+    'owner lost during restore',
+  ])('restores only a current owner selection after agy v2 restart (%s)', async (kind) => {
+    const sessionId = 'agy-mode'
+    const full = 'full-access'
+    const timeout = kind === 'restore timeout'
+    const selected = !kind.startsWith('server') && kind !== 'chosen later'
+    const models = (currentValue: string) =>
+      kind === 'model reset'
+        ? [
+            {
+              configId: 'model',
+              name: 'Model',
+              category: 'model' as const,
+              type: 'select' as const,
+              currentValue,
+              options: ['gemini-4-neon', 'gemini-4-carbon'].map((value) => ({
+                value,
+                name: value,
+              })),
+            },
+          ]
+        : []
+    const mode = (currentValue: string, offered = true) => ({
+      configId: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue,
+      options: (offered ? ['default', 'plan', full] : ['default', 'plan']).map((value) => ({
+        value,
+        name: value,
+      })),
+    })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const restoring = Promise.withResolvers<void>()
+    const finishRestore = Promise.withResolvers<void>()
+    let direct = true
+    let flagged = false
+    let resumes = 0
+    let turns = 0
+    const writes: string[] = []
+    let ask!: () => Promise<unknown>
+    let restart!: () => Promise<unknown>
+    const app = v2Agent({ name: 'agy-restart' })
+      .onConnect(({ client }) => {
+        restart = () =>
+          client.notify(v2Methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'notice',
+              severity: 'warning',
+              title:
+                'All your subagents and background tasks have been stopped due to server restart.',
+            },
+          })
+        ask = () =>
+          client.request(v2Methods.client.session.requestPermission, {
+            sessionId,
+            title: 'Run tests',
+            subject: {
+              type: 'tool_call',
+              toolCall: { toolCallId: 'tests', title: 'Run tests', kind: 'execute' },
+            },
+            options: [
+              { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+            ],
+          })
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: { session: {} },
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId,
+        configOptions: [
+          mode(kind === 'chosen later' ? 'default' : full),
+          ...models('gemini-4-neon'),
+        ],
+      }))
+      .onRequest(v2Methods.agent.session.resume, async ({ params }) => {
+        const meta = params._meta as Record<string, unknown> | undefined
+        flagged = meta?.['sh.kettu/session-flag'] === true
+        if (++resumes > 1) {
+          return {
+            configOptions: [mode('default', false)],
+            availableCommands: [{ name: 'current', description: 'Active', type: 'command' }],
+          }
+        }
+        entered.resolve()
+        await release.promise
+        if (kind === 'cancel then retry') return { configOptions: [mode('default', false)] }
+        if (kind === 'mode omitted' || kind === 'lowered during omitted mode') return {}
+        if (kind === 'stale full value') return { configOptions: [mode(full, false)] }
+        if (kind === 'server insists') return { configOptions: [mode(full)] }
+        return {
+          configOptions: [
+            mode('default', kind !== 'offered no longer'),
+            ...models('gemini-4-carbon'),
+          ],
+        }
+      })
+      .onRequest(v2Methods.agent.session.setConfigOption, async ({ params }) => {
+        writes.push(String(params.value))
+        if (params.configId === 'model')
+          return { configOptions: [mode('default'), ...models(String(params.value))] }
+        if (kind === 'restore refused') throw new V2RequestError(-32602, 'Mode unavailable')
+        if (kind === 'offer withdrawn') return { configOptions: [mode(full, false)] }
+        if ((timeout || kind.endsWith('during restore')) && params.value === full) {
+          restoring.resolve()
+          await finishRestore.promise
+        }
+        return { configOptions: [mode(String(params.value))] }
+      })
+      .onRequest(v2Methods.agent.session.prompt, ({ client }) => {
+        const turn = ++turns
+        setTimeout(() => {
+          void (async () => {
+            await client.notify(v2Methods.client.session.update, {
+              sessionId,
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            if (turn === 1) await restart()
+            await client.notify(v2Methods.client.session.update, {
+              sessionId,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId: 'prompt-' + turn }
+      })
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+
+    const { hooks } = makeHooks({ agentId: 'antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const { target, permissions } = makeTarget({ onPermission: async () => ({ optionId: 'deny' }) })
+    try {
+      await conn.initialize('2.0.0')
+      const opened = await conn.newSession('/repo', { fullAccess: selected })
+      conn.register(sessionId, { ...target, isOwnerDirect: () => direct })
+      const update = (config: typeof opened.config) =>
+        target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+      update(opened.config)
+      if (kind === 'chosen later') update(await conn.setConfigOption(sessionId, 'mode', full))
+      if (kind === 'lowered before restart') {
+        update(await conn.setConfigOption(sessionId, 'mode', 'default'))
+      }
+      await conn.prompt(sessionId, [{ type: 'text', text: 'First' }])
+      if (kind === 'pending downgrade') {
+        update(opened.config.map((o) => ({ ...o, pending: { value: 'plan', wait: 'turn' } })))
+      }
+      writes.length = 0
+      const next = conn.prompt(sessionId, [{ type: 'text', text: 'Next' }])
+      await entered.promise
+      if (kind.startsWith('cancel ')) {
+        if (kind === 'cancel during restore') {
+          release.resolve()
+          await restoring.promise
+        }
+        await conn.cancel(sessionId)
+        expect((await next).stopReason).toBe('cancelled')
+        if (kind === 'cancel then retry') {
+          release.resolve()
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+        await conn.prompt(sessionId, [{ type: 'text', text: 'Retry' }])
+        expect(resumes).toBe(2)
+        if (kind === 'cancel with late reply') await restart()
+        release.resolve()
+        finishRestore.resolve()
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        const session = target.context().thread.session
+        expect(session.config.find((option) => option.id === 'mode')?.value).toBe('default')
+        expect(session.commands.map((command) => command.name)).toEqual(['current'])
+        if (kind === 'cancel with late reply') {
+          await conn.prompt(sessionId, [{ type: 'text', text: 'After another restart' }])
+          expect(resumes).toBe(3)
+        }
+        await ask()
+        expect(permissions).toHaveLength(1)
+        return
+      }
+      if (kind === 'owner changed') direct = false
+      if (kind === 'lowered during resume' || kind === 'lowered during omitted mode') {
+        update(await conn.setConfigOption(sessionId, 'mode', 'plan'))
+      }
+      if (timeout) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      release.resolve()
+      if (timeout) {
+        await restoring.promise
+        await vi.advanceTimersByTimeAsync(3_001)
+        expect(turns).toBe(2)
+      } else if (kind.endsWith('during restore')) {
+        await restoring.promise
+        if (kind === 'owner lost during restore') direct = false
+        else update(await conn.setConfigOption(sessionId, 'mode', 'plan'))
+        finishRestore.resolve()
+      }
+      await next
+      const restore = kind === 'retained' || kind === 'chosen later' || kind === 'model reset'
+      const lowered = kind.startsWith('lowered during')
+      const current = target.context().thread.session.config.find((o) => o.id === 'mode')
+      if (['mode omitted', 'server insists', 'stale full value'].includes(kind))
+        expect(current).toBeUndefined()
+      else expect(current?.value).toBe(restore ? full : lowered ? 'plan' : 'default')
+      if (kind === 'pending downgrade') expect(current?.pending?.value).toBe('plan')
+      const sent =
+        restore ||
+        timeout ||
+        kind === 'restore refused' ||
+        kind === 'offer withdrawn' ||
+        kind.endsWith('during restore')
+      expect(writes).toEqual([
+        ...(kind === 'model reset' ? ['gemini-4-neon'] : []),
+        ...(sent ? [full] : []),
+        ...(lowered ? ['plan'] : []),
+      ])
+      expect(flagged).toBe(
+        !['lowered before restart', 'pending downgrade', 'server only', 'server insists'].includes(
+          kind,
+        ),
+      )
+      await ask()
+      expect(permissions).toHaveLength(restore ? 0 : 1)
+      if (timeout) {
+        finishRestore.resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        const after = target.context().thread.session.config.find((o) => o.id === 'mode')
+        expect(after?.value).toBe('default')
+        await ask()
+        expect(permissions).toHaveLength(2)
+      }
+    } finally {
+      if (timeout) vi.useRealTimers()
+      release.resolve()
+      finishRestore.resolve()
+      conn.close()
+    }
+  })
+
+  it('forces clean session/resume with fresh mcpServers before next turn after an unexpected agy v2 server restart (#11321)', async () => {
+    const RESTART_TEXT =
+      '[Notice] All your subagents and background tasks have been stopped due to server restart.'
+    const kettuServer = {
+      type: 'http' as const,
+      name: 'kettu',
+      url: 'http://127.0.0.1:43125/mcp',
+      headers: [{ name: 'Authorization', value: 'Bearer kettu-v2-token' }],
+    }
+    const resumeCalls: Array<{ sessionId: string; mcpServers: unknown; replayFrom: unknown }> = []
+    const events: string[] = []
+    let promptCount = 0
+
+    const app = v2Agent({ name: 'antigravity-v2-restart' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: {
+          session: { mcp: { http: {} } },
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId: 'agy-v2-restart-1',
+      }))
+      .onRequest(v2Methods.agent.session.resume, (ctx) => {
+        events.push('resume')
+        resumeCalls.push({
+          sessionId: ctx.params.sessionId,
+          mcpServers: ctx.params.mcpServers,
+          replayFrom: ctx.params.replayFrom,
+        })
+        return {}
+      })
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        promptCount++
+        const turn = promptCount
+        events.push(`prompt-${turn}`)
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            if (turn === 1) {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: {
+                  sessionUpdate: 'session_message',
+                  messageId: 'v2-restart-1',
+                  content: [{ type: 'text', text: RESTART_TEXT }],
+                },
+              })
+            } else if (turn === 2) {
+              // Spurious notice from the cleanly re-attached server must not loop re-attach.
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: {
+                  sessionUpdate: 'notice',
+                  severity: 'warning',
+                  title: RESTART_TEXT,
+                },
+              })
+            }
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId: `u-${turn}` }
+      })
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+
+    const state = makeTarget()
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('2.0.0')
+      const { sessionId } = await conn.newSession('/repo', { mcpServers: [kettuServer] })
+      conn.register(sessionId, state.target)
+
+      await conn.prompt(sessionId, [{ type: 'text', text: 'turn 1' }])
+      expect(resumeCalls).toHaveLength(0)
+
+      await conn.prompt(sessionId, [{ type: 'text', text: 'turn 2' }])
+      expect(resumeCalls).toHaveLength(1)
+      expect(resumeCalls[0]).toEqual({
+        sessionId: 'agy-v2-restart-1',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'kettu',
+            url: 'http://127.0.0.1:43125/mcp',
+            headers: [{ name: 'Authorization', value: 'Bearer kettu-v2-token' }],
+          },
+        ],
+        replayFrom: undefined,
+      })
+      expect(events).toEqual(['prompt-1', 'resume', 'prompt-2'])
+
+      await conn.prompt(sessionId, [{ type: 'text', text: 'turn 3' }])
+      expect(resumeCalls).toHaveLength(1)
+      expect(events).toEqual(['prompt-1', 'resume', 'prompt-2', 'prompt-3'])
+    } finally {
+      conn.close()
+    }
+  })
+
+  it('falls back to muted replayFrom start with fresh mcpServers during agy v2 restart re-attach (#11321)', async () => {
+    const RESTART_TEXT =
+      'All your subagents and background tasks have been stopped due to server restart.'
+    const kettuServer = {
+      type: 'http' as const,
+      name: 'kettu',
+      url: 'http://127.0.0.1:43126/mcp',
+      headers: [{ name: 'Authorization', value: 'Bearer kettu-v2-fallback' }],
+    }
+    const resumeCalls: Array<{ replayFrom: unknown; mcpServers: unknown }> = []
+    let promptCount = 0
+
+    const app = v2Agent({ name: 'antigravity-v2-restart-fallback' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: {
+          session: { mcp: { http: {} } },
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'agy-v2-fallback-1' }))
+      .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+        resumeCalls.push({
+          replayFrom: ctx.params.replayFrom,
+          mcpServers: ctx.params.mcpServers,
+        })
+        if (!ctx.params.replayFrom) {
+          throw new V2RequestError(
+            -32603,
+            `Failed to read session ${ctx.params.sessionId}; retry, or load it with session/load`,
+          )
+        }
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId: 'replayed-1',
+            content: { type: 'text', text: 'Replayed history text' },
+          },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: { sessionUpdate: 'replay_complete' },
+        })
+        return {}
+      })
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        promptCount++
+        const turn = promptCount
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            if (turn === 1) {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: {
+                  sessionUpdate: 'notice',
+                  severity: 'warning',
+                  title: RESTART_TEXT,
+                },
+              })
+            } else {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  messageId: 'fresh-2',
+                  content: { type: 'text', text: 'Fresh v2 reply' },
+                },
+              })
+            }
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId: `u-${turn}` }
+      })
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+
+    const state = makeTarget()
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('2.0.0')
+      const { sessionId } = await conn.newSession('/repo', { mcpServers: [kettuServer] })
+      conn.register(sessionId, state.target)
+
+      await conn.prompt(sessionId, [{ type: 'text', text: 'turn 1' }])
+      await conn.prompt(sessionId, [{ type: 'text', text: 'turn 2' }])
+
+      expect(resumeCalls).toHaveLength(2)
+      expect(resumeCalls[1]).toEqual({
+        replayFrom: { type: 'start' },
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'kettu',
+            url: 'http://127.0.0.1:43126/mcp',
+            headers: [{ name: 'Authorization', value: 'Bearer kettu-v2-fallback' }],
+          },
+        ],
+      })
+      expect(
+        state
+          .entries()
+          .filter((e) => e.kind === 'agent')
+          .map((e) => e.markdown),
+      ).toEqual(['Fresh v2 reply'])
     } finally {
       conn.close()
     }

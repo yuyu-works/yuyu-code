@@ -9,10 +9,10 @@ import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
 import { REMOTE_DESKTOP_METHODS, type RemoteDesktopEvent } from '@shared/remote-desktop'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import type { TeamTasksApi } from '@shared/teams'
-import { TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
+import { HOSTED_TEAMS, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
-import { hostTransport, invoke, send, subscribe } from './ipc'
+import { followSilentHost, hostTransport, invoke, send, subscribe } from './ipc'
 import { PortClient, type ClientPort } from './port-client'
 import { openRemoteDesktopBinaryViewer, ownClipboard, systemKeys } from './rd-viewer'
 
@@ -23,6 +23,8 @@ const agents = new PortClient<HostEvent>({
   lazy: false,
   limitMs: hostRequestLimit,
 })
+
+const onSilentHost = followSilentHost()
 
 const requestHost = agents.request.bind(agents) as AgentsApi['request']
 
@@ -79,6 +81,17 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
   }
   for (const listener of quitListeners) listener(request)
   send('app:confirm-quit-shown', request.id)
+})
+
+const beforeQuitFlushListeners = new Set<() => Promise<void> | void>()
+ipcRenderer.on('app:flush-before-quit', (_, id: number) => {
+  if (beforeQuitFlushListeners.size === 0) {
+    send('app:flush-before-quit-done', id)
+    return
+  }
+  void Promise.allSettled(
+    [...beforeQuitFlushListeners].map((listener) => Promise.resolve().then(() => listener())),
+  ).finally(() => send('app:flush-before-quit-done', id))
 })
 
 // A command can arrive before the page subscribes, for example from a notification that
@@ -148,6 +161,7 @@ const onRemoteInboxAsks = subscribe('remote:inbox-asks')
 const onRemoteTransferEvent = subscribe('remote:transfer-event')
 const onConfigSyncChanged = subscribe('config-sync:changed')
 const onIslandChanged = subscribe('island:changed')
+const onIslandDisplaysChanged = subscribe('island:displays-changed')
 const onNativePluginsChanged = subscribe('native-plugins:changed')
 const onRemotePairing = subscribe('remote:pairing')
 const onRemoteDiscovery = subscribe('remote:discovery')
@@ -213,6 +227,13 @@ const api: YuyuApi = {
       }
     },
     onConfirmQuitResolved,
+    onBeforeQuitFlush: (listener) => {
+      beforeQuitFlushListeners.add(listener)
+      return () => {
+        beforeQuitFlushListeners.delete(listener)
+      }
+    },
+    setPendingFlush: (pending) => send('app:set-pending-flush', Boolean(pending)),
     onCommand: (listener) => {
       commandListeners.add(listener)
       const held = heldCommands
@@ -459,7 +480,8 @@ const api: YuyuApi = {
           trustAndAdd: (input: Parameters<NonNullable<YuyuApi['instances']>['trustAndAdd']>[0]) =>
             invoke('instances:trust-and-add', input),
           switchInstance: (targetId: string) => invoke('instances:switch', targetId),
-          removeInstance: (instanceId: string) => invoke('instances:remove', instanceId),
+          removeInstance: (instanceId: string, myAccountId: string | null) =>
+            invoke('instances:remove', instanceId, myAccountId),
           signIn: (instanceId: string) => invoke('instances:sign-in', instanceId),
           cancelSignIn: (instanceId: string) => invoke('instances:cancel-sign-in', instanceId),
           signOut: (instanceId: string) => invoke('instances:sign-out', instanceId),
@@ -470,11 +492,23 @@ const api: YuyuApi = {
           onChanged: onInstancesChanged,
           onSignInFailed: onInstanceSignInFailed,
         },
+      }
+    : {}),
+  ...(HOSTED_TEAMS && !TEAM_INSTANCES
+    ? {
+        hostedInvites: {
+          declineInvite: (link: string) => invoke('instances:invite-decline', link),
+        },
+      }
+    : {}),
+  ...(TEAM_INSTANCES || HOSTED_TEAMS
+    ? {
         teams: {
           snapshot: () => invoke('teams:snapshot'),
           syncAll: () => invoke('teams:sync-all'),
           syncTeam: (instanceId, teamId) => invoke('teams:sync-team', instanceId, teamId),
           setActiveTeam: (teamId) => invoke('teams:set-active', teamId),
+          formDraft: (input) => invoke('teams:form-draft', input),
           prepareRecoveryCode: (kind) => invoke('teams:prepare-recovery-code', kind),
           cancelRecoveryDraft: (draftToken) => invoke('teams:cancel-recovery-draft', draftToken),
           createTeam: (input) => invoke('teams:create', input),
@@ -496,6 +530,7 @@ const api: YuyuApi = {
           confirmMethod4Join: (teamId, accept) => invoke('teams:confirm-method4', teamId, accept),
           changeMemberRole: (teamId, accountId, newRole) =>
             invoke('teams:member-role', teamId, accountId, newRole),
+          restoreMember: (input) => invoke('teams:member-restore', input),
           removeOrSuspendMember: (params) => invoke('teams:member-remove-suspend', params),
           togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
             invoke('teams:post-removal-toggle', teamId, memberAccountId, itemId),
@@ -510,6 +545,7 @@ const api: YuyuApi = {
           replayRestoreHistory: (teamId) => invoke('teams:replay-restore', teamId),
           leave: (input) => invoke('teams:leave', input),
           createProject: (input) => invoke('teams:project-create', input),
+          updateProjectMetadata: (input) => invoke('teams:project-update', input),
           setProjectMemberRole: (params) => invoke('teams:project-member-role', params),
           removeProjectMember: (teamId, projectId, accountId) =>
             invoke('teams:project-member-remove', teamId, projectId, accountId),
@@ -524,6 +560,14 @@ const api: YuyuApi = {
           publishResourceVersion: (input) => invoke('teams:resource-publish', input),
           activateProjectResources: (params) => invoke('teams:resource-activate', params),
           withdrawResourceVersion: (input) => invoke('teams:resource-withdraw', input),
+          republishRestoredList: (teamId, projectId, kind) =>
+            invoke('teams:republish-restored-list', teamId, projectId, kind),
+          rebuildRestoredList: (teamId, projectId, kind, publishedVersion) =>
+            invoke('teams:republish-restored-list', teamId, projectId, {
+              action: 'rebuild',
+              kind,
+              publishedVersion,
+            }),
           resyncScope: (teamId, projectId) => invoke('teams:resync-scope', teamId, projectId),
           acceptRolledBack: (teamId, shown) => invoke('teams:accept-rolled-back', teamId, shown),
           dismissRemovedTeam: (teamId) => invoke('teams:dismiss-removed', teamId),
@@ -561,6 +605,11 @@ const api: YuyuApi = {
           ackRemoval: (input) => invoke('team-tasks:ack-removal', input),
           answerConfirmation: (input) => invoke('team-tasks:answer-confirmation', input),
           stop: (input) => invoke('team-tasks:stop', input),
+          modelPolicy: (input) => invoke('team-tasks:model-policy', input),
+          inspectOrigin: (input) => invoke('team-tasks:inspect-origin', input),
+          copyChanges: (input) => invoke('team-tasks:copy-changes', input),
+          localResult: (input) => invoke('team-tasks:local-result', input),
+          recoveryCopies: (input) => invoke('team-tasks:recovery-copies', input),
           inspectWorktree: (input) => invoke('team-tasks:inspect-worktree', input),
           openWorktree: (input) => invoke('team-tasks:open-worktree', input),
           removeWorktree: (input) => invoke('team-tasks:remove-worktree', input),
@@ -623,7 +672,8 @@ const api: YuyuApi = {
     setAgentColor: (agentId, color) => invoke('settings:set-agent-color', agentId, color),
     setAgentSharedConfig: (agentId, sharedConfig) =>
       invoke('settings:set-agent-shared-config', agentId, sharedConfig),
-    removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
+    removeAgent: (agentId, trash, options) =>
+      invoke('settings:remove-agent', agentId, trash, options ?? null),
   },
   shortcuts: {
     globalStatus: (id) => invoke('shortcuts:global-status', id),
@@ -759,6 +809,8 @@ const api: YuyuApi = {
     status: () => invoke('island:status'),
     retry: () => invoke('island:retry'),
     onChanged: onIslandChanged,
+    displays: () => invoke('island:displays'),
+    onDisplaysChanged: onIslandDisplaysChanged,
   },
   pluginProfiles: {
     read: (id) => invoke('plugin-profiles:read', id),
@@ -866,6 +918,7 @@ const api: YuyuApi = {
     externalRevokeTab: (id, targetId) => invoke('browser:external-revoke-tab', id, targetId),
     externalFocusTab: (targetId) => invoke('browser:external-focus-tab', targetId),
     externalCloseTab: (id, targetId) => invoke('browser:external-close-tab', id, targetId),
+    externalCloseAllTabs: (id) => invoke('browser:external-close-all-tabs', id),
     externalRegisterHost: () => invoke('browser:external-register-host'),
     externalSetDefaultInstance: (instanceId) =>
       invoke('browser:external-set-default-instance', instanceId),
@@ -935,6 +988,7 @@ const api: YuyuApi = {
     request: (method, params) => agents.request(method, params),
     onEvent: (listener) => agents.onEvent(listener),
     onConnection: (listener) => agents.onConnection(listener),
+    onSilent: onSilentHost,
     restart: () => invoke('agent-host:restart'),
   } as AgentsApi,
   providers: {
@@ -1006,10 +1060,12 @@ const api: YuyuApi = {
   screenWindows: {
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),
+    onOpenFailed: subscribe('screen-window:open-failed'),
+    onLastFrame: subscribe('screen-window:last-frame'),
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),
-    close: (hostId) => send('screen-window:close', hostId),
+    close: (hostId, requestId) => send('screen-window:close', hostId, requestId),
   },
   caret: { usualBlink: () => invoke('caret:usual-blink') },
   unreadFiles: {

@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { AsideConnection } from './standby'
+import { limited } from './request-limit'
 import { RelayPace } from './relay-pace'
 import { BYTES_PER_FRAME, Channel } from './channel'
 import { makeFakeOpened, makeWelcome } from './testing-link'
 import { generateKeyPair, Handshake } from './noise'
-import { hello, HostLink, type LinkRoute, type LinkState, type Opened } from './link'
+import { dialWebSocket, hello, HostLink, type LinkRoute, type LinkState, type Opened } from './link'
 import type { Transport } from './transport'
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
@@ -372,7 +373,7 @@ describe('HostLink stop settles pending work and cleans up (#11852)', () => {
     })
     let drainBlocked = true
     const fake = makeFakeOpened({
-      buffered: () => (drainBlocked ? 512 * 1024 : 0),
+      buffered: () => (drainBlocked ? 4 * 1024 * 1024 : 0),
       drained: () => {
         uploadStarted()
         // Never resolves on its own, proving stop() does not hang on a blocked upload drain.
@@ -538,12 +539,10 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
     const key = await generateKeyPair()
     let readCount = 0
     let drop = (): void => {}
-    let gate: Promise<void> = Promise.resolve()
     let wireRequests: { id: number; method: string }[] = []
     let activeChannel: Channel | null = null
 
     const dial = async (): Promise<Transport> => {
-      await gate
       const handshake = await Handshake.create({
         role: 'responder',
         pattern: 'IK',
@@ -603,22 +602,30 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
       hostKey: hostKey.publicKey,
       key,
       hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
-      retryDelay: () => 0,
+      retryDelay: () => 30_000,
     })
     link.start()
     await expect.poll(() => link.state.kind).toBe('connected')
 
-    const r1 = link.request('first.read', { n: 1 })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    onTestFinished(() => {
+      link.stop()
+      vi.useRealTimers()
+    })
+    const r1 = limited(
+      'sessions.list',
+      (progress) => link.request('sessions.list', {}, undefined, progress),
+      link,
+    )
+    const done = vi.fn()
+    void r1.then(done, done)
     const r2 = link.request('second.unread', { n: 2 })
     await expect.poll(() => wireRequests.length).toBe(2)
 
-    // Drop after the host read id=1 only.
+    // Drop after the host read id=1 only. Its original reply comes after the 30 s limit.
+    await vi.advanceTimersByTimeAsync(5_000)
     readCount = 1
     wireRequests = []
-    let releaseReconnect!: () => void
-    gate = new Promise<void>((resolve) => {
-      releaseReconnect = resolve
-    })
     drop()
     await expect.poll(() => link.state.kind).toBe('reconnecting')
 
@@ -630,7 +637,8 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
       }
     })
 
-    releaseReconnect()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(done).not.toHaveBeenCalled()
     await expect.poll(() => link.state.kind).toBe('connected')
     await expect.poll(() => wireRequests.length).toBe(3)
 
@@ -650,7 +658,6 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
     await expect(r2).resolves.toBe('r2')
     await expect(r3).resolves.toBe('r3')
     await expect(fromConnected!).resolves.toBe('r4')
-    link.stop()
   })
 
   it('preserves unsent backlogged requests for the next connection if the link drops mid-replay', async () => {
@@ -707,7 +714,7 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
         onMessage: (listener) => void (toDevice = listener),
         onClose: (listener) => void (closed = listener),
         close: () => {},
-        buffered: () => (currentAttempt === 1 ? 512 * 1024 : 0),
+        buffered: () => (currentAttempt === 1 ? 4 * 1024 * 1024 : 0),
         drained: () =>
           currentAttempt === 1
             ? new Promise<void>((resolve) => {
@@ -1051,6 +1058,500 @@ describe('HostLink onMessage listener isolation (#11916)', () => {
 
       await expect.poll(() => link.state.kind).toBe('reconnecting')
       expect(transportClosed()).toBeGreaterThanOrEqual(1)
+    } finally {
+      link.stop()
+    }
+  })
+})
+
+describe('dialWebSocket and HostLink bounded dial timeouts and stale connect superseding (#12361)', () => {
+  afterEach(() => void vi.useRealTimers())
+
+  function makeHungWebSocket() {
+    const listeners = new Map<string, Set<() => void>>()
+    let closeCalls = 0
+    const socket = {
+      CONNECTING: 0,
+      OPEN: 1,
+      CLOSING: 2,
+      CLOSED: 3,
+      readyState: 0,
+      binaryType: 'arraybuffer' as const,
+      bufferedAmount: 0,
+      protocol: '',
+      url: 'wss://hung.test/channel',
+      addEventListener: (type: string, fn: () => void) => {
+        let set = listeners.get(type)
+        if (!set) {
+          set = new Set()
+          listeners.set(type, set)
+        }
+        set.add(fn)
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn)
+      },
+      send: () => {},
+      close: () => {
+        closeCalls++
+        // Intentionally do not fire 'close' to test the worst-case hung socket.
+      },
+    } as unknown as WebSocket
+    return {
+      socket,
+      closeCalls: () => closeCalls,
+      fireOpen: () => {
+        ;(socket as { readyState: number }).readyState = 1
+        for (const fn of [...(listeners.get('open') ?? [])]) fn()
+      },
+    }
+  }
+
+  async function makeWorkingTransport(hostKey: Awaited<ReturnType<typeof generateKeyPair>>) {
+    const handshake = await Handshake.create({
+      role: 'responder',
+      pattern: 'IK',
+      staticKey: hostKey,
+      accept: () => true,
+    })
+    let toDevice: ((frame: Uint8Array) => void) | null = null
+    let onClose: (() => void) | null = null
+    let channel: Channel | null = null
+    return {
+      send(frame: Uint8Array) {
+        if (channel) return void channel.receive(frame)
+        void (async () => {
+          await handshake.readMessage(frame)
+          const reply = await handshake.writeMessage()
+          channel = new Channel(await handshake.split(), {
+            write: (out) => toDevice?.(out),
+            message: (msg) => {
+              if (msg.kind === 'json' && (msg.value as { type?: string }).type === 'hello') {
+                void channel?.send({
+                  kind: 'json',
+                  value: { ...makeWelcome(), resume: 'tok-ok' },
+                })
+              }
+            },
+            end: () => {},
+          })
+          toDevice?.(reply)
+        })()
+      },
+      onMessage: (listener: (frame: Uint8Array) => void) => {
+        toDevice = listener
+      },
+      onClose: (listener: () => void) => {
+        onClose = listener
+      },
+      close: () => {
+        onClose?.()
+      },
+      buffered: () => 0,
+      drained: async () => {},
+      pause: () => {},
+      resume: () => {},
+    } satisfies Transport
+  }
+
+  it('times out dialWebSocket on a hung socket, closes the socket, and closes late opens', async () => {
+    vi.useFakeTimers()
+    try {
+      const hung = makeHungWebSocket()
+      const dial = dialWebSocket('wss://hung.test/channel', undefined, {
+        timeoutMs: 250,
+        openSocket: () => hung.socket,
+      })
+
+      const attempt = dial()
+      const expectation = expect(attempt).rejects.toThrow(/timed out/i)
+      await vi.advanceTimersByTimeAsync(250)
+      await expectation
+      expect(hung.closeCalls()).toBe(1)
+
+      // A late open after timeout must immediately close the socket again rather than leaking.
+      hung.fireOpen()
+      await Promise.resolve()
+      expect(hung.closeCalls()).toBe(2)
+
+      // Aborting via call-time AbortSignal closes the socket immediately with AbortError.
+      const hung2 = makeHungWebSocket()
+      const dial2 = dialWebSocket('wss://hung.test/channel', undefined, {
+        timeoutMs: 10_000,
+        openSocket: () => hung2.socket,
+      })
+      const ac = new AbortController()
+      const attempt2 = dial2(ac.signal)
+      ac.abort()
+      await expect(attempt2).rejects.toMatchObject({ name: 'AbortError' })
+      expect(hung2.closeCalls()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets a lone WebSocket open after eleven seconds and bounds a hung one', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    const slow = makeHungWebSocket()
+    const openSocket = vi.fn(() => slow.socket)
+    vi.useFakeTimers()
+    const retryDelay = vi.fn(() => 60_000)
+    const link = new HostLink({
+      dial: dialWebSocket('wss://slow.test/channel', undefined, { openSocket }),
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      retryDelay,
+    })
+    try {
+      link.start()
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(slow.closeCalls()).toBe(0)
+      slow.fireOpen()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(retryDelay).not.toHaveBeenCalled()
+      expect(openSocket).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(retryDelay).toHaveBeenCalledTimes(1)
+      expect(slow.closeCalls()).toBeGreaterThan(0)
+    } finally {
+      link.stop()
+    }
+  })
+
+  it.each([
+    { relay: false, dialMs: 8_000, handshakeMs: 3_000, offlinePeer: false },
+    { relay: true, dialMs: 15_000, handshakeMs: 1_000, offlinePeer: false },
+    { relay: true, dialMs: 14_000, handshakeMs: 2_000, offlinePeer: true },
+  ])(
+    'keeps the available route through a slow handshake (relay=$relay, offlinePeer=$offlinePeer)',
+    async ({ relay, dialMs, handshakeMs, offlinePeer }) => {
+      const hostKey = await generateKeyPair()
+      const key = await generateKeyPair()
+      const transport = await makeWorkingTransport(hostKey)
+      let release!: () => void
+      let sent!: () => void
+      const firstFrame = new Promise<void>((resolve) => {
+        sent = resolve
+      })
+      const dial = vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, dialMs))
+        let first = true
+        return {
+          ...transport,
+          send: (frame: Uint8Array) => {
+            if (!first) return transport.send(frame)
+            first = false
+            release = () => transport.send(frame)
+            sent()
+          },
+        }
+      })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const retryDelay = vi.fn(() => 60_000)
+      const link = new HostLink({
+        dial,
+        routes: () => [
+          { key: 'working', relay, dial },
+          ...(offlinePeer
+            ? [{ key: 'offline', relay: true, dial: () => Promise.reject(new Error('offline')) }]
+            : []),
+        ],
+        hostKey: hostKey.publicKey,
+        key,
+        hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+        retryDelay,
+      })
+      try {
+        link.start()
+        await vi.advanceTimersByTimeAsync(dialMs)
+        expect(retryDelay).not.toHaveBeenCalled()
+        await firstFrame
+        await vi.advanceTimersByTimeAsync(handshakeMs)
+        expect(retryDelay).not.toHaveBeenCalled()
+        vi.useRealTimers()
+        release()
+        await expect.poll(() => link.state.kind).toBe('connected')
+        expect(dial).toHaveBeenCalledTimes(1)
+      } finally {
+        link.stop()
+      }
+    },
+  )
+
+  it('allows a slow handshake on retry after the standby relay fails', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    const transport = await makeWorkingTransport(hostKey)
+    const sent = Promise.withResolvers<void>()
+    let release!: () => void
+    let first = true
+    const joined = Promise.withResolvers<void>()
+    const dial = vi.fn(async () => {
+      await joined.promise
+      return {
+        ...transport,
+        send: (frame: Uint8Array) => {
+          if (!first) return transport.send(frame)
+          first = false
+          release = () => transport.send(frame)
+          sent.resolve()
+        },
+      }
+    })
+    dial.mockImplementationOnce(() => new Promise(() => {}))
+    const retryDelay = vi.fn(() => 100)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const link = new HostLink({
+      dial,
+      routes: () => [
+        { key: 'first', relay: true, dial },
+        { key: 'other', relay: true, dial: () => Promise.reject(new Error('offline')) },
+      ],
+      preferredRelay: () => 'first',
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      retryDelay,
+    })
+    try {
+      link.start()
+      await vi.advanceTimersByTimeAsync(15_000 + 100 + 14_000)
+      expect(dial).toHaveBeenCalledTimes(2)
+      joined.resolve()
+      await sent.promise
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(retryDelay).toHaveBeenCalledTimes(1)
+      vi.useRealTimers()
+      release()
+      await expect.poll(() => link.state.kind).toBe('connected')
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('keeps the quick relay deadline when another route is on standby', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    const primary = vi.fn(() => new Promise<Transport>(() => {}))
+    const fallback = vi.fn(() => new Promise<Transport>(() => {}))
+    vi.useFakeTimers()
+    const link = new HostLink({
+      dial: primary,
+      routes: () => [
+        { key: 'first', relay: true, dial: primary },
+        { key: 'other', relay: true, dial: fallback },
+      ],
+      preferredRelay: () => 'first',
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+    })
+    try {
+      link.start()
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(primary).toHaveBeenCalledTimes(1)
+      expect(fallback).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fallback).toHaveBeenCalledTimes(1)
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('times out a hung dial in HostLink.race(), retries with backoff, and closes late transports', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let dials = 0
+    let resolveLate!: (transport: Transport) => void
+    let lateClosed = 0
+    const lateTransport: Transport = {
+      send: () => {},
+      onMessage: () => {},
+      onClose: () => {},
+      close: () => {
+        lateClosed++
+      },
+      buffered: () => 0,
+      drained: async () => {},
+      pause: () => {},
+      resume: () => {},
+    }
+
+    const link = new HostLink({
+      dial: () => {
+        dials++
+        if (dials === 1) {
+          return new Promise<Transport>((resolve) => {
+            resolveLate = resolve
+          })
+        }
+        return makeWorkingTransport(hostKey)
+      },
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      dialTimeoutMs: 40,
+      retryDelay: () => 10,
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      link.start()
+      await vi.advanceTimersByTimeAsync(40 + 9)
+      expect(dials).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      // Let the real handshake finish without advancing the retry's 40 ms deadline.
+      await expect.poll(() => link.state.kind, { timeout: 5_000, interval: 0 }).toBe('connected')
+      expect(dials).toBe(2)
+
+      // Resolving the timed-out first dial late must close its transport immediately.
+      resolveLate(lateTransport)
+      await tick()
+      expect(lateClosed).toBe(1)
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('keeps a foreground dial but supersedes stale attempts on network or route changes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let dials = 0
+    const abortedSignals: boolean[] = []
+
+    const makeLink = () =>
+      new HostLink({
+        dial: (signal) => {
+          const idx = ++dials
+          if (idx === 1) {
+            signal?.addEventListener('abort', () => abortedSignals.push(true), { once: true })
+            return new Promise<Transport>(() => {})
+          }
+          return makeWorkingTransport(hostKey)
+        },
+        hostKey: hostKey.publicKey,
+        key,
+        hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+        dialTimeoutMs: 60_000,
+        staleConnectMs: 30,
+        retryDelay: () => 60_000,
+      })
+
+    // yuyu: Returning to a tab does not mean the network changed.
+    const link1 = makeLink()
+    link1.start()
+    expect(dials).toBe(1)
+    link1.wake()
+    expect(dials).toBe(1)
+    vi.advanceTimersByTime(3_000)
+    link1.wake()
+    expect(dials).toBe(1)
+    expect(abortedSignals).toEqual([])
+    link1.wake(true)
+    await expect.poll(() => link1.state.kind, { timeout: 5_000 }).toBe('connected')
+    expect(dials).toBe(2)
+    expect(abortedSignals).toEqual([true])
+    link1.stop()
+
+    // 2. recheckRoutes() supersedes a stale connecting attempt as well.
+    dials = 0
+    abortedSignals.length = 0
+    const link2 = makeLink()
+    link2.start()
+    expect(dials).toBe(1)
+    vi.advanceTimersByTime(45)
+    link2.recheckRoutes()
+    await expect.poll(() => link2.state.kind, { timeout: 5_000 }).toBe('connected')
+    expect(dials).toBe(2)
+    expect(abortedSignals).toEqual([true])
+    link2.stop()
+  })
+
+  it('times out a hung dial in HostLink.probe() so comparing clears and drained() can still move routes', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let altMode: 'hung' | 'working' = 'hung'
+    let altDials = 0
+    let altAborted = 0
+    let resolveLateProbe!: (transport: Transport) => void
+    let lateProbeClosed = 0
+    const lateProbeTransport: Transport = {
+      send: () => {},
+      onMessage: () => {},
+      onClose: () => {},
+      close: () => {
+        lateProbeClosed++
+      },
+      buffered: () => 0,
+      drained: async () => {},
+      pause: () => {},
+      resume: () => {},
+    }
+
+    const primaryRoute: LinkRoute = {
+      key: 'relay primary',
+      relay: true,
+      dial: () => makeWorkingTransport(hostKey),
+    }
+    const altRoute: LinkRoute = {
+      key: 'relay alt',
+      relay: true,
+      dial: (signal) => {
+        altDials++
+        if (altMode === 'hung') {
+          signal?.addEventListener('abort', () => altAborted++, { once: true })
+          return new Promise<Transport>((resolve) => {
+            resolveLateProbe = resolve
+          })
+        }
+        return makeWorkingTransport(hostKey)
+      },
+    }
+
+    let routes: LinkRoute[] = [primaryRoute]
+    const link = new HostLink({
+      dial: primaryRoute.dial,
+      routes: () => routes,
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      probeTimeoutMs: 40,
+      retryDelay: () => 60_000,
+    })
+
+    link.start()
+    await expect.poll(() => link.state.kind, { timeout: 5_000 }).toBe('connected')
+    expect(link.currentRoute?.key).toBe('relay primary')
+
+    // The deadline covers the handshake too. Host load must not time out the healthy retry.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      routes = [primaryRoute, altRoute]
+      link.recheckRoutes()
+      await vi.advanceTimersByTimeAsync(39)
+      expect(altDials).toBe(1)
+      expect(altAborted).toBe(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(altAborted).toBe(1)
+
+      resolveLateProbe(lateProbeTransport)
+      await tick()
+      expect(lateProbeClosed).toBe(1)
+
+      altMode = 'working'
+      let left = false
+      link.drained('relay primary', () => {
+        left = true
+      })
+      // Poll without advancing the 40 ms probe deadline while the real handshake runs.
+      await expect
+        .poll(() => link.currentRoute?.key, { timeout: 5_000, interval: 0 })
+        .toBe('relay alt')
+      expect(left).toBe(false)
+      expect(altDials).toBe(2)
     } finally {
       link.stop()
     }

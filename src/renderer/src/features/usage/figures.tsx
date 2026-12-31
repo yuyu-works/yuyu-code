@@ -32,10 +32,8 @@ import { useBarReading } from './bar-reading'
 import { Bars } from './bars'
 import { Count } from './count'
 import {
-  addDays,
   change,
   costBefore,
-  daysIn,
   dayTotals,
   figures,
   fromCache,
@@ -51,8 +49,6 @@ import {
 import { COMPOSITION, PART_COLOR } from './plot'
 import { changePercent, dayText, sharePercent, usePeriodText, useRangeText } from './text'
 
-/** The days the bars show for a one-day range, whose trend is by hour: the week to it. */
-const WEEK = 7
 const DAY_MS = 86_400_000
 
 /**
@@ -94,6 +90,7 @@ export function FigureCards({
   onMetricChange: (next: Metric) => void
 }) {
   const { t } = useTranslation('usage')
+  const { t: pageText } = useTranslation('yuyu')
   const tokenUnit = useTokenUnit()
   const formatCount = (value: number) => tokens(value, tokenUnit)
   const rangeText = useRangeText()
@@ -119,46 +116,44 @@ export function FigureCards({
   const pair = spent.length > 1
   const currency = spent[0]?.currency ?? currencies[0] ?? DOLLARS
 
-  // The bars: a plan window's periods so far, the week up to a one-day range, else the trend's.
-  const window = page.filters.range.kind === 'window' ? hours : null
-  const weekly = hours !== null && !window
+  // The miniature charts need period totals only. Do not rebuild a per-account
+  // breakdown for each metric or convert every account to the selected currency.
   const periods = useMemo(() => {
-    const of = (from: DayTotal[], metric: Metric, windowTotals?: DayTotal[]) =>
-      window
-        ? hourBars(windowTotals ?? window.totals, window.starts, metric, scope).filter(
-            (bar) => bar.from < begun,
-          )
-        : weekly
-          ? from
-              .filter((d) => d.day >= addDays(range.from, 1 - WEEK) && d.day <= range.from)
-              .map((d) => ({
-                from: d.day,
-                to: addDays(d.day, 1),
-                total: metricValue(d.parts, metric, scope) ?? 0,
-              }))
-          : trend(from, range, page.firstDay, metric, scope).bars
-    return {
-      tokens: of(days, 'tokens'),
-      requests: of(days, 'requests'),
-      cost: pair
-        ? []
-        : of(
-            daysIn(days, currency, true),
-            'cost',
-            window ? daysIn(window.totals, currency, true) : undefined,
-          ),
+    const source = hours?.totals ?? days
+    const of = (metric: Metric) => {
+      const totals =
+        metric === 'cost'
+          ? source.map((day) => ({ ...day, parts: partsIn(day.parts, currency, true) }))
+          : source
+      return hours
+        ? {
+            unit: hours.unit,
+            bars: hourBars(totals, hours.starts, metric, scope, 'total').filter(
+              (bar) => bar.from < begun,
+            ),
+          }
+        : trend(totals, range, page.firstDay, metric, scope, 'total')
     }
-  }, [window, begun, weekly, days, range, page.firstDay, scope, pair, currency])
-  const unit = window ? window.unit : weekly ? 'day' : trend(days, range, page.firstDay).unit
-  const labels = usePeriodText(unit, periods.tokens, window?.zoned)
+    const tokens = of('tokens')
+    return {
+      unit: tokens.unit,
+      tokens: tokens.bars,
+      requests: of('requests').bars,
+      cost: pair ? [] : of('cost').bars,
+    }
+  }, [hours, begun, days, range, page.firstDay, scope, pair, currency])
+  const unit = periods.unit
+  const labels = usePeriodText(unit, periods.tokens, hours?.zoned)
 
   const used = facts.activeDays > 0
   const requests = metricValue(facts.parts, 'requests', scope) ?? 0
   const total = pair ? null : (spent[0]?.amount ?? null)
   const per = hours?.unit ?? 'day'
+  const caption = pageText(`usagePage.period.${per}`, { count: span.periods })
   const perPeriod = (value: number) => (span.activePeriods > 0 ? value / span.activePeriods : null)
   const unpriced = unpricedTokensOf(facts.parts)
   const saved = savingsOf([facts.parts], currencies.length > 0 ? currencies : [DOLLARS])
+  const unknownRequests = facts.parts.unknownRequests ?? 0
   const cache = fromCache(facts.parts)
   // Turns read back from before currencies were kept cost an amount with no savings beside it.
   const savingsKnown = !facts.parts.currencies
@@ -299,15 +294,22 @@ export function FigureCards({
             used ? formatCount(requests) : null,
             requestChange,
             requestAverage === null || requests <= 0
-              ? none
-              : plain(
-                  t(`figures.requestsPer.${requestKind}.${per}`, {
-                    value: formatCount(
-                      requestAverage < 10 ? requestAverage : Math.round(requestAverage),
-                    ),
-                    tokens: formatCount(facts.tokens / requests),
-                  }),
-                ),
+              ? unknownRequests > 0
+                ? t('figures.unknownShort', { count: unknownRequests })
+                : none
+              : [
+                  plain(
+                    t(`figures.requestsPer.${requestKind}.${per}`, {
+                      value: formatCount(
+                        requestAverage < 10 ? requestAverage : Math.round(requestAverage),
+                      ),
+                      tokens: formatCount(facts.tokens / requests),
+                    }),
+                  ),
+                  unknownRequests > 0 && t('figures.unknownShort', { count: unknownRequests }),
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
           ),
           figure(
             'cost',
@@ -336,7 +338,7 @@ export function FigureCards({
           ),
           {
             id: 'cache',
-            label: t('figures.cache'),
+            label: pageText('usagePage.cacheRate'),
             ...known({
               value: cache.share === null ? null : percent(cache.share),
               against: cacheText,
@@ -389,6 +391,7 @@ export function FigureCards({
         aria-label={t('figures.label')}
       >
         <BarFigure
+          caption={caption}
           icon={Activity01Icon}
           label={t('figures.tokens')}
           selected={metric === 'tokens'}
@@ -416,6 +419,7 @@ export function FigureCards({
           }
         />
         <BarFigure
+          caption={caption}
           icon={ArrowUpRight01Icon}
           label={t(`metrics.${requestKind}`)}
           selected={metric === 'requests'}
@@ -427,19 +431,45 @@ export function FigureCards({
           versus={requestChange}
           detail={
             requestAverage === null || requests <= 0 ? (
-              t('figures.none')
+              unknownRequests > 0 ? (
+                <Tooltip>
+                  <TooltipTrigger render={<span className="k-u-fig__hint" />}>
+                    {t('figures.unknownShort', { count: unknownRequests })}
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-72">
+                    {t('figures.unknown', { count: unknownRequests })}
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                t('figures.none')
+              )
             ) : (
-              <Trans
-                t={t}
-                i18nKey={`figures.requestsPer.${requestKind}.${per}`}
-                values={{
-                  value: formatCount(
-                    requestAverage < 10 ? requestAverage : Math.round(requestAverage),
-                  ),
-                  tokens: formatCount(facts.tokens / requests),
-                }}
-                components={{ b: <b /> }}
-              />
+              <>
+                <Trans
+                  t={t}
+                  i18nKey={`figures.requestsPer.${requestKind}.${per}`}
+                  values={{
+                    value: formatCount(
+                      requestAverage < 10 ? requestAverage : Math.round(requestAverage),
+                    ),
+                    tokens: formatCount(facts.tokens / requests),
+                  }}
+                  components={{ b: <b /> }}
+                />
+                {unknownRequests > 0 && (
+                  <>
+                    {' · '}
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="k-u-fig__hint" />}>
+                        {t('figures.unknownShort', { count: unknownRequests })}
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-72">
+                        {t('figures.unknown', { count: unknownRequests })}
+                      </TooltipContent>
+                    </Tooltip>
+                  </>
+                )}
+              </>
             )
           }
         />
@@ -469,6 +499,7 @@ export function FigureCards({
           />
         ) : (
           <BarFigure
+            caption={caption}
             icon={Coins01Icon}
             label={t('figures.cost')}
             selected={metric === 'cost'}
@@ -525,9 +556,10 @@ export function FigureCards({
           />
         )}
         <CompositionFigure
+          caption={pageText('usagePage.composition')}
           icon={DatabaseIcon}
           wide={pair}
-          label={t('figures.cache')}
+          label={pageText('usagePage.cacheRate')}
           value={cache.share === null ? null : percent(cache.share)}
           parts={facts.parts}
           versus={
@@ -536,7 +568,12 @@ export function FigureCards({
               : saved.length > 0
                 ? {
                     text: cacheText,
-                    line: <span className="k-u-fig__saved">{cacheText}</span>,
+                    line: (
+                      <>
+                        {pageText('usagePage.atApi')}{' '}
+                        <span className="k-u-fig__saved">{cacheText}</span>
+                      </>
+                    ),
                     when: t('figures.savedAt'),
                   }
                 : { text: cacheText, line: cacheText, when: null }
@@ -665,7 +702,7 @@ interface Versus {
   when: string | null
 }
 
-/** What is under the pointer, in place of the comparison. */
+/** What is under the pointer, in place of the period. */
 interface Reading {
   color?: string
   label: string
@@ -675,6 +712,7 @@ interface Reading {
 }
 
 interface FigureProps {
+  caption: string
   icon: Parameters<typeof Icon>[0]['icon']
   label: string
   /** Takes a row of its own in a narrow pane, as the card beside it does. */
@@ -686,8 +724,9 @@ interface FigureProps {
   onSelect?: () => void
 }
 
-/** A figure's card: its name and the comparison, the value, a chart across the card, one line. */
+/** Name and period, value beside the chart, comparison and detail. */
 function Figure({
+  caption,
   icon,
   label,
   wide = false,
@@ -713,14 +752,7 @@ function Figure({
           {label}
         </span>
         <span className="k-u-fig__cap" data-reading={reading !== null || undefined}>
-          {versus?.when ? (
-            <Tooltip>
-              <TooltipTrigger render={<span className="k-u-fig__vs" />}>{line}</TooltipTrigger>
-              <TooltipContent>{versus.when}</TooltipContent>
-            </Tooltip>
-          ) : (
-            <span className="k-u-fig__vs">{line}</span>
-          )}
+          <span className="k-u-fig__cap-period">{caption}</span>
           {reading && (
             <span aria-hidden className="k-u-fig__read">
               {reading.color && <i style={{ background: reading.color }} />}
@@ -731,10 +763,22 @@ function Figure({
           )}
         </span>
       </span>
-      <strong className="k-u-fig__value k-num" data-none={value === null || undefined}>
-        {value ?? '—'}
-      </strong>
-      <span className="k-u-fig__chart">{chart}</span>
+      <span className="k-u-fig__mid">
+        <strong className="k-u-fig__value k-num" data-none={value === null || undefined}>
+          {value ?? '—'}
+        </strong>
+        <span className="k-u-fig__chart">{chart}</span>
+      </span>
+      <span className="k-u-fig__line">
+        {versus?.when ? (
+          <Tooltip>
+            <TooltipTrigger render={<span className="k-u-fig__vs" />}>{line}</TooltipTrigger>
+            <TooltipContent>{versus.when}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <span className="k-u-fig__vs">{line}</span>
+        )}
+      </span>
       <span className="k-u-fig__line">{detail}</span>
     </>
   )
@@ -832,14 +876,6 @@ function CompositionFigure({ parts, ...figure }: FigureProps & { parts: TokenPar
           onPointerMove={point}
           onPointerLeave={() => setOn(null)}
         >
-          <span className="k-u-mix__key">
-            {shown.map((part) => (
-              <span key={part} data-on={part === read || undefined}>
-                <i style={{ background: PART_COLOR[part] }} />
-                {t(`figures.parts.${part}`)}
-              </span>
-            ))}
-          </span>
           <span className="k-u-mix">
             {shown.map((part) => (
               <i

@@ -3,6 +3,7 @@
 import type {
   PreparedRecoveryCode,
   TeamDetailSnapshot,
+  TeamMemberRecord,
   TeamRolledBackItem,
   TeamSummary,
 } from './types'
@@ -42,6 +43,24 @@ export function isYcrsShareInput(raw: string): boolean {
 /** Whether this computer still has to be let into the team, or was put out of it. */
 export function needsTeamDevice({ myDeviceStatus }: Pick<TeamSummary, 'myDeviceStatus'>): boolean {
   return myDeviceStatus !== 'approved' && myDeviceStatus !== 'browser'
+}
+
+/** Restoring grants access, so it requires an approved device and the right to manage the target. */
+export function showRestoreMember(team: TeamSummary, member: TeamMemberRecord): boolean {
+  return (
+    member.status === 'suspended' &&
+    !member.restorePending &&
+    team.membersCurrent === true &&
+    member.accountId !== team.myAccountId &&
+    member.role !== 'owner' &&
+    team.myDeviceStatus === 'approved' &&
+    (team.myRole === 'owner' || (team.myRole === 'admin' && member.role === 'member'))
+  )
+}
+
+// A team administrator cannot lift a company suspension. Older servers omit this field.
+export function canRestoreMember(team: TeamSummary, member: TeamMemberRecord): boolean {
+  return showRestoreMember(team, member) && member.accountStatus !== 'disabled'
 }
 
 /** The user's other devices that the team has let in and that can let this one in. */
@@ -128,6 +147,7 @@ export function teamSwitcherStatusKind(
   | 'pending-device'
   | 'pending-approvals'
   | 'ready' {
+  if (summary.updateRequired && summary.lockState.level !== 'none') return 'locked'
   // Without an answer the rest is only what was so before.
   if (summary.connection === 'offline' || summary.connection === 'signed-out') {
     return summary.connection

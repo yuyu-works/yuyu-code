@@ -97,6 +97,8 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { isBetaPromptEligible } from '@shared/updates'
+import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
+import { useHostNotice } from '@renderer/features/shell/use-host-notice'
 import { BetaVerifyCard } from '@renderer/features/updates/beta-verify-card'
 import { UpdateCardView } from '@renderer/features/updates/update-card'
 import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
@@ -152,6 +154,7 @@ import {
   pinnedTree,
   projectGroupSummaries,
   groupSessionTree,
+  sideChatsForSummaries,
   sidebarTabStop,
   sortedSidebarRows,
   type SessionNode,
@@ -182,6 +185,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { dismissSignIn } from '@renderer/stores/sign-in-notice'
+
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
 import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
@@ -603,7 +607,9 @@ export function SidebarList() {
                     onClick={() => openTeamProject(activeTeam.summary.teamId, proj.projectId)}
                   >
                     <Glyph icon={GitBranchIcon} size={15} />
-                    <span className="truncate">{proj.name ?? proj.code}</span>
+                    <span className="truncate" title={proj.name ?? proj.code}>
+                      {proj.name ?? proj.code}
+                    </span>
                   </button>
                 ))
               )}
@@ -681,7 +687,9 @@ export function SidebarList() {
                       onClick={() => void openTeam(team.teamId)}
                     >
                       <Glyph icon={UserGroupIcon} size={15} />
-                      <span className="truncate">{team.name}</span>
+                      <span className="truncate" title={team.name}>
+                        {team.name}
+                      </span>
                     </button>
                   ))}
               {!isWebShrinkOnly && (
@@ -2035,10 +2043,15 @@ export const ProjectGroup = memo(function ProjectGroup({
   const summaries = useSessionsStore(
     useSameList((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
   )
+  const sideChats = useSessionsStore(
+    useSameList((s) =>
+      sideChatsForSummaries(s.byId, projectGroupSummaries(s.byId, project, hostId, allProjects)),
+    ),
+  )
   const tree = useKeptNodes(
     useMemo(
-      () => groupSessionTree(summaries, project, hostId, allProjects, shownBotIds),
-      [summaries, project, allProjects, hostId, shownBotIds],
+      () => groupSessionTree(summaries, project, hostId, allProjects, shownBotIds, sideChats),
+      [summaries, project, allProjects, hostId, shownBotIds, sideChats],
     ),
   )
   const { tasks, record } = useProjectWorkflows(ownedFolders)
@@ -2694,6 +2707,7 @@ export function SidebarNotices() {
   const insecure = useInsecureState() === 'shown'
   const offer = useRemoteOffer()
   const idleBots = useIdleBots()
+  const hostAway = useHostNotice() !== null
   const beta = useUpdatesStore((s) => s.beta)
   const [betaHolding, setBetaHolding] = useState(false)
   const hasUpdateCard = Boolean(fleet || card)
@@ -2746,10 +2760,12 @@ export function SidebarNotices() {
           subscriptions.length > 0 ||
           !!offer ||
           idleBots.length > 0 ||
+          hostAway ||
           hasUpdateCard ||
           betaEligible
         }
       />
+      <HostNoticeCard />
     </div>
   )
 }

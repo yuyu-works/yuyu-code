@@ -875,13 +875,21 @@ function parseRelayTokenPayload(token: string | null | undefined,
  * The region id (`n`) of the one node a `kr2.<payload>.<sig>` token is for, or null when it is not such
  * a token. One that also grants remote desktop (`rd`) is for the desktop's own connections alone.
  */
-export function relayTokenNode(token: string | null | undefined): string | null {
+export function relayTokenNode(token: string | null | undefined, account?: string): string | null {
   const parsed = parseRelayTokenPayload(token, NODE_TOKEN_PREFIX);
   if (parsed === null || parsed['rd'] !== undefined) {
     return null;
   }
   const node = parsed['n'];
-  return typeof node === 'string' && REGION_ID_RE.test(node) ? node : null;
+  if (typeof node !== 'string' || !REGION_ID_RE.test(node)) return null;
+  // Community nodes receive a different pseudonym per node.
+  if (account && !node.startsWith('s-') && parsed['a'] !== undefined && parsed['a'] !== account) return null;
+  return node;
+}
+
+export function relayTokenMatchesAccount(token: string, account?: string): boolean {
+  const owner = parseRelayTokenPayload(token)?.['a'];
+  return owner === undefined || owner === account;
 }
 
 /** Account client id (`f`) in a `kr1.<payload>.<sig>` relay token, or null if invalid/absent. */

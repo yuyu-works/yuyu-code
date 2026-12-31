@@ -31,20 +31,14 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
-import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
-import com.anzhiyu.yuyucode.kit.model.BotDeliveryChoice
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
-import com.anzhiyu.yuyucode.kit.model.BotDeliveryStep
-import com.anzhiyu.yuyucode.kit.model.BotDeliveryStepKind
-import com.anzhiyu.yuyucode.kit.model.BotDeliveryStepState
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
-import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
@@ -190,6 +184,34 @@ class OverviewWorkbenchModelTest {
     // ------------------------------------------------------------------------
 
     @Test
+    fun `a Bot delivery deduplicates only the same computer's thread entry`() {
+        val first = testHost("Studio", 10)
+        val second = testHost("Mini", 11)
+        val session = session("shared", status = SessionStatus.READY)
+        val request = BotRequest(
+            id = "delivery", botId = "bot-1", projectPath = "/work/app",
+            status = BotRequestStatus.Delivered,
+            delivery = BotDelivery(summary = "Ready", reportedAt = BASE_NOW_MS.toDouble()),
+        )
+        val a = HostUiState(
+            id = first.id, name = first.knownHost.name, linkVisual = HostLinkVisual.Online,
+            sessions = listOf(session), botRequests = listOf(request), loaded = true,
+        )
+        val b = a.copy(id = second.id, name = second.knownHost.name, botRequests = emptyList())
+        val groups = buildOverviewReviewGroups(
+            listOf(
+                botDeliveryWaitingEntry("a", request.id, first, a, session),
+                botDeliveryWaitingEntry("b", request.id, second, b, session),
+            ),
+            listOf(first to a, second to b), AgentInboxStoreState(), null, emptyMap(), BASE_NOW_MS,
+        )
+        assertEquals(2, groups.counts.delivery)
+        assertEquals(0, groups.counts.blocking)
+        first.stop()
+        second.stop()
+    }
+
+    @Test
     fun `orange entry badge counts strictly blocking items and ignores deliveries, inbox notices, and failures`() {
         val host = testHost("Studio", 10)
         val blockingSession = session("s-block", status = SessionStatus.AWAITING_PERMISSION)
@@ -247,230 +269,18 @@ class OverviewWorkbenchModelTest {
         assertEquals(groups.counts.blocking, blockingCount)
         assertEquals(
             OverviewBadgeState(count = 1, tone = OverviewBadgeTone.Waiting),
-            computeOverviewBlockingBadgeState(blockingCount),
+            computeOverviewBadgeState(blockingCount, unreadThreadCount = 5),
         )
 
         // When only non-blocking deliveries/inbox/failures exist, orange badge stays hidden (0 / None).
         val nonBlockingOnlyCount = countOverviewBlockingEntries(waitingEntries.drop(1))
         assertEquals(0, nonBlockingOnlyCount)
-        val hiddenBadge = computeOverviewBlockingBadgeState(nonBlockingOnlyCount)
+        val hiddenBadge = computeOverviewBadgeState(nonBlockingOnlyCount, unreadThreadCount = 0)
         assertFalse(hiddenBadge.visible)
         assertEquals(OverviewBadgeTone.None, hiddenBadge.tone)
 
-        // Compact filter counts match all 6 review items (> OVERVIEW_FILTER_MIN_ITEMS).
-        val filterCounts = countOverviewReviewFilters(groups.allOrdered)
-        assertEquals(6, filterCounts.all)
-        assertEquals(1, filterCounts.permission)
-        assertEquals(4, filterCounts.delivery)
-        assertEquals(1, filterCounts.failure)
-        assertTrue(filterCounts.all > OVERVIEW_FILTER_MIN_ITEMS)
-
         host.stop()
     }
-
-    // ------------------------------------------------------------------------
-    // 2. System Alert Strip (0dp when healthy, prioritized actionable alerts)
-    // ------------------------------------------------------------------------
-
-    @Test
-    fun `a limit alert names the pool that is used up, and the plan only when all are`() {
-        val host = testHost("Mac", 15)
-        fun alert(claude: Double, gemini: Double?): String {
-            fun weekly(id: String, group: String, used: Double?) = PlanLimit(
-                window = "seven_day_$id",
-                label = "Weekly · $group",
-                usedPercent = used,
-                resetsAt = (BASE_NOW_MS + 86_400_000L).toDouble(),
-            )
-            val agent = AgentStatus(
-                id = "antigravity",
-                name = "Antigravity",
-                state = "ready",
-                limits = listOf(
-                    weekly("gemini_models", "Gemini Models", gemini),
-                    weekly("claude_and_gpt_models", "Claude and GPT models", claude),
-                ),
-            )
-            val state = HostUiState(
-                id = host.id,
-                name = "Mac",
-                linkVisual = HostLinkVisual.Online,
-                agents = listOf(agent),
-                loaded = true,
-            )
-            return computeOverviewSystemAlerts(
-                scopedHosts = listOf(host to state),
-                routinesByHost = emptyMap(),
-                dismissedAlertIds = emptySet(),
-                nowMs = BASE_NOW_MS,
-            ).single { it.action is OverviewAlertAction.OpenUsage }.text
-        }
-
-        assertEquals("Antigravity · Claude/GPT weekly limit used up", alert(claude = 100.0, gemini = 40.0))
-        assertEquals("Antigravity · Gemini weekly limit used up", alert(claude = 40.0, gemini = 100.0))
-        assertEquals("Antigravity · Claude/GPT weekly limit used up", alert(claude = 100.0, gemini = null))
-        assertEquals("Antigravity plan limit reached", alert(claude = 100.0, gemini = 100.0))
-        assertEquals("Antigravity · Claude/GPT plan limit at 90%", alert(claude = 90.0, gemini = 40.0))
-        host.stop()
-    }
-
-    @Test
-    fun `computeOverviewSystemAlerts stays empty when healthy and surfaces prioritized anomalies`() {
-        val healthyHost = testHost("HealthyMac", 11)
-        val healthyState = HostUiState(
-            id = healthyHost.id,
-            name = "HealthyMac",
-            linkVisual = HostLinkVisual.Online,
-            agents = listOf(
-                AgentStatus(
-                    id = "claude",
-                    name = "Claude",
-                    state = "ready",
-                    limits = listOf(
-                        PlanLimit(
-                            window = "5h",
-                            label = "5-hour",
-                            usedPercent = 84.0,
-                            resetsAt = (BASE_NOW_MS + 3_600_000L).toDouble(),
-                            observedAt = BASE_NOW_MS.toDouble(),
-                        ),
-                    ),
-                ),
-            ),
-            loaded = true,
-        )
-        assertTrue(
-            computeOverviewSystemAlerts(
-                scopedHosts = listOf(healthyHost to healthyState),
-                routinesByHost = emptyMap(),
-                dismissedAlertIds = emptySet(),
-                nowMs = BASE_NOW_MS,
-                appUpdateReadyVersion = null,
-            ).isEmpty(),
-        )
-
-        val offlineHost = testHost("OfflineBox", 12)
-        val offlineState = HostUiState(
-            id = offlineHost.id,
-            name = "OfflineBox",
-            linkVisual = HostLinkVisual.Offline,
-            sessions = listOf(session("s-running", status = SessionStatus.RUNNING)),
-            loaded = true,
-        )
-        val alertHost = testHost("WorkMac", 13)
-        val alertState = HostUiState(
-            id = alertHost.id,
-            name = "WorkMac",
-            linkVisual = HostLinkVisual.Online,
-            agents = listOf(
-                AgentStatus(
-                    id = "codex",
-                    name = "Codex",
-                    state = "ready",
-                    signIn = "required",
-                ),
-                AgentStatus(
-                    id = "claude",
-                    name = "Claude",
-                    state = "ready",
-                    limits = listOf(
-                        PlanLimit(
-                            window = "5h",
-                            label = "5-hour",
-                            usedPercent = 96.0,
-                            resetsAt = (BASE_NOW_MS + 3_600_000L).toDouble(),
-                            state = PlanLimit.State.WARNING,
-                            observedAt = BASE_NOW_MS.toDouble(),
-                        ),
-                    ),
-                ),
-            ),
-            updateReadyVersion = "0.2.0",
-            loaded = true,
-        )
-
-        val alerts = computeOverviewSystemAlerts(
-            scopedHosts = listOf(alertHost to alertState, offlineHost to offlineState),
-            routinesByHost = emptyMap(),
-            dismissedAlertIds = emptySet(),
-            nowMs = BASE_NOW_MS,
-            appUpdateReadyVersion = "0.0.35",
-        )
-        // Alerts: sign-in, offline-with-work, quota >= 85%, app update ready (or host update ready).
-        assertEquals(4, alerts.size)
-        assertTrue(alerts.any { it.action is OverviewAlertAction.OpenAgents })
-        assertTrue(alerts.any { it.action is OverviewAlertAction.ReconnectHosts })
-        assertTrue(alerts.any { it.action is OverviewAlertAction.OpenUsage && it.tone == OverviewAlertTone.Danger })
-        assertTrue(alerts.any { it.action is OverviewAlertAction.OpenAppUpdate })
-
-        // Dismissing alerts removes them cleanly.
-        val afterDismiss = computeOverviewSystemAlerts(
-            scopedHosts = listOf(alertHost to alertState, offlineHost to offlineState),
-            routinesByHost = emptyMap(),
-            dismissedAlertIds = alerts.map { it.id }.toSet(),
-            nowMs = BASE_NOW_MS,
-            appUpdateReadyVersion = "0.0.35",
-        )
-        assertTrue(afterDismiss.isEmpty())
-
-        healthyHost.stop()
-        offlineHost.stop()
-        alertHost.stop()
-    }
-
-    /** Whether Overview asks to sign in a signed-out agent its computer reports with [fields]. */
-    private fun asksToSignIn(fields: String): Boolean {
-        val host = testHost("WorkMac", 16)
-        val agent = YuyuJson.decodeFromString(
-            AgentStatus.serializer(),
-            """{"id":"claude-code","name":"Claude Code","state":"ready","signIn":"required"$fields}""",
-        )
-        val alerts = computeOverviewSystemAlerts(
-            scopedHosts = listOf(
-                host to HostUiState(
-                    id = host.id,
-                    name = "WorkMac",
-                    linkVisual = HostLinkVisual.Online,
-                    agents = listOf(agent),
-                    loaded = true,
-                ),
-            ),
-            routinesByHost = emptyMap(),
-            dismissedAlertIds = emptySet(),
-            nowMs = BASE_NOW_MS,
-        )
-        host.stop()
-        return alerts.any { it.action is OverviewAlertAction.OpenAgents }
-    }
-
-    @Test
-    fun `an agent with a usable model provider is not asked to sign in`() {
-        assertFalse(asksToSignIn(""","hasUsableProvider":true"""))
-    }
-
-    @Test
-    fun `an agent whose official source is off is not asked to sign in`() {
-        assertFalse(asksToSignIn(""","officialDisabled":true"""))
-    }
-
-    @Test
-    fun `a signed-out agent with only its official account is asked to sign in`() {
-        assertTrue(asksToSignIn(""","officialDisabled":false"""))
-    }
-
-    @Test
-    fun `a signed-out agent none of whose providers can be used is asked to sign in`() {
-        assertTrue(asksToSignIn(""","officialDisabled":false,"hasUsableProvider":false"""))
-    }
-
-    @Test
-    fun `a signed-out agent on a computer that reports neither field is asked to sign in`() {
-        assertTrue(asksToSignIn(""))
-    }
-
-    // ------------------------------------------------------------------------
-    // 3. Panorama live jobs & 24-hour recent deliveries
-    // ------------------------------------------------------------------------
 
     @Test
     fun `buildOverviewLiveJobs classifies workflow states, deduplicates step sessions, and includes interrupted sessions`() {
@@ -638,9 +448,8 @@ class OverviewWorkbenchModelTest {
     }
 
     @Test
-    fun `OverviewInboxModel recognizes decoded SessionInterrupted objects and legacy boolean for live jobs and offline alerts`() {
+    fun `OverviewInboxModel recognizes decoded SessionInterrupted objects and legacy boolean for live jobs`() {
         val onlineHost = testHost("OnlineMac", 17)
-        val offlineHost = testHost("OfflineMac", 18)
 
         val decodedObjectInterrupted = YuyuJson.decodeFromString<SessionSummary>(
             """
@@ -715,93 +524,7 @@ class OverviewWorkbenchModelTest {
         assertTrue(legacyJob.canResume)
         assertFalse(jobs.any { it.id == "session:${onlineHost.id}/s-legacy-false" })
 
-        val offlineState = HostUiState(
-            id = offlineHost.id,
-            name = "OfflineMac",
-            linkVisual = HostLinkVisual.Offline,
-            sessions = listOf(decodedObjectInterrupted),
-            loaded = true,
-        )
-        val alerts = computeOverviewSystemAlerts(
-            scopedHosts = listOf(offlineHost to offlineState),
-            routinesByHost = emptyMap(),
-            dismissedAlertIds = emptySet(),
-            nowMs = BASE_NOW_MS,
-            appUpdateReadyVersion = null,
-        )
-        assertTrue(alerts.any { it.action is OverviewAlertAction.ReconnectHosts })
-
         onlineHost.stop()
-        offlineHost.stop()
-    }
-
-    @Test
-    fun `buildRecentDeliveries24h includes only last-24h PRs, done tasks, and completed Bot deliveries`() {
-        val host = testHost("Studio", 15)
-        val recentPr = SessionPullRequest(
-            url = "https://github.com/KettuAI/android/pull/294",
-            owner = "KettuAI",
-            repo = "android",
-            number = 294,
-            state = "open",
-        )
-        val s1 = session("s-1", updatedAt = (BASE_NOW_MS - 60_000L).toDouble(), prs = listOf(recentPr))
-        val s2 = session("s-2", updatedAt = (BASE_NOW_MS - 120_000L).toDouble(), prs = listOf(recentPr))
-        val sOld = session(
-            "s-old",
-            updatedAt = (BASE_NOW_MS - OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS - 60_000L).toDouble(),
-            prs = listOf(recentPr.copy(number = 100, url = "https://github.com/KettuAI/android/pull/100")),
-        )
-        val doneTask = TaskSummary(
-            id = "t-done",
-            projectPath = "/work/app",
-            title = "Release checklist",
-            workflowId = "wf-1",
-            workflowName = "Release",
-            status = TaskStatus.DONE,
-            updatedAt = (BASE_NOW_MS - 90_000L).toDouble(),
-        )
-        val pendingBotDelivery = BotRequest(
-            id = "bot-pending",
-            botId = "bot-1",
-            projectPath = "/work/app",
-            status = BotRequestStatus.Delivered,
-            delivery = BotDelivery(summary = "Still waiting in review", reportedAt = BASE_NOW_MS.toDouble()),
-        )
-        val completedBotDelivery = BotRequest(
-            id = "bot-merged",
-            botId = "bot-1",
-            projectPath = "/work/app",
-            status = BotRequestStatus.Delivered,
-            delivery = BotDelivery(
-                summary = "Merged PR #294",
-                reportedAt = (BASE_NOW_MS - 30_000L).toDouble(),
-                choice = BotDeliveryChoice.MERGE,
-                cleanedAt = (BASE_NOW_MS - 20_000L).toDouble(),
-                steps = listOf(BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.DONE)),
-            ),
-        )
-        val state = HostUiState(
-            id = host.id,
-            name = "Studio",
-            linkVisual = HostLinkVisual.Online,
-            sessions = listOf(s1, s2, sOld),
-            tasks = listOf(doneTask),
-            botRequests = listOf(pendingBotDelivery, completedBotDelivery),
-            loaded = true,
-        )
-
-        val deliveries = buildRecentDeliveries24h(
-            scopedHosts = listOf(host to state),
-            nowMs = BASE_NOW_MS,
-        )
-        // Expected: 1 deduped recent PR + 1 done task + 1 completed Bot delivery (pending Bot delivery & old PR excluded).
-        assertEquals(3, deliveries.size)
-        assertEquals(1, deliveries.count { it.kind == OverviewDeliveryRow.Kind.PR })
-        assertEquals(1, deliveries.count { it.kind == OverviewDeliveryRow.Kind.TASK })
-        assertEquals(1, deliveries.count { it.kind == OverviewDeliveryRow.Kind.BOT })
-        assertEquals(OverviewDeliveryRow.State.MERGED, deliveries.first { it.kind == OverviewDeliveryRow.Kind.BOT }.state)
-        host.stop()
     }
 
     // ------------------------------------------------------------------------

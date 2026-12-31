@@ -20,7 +20,7 @@ declare module 'i18next' {
     resources: {
       common: typeof common
       host: typeof host
-      hosts: typeof hosts
+      hosts: typeof hosts & { remote: { relayNotAllowed: string } }
       island: typeof island
       main: typeof main
       session: typeof session

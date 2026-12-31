@@ -47,6 +47,7 @@ const TAKES: Record<string, string> = {
   'appearance.conversationWidth': 'standard wide',
   'appearance.effortStyle': 'morph vernier spectrum harmonic classic',
   'appearance.fonts': 'ui prose code uiCjk proseCjk codeCjk',
+  'appearance.modelLine': 'model effort source nearest full',
   'appearance.pet': 'yu axo seal bird duck jelly horse pearl daily', // yuyu: since 0.2.7
   'appearance.projectSort': 'manual activity',
   'appearance.reduceMotion': 'system always',

@@ -30,7 +30,7 @@ import { encodeRelayBytes } from '@shared/remote/relay'
 import type { OtherLink } from './links'
 import { markWebAppMounted, registerWebTeardown } from './lock-lifecycle'
 import { PoolPush } from './pool-push'
-import { WebPush } from './push'
+import { clearPlanLimitNotices, WebPush } from './push'
 import { webHostMoved } from '@renderer/stores/web-host'
 import type { HostPool } from './host-pool'
 import type { WebSettings } from './settings'
@@ -184,6 +184,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     if (document.visibilityState === 'visible') link.wake()
   }
   const onOnline = (): void => link.wake(true)
+  // Bandwidth estimates can change during the dial without a change of network.
   const onConnectionChange = (): void => link.wake()
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('online', onOnline)
@@ -196,6 +197,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     window.removeEventListener('online', onOnline)
     connection?.removeEventListener('change', onConnectionChange)
     dataLane.close()
+    clearPlanLimitNotices(link)
     link.stop()
     pool?.stop()
   })

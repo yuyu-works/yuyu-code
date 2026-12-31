@@ -190,12 +190,15 @@ suspend fun HostClient.resolve(id: String, threadId: String, resolved: Boolean):
         put("resolved", resolved)
     })
 
+internal fun validCommentReference(n: Int?, time: Double): Boolean =
+    n != null && n >= 0 && time in 0.0..9007199254740991.0 && time == time.toLong().toDouble()
+
 internal suspend fun HostClient.markSent(id: String, threads: List<CommentThread>, sessionId: String) {
     val scopes = threads.filter { thread -> thread.comments.any { it.n != null } }.map { thread ->
         val refs = thread.comments.filter { !it.byAgent && it.sentAt == null }.map { comment ->
             val n = comment.n
             val time = comment.createdAt
-            if (n == null || n < 0 || time !in 0.0..9007199254740991.0 || time != time.toLong().toDouble()) {
+            if (!validCommentReference(n, time)) {
                 throw HostRpcException("internal", "Invalid comment reference", reason = HostRpcException.REASON_MALFORMED_RESPONSE)
             }
             buildJsonObject {

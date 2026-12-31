@@ -123,6 +123,14 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                   a: <button type="button" onClick={openGlobalProxy} className="k-link" />,
                 }}
               />
+            ) : notice.kind === 'follow-off' ? (
+              <Trans
+                ns="settings"
+                i18nKey="agents.proxy.followOffNote"
+                components={{
+                  a: <button type="button" onClick={openGlobalProxy} className="k-link" />,
+                }}
+              />
             ) : (
               <Trans
                 ns="settings"

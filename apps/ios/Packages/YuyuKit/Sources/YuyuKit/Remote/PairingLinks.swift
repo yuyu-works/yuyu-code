@@ -145,6 +145,7 @@ public final class PairingLinks {
   public func accountChanged() {
     if let target, target.owner !== account() || target.owner?.isCurrent == false { interrupt() }
     if let discovery, !discovery.owner.isCurrent { interrupt() }
+    discovery?.recheckRelays()
   }
 
   public func interrupt() {
@@ -294,6 +295,7 @@ extension PairingLinks {
     private var started = false
     private var remaining: Set<Data>
     private var confirmed = Set<Data>()
+    @ObservationIgnored private var relays: [Data: AccountPairing.JoinedRelay] = [:]
     fileprivate var hasPendingConfirmation: Bool { !confirmed.isEmpty }
     public var completed: Bool { remaining.isEmpty }
 
@@ -332,9 +334,26 @@ extension PairingLinks {
       return true
     }
 
+    func track(_ relay: AccountPairing.JoinedRelay, for key: Data) -> Bool {
+      guard started, current, remaining.contains(key), relays[key] == nil, relay.permitted else { return false }
+      relays[key] = relay
+      return true
+    }
+
+    /// A group can be using a different relay for each computer. A withdrawn
+    /// connection must not become valid again if the list changes a second time.
+    fileprivate func recheckRelays() {
+      for (key, relay) in relays where !relay.withdrawn && !relay.permitted {
+        relays[key]?.withdrawn = true
+        relay.transport.close()
+      }
+    }
+
     /// Queue pair-confirm and record it without an interruption between the two.
     func sendConfirmation(for key: Data, _ send: @Sendable () throws -> Void) throws {
-      guard started, current, remaining.contains(key) else { throw CancellationError() }
+      guard started, current, remaining.contains(key), relays[key]?.permitted != false else {
+        throw CancellationError()
+      }
       try send()
       confirmed.insert(key)
       links?.saveReviewState()
@@ -345,10 +364,12 @@ extension PairingLinks {
     }
 
     public func accept(_ host: KnownHost, store: KnownHostStore) throws -> Bool {
-      guard !Task.isCancelled, started, current, remaining.contains(host.publicKey),
-        try owner.commit({ try store.save(host) })
-      else { return false }
+      guard !Task.isCancelled, started, current, remaining.contains(host.publicKey) else { return false }
+      // A withdrawn member fails on its own. Returning false would cancel the whole group.
+      guard relays[host.publicKey]?.permitted != false else { throw TransportError.closed }
+      guard try owner.commit({ try store.save(host) }) else { return false }
       remaining.remove(host.publicKey)
+      relays[host.publicKey] = nil
       resolve(host.publicKey)
       if remaining.isEmpty { finish() }
       return true
@@ -368,6 +389,8 @@ extension PairingLinks {
 
     private func finish() {
       active = false
+      for relay in relays.values where !relay.withdrawn { relay.transport.close() }
+      relays.removeAll()
       guard let links, links.discovery === self else { return }
       links.discovery = nil
       links.saveReviewState()

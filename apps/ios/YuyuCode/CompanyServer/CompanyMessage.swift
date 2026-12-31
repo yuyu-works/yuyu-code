@@ -222,7 +222,11 @@ private struct RemoveServerAlert: ViewModifier {
         server.map { yuyuText("Remove \($0.name)?") } ?? "", isPresented: $isPresented, presenting: server
       ) { server in
         Button("Cancel", role: .cancel) {}
-        Button(yuyuText("Remove"), role: .destructive) { Task { await remove(server) } }
+        Button(yuyuText("Remove"), role: .destructive) {
+          let confirmed = CompanyRemoval(
+            server, account: AccountStore(scope: server.storageScope), owner: app.removalOwner(of: server))
+          Task { await remove(confirmed) }
+        }
       } message: { _ in
         Text(
           "This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.",
@@ -230,13 +234,16 @@ private struct RemoveServerAlert: ViewModifier {
       }
   }
 
-  private func remove(_ server: ServerInstance) async {
+  private func remove(_ confirmed: CompanyRemoval?) async {
     isRemoving = true
     defer { isRemoving = false }
-    // Its teams would keep a phone on their lists that nobody uses.
-    await app.teams.leave(server)
     do {
-      try app.removeCompanyServer(id: server.id)
+      guard let confirmed,
+        confirmed.matches(
+          app.instances.first { $0.id == confirmed.server.id }, owner: app.removalOwner(of: confirmed.server))
+      else { throw InstanceStoreError.notFound }
+      // The account or the server can change while revocation is underway.
+      try await app.teams.leave(confirmed.server) { try app.removeCompanyServer(confirmed) }
       removed()
     } catch {
       Logger.server.error("Could not remove a server: \(error.localizedDescription)")
@@ -259,6 +266,8 @@ struct CompanyHome: View {
       if let trouble {
         // A new trouble takes the place of the last one, with no word of it left over.
         CompanyTroubleView(trouble: trouble).id(app.words(for: trouble).title).transition(.opacity)
+      } else if app.teams.listNeedsUpdate {
+        TeamAppUpdate().padding(16)
       } else if answered {
         noTeams.transition(.opacity)
       } else {

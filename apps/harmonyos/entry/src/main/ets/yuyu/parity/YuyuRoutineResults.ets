@@ -415,31 +415,24 @@ export struct YuyuRoutineResults {
 
   @Builder
   private Header(row: RoutineResultRow, since?: number) {
-    Column({ space: 4 }) {
-      Row({ space: 8 }) {
-        Flex({ alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap }) {
-          Text(this.time(row)).fontSize(this.font(16)).fontWeight(600).fontFeature("'tnum' 1")
-            .fontColor(row.unread ? this.palette.control : this.palette.ink);
-          if (row.run.status === 'waiting') {
-            Text(overviewStrings(this.lang).liveStatusWaiting).fontSize(this.font(13)).fontColor(this.palette.att).margin({ left: 8 });
-          } else if (row.run.trigger === 'manual' || row.run.trigger === 'catch-up') {
-            Text(row.run.trigger === 'manual' ? routineCopy(this.lang).runTriggerManual : routineCopy(this.lang).runTriggerCatchUp)
-              .fontSize(this.font(12)).fontColor(this.palette.ink2).padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .backgroundColor(this.palette.subtle).borderRadius(6).margin({ left: 8 });
-          }
-          if (isRunFailed(row.run.status)) {
-            Text(row.failures > 1 ? routineCardWords(this.lang).failures.replace('{n}', String(row.failures)) :
-              routineCardWords(this.lang).failed).fontSize(this.font(13)).fontColor(this.palette.danger).margin({ left: 8 });
-          }
-        }.layoutWeight(1);
-        if (!routineLargeText(this.store.textSizeIndex)) {
-          this.Duration(row, since);
+    Row({ space: 8 }) {
+      Flex({ alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap }) {
+        Text(this.time(row)).fontSize(this.font(16)).fontWeight(600).fontFeature("'tnum' 1")
+          .fontColor(row.unread ? this.palette.control : this.palette.ink).maxLines(1);
+        if (row.run.status === 'waiting') {
+          Text(overviewStrings(this.lang).liveStatusWaiting).fontSize(this.font(13)).fontColor(this.palette.att).margin({ left: 8 });
+        } else if (row.run.trigger === 'manual' || row.run.trigger === 'catch-up') {
+          Text(row.run.trigger === 'manual' ? routineCopy(this.lang).runTriggerManual : routineCopy(this.lang).runTriggerCatchUp)
+            .fontSize(this.font(12)).fontColor(this.palette.ink2).padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .backgroundColor(this.palette.subtle).borderRadius(6).margin({ left: 8 });
         }
-      }.width('100%');
-      if (routineLargeText(this.store.textSizeIndex)) {
-        this.Duration(row, since);
-      }
-    }.width('100%').alignItems(HorizontalAlign.End);
+        if (isRunFailed(row.run.status)) {
+          Text(row.failures > 1 ? routineCardWords(this.lang).failures.replace('{n}', String(row.failures)) :
+            routineCardWords(this.lang).failed).fontSize(this.font(13)).fontColor(this.palette.danger).margin({ left: 8 });
+        }
+      }.layoutWeight(1);
+      this.Duration(row, since);
+    }.width('100%').alignItems(VerticalAlign.Top);
   }
 
   @Builder

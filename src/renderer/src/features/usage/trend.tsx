@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import { sortAgentIds, type AgentId } from '@shared/thread'
+import type { AgentId } from '@shared/thread'
 import {
   Y_AXIS_LABEL_GAP,
   computeYAxisPadLeft,
@@ -17,12 +17,10 @@ import { Themed } from '@renderer/features/theme-components/themed'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { useClock } from '@renderer/lib/use-now'
 import { cost, tokens, usdAxis } from '@renderer/lib/format'
-import { useHostScope } from '@renderer/stores/host-scope'
 import { ChartTip, TipRow } from './chart'
 import {
   activeAverage,
   legendHidden,
-  seriesOf,
   shownBars,
   shownSeries,
   type MetricKind,
@@ -31,7 +29,8 @@ import {
   type TrendUnit,
 } from './model'
 import { niceStep, rectIn, topRounded, useSize } from './plot'
-import { useAgentColor, usageAgentName } from './series'
+import type { usageTrend } from './series'
+import { useUsageName } from './yuyu-names'
 import { useMetricText, usePeriodText } from './text'
 
 /** What the chart counts and by what unit. */
@@ -77,7 +76,7 @@ const SEGMENT_GAP = 1.5
 
 interface TrendProps {
   unit: TrendUnit
-  bars: TrendBar[]
+  chart: ReturnType<typeof usageTrend>
   /** The end of the period under way when some are still to come; null for a range of days. */
   begun: number | null
   zoned: boolean
@@ -94,6 +93,15 @@ interface TrendProps {
   className?: string
 }
 
+function useChart(chart: TrendProps['chart']) {
+  const usageAgentName = useUsageName()
+  const { t: pageText } = useTranslation('yuyu')
+  const { bars, series, color, labels: names } = chart
+  const name = (id: AgentId) =>
+    names ? (names.get(id) ?? pageText('usagePage.other')) : usageAgentName(id, series)
+  return { bars, series, color, name }
+}
+
 /**
  * The range over time, stacked by agent: by hour for one day, else by day, week or month. Over it
  * an average: for today each hour's daily average over the last 30 days, else a dashed line at the
@@ -102,7 +110,7 @@ interface TrendProps {
  */
 function TrendDrawing({
   unit,
-  bars,
+  chart,
   begun,
   zoned,
   kind,
@@ -117,26 +125,13 @@ function TrendDrawing({
 }: TrendProps) {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
-  const color = useAgentColor()
+  const { bars, series, color, name } = useChart(chart)
   const text = useMetricText(kind, currency.code)
   const format = (value: number) =>
     kind === 'cost' ? cost(value, currency.code) : tokens(value, tokenUnit)
   const axisFormat = kind === 'cost' && currency.code === 'USD' ? usdAxis : format
   const labels = usePeriodText(unit, bars, zoned)
-  const { useSettingsStore } = useHostScope()
-  const agentOrder = useSettingsStore((s) => s.settings.agentOrder)
   const [plot, size] = useSize<HTMLDivElement>()
-  const series = useMemo(
-    () =>
-      seriesOf(
-        bars,
-        sortAgentIds(
-          new Set(bars.flatMap((bar) => Object.keys(bar.byAgent))) as Set<AgentId>,
-          agentOrder,
-        ),
-      ),
-    [bars, agentOrder],
-  )
   // What the legend hides, until the agents drawn change.
   const drawn = series.join(' ')
   const [innerLegend, setInnerLegend] = useState<{ drawn: string; hidden: readonly AgentId[] }>({
@@ -310,6 +305,7 @@ function TrendDrawing({
       ? null
       : (placed?.peak ?? placePeakLabel({ centerX: peakX, labelWidth: peakWidth, ...plotRange }))
   const title = [t(TITLE[kind][unit]), kind === 'cost' && currency.name].filter(Boolean).join(' · ')
+  const averageBelow = unit === 'day' && series.length > 4
   const chosenBar = chosen === null ? null : seen[chosen]
 
   return (
@@ -327,7 +323,7 @@ function TrendDrawing({
             const item = (
               <>
                 <i style={{ background: color(id) }} />
-                {usageAgentName(id, series)}
+                {name(id)}
                 <b className="k-num">{format(totals[id] ?? 0)}</b>
               </>
             )
@@ -357,9 +353,9 @@ function TrendDrawing({
               </span>
             )
           })}
-          {!empty && (
+          {!empty && !averageBelow && (
             <span className="k-u-legend__avg" data-step={hourAverage ? '' : undefined}>
-              <i />
+              <i className="k-u-average-line" aria-hidden />
               {t(`trend.average.${unit}`)}
             </span>
           )}
@@ -544,7 +540,7 @@ function TrendDrawing({
                       <TipRow
                         key={id}
                         color={color(id)}
-                        label={usageAgentName(id, series)}
+                        label={name(id)}
                         value={format(chosenBar.byAgent[id]!)}
                       />
                     ))}
@@ -595,6 +591,7 @@ function TrendDrawing({
           </span>
           {perPeriod !== null && (
             <span>
+              {averageBelow && <i className="k-u-average-line" aria-hidden />}
               <Trans
                 t={t}
                 i18nKey={`trend.per.${unit}`}
@@ -635,18 +632,14 @@ export function TrendCard(props: TrendProps) {
 const THEMED_WIDTH = 640
 
 function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage.chart'> }) {
-  const { unit, bars, begun, kind, currency, legend: controlledLegend, onLegendChange } = props
+  const { unit, chart, begun, kind, currency, legend: controlledLegend, onLegendChange } = props
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
-  const color = useAgentColor()
+  const { bars, series, color, name } = useChart(chart)
   const labels = usePeriodText(unit, bars, props.zoned)
-  const { useSettingsStore } = useHostScope()
-  const agentOrder = useSettingsStore((s) => s.settings.agentOrder)
   const now = useClock((at) => Math.floor(at / 300_000) * 300_000)
   const format = (value: number) =>
     kind === 'cost' ? cost(value, currency.code) : tokens(value, tokenUnit)
-  const found = new Set(bars.flatMap((bar) => Object.keys(bar.byAgent))) as Set<AgentId>
-  const series = seriesOf(bars, sortAgentIds(found, agentOrder))
   const drawn = series.join(' ')
   const [innerLegend, setInnerLegend] = useState<{ drawn: string; hidden: readonly AgentId[] }>({
     drawn,
@@ -694,7 +687,7 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
       props.firstDay,
     ).map(({ index, text, end }) => [index, end ? t('trend.today') : text]),
   )
-  const agent = (id: AgentId) => ({ id, name: usageAgentName(id, series), color: color(id) })
+  const agent = (id: AgentId) => ({ id, name: name(id), color: color(id) })
   const toggle = (id: AgentId) =>
     setLegend({
       drawn,

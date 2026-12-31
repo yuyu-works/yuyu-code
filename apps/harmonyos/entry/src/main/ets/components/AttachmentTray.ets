@@ -273,7 +273,7 @@ struct AttachmentTile {
         .width(24).height(24)
         .backgroundColor(this.palette.card)
         .border({ width: 1, color: this.palette.line }).borderRadius(12)
-        .responseRegion({ x: -10, y: -10, width: 44, height: 44 })
+        .responseRegion({ x: -12, y: -12, width: 48, height: 48 })
         .accessibilityText(sessionStrings(this.strings.language).removeAttachment.replace('{name}', this.item.name))
         .onClick((): void => this.onRemove(this.item.key));
     }.width(72).height(72);

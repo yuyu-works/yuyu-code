@@ -85,6 +85,7 @@ import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy, revisionPrompt, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const NO_PEERS_SCRIPT: string =
   "for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceCandidate'," +
@@ -1033,13 +1034,13 @@ export struct ArtifactViewerPage {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
           .onClick((): void => { this.renaming = false; });
 
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().save).fontSize(14).fontWeight(600).fontColor(this.renameInput.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
-          .height(38).layoutWeight(1).borderRadius(10)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10)
           .backgroundColor(this.renameInput.trim().length > 0 ? this.palette.control : this.palette.disabled)
           .enabled(this.renameInput.trim().length > 0)
           .onClick((): void => { void this.submitRename(); });
@@ -1067,7 +1068,12 @@ export struct ArtifactViewerPage {
             })
             .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
             .clip(true)
-            .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
+            .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.language).closeLabel)
+            .onClick((): void => this.onClose());
 
           Column({ space: 2 }) {
             Row({ space: 5 }) {
@@ -1109,7 +1115,7 @@ export struct ArtifactViewerPage {
             .onClick((): void => { this.commentsOpen = true; });
           }
 
-          Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink }); }
+          Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink }).accessibilityLevel('no-hide-descendants'); }
             .width(36).height(36).borderRadius(18)
             .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
               policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
@@ -1119,6 +1125,9 @@ export struct ArtifactViewerPage {
             .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
             .clip(true)
             .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.language).more)
             .bindMenu(this.MoreMenu);
         }
         .width('100%')
@@ -1170,7 +1179,15 @@ export struct ArtifactViewerPage {
               this.blockedUrl = '';
               askLinkConfirmation(target);
             });
-          YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 }).onClick((): void => { this.blockedUrl = ''; });
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
+          }
+          .width(32).height(32)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(sessionStrings(this.language).closeLabel)
+          .onClick((): void => { this.blockedUrl = ''; });
         }
         .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 }).backgroundColor(this.palette.subtle);
       }

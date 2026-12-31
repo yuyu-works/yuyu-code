@@ -31,6 +31,11 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-strings.mjs'
+import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
+import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
+import { PLAN_ENGLISH, PLAN_TEXT } from './android-plan-strings.mjs'
+import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
@@ -46,7 +51,6 @@ import {
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
-
 const TABLE = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/YuyuStrings.kt'
 const ACCOUNT_SEARCH = 'You › Sign in, profile and plan'
 const STALE_DEVICE_KEYS = [
@@ -63,10 +67,8 @@ const RESOURCES = [
   ['app/src/main/res/values/strings.xml', false],
   ['app/src/main/res/values-zh-rCN/strings.xml', true],
 ]
-
 /** The files of upstream's text, under apps/android. */
 export const STRINGS = [TABLE, COUNT_FORMS, ...RESOURCES.map(([path]) => path)]
-
 const ENTRY = /^\s+(this|m)\["((?:[^"\\]|\\.)*)"\] = "((?:[^"\\]|\\.)*)"$/gm
 const unescape = (text) =>
   text.replace(/\\(.)/g, (_, char) => ({ n: '\n', r: '\r', t: '\t' })[char] ?? char)
@@ -153,7 +155,6 @@ function closeHanGaps(text) {
 }
 
 const PUBLISHING_AS = 'Publishing as %@. Your public page lives at marketplace.kettu.sh/@<handle>.'
-
 // Android has no iOS Keychain; replace device-local and Android-only keychain wording separately.
 const ANDROID_STORAGE_TEXT = [
   [
@@ -198,7 +199,6 @@ const ANDROID_STORAGE_TEXT = [
     '此电脑的系统安全存储不可用；SSH 密钥将以非系统加密方式保存在本地。',
   ],
 ]
-
 // Android's own keys about the permissions a Mac asks for, beside those it shares with iOS.
 const ANDROID_MAC_PERMISSION_TEXT = [
   ['Mac control permission', MAC_CONTROL.en, MAC_CONTROL.zh],
@@ -228,6 +228,35 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Archived · %lld', '已归档 · %lld'],
+    ['Could not update item', '未能更新此项'],
+    ['Failed to send', '发送失败'],
+    ['Latest reply', '最新回复'],
+    ['Open routine', '打开定时任务'],
+    ['More from this sender', '同一来源的其他消息'],
+    ['No matching work', '没有符合条件的工作'],
+    ['Nothing in progress', '没有正在进行的工作'],
+    ['Open session to resume', '打开会话继续'],
+    ['Quiet projects · %lld', '没有动静的项目 · %lld'],
+    ['Quiet sessions', '没有动静的会话'],
+    ['Refresh overview', '刷新总览'],
+    ['Remove from inbox', '从收件箱移除'],
+    ['Removed from inbox', '已从收件箱移除'],
+    ['Reopened in inbox', '已在收件箱重新打开'],
+    ['Restore and send', '恢复并发送'],
+    ['Select a message', '选择一条消息'],
+    ['Sending in 5 seconds', '5 秒后发送'],
+    ['Some items could not be updated', '部分工作未能更新'],
+    ['Stop %lld items?', '停止这 %lld 项工作？'],
+    [
+      'Stopped workflows cannot be resumed. Sessions, worktrees and branches are kept.',
+      '停止的工作流无法恢复。会话、工作树和分支会保留。',
+    ],
+    ['Stopped · %lld', '已停止 · %lld'],
+    ['Sub-sessions · %lld', '子会话 · %lld'],
+    ['While you were away', '你不在的时候'],
+    ['Write a reply…', '写回复…'],
+    ['Your inbox is empty', '收件箱是空的'],
     [
       'The computer hasn’t confirmed these comments. Check the original session before trying again.',
       '电脑还没确认收到这些批注，请先查看原会话再重试。',
@@ -1333,32 +1362,7 @@ function brandTable(source) {
       'Approximate dates are based on the start date. Check the provider’s website.',
       '写「约」的日期是按开通日推算的，实际以官网为准。',
     ],
-    ['1 account needs your attention', '1 个账号要你处理'],
-    ['%lld accounts need your attention', '%lld 个账号要你处理'],
-    ['Stopped %lld · Sign in %lld · Expiring %lld', '已停 %lld · 要登录 %lld · 快到期 %lld'],
-    ['Plan: Needs your attention', '要你处理'],
-    ['Plan: Other accounts', '其余'],
-    ['Plan: Open website', '打开官网'],
-    ['View usage for this account', '看这个账号的用量'],
-    ['Renews automatically', '会自动续费'],
-    ['Only remind me if renewal fails.', '到期前不提醒，没续上才告诉你。'],
-    ['Use default renewal setting', '恢复默认续费设置'],
-    ['Set date', '填日期'],
-    ['Change date', '改日期'],
-    ['Clear date', '清除手填日期'],
-    ['This date has passed. You can still save it.', '这个日期已经过了，仍可保存。'],
-    ['Saved only on %@', '只保存在 %@ 上'],
-    ['Routines · %lld', '%lld 个定时任务'],
-    ['Bots · %lld', '%lld 个 Bot'],
-    ['Will stop when the plan ends', '到期后会停下来的'],
-    ['Already stopped', '已经停下来的'],
-    [
-      'Choose a routine or Bot, then select its new account.',
-      '选择定时任务或 Bot，再为它选择新账号。',
-    ],
-    ['Routines on %@', '%@ 上的定时任务'],
-    ['Reset credits · %lld', '%lld 次重置额度'],
-    ['Reset credits', '重置额度'],
+    ...PLAN_TEXT,
     ['Could not update %@', '%@ 更新失败'],
     ['Sign in with a verifiable account to edit this plan.', '登录并确认账号归属后才能修改订阅。'],
     ['No matching computer is online', '还没有能修改这个账号的在线电脑'],
@@ -1524,6 +1528,28 @@ function brandTable(source) {
       '你有 1 次重置额度，或者换一个智能体在此会话继续。',
     ],
     ['Your Bots', '你的 Bot'],
+    ...TEAM_OVERRIDES,
+    ['Minimum context usage', '最低上下文占用'],
+    [
+      "Automatically compact Google Antigravity sessions after a turn once context usage reaches this percentage (default 85%; choose Off to disable). Independent of agy's built-in compaction and the Idle sessions switch.",
+      'Google Antigravity 一轮结束后，上下文占用达到该比例就自动压缩（默认 85%；选「关闭」可停用），与 agy 内置压缩和「空闲会话」开关互不影响。',
+    ],
+    [
+      'Only compact idle sessions once context usage reaches this percentage of the window.',
+      '空闲会话的上下文占用达到该比例后，才自动压缩。',
+    ],
+    [
+      'Also compact sessions using a 5-minute prompt cache. Off by default because short caches expire quickly.',
+      '同时覆盖 5 分钟短缓存的空闲会话。短缓存过期很快，默认关闭。',
+    ],
+    [
+      'Currently supported for Claude Code (1-hour prompt caches by default; 5-minute short caches are skipped unless enabled below). Google Antigravity threshold auto-compaction is configured on its own agent page and is unaffected.',
+      '目前支持 Claude Code（默认针对 1 小时提示词缓存；5 分钟短缓存需在下方开启）。Google Antigravity 的阈值自动压缩在其智能体页面单独配置，不受此开关影响。',
+    ],
+    ['Automatic compaction at threshold cancelled', '已取消阈值触发的自动压缩'],
+    ['Compact context while idle', '会话空闲时压缩上下文'],
+    ['Compact before cache expires', '缓存过期前触发'],
+    ['Include 5-minute short caches', '对 5 分钟短缓存也生效'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -1541,6 +1567,11 @@ function brandTable(source) {
     if (chinese.delete(key)) changed++
   }
   for (const [key, en, zh] of [
+    ['Read (Inbox)', 'Read', '已读'],
+    ['Needs you (Inbox)', 'Needs you', '等你'],
+    ['%lld waiting (Overview)', '%lld waiting', '%lld 件等你'],
+    ['%lld running (Overview)', '%lld running', '%lld 件进行中'],
+    ['Quiet (Overview)', 'Quiet', '没有动静'],
     ['Release to archive', 'Release to archive', '松手归档'],
     ['Active only (Home)', 'Active only', '只看有动静的'],
     ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
@@ -1590,6 +1621,7 @@ function brandTable(source) {
       'This name is reserved for the app. Choose another.',
       '这个名字留给应用自带的服务器，请换一个。',
     ],
+    ...TEAM_EXTRA_TEXT,
     [
       'New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.',
       'New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.',
@@ -1621,26 +1653,42 @@ function brandTable(source) {
       'Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.',
       '未能确认项目已添加。Bot 仍可访问“%1$@”（%2$@），请重试添加项目。',
     ],
+    ...BOT_EXTRA_TEXT,
+    ...SETTINGS_EXTRA_TEXT,
+    ["Doesn't support download only", "Doesn't support download only", '不支持仅下载'],
     [
-      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
-      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
-      '未能确认项目已添加。Bot 暂时无法访问“%@”，请重试添加项目。',
+      '%@ could not continue this session.',
+      '%@ could not continue this session.',
+      '%@ 无法继续此会话。',
+    ],
+    ['Continue in a new conversation', 'Continue in a new conversation', '用新对话继续'],
+    ['Fill in', 'Fill in', '去填写'],
+    ['Open server', 'Open server', '打开服务器'],
+    [
+      'No models to pick here. It uses the one set in the agent itself.',
+      'No models to pick here. It uses the one set in the agent itself.',
+      '没有可选的模型，用的是它自己设好的那个。',
     ],
     [
-      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
-      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
-      '已保存“%1$@”的授权记录（%2$@）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+      'Update Yuyu Code on this computer to pick a model here.',
+      'Update Yuyu Code on this computer to pick a model here.',
+      '把这台电脑上的鱼鱼 Code 更新一下，就能在这里选模型。',
     ],
     [
-      'Access level unknown. Check on that computer.',
-      'Access level unknown. Check on that computer.',
-      '档位未知，请到那台电脑上看',
+      'Could not refresh models. Reopen to retry.',
+      'Could not refresh models. Reopen to retry.',
+      '刷新模型失败，重新打开菜单可重试。',
     ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
+    [
+      'Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.',
+      'Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.',
+      '未能收回智能体的终端权限，请到运行终端的那台电脑上收回。',
+    ],
     ...WORKFLOW_TEXT,
   ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))
@@ -1672,12 +1720,7 @@ function brandTable(source) {
     ['Plan: Sign in %lld', 'Sign in %lld'],
     ['Plan: Ending soon %lld', 'Ending soon %lld'],
     ['%@, %@ (plan impact)', '%@, %@'],
-    ['Plan: Try again', 'Try again'],
-    ['Plan: Open website', 'Open website'],
-    ['Plan: Needs your attention', 'Needs your attention'],
-    ['Plan: Other accounts', 'Other accounts'],
-    ['Plan: Expires %@', 'Expires %@'],
-    ['Plan: Sign in again', 'Sign in again'],
+    ...PLAN_ENGLISH,
     ['Run now · %@', 'By hand · %@'],
     ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
     ['No runs yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],
@@ -1761,6 +1804,11 @@ function brandTable(source) {
   for (const key of chinese.keys()) {
     if (!english.has(key) && brand(key) !== key) english.set(key, ours(key, brand(key)))
   }
+  // Discard labels specific to the former three-tab workbench on every upstream import.
+  for (const key of STALE_OVERVIEW_KEYS) {
+    if (chinese.delete(key)) changed++
+    if (english.delete(key)) changed++
+  }
   const generated = closeHanGaps(generate({ english, chinese }))
   const written = readTable(generated)
   if (!same(written.english, english) || !same(written.chinese, chinese)) {
@@ -1832,6 +1880,11 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
+  text = text.replace(/^ {4}"([^"]+)" to "[^\n]+\n/gm, (line, key) => {
+    if (!STALE_OVERVIEW_COUNTS.includes(key)) return line
+    changed++
+    return ''
+  })
   let branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
     const ours =
       value === 'Skipped %lld {time|times} · Paused near plan limit'
@@ -1847,6 +1900,7 @@ function brandCountForms(text) {
     ['%lld routines', '%lld {routine|routines}'],
     ['Ends in %lld days', 'Ends in %lld {day|days}'],
     ['Plan: %lld days left', '%lld {day|days} left'],
+    ['Stop %lld items?', 'Stop %lld {item|items}?'],
     [
       'is still running, with no activity for %lld minutes',
       'is still running, with no activity for %lld {minute|minutes}',

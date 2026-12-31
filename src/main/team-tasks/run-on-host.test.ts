@@ -118,6 +118,7 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
     const { policyVersion, lists } = world
     const made = new TeamTaskDesk({
       enabled: true,
+      userDataPath,
       teams: world.teams(name, dir, {
         online: true,
         project: {
@@ -236,6 +237,9 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
     const worktree = await looks()
     expect(worktree).toMatchObject({ aheadCommits: 0, headCommit: t.baseCommit })
     expect(worktree.dirtyFiles.join()).toContain('fix.txt')
+    const myAccountId = t.world.account('ann').accountId
+    const local = () => t.ann.ask('localResult', { ...t.ref, attemptId, myAccountId })
+    expect(await local()).toMatchObject({ changedFiles: ['fix.txt'] })
     const workspace = t.workspaceOf(attemptId)
     const own = ['-c', `safe.directory=${workspace}`, '-c', 'user.name=A', '-c', 'user.email=a@b.c']
     const origin = await execAsync('git', [...own, 'remote', 'get-url', 'origin'], workspace)
@@ -244,6 +248,8 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
     await execAsync('git', [...own, 'commit', '-m', 'Fix'], workspace)
     const { headCommit, ...committed } = await looks()
     expect(committed).toMatchObject({ aheadCommits: 1, dirtyFiles: [] })
+    // The result describes the end of the run, even after the member commits.
+    expect(await local()).toMatchObject({ changedFiles: ['fix.txt'] })
     expect(headCommit).not.toBe(t.baseCommit)
 
     const now = await t.ann.ask('get', t.ref)

@@ -32,6 +32,7 @@ import {
   type SshBatchImportOptions,
   type SshBulkUpdatePatch,
   type SshCredentialMeta,
+  type SshCredentialSecret,
   type SshCredentialUpsertInput,
   type SshHostKey,
   type SshConfigDiscoveryResult,
@@ -66,11 +67,7 @@ import {
   upsertYuyuKnownHost,
 } from './ssh-known-hosts'
 import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
-import {
-  deriveSshKeyFingerprint,
-  parseSshPublicKeyFilter,
-  type SshSecretsStore,
-} from './ssh-secrets'
+import type { SshSecretReplacement, SshSecretsStore } from './ssh-secrets'
 import { stamped } from '@shared/file-stamp'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
@@ -1013,9 +1010,7 @@ export class SshVault {
     }
 
     if (deletedServers.length > 0 || clearedJumps.length > 0) {
-      try {
-        await this.persistAndEmit()
-      } catch (error) {
+      await this.persistAndEmit(this.retireSecrets(deletedCreds.map(({ cred }) => cred)), () => {
         for (const { server, prevUpdatedAt } of deletedServers) {
           if (server.deletedAt === now) {
             delete server.deletedAt
@@ -1034,11 +1029,7 @@ export class SshVault {
             cred.updatedAt = prevUpdatedAt
           }
         }
-        throw error
-      }
-      if (!this.secrets.isReadOnly()) {
-        for (const { cred } of deletedCreds) await this.secrets.delete(cred.id)
-      }
+      })
     }
     return this.snapshot()
   }
@@ -1238,6 +1229,13 @@ export class SshVault {
       this.secrets.assertWritable()
     }
     const id = fork ? randomUUID() : (existing?.id ?? randomUUID())
+    // Capture the old secret before key inspection can yield to a synced replacement.
+    const retire = fork && !usage?.inUse ? this.retireSecrets([existing]) : undefined
+    let replacement: SshSecretReplacement | undefined
+    const store = async (secret: SshCredentialSecret) => {
+      if (retire) replacement = { id, secret }
+      else await this.secrets.set(id, secret)
+    }
     const now = Date.now()
     let keyAlgorithm = authTypeChanged ? undefined : existing?.keyAlgorithm
     let keyFingerprint = authTypeChanged ? undefined : existing?.keyFingerprint
@@ -1250,11 +1248,12 @@ export class SshVault {
     if (input.authType === 'managed_key') {
       const keyPem = input.privateKey?.trim()
       if (keyPem) {
+        const { deriveSshKeyFingerprint } = await import('./ssh-key-parse')
         const info = deriveSshKeyFingerprint(keyPem, input.passphrase)
         keyAlgorithm = info.algorithm
         keyFingerprint = info.fingerprint
         hasPassphrase = Boolean(input.passphrase)
-        await this.secrets.set(id, {
+        await store({
           privateKey: keyPem,
           ...(input.passphrase ? { passphrase: input.passphrase } : {}),
         })
@@ -1267,7 +1266,7 @@ export class SshVault {
       keyFilePath = undefined
     } else if (input.authType === 'managed_password') {
       if (input.password) {
-        await this.secrets.set(id, { password: input.password })
+        await store({ password: input.password })
       } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
         if (existing?.authType === input.authType && this.secrets.isReadOnly()) {
           this.secrets.assertWritable()
@@ -1303,7 +1302,7 @@ export class SshVault {
       keyAlgorithm = inspection.algorithm
       keyFingerprint = undefined
       if (nextPassphrase) {
-        await this.secrets.set(id, { passphrase: nextPassphrase })
+        await store({ passphrase: nextPassphrase })
         hasPassphrase = true
       } else if (clearPassphrase || !editingExistingKeyFile) {
         if (
@@ -1347,6 +1346,7 @@ export class SshVault {
       // 校验可选公钥过滤项（先完成所有校验再删除旧凭据密钥，避免校验失败导致原密钥丢失）。
       const rawPublicKey = input.agentPublicKey?.trim()
       if (rawPublicKey) {
+        const { parseSshPublicKeyFilter } = await import('./ssh-key-parse')
         const parsedFilter = parseSshPublicKeyFilter(rawPublicKey)
         agentPublicKey = parsedFilter.normalized
         keyAlgorithm = parsedFilter.algorithm
@@ -1391,7 +1391,6 @@ export class SshVault {
       !usageOf(existing).inUse
     const prevMeta = !fork && existingIndex >= 0 ? this.credentials[existingIndex] : undefined
     const prevRetiredUpdatedAt = retireExisting ? existing.updatedAt : undefined
-    const retireSecret = retireExisting ? this.secrets.prepareDeletion(existing.id) : undefined
     if (!fork && existingIndex >= 0) {
       this.credentials[existingIndex] = meta
     } else {
@@ -1402,9 +1401,7 @@ export class SshVault {
       }
     }
 
-    try {
-      await this.persistAndEmit()
-    } catch (error) {
+    await this.persistAndEmit(retire && (() => retire(replacement)), () => {
       if (!fork && existingIndex >= 0) {
         if (this.credentials[existingIndex] === meta && prevMeta) {
           this.credentials[existingIndex] = prevMeta
@@ -1417,17 +1414,7 @@ export class SshVault {
           if (prevRetiredUpdatedAt !== undefined) existing.updatedAt = prevRetiredUpdatedAt
         }
       }
-      throw error
-    }
-    // yuyu: Sync can restore the metadata or replace the secret independently during the write.
-    if (
-      retireExisting &&
-      this.credentials[existingIndex] === existing &&
-      existing.deletedAt === now &&
-      !this.secrets.isReadOnly()
-    ) {
-      await retireSecret?.()
-    }
+    })
     return { ...meta }
   }
 
@@ -1558,9 +1545,7 @@ export class SshVault {
         server.updatedAt = now
       }
     }
-    try {
-      await this.persistAndEmit()
-    } catch (error) {
+    await this.persistAndEmit(this.retireSecrets([cred]), () => {
       if (cred.deletedAt === now) {
         delete cred.deletedAt
         cred.updatedAt = prevCredUpdatedAt
@@ -1571,11 +1556,7 @@ export class SshVault {
           server.updatedAt = prevUpdatedAt
         }
       }
-      throw error
-    }
-    if (!this.secrets.isReadOnly()) {
-      await this.secrets.delete(id)
-    }
+    })
     return this.snapshot()
   }
 
@@ -1615,9 +1596,7 @@ export class SshVault {
         server.updatedAt = now
       }
     }
-    try {
-      await this.persistAndEmit()
-    } catch (error) {
+    await this.persistAndEmit(this.retireSecrets(deletedCreds.map(({ cred }) => cred)), () => {
       for (const { cred, prevUpdatedAt } of deletedCreds) {
         if (cred.deletedAt === now) {
           delete cred.deletedAt
@@ -1630,13 +1609,7 @@ export class SshVault {
           server.updatedAt = prevUpdatedAt
         }
       }
-      throw error
-    }
-    if (!this.secrets.isReadOnly()) {
-      for (const { cred } of deletedCreds) {
-        await this.secrets.delete(cred.id)
-      }
-    }
+    })
     return this.snapshot()
   }
 
@@ -1812,19 +1785,45 @@ export class SshVault {
     )
   }
 
-  private async persistAndEmit(): Promise<void> {
+  private async writeMetadata(): Promise<void> {
+    this.assertRead()
+    const fileData: VaultFile = {
+      version: 1,
+      enabled: this.enabled,
+      ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
+      servers: this.servers,
+      credentials: this.credentials,
+    }
+    this.landed = false
+    await writeFileAtomic(this.file, `${JSON.stringify(stamped(this.file, fileData), null, 2)}\n`)
+    this.landed = true
+  }
+
+  private retireSecrets(retiring: SshCredentialMeta[]) {
+    if (!retiring.length || this.secrets.isReadOnly()) return undefined
+    // Sync may replace either the credential or its secret during the metadata write.
+    const records = new Map(retiring.map((cred) => [cred.id, cred]))
+    const retire = this.secrets.prepareDeletion([...records.keys()])
+    return (replacement?: SshSecretReplacement) =>
+      retire((id) => {
+        const original = records.get(id)
+        return !!original?.deletedAt && this.credentials.includes(original)
+      }, replacement)
+  }
+
+  private async persistAndEmit(retire?: () => Promise<void>, rollback?: () => void): Promise<void> {
     const write = this.writeQueue.then(async () => {
-      this.assertRead()
-      const fileData: VaultFile = {
-        version: 1,
-        enabled: this.enabled,
-        ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
-        servers: this.servers,
-        credentials: this.credentials,
+      let written = false
+      try {
+        await this.writeMetadata()
+        written = true
+        await retire?.()
+      } catch (error) {
+        rollback?.()
+        // Do not publish a tombstone for a login the user still needs to retry.
+        if (written) await this.writeMetadata()
+        throw error
       }
-      this.landed = false
-      await writeFileAtomic(this.file, `${JSON.stringify(stamped(this.file, fileData), null, 2)}\n`)
-      this.landed = true
     })
     // A failed write must not stop the next one, which holds its change too.
     this.writeQueue = write.catch(() => {})

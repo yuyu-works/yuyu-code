@@ -35,6 +35,22 @@ const DESCRIPTION_FIELD = /^(?:description|instruction|explanation|reason|title|
 const PATH_FIELD =
   /path|file|dir|folder|target|dest|source|src|uri|url|root|cwd|location|^(?:from|to)$/i
 
+/** Whether `filePath` lies inside `projectPath` (false for scratch sessions or outside paths). */
+export function isPathInsideProject(
+  filePath: string,
+  projectPath: string,
+  scratch: boolean,
+): boolean {
+  if (scratch) return false
+  const root = hostPath(projectPath).replace(/[\\/]+$/, '')
+  if (!root) return false
+  const norm = hostPath(filePath)
+  if (norm === root) return true
+  if (!norm.startsWith(`${root}/`) && !norm.startsWith(`${root}\\`)) return false
+  const rel = norm.slice(root.length + 1)
+  return !rel.split(/[\\/]/).includes('..')
+}
+
 function looksLikeFile(value: string): boolean {
   return /[/\\]/.test(value) || /[^\s.]\.[^\s.]+$/.test(value)
 }

@@ -38,6 +38,22 @@ export function repoLabel(containerPath: string, repoPath: string): string {
   return path.basename(repoPath)
 }
 
+/** Match each repository to its actual source worktree. */
+export function mergeTargetsFor(
+  into: WorktreeRecord,
+  source: WorktreeRecord,
+): { path: string; source: string; label: string }[] {
+  if (!isMultiRepoWorktree(into)) return [{ path: into.path, source: source.path, label: '' }]
+  const sourcePaths = isMultiRepoWorktree(source)
+    ? new Map(source.repositories.map((entry) => [repoKey(entry.repo), entry.path]))
+    : null
+  return into.repositories.flatMap((entry) => {
+    const from = sourcePaths === null ? source.path : sourcePaths.get(repoKey(entry.repo))
+    if (from === undefined) return []
+    return [{ path: entry.path, source: from, label: repoLabel(into.path, entry.path) }]
+  })
+}
+
 export function pathPlatformFor(value: string): Platform {
   if (/^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]/.test(value)) return 'win32'
   return process.platform as Platform

@@ -1224,4 +1224,95 @@ steps:
     expect(workflowShareNotice(fiveParsed)).toEqual({ minKettuVersion: SINCE_KETTU_0_1_109 })
     expect(workflowShareNotice(defaultParsed)).toBeNull()
   })
+
+  it('emits valid format, sendBackLimit, handIn, and reviewOf for format 1 and 2 files', () => {
+    const format1Yaml = `format: 1
+name: Format 1 Release
+steps:
+  - id: bare
+    name: Bare
+    prompt: Minimal step without optional fields.
+    outcomes:
+      - name: Next
+        to: [confirm, audit]
+  - id: confirm
+    name: Confirm
+    by: you
+    prompt: Confirm release.
+    outcomes:
+      - name: Ship
+        end: done
+      - name: Cancel
+        end: dropped
+  - id: audit
+    name: Audit
+    prompt: Review bare step.
+    hand_in: document
+    you_review: true
+    review_of: [bare]
+    outcomes:
+      - name: Done
+        end: done
+`
+    const format2Yaml = `format: 2
+name: Format 2 Ship
+limits:
+  parallel: 2
+steps:
+  - id: bare
+    name: Bare
+    prompt: Minimal step without optional fields.
+    next: [ask, verify]
+  - id: ask
+    name: Ask
+    mode: input
+    prompt: Provide release target.
+    input:
+      placeholder: v1.2.3
+      allow_attachments: true
+      required: true
+      choices: [staging, production]
+    next: done
+  - id: verify
+    name: Verify
+    mode: review
+    output: document
+    prompt: Review bare step.
+    branches:
+      - label: Approved
+        end: done
+      - label: Revise
+        to: bare
+    options:
+      review_of: [bare]
+`
+    const handIns = new Set(['document', 'outcome', 'note'])
+    for (const [expectedFormat, text] of [
+      [1, format1Yaml],
+      [2, format2Yaml],
+    ] as const) {
+      const parsed = parseWorkflow(text)
+      expect(parsed.problems).toEqual([])
+      expect(parsed.workflow).not.toBeNull()
+      const wire = JSON.parse(JSON.stringify(parsed.workflow)) as {
+        format: unknown
+        sendBackLimit: unknown
+        steps: Array<{ handIn: unknown; reviewOf: unknown }>
+      }
+      expect(wire.format).toBe(expectedFormat)
+      expect(Number.isInteger(wire.format) && (wire.format === 1 || wire.format === 2)).toBe(true)
+      expect(typeof wire.sendBackLimit === 'number' && Number.isInteger(wire.sendBackLimit)).toBe(
+        true,
+      )
+      expect(wire.sendBackLimit as number).toBeGreaterThanOrEqual(1)
+      expect(wire.steps.length).toBeGreaterThanOrEqual(3)
+      for (const step of wire.steps) {
+        expect(typeof step.handIn === 'string' && handIns.has(step.handIn)).toBe(true)
+        expect(Array.isArray(step.reviewOf)).toBe(true)
+        for (const target of step.reviewOf as unknown[]) {
+          expect(typeof target === 'string' && target.trim().length > 0).toBe(true)
+        }
+      }
+    }
+  })
 })

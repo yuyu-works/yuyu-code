@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.collectPassedOnBotWorkTokens
 import com.anzhiyu.yuyucode.android.app.resolveTaskQuestionSessionTarget
 import com.anzhiyu.yuyucode.android.app.unpassedBotWorkRequests
@@ -77,6 +78,9 @@ internal data class HomeNeedsYouHostData(
     val wasRemoved: Boolean = false,
 )
 
+/** The inbox can sort or defer a session's requests differently from Home. */
+internal data class HomeRequestPreview(val requestId: String, val text: String)
+
 /** Render-ready item in Home's "Needs you" section (regular sessions, tasks, runs, and waiting Bots). */
 @Immutable
 internal data class HomeNeedsYouItem(
@@ -88,7 +92,19 @@ internal data class HomeNeedsYouItem(
     val timestampMs: Double,
     val kind: Kind,
     val destination: AppRoute,
+    val requestId: String? = null,
 ) {
+    fun inboxDetail(): AppRoute.OverviewDetail {
+        val sessionId = when (val source = kind) {
+            is Kind.Session -> source.sessionId
+            is Kind.Run -> source.sessionId
+            is Kind.Task -> return AppRoute.OverviewDetail(hostId, "task:${source.task.id}")
+            is Kind.BotMain -> source.sessionId ?: return AppRoute.OverviewDetail(hostId, "bot:${source.bot.id}")
+        }
+        return if (requestId.isNullOrBlank()) AppRoute.OverviewDetail(hostId, "session:$sessionId")
+        else AppRoute.OverviewDetail(hostId, "request:$requestId", sessionId)
+    }
+
     @Immutable
     sealed class Kind {
         @Immutable
@@ -143,7 +159,7 @@ internal object HomeNeedsYouAggregator {
 
     fun aggregate(
         hosts: List<HomeNeedsYouHostData>,
-        summaryResolver: ((hostId: String, sessionId: String) -> String?)? = null,
+        summaryResolver: ((hostId: String, sessionId: String) -> HomeRequestPreview?)? = null,
         askedAtResolver: ((hostId: String, sessionId: String) -> Double?)? = null,
         isAnsweredResolver: ((hostId: String, sessionId: String) -> Boolean)? = null,
         taskSummaryResolver: ((hostId: String, task: TaskSummary) -> String?)? = null,
@@ -243,15 +259,15 @@ internal object HomeNeedsYouAggregator {
                 val key = LazyListKeyUtils.scopedKey("home_needs_session_$hostId", session.id)
                 if (!seenKeys.add(key)) continue
                 val askedAt = askedAtResolver?.invoke(hostId, session.id) ?: session.updatedAt
-                val summary = summaryResolver?.invoke(hostId, session.id)
-                    ?: YuyuStrings.t("Needs your answer")
+                val preview = summaryResolver?.invoke(hostId, session.id)
                 out.add(
                     HomeNeedsYouItem(
                         key = key,
                         hostId = hostId,
                         hostName = host.hostName,
                         title = session.displayTitle,
-                        summary = summary,
+                        summary = preview?.text ?: YuyuStrings.t("Needs your answer"),
+                        requestId = preview?.requestId,
                         timestampMs = askedAt,
                         kind = HomeNeedsYouItem.Kind.Session(
                             sessionId = session.id,
@@ -331,9 +347,9 @@ internal object HomeNeedsYouAggregator {
                 val key = LazyListKeyUtils.scopedKey("home_needs_botwork_$hostId", session.id)
                 if (!seenKeys.add(key)) continue
                 val askedAt = askedAtResolver?.invoke(hostId, session.id) ?: session.updatedAt
-                val summary = own.firstOrNull()?.takeIf { own.size < asks.size }?.let { requestSummary?.invoke(hostId, it) }
-                    ?: summaryResolver?.invoke(hostId, session.id)
-                    ?: YuyuStrings.t("Needs your approval")
+                val preview = own.firstOrNull()?.takeIf { own.size < asks.size }?.let { request ->
+                    requestSummary?.invoke(hostId, request)?.let { HomeRequestPreview(request.answerKey, it) }
+                } ?: summaryResolver?.invoke(hostId, session.id)
                 val botName = resolved?.second?.name ?: session.bot?.botName ?: session.displayTitle
                 val destination = if (resolved != null) {
                     AppRoute.BotPage(resolved.first, resolved.second.id)
@@ -346,7 +362,8 @@ internal object HomeNeedsYouAggregator {
                         hostId = hostId,
                         hostName = host.hostName,
                         title = botName,
-                        summary = summary,
+                        summary = preview?.text ?: YuyuStrings.t("Needs your approval"),
+                        requestId = preview?.requestId,
                         timestampMs = askedAt,
                         kind = HomeNeedsYouItem.Kind.Session(
                             sessionId = session.id,
@@ -382,7 +399,8 @@ internal object HomeNeedsYouAggregator {
                 val key = LazyListKeyUtils.scopedKey("home_needs_bot_$hostId", botId ?: session.id)
                 if (!seenKeys.add(key)) continue
                 val askedAt = askedAtResolver?.invoke(hostId, session.id) ?: session.updatedAt
-                val summary = summaryResolver?.invoke(hostId, session.id)
+                val preview = summaryResolver?.invoke(hostId, session.id)
+                val summary = preview?.text
                     ?: if ((matchedBot?.needsYouCount ?: 0) > 1) {
                         YuyuStrings.tf("%lld waiting", matchedBot!!.needsYouCount)
                     } else {
@@ -403,6 +421,7 @@ internal object HomeNeedsYouAggregator {
                         hostName = host.hostName,
                         title = matchedBot?.name ?: session.bot?.botName ?: session.displayTitle,
                         summary = summary,
+                        requestId = preview?.requestId,
                         timestampMs = askedAt,
                         kind = if (matchedBot != null) {
                             HomeNeedsYouItem.Kind.BotMain(bot = matchedBot, sessionId = session.id)
@@ -439,7 +458,8 @@ internal object HomeNeedsYouAggregator {
                     seenSessions.add("$hostId/$mainSid")
                 }
                 val askedAt = mainSid?.let { askedAtResolver?.invoke(hostId, it) } ?: bot.sortTimestamp
-                val summary = mainSid?.let { summaryResolver?.invoke(hostId, it) }
+                val preview = mainSid?.let { summaryResolver?.invoke(hostId, it) }
+                val summary = preview?.text
                     ?: interruptedWorkSummary(bot, host.botRequests)
                     ?: if (bot.needsYouCount > 1) {
                         YuyuStrings.tf("%lld waiting", bot.needsYouCount)
@@ -453,6 +473,7 @@ internal object HomeNeedsYouAggregator {
                         hostName = host.hostName,
                         title = bot.name,
                         summary = summary,
+                        requestId = preview?.requestId,
                         timestampMs = askedAt,
                         kind = HomeNeedsYouItem.Kind.BotMain(bot = bot, sessionId = mainSid),
                         destination = AppRoute.BotChat(
@@ -476,15 +497,15 @@ internal object HomeNeedsYouAggregator {
                 seenSessions.add("$hostId/$sid")
                 val since = run.startedAt?.let { it + run.workingMs } ?: run.startedAt ?: 0.0
                 val askedAt = askedAtResolver?.invoke(hostId, sid) ?: since
-                val summary = summaryResolver?.invoke(hostId, sid)
-                    ?: YuyuStrings.t("Needs your answer")
+                val preview = summaryResolver?.invoke(hostId, sid)
                 out.add(
                     HomeNeedsYouItem(
                         key = key,
                         hostId = hostId,
                         hostName = host.hostName,
                         title = routine.name,
-                        summary = summary,
+                        summary = preview?.text ?: YuyuStrings.t("Needs your answer"),
+                        requestId = preview?.requestId,
                         timestampMs = askedAt,
                         kind = HomeNeedsYouItem.Kind.Run(routine = routine, sessionId = sid),
                         destination = AppRoute.RoutineRun(
@@ -526,10 +547,12 @@ internal fun LazyListScope.homeNeedsYouItems(
 
     item(key = "home_needs_you_header", contentType = "home_needs_you_header") {
         val colors = Palette.colors
+        val hostId = if (several) "" else items.first().hostId
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { heading() }
+                .clickable { onOpen(AppRoute.OverviewDetail(hostId, "")) }
                 .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -557,7 +580,7 @@ internal fun LazyListScope.homeNeedsYouItems(
             host = hostsById[row.hostId],
             several = several,
             nowMs = nowMs,
-            onClick = { onOpen(row.destination) },
+            onClick = { onOpen(row.inboxDetail()) },
         )
     }
 }
@@ -647,7 +670,7 @@ private fun HomeNeedsYouRow(
                         .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AgentMark(agentId = kind.routine.agentId, size = 20.dp)
+                    AgentMark(agentId = hostState?.runAgentId(kind.routine) ?: kind.routine.agentId, size = 20.dp)
                 }
             }
         }

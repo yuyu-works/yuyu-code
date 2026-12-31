@@ -3548,6 +3548,16 @@ button.kbs-crumb:hover {
   overflow: hidden;
 }
 
+/* Title-row drag strip across the docked Bot column (floating sits below the title row). */
+.kbp-drag-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--head-height);
+  pointer-events: none;
+}
+
 /* Corner controls (settings gear + collapse button), matching the top bar icon spot. */
 .kbp-tools {
   position: absolute;
@@ -4383,6 +4393,7 @@ button.kbs-crumb:hover {
 
 /* Back header for in-column Task detail and File preview, in the title row (clears the tools). */
 .kbp-subhead {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
@@ -4541,6 +4552,13 @@ button.kbs-crumb:hover {
   min-width: 0;
   margin-bottom: var(--border-width);
   padding: 0 calc(8px + var(--caption-room)) 0 10px;
+}
+/* Docked drawers share the corner-aware header with floating ones. */
+:root:not([data-overlay-open]) .kbp-browser:not(.kbp-browser--overlay) > .kbp-browser__head {
+  -webkit-app-region: drag;
+}
+.kbp-browser__head :is(button, .kbp-browser__tab, .kbp-browser__tools) {
+  -webkit-app-region: no-drag;
 }
 .kbp-browser--overlay > .kbp-browser__head {
   padding-right: 8px;

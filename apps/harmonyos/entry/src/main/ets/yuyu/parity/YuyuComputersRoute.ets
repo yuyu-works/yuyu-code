@@ -62,6 +62,7 @@ export struct YuyuComputersRoute {
   onOpen: (link: ComputersDestination) => void = () => {};
   onHost: (id: string, action: ComputerDestination) => void = () => {};
   onReport: (id: string, span: RecordedSpan) => void = () => {};
+  onQuota: (id: string) => void = () => {};
   onAgent: (id: string, agentId: string) => void = () => {};
   onTeam: (serverId: string, teamId: string) => boolean = () => false;
 
@@ -615,9 +616,9 @@ export struct YuyuComputersRoute {
         pairingsRead: this.store.hosts.length > 0 || this.store.nothingPaired, facts: this.facts, actionEpoch: this.owner,
         onOpen: (link: ComputersLink): Promise<void> => this.open(link),
         onChoose: (id: string): void => this.choose(id),
-        advanced: this.advancedHost.length > 0, onAdvanced: (id: string): void => this.openAdvanced(id),
+        advanced: this.advancedHost.length > 0, pageVisible: this.pageVisible, onAdvanced: (id: string): void => this.openAdvanced(id),
         onStopRecording: (target: ComputerRecording): void => this.stopRecording(target),
-        onHost: (id: string, action: ComputerAction): void => this.hostAction(id, action), onAgent: this.onAgent,
+        onHost: (id: string, action: ComputerAction): void => this.hostAction(id, action), onAgent: this.onAgent, onQuota: this.onQuota,
         onRequestRemove: (id: string): void => this.confirmRemove(id),
         onReviewPairing: (key: string): void => this.review(key),
         onConnect: (row: AccountComputer): void => this.pair([row]),

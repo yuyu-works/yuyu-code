@@ -167,6 +167,7 @@ class SessionContractTest {
         assertEquals("queued-1", view.queue.single().id)
         assertEquals(listOf(UserContent.Text("/permission")), view.queue.single().content)
         assertEquals(3, snapshot.entries.size)
+        assertEquals(1, tool(snapshot.entries.last()).permission?.version)
     }
 
     @Test
@@ -208,6 +209,7 @@ class SessionContractTest {
         val permission = checkNotNull(tool.permission)
         val sentPermission = sent.getValue("entries").jsonArray.single().jsonObject.getValue("permission")
         assertEquals(emptySet<String>(), unread(sentPermission, permission))
+        assertEquals(if (older) null else 1, permission.version)
         assertEquals(if (older) null else false, permission.risky)
         assertEquals(
             listOf(

@@ -91,7 +91,7 @@ test('every place that answers requests drops taps during the pause and recovers
     'components/BotApprovalViews.ets',
     'components/TaskDock.ets',
     'components/DecisionCards.ets',
-    'pages/OverviewDetailPage.ets',
+    'yuyu/parity/YuyuInboxDetailPage.ets',
     'pages/TaskDocumentScreen.ets',
   ]) {
     const source = read(path);
@@ -105,19 +105,19 @@ test('every place that answers requests drops taps during the pause and recovers
     'components/RequestSheet.ets',
     'components/BotApprovalViews.ets',
     'components/TaskDock.ets',
-    'pages/OverviewDetailPage.ets',
+    'yuyu/parity/YuyuInboxDetailPage.ets',
   ]) {
     assert.match(read(path), /this\.pause\.choose\(\)/, path);
   }
   // Expanding a hidden full command pauses answers while the user reads it.
-  for (const path of ['components/RequestDock.ets', 'components/BotApprovalViews.ets', 'pages/OverviewDetailPage.ets']) {
+  for (const path of ['components/RequestDock.ets', 'components/BotApprovalViews.ets', 'yuyu/parity/YuyuInboxDetailPage.ets']) {
     assert.match(read(path), /this\.pause\.reveal\(\)/, path);
   }
   // Switching sessions, Bots, tasks, or Overview rows leaves the previous pause so newly opened answers wait.
   assert.match(read('components/RequestDock.ets'), /this\.pause\.leave\(\)/);
   assert.match(read('components/BotApprovalViews.ets'), /bot !== this\.shownBot\) this\.pause\.leave\(\)/);
   assert.match(read('components/TaskDock.ets'), /this\.pause\.leave\(\)/);
-  assert.match(read('pages/OverviewDetailPage.ets'), /this\.pause\.leave\(\)/);
+  assert.match(read('yuyu/parity/YuyuInboxDetailPage.ets'), /this\.pause\.leave\(\)/);
   assert.match(read('pages/SessionDetailPage.ets'), /this\.cardsPause\.leave\(\)/);
   assert.match(read('pages/SessionDetailPage.ets'), /this\.cardsPause\.setActive\(this\.hostForeground\)/);
   assert.match(read('pages/SessionDetailPage.ets'), /this\.cardsPause\.showCards\(/);
@@ -134,7 +134,7 @@ const structBody = (source, name) => {
 };
 
 test('revealing a hidden command never triggers switched-title blink or re-announcement', () => {
-  for (const path of ['components/RequestDock.ets', 'components/BotApprovalViews.ets', 'pages/OverviewDetailPage.ets']) {
+  for (const path of ['components/RequestDock.ets', 'components/BotApprovalViews.ets', 'yuyu/parity/YuyuInboxDetailPage.ets']) {
     const source = readEts(path);
     assert.doesNotMatch(source, /if \(waits && !this\.pause\.isOpening(?! && !this\.pause\.isRevealing)/,
       `${path} must suppress switched-title on reveal`);

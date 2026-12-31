@@ -416,6 +416,7 @@ export class PictureStore {
   private readonly caches: Map<string, PictureCache> = new Map();
   private owner?: string;
   private ownerReady: boolean = true;
+  private retired: boolean = false;
 
   constructor(root: string, files: PictureFiles, limitBytes: number = PICTURE_CACHE_BYTES,
     sharingLimit: () => Promise<string[]> = async (): Promise<string[]> => [root], now: () => number = Date.now) {
@@ -441,7 +442,7 @@ export class PictureStore {
 
   /** The marker lives beside the folder so an interrupted removal leaves the old owner intact. */
   selectOwner(owner: string): void {
-    if (owner === this.owner) return;
+    if (this.retired || owner === this.owner) return;
     const switching = this.owner !== undefined;
     this.owner = owner;
     for (const cache of this.caches.values()) cache.invalidate();
@@ -460,8 +461,15 @@ export class PictureStore {
 
   /** Check inside the queue, after any preceding owner change has finished. */
   withOwner<T>(work: () => Promise<T>): Promise<T | undefined> {
+    if (this.retired) return Promise.resolve(undefined);
     return inTurn(async (): Promise<T | undefined> => this.ownerReady ? await work() : undefined)
       .catch((): undefined => undefined);
+  }
+
+  /** A reply on an old connection must not recreate files after removal. */
+  retire(): void {
+    this.retired = true;
+    for (const cache of this.caches.values()) cache.invalidate();
   }
 
   /** Deletes every computer's pictures, and is done once they are gone. */
@@ -510,5 +518,5 @@ export class PictureStore {
 
 /** Deletes a removed server's pictures after whatever is still being written there. */
 export function removePictures(root: string, files: PictureFiles): Promise<void> {
-  return inTurn((): Promise<void> => files.remove(root)).catch((): void => {});
+  return inTurn((): Promise<void> => files.remove(root));
 }

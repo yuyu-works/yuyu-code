@@ -36,6 +36,12 @@ export const DEVICE_LIMIT_MESSAGE = {
   zh: '这个账号的设备数已达上限。请移除一台不用的设备，然后重试。',
 }
 
+// Shared by the host and the window, which does not load the hosts catalog.
+export const RELAY_NOT_ALLOWED = {
+  en: 'Your company has not allowed this relay',
+  'zh-CN': '公司没有允许这个中继',
+}
+
 type Strings = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, string>>>>>>
 
 export const YUYU_STRINGS: Strings = {
@@ -375,12 +381,25 @@ export const YUYU_STRINGS: Strings = {
       }),
       'computerPane.remoteRelayBlocked':
         '官方中继不传输实时画面。请通过局域网/VPN、P2P 或自建中继实时旁观 {{host}}。',
+      'cards.draft.send': '请智能体发送',
+      'cards.draft.sent': '已请智能体发送',
+      'cards.draft.useEdit': '请智能体采用修改稿',
+      'cards.draft.asking': '正在请智能体处理…',
+      'cards.draft.editRequested': '已请智能体采用修改稿',
     },
     composer: {
       'areaCapture.permissionBody':
         '在“隐私与安全性 › {{macScreen}}”里打开鱼鱼 Code，然后重新打开鱼鱼 Code。',
     },
     remoteDesktop: {
+      'hub.empty.summary':
+        '在另一台 Mac 或 Windows 电脑上装好{{product}} 并配对，就能在这里看到它的屏幕，随时接着用。',
+      'hub.own.accessibility': '{{macControl}}权限',
+      'hub.own.screenRecording': '{{macScreen}}权限',
+      'hub.own.missingAccessibilityDesc': '还差{{macControl}}权限，现在连不进来',
+      'hub.own.missingScreenDesc': '还差{{macScreen}}权限，现在连不进来',
+      'hub.own.missingBothDesc': '还差{{macScreen}}和{{macControl}}权限，现在连不进来',
+      'viewer.route.qualityRelay': '专属中继',
       'viewer.shortcutAccess': '给了{{macControl}}权限，⌘Tab 这类快捷键也能送过去。',
       // Another computer's, whose system may be any version.
       'entry.permissionLocalHint': '需先在该电脑的系统设置里允许录屏和控制电脑',
@@ -419,11 +438,20 @@ export const YUYU_STRINGS: Strings = {
         'redesign.signedOut.card2Body': '私有作品仅你自己可见，登录账号后即可在其他电脑上使用。',
       }),
     },
+    overview: {
+      'overview.toast.restored': '所选项已全部恢复。',
+      'overview.toast.undoFailed': '未能恢复已归档的条目。',
+      'inbox.requests.allowSessionMode': '本次会话允许（可能切换到完全访问）',
+      'inbox.reply.ariaLabel': '回复{{name}}',
+    },
     onboarding: HOSTED_WEB_APP
       ? {}
       : { 'signIn.doneLead': '这台电脑已开启鱼鱼 Code 云服务，随时可以配对手机。' },
     bots: {
       ...monsterLabels('zh'),
+      'page.placeholder': '给{{name, cjkSpaced}}交代一件事，或问它手上的活…',
+      'delivery.hint': '想以后都一样？跟{{name, cjkSpaced}}说一句，或者写进 ROLE.md。',
+      'sidebar.newChatIn': '在{{name, cjkSpaced}}中新建对话',
       'avatar.subtitle': '角色、双色字标，或自己的方形图片',
       'avatar.tabPresets': '角色',
       'avatar.browsePacks': '去市场找更多头像包',
@@ -437,6 +465,9 @@ export const YUYU_STRINGS: Strings = {
       'manage.pageSubs.ssh':
         '{{name}} 能用的服务器，每台给只读或可执行命令。高危命令，和生产服务器上的每条命令，每次都会问你。',
       'channel.levelOwnerHint': '你本人说的，按资源里的授权走，最高到完全访问',
+    },
+    sidebar: {
+      'row.moreFor': '{{title}}的更多操作',
     },
     artifacts: CLOUD_SHARING
       ? {
@@ -467,6 +498,10 @@ export const YUYU_STRINGS: Strings = {
       }),
     },
     settings: {
+      'general.promptCacheDropNotice.name': '提示词缓存命中下降提醒',
+      'notifications.island.status.notInstalled': '未安装，可前往市场 › 发现 › 插件安装',
+      'notifications.island.installAria': '前往市场安装灵动岛',
+      'notifications.island.openAria': '在市场中管理灵动岛',
       'computer.accessibility.description':
         '让鱼鱼 Code 读取应用的窗口，并在里面点击和输入。系统设置里的名称：{{macControl}}。',
       'systemPermissions.accessibility.description':
@@ -608,6 +643,13 @@ export const YUYU_STRINGS: Strings = {
       'appearance.trayIcon.swatches.fox': '橙色',
       'appearance.trayIcon.contrast.suggestFox': '改用橙色',
       'appearance.appIcon.options.origami-orange': '折纸白鱼',
+      'appearance.appIcon.bundleUnwritableHint':
+        'Yuyu Code.app 所在位置不可写（如磁盘映像），移到「应用程序」后再试。',
+      'agents.idle.never': '空闲时不释放，仅在归档、删除、换智能体或退出时结束。',
+      'agents.remove.trashFailedBody':
+        '{{name}} 的托管配置目录没能移到废纸篓，智能体仍留在列表里。请选择接下来的处理方式：',
+      'computer.allowRemoteAgentAutomation.description':
+        '仅可在本机更改。允许已配对电脑的智能体经加密通道调用本机 Computer use，同样受「禁止操作的应用」与顶栏提示限制。',
       'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
       'conversation.archiveInactive.description':
         '会话、Bot 主对话以外的对话，以及已结束的工作流任务，超过这段时间没有活动就归档。正在运行、等你处理、未读、置顶、有草稿、正在任一设备上打开或有未合并改动的会跳过。只归档不删除，随时可以恢复。',

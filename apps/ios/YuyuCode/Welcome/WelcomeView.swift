@@ -52,7 +52,7 @@ struct WelcomeView: View {
   private var previous: OnboardingStep? { steps.dropLast().last }
 
   var body: some View {
-    if app.teamInstancesEnabled {
+    if app.companyServersEnabled {
       NavigationStack(path: $serverPath) {
         pages
           .toolbar(.hidden, for: .navigationBar)
@@ -147,7 +147,7 @@ struct WelcomeView: View {
   /// How tall the step's picture is drawn. It gives way to the link for a company server, so that both ways to
   /// use the app still show whole.
   private func design(in proxy: GeometryProxy) -> CGFloat {
-    guard step == .choose, app.teamInstancesEnabled else { return step.stage }
+    guard step == .choose, app.companyServersEnabled else { return step.stage }
     let screen = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
     return min(step.stage, max(120, screen - 684))
   }
@@ -174,7 +174,7 @@ struct WelcomeView: View {
     case .choose:
       OnboardingChoose(
         choice: choice, pick: pick, next: chosen,
-        addCompanyServer: app.teamInstancesEnabled ? { addCompanyServer() } : nil)
+        addCompanyServer: app.companyServersEnabled ? { addCompanyServer() } : nil)
     case .signIn:
       OnboardingSignIn(progress: progress(2), signIn: signIn)
     case .deviceLimit:
@@ -237,7 +237,7 @@ struct WelcomeView: View {
 
   /// Straight to the company's server where device management allows no other.
   private func start() {
-    guard app.teamInstancesEnabled, let managed = app.instanceStore.managedConfig, !managed.allowOfficial else {
+    guard app.companyServersEnabled, let managed = app.instanceStore.managedConfig, !managed.allowOfficial else {
       return go(.choose)
     }
     if managed.isMalformed { serverPath = [.you(.serverState)] } else { addCompanyServer() }

@@ -702,4 +702,84 @@ class DecisionAndSessionProtocolTest {
         assertEquals(ConfigValue.Text("dangerously-skip-permissions"), settled.value)
         assertNull(settled.pending)
     }
+
+    @Test
+    fun `showingPendingModel swaps only non-boolean model pending value and keeps original list when unchanged`() {
+        val modelChoices = listOf(
+            ConfigOption.Choice("claude-sonnet-4-6", "Sonnet 4.6"),
+            ConfigOption.Choice("claude-opus-4-6", "Opus 4.6"),
+        )
+        val effort = ConfigOption(
+            id = "thought_level",
+            name = "Reasoning",
+            category = ConfigOption.Category.THOUGHT_LEVEL,
+            type = "select",
+            value = ConfigValue.Text("high"),
+            choices = listOf(
+                ConfigOption.Choice("low", "Low"),
+                ConfigOption.Choice("high", "High"),
+            ),
+        )
+        val pendingMode = ConfigOption(
+            id = "mode",
+            name = "Permission mode",
+            category = ConfigOption.Category.MODE,
+            type = "select",
+            value = ConfigValue.Text("default"),
+            choices = listOf(
+                ConfigOption.Choice("default", "Ask"),
+                ConfigOption.Choice("auto", "Auto"),
+            ),
+            pending = ConfigOption.Pending("auto", ConfigOption.PendingWait.TURN),
+        )
+        val idleModel = ConfigOption(
+            id = "model",
+            name = "Model",
+            category = ConfigOption.Category.MODEL,
+            type = "select",
+            value = ConfigValue.Text("claude-sonnet-4-6"),
+            choices = modelChoices,
+        )
+
+        // No pending model -> returns the exact same list instance.
+        val noPending = listOf(idleModel, effort, pendingMode)
+        org.junit.jupiter.api.Assertions.assertSame(noPending, noPending.showingPendingModel())
+
+        // Model select with pending -> swaps value to pending.value, keeps pending, leaves other options untouched.
+        val pendingModel = idleModel.copy(
+            pending = ConfigOption.Pending("claude-opus-4-6", ConfigOption.PendingWait.TURN),
+        )
+        val shown = listOf(pendingModel, effort, pendingMode).showingPendingModel()
+        assertEquals(ConfigValue.Text("claude-opus-4-6"), shown[0].value)
+        assertEquals("Opus 4.6", shown[0].valueName)
+        assertEquals(pendingModel.pending, shown[0].pending)
+        org.junit.jupiter.api.Assertions.assertSame(effort, shown[1])
+        org.junit.jupiter.api.Assertions.assertSame(pendingMode, shown[2])
+        assertEquals(ConfigValue.Text("default"), shown[2].value)
+
+        // Pending value outside choices is still surfaced so the UI never flashes back to the running model.
+        val unlisted = idleModel.copy(
+            pending = ConfigOption.Pending("claude-opus-next", ConfigOption.PendingWait.TURN),
+        )
+        val shownUnlisted = listOf(unlisted).showingPendingModel()
+        assertEquals(ConfigValue.Text("claude-opus-next"), shownUnlisted[0].value)
+        assertEquals(unlisted.pending, shownUnlisted[0].pending)
+
+        // Boolean option in model category is ignored and returns original list instance.
+        val boolModel = listOf(
+            ConfigOption(
+                id = "model-flag",
+                name = "Model flag",
+                category = ConfigOption.Category.MODEL,
+                type = "boolean",
+                value = ConfigValue.Bool(true),
+                pending = ConfigOption.Pending("false", ConfigOption.PendingWait.TURN),
+            ),
+        )
+        org.junit.jupiter.api.Assertions.assertSame(boolModel, boolModel.showingPendingModel())
+
+        // Pending permission mode alone is ignored and returns original list instance.
+        val modeOnly = listOf(pendingMode)
+        org.junit.jupiter.api.Assertions.assertSame(modeOnly, modeOnly.showingPendingModel())
+    }
 }

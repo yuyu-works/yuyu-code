@@ -430,3 +430,49 @@ test('the home speaks English to those who read it', async () => {
   has(look(pages, page), 'Nothing needs you here', 'Projects 2', 'You’re the lead · 2 people', 'Led by 林晓 · 2 people',
     'Members & approvals 2 people', 'Team resources 0 items', 'Devices & security This phone is approved');
 });
+
+test('a hosted restore uses the team wording on the home page', async () => {
+  const { app, world, pages, page } = await chensHome(OFFICIAL);
+  world.isRestoring = true;
+  await app.desk.refresh();
+  const text = look(pages, page);
+  has(text, '团队正在恢复', '恢复好了会自动继续。');
+  hasNot(text, '公司', '内网', 'VPN');
+});
+
+test('a team that needs an update keeps the verified projects and opens the update check', async () => {
+  const { app, pages, page, world } = await chensHome();
+  let tapped = 0;
+  page.onOpenUpdates = () => { tapped++; };
+  world.answer = async ({ path }) => path.endsWith('/members') ?
+    { status: 426, body: '{"error":"client_upgrade_required"}' } : null;
+  await app.desk.refresh();
+  has(look(pages, page), '这个团队用到了新版功能，更新鱼鱼 Code 后再打开', '结算服务');
+  hasNot(textOn(page), '已暂停以保安全', '再试一次');
+  press(page, '检查更新');
+  pages.language = 'en';
+  const members = pages.open('TeamPage', { kind: 'members', teamId: world.teamId, onOpenUpdates: page.onOpenUpdates });
+  has(textOn(members), 'This team uses a newer feature. Update Yuyu Code to open it again.', '陈默');
+  hasNot(textOn(members), 'Leave team');
+  press(members, 'Check for updates');
+  assert.equal(tapped, 2);
+});
+
+test('an update keeps a paused team visible while its status cannot be refreshed', async () => {
+  const { app, world, pages, page } = await chensHome(SHANQUE, 'lin');
+  world.isMember = () => false;
+  await app.desk.refresh();
+  const row = () => pages.parts.teamRowLine(app.team(), page.server(), 'zh-CN');
+  const before = row();
+  assert.match(before, /已暂停以保安全/);
+  app.broken = () => ({ status: 426, body: '{"error":"client_upgrade_required"}' });
+  await app.desk.remove(world.teamId);
+  assert.equal(app.desk.state().servers.length, 1);
+  assert.equal(app.team().updateRequired, true);
+  assert.equal(row(), before);
+  has(look(pages, page), '团队记录对不上，已经停下');
+  assert.deepEqual(labels(page), ['复制详情', '先看存下的内容']);
+  press(page, '先看存下的内容');
+  has(textOn(page), '检查更新', '复制详情', '结算服务');
+  assert.ok(!labels(page).includes('重新同步'));
+});

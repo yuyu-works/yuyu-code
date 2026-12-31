@@ -95,11 +95,21 @@ export type RankedHarness =
   | 'grok'
   | 'pi'
   | 'omp'
+  | 'droid'
 
 /** Collaboration option id used by Codex for plan mode alongside its permission mode. */
 export const CODEX_COLLABORATION_OPTION_ID = 'collaboration_mode'
 
+/** Permission mode option id used by Factory Droid over ACP. */
+export const DROID_MODE_OPTION_ID = 'autonomy_level'
+
 const PLAN_MODE = 'plan'
+const DROID_PLAN_MODE = 'spec'
+
+/** Whether `mode` is a read-only planning mode on `harness`. */
+export function isPlanMode(harness: HarnessId, mode: string): boolean {
+  return mode === PLAN_MODE || (harness === 'droid' && mode === DROID_PLAN_MODE)
+}
 
 const QODER_RANKS = { default: 1, dontAsk: 1, acceptEdits: 2, auto: 3, yolo: 4 } as const
 
@@ -162,6 +172,13 @@ const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
     plan: 1,
     'full-access': 4,
   },
+  droid: {
+    spec: 1,
+    normal: 1,
+    'auto-low': 2,
+    'auto-medium': 2,
+    'auto-high': 3,
+  },
 }
 
 /** Modes offered by each ranked harness, ordered narrow to wide (matching agent menus). */
@@ -176,6 +193,7 @@ const RANKED_MODES: Record<RankedHarness, readonly string[]> = {
   grok: ['default', 'auto', 'plan', 'bypassPermissions'],
   pi: ['default', 'accept-edits', 'auto', 'plan', 'full-access'],
   omp: ['default', 'auto', 'plan', 'full-access'],
+  droid: ['normal', 'auto-low', 'auto-medium', 'spec', 'auto-high'],
 }
 
 export const RANKED_HARNESSES: readonly RankedHarness[] = Object.keys(
@@ -186,8 +204,8 @@ export function isRankedHarness(harness: HarnessId): harness is RankedHarness {
   return Object.hasOwn(MODE_RANKS, harness)
 }
 
-/** 返回该 Harness 对应的真实 Full access 权限模式 ID。 */
-export function fullAccessModeId(harness: RankedHarness): string {
+/** Returns the harness's native Full access mode id, or null when the harness offers none. */
+export function fullAccessModeId(harness: RankedHarness): string | null {
   switch (harness) {
     case 'claude-code':
       return 'bypassPermissions'
@@ -208,6 +226,8 @@ export function fullAccessModeId(harness: RankedHarness): string {
       return 'full-access'
     case 'omp':
       return 'full-access'
+    case 'droid':
+      return null
   }
 }
 
@@ -248,7 +268,7 @@ export function normalizeModeAlias(harness: RankedHarness, value: string): strin
   if (permissionModeRank(harness, trimmed) !== null) return trimmed
   const tier = MODE_TIER_ALIASES[trimmed.toLowerCase()]
   if (!tier) return trimmed
-  if (tier === 'full-access') return fullAccessModeId(harness)
+  if (tier === 'full-access') return fullAccessModeId(harness) ?? trimmed
   return widestAllowedRankedMode(harness, WORKFLOW_MODE_RANKS[tier], false, null) ?? trimmed
 }
 
@@ -363,11 +383,13 @@ export function rankedModesOf(harness: RankedHarness): readonly string[] {
 
 /** The canonical permission mode option id of a ranked agent, or null for unranked harnesses. */
 export function modeOptionIdFor(agentId: AgentId, config?: readonly ConfigOption[]): string | null {
+  const harness = harnessOf(agentId)
+  if (harness === 'droid') return DROID_MODE_OPTION_ID
   // ACP exposes legacy modes under __mode unless a real mode select supersedes them.
-  if (isQoder(harnessOf(agentId))) {
+  if (isQoder(harness)) {
     return config?.find((o) => o.category === 'mode' && o.type === 'select')?.id ?? '__mode'
   }
-  return isRankedHarness(harnessOf(agentId)) ? 'mode' : null
+  return isRankedHarness(harness) ? 'mode' : null
 }
 
 /** Effective permission mode extracted from a session's config options. */
@@ -399,7 +421,7 @@ export function effectiveModeOf(
       ? option.pending.value
       : option.value
   const planning =
-    effectiveValue === PLAN_MODE ||
+    isPlanMode(harness, effectiveValue) ||
     (harness === 'codex' &&
       config.some(
         (candidate) =>
@@ -430,14 +452,14 @@ function targetModeOptionOf(
 }
 
 /** Widest non-plan mode of `harness` with rank <= `ceiling`, respecting full-access & offered choices. */
-function widestAllowedRankedMode(
+export function widestAllowedRankedMode(
   harness: RankedHarness,
   ceiling: ModeRank,
   allowFullAccess: boolean,
   targetOption: ConfigOption | null,
 ): string | null {
   const candidates = RANKED_MODES[harness].filter((mode) => {
-    if (mode === PLAN_MODE) return false
+    if (isPlanMode(harness, mode)) return false
     const rank = permissionModeRank(harness, mode)
     if (rank === null || rank > ceiling) return false
     if (!allowFullAccess && rank === FULL_ACCESS_RANK) return false
@@ -797,7 +819,7 @@ export function explicitTaskPermission(input: {
   if (!input.agentId || !input.mode) return null
   const harness = harnessOf(input.agentId)
   if (isRankedHarness(harness)) {
-    if (input.mode === PLAN_MODE) {
+    if (isPlanMode(harness, input.mode)) {
       return { source: 'explicit', level: 'ask', agentId: input.agentId }
     }
     const rank = permissionModeRank(harness, input.mode)
@@ -852,7 +874,11 @@ export function resolveWorkflowStepPermission(input: {
         fullAccess: false,
       }
     }
-    if (sourceHarness === targetHarness && policy.mode !== undefined && policy.mode !== PLAN_MODE) {
+    if (
+      sourceHarness === targetHarness &&
+      policy.mode !== undefined &&
+      !isPlanMode(targetHarness, policy.mode)
+    ) {
       const rank = permissionModeRank(targetHarness, policy.mode)
       if (rank !== null) {
         const requiresFullAccess =

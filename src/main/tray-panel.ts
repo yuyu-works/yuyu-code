@@ -120,6 +120,15 @@ export function openIslandTarget(target: IslandTarget | null): void {
     sendCommand({ kind: 'open-task', taskId: target.taskId })
     return
   }
+  if (target?.kind === 'session' && target.sideSessionId) {
+    sendCommand({
+      kind: 'open-session',
+      sessionId: target.sessionId,
+      hostId: target.hostKey === 'local' ? 'self' : target.hostKey,
+      sideSessionId: target.sideSessionId,
+    })
+    return
+  }
   if (target?.kind === 'overview-request') {
     sendCommand({
       kind: 'open-overview-request',

@@ -10,6 +10,7 @@ import {
   type DiffContentItem,
   type FormValues,
   type FromDevice,
+  type PendingPermission,
   type PermissionKind,
   type QuestionAnswer,
   type SessionStatus,
@@ -21,6 +22,7 @@ import { basename, duration, relativePath } from '@renderer/lib/format'
 import { errorCode, host } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { noteOwnAnswer, pendingAnswer } from '@renderer/lib/own-answers'
 import { usePluginRefsStore } from '@renderer/stores/plugin-refs'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTerminalsStore } from '@renderer/stores/terminals'
@@ -195,33 +197,65 @@ export function labelText(label: ToolLabel): string {
   return `${label.verb}${separator}${target}`
 }
 
+type PermissionRef = Pick<PendingPermission, 'requestId' | 'version'>
+
+// The same request can be open in a session, the request bar and the inbox at once.
+async function submitPermission(
+  sessionId: string,
+  { requestId, version }: PermissionRef,
+  answer:
+    { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
+  targetSessionId = sessionId,
+): Promise<void> {
+  // A cross-host escalation has its own revision on the Bot's computer.
+  const shown = targetSessionId === sessionId ? version : undefined
+  const key = JSON.stringify(['permission', targetSessionId, requestId, shown])
+  if (pendingAnswer(key)) throw new Error(i18n.t('session:agentStart.sending'))
+  return noteOwnAnswer(
+    key,
+    host('permissions.respond', {
+      sessionId: targetSessionId,
+      requestId,
+      ...(shown !== undefined ? { version: shown } : {}),
+      ...answer,
+    }),
+  )
+}
+
 /** An option's answer; `note` goes with an option that takes one, such as keeping on planning. */
 export function respondToPermission(
   sessionId: string,
-  requestId: string,
+  permission: PermissionRef,
   optionId: string,
   note?: string,
+  targetSessionId?: string,
 ) {
-  return host('permissions.respond', {
+  return submitPermission(
     sessionId,
-    requestId,
-    optionId,
-    ...(note ? { note } : {}),
-  })
+    permission,
+    { optionId, ...(note ? { note } : {}) },
+    targetSessionId,
+  )
 }
 
 /** An MCP server's form, submitted with its values. */
-export function respondWithValues(sessionId: string, requestId: string, values: FormValues) {
-  return host('permissions.respond', { sessionId, requestId, values })
+export function respondWithValues(
+  sessionId: string,
+  permission: PermissionRef,
+  values: FormValues,
+  targetSessionId?: string,
+) {
+  return submitPermission(sessionId, permission, { values }, targetSessionId)
 }
 
 /** The answers to an ask's questions, only those given; none at all skips every one. */
 export function respondToQuestions(
   sessionId: string,
-  requestId: string,
+  permission: PermissionRef,
   answers: QuestionAnswer[],
+  targetSessionId?: string,
 ) {
-  return host('permissions.respond', { sessionId, requestId, answers })
+  return submitPermission(sessionId, permission, { answers }, targetSessionId)
 }
 
 /**

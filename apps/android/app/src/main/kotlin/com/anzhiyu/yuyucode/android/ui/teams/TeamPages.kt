@@ -17,11 +17,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,7 +51,6 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatar
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
-import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsGroupSection
@@ -70,6 +71,7 @@ import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import com.anzhiyu.yuyucode.kit.teams.TeamTask
 import com.anzhiyu.yuyucode.kit.teams.TeamTrouble
 import com.anzhiyu.yuyucode.kit.teams.TeamView
+import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.kit.teams.TeamWait
 
 /** The page for [route], which is about a team on the server in use. */
@@ -108,7 +110,10 @@ internal fun TeamRoute(
         is AppRoute.TeamProject -> ProjectScreen(app, activity, view, route.project, isReached, onBack, onNavigate)
         is AppRoute.TeamMembers -> MembersScreen(app, activity, view, onBack)
         is AppRoute.TeamResources -> ResourcesScreen(app, view, server, isReached, onBack, onNavigate)
-        is AppRoute.TeamResource -> ResourceScreen(app, view, route, onBack)
+        is AppRoute.TeamResource -> {
+            val login = key(app.account) { app.account.sessions.collectAsState().value }
+            key(server.key, login, route) { ResourceScreen(app, view, route, onBack) }
+        }
         is AppRoute.TeamDevices -> DevicesScreen(app, activity, view, onBack)
         else -> Unit
     }
@@ -142,8 +147,15 @@ private fun ProjectScreen(
         )
         return
     }
-    val leave = rememberLeaveButton(app, activity, view, project)
+    // Dismiss any outstanding confirmation when the team becomes read-only.
+    val leave = if (view.updateRequired) null else rememberLeaveButton(app, activity, view, project)
     when {
+        project.name == null && project.stop == null && view.updateRequired -> TeamUpdateScreen(
+            app = app,
+            title = view.title,
+            close = TeamPageButton(YuyuTeamStrings.tf("Back to %@", view.title), onClick = onBack),
+            onBack = onBack,
+        )
         project.name == null && project.stop == null -> {
             val renewal = rememberKeyRenewal(app, view, project.id)
             val isBroken = project.access == TeamAccess.BROKEN
@@ -152,7 +164,7 @@ private fun ProjectScreen(
                 icon = YuyuIcon.Key,
                 heading = YuyuTeamStrings.t(project.keyTitle),
                 text = YuyuTeamStrings.t(view.keyText(project)),
-                buttons = listOf(
+                buttons = listOfNotNull(
                     if (isBroken) {
                         TeamPageButton(YuyuTeamStrings.t("Update team keys"), YuyuButtonStyle.Primary, renewal.isBusy, renewal.begin)
                     } else {
@@ -198,7 +210,7 @@ private fun rememberKeyRenewal(app: AppModel, view: TeamView, project: String?):
             is TeamProgress.Stuck -> if (progress.trouble == TeamTrouble.TOO_OFTEN) {
                 YuyuTeamStrings.t("Updated too often. Try again later.")
             } else {
-                troubleText(progress.trouble)
+                troubleText(progress.trouble, server.isOfficial)
             }
             is TeamProgress.Running -> when (progress.waitsFor) {
                 TeamWait.SERVER -> YuyuTeamStrings.tf("Can’t reach %@. This picks up once you’re back.", server.nameInText)
@@ -251,11 +263,12 @@ private fun ProjectPage(
     isReached: Boolean,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
-    leave: TeamPageButton,
+    leave: TeamPageButton?,
 ) {
     val stop = project.stop
     // What was not read is shown as still to come while it can, and otherwise not at all.
-    val isComing = isReached && view.stop == null && !view.isRestoring && stop == null && project.access == TeamAccess.READY
+    val isComing = isReached && !view.updateRequired && view.stop == null && !view.isRestoring &&
+        stop == null && project.access == TeamAccess.READY
     val showsRepository = project.isRepositoryRead || project.repository != null || isComing
     val showsResources = project.areResourcesRead || project.resources.isNotEmpty() || isComing
     val note = YuyuTeamStrings.t("Change members, the repository or resources on a computer.")
@@ -267,6 +280,7 @@ private fun ProjectPage(
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        if (view.updateRequired) item(key = "update") { TeamUpdateBanner(app) }
         if (stop != null) {
             item(key = "stop") { StopCard(app, view, stop) }
         } else if (project.access == TeamAccess.BROKEN) {
@@ -299,6 +313,7 @@ private fun ProjectPage(
                     project.members.forEachIndexed { index, member ->
                         if (index > 0) SettingsRowDivider(PERSON_INDENT)
                         PersonRow(
+                            hosted = app.state.value.activeInstance.isOfficial,
                             name = member.name,
                             detail = YuyuTeamStrings.t("You").takeIf { member.isMe },
                             tag = YuyuTeamStrings.t("Lead").takeIf { member.isLead },
@@ -336,7 +351,7 @@ private fun ProjectPage(
                 ) {
                     project.resources.forEachIndexed { index, resource ->
                         if (index > 0) SettingsRowDivider()
-                        ResourceRow(resource, namesPlace = false) { onNavigate(resource.routeIn(view)) }
+                        ResourceRow(resource, namesPlace = false) { onNavigate(resource.routeIn(view, project.id)) }
                     }
                     if (project.lacksTexts) {
                         if (project.resources.isNotEmpty()) SettingsRowDivider()
@@ -351,7 +366,7 @@ private fun ProjectPage(
                 }
             }
         }
-        item(key = "leave_project") { LeaveButton(leave) }
+        if (leave != null) item(key = "leave_project") { LeaveButton(leave) }
     }
 }
 
@@ -363,15 +378,16 @@ private val TeamRepositoryView.title: String
 @Composable
 private fun MembersScreen(app: AppModel, activity: AppCompatActivity, view: TeamView, onBack: () -> Unit) {
     val now = rememberNow()
-    val leave = rememberLeaveButton(app, activity, view)
+    val leave = if (view.updateRequired) null else rememberLeaveButton(app, activity, view)
     SettingsLazyPage(
         title = YuyuTeamStrings.t("Members & approvals"),
         subtitle = view.title,
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        if (view.updateRequired) item(key = "update") { TeamUpdateBanner(app) }
         if (view.waiting.isNotEmpty()) {
-            view.signingTrouble?.let { item(key = "trouble") { PageNote(it) } }
+            view.signingTrouble(app.state.value.activeInstance.isOfficial)?.let { item(key = "trouble") { PageNote(it) } }
             item(key = "waiting") {
                 SettingsGroupSection(header = countedTitle("Waiting for device approval", view.waiting.size)) {
                     view.waiting.forEachIndexed { index, device ->
@@ -397,21 +413,20 @@ private fun MembersScreen(app: AppModel, activity: AppCompatActivity, view: Team
             ) {
                 view.members.forEachIndexed { index, member ->
                     if (index > 0) SettingsRowDivider(PERSON_INDENT)
-                    PersonRow(name = member.name, detail = member.detail, tag = member.role.label)
+                    PersonRow(hosted = app.state.value.activeInstance.isOfficial, name = member.name, detail = member.detail, tag = member.role.label)
                 }
             }
         }
-        item(key = "leave_team") { LeaveButton(leave) }
+        if (leave != null) item(key = "leave_team") { LeaveButton(leave) }
     }
 }
 
 /** Why this phone may not let anybody in or take anything out now, or null when it may. */
-private val TeamView.signingTrouble: String?
-    get() = when {
-        stop != null -> "Team actions are paused for safety"
-        isRestoring -> "Your company is restoring the server"
-        else -> null
-    }
+private fun TeamView.signingTrouble(hosted: Boolean): String? = when {
+    stop != null -> "Team actions are paused for safety"
+    isRestoring -> if (hosted) YuyuTeamStrings.hostedRestoring else "Your company is restoring the server"
+    else -> null
+}
 
 private val TeamMemberView.detail: String
     get() {
@@ -445,14 +460,16 @@ private fun ResourcesScreen(
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        if (view.updateRequired) item(key = "update") { TeamUpdateBanner(app) }
         if (view.access == TeamAccess.BROKEN) item(key = "key") { BrokenKey(app, view, project = null) }
+        if (view.updateRequired && view.resources.isEmpty() && !view.areResourcesRead) return@SettingsLazyPage
         item(key = "resources") {
             SettingsGroupSection {
                 if (view.resources.isEmpty()) {
                     when {
                         view.areResourcesRead -> EmptyRow("No resources published in this scope yet.")
                         !isReached -> Remark(YuyuInstanceStrings.tf("Can’t connect to %@", server.nameForTeams))
-                        else -> view.resourcesTrouble?.let { EmptyRow(it) } ?: GreyRow()
+                        else -> view.resourcesTrouble(server.isOfficial)?.let { EmptyRow(it) } ?: GreyRow()
                     }
                 }
                 view.resources.forEachIndexed { index, resource ->
@@ -465,14 +482,14 @@ private fun ResourcesScreen(
 }
 
 /** Why resources that are there cannot be listed, or null while they are on their way. */
-private val TeamView.resourcesTrouble: String?
-    get() = access.trouble ?: when {
-        stop != null || projects.any { it.stop != null } -> "Paused for safety"
-        isRestoring -> "Your company is restoring the server"
-        else -> projects.firstNotNullOfOrNull { it.access.trouble } ?: "Older content is still filling in".takeIf { isFilling }
-    }
+private fun TeamView.resourcesTrouble(hosted: Boolean): String? = access.trouble ?: when {
+    stop != null || projects.any { it.stop != null } -> "Paused for safety"
+    isRestoring -> if (hosted) YuyuTeamStrings.hostedRestoring else "Your company is restoring the server"
+    else -> projects.firstNotNullOfOrNull { it.access.trouble } ?: "Older content is still filling in".takeIf { isFilling }
+}
 
-private fun TeamResourceView.routeIn(view: TeamView) = AppRoute.TeamResource(view.id, id, version)
+private fun TeamResourceView.routeIn(view: TeamView, from: String? = null) =
+    AppRoute.TeamResource(view.id, id, version, from)
 
 private fun TeamResourceView.detail(namesPlace: Boolean): String = listOfNotNull(
     YuyuTeamStrings.t(if (kind == TeamResourceKind.SKILL) "Skill" else "Prompt"),
@@ -502,29 +519,40 @@ private fun ResourceScreen(app: AppModel, view: TeamView, route: AppRoute.TeamRe
         return
     }
     val clipboard = LocalClipboardManager.current
+    val login = remember { app.account.sessions.value }
     var text by remember(view.id, resource.id, resource.version) { mutableStateOf<String?>(null) }
     var isRead by remember(view.id, resource.id, resource.version) { mutableStateOf(false) }
     LaunchedEffect(view.id, resource.id, resource.version, view.savedAtMs) {
         text = app.teams.text(view.id, resource)
         isRead = true
     }
+    var copyCount by remember(view.id, resource) { mutableStateOf(0) }
+    LaunchedEffect(copyCount, view.id, resource) {
+        if (copyCount > 0) {
+            delay(2_000)
+            copyCount = 0
+        }
+    }
     val parts = remember(text) { text?.inParts().orEmpty() }
     SettingsLazyPage(
         title = resource.name,
         subtitle = resource.detail(namesPlace = true),
         onBack = onBack,
-        trailing = if (text == null) {
+        trailing = if (text.isNullOrEmpty() || resource.version != route.version || !view.canCopy(resource, route.fromProject)) {
             null
         } else {
             {
-                YuyuGlassIconButton(
-                    icon = YuyuIcon.Copy,
-                    contentDescription = YuyuStrings.t("Copy"),
-                    onClick = {
-                        clipboard.setText(AnnotatedString(text.orEmpty()))
-                        app.showToast(YuyuStrings.t("Copied"))
-                    },
-                )
+                TextButton(onClick = {
+                    val body = text
+                    if (!body.isNullOrEmpty() && login.isCurrent && app.account.sessions.value === login &&
+                        app.teams.canCopy(view, resource, route.fromProject)
+                    ) {
+                        clipboard.setText(AnnotatedString(body))
+                        copyCount++
+                    }
+                }) {
+                    Text(YuyuStrings.t(if (copyCount > 0) "Copied" else "Copy"), color = Palette.colors.ink)
+                }
             }
         },
         horizontalPadding = 20.dp,
@@ -572,7 +600,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
     }
     var asked by rememberSaveable { mutableStateOf<String?>(null) }
     // It is off the list before the user has heard that it is out.
-    remember(asked) { view.devices.firstOrNull { it.id == asked } }?.let { device ->
+    remember(asked) { view.devices.firstOrNull { it.id == asked } }?.takeUnless { view.updateRequired }?.let { device ->
         RevokeDialogs(app, activity, view, device, onDone = { asked = null }, onClose = { asked = null })
     }
     SettingsLazyPage(
@@ -581,7 +609,8 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
-        view.signingTrouble?.let { item(key = "trouble") { PageNote(it) } }
+        if (view.updateRequired) item(key = "update") { TeamUpdateBanner(app) }
+        view.signingTrouble(app.state.value.activeInstance.isOfficial)?.let { item(key = "trouble") { PageNote(it) } }
         if (mine != null) {
             item(key = "this_phone") {
                 SettingsGroupSection(header = t("This phone")) {
@@ -692,8 +721,8 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Text(text = notice.title, style = YuyuType.rowTitle, color = Palette.colors.ink)
-                            Text(text = notice.text, style = YuyuType.facts, color = Palette.colors.ink2)
+                            Text(text = notice.title(app.state.value.activeInstance.isOfficial), style = YuyuType.rowTitle, color = Palette.colors.ink)
+                            Text(text = notice.text(app.state.value.activeInstance.isOfficial), style = YuyuType.facts, color = Palette.colors.ink2)
                             Text(text = dayText(notice.atMs), style = YuyuType.facts, color = Palette.colors.ink3)
                         }
                     }
@@ -771,10 +800,10 @@ private fun countedTitle(title: String, count: Int): String =
     if (count == 0) YuyuTeamStrings.t(title) else "${YuyuTeamStrings.t(title)}  $count"
 
 @Composable
-private fun PersonRow(name: String?, detail: String?, tag: String?) {
+private fun PersonRow(hosted: Boolean, name: String?, detail: String?, tag: String?) {
     val colors = Palette.colors
     MarkedRow(
-        title = personName(name),
+        title = personName(name, hosted),
         detail = detail,
         trailing = if (tag == null) {
             null

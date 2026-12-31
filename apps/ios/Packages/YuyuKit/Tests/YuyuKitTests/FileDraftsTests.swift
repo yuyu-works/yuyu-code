@@ -58,6 +58,25 @@ struct FileDraftsTests {
     store.flushNow()
   }
 
+  @Test func voiceAndHostRemovalStayInTheirOwnWindow() {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, delay: 60, inbox: nil)
+    let first = UUID()
+    let second = UUID()
+    let before = store.newSessionRevision(slot: 1)
+    let draft = SessionDraft(text: "typed")
+    let late = SessionDraft(text: "dictated")
+    store.saveNewSession(draft, on: "desk", slot: 1, editor: second)
+    store.saveNewSession(draft, on: "other", editor: first)
+    store.remove(host: "other")
+    #expect(!store.saveNewSession(late, on: "other", ifUnchanged: 0, editor: first))
+    #expect(!store.saveNewSession(late, on: "desk", ifUnchanged: before, slot: 1, editor: first))
+    #expect(store.saveNewSession(late, on: "desk", ifUnchanged: before, slot: 1, editor: second))
+    #expect(store.newSessionDraft(slot: 1)?.draft == late)
+    #expect(store.newSessionDraft()?.draft == draft)
+    store.flushNow()
+  }
+
   @Test func departingVoiceCannotReplaceANewerNewSessionDraft() {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = DraftStore(folder: folder, delay: 60, inbox: nil)

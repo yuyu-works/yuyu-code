@@ -110,6 +110,7 @@ export interface YuyuUiCopy {
   thirdPartyNotices: string;
   noticeLoadFailed: string;
   searchPresets: string;
+  providerGetKey: string;
   memoryProviderReady: string;
   // Large-file & unified diff notices
   diffBinaryNotice: string;
@@ -124,6 +125,10 @@ export interface YuyuUiCopy {
   diffRevealOne: string;
   diffReveal: string;
   diffRevealBatch: string;
+  // Screen-reader labels for icon-only controls
+  previousItem: string;
+  browserForward: string;
+  playAudio: string;
 }
 
 const EN: YuyuUiCopy = {
@@ -226,6 +231,7 @@ const EN: YuyuUiCopy = {
   thirdPartyNotices: 'Third-party notices',
   noticeLoadFailed: 'Couldn’t load {name}',
   searchPresets: 'Search presets',
+  providerGetKey: 'Get an API key from {console}',
   memoryProviderReady: 'Available',
   diffBinaryNotice: 'A binary file’s change is not shown.',
   diffSameNotice: 'Both sides of this file are the same now.',
@@ -239,6 +245,9 @@ const EN: YuyuUiCopy = {
   diffRevealOne: 'Show 1 unchanged line',
   diffReveal: 'Show {n} unchanged lines',
   diffRevealBatch: 'Show {n} unchanged lines ({left} left)',
+  previousItem: 'Previous',
+  browserForward: 'Forward',
+  playAudio: 'Play',
 };
 
 const ZH: YuyuUiCopy = {
@@ -341,6 +350,7 @@ const ZH: YuyuUiCopy = {
   thirdPartyNotices: '第三方许可声明',
   noticeLoadFailed: '无法加载 {name}',
   searchPresets: '搜索预设',
+  providerGetKey: '去{console}获取 API 密钥',
   memoryProviderReady: '可用',
   diffBinaryNotice: '不显示二进制文件的更改。',
   diffSameNotice: '此文件两侧的内容现在相同。',
@@ -354,6 +364,9 @@ const ZH: YuyuUiCopy = {
   diffRevealOne: '显示 1 行未更改的内容',
   diffReveal: '显示 {n} 行未更改的内容',
   diffRevealBatch: '显示 {n} 行未更改的内容（剩余 {left} 行）',
+  previousItem: '上一个',
+  browserForward: '前进',
+  playAudio: '播放',
 };
 
 /** Returns Yuyu Code's own HarmonyOS UI copy for the given language code. */

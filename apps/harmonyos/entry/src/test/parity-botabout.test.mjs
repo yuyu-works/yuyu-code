@@ -292,3 +292,66 @@ test('old chat and menu controls do not follow a target or connection change', (
   pause();
   assert.deepEqual(events, []);
 });
+
+
+test('private Bot details list only active 1:1 direct channels with only you, else Off, private', () => {
+  const tgDirect = {
+    hostId: 'b', channelKey: 'plugin:tg:bot', pluginId: 'tg', pluginTitle: 'Telegram', channelId: 'bot',
+    title: { en: 'Telegram', 'zh-CN': 'Telegram' }, shortLabel: 'TG',
+    capabilities: { direct: true, group: true }, mode: 'connections', state: 'connected',
+    connections: [{ id: 'c1', botId: 'same', active: true, state: 'connected', conflict: false, fields: {}, set: [], owners: [] }],
+  };
+  const fsDirect = {
+    hostId: 'b', channelKey: 'plugin:fs:bot', pluginId: 'fs', pluginTitle: 'Feishu', channelId: 'bot',
+    title: { en: 'Feishu', 'zh-CN': '飞书' }, shortLabel: 'FS',
+    capabilities: { direct: true, group: true }, mode: 'connections', state: 'connected',
+    connections: [{ id: 'c2', botId: 'same', active: true, state: 'connected', conflict: false, fields: {}, set: [], owners: [] }],
+  };
+  const ghNoDirect = {
+    hostId: 'b', channelKey: 'plugin:gh:issues', pluginId: 'gh', pluginTitle: 'GitHub', channelId: 'issues',
+    title: { en: 'GitHub', 'zh-CN': 'GitHub' }, shortLabel: 'GH',
+    capabilities: { direct: false, group: true }, mode: 'connections', state: 'connected',
+    connections: [{ id: 'c3', botId: 'same', active: true, state: 'connected', conflict: false, fields: {}, set: [], owners: [] }],
+  };
+  const sharedCh = {
+    hostId: 'b', channelKey: 'plugin:slack:shared', pluginId: 'slack', pluginTitle: 'Slack', channelId: 'shared',
+    title: { en: 'Slack', 'zh-CN': 'Slack' }, shortLabel: 'SL',
+    capabilities: { direct: true, group: true }, mode: 'shared', state: 'connected',
+  };
+  const privateWithChannels = {
+    ...bot,
+    channels: {
+      'plugin:tg:bot': { enabled: true },
+      'plugin:fs:bot': { enabled: true },
+      'plugin:gh:issues': { enabled: true },
+      'plugin:slack:shared': { enabled: true },
+    },
+  };
+
+  // Single private-chat channel
+  const pageOne = pageFixture();
+  pageOne.store.bots = [bots[0], { ...privateWithChannels, channels: { 'plugin:tg:bot': { enabled: true }, 'plugin:gh:issues': { enabled: true }, 'plugin:slack:shared': { enabled: true } } }];
+  pageOne.store.channelsForHost = () => [tgDirect, ghNoDirect, sharedCh];
+  pageOne.update();
+  assert.match(textOn(pageOne), /Channels Telegram · only you/);
+  pageOne.language = 'zh-CN';
+  assert.match(textOn(pageOne), /渠道 Telegram · 只听你的/);
+
+  // Two private-chat channels
+  const pageTwo = pageFixture();
+  pageTwo.store.bots = [bots[0], privateWithChannels];
+  pageTwo.store.channelsForHost = () => [tgDirect, fsDirect, ghNoDirect, sharedCh];
+  pageTwo.update();
+  assert.match(textOn(pageTwo), /Channels Telegram, Feishu · only you/);
+  pageTwo.language = 'zh-CN';
+  assert.match(textOn(pageTwo), /渠道 Telegram、飞书 · 只听你的/);
+
+  // Only non-direct or shared channels enabled -> still Off, private
+  const pageNone = pageFixture();
+  pageNone.store.bots = [bots[0], { ...privateWithChannels, channels: { 'plugin:gh:issues': { enabled: true }, 'plugin:slack:shared': { enabled: true } } }];
+  pageNone.store.channelsForHost = () => [ghNoDirect, sharedCh];
+  pageNone.update();
+  assert.match(textOn(pageNone), /Channels Off, private/);
+  pageNone.language = 'zh-CN';
+  assert.match(textOn(pageNone), /渠道 已关闭，私密/);
+});

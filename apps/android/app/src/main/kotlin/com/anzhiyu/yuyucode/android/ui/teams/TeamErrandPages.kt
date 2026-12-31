@@ -91,13 +91,22 @@ internal class ErrandPlace(
  */
 @Composable
 internal fun TeamErrandPages(app: AppModel, activity: AppCompatActivity) {
-    val errand = app.teams.errand.collectAsState().value ?: return
+    val errand = app.teams.errand.collectAsState().value
+    if (errand == null) {
+        if (app.teams.updatePrompt || app.hostedTeams.updatePrompt) TeamUpdateDialog(app)
+        return
+    }
     val ui by app.state.collectAsState()
     val server = ui.activeInstance
     val known = app.teamsOn(server) ?: return
     val view = known.teams.firstOrNull { it.id == errand.team }
     if (view == null) {
         if (known.isLoaded) LaunchedEffect(errand) { app.teams.leave() }
+        return
+    }
+    if (view.updateRequired) {
+        // Removing the step from composition also ends its device and approval polls.
+        TeamUpdateDialog(app, app.teams::leave)
         return
     }
     val line = app.activeTeamLine(known)
@@ -223,23 +232,23 @@ private fun leaveFor(app: AppModel, route: AppRoute) {
 internal fun notNow(app: AppModel) = StepAction(YuyuTeamStrings.t("Not now"), settles = false, run = app.teams::leave)
 
 /** What is said, in English, about something that cannot be done for a reason that has no page of its own. */
-internal val TeamTrouble.said: Pair<String, String>
-    get() = when (this) {
-        TeamTrouble.RESTORING -> "Your company is restoring the server" to
-            "You can read, but not change anything for now. It picks up on its own."
-        TeamTrouble.STOPPED -> "Team actions are paused for safety" to
-            "The team record didn’t pass this phone’s safety check. You can still read what’s saved."
-        TeamTrouble.TOO_OFTEN -> "That was too quick" to "Try again in a bit."
-        TeamTrouble.STORAGE -> "This phone can’t store team keys right now" to
-            "Restart it and try again. If that doesn’t help, use a computer for now."
-        else -> "This can’t be done right now" to "Try again in a bit, and ask your company’s IT if it keeps happening."
-    }
+internal fun TeamTrouble.said(hosted: Boolean): Pair<String, String> = when (this) {
+    TeamTrouble.RESTORING -> (if (hosted) YuyuTeamStrings.hostedRestoring else "Your company is restoring the server") to
+        "You can read, but not change anything for now. It picks up on its own."
+    TeamTrouble.STOPPED -> "Team actions are paused for safety" to
+        "The team record didn’t pass this phone’s safety check. You can still read what’s saved."
+    TeamTrouble.TOO_OFTEN -> "That was too quick" to "Try again in a bit."
+    TeamTrouble.STORAGE -> "This phone can’t store team keys right now" to
+        "Restart it and try again. If that doesn’t help, use a computer for now."
+    else -> "This can’t be done right now" to
+        if (hosted) YuyuTeamStrings.hostedRetry else "Try again in a bit, and ask your company’s IT if it keeps happening."
+}
 
 /** What was asked for cannot be done, for a reason that has no page of its own. */
 @Composable
 internal fun TroublePage(place: ErrandPlace, trouble: TeamTrouble, retry: (() -> Unit)?) {
     val t = YuyuTeamStrings::t
-    val (title, text) = trouble.said
+    val (title, text) = trouble.said(place.server.isOfficial)
     StepPage(
         reach = Reach.Cut,
         title = t(title),

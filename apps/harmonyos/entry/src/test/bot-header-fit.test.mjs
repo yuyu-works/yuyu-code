@@ -33,7 +33,7 @@ test('the button is as wide as what is in it', () => {
 test('the strip for running tasks has a place of its own above the bar, the question card and the composer', () => {
   const page = readFileSync(at('pages/SessionDetailPage.ets'), 'utf8');
   const strip = page.indexOf('BotLiveWorkStrip({');
-  const transcriptEnd = page.indexOf("}.width('100%').layoutWeight(1);\n        if (this.isComputerUseLive())");
+  const transcriptEnd = page.indexOf('if (this.isComputerUseLive())');
   assert.ok(transcriptEnd > 0 && strip > transcriptEnd, 'below the messages');
   assert.ok(strip < page.indexOf('RequestDock({'), 'above the card');
   const chat = readFileSync(at('pages/BotChatPage.ets'), 'utf8');

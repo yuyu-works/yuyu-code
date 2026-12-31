@@ -11,6 +11,7 @@ import type { Live } from './live'
 
 /** What Kettu itself changed in a thread while a replay ran, such as a request and its answer. */
 export class OwnChanges {
+  pendingReset = false
   /** What changed of each entry, by its id: all of it for one that was added. */
   readonly entries = new Map<string, Partial<ThreadEntry>>()
   readonly added = new Set<string>()
@@ -209,6 +210,7 @@ const STATE = [
   'activity',
   'positions',
   'windowFrom',
+  'historyTo',
   'nextPos',
   'lateLoads',
   'dirty',

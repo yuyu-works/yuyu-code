@@ -19,6 +19,26 @@ import Testing
     return try JSONDecoder().decode(AgentStatus.self, from: JSONSerialization.data(withJSONObject: json))
   }
 
+  @Test func devEcoSignInIsPrivateAndDoesNotIdentifyAPlan() throws {
+    let reply: JSONValue = [
+      "id": "deveco~work", "name": "Work", "state": "ready", "signIn": "signed-in",
+      "account": ["kind": "external", "label": "华为账号", "email": nil],
+      "limits": [], "balances": [["label": "Balance", "currency": "credits", "amount": 0]],
+    ]
+    var status: AgentStatus = try reply.decode()
+    #expect(status.quotaSignInLabel(namesHidden: false) == "华为账号")
+    #expect(status.quotaSignInLabel(namesHidden: true) == nil)
+    #expect(status.account?.planName == nil)
+    #expect(status.accountIdentity.key == nil)
+    status.harnessId = "opencode"
+    #expect(status.quotaSignInLabel(namesHidden: false) == nil)
+    status.harnessId = "deveco"
+    status.account?.label = "HUAWEI ID"
+    #expect(status.quotaSignInLabel(namesHidden: false) == "HUAWEI ID")
+    status.account?.kind = "account"
+    #expect(status.quotaSignInLabel(namesHidden: false) == nil)
+  }
+
   @Test func workspacesOfOneEmailKeepTheirOwnLimits() throws {
     let first = try agent("codex", account: "aaa", used: 10, at: 1)
     let second = try agent("codex~work", account: "bbb", used: 80, at: 2)

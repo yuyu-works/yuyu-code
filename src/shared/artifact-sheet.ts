@@ -3,7 +3,9 @@
 // host, which checks, compares, imports and exports it, and by the viewer and the window.
 
 import { PRODUCT_NAME } from './yuyu/brand-text'
+import { INLINE_FILE_BYTES } from './artifact-files'
 import { officeLosses, type OfficeLoss } from './artifact-office-file'
+import { hashWorkbookText } from './artifact-sheet-hash'
 import {
   BOOK_PROTECTION,
   isProtection,
@@ -58,6 +60,8 @@ export interface Cell {
   s?: string | CellStyle
   /** A number's text in the CSV file it is from, such as `1.10`; void once the number differs. */
   text?: string
+  /** Whether `v` is an Excel error value (such as `#N/A`), rather than plain text. */
+  error?: true
 }
 
 /** A cell as written in `cells`: its value alone, where text starting with `=` is a formula. */
@@ -300,6 +304,8 @@ function inLimits(range: CellRange): boolean {
   return range.r2 < SHEET_LIMITS.rows && range.c2 < SHEET_LIMITS.columns
 }
 
+const rangeCells = (r: CellRange): number => (r.r2 - r.r1 + 1) * (r.c2 - r.c1 + 1)
+
 function overlaps(a: CellRange, b: CellRange): boolean {
   return a.r1 <= b.r2 && b.r1 <= a.r2 && a.c1 <= b.c2 && b.c1 <= a.c2
 }
@@ -457,24 +463,47 @@ class Check {
   }
 }
 
-function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<string>): void {
+// yuyu: Desktop readers through 0.2.17 reject unknown cell keys. They only use
+// text on numbers, and phone readers ignore it. Bind the marker to both v and
+// f so edits to either invalidate it, without duplicating formulas in the file.
+const ERROR_PREFIX = 'xlsx-error:'
+// Older readers apply the formula limit to literal values too. A fullwidth equals sign
+// keeps the stored text the same length. Only undo it for the exact value we wrote.
+const LITERAL_PREFIX = 'csv-literal:'
+
+function longLiteral(value: unknown): value is string {
+  return typeof value === 'string' && value.length > SHEET_LIMITS.formula && value.startsWith('=')
+}
+
+function errorText(value: string, formula: unknown): string {
+  const f = typeof formula === 'string' ? normalFormula(formula) : null
+  return ERROR_PREFIX + hashWorkbookText(JSON.stringify([value, f]))
+}
+
+function checkCell(
+  check: Check,
+  value: unknown,
+  at: string,
+  names: ReadonlySet<string>,
+  literal = false,
+): void {
   if (value === null || typeof value === 'boolean') return
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) check.add(`${at} must be a finite number.`)
     return
   }
   if (typeof value === 'string') {
-    const max = value.startsWith('=') ? SHEET_LIMITS.formula : SHEET_LIMITS.text
+    const max = !literal && value.startsWith('=') ? SHEET_LIMITS.formula : SHEET_LIMITS.text
     if (value.length > max) check.add(`${at} is longer than the ${max} characters a cell holds.`)
     return
   }
   if (!isObject(value)) {
     return void check.add(`${at} must be text, a number, true, false, null or {v, f, s}.`)
   }
-  check.fields(value, at, ['v', 'f', 's', 'text'])
+  check.fields(value, at, ['v', 'f', 's', 'text', 'error'])
   if (value.v !== undefined) {
     if (isObject(value.v) || Array.isArray(value.v)) check.add(`${at}.v must be a plain value.`)
-    else checkCell(check, value.v, `${at}.v`, names)
+    else checkCell(check, value.v, `${at}.v`, names, true)
   }
   if (value.f !== undefined) {
     const formula = value.f
@@ -488,6 +517,22 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   const { text } = value
   if (text !== undefined && (typeof text !== 'string' || text.length > SHEET_LIMITS.text)) {
     check.add(`${at}.text must be a number's text as its CSV file has it.`)
+  }
+  if (value.error !== undefined && value.error !== true) {
+    check.add(`${at}.error must be true, or left out.`)
+  } else if (typeof text === 'string' && text.startsWith(ERROR_PREFIX)) {
+    if (typeof value.v === 'string' && text === errorText(value.v, value.f)) value.error = true
+    delete value.text
+  } else if (typeof text === 'string' && text.startsWith(LITERAL_PREFIX)) {
+    if (
+      typeof value.v === 'string' &&
+      value.v.startsWith('\uFF1D') &&
+      value.v.length > SHEET_LIMITS.formula &&
+      text === LITERAL_PREFIX + hashWorkbookText(value.v)
+    ) {
+      value.v = '=' + value.v.slice(1)
+    }
+    delete value.text
   }
 }
 
@@ -836,6 +881,8 @@ export interface ResolvedCell {
   style: CellStyle
   /** The number's text in its CSV file, while it still is that number. */
   text?: string
+  /** Whether `value` is an Excel error value (such as `#N/A`), rather than plain text. */
+  error?: true
 }
 
 function styleOf(style: string | CellStyle | undefined, book: Workbook): CellStyle {
@@ -861,8 +908,64 @@ export function isTextOf(text: string, cell: { v?: unknown; f?: unknown }): bool
 }
 
 /**
+ * Keep ranges compact when expanding them could crowd out actual data on this or a later
+ * sheet. Older workbooks can cover entire columns, or format the same area many times.
+ */
+export function compactFormats(book: Workbook, sheet: WorkbookSheet): SheetFormat[] | undefined {
+  if (!sheet.formats?.length) return undefined
+  const sheets = book.sheets.includes(sheet) ? book.sheets : [sheet]
+  let remaining: number = SHEET_LIMITS.cells
+  for (const other of sheets) remaining -= Object.keys(other.cells).length
+  for (const other of sheets) {
+    let cost = 0
+    for (const format of other.formats ?? []) {
+      const range = parseRange(format.range)
+      if (range && inLimits(range)) cost += rangeCells(range)
+    }
+    if (other === sheet) {
+      if (cost <= remaining) return undefined
+      return sheet.formats.map(({ range, style }) => ({ range, style: styleOf(style, book) }))
+    }
+    if (cost <= remaining) remaining -= cost
+  }
+  return undefined
+}
+
+/** The style under an occupied cell, reused down its column until a range starts or ends. */
+function sparseStyle(
+  book: Workbook,
+  formats: SheetFormat[],
+): (row: number, col: number) => CellStyle {
+  const ranges = formats.flatMap((format) => {
+    const range = parseRange(format.range)
+    if (!range || !inLimits(range)) return []
+    return [{ ...range, style: styleOf(format.style, book) }]
+  })
+  const columns = new Map<number, { first: number; last: number; style: CellStyle }>()
+  return (row, col) => {
+    const cached = columns.get(col)
+    if (cached && row >= cached.first && row <= cached.last) return cached.style
+    let first = 0
+    let last = SHEET_LIMITS.rows - 1
+    let style: CellStyle = {}
+    for (const range of ranges) {
+      if (col < range.c1 || col > range.c2) continue
+      if (row < range.r1) last = Math.min(last, range.r1 - 1)
+      else if (row > range.r2) first = Math.max(first, range.r2 + 1)
+      else {
+        first = Math.max(first, range.r1)
+        last = Math.min(last, range.r2)
+        style = mergeStyle(style, range.style)
+      }
+    }
+    columns.set(col, { first, last, style })
+    return style
+  }
+}
+
+/**
  * The cells of a sheet that hold a value, a formula or a style, the formats' styles laid under
- * each cell's own, row by row; a format reaches cells that are otherwise empty too.
+ * each cell's own, row by row. Only bounded ranges also expand into empty cells.
  */
 export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell[] {
   const out = new Map<string, ResolvedCell>()
@@ -875,9 +978,12 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     }
     return cell
   }
-  for (const format of sheet.formats ?? []) {
+  const compact = compactFormats(book, sheet)
+  const under = compact && sparseStyle(book, compact)
+  const expanded = compact ? [] : sheet.formats
+  for (const format of expanded ?? []) {
     const range = parseRange(format.range)
-    if (!range) continue
+    if (!range || !inLimits(range)) continue
     const style = styleOf(format.style, book)
     for (let row = range.r1; row <= range.r2; row++) {
       for (let col = range.c1; col <= range.c2; col++) {
@@ -890,6 +996,7 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     const place = parseCell(address)
     if (!place) continue
     const cell = at(place.row, place.col)
+    if (under) cell.style = under(place.row, place.col)
     if (input === null || typeof input !== 'object') {
       if (typeof input === 'string' && input.startsWith('=')) cell.formula = normalFormula(input)
       else cell.value = input
@@ -899,6 +1006,9 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     if (input.v !== undefined) cell.value = input.v
     const { text } = input
     if (text !== undefined && isTextOf(text, input)) cell.text = text
+    if (input.error === true && typeof cell.value === 'string' && cell.value !== '') {
+      cell.error = true
+    }
     cell.style = mergeStyle(cell.style, styleOf(input.s, book))
   }
   return [...out.values()]
@@ -910,14 +1020,14 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
 
 /** The cells a sheet's content reaches, empty ones inside it included; null when it has none. */
 export function usedRange(cells: readonly ResolvedCell[]): CellRange | null {
-  const filled = cells.filter((cell) => cell.value !== null || cell.formula !== null)
-  if (filled.length === 0) return null
-  return {
-    r1: 0,
-    c1: 0,
-    r2: Math.max(...filled.map((cell) => cell.row)),
-    c2: Math.max(...filled.map((cell) => cell.col)),
+  let range: CellRange | null = null
+  for (const cell of cells) {
+    if (cell.value === null && cell.formula === null) continue
+    range ??= { r1: 0, c1: 0, r2: 0, c2: 0 }
+    range.r2 = Math.max(range.r2, cell.row)
+    range.c2 = Math.max(range.c2, cell.col)
   }
+  return range
 }
 
 function sortedKeys(style: CellStyle): CellStyle {
@@ -964,7 +1074,12 @@ export function writeCells(
       name = named.name
     }
     const address = cellName(cell)
-    if (cell.formula === null && name === undefined && cell.text === undefined) {
+    if (
+      cell.formula === null &&
+      name === undefined &&
+      cell.text === undefined &&
+      cell.error === undefined
+    ) {
       if (cell.value === null) continue
       // Text that starts with `=` but is no formula is written out, so it is not read as one.
       out[address] =
@@ -978,6 +1093,7 @@ export function writeCells(
     if (cell.formula !== null) written.f = cell.formula
     if (name !== undefined) written.s = name
     if (cell.text !== undefined) written.text = cell.text
+    if (cell.error) written.error = true
     out[address] = written
   }
   return out
@@ -990,9 +1106,46 @@ export function stylesOf(
   return Object.fromEntries([...styles.values()].map(({ name, style }) => [name, style]))
 }
 
+function storedCell(_key: string, value: unknown): unknown {
+  if (!isObject(value)) return value
+  if (longLiteral(value.v) && value.error !== true && value.text === undefined) {
+    const v = '\uFF1D' + value.v.slice(1)
+    return { ...value, v, text: LITERAL_PREFIX + hashWorkbookText(v) }
+  }
+  if (value.error !== true) return value
+  const cell = { ...value }
+  delete cell.error
+  if (typeof cell.v === 'string') cell.text = errorText(cell.v, cell.f)
+  return cell
+}
+
 /** A workbook as `workbook.json` holds it. */
 export function workbookText(book: Workbook): string {
-  return `${JSON.stringify(book, null, 2)}\n`
+  const text = `${JSON.stringify(book, storedCell, 2)}\n`
+  // Thousands of formerly scalar cells can put the indented file over the viewer write limit.
+  if (
+    text.length > INLINE_FILE_BYTES / 3 &&
+    (text.includes(ERROR_PREFIX) || text.includes(LITERAL_PREFIX)) &&
+    new TextEncoder().encode(text).length > INLINE_FILE_BYTES
+  ) {
+    return JSON.stringify(book, storedCell)
+  }
+  return text
+}
+
+/** Raw workbook.json supplied by an agent or another viewer can use upstream's error flag. */
+export function compatibleWorkbookText(text: string): string {
+  if (!/"error"\s*:\s*true|"v"\s*:\s*"=/.test(text) && !text.includes('\\u00')) return text
+  const parsed = parseWorkbook(text)
+  if ('problems' in parsed) return text
+  for (const sheet of parsed.book.sheets) {
+    for (const cell of Object.values(sheet.cells)) {
+      if (cell && typeof cell === 'object' && (cell.error || longLiteral(cell.v))) {
+        return JSON.stringify(parsed.book, storedCell)
+      }
+    }
+  }
+  return text
 }
 
 // ------------------------------------------------------------------- CSV
@@ -1064,6 +1217,7 @@ export function readCsvWorkbook(
   let count = 0
   const past = new PastLimits()
   let texts = 0
+  let formulas = 0
   parseCsv(text).forEach((fields, row) => {
     fields.forEach((field, col) => {
       const cell = csvCell(field)
@@ -1074,13 +1228,17 @@ export function readCsvWorkbook(
         return
       }
       if (field.length > SHEET_LIMITS.text) texts++
-      cells[cellName({ row, col })] = cell
+      const address = cellName({ row, col })
+      if (longLiteral(cell)) {
+        cells[address] = { v: cell }
+        formulas++
+      } else cells[address] = cell
       count++
     })
   })
   return {
     book: { sheets: [{ name: sheetNameFrom(name), cells }] },
-    lost: officeLosses({ ...past.counts(), texts }),
+    lost: officeLosses({ ...past.counts(), texts, formulas }),
   }
 }
 
@@ -1242,6 +1400,7 @@ export interface ChangedRange {
 function cellKey(cell: ResolvedCell): string {
   return JSON.stringify([
     cell.formula === null ? cell.value : null,
+    cell.formula === null ? Boolean(cell.error) : false,
     cell.formula,
     sortedKeys(cell.style),
   ])
@@ -1273,8 +1432,9 @@ export function groupCells(cells: readonly CellAt[]): { range: CellRange; cells:
   return out
 }
 
-function layoutKey(sheet: WorkbookSheet): string {
+function layoutKey(book: Workbook, sheet: WorkbookSheet): string {
   return JSON.stringify([
+    compactFormats(book, sheet),
     sheet.columns ?? {},
     sheet.rows ?? {},
     sheet.freeze ?? {},
@@ -1338,7 +1498,7 @@ export function compareWorkbooks(before: Workbook, after: Workbook): ChangedRang
       if (corner) changed.push(corner)
     }
     const groups = groupCells(changed)
-    if (groups.length === 0 && layoutKey(was) !== layoutKey(sheet)) {
+    if (groups.length === 0 && layoutKey(before, was) !== layoutKey(after, sheet)) {
       out.push({ sheet: sheet.name, index, range: 'A1', cells: 0 })
       continue
     }
@@ -1587,9 +1747,11 @@ export function withResults(book: Workbook, results: SheetResults): Workbook {
         if (result === undefined) cells[address] = input
         else if (typeof input === 'string' && input.startsWith('='))
           cells[address] = { f: input, v: result }
-        else if (typeof input === 'object' && input !== null && input.f !== undefined)
-          cells[address] = { ...input, v: result }
-        else cells[address] = input
+        else if (typeof input === 'object' && input !== null && input.f !== undefined) {
+          const next: Cell = { ...input, v: result }
+          if (result !== input.v) delete next.error
+          cells[address] = next
+        } else cells[address] = input
       }
       return { ...sheet, cells }
     }),

@@ -418,7 +418,7 @@ struct DiscoveryVectors: Decodable {
 /// The host's side of a discovery connection, as `src/remote-host/server.ts` runs it: the
 /// handshake, the nonce for the commit, the code once the device reveals, then the hello; it adds
 /// the device once its owner says add and the device has confirmed the code.
-private final class DiscoveringHost: Sendable {
+final class DiscoveringHost: Sendable {
   enum Owner: Equatable {
     case closeAfterConfirm(String?), add, reject, otherAccount, vanish, prematureWelcome, prematureMalformedWelcome,
       prematureWelcomeAfterClosing

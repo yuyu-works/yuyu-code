@@ -118,10 +118,15 @@ test('a tap can only open a current computer and a live Bot', () => {
   const { feed, update } = cards();
   const resolve = value => feed.destination(feed.link({ homeCard: value }), [host], [session], 'en');
   update();
+  assert.deepEqual(resolve(homeData('PlanLimits', null, false, now, 2).link), { usage: true, openQuota: true });
+  assert.deepEqual(resolve(homeData('Usage', null, false, now, 2).link), { usage: true });
   assert.equal(resolve('usage/h').hostId, 'h');
   assert.ok(resolve('usage/removed').notice);
   assert.equal(resolve('bot/h/a').botId, 'a');
   assert.ok(resolve('bot/h/removed').notice);
+  // Overview used session/ for waiting rows before the inbox had a separate destination.
+  assert.equal(feed.link({ homeCard: 'session/h/one' }).inbox, true);
+  assert.equal(feed.link({ sessionCardId: 'h/one' }).inbox, undefined);
   assert.equal(feed.link({ homeCard: 'delete/h/one' }), null);
   assert.equal(feed.link({ params: 'null' }), null);
 });

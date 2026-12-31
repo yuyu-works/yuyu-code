@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.kit.instance.CertificateInfo
 import com.anzhiyu.yuyucode.kit.instance.CertificateProbeResult
-import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
 import com.anzhiyu.yuyucode.kit.instance.InstanceIdentityMismatchException
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
@@ -57,7 +56,7 @@ internal class CompanyServerMonitor(
     private val discover: suspend (ServerInstance) -> InstanceDiscoveryResult,
     private val probe: suspend (origin: String) -> CertificateProbeResult,
     /** Keeps an answer, and throws [InstanceIdentityMismatchException] for one of another installation. */
-    private val record: suspend (ServerInstance, InstanceDiscovery) -> Unit,
+    private val record: suspend (ServerInstance, InstanceDiscoveryResult.Success) -> Unit,
     private val onCertificateChanged: (PendingCertificateChange) -> Unit,
     /** Makes up for a sign-in there that could not be renewed, now that the server answers. */
     private val renewSignIn: suspend (isAskedFor: Boolean) -> Unit,
@@ -107,7 +106,12 @@ internal class CompanyServerMonitor(
         val target = instance
         if (target == null || !ready) {
             _watch.update {
-                val reach = if (target != null && isInFront) ServerReach.DeviceOffline else it.reach
+                // Hosted team reads pause too, but there is no company probe to report the outage or clear it.
+                val reach = when {
+                    isInFront && !ready -> ServerReach.DeviceOffline
+                    target == null -> ServerReach.Unknown
+                    else -> it.reach
+                }
                 it.copy(reach = reach, isChecking = false)
             }
             return
@@ -148,7 +152,7 @@ internal class CompanyServerMonitor(
         if (!isDeviceOnline()) return ServerReach.DeviceOffline
         return when (val result = discover(target)) {
             is InstanceDiscoveryResult.Success -> try {
-                record(target, result.discovery)
+                record(target, result)
                 ServerReach.Answered
             } catch (e: CancellationException) {
                 throw e

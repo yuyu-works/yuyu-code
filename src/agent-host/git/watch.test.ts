@@ -7,7 +7,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Exec, ExecResult } from './exec'
 import { createGitService } from './service'
 import { WatchedFolderGoneError } from '../watch-until-gone'
-import { createGitDirWatchPool, watchGitDir, type GitDirChange, type WatchFn } from './watch'
+import {
+  createGitDirWatchPool,
+  watchGitDir,
+  type GitDirChange,
+  type GitDirWatch,
+  type GitDirWatchOptions,
+  type WatchFn,
+} from './watch'
 
 const OID_1 = '1'.repeat(40)
 const OID_2 = '2'.repeat(40)
@@ -70,8 +77,18 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
     return join(root, '.git')
   }
 
+  const handles: GitDirWatch[] = []
+
+  /** One that is closed after the test: when it polls, it never ends by itself. */
+  async function watchDir(options: GitDirWatchOptions): Promise<GitDirWatch> {
+    const handle = await watchGitDir(options)
+    handles.push(handle)
+    return handle
+  }
+
   afterEach(async () => {
     vi.useRealTimers()
+    for (const handle of handles.splice(0)) handle.close()
     for (const dir of tempDirs.splice(0)) {
       await rm(dir, { recursive: true, force: true })
     }
@@ -89,7 +106,7 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
         : errnoError('ENOSPC', 'ENOSPC: System limit for number of file watchers reached'),
     )
 
-    const handle = await watchGitDir({
+    const handle = await watchDir({
       gitDir,
       commonDir: gitDir,
       watch: fake.watch,
@@ -134,7 +151,7 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
       return null
     })
 
-    const handle = await watchGitDir({
+    const handle = await watchDir({
       gitDir,
       commonDir: gitDir,
       debounceMs: 10,
@@ -183,7 +200,7 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
       return null
     })
 
-    const handle = await watchGitDir({
+    const handle = await watchDir({
       gitDir,
       commonDir: gitDir,
       watch: fake.watch,
@@ -217,7 +234,7 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
       return null
     })
 
-    const handle = await watchGitDir({
+    const handle = await watchDir({
       gitDir,
       commonDir,
       watch: fake.watch,
@@ -239,7 +256,7 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
     const gitDir = '/mock/gone/.git'
     const errors: Error[] = []
     const fake = createFakeWatch(() => errnoError('ENOENT', 'no such file or directory'))
-    const handle = await watchGitDir({
+    const handle = await watchDir({
       gitDir,
       commonDir: gitDir,
       watch: fake.watch,
@@ -264,7 +281,7 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
         : null,
     )
 
-    const handle = await watchGitDir({
+    const handle = await watchDir({
       gitDir,
       commonDir: gitDir,
       debounceMs: 25,

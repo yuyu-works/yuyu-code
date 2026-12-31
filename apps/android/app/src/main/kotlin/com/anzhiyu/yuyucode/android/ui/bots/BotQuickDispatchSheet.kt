@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.bots
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +16,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,8 +49,6 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
-import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
-import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.model.BotDispatchParams
 import com.anzhiyu.yuyucode.kit.model.BotDispatchTargetOption
@@ -100,7 +96,6 @@ fun BotQuickDispatchSheet(
     var targetMenuOpen by remember { mutableStateOf(false) }
     var titleText by remember(bot.id) { mutableStateOf("") }
     var promptText by remember(bot.id) { mutableStateOf("") }
-    var useWorktree by remember(bot.id) { mutableStateOf(true) }
     var dispatching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -153,8 +148,8 @@ fun BotQuickDispatchSheet(
                 }
             }
 
-            // Blocker banner (paused or daily limit)
-            when (val blocker = capInfo.dispatchBlocker) {
+            // Blocker banner (paused)
+            when (capInfo.dispatchBlocker) {
                 BotPermissionCapInfo.DispatchBlocker.Paused -> {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -170,26 +165,21 @@ fun BotQuickDispatchSheet(
                         )
                     }
                 }
-                is BotPermissionCapInfo.DispatchBlocker.DailyLimitReached -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.dangerTint,
-                        border = BorderStroke(0.5.dp, colors.dangerBorder),
-                    ) {
-                        Text(
-                            text = YuyuStrings.tf("Daily dispatch limit (%lld) reached.", blocker.limit.toLong()),
-                            style = YuyuType.facts,
-                            color = colors.dangerStrong,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                }
                 null -> Unit
             }
 
             // Target computer & project picker
-            BotFormSectionCard(title = YuyuStrings.t("Target project")) {
+            BotFormSectionCard(
+                title = YuyuStrings.t("Target project"),
+                footer = if (options.isNotEmpty()) {
+                    val separator = if (YuyuStrings.isChinese()) "" else " "
+                    YuyuStrings.t("Runs at the higher of the chat level and the project’s grant.") +
+                        separator +
+                        YuyuStrings.t("In a Git project, its changes go on a branch of their own, away from your checkout.")
+                } else {
+                    null
+                },
+            ) {
                 if (loadingTargets && options.isEmpty()) {
                     Row(
                         modifier = Modifier
@@ -336,53 +326,6 @@ fun BotQuickDispatchSheet(
                 }
             }
 
-            // Worktree option + Permission Cap Info
-            BotFormSectionCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .kettuSwitchRow(
-                            checked = useWorktree,
-                            onCheckedChange = { useWorktree = it },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = YuyuStrings.t("Isolate in git worktree"),
-                            style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = YuyuStrings.t("Keeps changes on a separate branch away from your working tree."),
-                            style = YuyuType.tag,
-                            color = colors.ink3,
-                        )
-                    }
-                    YuyuSwitch(checked = useWorktree, onCheckedChange = { useWorktree = it }, decorative = true)
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    YuyuIconView(icon = YuyuIcon.Shield, size = 15.dp, tint = colors.ink3)
-                    // Only show daily usage when a daily limit is configured (matching iOS & HarmonyOS).
-                    val capSummary = formatQuickDispatchCapSummary(capInfo)
-                    Text(
-                        text = capSummary,
-                        style = YuyuType.tag,
-                        color = colors.ink3,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
             if (!error.isNullOrBlank()) {
                 Text(text = error!!, style = YuyuType.facts, color = colors.dangerStrong)
             }
@@ -406,7 +349,6 @@ fun BotQuickDispatchSheet(
                                 projectPath = opt.projectPath,
                                 title = cleanTitle,
                                 prompt = promptText.trim(),
-                                worktree = useWorktree,
                             ),
                         ).onSuccess { req ->
                             dispatching = false
@@ -421,15 +363,3 @@ fun BotQuickDispatchSheet(
         }
     }
 }
-
-internal fun formatQuickDispatchCapSummary(capInfo: BotPermissionCapInfo): String = buildList {
-    add(YuyuStrings.t(capInfo.canonicalLevelTitle))
-    val dailyCap = capInfo.maxDaily
-    if (dailyCap != null) {
-        add(YuyuStrings.tf("%lld/%lld today", capInfo.todayCount.toLong(), dailyCap.toLong()))
-    }
-    val timeCap = capInfo.timeLimitMinutes
-    if (timeCap != null) {
-        add(YuyuStrings.tf("%lldm limit", timeCap.toLong()))
-    }
-}.joinToString(" · ")

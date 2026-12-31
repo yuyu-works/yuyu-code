@@ -195,6 +195,10 @@ const STALE_APP_KEYS = [
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
   // The desktop says model provider now, so the model menu has its own text in the Yuyu table.
   'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
+]
+
+// Preserve translations for older Bot settings without presenting obsolete permission guidance.
+const RETIRED_BOT_KEYS = [
   'Direct chats start at this default permission level; dispatched project work stays within Access.',
   'New chats of your own start at this level. Project work never goes beyond what you granted.',
 ]
@@ -413,10 +417,21 @@ export const COMPUTER_STORAGE_TEXT = [
     '%@ 上的插件服务未运行。',
   ],
 ]
-const SHARED_MOBILE_TEXT = [
+const IOS_APP_TEXT = [
   ...MAC_PERMISSION_TEXT,
   ...MOBILE_ACCOUNT_TEXT,
   ...COMPUTER_STORAGE_TEXT,
+  // Android adds every key from COMPUTER_STORAGE_TEXT, but only iOS has these two prompts.
+  [
+    'Kept in the keychain of %@. [Create one at Manus](https://manus.im/app#settings/developers)',
+    'Kept in the system’s secure storage on %@. [Create one at Manus](https://manus.im/app#settings/developers)',
+    '保存在 %@ 的系统安全存储里。[去 Manus 生成一个](https://manus.im/app#settings/developers)',
+  ],
+  [
+    'With the key you made, kept in the keychain of %@',
+    'With the key you made, kept in the system’s secure storage on %@',
+    '用你生成的密钥，存在 %@ 的系统安全存储里',
+  ],
 ]
 
 function englishPlural(one, other) {
@@ -426,6 +441,10 @@ function englishPlural(one, other) {
 
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
+  [
+    'Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider.',
+    'Let agents type provided passwords and codes without asking again; typed input passes through their model provider.',
+  ],
   ['%lld needs you', englishPlural('%lld needs you', '%lld need you')],
   ['Subscription plan', 'Account limits'],
   ['Run now · %@', 'By hand · %@'],
@@ -480,7 +499,11 @@ const OWN_IOS_EN = new Map([
     "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
     "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
   ],
-  ...SHARED_MOBILE_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
+  [
+    'This computer needs Kettu 0.1.109 or later to change this.',
+    'This computer needs Yuyu Code 0.2.18 or later to change this.',
+  ],
+  ...IOS_APP_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
 ])
 
 // brand-text.ts's rules, with the addresses of brand.ts and the relay's program.
@@ -796,6 +819,13 @@ export function brandCatalogs({ check = false } = {}) {
       throw new Error(`${path} is not laid out as Xcode writes it; open it in Xcode once`)
     }
     if (path === 'YuyuCode/Resources/Localizable.xcstrings') {
+      for (const key of RETIRED_BOT_KEYS) {
+        const entry = catalog.strings[key]
+        if (entry && entry.extractionState !== 'stale') {
+          entry.extractionState = 'stale'
+          changed++
+        }
+      }
       for (const key of STALE_APP_KEYS) {
         if (key in catalog.strings) {
           delete catalog.strings[key]
@@ -814,7 +844,7 @@ export function brandCatalogs({ check = false } = {}) {
     }
     const own = new Map(Object.entries(OWN_ZH[path] ?? {}))
     if (path === CATALOGS[0]) {
-      for (const [key, , zh] of SHARED_MOBILE_TEXT) own.set(key, zh)
+      for (const [key, , zh] of IOS_APP_TEXT) own.set(key, zh)
     }
     for (const key of own.keys()) catalog.strings[key] ??= {}
     for (const [key, entry] of Object.entries(catalog.strings)) {

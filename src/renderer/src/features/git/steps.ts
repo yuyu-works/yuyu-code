@@ -34,7 +34,7 @@ import {
   pushTargetOf,
   refusedForNewCommits,
   type OperationKind,
-} from './sync'
+} from './sync-plan'
 
 const LABEL = {
   pull: 'git:sync.pull',
@@ -113,14 +113,14 @@ export async function pushNow(
   const request = pushRequest(status)
   if (!request || request.kind !== 'push') return false
 
-  let tags: PushTag[]
+  let tags: PushTag[] | null
   setCheckingPush(projectPath, true)
   try {
     tags = await host('git.pushTags', {
       projectPath,
       remote: request.remote,
       branch: request.branch,
-    }).catch(() => [])
+    }).catch(() => null)
   } finally {
     setCheckingPush(projectPath, false)
   }
@@ -143,14 +143,16 @@ export async function pushNow(
   const toDefaultBranch =
     pushesToDefault(status, 'push') || (!!latest && pushesToDefault(latest, 'push'))
 
-  if (toDefaultBranch || tags.length > 0) {
+  // Only a completed check with no choices leaves tag following to the user's Git config.
+  if (tags?.length === 0) request.tags = []
+  if (toDefaultBranch || tags?.length) {
     options?.onBeforeDialog?.()
     openGitDialog(projectPath, {
       kind: 'confirmPush',
       operation: request,
       count: latest?.upstream?.ahead ?? status.upstream?.ahead ?? 0,
       toDefaultBranch,
-      tags,
+      tags: tags ?? [],
     })
     return false
   }

@@ -17,6 +17,7 @@ import type {
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { blockFileWrites, clearBlockedFileWrites } from '../../main/testing/block-write'
+import { HostError } from '../errors'
 import { corruptName } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
@@ -269,6 +270,32 @@ describe('unreadable Bot ledger guards', () => {
       check(restarted)
     },
   )
+
+  it('retries an unavailable local archive summary at the next sweep if still idle', async () => {
+    const seed = new BotStorage(dir, log)
+    await seed.saveRequests([job('done-job', { sessionId: 's-done' })])
+    await seed.close()
+    listed.set('s-done', state('ready', { lastTurnEndedAt: clock }))
+    const host = await start(true)
+    const archive = vi
+      .spyOn(host['deps'].sessions, 'archiveSession')
+      .mockRejectedValueOnce(new HostError('unavailable', 'Failed to save summary'))
+    const sweep = () => host['deliveryActions'].archiveFinishedWork()
+    await sweep()
+    expect(archive).toHaveBeenCalledTimes(1)
+    expect(archived).toEqual([])
+    await sweep()
+    expect(archive).toHaveBeenCalledTimes(1)
+    clock += 15 * 60_000
+    listed.set('s-done', state('running'))
+    await sweep()
+    expect(archive).toHaveBeenCalledTimes(1)
+    listed.set('s-done', state('ready', { lastTurnEndedAt: clock }))
+    await sweep()
+    await sweep()
+    expect(archive).toHaveBeenCalledTimes(2)
+    expect(archived).toEqual(['s-done'])
+  })
 
   it('does not auto-archive finished work when the requests ledger has unreadable entries', async () => {
     await mkdir(path.join(dir, 'state'), { recursive: true })
@@ -888,6 +915,53 @@ describe('unreadable Bot ledger guards', () => {
       for (let i = 0; i < 2; i++) expect(await cleanUp()).toEqual({ ...stopped, told: [] })
       unblock()
       expect(await cleanUp()).toMatchObject({ ...stopped, told: [{ entries: 1 }] })
+    })
+
+    it.each([false, true])('recovers triage past the first page (legacy: %s)', async (legacy) => {
+      const at = clock - 3 * 24 * 60 * 60_000
+      const request = job('old-triage', {
+        createdAt: at,
+        sessionId: 's-triage',
+        worktree: true,
+        delivery: {
+          summary: 'Tests failed',
+          checks: [],
+          checksMs: null,
+          rule: 'Run CI',
+          steps: [{ kind: 'ci', state: 'failed' }],
+          base: 'dev',
+          added: 1,
+          removed: 0,
+          files: 1,
+          reportedAt: clock,
+          triaging: true,
+        },
+      })
+      const seed = new BotStorage(dir, log)
+      const pending = { ...request, id: 'pending-triage', sessionId: 's-pending' }
+      await seed.saveRequests([
+        request,
+        pending,
+        ...Array.from({ length: 100 }, (_, i) => job('new-' + i)),
+      ])
+      await seed.saveRuntime({
+        ...(await seed.loadRuntime()),
+        pendingReports: { [bot.id]: [pending.id] },
+      })
+      await seed.close()
+      inDatabase((db) => {
+        if (legacy) {
+          db.prepare('UPDATE requests SET open = 0 WHERE id IN (?, ?)').run(request.id, pending.id)
+        } else {
+          const row = db.prepare('SELECT open FROM requests WHERE id = ?').get(request.id)
+          expect(row?.open).toBe(1)
+        }
+      })
+      const host = await start()
+      expect(host['deliveryTriage'].hasPending(pending.id)).toBe(true)
+      const saved = JSON.parse(String(rowText(request.id))) as BotRequest
+      expect(saved.delivery?.steps).toEqual(request.delivery?.steps)
+      expect(saved.delivery?.triaging).toBeUndefined()
     })
 
     it('cleans up nothing either while the row is older than what a start reads', async () => {

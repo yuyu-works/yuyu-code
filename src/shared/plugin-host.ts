@@ -131,15 +131,19 @@ export type PluginErrorCode =
 export interface PluginError {
   code: PluginErrorCode
   message: string
+  /** Set only for a temporary file read failure before a script could run. */
+  scriptReadRetryAt?: number
 }
 
 export class PluginRequestError extends Error {
   readonly code: PluginErrorCode
+  scriptReadRetryAt?: number
 
   constructor(error: PluginError) {
     super(error.message)
     this.name = 'PluginRequestError'
     this.code = error.code
+    if (Number.isFinite(error.scriptReadRetryAt)) this.scriptReadRetryAt = error.scriptReadRetryAt
   }
 }
 

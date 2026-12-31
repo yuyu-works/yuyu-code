@@ -495,4 +495,58 @@ struct PendingShareTests {
     #expect(store.pendingEntries().isEmpty)
     #expect(PendingSharePlanner.newSessionEntries(store.pendingEntries(), hostId: "host-b", opening: nil).isEmpty)
   }
+
+  @Test func diskVerificationKeepsPendingShareWhenDraftFolderIsUnwritable() async throws {
+    let root = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let draftsDir = root.appending(path: "Drafts")
+    let sharesDir = root.appending(path: "Shares")
+    let draftStore = DraftStore(folder: draftsDir)
+    let shareStore = PendingShareStore(folder: sharesDir)
+
+    let hostId = "h1"
+    let sessionId = "s1"
+    let existing = SessionDraft(text: "Existing note")
+    let savedExisting = await draftStore.saveAndFlush(existing, for: sessionId, on: hostId)
+    #expect(savedExisting)
+    #expect(DraftStore(folder: draftsDir).draft(sessionId, on: hostId) == existing)
+
+    let share = PendingShare(
+      destination: .session(hostId: hostId, sessionId: sessionId),
+      text: "Shared follow-up",
+      files: []
+    )
+    try shareStore.add(share, copying: [])
+
+    let hostDirs = try FileManager.default.contentsOfDirectory(at: draftsDir, includingPropertiesForKeys: nil)
+    let hostDir = try #require(hostDirs.first)
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: hostDir.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hostDir.path) }
+
+    let updated = SessionDraft(text: "Existing note\n\nShared follow-up", appliedShares: [share.id])
+    let stored = await draftStore.saveAndFlush(updated, for: sessionId, on: hostId)
+    #expect(!stored)
+
+    // The in-memory store still serves the pending update, while a fresh disk read exposes that the
+    // write did not land so the share must remain pending.
+    #expect(draftStore.draft(sessionId, on: hostId) == updated)
+    let onDiskAfterFailure = DraftStore(folder: draftsDir).draft(sessionId, on: hostId)
+    #expect(onDiskAfterFailure?.appliedShares?.contains(share.id) != true)
+    #expect(onDiskAfterFailure == existing)
+    if stored {
+      shareStore.markTextPlaced(share.id)
+    }
+    #expect(shareStore.pendingEntries().map(\.id) == [share.id])
+
+    // Once the folder is writable again, flushing persists appliedShares on disk and completes the share.
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hostDir.path)
+    let recovered = await draftStore.saveAndFlush(updated, for: sessionId, on: hostId)
+    #expect(recovered)
+    let onDiskAfterRecovery = DraftStore(folder: draftsDir).draft(sessionId, on: hostId)
+    #expect(onDiskAfterRecovery?.appliedShares?.contains(share.id) == true)
+    if recovered {
+      shareStore.markTextPlaced(share.id)
+    }
+    #expect(shareStore.pendingEntries().isEmpty)
+  }
 }

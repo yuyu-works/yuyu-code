@@ -29,6 +29,7 @@ import { PairCode } from './host-account'
 import { hostChainItemLabel, mainRelayOrigin, platformName } from './host-text'
 import { buildHostRelayChain } from './relay-ui-model'
 import { isOwnFailure, type OwnFailure } from './pair-failure'
+import { relayNotAllowed } from './relay-text'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { SettingsDialogBody, SettingsDialogFooter, SettingsDialogHeader } from './settings-dialog'
 import type { LinkAdding } from './link-adding'
@@ -605,7 +606,9 @@ export function OwnFailureText({ reason }: { reason: OwnFailure }) {
   const { t } = useTranslation('yuyu')
   return (
     <div role="alert" className="kettu-sd__stack">
-      <p className="kettu-sd__error">{t(`pair.failed.${reason}`)}</p>
+      <p className="kettu-sd__error">
+        {reason === 'relay_not_allowed' ? relayNotAllowed() : t(`pair.failed.${reason}`)}
+      </p>
       <FailureHelp reason={reason} />
     </div>
   )
@@ -710,9 +713,11 @@ export function LinkAddingStep({
           title={t(name === undefined ? 'yuyu:pair.failed.title' : 'yuyu:pair.failed.relayTitle')}
           lead={
             <span role="alert">
-              {reason === 'unreachable' || isOwnFailure(reason)
-                ? t(`yuyu:pair.failed.${reason}`)
-                : t(`hosts.add.${reason}`, { name: markHidden(name ?? '') })}
+              {reason === 'relay_not_allowed'
+                ? relayNotAllowed()
+                : reason === 'unreachable' || isOwnFailure(reason)
+                  ? t(`yuyu:pair.failed.${reason}`)
+                  : t(`hosts.add.${reason}`, { name: markHidden(name ?? '') })}
             </span>
           }
           actions={

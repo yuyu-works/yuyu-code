@@ -1,7 +1,9 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup.Kind
+import java.time.YearMonth
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
 class SessionListSectionsTest {
@@ -58,5 +60,33 @@ class SessionListSectionsTest {
         )
         assertEquals(listOf("b", "c", "a", "e", "d"), groups.values.flatten())
         assertEquals(listOf("a", "e"), groups[SessionListSection.Project("one")])
+    }
+
+    @Test
+    fun defaultExpandedSectionMatchesTable() {
+        val thisWeek = SessionListSection.Group(Kind.ThisWeek)
+        val dec = SessionListSection.Group(Kind.Month(YearMonth.of(2026, 12)))
+        val nov = SessionListSection.Group(Kind.Month(YearMonth.of(2026, 11)))
+        val today = SessionListSection.Group(Kind.Today)
+        val yesterday = SessionListSection.Group(Kind.Yesterday)
+        val pinned = SessionListSection.Group(Kind.Pinned)
+        val all = SessionListSection.Group(Kind.All)
+        val projOne = SessionListSection.Project("one")
+        val projTwo = SessionListSection.Project("two")
+
+        assertEquals(thisWeek, defaultExpandedSection(listOf(thisWeek)))
+        assertEquals(thisWeek, defaultExpandedSection(listOf(thisWeek, dec)))
+        assertEquals(dec, defaultExpandedSection(listOf(dec, nov)))
+        assertNull(defaultExpandedSection(listOf(today, thisWeek)))
+        assertNull(defaultExpandedSection(listOf(yesterday, dec)))
+        assertNull(defaultExpandedSection(listOf(pinned, thisWeek)))
+        assertNull(defaultExpandedSection(listOf(all, thisWeek)))
+        assertNull(defaultExpandedSection(listOf(SessionListSection.Running, thisWeek)))
+        assertNull(defaultExpandedSection(listOf(SessionListSection.Waiting, dec)))
+        assertNull(defaultExpandedSection(listOf(SessionListSection.Running, projOne)))
+        assertNull(defaultExpandedSection(listOf(SessionListSection.Main, thisWeek)))
+        assertEquals(projOne, defaultExpandedSection(listOf(projOne)))
+        assertNull(defaultExpandedSection(listOf(projOne, projTwo)))
+        assertNull(defaultExpandedSection(emptyList()))
     }
 }

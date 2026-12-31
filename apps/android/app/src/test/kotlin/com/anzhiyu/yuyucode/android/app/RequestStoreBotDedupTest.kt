@@ -17,6 +17,12 @@ import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.OpenRequests
+import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.RoutineRun
+import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
+import com.anzhiyu.yuyucode.kit.model.RunStatus
+import com.anzhiyu.yuyucode.kit.model.RunTrigger
+import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -385,5 +391,36 @@ class RequestStoreBotDedupTest {
             listOf<AppRoute>(expectedRoute),
             store.collectEntries(listOf(h), states, emptyMap(), snap).map { it.needItem.openRoute(states) },
         )
+    }
+
+    @Test
+    fun `waiting routine NeedItem uses Bot agentId only when following the Bot`() {
+        val h = host(6, "Mac")
+        val bot = botView("bot-ops", "Ops Assistant", "s-main")
+        val state = h.state.value.copy(bots = listOf(bot))
+        val run = RoutineRun("run-1", "r1", RunTrigger.ScheduleTrigger, status = RunStatus.Waiting, sessionId = "s-run")
+        val following = Routine(
+            id = "r1",
+            name = "Daily",
+            prompt = "Check",
+            agentId = "codex",
+            botId = "bot-ops",
+            inheritBotAgent = true,
+            trigger = RoutineTrigger(schedule = Schedule.STANDARD),
+        )
+        val fixed = following.copy(inheritBotAgent = false)
+
+        val followingItem = NeedItem(
+            host = h,
+            hostState = state,
+            node = null,
+            kind = NeedItem.Kind.Run(routine = following, run = run, sessionId = "s-run"),
+            parentTitle = null,
+            askedAt = 1.0,
+        )
+        val fixedItem = followingItem.copy(kind = NeedItem.Kind.Run(routine = fixed, run = run, sessionId = "s-run"))
+
+        assertEquals(listOf("claude-code"), followingItem.agentIds)
+        assertEquals(listOf("codex"), fixedItem.agentIds)
     }
 }

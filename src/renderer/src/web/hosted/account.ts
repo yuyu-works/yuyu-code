@@ -18,6 +18,7 @@ import {
   answeredBy,
   clientInfo,
   DEVICE_LIMIT,
+  isRelaySignInError,
   isRevokedRefreshError,
   isServiceAway,
   retryRefresh,
@@ -228,6 +229,7 @@ export class HostedAccount {
   private epoch = 0
   private signingOut: Promise<void> | null = null
   private readonly listeners = new Set<(status: AccountStatus) => void>()
+  private readonly relayListeners = new Set<() => void>()
 
   constructor(private readonly options: HostedAccountOptions) {
     this.env = options.env ?? browserEnv(options.accountUrl)
@@ -255,6 +257,27 @@ export class HostedAccount {
 
   get accountId(): string | null {
     return this.stored?.profile.id ?? null
+  }
+
+  /** Drop in-memory relay grants before any slow storage or revocation work. */
+  onRelayInvalidated(listener: () => void): void {
+    this.relayListeners.add(listener)
+  }
+
+  private invalidateRelay(): void {
+    for (const listener of this.relayListeners) listener()
+  }
+
+  refuseAccess(token: string): void {
+    if (this.access?.token === token) this.access = null
+  }
+
+  replacedAccess(token: string): boolean {
+    return this.access !== null && this.access.token !== token
+  }
+
+  hasAccess(token: string): boolean {
+    return this.access?.token === token && this.access.expiresAt > this.now()
   }
 
   /** Reads what is kept; on the callback's page, finishes the sign-in first. Where to go next. */
@@ -338,9 +361,13 @@ export class HostedAccount {
         if (epoch !== this.epoch || check !== this.checkSequence) return this.status()
         // An access token the service no longer takes, as once the client was signed out from the
         // account page: a refresh then says why, or gets a new one.
+        if (isRelaySignInError(error)) {
+          if (this.access?.token !== token) return this.status()
+          this.refuseAccess(token)
+        }
         if (error instanceof AccountServiceError && error.status === 401 && tries === 0) {
           refused = token
-          this.access = null
+          this.invalidateRelay()
           continue
         }
         await this.failed(error, epoch)
@@ -696,6 +723,7 @@ export class HostedAccount {
    * sign-in that ended here or in another tab meanwhile was refused because of that.
    */
   private async failed(error: unknown, epoch: number): Promise<void> {
+    if (epoch === this.epoch && isRelaySignInError(error)) this.invalidateRelay()
     if (epoch !== this.epoch || !isRevokedRefreshError(error)) return
     const kept = await this.read().catch(() => this.stored)
     if (epoch !== this.epoch || !this.stored) return
@@ -745,6 +773,7 @@ export class HostedAccount {
     this.stored = null
     this.access = null
     this.signedOut = { reason, failure: null }
+    this.invalidateRelay()
   }
 
   private async read(): Promise<Stored | null> {

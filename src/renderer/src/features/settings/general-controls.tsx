@@ -7,6 +7,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { ROUTINE_PAUSE_NUMBER_FIELD } from '@shared/number-field'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import { DEFAULT_SETTINGS, NEW_SESSION_LISTS, type DefaultAgentUnset } from '@shared/settings'
+import { TOOL_LOOP_ABORT_CAPS, type ToolLoopAbortCap } from '@shared/tool-loop-guard'
 import type { LoginItemStatus } from '@shared/ipc'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -27,7 +28,7 @@ import {
   defaultAgentPatch,
   resolveDefaultAgentSettingState,
 } from '@shared/agent-availability'
-import { BlockLine, RowLine } from './rows'
+import { BlockLine, RowLine, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
 import { useSettings } from './use-settings'
 
@@ -176,6 +177,73 @@ export function RoutinePausePercent() {
         onChange={(next) => {
           if (next !== null) apply({ general: { routinePausePercent: next } })
         }}
+      />
+    </>
+  )
+}
+
+export function AtLimitRow({ status }: { status: { id: AgentId } }) {
+  const { t } = useTranslation('settings')
+  const { useSettingsStore } = useHostScope()
+  const [apply, error] = useApply()
+  const mode = useSettingsStore(
+    (s) =>
+      s.settings.atLimit?.[status.id]?.mode ??
+      (s.settings.general.continueAfterLimit ? 'wait' : 'stop'),
+  )
+  return (
+    <RowShell id="at-limit">
+      <div className="k-at-limit">
+        <RowLine
+          text={
+            <RowText
+              name={t('agents.atLimit.name')}
+              description={t(`agents.atLimit.modes.${mode}.description`)}
+            />
+          }
+        >
+          <ControlError error={error} />
+          <SettingSelect<'wait' | 'stop'>
+            label={t('agents.atLimit.name')}
+            value={mode}
+            options={[
+              { value: 'wait', label: t('agents.atLimit.modes.wait.label') },
+              { value: 'stop', label: t('agents.atLimit.modes.stop.label') },
+            ]}
+            className="k-at-limit__select"
+            onChange={(mode) => apply({ atLimit: { [status.id]: { mode } } })}
+          />
+        </RowLine>
+      </div>
+    </RowShell>
+  )
+}
+
+export function ToolLoopAbortCapChoice() {
+  const { t } = useTranslation('settings')
+  const cap = useSettings().general.toolLoopAbortCap ?? null
+  const [apply, error] = useApply()
+  const value = cap === null ? 'off' : String(cap)
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSelect
+        label={t('general.toolLoopAbortCap.name')}
+        value={value}
+        options={[
+          { value: 'off', label: t('general.toolLoopAbortCap.off') },
+          ...TOOL_LOOP_ABORT_CAPS.map((count) => ({
+            value: String(count),
+            label: t('general.toolLoopAbortCap.option', { count }),
+          })),
+        ]}
+        onChange={(next) =>
+          apply({
+            general: {
+              toolLoopAbortCap: next === 'off' ? null : (Number(next) as ToolLoopAbortCap),
+            },
+          })
+        }
       />
     </>
   )

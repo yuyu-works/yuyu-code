@@ -36,6 +36,7 @@
       "subagent": "Subagents have no side chat",
       "archived": "Restore the session to ask beside it",
       "busy": "The last side question is still being answered",
+      "keepReadOnly": "This answer is read-only. Wait until it finishes or choose to follow the main conversation’s permissions first.",
       "queueFull": "At most {{max}} side questions can be queued at once",
       "pickAgent": "{{agent}} cannot answer side questions; pick an agent to answer them",
       "cannotAnswer": "{{agent}} cannot answer side questions for another session",
@@ -218,6 +219,7 @@
         "answered": "This decision was already answered",
         "invalidOption": "Selected option does not exist on this decision card",
         "noteRequired": "Add a note saying what to change before asking for another version",
+        "changed": "This decision changed. Review the new version before answering.",
         "cannotUndo": "This decision cannot be undone"
       },
       "routine": {
@@ -287,6 +289,10 @@
   },
   "notice": {
     "pluginHeld": "{{plugin}} held your message",
+    "toolLoopAborted": {
+      "title": "Stopped repeating tool loop",
+      "description": "Stopped this turn after {{count}} consecutive identical `{{tool}}` calls with identical results (limit: {{cap}})."
+    },
     "commitsSaved": {
       "title_one": "Kept {{count}} commit of the deleted worktree",
       "title_other": "Kept {{count}} commits of the deleted worktree",
@@ -377,6 +383,7 @@
     },
     "effortLowered": {
       "title": "Effort lowered from {{from}} to {{to}}",
+      "titleChanged": "Effort changed from {{from}} to {{to}}",
       "titleCleared": "Effort {{from}} is no longer available",
       "description": "This model currently does not list {{from}}. Kettu will restore {{from}} automatically if the model offers it again."
     },
@@ -475,6 +482,17 @@
       "key": "A value it needs is not filled in. Fill it in on the server’s page in the Marketplace, then restart the session.",
       "signIn": "It needs you to sign in. Sign in on the server’s page in the Marketplace, then restart the session.",
       "failed": "{{server}} did not connect",
+      "workflowFallback": {
+        "title": "{{agent}} did not connect to Kettu MCP",
+        "description": "Kettu MCP did not connect over HTTP in this session, so report_step was unavailable. Future sessions on {{agent}} will use the stdio bridge; retry this step to open a fresh session."
+      },
+      "profer": {
+        "name": "Profer cannot use this server name.",
+        "command": "Profer needs an absolute command path of up to 8,192 characters without control characters.",
+        "arguments": "Profer accepts up to 256 arguments, each at most 8,192 characters long and free of null characters.",
+        "environment": "Profer cannot use this server because an environment variable has an invalid name or value.",
+        "address": "Profer cannot use this server address or its request headers."
+      },
       "commandNotFound": "{{command}} was not found on this computer. Install it, or change its path on the server's page in the Marketplace, then restart the session.",
       "held": {
         "title_one": "{{server}}: {{count}} tool is held back",
@@ -511,6 +529,14 @@
       "heldOutside": "This session is open in an external terminal. Close it there, then continue manually.",
       "failed": "Automatic resume failed: {{reason}}"
     },
+    "atLimit": {
+      "waitTitle": "Continues at {{time}}",
+      "waitOwnBody": "{{session}} · {{from}} reached its limit",
+      "stopTitle": "Stopped for you",
+      "stopBody": "{{session}} · {{from}} reached its limit",
+      "resumedTitle": "{{agent}} resumed",
+      "resumedBody": "{{session}} · Quota reset"
+    },
     "continueColdCachePaused": {
       "title": "Automatic continue paused (prompt cache expired)",
       "description": "This session's prompt cache expired while waiting for the limit reset and its context is large ({{tokens}} tokens). Automatic continue was paused to avoid a costly cold-cache rewrite. You can continue manually, compact the session, or start a fresh session."
@@ -535,6 +561,7 @@
     }
   },
   "attention": {
+    "projectUnknown": "Project not provided",
     "expiry": {
       "generic": "An agent",
       "days": "{{agent}} expires in {{count}} days",
@@ -634,7 +661,10 @@
     "botRoleEdit": "Wants to update the role of Bot {{name}}",
     "botTargetAccess": "{{bot}} wants access to {{host}}",
     "botHandoffAsk": "{{bot}} wants to hand work to {{to}}",
-    "botSshAccess": "{{bot}} wants access to the server {{server}}"
+    "botSshAccess": "{{bot}} wants access to the server {{server}}",
+    "notDone": "Not done: {{text}}",
+    "changedFiles_one": "Changed {{count}} file",
+    "changedFiles_other": "Changed {{count}} files"
   },
   "routines": {
     "busy": "This routine already has a run working",
@@ -644,6 +674,9 @@
     "unnamed": "Routine",
     "ended": "Finished",
     "failed": "{{name}} failed",
+    "childWorkFailed": "Delegated child work failed.",
+    "sessionAuthRequired": "Routine session requires authentication.",
+    "sessionFailed": "Routine session failed.",
     "timedOut": "The run reached its time limit",
     "runAt": "Run of {{time}}",
     "chatBlocked": "This channel cannot send a result to this chat. Choose another one.",
@@ -1420,6 +1453,18 @@
       "loginDescription": "Signs in to Devin on this computer"
     }
   },
+  "doubao": {
+    "auth": {
+      "login": "Sign in with a Doubao account",
+      "loginDescription": "Runs `doubao login` in a terminal to scan the QR code"
+    }
+  },
+  "gitlabDuo": {
+    "auth": {
+      "config": "Sign in with GitLab",
+      "configDescription": "Runs `duo config edit` in a terminal to set your GitLab instance URL and personal access token (or use `glab auth login` / `GITLAB_TOKEN`)"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "Sign in with a TRAE account",
@@ -1819,6 +1864,27 @@
       "fullAccess": "Full access",
       "fullAccessDescription": "Runs anything without asking"
     },
+    "agentPreset": {
+      "name": "Agent preset",
+      "description": "Choose the agent’s tools and how it works for new sessions",
+      "locked": "Fixed after the session starts; start a new session to use another preset.",
+      "group": {
+        "builtIn": "Built-in",
+        "custom": "Custom"
+      },
+      "builtIn": {
+        "standard": "Standard mode",
+        "standardDescription": "Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.",
+        "chat": "Chat mode",
+        "chatDescription": "A conversation close to DeepSeek Chat on the web. Searches the web and reads links as needed, without reading or changing files or running commands.",
+        "ptc": "PTC mode",
+        "ptcDescription": "Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.",
+        "minimal": "Minimal mode",
+        "minimalDescription": "Uses a terminal and image reading, with context compaction. Useful for testing and comparing basic performance.",
+        "cordis": "Creator mode",
+        "cordisDescription": "Customize DeepSeek Harness through conversation by writing plugins or combining tools and prompts into custom presets."
+      }
+    },
     "model": "Model",
     "effort": {
       "name": "Reasoning",
@@ -1925,6 +1991,15 @@
     "noEvents": "OpenCode sends no events",
     "answered": "OpenCode answered {{status}}",
     "usageFailed": "Usage could not be read."
+  },
+  "openclaw": {
+    "option": {
+      "verbose": "Tool verbosity",
+      "trace": "Plugin trace",
+      "reasoning": "Reasoning stream",
+      "usage": "Usage detail",
+      "elevated": "Elevated actions"
+    }
   },
   "omp": {
     "mode": {
@@ -2235,6 +2310,7 @@
   "tasks": {
     "notFound": "No such task",
     "noStep": "No such step on this task",
+    "heldAtStart": "Paused, because Kettu failed to start twice in a row with this task running. Retry to carry on.",
     "cannotStep": "{{agent}} cannot do workflow steps",
     "missingRole": "{{role}} ({{steps}})",
     "missingRoleStepOn": "{{step}} on {{host}}",
@@ -3226,7 +3302,9 @@
     "fileTooLarge": "The file is larger than {{mb}} MB.",
     "scheduleUnsupported": "Kettu does not support its schedule: {{schedule}}",
     "scriptProjectMissing": "Its project is not in Kettu: {{path}}",
-    "scriptInvalid": "Kettu cannot save this script: {{reason}}"
+    "scriptInvalid": "Kettu cannot save this script: {{reason}}",
+    "memoryFull_one": "This Bot's memory is full, so “{{title}}” was not imported.",
+    "memoryFull_other": "This Bot's memory is full, so {{count}} entries were not imported, from “{{title}}” on."
   },
   "bot": {
     "external": {

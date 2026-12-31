@@ -3,7 +3,6 @@
 // updated from Settings, and every change of the settings reaches the hosts that read them.
 
 import { mkdir, rename } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { MAX_PINNED_MODELS, type AgentStatus } from '@shared/agent-host'
 import { filterValidAgentStatuses } from '@shared/agents'
@@ -24,7 +23,7 @@ import {
   type HostAdminDeps,
 } from '../main/host-admin'
 import { t } from '../main/i18n'
-import type { SettingsStore } from '../main/settings'
+import type { SettingsListener, SettingsStore } from '../main/settings'
 import { nodeSystemNameForRun } from '../main/system-name'
 import {
   readPluginThemes,
@@ -35,6 +34,7 @@ import {
 } from '../main/themes'
 import { ControlError } from './control'
 import type { Hosts } from './hosts'
+import { safeHome } from './paths'
 import { DaemonHostPool } from './host-pool'
 import { ownRelayBypassUrls, proxiedFetch } from './proxy'
 
@@ -67,7 +67,8 @@ export type DaemonHosts = Pick<
   | 'inboxStatus'
   | 'onForwardsChanged'
   | 'onInboxChanged'
->
+> &
+  Partial<Pick<Hosts, 'prepareAgentRemove'>>
 
 export interface DaemonAdminOptions {
   dataPath: string
@@ -106,6 +107,8 @@ export interface DaemonAdminOptions {
   sync?: HostAdminDeps['sync']
   /** Optional callback invoked once the daemon's `AgentFolders` instance is initialized. */
   onAgentFolders?: (folders: AgentFolders) => void
+  /** Optional settings subscription hook (used to consolidate broadcasts during unread recovery). */
+  subscribeSettings?: (listener: SettingsListener) => () => void
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay: AdminRemote['useOwnRelay']
   addOwnRelay?: AdminRemote['addOwnRelay']
@@ -138,12 +141,13 @@ export async function startDaemonAdmin({
   settings,
   hosts,
   env,
-  home = os.homedir(),
+  home = safeHome(env),
   report,
   submitReport,
   attachAccount,
   diagnostics,
   onAgentFolders,
+  subscribeSettings,
   storage = null,
   updates = null,
   runningWork,
@@ -205,8 +209,15 @@ export async function startDaemonAdmin({
   const removed = path.join(dataPath, 'removed-agent-config')
   const agentFolders = new AgentFolders(
     settings,
-    path.join(home, YUYU_HOME_FOLDER, AGENTS_FOLDER),
+    path.join(home ?? dataPath, YUYU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => setAside(folder, removed),
+    undefined,
+    home,
+    {
+      beforeRemove: (id) => hosts.prepareAgentRemove?.(id) ?? Promise.resolve(),
+      onRemoveFailed: (id) =>
+        hosts.prepareAgentRemove?.(id, { release: true }) ?? Promise.resolve(),
+    },
   )
   onAgentFolders?.(agentFolders)
   await agentFolders.moveCreatedAgents(path.join(dataPath, 'agent-config'))
@@ -342,7 +353,9 @@ export async function startDaemonAdmin({
     attachAccount,
     send: (event, deviceId, except) => hosts.adminEvent(event, deviceId, except),
   })
-  settings.onChange((next, changed) => {
+  const subscribe =
+    subscribeSettings ?? ((listener: SettingsListener) => settings.onChange(listener))
+  subscribe((next, changed) => {
     hosts.settingsChanged(changed)
     admin.settingsChanged(next)
     if (changed.has('proxy')) avatars.resetRetryState()

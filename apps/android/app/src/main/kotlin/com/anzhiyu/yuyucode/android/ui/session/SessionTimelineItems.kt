@@ -78,6 +78,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import androidx.compose.ui.text.AnnotatedString
@@ -216,6 +220,7 @@ import com.anzhiyu.yuyucode.kit.model.UserEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.parseGenUiActionNotice
 import com.anzhiyu.yuyucode.kit.model.plainText
+import com.anzhiyu.yuyucode.kit.model.splitHostMentionsPrompt
 import com.anzhiyu.yuyucode.kit.model.splitSessionMentionsPrompt
 import com.anzhiyu.yuyucode.kit.model.unwrapFencedOutput
 import com.anzhiyu.yuyucode.kit.model.visibleUserText
@@ -2027,6 +2032,7 @@ internal fun UserMessageBubble(
         return
     }
     val prompt = remember(text) { splitSessionMentionsPrompt(text) }
+    val hostPrompt = remember(text, prompt) { splitHostMentionsPrompt(prompt?.text ?: text) }
     val shownText = remember(text) { visibleUserText(text) }
     val isQuotedInput = botPrompt?.title != null || entry.from != null || entry.kettu == true || entry.channel != null
     var showMenu by remember(entry.id) { mutableStateOf(false) }
@@ -2150,9 +2156,10 @@ internal fun UserMessageBubble(
                 if (text.isNotEmpty()) {
                     val bubbleStyle = YuyuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.5.sp)
                     val bubbleMaxLines = if (isLongMessage && !expandedLong) 6 else Int.MAX_VALUE
-                    if (prompt != null) {
+                    if (prompt != null || hostPrompt != null) {
                         SessionMentionsText(
                             prompt = prompt,
+                            hostPrompt = hostPrompt,
                             sessionId = sessionId,
                             host = host,
                             highlightQuery = highlightQuery,
@@ -2312,6 +2319,8 @@ internal fun AgentReplyBlock(
     onAnnotated: () -> Unit,
     onAskSideChat: ((quote: String) -> Unit)?,
     showStreamingSpinner: Boolean = false,
+    projectPath: String = "",
+    projectRoots: List<String> = emptyList(),
 ) {
     if (entry.markdown.isBlank() && !showStreamingSpinner && entry.attachments.isEmpty()) {
         return
@@ -2319,6 +2328,7 @@ internal fun AgentReplyBlock(
     val colors = Palette.colors
     var replyQuote by remember(entry.id) { mutableStateOf<String?>(null) }
     val askSideChat by rememberUpdatedState(onAskSideChat)
+    val latestOnOpenImage by rememberUpdatedState(onOpenImage)
     val hasSideChat = onAskSideChat != null
     val passageActions = remember(entry.id, hasSideChat) {
         PassageActions(
@@ -2328,10 +2338,22 @@ internal fun AgentReplyBlock(
     }
 
     val hostState by host.state.collectAsState()
+    val hostOnline = hostState.linkVisual == HostLinkVisual.Online
     LaunchedEffect(host.id, host.isOnline, hostState.pluginRefSources.isEmpty()) {
         if (host.isOnline && hostState.pluginRefSources.isEmpty()) {
             host.refreshPluginRefs()
         }
+    }
+
+    val galleryMedia = remember(host.id, sessionId, projectPath, projectRoots, hostOnline) {
+        createSessionGalleryMedia(
+            host = host,
+            sessionId = sessionId,
+            projectPath = projectPath,
+            projectRoots = projectRoots,
+            isOnline = hostOnline,
+            onOpenImage = { image, preloadedBytes -> latestOnOpenImage(image, preloadedBytes) },
+        )
     }
 
     // Link previews contact the host. Keep hidden app source out even before its fence closes.
@@ -2360,6 +2382,7 @@ internal fun AgentReplyBlock(
                     onLinkClick = onLinkClick,
                     onShellCommand = onShellCommand,
                     streaming = entry.streaming,
+                    galleryMedia = galleryMedia,
                 )
             }
         }
@@ -3255,14 +3278,16 @@ internal fun TakeoverDivider(
 internal fun CompactionCard(entry: CompactionEntry) {
     val colors = Palette.colors
     var expanded by rememberSaveable(entry.id) { mutableStateOf(false) }
+    val isFailed = entry.status == "failed"
+    val label = compactionEntryLabel(status = entry.status, trigger = entry.trigger)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(colors.subtle)
-            .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
+            .background(if (isFailed) colors.dangerTint else colors.subtle)
+            .border(0.5.dp, if (isFailed) colors.dangerBorder else colors.line, RoundedCornerShape(12.dp))
             .clickable(enabled = entry.summary.isNotBlank()) { expanded = !expanded }
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -3271,11 +3296,15 @@ internal fun CompactionCard(entry: CompactionEntry) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            YuyuIconView(icon = YuyuIcon.Compact, size = 15.dp, tint = colors.ink2)
+            YuyuIconView(
+                icon = YuyuIcon.Compact,
+                size = 15.dp,
+                tint = if (isFailed) colors.dangerStrong else colors.ink2,
+            )
             Text(
-                text = if (entry.status == "running") YuyuStrings.t("Compacting context…") else YuyuStrings.t("Context compacted"),
+                text = label,
                 style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                color = colors.ink,
+                color = if (isFailed) colors.dangerStrong else colors.ink,
                 modifier = Modifier.weight(1f),
             )
             if (entry.summary.isNotBlank()) {
@@ -3292,12 +3321,44 @@ internal fun CompactionCard(entry: CompactionEntry) {
     }
 }
 
+private fun compactionEntryLabel(status: String, trigger: String?): String = when (trigger) {
+    "idle" -> when (status) {
+        "in_progress", "running" -> YuyuStrings.t("Compacting context automatically while idle…")
+        "failed" -> YuyuStrings.t("Couldn't compact the context automatically while idle")
+        "cancelled" -> YuyuStrings.t("Automatic compaction while idle cancelled")
+        else -> YuyuStrings.t("Context compacted automatically while idle")
+    }
+    "threshold" -> when (status) {
+        "in_progress", "running" -> YuyuStrings.t("Context reached threshold, compacting automatically…")
+        "failed" -> YuyuStrings.t("Couldn't compact the context automatically at threshold")
+        "cancelled" -> YuyuStrings.t("Automatic compaction at threshold cancelled")
+        else -> YuyuStrings.t("Context compacted automatically at threshold")
+    }
+    "user" -> when (status) {
+        "in_progress", "running" -> YuyuStrings.t("Compacting context…")
+        "failed" -> YuyuStrings.t("Couldn't compact the context")
+        "cancelled" -> YuyuStrings.t("Compaction cancelled")
+        else -> YuyuStrings.t("Context compacted at your request")
+    }
+    else -> when (status) {
+        "in_progress", "running" -> YuyuStrings.t("Compacting context…")
+        "failed" -> YuyuStrings.t("Couldn't compact the context")
+        "cancelled" -> YuyuStrings.t("Compaction cancelled")
+        else -> YuyuStrings.t("Context compacted")
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NoticeCard(
     entry: NoticeEntry,
     actions: NoticeCardActions = NoticeCardActions(),
     actionBusy: Boolean = false,
+    retryBusy: Boolean = actionBusy,
+    detailText: String? = null,
+    showStartOver: Boolean = false,
+    startOverBusy: Boolean = false,
+    onStartOver: (() -> Unit)? = null,
     onRetry: () -> Unit = {},
     onResume: () -> Unit = {},
     onOpenUsage: (() -> Unit)? = null,
@@ -3305,6 +3366,7 @@ internal fun NoticeCard(
     onSwitchAgent: (() -> Unit)? = null,
     backupName: String? = null,
     onRetryWithBackup: (() -> Unit)? = null,
+    onOpenMcpServer: ((String) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
@@ -3331,6 +3393,8 @@ internal fun NoticeCard(
             onLinkClick = onLinkClick,
         )
     }
+    var detailExpanded by remember(entry.id) { mutableStateOf(false) }
+    val trimmedDetail = detailText?.trim()?.takeIf { it.isNotEmpty() }
     var copied by remember(entry.id) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -3371,7 +3435,50 @@ internal fun NoticeCard(
                         }
                     }
                 }
-                if (actions.hasAnyAction) {
+                if (trimmedDetail != null) {
+                    Row(
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { detailExpanded = !detailExpanded }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (detailExpanded) YuyuStrings.t("Hide details") else YuyuStrings.t("Details"),
+                            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink2,
+                        )
+                        YuyuIconView(
+                            icon = if (detailExpanded) YuyuIcon.ChevronUp else YuyuIcon.ChevronDown,
+                            size = 13.dp,
+                            tint = colors.ink2,
+                        )
+                    }
+                    if (detailExpanded) {
+                        SelectionContainer {
+                            Text(
+                                text = trimmedDetail,
+                                style = YuyuType.mono.copy(fontSize = 12.sp),
+                                color = colors.ink2,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.card.copy(alpha = 0.65f))
+                                    .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                                    .padding(10.dp),
+                            )
+                        }
+                    }
+                }
+                val mcpAction = actions.mcpServerAction?.takeIf { onOpenMcpServer != null }
+                val hasRenderableActions = actions.primaryAction != null ||
+                    actions.allowAgentSwitch ||
+                    (actions.showUsageAction && onOpenUsage != null) ||
+                    actions.showCopyDetails ||
+                    mcpAction != null
+                if (hasRenderableActions || (showStartOver && onStartOver != null)) {
                     Spacer(Modifier.height(4.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3380,12 +3487,12 @@ internal fun NoticeCard(
                         when (actions.primaryAction) {
                             NoticePrimaryAction.RETRY -> {
                                 YuyuButton(
-                                    text = if (actionBusy) YuyuStrings.t("Retrying…") else YuyuStrings.t("Retry"),
+                                    text = if (retryBusy) YuyuStrings.t("Retrying…") else YuyuStrings.t("Retry"),
                                     onClick = onRetry,
                                     style = YuyuButtonStyle.Subtle,
                                     icon = YuyuIcon.Refresh,
                                     compact = true,
-                                    loading = actionBusy,
+                                    loading = retryBusy,
                                     enabled = !actionBusy,
                                 )
                             }
@@ -3423,6 +3530,16 @@ internal fun NoticeCard(
                                 )
                             }
                         }
+                        if (showStartOver && onStartOver != null) {
+                            YuyuButton(
+                                text = YuyuStrings.t("Continue in a new conversation"),
+                                onClick = onStartOver,
+                                style = YuyuButtonStyle.Subtle,
+                                compact = true,
+                                loading = startOverBusy,
+                                enabled = !actionBusy,
+                            )
+                        }
                         if (actions.showUsageAction && onOpenUsage != null) {
                             YuyuButton(
                                 text = YuyuStrings.t("View usage"),
@@ -3441,6 +3558,25 @@ internal fun NoticeCard(
                                 },
                                 style = YuyuButtonStyle.Ghost,
                                 icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
+                                compact = true,
+                            )
+                        }
+                        if (mcpAction != null && onOpenMcpServer != null) {
+                            val buttonLabel = YuyuStrings.t(mcpAction.labelKey)
+                            val spokenLabel = if (mcpAction.labelKey == "Open server") {
+                                buttonLabel
+                            } else {
+                                "$buttonLabel, ${YuyuStrings.t("Open server")}"
+                            }
+                            YuyuButton(
+                                text = buttonLabel,
+                                onClick = { onOpenMcpServer(mcpAction.serverId) },
+                                modifier = Modifier.semantics {
+                                    role = Role.Button
+                                    contentDescription = spokenLabel
+                                },
+                                style = YuyuButtonStyle.Subtle,
+                                icon = YuyuIcon.Mcp,
                                 compact = true,
                             )
                         }
@@ -4621,6 +4757,7 @@ private fun RequestEntryCard(
             val (label, tone) = when {
                 d.waits -> YuyuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
                 d.isPassed -> YuyuStrings.t("Continued in chat") to HistoryTone.Neutral
+                d.triaging == true -> YuyuStrings.t("Delivering…") to HistoryTone.Neutral
                 d.steps.any { it.state == com.anzhiyu.yuyucode.kit.model.BotDeliveryStepState.FAILED } ->
                     YuyuStrings.t("Failed") to HistoryTone.Negative
                 else -> YuyuStrings.t("Done") to HistoryTone.Positive

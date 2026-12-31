@@ -230,6 +230,11 @@ public final class ArtifactCache: Sendable {
 
   // MARK: Lists
 
+  /// Last known rows for display while refreshing, even after the freshness window expires.
+  public var deletedListSnapshot: [ArtifactSummary]? {
+    state.withLock { $0.deletedList?.items }
+  }
+
   /// Returns a cached `artifacts.list` when fresh, otherwise coalesces concurrent requests into a
   /// single RPC. Setting `forceRefresh` bypasses any cached entry and starts a fresh generation.
   public func list(

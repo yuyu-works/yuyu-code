@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
+import com.anzhiyu.yuyucode.android.ui.bots.isBotWorkHostRestricted
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotMainChatId
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -12,12 +13,22 @@ import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
+import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
+import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+
+/** Mirrors remotePermissionId on the Bot's computer. Only a live chat card supplies the id to send. */
+internal fun forwardedBotWorkRequestId(workHostId: String, workSessionId: String, requestId: String): String {
+    val source = JsonArray(listOf(workHostId, workSessionId, requestId).map { JsonPrimitive(it) })
+    return "remote-" + HexCodec.encode(CryptoPrimitives.sha256(source.toString().encodeToByteArray()))
+}
 
 /** A remote Bot assigns its own permission id when forwarding a tool request to a chat. */
 internal fun matchingBotWorkReply(
-    request: ThreadRequest.Elicitation,
+    request: ThreadRequest,
     cards: List<BotWorkRequestEntry>,
     jobs: List<BotRequest>,
     workHostId: String,
@@ -28,11 +39,23 @@ internal fun matchingBotWorkReply(
     taskId: String?,
     entryId: String?,
 ): BotWorkRequestEntry? {
-    val tool = request.tool
-    val permission = request.permission
-    if (request.elicitation !is PendingElicitation.Url || permission.elicitation != request.elicitation ||
-        permission.requestId.isBlank() || tool.permission != permission || tool.permissionResult != null
-    ) return null
+    val (tool, permission) = when (request) {
+        is ThreadRequest.Permission -> request.tool to request.permission
+        is ThreadRequest.Questions -> {
+            if (request.questions != request.permission.questions) return null
+            request.tool to request.permission
+        }
+        is ThreadRequest.PlanApproval -> {
+            if (request.plan != request.permission.plan) return null
+            request.tool to request.permission
+        }
+        is ThreadRequest.Elicitation -> {
+            if (request.elicitation != request.permission.elicitation) return null
+            request.tool to request.permission
+        }
+        else -> return null
+    }
+    if (permission.requestId.isBlank() || tool.permission != permission || tool.permissionResult != null) return null
     val job = jobs.singleOrNull {
         it.botId == botId && it.sessionId == workSessionId && (it.targetHostId ?: homeHostId) == workHostId &&
             (taskId.isNullOrBlank() || it.id == taskId) && it.supersededBy == null && isBotRequestAwaitingApproval(it)
@@ -42,13 +65,19 @@ internal fun matchingBotWorkReply(
     if (workHostId != homeHostId && job.escalatedEntryId.isNullOrBlank()) return null
     val evidence = tool.content.filter { it is ToolContent.Markdown && it.permissionLines != null } +
         tool.content.filterIsInstance<ToolContent.Diff>()
+    val remoteId = if (workHostId != homeHostId) {
+        forwardedBotWorkRequestId(workHostId, workSessionId, permission.requestId)
+    } else null
     return cards.singleOrNull { card ->
         val forwarded = card.permission ?: return@singleOrNull false
+        // Older link cards can use opaque ids. Keep their existing binding to the escalated entry.
+        val legacyLink = remoteId != null && permission.elicitation is PendingElicitation.Url &&
+            !forwarded.requestId.startsWith("remote-")
         card.waits && card.id.isNotBlank() && forwarded.requestId.isNotBlank() &&
             (job.escalatedEntryId.isNullOrBlank() || job.escalatedEntryId == card.id) &&
             (card.workHostId ?: homeHostId) == workHostId && card.workSessionId == workSessionId &&
             (card.askedBy == null || card.askedBy?.botId == botId) &&
-            (workHostId != homeHostId || forwarded.requestId == permission.requestId) &&
+            (forwarded.requestId == permission.requestId || forwarded.requestId == remoteId || legacyLink) &&
             forwarded.copy(requestId = permission.requestId) == permission &&
             card.toolTitle == tool.title && card.toolTitleTemplate == tool.titleTemplate &&
             card.toolKind == tool.toolKind && card.locations == tool.locations && card.rawInput == tool.rawInput &&
@@ -73,13 +102,24 @@ class BotWorkReplyRoute internal constructor(
     private val workSessionId: String,
     private val chatSessionId: String,
     private val paired: () -> Boolean,
-    private val match: (ThreadRequest.Elicitation, List<BotWorkRequestEntry>) -> BotWorkRequestEntry?,
+    private val match: (ThreadRequest, List<BotWorkRequestEntry>) -> BotWorkRequestEntry?,
     private val show: () -> Unit,
 ) {
     private var boundCard: Pair<String, String>? = null
 
+    /** Retry with the current connection checks, but never switch to a replacement card. */
+    internal fun retainCardFrom(previous: BotWorkReplyRoute): Boolean {
+        if (work !== previous.work || home !== previous.home || workSessionId != previous.workSessionId ||
+            chatSessionId != previous.chatSessionId
+        ) return false
+        val bound = previous.boundCard ?: return true
+        if (boundCard != null && boundCard != bound) return false
+        boundCard = bound
+        return true
+    }
+
     private suspend fun chatCard(request: ThreadRequest): ThreadRequest.BotWorkRequest? {
-        if (request !is ThreadRequest.Elicitation || !paired()) return null
+        if (!request.isBotWorkHostRestricted || !paired()) return null
         val cards = waitingLinkRequests(home, chatSessionId).filterIsInstance<ThreadRequest.BotWorkRequest>()
         currentCoroutineContext().ensureActive()
         if (!paired()) return null
@@ -152,7 +192,9 @@ internal fun botWorkReplyRoute(
     route: BotWorkApprovalRoute.Direct,
     taskId: String? = botRef?.requestId,
 ): BotWorkReplyRoute? {
-    if (request !is ThreadRequest.Elicitation || request.elicitation !is PendingElicitation.Url) return null
+    if (!request.isBotWorkHostRestricted) return null
+    val isLink = request is ThreadRequest.Elicitation && request.elicitation is PendingElicitation.Url
+    if (!isLink && (home == null || home.id == work.id)) return null
     val chatSessionId = if (route.targetHostId == work.id && route.targetSessionId == workSessionId) {
         route.fallbackSessionId ?: return null
     } else {

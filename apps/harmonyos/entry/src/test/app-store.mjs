@@ -20,6 +20,7 @@ import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
+import { withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import * as notes from '../main/ets/state/WorkflowNote.ts';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
@@ -36,6 +37,9 @@ const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppS
 export function openApp(disk = new Map(), system = {}) {
   const app = { disk, calls: [], background: 0, uploads: 0, removed: [], answers: {} };
   class PreferencesDraftStorage {
+    listPrefix(prefix) {
+      return [...disk.keys()].filter(key => key.startsWith(prefix));
+    }
     async removePrefix(prefix) {
       for (const key of disk.keys()) if (key.startsWith(prefix)) disk.delete(key);
     }
@@ -57,9 +61,10 @@ export function openApp(disk = new Map(), system = {}) {
     ...kit, forgetHomeModes() {}, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
     HostRequestNotStarted, HostSessions, isUnsentHostRequest, transferQueuedShare,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
-    personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
+    personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withRoutineRuns, withSessionChanges, withThread,
     HarmonyChannelCompression: class {},
     currentHostStorageScope: () => 'official',
+    relayRegions: { companyRelays: undefined },
     LiveHost: { pairingKey: id => JSON.stringify(['official', id, 0]) },
     deleteAppearancePref(key) { disk.delete(key); },
     appStoreFallbackError, formatRequestAnswerError, friendlyErrorWords, friendlyToastErrorWords,
@@ -75,6 +80,7 @@ export function openApp(disk = new Map(), system = {}) {
       else disk.set(id, structuredClone(stored));
     },
     beginOfflineShareLoad: () => ({ current: true }),
+    savePendingShare: () => true,
     writeOfflineShares: async () => {},
     cleanupStagedShareFiles: () => {},
     attachmentName: (uri) => uri.split('/').pop(),

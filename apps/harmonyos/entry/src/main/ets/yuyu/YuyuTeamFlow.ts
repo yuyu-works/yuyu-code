@@ -204,6 +204,9 @@ export interface TeamFlowHost {
   scan(): Promise<TeamFlowReading>;
   /** Opens the pages of a team on the server in use, at its home or where its devices are. */
   openTeam(teamId: string, page: '' | 'devices'): void;
+  openUpdates(): void;
+  /** The first hosted list can require an update even before a desk exists. */
+  listNeedsUpdate?(): boolean;
   /** Whether the user has computers here to go back to from the teams. */
   hasComputers(): boolean;
   showComputers(): void;
@@ -232,6 +235,8 @@ const PASSING: TeamObstacleReason[] = ['unreached', 'updating'];
 export abstract class TeamFlow {
   protected readonly stage: TeamStage;
   protected readonly host: TeamFlowHost;
+  /** Empty until an invite or a scanned code identifies the team. */
+  protected teamId = '';
   /** Whether something that the user asked for is under way. */
   protected isBusy = false;
   /** What stands in the way of it, or stood in the way last. It is told on the same step only. */
@@ -277,7 +282,21 @@ export abstract class TeamFlow {
   /** Follows what has changed elsewhere. */
   settle(): void {}
 
+  needsUpdate(): boolean {
+    return this.obstacle?.reason === 'update-required' || this.host.listNeedsUpdate?.() === true ||
+      this.host.desk()?.needsUpdate(this.teamId) === true;
+  }
+
   view(): TeamStepView | null {
+    if (this.needsUpdate()) {
+      const label = yuyuInstanceCopy(this.host.language()).actionCheckUpdates;
+      // Leave a partly entered invite on screen until the user closes the form.
+      const id = this.shownId === 'invite-entry' ? this.shownId : 'update-required';
+      return teamStep({
+        id, title: this.words.updateRequired,
+        buttons: [teamStepButton('open-updates', label, 'primary'), this.notNow()],
+      });
+    }
     let view = this.step();
     const id = view?.id ?? '';
     if (id !== this.shownId) {
@@ -292,6 +311,11 @@ export abstract class TeamFlow {
   }
 
   press(act: string, id: string): void {
+    if (this.needsUpdate()) {
+      if (act === 'close' || act === 'open-updates') this.stage.close();
+      if (act === 'open-updates') this.host.openUpdates();
+      return;
+    }
     if (this.question !== null) {
       const { onYes } = this;
       this.question = null;
@@ -314,7 +338,9 @@ export abstract class TeamFlow {
 
   /** The arrow at the top, and the system's own way back. Leaving takes nothing back. */
   goBack(): void {
-    if (this.question !== null) {
+    if (this.needsUpdate()) {
+      this.stage.close();
+    } else if (this.question !== null) {
       this.question = null;
     } else {
       this.stepBack();
@@ -331,11 +357,11 @@ export abstract class TeamFlow {
   }
 
   protected say(word: TeamStepWord, fills: Record<string, string> = {}): string {
-    return teamStepText(word, this.host.language(), fills);
+    return teamStepText(word, this.host.language(), fills, this.host.server().isHosted);
   }
 
   protected get words(): YuyuTeamCopy {
-    return yuyuTeamCopy(this.host.language());
+    return yuyuTeamCopy(this.host.language(), this.host.server().isHosted);
   }
 
   /** A team on the server in use. */
@@ -360,7 +386,7 @@ export abstract class TeamFlow {
    */
   protected async run(work: (desk: TeamDesk) => Promise<TeamObstacle | null>): Promise<boolean> {
     const desk = this.host.desk();
-    if (this.isClosed || this.isBusy || desk === null || this.host.isBlocked()) {
+    if (this.isClosed || this.isBusy || desk === null || this.host.isBlocked() || this.needsUpdate()) {
       return false;
     }
     this.isBusy = true;
@@ -370,7 +396,7 @@ export abstract class TeamFlow {
     this.obstacle = await work(desk);
     while (this.obstacle !== null && PASSING.includes(this.obstacle.reason)) {
       this.stage.update();
-      if (!await this.wait(SOON_MS)) {
+      if (!await this.wait(SOON_MS) || this.needsUpdate()) {
         break;
       }
       if (this.host.isBlocked()) continue;

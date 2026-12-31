@@ -31,6 +31,7 @@ afterEach(async () => {
 async function connect() {
   const server = new FakeAppServer()
   server.on('initialize', () => ({ userAgent: 'kettu/0.180.0', codexHome: home }))
+  server.on('config/read', () => ({ config: {} }))
   server.on('thread/read', () => {
     throw new FakeRpcError(-32600, NOT_FOUND)
   })
@@ -75,6 +76,7 @@ describe('a thread Codex does not find (#10640)', () => {
     await expect(connection.archiveSession(ID)).resolves.toBeUndefined()
     expect(server.sent('thread/archive')).toHaveLength(2)
     expect(server.sent('thread/resume')).toEqual([{ threadId: ID, excludeTurns: true }])
+    await expect.poll(() => server.sent('thread/unsubscribe')).toEqual([{ threadId: ID }])
   })
 
   it('loads an unarchived thread anew and deletes it on the second try', async () => {
@@ -86,6 +88,120 @@ describe('a thread Codex does not find (#10640)', () => {
     })
     await expect(connection.deleteSession(ID)).resolves.toBeUndefined()
     expect(server.sent('thread/delete')).toHaveLength(2)
+    await expect.poll(() => server.sent('thread/unsubscribe')).toEqual([{ threadId: ID }])
+  })
+
+  it('disables local MCP commands during a temporary load and unsubscribes on error', async () => {
+    await writeFile(active, '')
+    const { server, connection } = await connect()
+    const { thread } = threadResponse(ID)
+    server.on('thread/read', () => ({ thread: { ...thread, path: active } }))
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          local: { command: 'npx', args: ['example'] },
+          remote: { url: 'https://example.org' },
+          off: { command: 'node', enabled: false },
+        },
+      },
+    }))
+    server.on('thread/archive', () => {
+      if (server.sent('thread/archive').length === 1) refuse()
+      throw new FakeRpcError(-32603, 'archive failed')
+    })
+    await expect(connection.archiveSession(ID)).rejects.toThrow('archive failed')
+    expect(server.sent('config/read')).toContainEqual({ includeLayers: true, cwd: thread.cwd })
+    expect(server.sent('thread/resume')).toEqual([
+      {
+        threadId: ID,
+        excludeTurns: true,
+        config: {
+          mcp_servers: { local: { command: 'npx', enabled: false } },
+          thread_unload_delay_secs: 0,
+        },
+      },
+    ])
+    await expect.poll(() => server.sent('thread/unsubscribe')).toEqual([{ threadId: ID }])
+  })
+
+  it('retries a rejected MCP override once without config and releases the temporary load', async () => {
+    await writeFile(active, '')
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: { mcp_servers: { local: { command: 'node' } } } }))
+    server.on('thread/resume', ({ config }) => {
+      if (config) throw new FakeRpcError(-32602, 'invalid MCP override')
+      return threadResponse(ID)
+    })
+    server.on('thread/archive', () => {
+      if (server.sent('thread/archive').length === 1) refuse()
+      return {}
+    })
+    await connection.archiveSession(ID)
+    expect(server.sent('thread/resume')).toEqual([
+      {
+        threadId: ID,
+        excludeTurns: true,
+        config: {
+          mcp_servers: { local: { command: 'node', enabled: false } },
+          thread_unload_delay_secs: 0,
+        },
+      },
+      { threadId: ID, excludeTurns: true },
+    ])
+    await expect.poll(() => server.sent('thread/unsubscribe')).toEqual([{ threadId: ID }])
+  })
+
+  it('retries without loading when the local commands are unknown', async () => {
+    await writeFile(active, '')
+    const { server, connection } = await connect()
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, 'config unavailable')
+    })
+    server.on('thread/archive', () => {
+      if (server.sent('thread/archive').length === 1) refuse()
+      return {}
+    })
+    await connection.archiveSession(ID)
+    expect(server.sent('thread/resume')).toEqual([])
+    expect(server.sent('thread/unsubscribe')).toEqual([])
+  })
+
+  it('releases a timed-out load and a subscription that arrives late', async () => {
+    await writeFile(active, '')
+    const { server, connection } = await connect()
+    const late = Promise.withResolvers<unknown>()
+    server.on('thread/resume', () => late.promise)
+    server.on('thread/archive', () => {
+      if (server.sent('thread/archive').length === 1) refuse()
+      return {}
+    })
+    await connection.archiveSession(ID)
+    await expect.poll(() => server.sent('thread/unsubscribe')).toEqual([{ threadId: ID }])
+    late.resolve(threadResponse(ID))
+    await expect.poll(() => server.sent('thread/unsubscribe')).toHaveLength(2)
+  }, 10_000)
+
+  it('keeps a real resume that starts during a temporary load subscribed', async () => {
+    await writeFile(active, '')
+    const { server, connection } = await connect()
+    const temporary = Promise.withResolvers<unknown>()
+    const real = Promise.withResolvers<unknown>()
+    server.on('thread/resume', () =>
+      server.sent('thread/resume').length === 1 ? temporary.promise : real.promise,
+    )
+    server.on('thread/archive', () => {
+      if (server.sent('thread/archive').length === 1) refuse()
+      return {}
+    })
+    const archive = connection.archiveSession(ID)
+    await expect.poll(() => server.sent('thread/resume')).toHaveLength(1)
+    const opening = connection.resumeSession(ID, threadResponse(ID).thread.cwd)
+    await expect.poll(() => server.sent('thread/resume')).toHaveLength(2)
+    temporary.resolve(threadResponse(ID))
+    await archive
+    real.resolve(threadResponse(ID))
+    await opening
+    expect(server.sent('thread/unsubscribe')).toEqual([])
   })
 
   it('restores an archived thread on the second try, without loading it', async () => {

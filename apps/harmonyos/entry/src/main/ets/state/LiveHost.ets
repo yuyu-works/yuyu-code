@@ -9,6 +9,7 @@ import {
 } from '@yuyu/kit';
 import type { ArchiveWriter, ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, HostSendCheck, HostSendMode, UploadGate } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
+import { removeCompanyAliases } from './CompanyAssets';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
@@ -89,6 +90,7 @@ export interface StoredHosts {
 
 export interface NativeHostCallbacks extends LiveHostCallbacks {
   onState: (signal: HostSignal, reason?: string) => void;
+  onRoundMissed?: () => void;
   onConnected: (host: PairedHost, resumed: boolean, deviceId: string) => void;
   onComputerLiveReady?: () => void;
 }
@@ -134,7 +136,14 @@ async function copyDamaged(id: string, row: asset.AssetMap, scopeKey: string = a
   copy.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
   copy.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
   copy.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
-  await asset.add(copy);
+  if (scopeKey === 'official') {
+    await asset.add(copy);
+  } else {
+    await serializeHostWrite(async (): Promise<void> => {
+      if (activeHostScopeKey !== scopeKey) throw new Error('Server changed');
+      await asset.add(copy);
+    });
+  }
 }
 
 // A review alias is random and unrelated to any key, account, address or code.
@@ -147,6 +156,14 @@ function serializeHostWrite(write: () => Promise<void>): Promise<void> {
   const next = hostWrites.then(write);
   hostWrites = next.catch((): void => {});
   return next;
+}
+
+async function removeHostAssets(query: asset.AssetMap): Promise<void> {
+  try {
+    await asset.remove(query);
+  } catch (error) {
+    if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+  }
 }
 
 export interface PairingWrite {
@@ -334,16 +351,20 @@ export class LiveHost {
 
   /** Removes every paired host stored under a non-official company server scope. */
   static async purgeScopeHosts(scopeKey: string): Promise<void> {
-    const normalized = normalizeHostScope(scopeKey);
-    if (normalized === 'official') {
-      return;
+    if (scopeKey === 'official') return;
+    if (!/^inst_[0-9a-f]{24}$/.test(scopeKey) || scopeKey === activeHostScopeKey) {
+      throw new Error('Invalid host removal scope');
     }
-    try {
-      await serializeHostWrite(() => asset.remove(assetQuery(undefined, normalized)));
-    } catch (error) {
-      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) {
-        // Best-effort purge when removing a company server.
+    await serializeHostWrite(async (): Promise<void> => {
+      try {
+        await removeHostAssets(assetQuery(undefined, scopeKey));
+      } finally {
+        await removeCompanyAliases(scopeKey, 'damaged-host');
       }
+    });
+    const prefix = hostAssetAliasPrefixForScope(scopeKey);
+    for (const alias of hostVersions.keys()) {
+      if (alias.startsWith(prefix)) hostVersions.delete(alias);
     }
   }
 
@@ -393,6 +414,7 @@ export class LiveHost {
       const connection = this.createConnection(generation);
       this.reviewWarning = warn;
       const active = (): boolean => this.generation === generation && this.busy && current() &&
+        connection.relayCurrent &&
         (connection.origin === undefined || connection.isOwnRelay || this.options.isOfficialRelayAllowed?.() !== false);
       const host = await connection.pair(payload, key, async (): Promise<void> => {
         if (!active()) throw new Error('Pairing cancelled');
@@ -453,6 +475,7 @@ export class LiveHost {
         account: this.options.account,
         getAccount: this.options.getAccount,
         rdAccess: relayRegions,
+        ownRelayAccess: this.options.ownRelayAccess,
         getRelayToken: this.options.getRelayToken,
         getMainRelayToken: this.options.getMainRelayToken,
         getRelayPin: this.options.getRelayPin,
@@ -490,6 +513,7 @@ export class LiveHost {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
         onAnswering: (requestId: number): void => this.callbacks.onAnswering?.(requestId),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
+        onRoundMissed: (): void => this.callbacks.onRoundMissed?.(),
         onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
           this.callbacks.onConnected(next, resumed, deviceId);
           const encoded = JSON.stringify(next);
@@ -609,6 +633,10 @@ export class LiveHost {
 
   get connectionGeneration(): number {
     return this.link !== null ? this.link.connectionGeneration : 0;
+  }
+
+  get welcomeGeneration(): number {
+    return this.link !== null ? this.link.welcomeGeneration : 0;
   }
 
   get isOwnRelay(): boolean {

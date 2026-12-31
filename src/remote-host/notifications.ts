@@ -352,6 +352,7 @@ function parseFollowData(value: unknown): HostActivityFollowData | undefined {
         status: t.status,
         ...(t.needsYou === true ? { needsYou: true as const } : {}),
         ...(t.error === true ? { error: true as const } : {}),
+        ...(t.told === true ? { told: true as const } : {}),
         ...(steps ? { steps } : {}),
         ...(typeof t.done === 'number' && Number.isSafeInteger(t.done) && t.done >= 0
           ? { done: t.done }
@@ -484,6 +485,8 @@ export function parseAttention(value: unknown): Attention | null {
   const {
     kind,
     sessionId,
+    ofTask,
+    sideSessionId,
     agentId,
     changedFiles,
     botId,
@@ -498,6 +501,7 @@ export function parseAttention(value: unknown): Attention | null {
     request,
     front,
     reminder,
+    inboxItemId,
     parts,
   } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
@@ -528,8 +532,16 @@ export function parseAttention(value: unknown): Attention | null {
   } else {
     if (!isId(sessionId)) return null
     attention.sessionId = sessionId
+    if ((kind === 'permission' || kind === 'turn-ended') && isId(ofTask)) attention.taskId = ofTask
+    if (sideSessionId !== undefined) {
+      if (!isId(sideSessionId) || sideSessionId === sessionId) return null
+      attention.sideSessionId = sideSessionId
+    }
     if (kind === 'turn-ended' && typeof reminder === 'object' && reminder !== null) {
       attention.reminder = true
+    }
+    if (kind === 'turn-ended' && isId(inboxItemId)) {
+      attention.inboxItemId = inboxItemId
     }
     if (isId(agentId)) attention.agentId = agentId
     if (
@@ -564,7 +576,12 @@ export function parseAttention(value: unknown): Attention | null {
       attention.parts = made
     }
   }
-  if (kind === 'permission' && typeof request === 'object' && request !== null) {
+  if (
+    kind === 'permission' &&
+    !attention.sideSessionId &&
+    typeof request === 'object' &&
+    request !== null
+  ) {
     const { id, allow, deny, actionKind, quickOptions, diffAdded, diffRemoved } = request as Record<
       string,
       unknown

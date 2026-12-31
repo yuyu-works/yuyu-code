@@ -1345,6 +1345,11 @@
       "stability": "trial",
       "permission": null
     },
+    "ui.compose": {
+      "since": "0.2.19",
+      "stability": "trial",
+      "permission": null
+    },
     "ui.focusSession": {
       "since": "0.2.14",
       "stability": "trial",

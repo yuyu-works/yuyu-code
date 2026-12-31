@@ -85,7 +85,11 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'unit',
-          include: ['src/**/*.test.ts', 'tools/lint/eslint-plugin.test.mjs'],
+          include: [
+            'src/**/*.test.ts',
+            'tools/lint/eslint-plugin.test.mjs',
+            'tools/harness-checks/drift-logic.test.mjs',
+          ],
           exclude: [
             '**/node_modules/**',
             '**/.git/**',
@@ -116,8 +120,14 @@ export default defineConfig({
           setupFiles: ['src/renderer/src/smoke/setup.ts', 'src/renderer/src/smoke/preloads.ts'],
           pool: 'threads',
           isolate: true,
-          // Keep tokens and explicit CSS text imports for theme and layout tests.
-          css: { include: [/\/styles\/tokens\.css/, /\.css\?raw(?:&|$)/] },
+          // Keep theme tokens, the inbox layout sheet and explicit CSS text imports.
+          css: {
+            include: [
+              /\/styles\/tokens\.css/,
+              /\/features\/inbox\/inbox\.css/,
+              /\.css\?raw(?:&|$)/,
+            ],
+          },
           // A file's first mount transforms most of the renderer, which takes seconds on a runner
           // busy with the rest of the suite.
           testTimeout: 60_000,

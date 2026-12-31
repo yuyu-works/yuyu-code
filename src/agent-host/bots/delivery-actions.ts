@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Project } from '@shared/agent-host'
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import {
@@ -11,6 +12,7 @@ import {
   type BotWorkSessionState,
 } from '@shared/bots'
 import {
+  botDeliveryCanAct,
   botDeliveryInto,
   botDeliveryMerged,
   botDeliveryWaits,
@@ -25,12 +27,14 @@ import { samePath } from '../paths'
 import {
   deliveryActionText,
   deliveryAfterAction,
+  deliveryChangesTarget,
   deliveryCleaned,
   DeliveryGoesOnError,
   deliveryMerged,
   isMissingWorktreeOrRepoError,
 } from './delivery'
 import type { RequestLedger } from './request-ledger'
+import { assertNotReplaced } from './replaced-work'
 import { HeldCleanups } from './held-cleanups'
 import type {
   WatchedMap,
@@ -41,6 +45,7 @@ import type { BotManagerDeps } from './manager-deps'
 import {
   DELIVERY_SWEEP_EVERY_MS,
   DELIVERY_WATCH_MS,
+  FINISHED_WORK_DELAY_MS,
   LEFT_WORK_RETRY_MS,
   UNDELIVERED_KEEP_MS,
 } from './manager-timings'
@@ -50,6 +55,7 @@ import {
   DELIVERY_CLEANUP_MAX_RETRIES,
   DELIVERY_CLEANUP_MAX_BACKOFF_MS,
 } from './delivery-cleanup'
+import { buildBotWorkAutoArchiveSummary } from './work-auto-archive-summary'
 import { plannedLimitContinueAt } from './work-state'
 
 export interface RemoveWorkOptions {
@@ -244,10 +250,15 @@ export class DeliveryActions {
     delivery: BotDelivery,
     action: BotDeliveryAction,
   ): void {
-    const reworked = delivery.passedAt !== undefined
+    const reworked =
+      (delivery.passedAt !== undefined && delivery.passedInChat !== true) ||
+      delivery.triaging === true
     const running =
       action === 'discard' &&
       (this.host.pendingRework.has(request.id) ||
+        (delivery.passedInChat &&
+          delivery.stoppedAt === undefined &&
+          delivery.steps.some((step) => step.state === 'running')) ||
         (request.targetHostId !== null && !BOT_TERMINAL_STATUSES.has(request.status)))
     if (!reworked && !running) return
     this.showDelivery(bot, request)
@@ -262,6 +273,7 @@ export class DeliveryActions {
     requestId: string,
     action: BotDeliveryAction,
     expected?: WorktreeInspection,
+    note?: string,
   ): Promise<BotRequest> {
     await this.host.load()
     this.host.deliveryCleanupFailures.delete(requestId)
@@ -325,15 +337,51 @@ export class DeliveryActions {
           : { ...discarded, cleanedAt: this.host.now() }
       await this.host.syncRemoteDelivery(request)
     } else {
+      assertNotReplaced(request)
       if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') {
         throw new HostError('conflict', 'This change was already merged or discarded.')
       }
       const choosing = action === 'push_pr' || action === 'merge'
       if (choosing) this.assertDecides(bot, request, delivery, action)
-      if (choosing && !botDeliveryWaits(delivery)) {
+      if (choosing && !botDeliveryCanAct(delivery)) {
         throw new HostError('conflict', 'This change already has a way to be delivered.')
       }
-      if (action === 'merge' && request.worktree && request.sessionId) {
+      const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
+      const effectiveBase = normalizeWorktreeBaseBranch(delivery.base) ?? fallbackBase
+      const baseAwareDelivery =
+        effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
+      // The cleanup probe also accepts a merge into the last reported target.
+      if (
+        action === 'merge' &&
+        request.worktree &&
+        request.sessionId &&
+        !deliveryChangesTarget(baseAwareDelivery)
+      ) {
+        const { branch, sessionId } = request
+        const { reportedAt } = delivery
+        // A different device can replace the delivery during either fetch or inspection.
+        const assertCurrent = () => {
+          const current = this.host.requests.get(request.id)
+          if (
+            current !== request ||
+            current.sessionId !== sessionId ||
+            current.branch !== branch ||
+            !current.delivery ||
+            current.delivery.reportedAt !== reportedAt ||
+            !isDeepStrictEqual(current.delivery.steps, delivery.steps) ||
+            current.delivery.base !== delivery.base ||
+            current.delivery.choice !== delivery.choice ||
+            current.delivery.held !== delivery.held ||
+            !botDeliveryCanAct(current.delivery)
+          ) {
+            if (current) this.showDelivery(bot, current)
+            throw new HostError('conflict', 'This delivery changed while checking the merge.')
+          }
+        }
+        if (request.targetHostId === null && this.host.deps.fetchProject) {
+          await this.fetchProjectOnce(request, new Set(), undefined, { fresh: true })
+          assertCurrent()
+        }
         const held = this.workSessionCleanupHold(request)
         const precheck: 'removed' | 'merged_kept' | 'kept' | 'gone' =
           held !== null
@@ -343,6 +391,7 @@ export class DeliveryActions {
             : await this.host
                 .removeWorkWorktree(request, 'merged', { fresh: true })
                 .catch(() => 'kept' as const)
+        assertCurrent()
         if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
           await this.convergeDeliveryMerged(request.id, precheck)
           if (request.projectPath) {
@@ -361,12 +410,9 @@ export class DeliveryActions {
           return this.host.requests.get(request.id) ?? request
         }
       }
-      const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
-      const effectiveBase = normalizeWorktreeBaseBranch(delivery.base) ?? fallbackBase
-      const baseAwareDelivery =
-        effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
+      assertNotReplaced(request)
       const next = deliveryAfterAction(baseAwareDelivery, action)
-      const text = deliveryActionText(action, next)
+      const text = deliveryActionText(action, next, note)
       request.delivery = next
       // The session there answers its next report with what the user chose here.
       await this.host.syncRemoteDelivery(request)
@@ -724,11 +770,17 @@ export class DeliveryActions {
     return match(scanned) ?? found
   }
 
+  private fetchSince(request: BotRequest): number {
+    const state = request.sessionId ? this.host.deps.sessions.workState?.(request.sessionId) : null
+    return Math.max(request.delivery?.reportedAt ?? 0, state?.lastTurnEndedAt ?? 0)
+  }
+
   /** Fetches each local repository of a work request at most once per sweep/recheck pass. */
   private async fetchProjectOnce(
     request: BotRequest,
     fetched: Set<string>,
     projectsCache?: { scanned: readonly Project[] | null },
+    { fresh = false, since = this.fetchSince(request) }: { fresh?: boolean; since?: number } = {},
   ): Promise<void> {
     const fetch = this.host.deps.fetchProject
     if (!fetch || this.host.disposed() || !request.projectPath) return
@@ -745,7 +797,7 @@ export class DeliveryActions {
       project,
       platform: this.host.deps.platform,
       fetched,
-      fetch,
+      fetch: (repo) => fetch(repo, fresh, since),
       disposed: () => this.host.disposed(),
       log: (level, message) => this.host.deps.log(level, message),
     })
@@ -983,15 +1035,17 @@ export class DeliveryActions {
     if (!this.canAutoArchiveFinishedWork(request)) return false
     const sessionId = request.sessionId!
     const targetHostId = request.targetHostId
+    const summary = buildBotWorkAutoArchiveSummary(request)
     this.host.autoArchivingWork.add(request.id)
     try {
       if (targetHostId === null) {
-        await this.host.deps.sessions.archiveSession(sessionId)
+        await this.host.deps.sessions.archiveSession(sessionId, { summary })
       } else {
         const res = await this.host.callRemote({
           kind: 'archive_session',
           hostId: targetHostId,
           sessionId,
+          summary,
           ...(late ? { ifUnused: true as const } : {}),
         })
         if (!res.ok) {
@@ -1008,7 +1062,13 @@ export class DeliveryActions {
         'warn',
         `Could not auto-archive Bot work session ${sessionId} for request ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
       )
-      this.leftWorkRetryAt.set(request.id, this.host.now() + LEFT_WORK_RETRY_MS)
+      // An unavailable local Inbox write leaves the session intact. Check again on
+      // the next sweep, which verifies that nobody has taken the work back.
+      const delay =
+        targetHostId === null && isHostError(error) && error.code === 'unavailable'
+          ? FINISHED_WORK_DELAY_MS
+          : LEFT_WORK_RETRY_MS
+      this.leftWorkRetryAt.set(request.id, this.host.now() + delay)
       return false
     } finally {
       this.host.autoArchivingWork.delete(request.id)
@@ -1159,11 +1219,14 @@ export class DeliveryActions {
       )
       const fetched = new Set<string>()
       const projectsCache = { scanned: null as readonly Project[] | null }
-      // Work on another computer is fetched there, when it is asked to clean up.
-      for (const request of watched) {
-        if (request.targetHostId !== null) continue
+      // Check the newest local work first so a sibling cannot reuse an older fetch for it.
+      const local = watched
+        .filter((request) => request.targetHostId === null)
+        .map((request) => ({ request, since: this.fetchSince(request) }))
+        .sort((a, b) => b.since - a.since)
+      for (const { request, since } of local) {
         if (this.host.disposed()) return
-        await this.fetchProjectOnce(request, fetched, projectsCache)
+        await this.fetchProjectOnce(request, fetched, projectsCache, { since })
       }
       for (const request of watched) {
         if (this.host.disposed()) return

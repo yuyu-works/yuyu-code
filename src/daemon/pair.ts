@@ -20,6 +20,7 @@ import {
 } from '@shared/remote/pairing'
 import { fingerprintText } from '@shared/yuyu/key-fingerprint'
 import type { ControlClient } from './control'
+import { pairSshUser } from './paths'
 import { terminalQr } from './qr'
 import { canConfirm, type ConfirmTerminal } from './questions'
 
@@ -131,6 +132,27 @@ export function sshTarget(
   // SSH_CONNECTION is "client-ip client-port server-ip server-port".
   const server = env.SSH_CONNECTION?.trim().split(/\s+/)[2]
   return `${user}@${server || name}`
+}
+
+/**
+ * Builds the SSH forward hint for `kettu pair`, or null when direct web is off, the direct port is
+ * not listening, or no username is available (e.g. arbitrary container UID without `/etc/passwd`).
+ */
+export function pairSshForward(
+  env: NodeJS.ProcessEnv,
+  status: DirectStatus | null | undefined,
+  directWeb: boolean,
+  hostName: string,
+  readUserInfo?: () => { username: string },
+): SshForward | null {
+  if (!directWeb || status?.state !== 'listening') return null
+  const user = pairSshUser(env, readUserInfo)
+  if (!user) return null
+  return {
+    port: status.port,
+    host: forwardHost(status),
+    target: sshTarget(env, user, hostName),
+  }
 }
 
 /**
@@ -260,6 +282,11 @@ export function pairDevice(
     let activePrompt: 'none' | 'link' | 'discovery' = 'none'
     let linkPrompt: AbortController | null = null
     let discoveryPrompt: { requestId: number; controller: AbortController } | null = null
+    let queuedLink: Extract<PairingState, { state: 'confirm' }> | null = null
+    const queuedDiscovery = new Map<
+      number,
+      Extract<DiscoveryRequestEvent['request'], { state: 'confirm' }>
+    >()
     let approvedDiscovery: { requestId: number; name: string } | null = null
     const seenDiscovery = new Set<number>()
     const closedDiscovery = new Set<number>()
@@ -321,6 +348,7 @@ export function pairDevice(
       settled = true
       waitingGeneration++
       cancelLinkPrompt()
+      discoveryPrompt?.controller.abort()
       stopCounting()
       terminal.write(`${line}\n`)
       client.close()
@@ -334,6 +362,7 @@ export function pairDevice(
       settled = true
       waitingGeneration++
       cancelLinkPrompt()
+      discoveryPrompt?.controller.abort()
       stopCounting()
       client.close()
       const toRevoke = shortCode
@@ -407,8 +436,6 @@ export function pairDevice(
 
     const waiting = (pairing: Extract<PairingState, { state: 'waiting' }>): void => {
       latestWaiting = pairing
-      const cancelled = cancelLinkPrompt()
-      if (cancelled) terminal.write('\nThe device disconnected before it was added.\n')
       if (waitingLink === pairing.link) {
         if (activePrompt === 'none' && !approvedDiscovery) startCountdown(pairing.expiresAt)
         return
@@ -512,7 +539,8 @@ export function pairDevice(
       } finally {
         if (linkPrompt === prompt) {
           linkPrompt = null
-          if (!settled && activePrompt === 'link') activePrompt = 'none'
+          activePrompt = 'none'
+          drainPrompts()
         }
       }
     }
@@ -561,6 +589,7 @@ export function pairDevice(
             terminal.write('That request ended before it was answered.\n')
             return
           }
+          if (controller.signal.aborted) return
           if (add === null) {
             return finish(1, '\nNo answer; stopped.')
           }
@@ -583,6 +612,7 @@ export function pairDevice(
             terminal.write('That request ended before it was answered.\n')
             return
           }
+          if (controller.signal.aborted) return
           if (typed === null) {
             return finish(1, '\nNo answer; stopped.')
           }
@@ -606,9 +636,27 @@ export function pairDevice(
         if (discoveryPrompt?.requestId === requestId) discoveryPrompt = null
         if (!settled && activePrompt === 'discovery') {
           activePrompt = 'none'
-          resumeWaiting()
+          if (!drainPrompts()) resumeWaiting()
         }
       }
+    }
+
+    function drainPrompts(): boolean {
+      if (settled || activePrompt !== 'none') return false
+      if (queuedLink) {
+        const next = queuedLink
+        queuedLink = null
+        show(next)
+        return true
+      }
+      for (const [id, request] of queuedDiscovery) {
+        queuedDiscovery.delete(id)
+        if (closedDiscovery.has(id) || request.expiresAt <= now()) continue
+        seenDiscovery.add(id)
+        void confirmDiscovery(id, request).catch(fail)
+        return true
+      }
+      return false
     }
 
     const handleDiscovery = (
@@ -617,12 +665,18 @@ export function pairDevice(
       addedName?: string,
     ): void => {
       if (settled) return
-      if (event.request.state === 'closed') {
-        closedDiscovery.add(event.requestId)
+      if (closedDiscovery.has(event.requestId)) return
+      if (event.request.state === 'closed' || event.request.approved || alreadyAdded) {
+        queuedDiscovery.delete(event.requestId)
         if (discoveryPrompt?.requestId === event.requestId) {
-          if (event.request.reason === 'added') latestWaiting = null
+          if (event.request.state === 'closed' && event.request.reason === 'added') {
+            latestWaiting = null
+          }
           discoveryPrompt.controller.abort()
         }
+      }
+      if (event.request.state === 'closed') {
+        closedDiscovery.add(event.requestId)
         if (approvedDiscovery?.requestId === event.requestId) {
           const name = approvedDiscovery.name
           approvedDiscovery = null
@@ -644,16 +698,29 @@ export function pairDevice(
         }
         return
       }
-      if (activePrompt !== 'none' || seenDiscovery.has(event.requestId)) return
-      if (event.request.approved) return
+      if (seenDiscovery.has(event.requestId) || event.request.approved) return
+      if (activePrompt !== 'none') {
+        queuedDiscovery.set(event.requestId, event.request)
+        return
+      }
       seenDiscovery.add(event.requestId)
       void confirmDiscovery(event.requestId, event.request).catch(fail)
     }
 
     const show = (pairing: PairingState): void => {
+      if (activePrompt === 'discovery' && pairing.state === 'confirm') {
+        queuedLink = pairing
+        return
+      }
       switch (pairing.state) {
         case 'waiting':
-          return waiting(pairing)
+          // Release a queued attempt immediately, even while a discovery prompt owns the terminal.
+          queuedLink = null
+          if (cancelLinkPrompt()) terminal.write('\nThe device disconnected before it was added.\n')
+          // Let queued discovery take the terminal before requesting a new short code.
+          drainPrompts()
+          if (!settled) waiting(pairing)
+          return
         case 'confirm':
           return void confirm(pairing.device, pairing.code, pairing.attempt).catch(fail)
         case 'added':

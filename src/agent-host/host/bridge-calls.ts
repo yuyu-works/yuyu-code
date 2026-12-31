@@ -27,6 +27,7 @@ export interface BridgeCallsHost {
   send(message: HostToMain): void
   log: LogFn
   lateDispatch(late: LateDispatch): Promise<void>
+  lateHandoff(hostId: string, requestId: string, data: unknown): Promise<void>
   /** The Bots' list of computers, which came after its limit. */
   lateBotTargets(data: unknown): void
   /** The sessions' list of computers, which came after its limit; `hostsOnly` as asked. */
@@ -46,7 +47,7 @@ class LateLists<T> {
   /** What the call asked when its answer is still news; older calls' answers no longer are. */
   take(callId: number): T | null {
     const asked = this.waiting.get(callId) ?? null
-    this.answered(callId)
+    if (asked !== null) this.answered(callId)
     return asked
   }
 
@@ -74,10 +75,10 @@ export class BridgeCalls {
     number,
     { list: boolean; resolve: (answer: HostBridgeAnswer) => void }
   >()
-  /** Timed-out `dispatch_session` calls kept briefly, so a late reply still adopts its session. */
+  /** Timed-out starts kept briefly, so a late reply can still identify the work. */
   private readonly lateDispatches = new Map<
     number,
-    { hostId: string; botId: string; requestId: string; expiresAt: number }
+    { hostId: string; botId?: string; requestId: string; expiresAt: number }
   >()
   private readonly lateBotLists = new LateLists<true>()
   private readonly lateHostLists = new LateLists<{ hostsOnly: boolean }>()
@@ -88,25 +89,34 @@ export class BridgeCalls {
   /** Forwards a cross-computer Bot bridge call to the parent. */
   callBots(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     const callId = this.nextCall++
+    // A targeted SSH wake waits for the port. Only full discovery replies update the cache.
+    const discovery = call.kind === 'list_targets' && !call.retryHostId
+    const fullList = discovery && !call.detail
     const timeoutMs =
-      call.kind === 'list_targets' || call.kind === 'account_context'
+      discovery || call.kind === 'list_remote_bots' || call.kind === 'account_context'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : call.kind === 'dispatch_session' || call.kind === 'move_bot'
+        : call.kind === 'dispatch_session' ||
+            call.kind === 'agent_handoff' ||
+            call.kind === 'move_bot'
           ? HOST_BRIDGE_DISPATCH_TIMEOUT_MS
           : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<BotRemoteAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.botCalls.delete(callId)) return
-        if (call.kind === 'list_targets' && !call.detail) this.lateBotLists.add(callId, true)
-        if (call.kind === 'dispatch_session' && call.bot.requestId) {
+        if (fullList) this.lateBotLists.add(callId, true)
+        if (
+          (call.kind === 'dispatch_session' && call.bot.requestId) ||
+          (call.kind === 'agent_handoff' && call.payload.requestId)
+        ) {
           const now = Date.now()
           for (const [id, entry] of this.lateDispatches) {
             if (entry.expiresAt <= now) this.lateDispatches.delete(id)
           }
           this.lateDispatches.set(callId, {
             hostId: call.hostId,
-            botId: call.bot.botId,
-            requestId: call.bot.requestId,
+            ...(call.kind === 'dispatch_session'
+              ? { botId: call.bot.botId, requestId: call.bot.requestId! }
+              : { requestId: call.payload.requestId! }),
             expiresAt: now + LATE_REMOTE_DISPATCH_TTL_MS,
           })
         }
@@ -121,7 +131,7 @@ export class BridgeCalls {
       }, timeoutMs)
       timer.unref?.()
       this.botCalls.set(callId, {
-        list: call.kind === 'list_targets' && !call.detail,
+        list: fullList,
         resolve: (answer) => {
           clearTimeout(timer)
           resolve(answer)
@@ -149,14 +159,21 @@ export class BridgeCalls {
     this.lateDispatches.delete(callId)
     if (!answer.ok || !answer.data || typeof answer.data !== 'object') return
     const { hostId, botId, requestId } = late
-    void this.host
-      .lateDispatch({ hostId, botId, requestId, data: answer.data as LateDispatch['data'] })
-      .catch((error: unknown) => {
-        this.host.log(
-          'warn',
-          `Could not adopt late remote Bot dispatch ${requestId}: ${String(error)}`,
-        )
-      })
+    const adopt =
+      botId === undefined
+        ? this.host.lateHandoff(hostId, requestId, answer.data)
+        : this.host.lateDispatch({
+            hostId,
+            botId,
+            requestId,
+            data: answer.data as LateDispatch['data'],
+          })
+    void adopt.catch((error: unknown) => {
+      this.host.log(
+        'warn',
+        `Could not adopt late remote Bot dispatch ${requestId}: ${String(error)}`,
+      )
+    })
   }
 
   /** Forwards a cross-host bridge call to the parent. */

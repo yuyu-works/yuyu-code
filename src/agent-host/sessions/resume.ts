@@ -1,11 +1,16 @@
 // Continuing a session that stopped: what may go on by itself and what the agent is told.
 
 import { isExternalAgent } from '@shared/agents'
+import type { FileAccessReopenItem } from '@shared/file-access'
+import { normalizeUpdateResumeSessions, type UpdateResumeFile } from '@shared/update-resume'
 import {
   harnessOf,
   type AgentId,
+  type FileAccessEntry,
   type FromSession,
   type SessionInterrupted,
+  type SessionInterruptedReason,
+  type ThreadEntry,
   type FromYuyuEvent,
   type InterruptedResumeWaiting,
 } from '@shared/thread'
@@ -16,6 +21,96 @@ import {
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from '../claude/config'
 import type { SessionRecord } from '../storage'
+import type { RunningSessionsFile } from './running-file'
+
+/** Each startup read has its own lifetime. A later result must respect intervening user actions. */
+export class StartupChanges {
+  private readonly readers = new Set<Set<string>>()
+
+  watch(): { changed: Set<string>; stop: () => void } {
+    const changed = new Set<string>()
+    this.readers.add(changed)
+    return { changed, stop: () => this.readers.delete(changed) }
+  }
+
+  record(sessionId: string): void {
+    for (const changed of this.readers) changed.add(sessionId)
+  }
+}
+
+/** Combine the original shutdown snapshot with the update marker, even if it arrived later. */
+export function startupInterruptions(
+  previous: RunningSessionsFile | null,
+  pendingUpdate: UpdateResumeFile | null | undefined,
+  replacesSilent: boolean,
+  now: number,
+): Map<string, SessionInterrupted> {
+  const candidates = new Map<string, SessionInterrupted>()
+  if (previous && previous.sessions.length > 0) {
+    const hostOnly = replacesSilent && !previous.gracefulShutdown
+    const reason: SessionInterruptedReason =
+      previous.gracefulShutdown || hostOnly ? 'restart' : 'crash'
+    const at = previous.updatedAt > 0 ? previous.updatedAt : now
+    for (const item of previous.sessions) {
+      const waitingBackground = !item.waitingForUser && item.waitingBackground === true
+      candidates.set(item.sessionId, {
+        at,
+        reason,
+        ...(item.waitingForUser ? { waitingForUser: true } : {}),
+        ...(waitingBackground ? { waitingBackground: true } : {}),
+        ...(item.scheduled ? { scheduled: true } : {}),
+        ...(hostOnly ? { hostOnly: true } : {}),
+      })
+    }
+  }
+
+  if (pendingUpdate) {
+    const updateAt = pendingUpdate.createdAt > 0 ? pendingUpdate.createdAt : now
+    const fromVersion = pendingUpdate.fromVersion || undefined
+    if (previous?.gracefulShutdown) {
+      for (const [id, existing] of candidates) {
+        candidates.set(id, {
+          ...existing,
+          at: updateAt,
+          reason: 'update',
+          ...(fromVersion ? { fromVersion } : {}),
+        })
+      }
+    }
+    for (const item of normalizeUpdateResumeSessions(pendingUpdate.sessions)) {
+      const existing = candidates.get(item.sessionId)
+      const waitingForUser = item.waitingForUser || existing?.waitingForUser === true
+      const waitingBackground =
+        !waitingForUser && (item.waitingBackground === true || existing?.waitingBackground === true)
+      candidates.set(item.sessionId, {
+        at: updateAt,
+        reason: 'update',
+        ...(waitingForUser ? { waitingForUser: true } : {}),
+        ...(waitingBackground ? { waitingBackground: true } : {}),
+        ...(item.scheduled || existing?.scheduled ? { scheduled: true } : {}),
+        ...(fromVersion ? { fromVersion } : {}),
+      })
+    }
+  }
+  return candidates
+}
+
+/** Closing the host also declines any blocking card that was still pending. */
+export function matchesReopenCard(
+  item: FileAccessReopenItem,
+  entry: ThreadEntry | undefined,
+): entry is FileAccessEntry {
+  return (
+    entry?.kind === 'file_access' &&
+    entry.source === item.source &&
+    entry.access === item.access &&
+    !entry.dismissed &&
+    !entry.reopened &&
+    (entry.outcome === null || (entry.source === 'tool' && entry.outcome === 'declined')) &&
+    entry.paths.length === item.paths.length &&
+    entry.paths.every((path, index) => path === item.paths[index])
+  )
+}
 
 /** What a session is sent to carry on once the window that stopped it has reset. */
 export const CONTINUE_PROMPT =

@@ -23,6 +23,7 @@ import type {
   ThreadEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { ReplyGalleryLoader } from '../state/ReplyGalleryCache';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -485,9 +486,12 @@ export struct ThreadSessionMessageCard {
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  @Prop galleryOnline: boolean = true;
   onOpenSession?: (fullSessionId: string) => void;
   onOpenLocalLink?: (rawTarget: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
+  onOpenGalleryImage?: (path: string) => void;
+  galleryLoader?: ReplyGalleryLoader;
   threadRefs?: ThreadRefDirectory;
 
   private zh(): boolean {
@@ -583,8 +587,11 @@ export struct ThreadSessionMessageCard {
           language: this.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
+          galleryOnline: this.galleryOnline,
           onOpenLocalLink: this.onOpenLocalLink,
           onOpenArtifactLink: this.onOpenArtifactLink,
+          onOpenGalleryImage: this.onOpenGalleryImage,
+          galleryLoader: this.galleryLoader,
           threadRefs: this.threadRefs,
         });
       }
@@ -631,8 +638,11 @@ export struct ThreadSessionMessageCard {
             language: this.language,
             textSizeIndex: this.textSizeIndex,
             isDark: this.isDark,
+            galleryOnline: this.galleryOnline,
             onOpenLocalLink: this.onOpenLocalLink,
             onOpenArtifactLink: this.onOpenArtifactLink,
+            onOpenGalleryImage: this.onOpenGalleryImage,
+            galleryLoader: this.galleryLoader,
             threadRefs: this.threadRefs,
           });
         }

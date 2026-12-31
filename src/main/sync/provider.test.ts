@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { portableAtLimit, withPortableAtLimit } from './split-settings'
+import { preparePortableSettingsPatch } from './settings-apply'
 import type { Bot } from '@shared/bots'
 import {
   CONFIG_SYNC_DOMAINS,
@@ -178,6 +181,11 @@ describe('sync provider whitelist & sanitization', () => {
         'claude-code': 'plan',
         'claude-code~work': 'bypassPermissions',
       },
+      atLimit: {
+        codex: { mode: 'wait' },
+        'claude-code': { mode: 'stop' },
+        'claude-code~work': { mode: 'stop' },
+      },
       workflow: {
         enabled: true,
         maxWorkingSteps: 4,
@@ -217,6 +225,10 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['git.backgroundFetch']).toBe(true)
     expect(portable['git.newSessionWorkspace']).toBe('worktree')
     expect(portable['startModes']).toEqual({ 'claude-code': 'plan' })
+    expect(portable['atLimit']).toEqual({
+      codex: { mode: 'wait' },
+      'claude-code': { mode: 'stop' },
+    })
     expect(portable['workflow.customModels']).toEqual({ codex: ['custom-model-1'] })
     expect(portable['workflow.customModelTiers']).toEqual({ 'codex:custom-model-1': 'strong' })
     expect(portable['updates.automatic']).toBe('notify')
@@ -282,6 +294,19 @@ describe('sync provider whitelist & sanitization', () => {
     expect(merged.updates.source).toBe('github')
     expect(merged.updates.autoUpdateSafeExtensions).toBe(false)
     expect(merged.updates.channel).toBe('stable')
+  })
+
+  it('applies only the named portable limit rules, with null for a reset', () => {
+    const local = { codex: { mode: 'wait' }, 'claude-code~work': { mode: 'stop' } }
+    const next = applyPortableSettings(
+      { atLimit: local },
+      { atLimit: { 'claude-code': { mode: 'stop' }, 'claude-code~work': null } },
+    )
+    expect(next.atLimit).toEqual({ ...local, 'claude-code': { mode: 'stop' } })
+    expect(applyPortableSettings(next, { atLimit: { codex: null } }).atLimit).toEqual({
+      ...next.atLimit,
+      codex: null,
+    })
   })
 
   it('strips all MCP secrets, OAuth tokens, and local paths while normalizing project scopes', () => {
@@ -1559,5 +1584,43 @@ describe('sync provider whitelist & sanitization', () => {
     )
     expect(item?.values).toEqual({ endpoint: 'https://example.com/hook' })
     expect(item?.needsCredentials).toBe(true)
+  })
+})
+
+describe('at-limit rules in sync', () => {
+  const foreign = { mode: 'swap', to: [{ agent: 'antigravity' }], future: true }
+
+  it('keeps rules that name an agent of this device on that device', () => {
+    const current = { codex: { mode: 'wait' }, 'claude-code~work': { mode: 'stop' } }
+    const sent = portableAtLimit(current)
+    expect(sent).toEqual({ codex: { mode: 'wait' } })
+    const back = { ...sent, antigravity: { mode: 'stop' }, 'claude-code~work': null }
+    expect(withPortableAtLimit(current, back)).toEqual({
+      ...current,
+      antigravity: { mode: 'stop' },
+    })
+  })
+
+  it('takes a rule changed elsewhere, and sends the same again', () => {
+    const changed = { codex: foreign }
+    const next = withPortableAtLimit({}, changed)
+    expect(next).toEqual({ codex: { mode: 'wait' } })
+    expect(portableAtLimit(next, changed)).toEqual(changed)
+    expect(withPortableAtLimit(next, { codex: null })).toEqual({ codex: null })
+  })
+
+  it('preserves opaque fields across edits to this or another agent', () => {
+    const known = { codex: foreign, antigravity: { mode: 'wait', extra: 1 } }
+    const patch = preparePortableSettingsPatch(DEFAULT_SETTINGS, { atLimit: known }).patch
+    expect(patch.atLimit).toEqual({ codex: { mode: 'wait' }, antigravity: { mode: 'wait' } })
+    if (!patch.atLimit || typeof patch.atLimit !== 'object')
+      throw new Error('Missing atLimit patch')
+    expect(portableAtLimit({ ...patch.atLimit, antigravity: { mode: 'stop' } }, known)).toEqual({
+      codex: foreign,
+      antigravity: { mode: 'stop', extra: 1 },
+    })
+    expect(portableAtLimit({ codex: { mode: 'stop' } }, known)).toEqual({
+      codex: { ...foreign, mode: 'stop' },
+    })
   })
 })

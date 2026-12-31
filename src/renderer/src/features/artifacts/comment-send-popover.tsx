@@ -15,10 +15,10 @@ import { sendErrorMessage } from '@renderer/lib/send-once'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { useBackLayer } from '@renderer/stores/back-layers'
-import { useArtifactRecord } from './artifact-host'
 import { anchorLabel } from './anchors'
 import {
   CommentSendError,
+  canBindCommentBatch,
   matchesCommentSend,
   retrySendOperation,
   sendThreads,
@@ -73,7 +73,6 @@ export function CommentSendControl({
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, insets, cards, body } = useShell()
-  const supportsBatches = useArtifactRecord(artifact?.id ?? '', 'commentBatches')
   const btnRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -165,6 +164,12 @@ export function CommentSendControl({
     if (!artifact || chosen.length === 0 || sending) return
     setSending(true)
     setFailed(null)
+    const supportsBatches =
+      failed &&
+      (failed.op.enqueued === 'sent' ||
+        matchesCommentSend(failed.op, artifact, chosen, target, note))
+        ? failed.op.route !== 'legacy'
+        : canBindCommentBatch(artifact.id, target)
     const run = failed
       ? retrySendOperation(failed.op, {
           nextTarget: target,
@@ -228,7 +233,6 @@ export function CommentSendControl({
     all,
     onSetHoldAll,
     onOpenChange,
-    supportsBatches,
     targetName,
     targets,
     t,

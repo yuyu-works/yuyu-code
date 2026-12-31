@@ -40,6 +40,7 @@ import {
   type TeamTaskSubmission,
   type UpdateTeamTaskInput,
 } from '@shared/teams'
+import { needsUpdate } from '../teams/update-required'
 import { reportAlarm } from '../teams/alarm'
 import type { TeamHttpResult } from '../teams/http'
 import type {
@@ -62,6 +63,9 @@ import {
   type ServerStep,
   type ServerTask,
 } from './http'
+import { currentMember, sameMember, taskMember } from './member'
+import { modelPolicy, inspectOrigin, mayManage } from './model-policy'
+import type { ModelMember, ModelPolicy, OriginCheck } from '@shared/teams'
 import { Once } from './once'
 import {
   planAssign,
@@ -138,6 +142,7 @@ interface TitleRequest {
 }
 
 interface Command {
+  member: TeamAccount
   ref: TeamTaskRef
   requestId: string
   command: TeamTaskCommand | 'create'
@@ -176,6 +181,8 @@ const PRESENCE_MS = 45_000
 
 const ok = <T>(data: T) => ({ ok: true as const, data })
 const taskKey = (ref: TeamTaskRef) => `${ref.teamId}/${ref.projectId}/${ref.taskId}`
+const commandKey = ({ instanceId, storageKey, accountId }: TeamAccount, wish: string) =>
+  JSON.stringify([instanceId, storageKey, accountId, wish])
 const needsTitle = (saved: SavedTask | null, revision: number) =>
   !saved?.stored.lock && !(saved?.history && (saved.stored.server?.revision ?? 0) >= revision)
 const refOf = ({ teamId, projectId, taskId }: TeamTaskRef): TeamTaskRef => ({
@@ -213,6 +220,8 @@ export class TeamTasks {
   /** By how long they wait. */
   private readonly changeTimers = new Map<number, ReturnType<typeof setTimeout>>()
   private readonly polls = new Map<string, AbortController>()
+  /** A response to the combined inbox applies only to that account's inbox. */
+  private readonly inboxSessions = new Map<string, { account: TeamAccount; paused: boolean }>()
   private readonly inboxes = new Map<
     string,
     { accountId: string; rows: InboxRow[]; syncedAt: number }
@@ -233,6 +242,9 @@ export class TeamTasks {
   /** The teams were read again. A key may have come since, or a project closed. */
   teamsChanged(): void {
     const { teams, log } = this.options
+    for (const [id, session] of this.inboxSessions) {
+      if (!this.current(session.account)) this.inboxSessions.delete(id)
+    }
     for (const [projectId, { teamId, knownAccess }] of this.shown) {
       teams
         .openProject(teamId, projectId)
@@ -249,6 +261,19 @@ export class TeamTasks {
   // -------------------------------------------------------------------------------------------
   // Reading
   // -------------------------------------------------------------------------------------------
+
+  modelPolicy(input: ModelMember & { replace?: ModelPolicy }) {
+    return this.guarded(() => modelPolicy(this.options, input, input.replace))
+  }
+  inspectOrigin(input: ModelMember & { origin: string }) {
+    return this.guarded<OriginCheck>(async () => {
+      const member = taskMember(this.options, input)
+      if (!member.ok) return member
+      if (!mayManage(this.options, input)) return fail('not_allowed')
+      const data = await inspectOrigin(input.origin)
+      return currentMember(this.options, member.data) ? { ok: true, data } : fail('account_changed')
+    })
+  }
 
   list(input: TeamTaskListInput): Promise<TeamTaskResult<TeamTaskList>> {
     return this.guarded(async () => {
@@ -307,7 +332,7 @@ export class TeamTasks {
           return answer({ access: 'no_access' })
         }
         if (failure.code === 'signed_out') opened.connection = 'signed-out'
-        else if (isUnanswered(page)) opened.connection = 'offline'
+        else if (isUnanswered(page) || needsUpdate(page)) opened.connection = 'offline'
         else return failure
       }
       const { rows, syncedAt } = await store.readList(projectId)
@@ -338,7 +363,8 @@ export class TeamTasks {
       this.watch(scope.account, ref.teamId)
       const read = opened.http && (await this.queued(ref, () => this.read(opened, ref)))
       if (read?.ok) return this.detail(opened, ref, read.data)
-      if (read && read.code !== 'offline' && read.code !== 'signed_out') return read
+      if (read && !['offline', 'signed_out', 'client_upgrade_required'].includes(read.code))
+        return read
       if (read) opened.connection = read.code === 'signed_out' ? 'signed-out' : 'offline'
       const saved = await this.load(opened, ref)
       return saved ? this.detail(opened, ref, saved) : fail(read?.code ?? 'offline')
@@ -379,10 +405,19 @@ export class TeamTasks {
 
   private async inboxOf(account: TeamAccount) {
     const { instanceId, accountId, access } = account
-    const ctx = access === 'open' ? await this.options.resolveTransport(instanceId) : null
+    let session = this.inboxSessions.get(instanceId)
+    if (!session || !sameMember(session.account, account)) {
+      session = { account, paused: false }
+      this.inboxSessions.set(instanceId, session)
+    }
+    const paused =
+      session.paused || this.options.teams.snapshot().teamLists?.[instanceId] === 'update-required'
+    const ctx =
+      !paused && access === 'open' ? await this.options.resolveTransport(instanceId) : null
     const answer = ctx && (await clientOf(ctx).inbox(PAGE_SIZE))
     const refusal = answer && !answer.ok ? failureOf(answer).code : null
     if (refusal === 'unsupported') return null
+    if (refusal === 'client_upgrade_required') session.paused = true
     // Teams that shut this computer out are left out, and this says that there is no other.
     const rows = answer?.ok ? answer.data : refusal === 'device_not_allowed' ? [] : null
     if (rows) this.inboxes.set(instanceId, { accountId, rows, syncedAt: this.now() })
@@ -416,7 +451,14 @@ export class TeamTasks {
       })
     }
     this.loadLater(needed)
-    return { items, server: { instanceId, connection, syncedAt: last?.syncedAt ?? null } }
+    const server = { instanceId, connection, syncedAt: last?.syncedAt ?? null }
+    return {
+      items,
+      server:
+        paused || refusal === 'client_upgrade_required'
+          ? { ...server, updateRequired: true }
+          : server,
+    }
   }
 
   presence(input: {
@@ -508,17 +550,25 @@ export class TeamTasks {
   private command(
     command: Command['command'],
     target: TeamTaskRef & { requestId: string; revision: number | null },
-    wish: unknown,
+    input: { myAccountId?: string },
     plan: Command['plan'],
   ): Promise<Outcome> {
     return this.guarded(async () => {
       const { requestId, revision } = target
+      const { myAccountId, ...wish } = input
+      const owner = taskMember(this.options, { teamId: target.teamId, myAccountId })
+      if (!owner.ok) return owner
+      const member = owner.data
       const text = createHash('sha256')
         .update(JSON.stringify([command, wish]))
         .digest('hex')
       const ref = refOf(target)
-      return this.asked.do(requestId, text, () =>
-        this.queued(ref, () => this.take({ ref, requestId, command, wish: text, revision, plan })),
+      // The on-disk wish stays compatible. Only the in-memory answer spans members.
+      const key = commandKey(member, text)
+      return this.asked.do(requestId, key, () =>
+        this.queued(ref, () =>
+          this.take({ member, ref, requestId, command, wish: text, revision, plan }),
+        ),
       )
     })
   }
@@ -538,31 +588,46 @@ export class TeamTasks {
     })
   }
 
+  private current(member: TeamAccount): boolean {
+    return currentMember(this.options, member)
+  }
+
   private async take(asked: Command): Promise<Outcome> {
     // A commit to one of the chains after they were read makes the server refuse what was signed.
     let begunIn: string | null = null
     for (let signings = 0; signings < 3; signings++) {
+      if (!this.current(asked.member)) return fail('account_changed')
       const opening = await this.open(asked.ref.teamId, asked.ref.projectId, true)
       if (!opening.ok) return opening
       const opened = opening.data
+      if (!sameMember(asked.member, opened.scope.account)) return fail('account_changed')
       // Each account has a folder of its own. What one was asked to sign is not for another.
       begunIn ??= opened.scope.teamDir
       if (opened.scope.teamDir !== begunIn) return fail('account_changed')
       const blocked = this.blocked(opened)
-      if (blocked) return blocked
       const { store } = opened
+      const isNew = asked.revision === null
+      // Even offline, a retry may already have an outstanding receipt in memory.
+      if (blocked && !(isNew && this.outboxes.has(store))) return blocked
       const outbox = await this.outbox(store)
       let sent = outbox.get(asked.requestId)
+      // A poll may have settled this request while the retry waited for the project.
+      if (!sent && isNew) {
+        const key = commandKey(asked.member, asked.wish)
+        const recovered = this.asked.recovered(asked.requestId, key)
+        if (recovered) return recovered
+      }
       if (sent && sent.stored.wish !== asked.wish) {
         return fail('invalid_input', 'The request ID belongs to something else')
       }
+      if (blocked) return sent ? fail('unconfirmed') : blocked
       const ref = sent ? refOf(sent.stored) : asked.ref
-      const isNew = asked.revision === null
       let saved: SavedTask | null = null
       if (sent || !isNew) {
         const read = await this.read(opened, ref)
         if (read.ok) saved = read.data
-        else if (!isNew || read.code !== 'not_found') return read
+        else if (!isNew) return read
+        else if (read.code !== 'not_found') return fail('unconfirmed')
       }
       if (saved?.stored.lock) return lockedBy(saved.stored.lock)
       const fate = sent && fateOf(sent.stored, saved?.history ?? null)
@@ -570,9 +635,22 @@ export class TeamTasks {
         await this.forget(store, outbox, sent)
         return fate === 'taken' ? this.detail(opened, ref, saved!) : changedTo(saved!)
       }
+      if (!this.current(asked.member)) return fail('account_changed')
+      const pending = !!sent
       if (!sent) {
         const plan = this.planned(opened, saved, asked)
         if (!('body' in plan)) return plan
+        const { text } = plan
+        if (
+          asked.command === 'create' &&
+          text?.type === 16 &&
+          text.value.resourcesVersion === null
+        ) {
+          // Keep the original wish for retries. Only the signed copy records the checked table.
+          const { resourcesVersion } = opened.scope
+          if (resourcesVersion && resourcesVersion > 0)
+            text.value = { ...text.value, resourcesVersion }
+        }
         const signed = this.signed(opened.scope, ref, saved, plan)
         if (!signed.ok) return signed
         const { requestId, command, wish } = asked
@@ -587,6 +665,15 @@ export class TeamTasks {
         outbox.set(requestId, sent)
       }
       const answer = await this.send(opened, sent)
+      // A new command that never left can be cancelled. An earlier send still needs a receipt.
+      if (!answer && !pending) {
+        await this.forget(store, outbox, sent)
+        return fail('account_changed')
+      }
+      if (!answer || !this.current(asked.member)) {
+        sent.state = 'unconfirmed'
+        return fail('unconfirmed')
+      }
       if (answer.ok) {
         // The answer proves nothing. The step has to be among the task's, with its receipt.
         const read = await this.read(opened, ref)
@@ -597,6 +684,11 @@ export class TeamTasks {
         }
       }
       this.touch(ref)
+      if (needsUpdate(answer)) {
+        // A previous send may still need reconciliation by the updated client.
+        sent.state = 'unconfirmed'
+        return fail('client_upgrade_required')
+      }
       if (answer.ok || isUnanswered(answer)) {
         sent.state = 'unconfirmed'
         return fail('unconfirmed', answer.ok ? 'Not among the steps' : answer.message)
@@ -659,14 +751,19 @@ export class TeamTasks {
   }
 
   /** Sends a command, a few times when nothing answers: the server does the same bytes once. */
-  private async send({ http, store }: OpenProject, sent: Sent): Promise<TeamHttpResult<unknown>> {
+  private async send(
+    { http, store, scope }: OpenProject,
+    sent: Sent,
+  ): Promise<TeamHttpResult<unknown> | undefined> {
     sent.state = 'sending'
     let answer: TeamHttpResult<unknown> | undefined
     for (const pause of [0, 1_000, 3_000]) {
       if (pause) await this.wait(pause)
+      if (!this.current(scope.account)) return answer
       sent.stored.lastSentAt = this.now()
       // Written first: after a crash it is still known that something may have been sent.
       await store.writeSubmission(sent.stored)
+      if (!this.current(scope.account)) return answer
       answer = await http!.write(sent.stored.write)
       if (answer.ok || !isUnanswered(answer)) return answer
     }
@@ -696,28 +793,65 @@ export class TeamTasks {
     return outbox
   }
 
+  /** A form still waiting for its receipt must keep its request ID even if this read fails. */
+  private async createdTask(
+    member: TeamAccount,
+    ref: TeamTaskRef,
+    step: StoredSubmission['step'],
+  ): Promise<Outcome> {
+    const result = await this.guarded<TeamTaskDetail>(async () => {
+      const read = await this.fresh(ref)
+      if (!read.ok) return read
+      const { scope, saved } = read.data
+      if (!sameMember(scope.account, member) || fateOf({ step }, saved.history) !== 'taken') {
+        return fail('unconfirmed')
+      }
+      return this.detail(read.data, ref, saved)
+    })
+    return result.ok && this.current(member) ? result : fail('unconfirmed')
+  }
+
   /** Drops what is known by now to have been taken, or never will be. */
-  private async settle(store: TaskStore, ref: TeamTaskRef, history: TaskHistory | null) {
+  private async settle(
+    store: TaskStore,
+    ref: TeamTaskRef,
+    history: TaskHistory | null,
+    member: TeamAccount,
+  ) {
     const outbox = await this.outbox(store)
     for (const sent of [...outbox.values()]) {
       if (sent.state !== 'unconfirmed' || sent.stored.taskId !== ref.taskId) continue
       const old = this.now() - sent.stored.lastSentAt >= LOST_AFTER_MS
-      if (fateOf(sent.stored, history) === 'open' && !old) continue
+      const fate = fateOf(sent.stored, history)
+      if (fate === 'open' && !old) continue
+      if (fate === 'taken' && sent.stored.command === 'create') {
+        // Keep only the identity and receipt. The task may have changed by the next click.
+        const { requestId, wish, step } = sent.stored
+        const original = refOf(sent.stored)
+        this.asked.remember(requestId, commandKey(member, wish), () =>
+          this.createdTask(member, original, step),
+        )
+      }
       await this.forget(store, outbox, sent)
       this.touch(ref)
     }
   }
 
   private async settleAll(teamId: string): Promise<void> {
-    for (const outbox of await Promise.all(this.outboxes.values())) {
+    for (const [store, pending] of this.outboxes) {
+      const outbox = await pending
       for (const { stored, state } of [...outbox.values()]) {
         if (stored.teamId !== teamId || state !== 'unconfirmed') continue
         const ref = refOf(stored)
         const opening = await this.open(ref.teamId, ref.projectId)
         if (!opening.ok || !opening.data.http) return
         const { data: opened } = opening
+        // Only the member's own task history may settle their outbox.
+        if (opened.store !== store) continue
         const read = await this.queued(ref, () => this.read(opened, ref))
-        if (!read.ok && read.code === 'not_found') await this.settle(opened.store, ref, null)
+        if (!read.ok && read.code === 'not_found') {
+          await this.settle(store, ref, null, opened.scope.account)
+        }
       }
     }
   }
@@ -877,7 +1011,7 @@ export class TeamTasks {
     if (changed) await store.writeTask(ref, now.stored)
     this.remember(`${scope.teamDir}|${taskKey(ref)}`, now)
     if (changed) this.touch(ref, ahead ? LOADED_DELAY_MS : CHANGE_DELAY_MS)
-    await this.settle(store, ref, now.history)
+    await this.settle(store, ref, now.history, scope.account)
     return now
   }
 
@@ -1210,6 +1344,7 @@ export class TeamTasks {
   /** Follows a team's changes from the first time a window asks about it. */
   private watch(account: TeamAccount, teamId: string): void {
     if (this.stopped || this.polls.has(teamId)) return
+    if (this.options.teams.snapshot().byTeamId[teamId]?.summary?.updateRequired) return
     const stop = new AbortController()
     this.polls.set(teamId, stop)
     this.poll(account, teamId, stop.signal)
@@ -1235,6 +1370,7 @@ export class TeamTasks {
         // The member or this computer is out of it, or the team is gone. Its history tells.
         const isOut = code === 'not_found' || code === 'device_not_allowed'
         if (isOut) this.renewTeam(account, teamId)
+        if (code === 'client_upgrade_required') return
         if (isOut || code === 'unsupported' || code === 'not_allowed') return
         if (++failures === 1) this.touchTeam(teamId)
         const backoff = Math.min(1_000 * 2 ** (failures - 1), MAX_BACKOFF_MS)
@@ -1335,7 +1471,7 @@ function submissionOf({ stored, state }: Sent): TeamTaskSubmission {
 }
 
 /** Whether a step that was sent is among the task's, or its place was taken by another. */
-function fateOf({ step }: StoredSubmission, history: TaskHistory | null) {
+function fateOf({ step }: Pick<StoredSubmission, 'step'>, history: TaskHistory | null) {
   const there = history?.steps[step.seq - 1]
   if (!there) return 'open'
   return hex(there.head[1]) === step.hash ? 'taken' : 'gone'

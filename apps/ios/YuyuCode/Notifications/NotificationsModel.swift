@@ -634,6 +634,22 @@ final class NotificationsModel {
     return host
   }
 
+  /// Resolves the app host ID for a notification's signing host ID, falling back to App Group
+  /// `push-hosts.json` and persisted `KnownHostStore` on cold background wake when `app == nil`.
+  private func appHostId(signedAs signingHostId: String) -> String? {
+    if app != nil { return host(signedAs: signingHostId)?.id }
+    let context = BackgroundResponder.StandaloneContext()
+    guard let known = context.store.notificationHosts else { return nil }
+    let pushHosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
+    do {
+      let signedIn = try AccountStore(scope: context.server.storageScope).signedInId()
+      return LiveActivityReconciler.resolveAppHostId(
+        signingHostId: signingHostId, pushHosts: pushHosts, knownHosts: known, signedIn: signedIn)
+    } catch {
+      return nil
+    }
+  }
+
   // MARK: What is on screen
 
   /// Clears the notifications that no longer apply and ends Live Activities with nothing waiting,
@@ -656,6 +672,12 @@ final class NotificationsModel {
       if currentNeedsYou < previousNeedsYou { continue }
       try? await Task.sleep(for: .seconds(2))
     }
+  }
+
+  /// Whether the workflow a notice is about is the page in front, which shows it already.
+  func isInFront(_ notice: PushNotice) -> Bool {
+    guard let app, let taskId = notice.taskId, let host = host(signedAs: notice.host) else { return false }
+    return app.selection == nil && app.paths[.home]?.last == .task(TaskRef(hostId: host.id, taskId: taskId))
   }
 
   /// Resolves the local session origin and parent-session hint for a push notice so foreground
@@ -706,12 +728,24 @@ final class NotificationsModel {
           }
           continue
         }
+        if let taskId = notice.taskId {
+          if host.isLive, host.missing(of: [.tasks]) == nil, !notice.applies(to: host.tasks[taskId]) {
+            stale.append(request.identifier)
+          }
+          continue
+        }
         guard !notice.keepsAnswerFeedback, host.isLive, let sessionId = notice.sessionId else { continue }
         let summary = host.summaries[sessionId]
-        let applies =
+        let applies: Bool =
           switch notice.kind {
           case .permission: (summary?.permissionCount ?? 0) > 0
-          case .turnEnded: summary?.attention == .unread
+          case .turnEnded:
+            if let inboxItemId = notice.inboxItemId {
+              notice.inboxSummary(app?.agentInbox.item(hostId: host.id, itemId: inboxItemId), on: host.id)?.unread
+                ?? true
+            } else {
+              summary?.attention == .unread
+            }
           case .error: summary?.attention == .error
           case .routineEnded, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: true
           }
@@ -783,14 +817,13 @@ final class NotificationsModel {
     let removedNotice = await removeDelivered(tag: push.tag)
     guard opener.withdrawsWaitingActivity(push) else { return removedNotice }
     var clearedActivity = false
-    if let host = host(signedAs: push.host) {
-      if app?.foreground == true, host.isLive {
-        syncLiveActivitiesNow(force: true)
-      } else {
-        // In the background the app's own lists may still have the request, though the host counts as
-        // live. End any active waiting Live Activity matching this withdrawal.
-        clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: host.id, sessionId: sessionId)
-      }
+    if let host = host(signedAs: push.host), app?.foreground == true, host.isLive {
+      syncLiveActivitiesNow(force: true)
+    } else if let hostId = appHostId(signedAs: push.host) {
+      // On cold background wake `app` is nil, and while backgrounded the app's own lists may still
+      // have the request even if the host counts as live. End any matching waiting Live Activity
+      // directly from ActivityKit and App Group metadata.
+      clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: hostId, sessionId: sessionId)
     }
     activities.cleanupInvalidNow()
     return removedNotice || clearedActivity
@@ -810,6 +843,24 @@ final class NotificationsModel {
       .map(\.identifier)
     center.removeDeliveredNotifications(withIdentifiers: ids)
     return !ids.isEmpty
+  }
+
+  func clearMessageNotifications(hostId: String, sessionId: String) async {
+    await clearMessageNotifications(hostId: hostId, matching: .session(sessionId))
+  }
+
+  /// A batch is limited to the messages in the inbox when the read started.
+  func clearMessageNotifications(hostId: String, matching read: InboxReadNotifications) async {
+    guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId else { return }
+    let center = UNUserNotificationCenter.current()
+    let opener = PushOpener.shared()
+    let ids = await center.deliveredNotifications()
+      .filter { notification in
+        guard let notice = Self.notice(of: notification.request.content, opener: opener) else { return false }
+        return read.includes(notice, signingId: signingId, deliveredAt: notification.date)
+      }
+      .map(\.request.identifier)
+    if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
   }
 
   /// A request can be answered from a widget or Live Activity whose tag differs from the push.
@@ -951,6 +1002,7 @@ struct TimedOut: Error {}
 func withTimeout<T: Sendable>(
   _ limit: Duration, answer: NotificationAnswerScope? = nil, _ work: @escaping @Sendable () async throws -> T
 ) async throws -> T {
+  try Task.checkCancellation()
   let deadline = ContinuousClock.now + limit
   let (results, first) = AsyncThrowingStream<T, any Error>.makeStream()
   let working = Task {

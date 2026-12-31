@@ -408,8 +408,8 @@ export function useToastFloor(
 }
 
 // What top toasts step under when they would overlap it side by side, such as the find bar.
-export type ToastCeilingSlot = 'find'
-const ceilingStore = createToastFloorStore<ToastCeilingSlot, HTMLElement>(['find'])
+export type ToastCeilingSlot = 'find' | 'inbox'
+const ceilingStore = createToastFloorStore<ToastCeilingSlot, HTMLElement>(['find', 'inbox'])
 const subscribeCeiling = (listener: () => void) => ceilingStore.subscribe(listener)
 const currentCeilings = () => ceilingStore.snapshot()
 
@@ -675,6 +675,15 @@ export function Toaster() {
     const fit = () => {
       const elevatedRects = getActivePageElevatedRects()
       const toastInset = toastInsetNow()
+      const ceilingRects: RectBox[] = []
+      for (const el of ceilingElements) {
+        const measured = measureCeiling(el)
+        if (measured) ceilingRects.push(measured)
+      }
+      // The first frame of an entering toast starts one full height above its resting box.
+      const entryClip = ceilingElements.some((el) => el.dataset.kettuRegion === 'inbox-toast')
+        ? `inset(${toastInset - TOP_GAP}px -100vw -100vh)`
+        : ''
       if (!area) {
         const viewportRect = {
           left: 0,
@@ -688,6 +697,7 @@ export function Toaster() {
           area: viewportRect,
           floorTop: viewportRect.bottom,
           elevatedRects,
+          ceilingRects,
           topAnchorOffset: topAnchorOffsetOf(document.documentElement, toastInset),
           toastInset,
           prefer: spot.edge,
@@ -700,6 +710,7 @@ export function Toaster() {
         box.style.inset =
           resolved.placement === 'top' ? `${resolved.anchorTop}px 0 auto 0` : 'auto 0 0 0'
         box.style.width = ''
+        box.style.clipPath = resolved.placement === 'top' ? entryClip : ''
         box.style.height = '0px'
         return
       }
@@ -711,11 +722,6 @@ export function Toaster() {
         if (measured) candidates.push(measured)
       }
       const floorTop = resolveToastFloorTop(rect.bottom, candidates)
-      const ceilingRects: RectBox[] = []
-      for (const el of ceilingElements) {
-        const measured = measureCeiling(el)
-        if (measured) ceilingRects.push(measured)
-      }
       const resolved = resolveToastAnchorLayout({
         area: toastAreaUnder(
           {
@@ -748,8 +754,12 @@ export function Toaster() {
       box.style.inset = `${resolved.anchorTop}px auto auto ${resolved.left}px`
       box.style.width = `${resolved.width}px`
       box.style.height = '0px'
+      // Never glide through an incoming notice while its buttons are already clickable.
+      const clearTop = resolved.placement === 'top' && !!entryClip
+      box.style.clipPath = clearTop ? entryClip : ''
       const shouldGlide =
         shown &&
+        !clearTop &&
         prevLayout !== null &&
         prevLayout.placement === resolved.placement &&
         (dialogMoved ||
@@ -770,7 +780,8 @@ export function Toaster() {
         floorAnimRef.current.finished?.catch(() => {})
       } else if (
         prevLayout !== null &&
-        (prevLayout.placement !== resolved.placement ||
+        (clearTop ||
+          prevLayout.placement !== resolved.placement ||
           prevLayout.left !== resolved.left ||
           prevLayout.width !== resolved.width)
       ) {

@@ -57,6 +57,7 @@ data class FleetHostInput(
     val currentVersion: String?,
     val isConnected: Boolean,
     val supportsUpdates: Boolean?,
+    val supportsDownloadOnly: Boolean = false,
     val tracker: HostUpdateTracker,
     val runningSessions: Int,
     val localError: String? = null,
@@ -82,6 +83,7 @@ data class FleetHostSnapshot(
     val error: String?,
     val restartTimedOut: Boolean,
     val canTrigger: Boolean,
+    val downloadOnlyUnsupported: Boolean = false,
 ) {
     /** Whether this host should appear in the primary fleet list instead of the skipped section. */
     val isPrimary: Boolean
@@ -165,8 +167,10 @@ object FleetUpdateCoordinator {
     /** Derives the normalized snapshot for a single paired computer. */
     fun deriveHost(
         input: FleetHostInput,
+        strategy: FleetUpdateStrategy = FleetUpdateStrategy.WhenIdle,
         nowMs: Long = System.currentTimeMillis(),
     ): FleetHostSnapshot {
+        val downloadOnly = strategy == FleetUpdateStrategy.DownloadOnly
         val status = input.tracker.status
         val currentVersion = status?.current?.takeIf { it.isNotBlank() }
             ?: input.currentVersion?.takeIf { it.isNotBlank() }
@@ -260,6 +264,14 @@ object FleetUpdateCoordinator {
         }
 
         if (!input.localError.isNullOrBlank()) {
+            val supportsStage = input.supportsDownloadOnly && status?.readOnly != true
+            val unsupportedDownloadOnly = downloadOnly && !supportsStage &&
+                status?.state !is HostUpdateStatus.State.Ready
+            val canRetry = when {
+                !downloadOnly -> true
+                status?.state is HostUpdateStatus.State.Ready -> false
+                else -> supportsStage
+            }
             return FleetHostSnapshot(
                 id = input.id,
                 name = input.name,
@@ -276,7 +288,8 @@ object FleetUpdateCoordinator {
                 hostConfirmation = null,
                 error = input.localError,
                 restartTimedOut = false,
-                canTrigger = true,
+                canTrigger = canRetry,
+                downloadOnlyUnsupported = unsupportedDownloadOnly,
             )
         }
 
@@ -467,6 +480,8 @@ object FleetUpdateCoordinator {
             val message = status.outcome?.message
                 ?: (status.state as? HostUpdateStatus.State.Error)?.message
                 ?: "Update failed"
+            val supportsStage = input.supportsDownloadOnly && !status.readOnly
+            val unsupportedDownloadOnly = downloadOnly && !supportsStage
             return FleetHostSnapshot(
                 id = input.id,
                 name = input.name,
@@ -483,7 +498,8 @@ object FleetUpdateCoordinator {
                 hostConfirmation = null,
                 error = message,
                 restartTimedOut = false,
-                canTrigger = true,
+                canTrigger = !downloadOnly || supportsStage,
+                downloadOnlyUnsupported = unsupportedDownloadOnly,
             )
         }
 
@@ -505,11 +521,12 @@ object FleetUpdateCoordinator {
                 hostConfirmation = null,
                 error = null,
                 restartTimedOut = false,
-                canTrigger = !input.batchSkipped,
+                canTrigger = !input.batchSkipped && !downloadOnly,
             )
         }
 
         if (stateAvailable != null) {
+            val unsupportedDownloadOnly = downloadOnly && (!input.supportsDownloadOnly || status.readOnly)
             return FleetHostSnapshot(
                 id = input.id,
                 name = input.name,
@@ -526,7 +543,8 @@ object FleetUpdateCoordinator {
                 hostConfirmation = null,
                 error = null,
                 restartTimedOut = false,
-                canTrigger = !input.batchSkipped,
+                canTrigger = !input.batchSkipped && !unsupportedDownloadOnly,
+                downloadOnlyUnsupported = unsupportedDownloadOnly,
             )
         }
 
@@ -554,9 +572,10 @@ object FleetUpdateCoordinator {
     fun summarize(
         inputs: List<FleetHostInput>,
         checkingAll: Boolean = false,
+        strategy: FleetUpdateStrategy = FleetUpdateStrategy.WhenIdle,
         nowMs: Long = System.currentTimeMillis(),
     ): FleetUpdateSummary {
-        val snapshots = inputs.map { deriveHost(it, nowMs = nowMs) }
+        val snapshots = inputs.map { deriveHost(it, strategy = strategy, nowMs = nowMs) }
         val primary = snapshots.filter { it.isPrimary }
         val skipped = snapshots.filter { !it.isPrimary }
 

@@ -39,7 +39,9 @@ struct BotChannelsPage: View {
         Text("You")
       } footer: {
         if bot.isPrivate {
-          FormFootnoteMark { Text("\(bot.name) is private, so nothing comes in from outside.") }
+          FormFootnoteMark {
+            Text("\(bot.name) is private: it only takes your private chats, not groups, comments or webhooks.")
+          }
         }
       }
       if !used.isEmpty {
@@ -48,7 +50,6 @@ struct BotChannelsPage: View {
         } header: {
           CountedHeader(title: Text("Outside"), count: used.count)
         }
-        .opacity(bot.isPrivate ? 0.5 : 1)
       }
       if !more.isEmpty || app.instancePolicy.allowsPublicMarketplace {
         Section("Can connect") {
@@ -80,32 +81,39 @@ struct BotChannelsPage: View {
   private func row(_ channel: BotChannelView) -> some View {
     let state = channel.connection(for: bot.id)?.state ?? channel.state
     let binding = bot.binding(for: channel.channelKey) ?? BotChannelBinding()
+    let hears = !bot.isPrivate || channel.takesPrivateChats(for: bot.id)
+    let active = binding.enabled && hears
     return NavigationLink {
       BotChannelPage(host: host, botId: bot.id, channelKey: channel.channelKey)
     } label: {
       HStack(spacing: 12) {
         BotPluginIconTile(channel: channel, size: 30, cornerRadius: 9).padding(.leading, -2)
         BotRowText(
-          Text(verbatim: channel.shownTitle(locale: WorkflowLocale.code)), note: note(channel, binding))
+          Text(verbatim: channel.shownTitle(locale: WorkflowLocale.code)), note: note(channel, binding, hears: hears))
         Spacer(minLength: 8)
         Pill(
-          !binding.enabled
+          !active
             ? Text("Off") : (binding.maxLevel ?? .read) == .read ? Text("Read only") : Text("Can change"),
-          tone: binding.enabled ? state.tone : .neutral)
+          tone: active ? state.tone : .neutral)
       }
     }
+    .opacity(hears ? 1 : 0.5)
   }
 
   /// "@dev_habits_bot · only you": who it is there, and who it listens to or how it answers.
-  private func note(_ channel: BotChannelView, _ binding: BotChannelBinding) -> Text {
+  private func note(_ channel: BotChannelView, _ binding: BotChannelBinding, hears: Bool) -> Text {
     let connection = channel.connection(for: bot.id)
     let groups = (connection?.groups ?? []).filter { $0.state == .joined }
     let who = connection?.identity?.label ?? binding.scope?.first ?? "@\(bot.handle)"
     let how: String =
-      if groups.isEmpty && channel.effectiveMode == .connections {
+      if bot.isPrivate && hears {
         String(localized: "only you")
+      } else if groups.isEmpty && channel.effectiveMode == .connections {
+        binding.answersOthers(on: channel)
+          ? String(localized: "you and people you let in")
+          : String(localized: "only you")
       } else {
-        switch binding.replyMode ?? "review_first" {
+        switch binding.replyMode ?? channel.defaultReplyMode {
         case "auto": String(localized: "replies on its own")
         case "kettu_only": String(localized: "keeps replies in Kettu")
         default: String(localized: "shows you the reply first")
@@ -234,12 +242,15 @@ struct BotChannelPage: View {
       }
       if channel.capabilities.group == true { replies }
       Section("Where it works") {
+        let context = BotPlaces.context(for: host, app: app)
+        let choices = BotGrantedProjectChoice.choices(
+          from: BotPlaces.grantedProjects(for: bot, on: host, app: app), in: context)
         BotChoiceRow(
           title: Text("Project"), icon: .folder,
-          value: binding.project.map {
-            BotPlaces.projectName(hostId: $0.hostId, path: $0.path, on: host, app: app)
-          } ?? String(localized: "\(bot.name)’s workspace")
-        ) { projects(bot) }
+          value: BotGrantedProjectChoice.displayValue(
+            for: binding.project?.id, in: choices, context: context,
+            defaultLabel: String(localized: "\(bot.name)’s workspace"))
+        ) { projects(bot, choices: choices) }
         BotChoiceRow(title: Text("Agent"), icon: .cpu, value: agent(bot)) { agents(bot) }
       }
       .disabled(!online)
@@ -269,7 +280,8 @@ struct BotChannelPage: View {
 
   private func head(_ bot: BotView, _ channel: BotChannelView) -> some View {
     let state = (ownConnection ? connection?.state : channel.state) ?? .off
-    let shown = binding.enabled ? state : .off
+    let hears = !bot.isPrivate || channel.takesPrivateChats(for: bot.id)
+    let shown = binding.enabled && hears ? state : .off
     let detail = ownConnection ? connection?.detail : channel.detail
     return HStack(spacing: 14) {
       BotPluginIconTile(channel: channel, size: 52, cornerRadius: 14)
@@ -373,8 +385,8 @@ struct BotChannelPage: View {
   // MARK: - Replies
 
   private var replies: some View {
-    let mode = binding.replyMode ?? "review_first"
-    return Section("Replies in groups") {
+    let mode = binding.replyMode ?? channel?.defaultReplyMode ?? "review_first"
+    return Section {
       reply("Show me first", "Waits under Needs you until you send it", "review_first", mode)
       reply("Reply on its own", nil, "auto", mode)
       reply("Keep in Kettu", nil, "kettu_only", mode)
@@ -390,6 +402,14 @@ struct BotChannelPage: View {
             bind(BotChannelBindingPatch(replyLength: "full"))
           },
         ]
+      }
+    } header: {
+      Text("Replies in groups")
+    } footer: {
+      if mode == "review_first", binding.access != nil {
+        FormFootnoteMark {
+          Text("You, and people you set to “Act without asking” on the computer, are answered right away.")
+        }
       }
     }
     .disabled(!online)
@@ -413,14 +433,21 @@ struct BotChannelPage: View {
 
   // MARK: - Where it works
 
-  private func projects(_ bot: BotView) -> [PopItem] {
-    [
+  private func projects(_ bot: BotView, choices: [BotGrantedProjectChoice]) -> [PopItem] {
+    let duplicates = BotGrantedProjectChoice.duplicateNames(in: choices)
+    var binding = self.binding
+    binding.project = BotGrantedProjectChoice.resolve(selection: binding.project, in: choices, homeHostId: host.id)
+    return [
       .row(String(localized: "\(bot.name)’s workspace"), icon: .home, on: binding.project == nil) {
         bind(BotChannelBindingPatch(project: .some(nil)))
       }
     ]
-      + BotPlaces.grantedProjects(for: bot, on: host, app: app).map { project in
-        .row(project.name, art: ProjectFolderMark(size: 16), on: binding.project?.id == project.id) {
+      + choices.map { choice in
+        let project = choice.project
+        let hostNote = duplicates.contains(project.name) ? choice.hostName : nil
+        return .row(
+          project.name, art: ProjectFolderMark(size: 16), value: hostNote, on: binding.project?.id == project.id
+        ) {
           bind(BotChannelBindingPatch(project: .some(project)))
         }
       }

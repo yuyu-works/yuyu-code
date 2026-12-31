@@ -279,6 +279,7 @@ struct RoutineRunRef: Hashable {
   var runTime: Double?
   var level: PermissionScope.Level
   var botFullAccess: Bool
+  var standalonePermissionMode: String?
 
   init(host: HostModel, routine: Routine, run: RoutineRun, sessionId: String) {
     hostId = host.id
@@ -287,10 +288,14 @@ struct RoutineRunRef: Hashable {
     runTime = run.time
     level = routine.scope.level
     botFullAccess = routine.hasBotFullAccess
+    standalonePermissionMode = routine.standalonePermissionMode
   }
 
   var levelDisplayName: String {
-    botFullAccess ? String(localized: "Full access") : RoutineFormat.levelName(level)
+    if let mode = standalonePermissionMode {
+      return RoutineFormat.permissionModeName(mode)
+    }
+    return botFullAccess ? String(localized: "Full access") : RoutineFormat.levelName(level)
   }
 }
 
@@ -535,7 +540,7 @@ final class RoutinesStore {
     Task {
       do {
         let result = try await host.client.duplicateRoutine(
-          routine, name: String(localized: "\(routine.name) copy"),
+          routine, name: Routine.duplicatedName(from: routine.name) { String(localized: "\($0) copy") },
           isCurrent: { host.state.isConnected && host.welcomeGeneration == generation },
           apply: { put(host.id, $0) })
         if result == .mayBeEnabled {

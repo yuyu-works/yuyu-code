@@ -12,7 +12,7 @@ import {
   ToggleOnIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { RoutineView } from '@shared/routines'
+import { canRunRoutineNow, type RoutineView } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import type { MenuActions } from './menu-items'
@@ -40,7 +40,7 @@ export function RoutineMenuItems({
   const hasRunningView = !!(routine.activeRun?.sessionId && onViewRun)
   const hasRunningStop = !!(routine.activeRun && onStopRun)
   const hasLastRunView = !!(!routine.activeRun && routine.lastRun?.sessionId && onViewLastRun)
-  const hasRunNow = !!(!routine.activeRun && onRunNow)
+  const hasRunNow = !!onRunNow && canRunRoutineNow(routine)
   const actions = !!(
     onOpen ||
     hasMarkRead ||

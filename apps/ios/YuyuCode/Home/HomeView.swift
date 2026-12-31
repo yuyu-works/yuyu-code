@@ -343,7 +343,7 @@ struct HomeView: View {
           projects(content.pinnedComputerProjects, open: open, across: several, inPinned: true)
           ForEach(content.pinnedNodes) { node in
             HomeNodeRow(
-              node: node, run: node.session.flatMap { runs.line(node.host, $0) }, pinned: true,
+              node: node, run: node.session.flatMap { runs.line(node.host, $0) }, runs: runs, pinned: true,
               computer: several ? node.host.displayName : nil, selected: isOpen(node)
             ).zIndex(-1)
           }
@@ -384,7 +384,8 @@ struct HomeView: View {
         projects(group.pinnedProjects, open: open, across: false)
         ForEach(group.pinnedNodes) { node in
           HomeNodeRow(
-            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, pinned: true, selected: isOpen(node))
+            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, runs: runs, pinned: true,
+            selected: isOpen(node))
         }
         projects(group.projects, open: open, across: false)
         if group.bots.isEmpty && group.projects.isEmpty && group.pinnedNodes.isEmpty && group.pinnedProjects.isEmpty
@@ -530,7 +531,9 @@ struct HomeView: View {
         ForEach(shown) { row in
           if row.botId == nil {
             ForEach(row.nodes) { node in
-              HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
+              HomeNodeRow(
+                node: node, run: node.session.flatMap { runs.line(item.host, $0) }, runs: runs, selected: isOpen(node)
+              )
                 .transition(.identity).zIndex(-1)
             }
           } else {
@@ -685,10 +688,20 @@ struct HomeView: View {
     let rows = content.allProjects.filter { open[$0.foldKey] == true }.flatMap { $0.visibleRows(app.folds) }
       .filter { $0.botId == nil }
     let nodes = content.allPinnedNodes + rows.flatMap(\.nodes)
-    return nodes.compactMap { node in
-      guard let summary = node.session, node.overviewRunning == true else { return nil }
-      return (node.host, summary)
+    var out: [HomeSession] = []
+    for node in nodes {
+      if let summary = node.session, node.overviewRunning == true {
+        out.append((node.host, summary))
+      }
+      if !node.children.isEmpty && app.folds.isOpen(node) {
+        for child in node.children {
+          if let summary = child.session, summary.status.isRunning {
+            out.append((node.host, summary))
+          }
+        }
+      }
     }
+    return out
   }
 }
 

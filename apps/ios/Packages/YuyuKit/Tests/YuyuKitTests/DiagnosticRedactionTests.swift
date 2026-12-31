@@ -3,7 +3,7 @@ import Testing
 
 @testable import YuyuKit
 
-@Suite("Diagnostic report redaction")
+@Suite("Diagnostic report redaction, upload, and export")
 struct DiagnosticRedactionTests {
 
   // MARK: - Log redaction
@@ -95,6 +95,39 @@ struct DiagnosticRedactionTests {
       "relay.example", "custom.example", "192.168.1.9", "sample", "token=", "#frag", "user:", "fd00", "path-private",
     ] {
       #expect(!scrubbed.contains(detail), "URL detail: \(detail)")
+    }
+  }
+
+  @Test("Report logs hide every relay origin, including official ones")
+  func scrubsSelfHostedRelayURLsAndOfficialOrigins() {
+    let raw = """
+      2026-12-29T05:09:17Z debug remote: Relays to try (auto): [https://relay.kettu.sh, https://us-west.relay.kettu.sh, https://relay.mycompany.org:8443, http://192.168.1.9:8080]
+      2026-12-29T05:09:18Z info remote: Joined https://relay.kettu.sh/v1/hosts/abcdefghijklmnop2345672345/connect?token=secret#frag
+      2026-12-29T05:09:19Z warning remote: Rejected https://alice:hunter2@relay.kettu.sh and https://kettu.sh.evil.example/relay
+      """
+    let scrubbed = DiagnosticRedaction.scrubLog(raw)
+    #expect(scrubbed.contains("Joined <redacted-url>"))
+    for leaked in [
+      "kettu.sh", "relay.mycompany.org", "192.168.1.9", "abcdefghijklmnop2345672345",
+      "token=secret", "#frag", "alice:hunter2", "kettu.sh.evil.example",
+    ] {
+      #expect(!scrubbed.contains(leaked), "Leaked URL detail: \(leaked)")
+    }
+  }
+
+  @Test("HostReach keys never expose direct addresses or relay details in a report")
+  func redactsHostReachAndRelayOrigins() {
+    for host in ["Alice-MacBook.local", "192.168.1.42", "100.64.5.6", "203.0.113.10"] {
+      let reach = HostReach.direct(DirectAddress(host: host, port: 51760))
+      #expect(DiagnosticRedaction.scrubLog(reach.pathKey) == "direct <redacted-host>")
+    }
+    for reach in [
+      HostReach.relay(origin: "https://relay.private.example:8443", region: nil, own: true),
+      HostReach.relay(origin: "https://203.0.113.99", region: "us-west", own: false),
+      HostReach.relay(origin: "https://relay.kettu.sh", region: nil, own: false),
+      HostReach.relay(origin: "https://selfhosted.example.org", region: nil, own: false),
+    ] {
+      #expect(DiagnosticRedaction.scrubLog(reach.pathKey) == "relay <redacted-url>")
     }
   }
 
@@ -203,5 +236,94 @@ struct DiagnosticRedactionTests {
     }
     let systemError = NSError(domain: NSPOSIXErrorDomain, code: 2)
     #expect(DiagnosticRedaction.errorSummary(systemError).contains("domain=NSPOSIXErrorDomain, code=2"))
+  }
+
+  // MARK: - Cloud gating, retry deduplication, and combined export (#1155)
+
+  @Test("PhoneReportSubmissionTracker excludes cloud-disabled hosts and skips already-submitted hosts on retry")
+  func submissionTrackerRespectsCloudEnabledAndDeduplicatesRetries() {
+    var tracker = PhoneReportSubmissionTracker()
+    let items = [
+      PhoneReportSubmissionTracker.ComputerItem(
+        hostId: "h1", displayName: "Mac Studio", reportRef: "ref-1", cloudEnabled: true),
+      PhoneReportSubmissionTracker.ComputerItem(
+        hostId: "h2", displayName: "Local Mini", reportRef: "ref-2", cloudEnabled: false),
+      PhoneReportSubmissionTracker.ComputerItem(
+        hostId: "h3", displayName: "Work Laptop", reportRef: "ref-3", cloudEnabled: true),
+    ]
+
+    // Initially only cloud-enabled hosts are pending.
+    #expect(tracker.pendingCloudItems(from: items).map(\.hostId) == ["h1", "h3"])
+
+    // Simulate h1 succeeding before h3 fails.
+    tracker.recordSuccess(hostId: "h1", displayName: "Mac Studio", reportRef: "ref-1", reportId: "KR-AAAAAA")
+    #expect(tracker.submittedId(forHost: "h1", ref: "ref-1") == "KR-AAAAAA")
+    // Retry must skip h1 and only attempt h3 (h2 stays excluded because cloudEnabled == false).
+    #expect(tracker.pendingCloudItems(from: items).map(\.hostId) == ["h3"])
+
+    // Simulate h3 succeeding on retry before phone upload fails.
+    tracker.recordSuccess(hostId: "h3", displayName: "Work Laptop", reportRef: "ref-3", reportId: "KR-BBBBBB")
+    #expect(tracker.pendingCloudItems(from: items).isEmpty)
+
+    // Final retry of phone upload includes both submitted computer IDs in display order.
+    let desc = tracker.fullDescription(base: "Something froze", for: items)
+    #expect(
+      desc == """
+        Something froze
+
+        Logs from Mac Studio: KR-AAAAAA
+        Logs from Work Laptop: KR-BBBBBB
+        """)
+
+    // A newly packed report ref invalidates previous submission state for that host.
+    let repacked = [
+      PhoneReportSubmissionTracker.ComputerItem(
+        hostId: "h1", displayName: "Mac Studio", reportRef: "ref-1-new", cloudEnabled: true)
+    ]
+    #expect(tracker.submittedId(forHost: "h1", ref: "ref-1-new") == nil)
+    #expect(tracker.pendingCloudItems(from: repacked).map(\.hostId) == ["h1"])
+
+    tracker.reset()
+    #expect(tracker.submittedId(forHost: "h1", ref: "ref-1") == nil)
+  }
+
+  @Test("PhoneReportArchiveLayout sanitizes computer names, deduplicates collisions, and bundles all selected archives")
+  func combinedExportStagingIncludesPhoneAndSelectedComputerArchives() throws {
+    let names = PhoneReportArchiveLayout.computerArchiveFileNames(for: [
+      "Alice's MacBook Pro",
+      "Alice's MacBook Pro",
+      "../weird/name:1",
+      "   ",
+    ])
+    #expect(names == ["Alice's-MacBook-Pro.zip", "Alice's-MacBook-Pro-2.zip", "weird-name-1.zip", "computer.zip"])
+
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(
+      path: "yuyu-test-export-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? fm.removeItem(at: root) }
+    let phoneDir = root.appending(path: "phone", directoryHint: .isDirectory)
+    let exportDir = root.appending(path: "export", directoryHint: .isDirectory)
+    try fm.createDirectory(at: phoneDir, withIntermediateDirectories: true)
+
+    try Data("{\"app\":\"0.0.10\"}".utf8).write(to: phoneDir.appending(path: "device.json"))
+    try Data("scrubbed log line".utf8).write(to: phoneDir.appending(path: "log.txt"))
+
+    let macZip = Data("PK\u{03}\u{04}mac".utf8)
+    let linuxZip = Data("PK\u{03}\u{04}linux".utf8)
+    try PhoneReportArchiveLayout.writeCombinedExportStaging(
+      phoneFilesFolder: phoneDir,
+      computerArchives: [
+        (displayName: "Mac Studio", zip: macZip),
+        (displayName: "Mac Studio", zip: linuxZip),
+      ],
+      to: exportDir
+    )
+
+    #expect(try Data(contentsOf: exportDir.appending(path: "device.json")) == Data("{\"app\":\"0.0.10\"}".utf8))
+    #expect(try Data(contentsOf: exportDir.appending(path: "log.txt")) == Data("scrubbed log line".utf8))
+    let computersDir = exportDir.appending(
+      path: PhoneReportArchiveLayout.computersDirectoryName, directoryHint: .isDirectory)
+    #expect(try Data(contentsOf: computersDir.appending(path: "Mac-Studio.zip")) == macZip)
+    #expect(try Data(contentsOf: computersDir.appending(path: "Mac-Studio-2.zip")) == linuxZip)
   }
 }

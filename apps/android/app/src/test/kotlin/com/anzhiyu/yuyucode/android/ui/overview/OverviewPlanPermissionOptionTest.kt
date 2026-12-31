@@ -1,13 +1,84 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.permissionOptionId
+import com.anzhiyu.yuyucode.android.ui.requests.AllowStep
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
 
 class OverviewPlanPermissionOptionTest {
+
+    private val once = PendingPermission.Option("once", "Allow once", PermissionKind.ALLOW_ONCE)
+    private val always = PendingPermission.Option("always", "Always allow", PermissionKind.ALLOW_ALWAYS)
+    private val permission = PendingPermission("approval", risk = PermissionRisk.SAFE, options = listOf(always, once))
+
+    private fun actions(pending: PendingPermission, input: String? = "git status", folded: Boolean = false) =
+        overviewPermissionActions(
+            ThreadRequest.Permission(
+                ToolEntry(id = "tool", title = "Run command", toolKind = ToolEntry.Kind.EXECUTE, rawInput = input),
+                pending,
+            ),
+            folded,
+        )
+
+    @Test
+    fun completeRiskyCommandsAllowOnceInDetailIncludingLegacyRiskFlags() {
+        val commands = listOf(
+            permission, permission.copy(risk = PermissionRisk.RISKY), permission.copy(risk = null, risky = true),
+        )
+        for (request in commands) {
+            val result = actions(request)
+            assertEquals(AllowStep.ANSWER, result.step)
+            assertEquals(once, result.primary)
+            assertEquals(always, result.always)
+        }
+    }
+
+    @Test
+    fun completeDestructiveCommandsAllowOnceButNeverGrantLastingAccess() {
+        val dangerous = permission.copy(risk = PermissionRisk.DESTRUCTIVE)
+        val result = actions(dangerous)
+        assertEquals(AllowStep.ANSWER, result.step)
+        assertEquals(once, result.primary)
+        assertNull(result.always)
+    }
+
+    @Test
+    fun destructiveCommandsWithOnlyLastingAccessOpenTheSessionInstead() {
+        val lastingOnly = actions(permission.copy(risk = PermissionRisk.DESTRUCTIVE, options = listOf(always)))
+        assertEquals(AllowStep.OPEN, lastingOnly.step)
+        assertNull(lastingOnly.primary)
+        assertNull(lastingOnly.always)
+    }
+
+    @Test
+    fun completeMustAskCommandsCanBeAnsweredInDetailAfterExpansion() {
+        val request = permission.copy(mustAsk = true)
+        assertEquals(AllowStep.SHOW, actions(request, folded = true).step)
+        assertNull(actions(request, folded = true).always)
+        val result = actions(request)
+        assertEquals(AllowStep.ANSWER, result.step)
+        assertEquals(once, result.primary)
+    }
+
+    @Test
+    fun clippedOrMissingCommandsStillOpenTheSessionFromDetail() {
+        val cut = permission.copy(clippedDetails = listOf("rawInput"))
+        val incomplete = listOf(
+            actions(cut), actions(cut, folded = true), actions(permission, null),
+            actions(permission, "a".repeat(64 * 1024) + "\n…"),
+        )
+        for (result in incomplete) {
+            assertEquals(AllowStep.OPEN, result.step)
+            assertNull(result.always)
+        }
+    }
 
     private fun planOptions(preferredId: String?) = listOf(
         PendingPermission.Option(

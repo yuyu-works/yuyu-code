@@ -1,4 +1,5 @@
 import {
+  harnessOf,
   threadEntries,
   type Patch,
   type SessionStatus,
@@ -199,9 +200,15 @@ export class Replays {
     }
   }
 
-  /** Notes changes to a thread a replay goes into, unless the agent sent them. */
-  note(live: Live, patches: readonly Patch[]): void {
-    if (!this.fromAgent) this.own.get(live)?.note(patches)
+  /** Track local changes and reset a stored thread only with its first replacement entry. */
+  note(live: Live, patches: readonly Patch[]): readonly Patch[] {
+    const own = this.own.get(live)
+    if (!this.fromAgent) own?.note(patches)
+    if (own?.pendingReset && patches.some((p) => p.op === 'entry.add' && p.entry)) {
+      own.pendingReset = false
+      return [{ op: 'thread.reset' }, ...patches]
+    }
+    return patches
   }
 
   /** Has the agent load the session, its history replacing the thread. */
@@ -222,7 +229,7 @@ export class Replays {
       const before = this.remember(live)
       let loading: Promise<SessionSetup> | undefined
       try {
-        this.prepare(live, connection)
+        this.prepare(live, connection, harnessOf(live.record.agentId) === 'codex')
         loading = run(signal)
         const setup = await raceAbort(loading, signal)
         // A detached OMP fallback did not complete a live replay, so its thread is not checked.
@@ -309,7 +316,7 @@ export class Replays {
   }
 
   /** Resets the parent's thread and every known subagent below it for a replay. */
-  prepare(live: Live, connection: AgentConnection): void {
+  prepare(live: Live, connection: AgentConnection, codexLoad = false): void {
     const { host } = this
     host.endBackground(live)
     live.replaying = true
@@ -329,11 +336,14 @@ export class Replays {
       child.mentioned = false
       child.historyTo = 0
       child.scope = newTurnScope()
+      const own = new OwnChanges()
       if (!isAgy) {
         setActivityAside(child)
-        host.emit(child, [{ op: 'thread.reset' }])
+        // Another window may still show a stored snapshot when this temporary child is dropped.
+        if (codexLoad && !existing && child.saved) own.pendingReset = true
+        else host.emit(child, [{ op: 'thread.reset' }])
       }
-      this.own.set(child, new OwnChanges())
+      this.own.set(child, own)
       host.attach(child, connection)
     }
   }

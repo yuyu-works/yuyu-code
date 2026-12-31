@@ -264,6 +264,13 @@ private fun OwnFingerprint(request: RequestView?) {
     }
 }
 
+@Composable
+private fun RetryNote(request: RequestView?) {
+    if (request?.followsDecline == true) {
+        StepRemark(YuyuStrings.t("Your last request was declined. Check the digits this time."))
+    }
+}
+
 /** The user has to begin on a device of their own that is in, where this phone cannot be scanned. */
 @Composable
 private fun StartElsewherePage(place: ErrandPlace, request: RequestView?, hasComputer: Boolean) {
@@ -286,6 +293,7 @@ private fun StartElsewherePage(place: ErrandPlace, request: RequestView?, hasCom
         plain = StepAction(t("Don’t have any of them?")) { place.app.teams.begin(TeamErrand.WithoutDevices(place.view.id)) },
         note = { StepNotes(place.waitingNote(request), timeLeft = request?.expiresAtMs?.let { timeLeft(it, now) }) },
     ) {
+        RetryNote(request)
         WaitingLine(YuyuTeamStrings.tf("Waiting for %@…", t(if (hasComputer) "your computer" else "your other phone")))
         OwnFingerprint(request)
     }
@@ -329,11 +337,12 @@ private fun WaitForSomebodyPage(place: ErrandPlace, request: RequestView?) {
         secondary = notNow(place.app),
         note = { StepNotes(place.waitingNote(request), timeLeft = left) },
     ) {
+        RetryNote(request)
         StepFacts(
             listOfNotNull(
                 StepFact(t("Team"), view.title),
                 StepFact(t("Server"), place.server.nameForTeams),
-                view.joinedBy?.let { StepFact(t("Joined with"), it.label) },
+                view.joinedBy?.takeUnless { request?.followsDecline == true }?.let { StepFact(t("Joined with"), it.label) },
             ),
         )
     }
@@ -503,7 +512,7 @@ private fun ConfirmTeamPage(place: ErrandPlace, request: RequestView) {
     val facts = request.facts ?: return
     var isLeaving by remember { mutableStateOf(false) }
     var isConfirmed by remember(facts) { mutableStateOf(false) }
-    fun nameOf(account: String?) = personName(view.members.firstOrNull { it.account == account }?.name)
+    fun nameOf(account: String?) = personName(view.members.firstOrNull { it.account == account }?.name, place.server.isOfficial)
     StepPage(
         reach = Reach.Done,
         marks = YuyuIcon.Phone to YuyuIcon.Users,
@@ -528,8 +537,8 @@ private fun ConfirmTeamPage(place: ErrandPlace, request: RequestView) {
                 StepFact(t("Server"), place.server.nameForTeams),
                 StepFact(t("Owner"), nameOf(request.owner)),
                 StepFact(t("Approved by"), nameOf(request.approver)),
-                StepFact(t("Who can decrypt"), facts.whoCanDecrypt, isBelow = true),
-                facts.fingerprint?.takeIf { facts.isRecoverable }?.let {
+                if (place.server.isOfficial) null else StepFact(t("Who can decrypt"), facts.whoCanDecrypt, isBelow = true),
+                facts.fingerprint?.takeIf { !place.server.isOfficial && facts.isRecoverable }?.let {
                     fingerprintFact(
                         it,
                         label = t("Company recovery key fingerprint"),
@@ -564,28 +573,28 @@ private fun LastRequestPage(place: ErrandPlace, last: EndedRequest) {
     val t = YuyuTeamStrings::t
     val app = place.app
     when (last.reason) {
-        RequestEnd.EXPIRED -> EndPage(place, Reach.Late, last.titleText, last.explanation)
+        RequestEnd.EXPIRED -> EndPage(place, Reach.Late, last.titleText, last.explanation(place.server.isOfficial))
         RequestEnd.DECLINED -> EndPage(
             place,
             reach = Reach.Cut,
             title = last.titleText,
-            text = last.explanation,
+            text = last.explanation(place.server.isOfficial),
             other = StepAction(t("Back to my computer")) {
                 app.teams.leave()
                 app.backToMyComputers()
             }.takeUnless { last.isByMe },
         )
-        RequestEnd.DIFFERENT, RequestEnd.UNCONFIRMED -> EndPage(place, Reach.Cut, last.titleText, last.explanation)
+        RequestEnd.DIFFERENT, RequestEnd.UNCONFIRMED -> EndPage(place, Reach.Cut, last.titleText, last.explanation(place.server.isOfficial))
         RequestEnd.CHANGED -> StepPage(
             reach = Reach.Cut,
             marks = YuyuIcon.Phone to YuyuIcon.Users,
             title = last.titleText,
-            lead = last.explanation,
+            lead = last.explanation(place.server.isOfficial),
             primary = StepAction(t("Got it"), run = app.teams::leave),
         ) {
             val before = last.before
             val now = last.now
-            if (before != null && now != null) ChangedFacts(before, now)
+            if (!place.server.isOfficial && before != null && now != null) ChangedFacts(before, now)
         }
     }
 }
@@ -625,19 +634,18 @@ internal val EndedRequest.titleText: String
         RequestEnd.CHANGED -> YuyuTeamStrings.t("Team details changed since you joined")
     }
 
-internal val EndedRequest.explanation: String?
-    get() = when (reason) {
-        RequestEnd.EXPIRED ->
-            "Nobody approved it within 48 hours. You don’t need to join again. Just request once more."
-        RequestEnd.DECLINED ->
-            "Check with them first. You can request again if you need to.".takeUnless { isByMe }
-        RequestEnd.DIFFERENT ->
-            "These numbers no longer work, and this phone got nothing. Request again and check once more. If they still don’t match, tell your company’s IT."
-        RequestEnd.UNCONFIRMED ->
-            "So the approval wasn’t accepted, and the keys of this request were deleted from this phone. Request again, then check the security code. If it happens again, contact your company’s IT."
-        RequestEnd.CHANGED ->
-            "We stopped and cleared this phone’s team keys. Don’t use this invite again. Tell whoever invited you and your company’s IT."
-    }?.let(YuyuTeamStrings::t)
+internal fun EndedRequest.explanation(hosted: Boolean): String? = when (reason) {
+    RequestEnd.EXPIRED ->
+        "Nobody approved it within 48 hours. You don’t need to join again. Just request once more."
+    RequestEnd.DECLINED ->
+        "Check with them first. You can request again if you need to.".takeUnless { isByMe }
+    RequestEnd.DIFFERENT ->
+        if (hosted) YuyuTeamStrings.hostedJoinMismatch else "These numbers no longer work, and this phone got nothing. Request again and check once more. If they still don’t match, tell your company’s IT."
+    RequestEnd.UNCONFIRMED ->
+        if (hosted) YuyuTeamStrings.hostedUnproven else "So the approval wasn’t accepted, and the keys of this request were deleted from this phone. Request again, then check the security code. If it happens again, contact your company’s IT."
+    RequestEnd.CHANGED ->
+        if (hosted) YuyuTeamStrings.hostedChanged else "We stopped and cleared this phone’s team keys. Don’t use this invite again. Tell whoever invited you and your company’s IT."
+}?.let(YuyuTeamStrings::t)
 
 /** A request came to nothing, and asking again is all it takes. */
 @Composable
@@ -725,7 +733,7 @@ internal fun OwnRequestsPage(place: ErrandPlace) {
         note = {
             StepNotes(
                 withdrawing.values.firstNotNullOfOrNull { place.offlineNote(it) } ?: place.offlineNote(),
-                stuck?.let(::troubleText),
+                stuck?.let { troubleText(it, place.server.isOfficial) },
             )
         },
     ) {
@@ -799,7 +807,9 @@ internal fun WithoutDevicesPage(place: ErrandPlace) {
         } else {
             StepAction(t("Keep looking"), settles = false) { app.teams.begin(TeamErrand.Enter(view.id)) }
         },
-        note = { StepNotes(place.offlineNote(replacing), trouble?.let(::troubleText)) },
+        note = {
+            StepNotes(place.offlineNote(replacing), trouble?.let { troubleText(it, place.server.isOfficial) })
+        },
     ) {
         StepFacts(
             own.map {
@@ -825,7 +835,7 @@ private fun RecoveryCodePage(place: ErrandPlace) {
         lead = YuyuTeamStrings.tf(RECOVERING, place.view.title),
         primary = StepAction(t("Got it"), run = place.app.teams::leave),
     ) {
-        StepDisclosure(
+        if (!place.server.isOfficial) StepDisclosure(
             title = t("Don’t have the recovery code either?"),
             isOpen = isOpen,
             onToggle = { isOpen = !isOpen },

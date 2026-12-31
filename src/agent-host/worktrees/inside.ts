@@ -13,6 +13,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
+import { completeIgnoredList, ignoredFiles } from '../git/ignored-files'
 import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenWork, RemoveWorktreeOptions, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
@@ -130,7 +131,11 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       ],
       { cwd, timeoutMs: LOOK_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, stdin },
     )
-    if (result.failure !== null || result.code !== 0) {
+    if (
+      result.failure !== null ||
+      result.code !== 0 ||
+      (args.includes('--ignored=matching') && !completeIgnoredList(result, cwd))
+    ) {
       throw new HostError('git_error', commandFailureText('git', result))
     }
     return result.stdout
@@ -211,6 +216,26 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (entries.includes('locked')) return 'unknown'
     // The repository of a submodule goes along with the worktree.
     if ([...doomedGitDirs].some((doomed) => isInside(commonDir, doomed, platform))) {
+      // The parent status cannot see ignored files in initialized submodules. There is
+      // no independent restore target for them, so refuse an unattended forced removal.
+      const local = await ask(
+        folder,
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--ignored=matching',
+        '--no-renames',
+        '--untracked-files=normal',
+        '--ignore-submodules=dirty',
+      )
+      const ignored = local
+        .split('\0')
+        .filter((line) => line.startsWith('!! '))
+        .map((line) => line.slice(3))
+      for (const file of await ignoredFiles(folder, ignored)) {
+        if (!review) return 'uncommitted'
+        await review.file(folder, file)
+      }
       if (!(await readableCheckout(gitDir, entries))) return 'unknown'
       const common = samePath(gitDir, commonDir, platform) ? entries : await readdir(commonDir)
       return (await hasOwnCommits(commonDir, common)) ? 'unpushed' : null

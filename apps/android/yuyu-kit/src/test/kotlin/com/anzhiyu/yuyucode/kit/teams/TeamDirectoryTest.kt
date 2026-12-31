@@ -26,6 +26,22 @@ import java.util.UUID
 
 /** What a phone knows about the teams of one account, against a service with real records and keys. */
 class TeamDirectoryTest {
+    @Test
+    fun copyingRequiresTheSameLiveVersionAndActiveScope() {
+        val resource = TeamResourceView("r", 1, TeamResourceKind.SKILL, "Guide")
+        val project = TeamProjectView("p", resources = listOf(resource))
+        val view = TeamView("team", "Team", standing = TeamStanding.APPROVED, resources = listOf(resource), projects = listOf(project))
+        val stop = TeamStop("paused", atMs = 1)
+        assertTrue(view.canCopy(resource))
+        assertTrue(view.canCopy(resource, "p"))
+        assertFalse(view.copy(stop = stop).canCopy(resource))
+        assertFalse(view.copy(ending = TeamEnding.LEFT).canCopy(resource))
+        assertFalse(view.copy(projects = emptyList()).canCopy(resource, "p"))
+        assertFalse(view.copy(projects = listOf(project.copy(stop = stop))).canCopy(resource, "p"))
+        assertFalse(view.copy(projects = emptyList(), resources = listOf(resource.copy(version = 2))).canCopy(resource))
+        assertFalse(view.copy(projects = listOf(project.copy(resources = emptyList()))).canCopy(resource, "p"))
+    }
+
     @TempDir
     lateinit var folder: File
 
@@ -195,6 +211,20 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `a team waiting to read its members does not defer other teams`() = runTest {
+        settle()
+        val other = world.team("Design", desk)
+        phone.identify(other)
+        other.admit(phone.gear)
+        val limited = "/teams/${team.id}/members"
+        val available = "/teams/${other.id}/members"
+        world.instead = { if (it.endsWith(limited)) TeamWorld.tooMany(90) else null }
+        repeat(2) { phone.app.refresh() }
+        assertEquals(1, world.asked.count { it.endsWith(limited) })
+        assertEquals(2, world.asked.count { it.endsWith(available) })
+    }
+
+    @Test
     fun `a service that was asked enough for now is not out of reach`() = runTest {
         val project = settle()
         val limited = TeamWorld.refusal(429, "rate_limited")
@@ -214,8 +244,13 @@ class TeamDirectoryTest {
             val mark = world.asked.size
             phone.app.refresh()
             assertTrue(wasAsked(), part)
-            // It is left alone until the next time.
-            assertTrue(part in world.asked.last(), part)
+            // Only the request list is independent of the rest of the reading.
+            if (part == "/devices/requests") {
+                assertEquals(1, world.asked.drop(mark).count { part in it })
+                assertTrue(world.asked.drop(mark).any { it.endsWith("/projects/${project.id}/resources") })
+            } else {
+                assertTrue(part in world.asked.last(), part)
+            }
             assertTrue(world.asked.size > mark, part)
             assertEquals(TeamReach.ANSWERED, state.reach, part)
             assertEquals(read, view, part)
@@ -1393,6 +1428,17 @@ class TeamDirectoryTest {
         assertFalse(viewOf(project).lacksTexts)
         assertNull(viewOf(project).stop)
         assertTrue(world.alarms.isEmpty())
+
+        val odd = team.ask(Gear(tang))
+        team.requests.getValue(odd).record.signature[0]++
+        phone.app.refresh()
+        assertEquals(2, view.rejected)
+        world.instead = { if (it.endsWith("/devices/requests")) TeamWorld.tooMany(90) else null }
+        repeat(2) {
+            phone.app.refresh()
+            // Retain the rejected request, count the project text only once per reading.
+            assertEquals(2, view.rejected)
+        }
     }
 
     @Test
@@ -1925,6 +1971,7 @@ class TeamDirectoryTest {
             well.copy(stop = TeamStop("chain_conflict", atMs = 0)),
             well.copy(ending = TeamEnding.REVOKED),
             well.copy(isRestoring = true),
+            well.copy(updateRequired = true),
         )
         assertTrue(held.none { it.canSign || it.devicesToApprove(nowMs = 9).isNotEmpty() })
     }

@@ -1,7 +1,7 @@
 // Signing in to a company server through the browser: what it is asked, what stays on the
 // computer, and that a sign-in the user cancelled never becomes one.
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { inspect } from 'node:util'
@@ -63,7 +63,7 @@ let told: FailedSignIn[]
 let transportWaits: (number | undefined)[]
 let logged: string[]
 
-async function start(): Promise<void> {
+async function start(onRelayPolicyChanged?: () => void): Promise<void> {
   const log = (message: string, data?: unknown): void => {
     logged.push(`${message} ${inspect(data)}`)
   }
@@ -81,6 +81,7 @@ async function start(): Promise<void> {
     cipher: keychain.cipher,
     deviceInfo: async () => ({ name: 'Studio', os: 'macOS 27', arch: 'arm64', version: '1.4.0' }),
     changed: () => {},
+    onRelayPolicyChanged,
     signInFailed: (failed) => {
       told.push(failed)
     },
@@ -91,7 +92,7 @@ async function start(): Promise<void> {
       transportWaits.push(options?.timeoutMs)
       return ([moved, other].find((known) => known.origin === origin) ?? server).fetch
     },
-    createProbedFetch: () => moved.fetch,
+    createProbedFetch: (origin) => (origin === server.origin ? server : moved).fetch,
   })
   await app.flush()
 }
@@ -147,6 +148,141 @@ afterEach(async () => {
 })
 
 describe('signing in to a company server', () => {
+  it('checks an expired server policy on explicit sign-in even after the session is gone', async () => {
+    await writeInstanceRegistry(userDataPath, {
+      version: 1,
+      activeInstanceId: id,
+      instances: [
+        {
+          ...server.saved,
+          lastPolicyVersion: 1,
+          policy: { policyVersion: 1, expiresAt: new Date(Date.now() - 1000).toISOString() },
+        },
+      ],
+    })
+    await start()
+    app.wake()
+    await app.flush()
+    expect(server.to(INFO_PATH)).toHaveLength(0)
+    answerInfo(() => reply(503, {}))
+    expect((await app.signIn(id)).notStarted).toBe('policy-blocked')
+    expect(opened).toHaveLength(0)
+    answerInfo(() =>
+      reply(200, {
+        ...server.saved,
+        schemaVersion: 1,
+        instanceId: id,
+        policy: { policyVersion: 2 },
+      }),
+    )
+    expect((await app.signIn(id)).notStarted).toBeNull()
+    expect(opened).toHaveLength(1)
+    expect(server.to(INFO_PATH)).toHaveLength(2)
+    expect(session().state).toBe('signing-in')
+  })
+
+  it('notifies relay guards only while signed in and on sign-out', async () => {
+    const changed = vi.fn()
+    await start(changed)
+    expect(app.allowedRelayOrigins()).toBeUndefined()
+    expect(app.effectivePolicy()).not.toHaveProperty('allowedRelayOrigins')
+    changed.mockClear()
+    await signIn()
+    expect(app.allowedRelayOrigins()).toEqual([])
+    expect(changed).toHaveBeenCalled()
+    changed.mockClear()
+    await app.signOut(id)
+    expect(app.allowedRelayOrigins()).toBeUndefined()
+    expect(changed).toHaveBeenCalled()
+    await app.switchInstance(OFFICIAL_INSTANCE_ID)
+    expect(app.allowedRelayOrigins()).toBeUndefined()
+    expect(app.effectivePolicy()).not.toHaveProperty('allowedRelayOrigins')
+  })
+
+  it('withdraws a missing relay grant without clearing other saved restrictions', async () => {
+    server.saved.policy = {
+      policyVersion: 2,
+      allowedGitHosts: ['git.corp.example'],
+      allowedRelayOrigins: ['https://relay.corp.example'],
+    }
+    server.saved.lastPolicyVersion = 2
+    await writeInstanceRegistry(userDataPath, {
+      version: 1,
+      activeInstanceId: id,
+      instances: [server.saved],
+    })
+    await start()
+    await signIn()
+    expect(app.allowedRelayOrigins()).toEqual([])
+    expect(app.effectivePolicy().allowedGitHosts).toEqual(['git.corp.example'])
+    expect(app.activeInstance()?.lastPolicyVersion).toBe(2)
+  })
+
+  it('keeps the latest relay list across late discovery replies and restarts', async () => {
+    const relay = 'https://relay.corp.example'
+    const changed = vi.fn()
+    let policy: { policyVersion: number; allowedRelayOrigins?: string[] } | undefined = {
+      policyVersion: 1,
+      allowedRelayOrigins: [relay],
+    }
+    answerInfo(() =>
+      reply(200, {
+        ...server.saved,
+        schemaVersion: 1,
+        instanceId: id,
+        session: { renewal: 'idp' },
+        policy,
+      }),
+    )
+    await start(changed)
+    await signIn()
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    async function delayedReply(newer: NonNullable<typeof policy>) {
+      const waiting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      server.wayBack = ({ path }) => {
+        if (path !== INFO_PATH) return
+        waiting.resolve()
+        return release.promise
+      }
+      const older = app.readReceiptKeys(id)
+      await waiting.promise
+      server.wayBack = null
+      policy = newer
+      await app.readReceiptKeys(id)
+      release.resolve()
+      await older
+    }
+    policy = { policyVersion: 2, allowedRelayOrigins: [relay] }
+    changed.mockClear()
+    await delayedReply({ policyVersion: 3, allowedRelayOrigins: [] })
+    expect(app.allowedRelayOrigins()).toEqual([])
+    expect(changed).toHaveBeenCalled()
+    policy = { policyVersion: 3, allowedRelayOrigins: [relay] }
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([])
+    policy = undefined
+    await delayedReply({ policyVersion: 4, allowedRelayOrigins: [relay] })
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    policy = { policyVersion: 1, allowedRelayOrigins: [] }
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    app.stop()
+    await app.flush()
+    await start()
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    policy = undefined
+    expect((await app.probeServer(server.origin)).ok).toBe(true)
+    expect((await app.trustAndAddServer({ origin: server.origin, instanceId: id })).ok).toBe(true)
+    expect(app.allowedRelayOrigins()).toEqual([])
+    policy = { policyVersion: 5, allowedRelayOrigins: [relay] }
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    policy = { policyVersion: 6 }
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([])
+  })
+
   it('binds a new key to the sign-in, keeps it encrypted and goes on after a restart', async () => {
     await start()
     await signIn()
@@ -210,6 +346,49 @@ describe('signing in to a company server', () => {
     expect(server.to(TOKEN_PATH)[0]!.headers).not.toHaveProperty('yuyu-session-proof')
     expect(session()).toMatchObject({ state: 'signed-in', sessionEndsAt: null })
     await app.flush()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it.each(['read error', 'invalid JSON', 'incomplete metadata'])(
+    'leaves the saved sign-in untouched after a startup %s and renews on the next start',
+    async (fault) => {
+      await leaveSignedIn(server, userDataPath, keychain.cipher)
+      const account = instanceAccountFilePath(userDataPath, server.saved.storageKey)
+      const original = readFileSync(account)
+      const saved = readFileSync(file)
+      if (fault === 'read error') {
+        rmSync(account)
+        mkdirSync(account)
+      } else {
+        writeFileSync(account, fault === 'invalid JSON' ? '{' : '{}')
+      }
+      await start()
+      expect(app.getAccessToken(id)).toBeNull()
+      expect(server.renewals()).toHaveLength(0)
+      app.stop()
+      await app.flush()
+      expect(existsSync(file)).toBe(true)
+      expect(readFileSync(file).equals(saved)).toBe(true)
+
+      if (fault === 'read error') rmSync(account, { recursive: true })
+      writeFileSync(account, original)
+      await start()
+      expect(session().state).toBe('signed-in')
+      expect(server.renewals()).toHaveLength(1)
+    },
+  )
+
+  it.each(['missing', 'different'])('drops a saved sign-in for a %s account', async (reason) => {
+    await leaveSignedIn(server, userDataPath, keychain.cipher)
+    const account = instanceAccountFilePath(userDataPath, server.saved.storageKey)
+    if (reason === 'missing') rmSync(account)
+    else {
+      const meta = JSON.parse(readFileSync(account, 'utf8'))
+      writeFileSync(account, JSON.stringify({ ...meta, accountId: 'account-2' }))
+    }
+    await start()
+    expect(app.getAccessToken(id)).toBeNull()
+    expect(server.renewals()).toHaveLength(0)
     expect(existsSync(file)).toBe(false)
   })
 
@@ -278,10 +457,13 @@ describe('signing in to a company server', () => {
     await start()
     const before = (await app.resolveTeamTransport(id))!
     expect(await app.probeServer(moved.origin)).toMatchObject({ ok: true, existingInstanceId: id })
+    // A discovery refresh at the original address must not invalidate this move.
+    await app.readReceiptKeys(id)
     /** Pages may ask for anything while the new address is being saved. */
     const move = async (): Promise<unknown> => {
       const saved = app.trustAndAddServer({ origin: moved.origin, instanceId: id })
       const [result] = await Promise.allSettled([saved, app.checkSession(id)])
+      if (result.status === 'fulfilled') expect(result.value).toMatchObject({ ok: true })
       return result.status
     }
 

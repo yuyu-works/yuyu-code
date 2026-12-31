@@ -11,6 +11,7 @@ export interface VoiceDraft {
   systemOnce?: boolean;
 }
 
+export type KeepAccountVoice = (owner: string, id: string, before: string, text: string) => Promise<boolean>;
 export type KeepVoice = (original: VoiceDraft, text: string) => void;
 
 export interface VoiceIssue {
@@ -44,7 +45,7 @@ interface VoiceInputPort {
   canCapture(): boolean;
   draft(): VoiceDraft;
   insert(text: string, caret: number): void;
-  interrupted?: KeepVoice;
+  interrupted?(original: VoiceDraft, text: string, owner?: string): void;
   changed(): void;
 }
 
@@ -201,19 +202,23 @@ export class VoiceInputController {
   }
 
   /** Invalidate the recording and its pending send before the draft can trigger a redraw. */
-  private keep(phase: 'idle' | 'failed'): void {
+  private keep(phase: 'idle' | 'failed', owner?: string): void {
     const original = this.original;
     if (!original || !this.active) return;
     const words = this.words + this.preview;
     this.end(phase, true, (): void => {
       if (!words) return;
       const at = this.insertionPoint(original);
-      this.port.interrupted?.(original, original.text.slice(0, at) + words + original.text.slice(at));
+      this.port.interrupted?.(original, original.text.slice(0, at) + words + original.text.slice(at), owner);
     });
   }
 
   cancel(): void {
     if (this.active) this.end('idle');
+  }
+
+  accountChanged(owner: string): void {
+    this.keep('idle', owner);
   }
 
   private insertionPoint(original: VoiceDraft): number {

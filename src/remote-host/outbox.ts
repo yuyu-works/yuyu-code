@@ -1588,6 +1588,7 @@ export function stateKey(value: unknown): string | null {
       const itemId = of('item').id
       if (typeof itemId === 'string') return idKey('agentInbox', itemId)
       if (typeof fields.removedId === 'string') return idKey('agentInbox', fields.removedId)
+      if (Array.isArray(fields.muted)) return 'agentInbox:muted'
       return null
     }
     case 'reminder.changed':

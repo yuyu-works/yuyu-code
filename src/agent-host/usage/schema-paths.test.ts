@@ -1,5 +1,4 @@
-// A usage database comes at version 8 or 9 from this app's releases, or at 9 or 10 from Kettu's,
-// whose upgrades 9 and 10 are this app's 10 and 11: each is brought to the current version.
+// Upgrade paths from both lineages, including the two different version 11 layouts.
 
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
@@ -34,13 +33,18 @@ const GAPS = `
   DROP TABLE kin;
   DROP TABLE unsettled;`
 
+/** What Kettu's upgrade 11, this app's 12, adds. */
+const UNKNOWN = `
+  ALTER TABLE usage DROP COLUMN usage_unknown;
+  ALTER TABLE buckets DROP COLUMN unknown_requests;`
+
 /** What Kettu's upgrade 10, this app's 11, adds. */
 const MODEL_TURNS = `
   ALTER TABLE usage DROP COLUMN model_turn;
   ALTER TABLE buckets DROP COLUMN model_turns;`
 
 /** What this app's upgrade 9 adds, which Kettu's files never had. */
-const CURRENCY = `
+const withoutCurrency = (unknown: boolean) => `
   DROP TABLE turn_prices;
   DROP TABLE upkeep;
   DROP INDEX usage_log_sessions;
@@ -63,10 +67,12 @@ const CURRENCY = `
     turns       INTEGER NOT NULL,
     cost        REAL NOT NULL DEFAULT 0,
     model_turns INTEGER NOT NULL DEFAULT 0,
+    ${unknown ? 'unknown_requests INTEGER NOT NULL DEFAULT 0,' : ''}
     PRIMARY KEY (quarter, source, agent_id, model, project, reported)
   ) STRICT, WITHOUT ROWID;
   INSERT INTO kettu_buckets SELECT quarter, source, agent_id, model, project, reported, rows,
     input, output, reasoning, cache_read, cache_write, cache_write_1h, turns, cost, model_turns
+    ${unknown ? ', unknown_requests' : ''}
   FROM buckets;
   DROP TABLE buckets;
   ALTER TABLE kettu_buckets RENAME TO buckets;`
@@ -187,11 +193,42 @@ function structure(of: string) {
 }
 
 describe('the upgrades from the files of other versions', () => {
+  it("keeps Kettu's v11 unknown requests when copying the tables to add currency", () => {
+    const rows = recordRows({
+      sessionId: 's',
+      acpSessionId: 'acp',
+      agentId: 'claude-code',
+      project: '/work',
+      turnEntryId: 'e:unknown',
+      at,
+      startedAt: at - 60_000,
+      tokens: null,
+      models: [OPUS],
+      model: null,
+    })
+    open().write(rows.map((row) => ({ ...row, usageUnknown: true })))
+    const before = figures()
+    expect(before.totals[0]).toMatchObject({ unknownRequests: 1, requests: 0 })
+    close()
+    setVersion(11, withoutCurrency(true))
+    open()
+    expect(figures()).toEqual(before)
+    close()
+    const raw = new DatabaseSync(file)
+    try {
+      expect(raw.prepare('SELECT usage_unknown FROM usage').get()?.usage_unknown).toBe(1)
+    } finally {
+      raw.close()
+    }
+  })
+
   for (const [name, change, version, priced, upkeep] of [
-    ["this app's version 8", CURRENCY + MODEL_TURNS + GAPS, 8, false, true],
-    ["this app's version 9", GAPS + MODEL_TURNS, 9, true, false],
-    ["Kettu's version 9", CURRENCY + MODEL_TURNS, 9, false, true],
-    ["Kettu's version 10", CURRENCY, 10, false, true],
+    ["this app's version 8", UNKNOWN + withoutCurrency(false) + MODEL_TURNS + GAPS, 8, false, true],
+    ["this app's version 9", UNKNOWN + GAPS + MODEL_TURNS, 9, true, false],
+    ["Kettu's version 9", UNKNOWN + withoutCurrency(false) + MODEL_TURNS, 9, false, true],
+    ["Kettu's version 10", UNKNOWN + withoutCurrency(false), 10, false, true],
+    ["this app's version 11", UNKNOWN, 11, true, false],
+    ["Kettu's version 11", withoutCurrency(true), 11, false, true],
   ] as const) {
     it(`bring ${name} to the current one with every figure as it was`, () => {
       const before = older(change, version, priced)

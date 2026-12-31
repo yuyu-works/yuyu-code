@@ -266,6 +266,10 @@ describe("what Claude Code's messages leave out", () => {
     await scan(['codex'])
     await scan(['codex'])
     expect(await counted('codex')).toBe(10 + 30)
+    // One asked in a fork is recorded under the session it was made of, which has a log.
+    await ask({ op: 'write', rows: recordHidden('codex', used, 's', T0) })
+    await scan(['codex'])
+    expect(await counted('codex')).toBe(10 + 30 + 30)
   })
 
   it('counts a small request once when the agent has a log of it, whichever comes first', async () => {

@@ -18,6 +18,7 @@ import type { ThemesState } from './themes'
 
 /** What a window needs to go on where another one is. */
 export interface ScreenHandover {
+  requestId?: string
   hostId: string
   hostName: string
   platform?: Platform
@@ -25,10 +26,34 @@ export interface ScreenHandover {
   quality: RemoteDesktopQuality
   /** How the computer was reached, to say until the new connection knows. */
   routeKind: RemoteDesktopRouteKind | null
+  /** Wait until the connection is live or needs an answer from the user. */
+  deferShow?: boolean
+}
+
+/** Failure reported by a screen window before its connection became live. */
+export interface ScreenWindowError {
+  code: string
+  message: string
+  officialRelayRestricted?: boolean
+  p2pReason?: string
+}
+
+export interface ScreenWindowFailure {
+  hostId: string
+  requestId?: string
+  error: ScreenWindowError
+}
+
+/** In-memory last rendered frame passed back when a screen window closes or hands back. */
+export interface ScreenWindowLastFrame {
+  requestId?: string
+  hostId: string
+  dataUrl: string
 }
 
 /** One open window, as the main window hears of it. */
 export interface ScreenWindowState {
+  requestId?: string
   hostId: string
   hostName: string
   /** Whether it has connected, so the main window lets go of the computer. */
@@ -44,12 +69,14 @@ export interface ScreenWindowsPart {
 export interface ScreenWindowsApi {
   list(): Promise<ScreenWindowState[]>
   onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
+  onOpenFailed(listener: (event: ScreenWindowFailure) => void): () => void
+  onLastFrame(listener: (frame: ScreenWindowLastFrame) => void): () => void
   /** Opens a window for the computer, or shows the one it has. */
   open(handover: ScreenHandover): void
   focus(hostId: string): void
   /** Has the window hand its screen back, which comes as a `show-screen` command. */
   askBack(hostId: string): void
-  close(hostId: string): void
+  close(hostId: string, requestId?: string): void
 }
 
 /** Their part of the calls a page makes to main. */
@@ -67,6 +94,8 @@ export interface ScreenWindowInvokes {
 /** Their part of what main tells a page. */
 export interface ScreenWindowEvents {
   'screen-windows:changed': ScreenWindowState[]
+  'screen-window:open-failed': ScreenWindowFailure
+  'screen-window:last-frame': ScreenWindowLastFrame
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
   'remote-desktop:system-key': { id: number; event: SystemKeyEvent }
@@ -78,9 +107,12 @@ export interface ScreenWindowSends {
   'screen-window:open': [handover: ScreenHandover]
   'screen-window:focus': [hostId: string]
   'screen-window:ask-back': [hostId: string]
-  'screen-window:close': [hostId: string]
+  'screen-window:close': [hostId: string, requestId?: string]
   /** From such a window's own page. */
+  'screen-window:needs-consent': []
   'screen-window:taken': []
+  'screen-window:failed': [error: ScreenWindowError]
+  'screen-window:last-frame': [dataUrl: string]
   'screen-window:give-back': [handover: ScreenHandover]
   'screen-window:close-own': []
 }
@@ -106,6 +138,10 @@ export interface ScreenWindowApi {
     target(): Promise<ScreenHandover | null>
     /** Says that the window is connected. */
     taken(): void
+    /** Reports that connecting failed before the window took over. */
+    failed(error: ScreenWindowError): void
+    /** Sends the last decoded thumbnail in memory so the hub card keeps showing it. */
+    saveLastFrame(dataUrl: string): void
     /** Goes on in the main window, which closes this one once it is connected. */
     giveBack(handover: ScreenHandover): void
     /** The main window asks for the screen. */
@@ -116,6 +152,10 @@ export interface ScreenWindowApi {
 
 const NAME_LIMIT = 200
 const HOST_ID_LIMIT = 128
+const ERROR_CODE_LIMIT = 64
+const ERROR_MESSAGE_LIMIT = 512
+const LAST_FRAME_PREFIX = 'data:image/jpeg;base64,'
+const LAST_FRAME_MAX_LENGTH = 350_000
 const ROUTE_KINDS: ReadonlySet<string> = new Set<RemoteDesktopRouteKind>([
   'lan-direct',
   'direct',
@@ -137,12 +177,18 @@ export function screenHostId(value: unknown): string | null {
 /** What a page sent to hand a screen over, or null when it does not hold together. */
 export function parseScreenHandover(value: unknown): ScreenHandover | null {
   if (typeof value !== 'object' || value === null) return null
-  const { hostId, hostName, platform, mode, quality, routeKind } = value as Record<string, unknown>
+  const { hostId, hostName, platform, mode, quality, routeKind, deferShow } = value as Record<
+    string,
+    unknown
+  >
+  const requestId = (value as ScreenHandover).requestId
+  if (requestId !== undefined && !screenHostId(requestId)) return null
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
   if (!isRemoteDesktopMode(mode) || !isRemoteDesktopQuality(quality)) return null
   return {
     hostId: id,
+    ...(requestId ? { requestId } : {}),
     hostName: hostName.slice(0, NAME_LIMIT),
     ...(platform === 'darwin' || platform === 'win32' || platform === 'linux' ? { platform } : {}),
     mode,
@@ -151,5 +197,32 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
       typeof routeKind === 'string' && ROUTE_KINDS.has(routeKind)
         ? (routeKind as RemoteDesktopRouteKind)
         : null,
+    ...(deferShow === true ? { deferShow: true } : {}),
   }
+}
+
+/** Validates an error reported by a screen window before its stream goes live. */
+export function parseScreenWindowError(value: unknown): ScreenWindowError | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { code, message, officialRelayRestricted, p2pReason } = value as Record<string, unknown>
+  if (typeof code !== 'string' || typeof message !== 'string') return null
+  const trimmedCode = code.trim().slice(0, ERROR_CODE_LIMIT)
+  const trimmedMessage = message.trim().slice(0, ERROR_MESSAGE_LIMIT)
+  if (!trimmedCode || !trimmedMessage) return null
+  return {
+    code: trimmedCode,
+    message: trimmedMessage,
+    ...(officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
+    ...(typeof p2pReason === 'string' && p2pReason.trim()
+      ? { p2pReason: p2pReason.trim().slice(0, ERROR_CODE_LIMIT) }
+      : {}),
+  }
+}
+
+/** Validates a JPEG data URL thumbnail sent from a screen window (in-memory only). */
+export function parseScreenLastFrameDataUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  if (!value.startsWith(LAST_FRAME_PREFIX) || value.length > LAST_FRAME_MAX_LENGTH) return null
+  if (value.length === LAST_FRAME_PREFIX.length) return null
+  return value
 }

@@ -226,6 +226,7 @@ export struct SwarmHeaderChip {
     }
     .id('swarm-header-chip')
     .height(28)
+    .responseRegion({ x: 0, y: -10, width: '100%', height: 48 })
     .padding({ left: 10, right: 10 })
     .borderRadius(999)
     .alignItems(VerticalAlign.Center)
@@ -300,6 +301,9 @@ export struct SwarmThreadApprovalRows {
               .borderRadius(7)
               .backgroundColor(this.palette.app)
               .border({ width: 0.75, color: this.palette.line })
+              .constraintSize({ minWidth: 48 })
+              .responseRegion({ x: 0, y: -10, width: '100%', height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick((): void => this.onOpenApproval(approval));
           }
           .id(`swarm-thread-approval-${swarmApprovalId(approval)}`)

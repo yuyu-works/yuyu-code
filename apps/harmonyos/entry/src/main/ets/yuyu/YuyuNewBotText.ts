@@ -108,3 +108,9 @@ export function botCreationUnknown(language: string, botName: string, home: stri
     ? `无法确认「${bot}」是否已创建。请先查看「${computer}」上的 Bot 列表，以免重复创建。`
     : `“${bot}” may already exist. Check the Bot list on “${computer}” before creating it again.`;
 }
+
+export function botHandleCannotBeClearedText(language: string): string {
+  return isZh(language)
+    ? '代号不能清空，保存不会移除已有代号。'
+    : 'Handle cannot be cleared; saving keeps the existing handle.';
+}

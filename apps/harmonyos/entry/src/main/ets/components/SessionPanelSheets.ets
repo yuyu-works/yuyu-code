@@ -28,6 +28,8 @@ import {
   subagentDisplayTitle,
   browserTabDisplayName,
   browserTabSubtitle,
+  exitCodeFromSummary,
+  hostFailureReason,
   boardAgentRunning,
   boardAgentWaiting,
   SessionBoardWork,
@@ -50,6 +52,7 @@ import { formatCount } from '../state/CountWords';
 import { TurnDots } from './TurnDots';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { boardStatusLabel } from '../yuyu/BoardStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
@@ -319,6 +322,7 @@ export struct SessionPanelSheet {
   }
 
   private async openTaskOutput(task: BackgroundTask): Promise<void> {
+    if (!this.store.boardWork(this.sessionId).live) return;
     const read = ++this.contentRead;
     this.taskOutputTitle = task.title || task.command || task.id;
     this.taskOutputBusy = true;
@@ -416,11 +420,15 @@ export struct SessionPanelSheet {
             Row() {
               BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.closeSubView() });
             }
-            .width(34)
-            .height(34)
+            .width(36)
+            .height(36)
             .justifyContent(FlexAlign.Center)
-            .borderRadius(17)
+            .borderRadius(18)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.back)
             .onClick((): void => this.closeSubView());
           }
           Column({ space: 1 }) {
@@ -445,24 +453,32 @@ export struct SessionPanelSheet {
           if (!this.hasSubView() && this.panel !== 'board' &&
             (this.panel !== 'files' || this.store.hostOnline(this.hostId()))) {
             Row() {
-              YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
+                .accessibilityLevel('no-hide-descendants');
             }
-            .width(34)
-            .height(34)
+            .width(36)
+            .height(36)
             .justifyContent(FlexAlign.Center)
-            .borderRadius(17)
+            .borderRadius(18)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.acctRefresh)
             .onClick((): void => { void this.loadPanel(); });
           }
 
           Row() {
-            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(34)
-          .height(34)
+          .width(36)
+          .height(36)
           .justifyContent(FlexAlign.Center)
-          .borderRadius(17)
+          .borderRadius(18)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.nsClose)
           .onClick((): void => this.onClose());
         }
         .width('100%')
@@ -586,12 +602,13 @@ export struct SessionPanelSheet {
             .placeholderColor(this.palette.faint)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
-            .height(34)
+            .constraintSize({ minHeight: 38 })
+            .padding({ top: 6, bottom: 6 })
             .onChange((val: string): void => { this.fileFilter = val; });
         }
-        .padding({ left: 12, right: 12 })
+        .padding({ left: 12, right: 12, top: 2, bottom: 2 })
         .margin({ left: 16, right: 16, top: 10 })
-        .height(38)
+        .constraintSize({ minHeight: 40 })
         .borderRadius(12)
         .backgroundColor(this.palette.subtle);
 
@@ -913,7 +930,7 @@ export struct SessionPanelSheet {
 
   @Builder
   private BoardBody() {
-    if (this.taskOutputTitle.length > 0) {
+    if (this.taskOutputTitle.length > 0 && this.store.boardWork(this.sessionId).live) {
       Scroll() {
         Column() {
           if (this.taskOutputBusy) {
@@ -1389,8 +1406,15 @@ struct BoardRows {
   private backgroundStatus(task: BackgroundTask): string {
     switch (task.status) {
       case 'running': return this.zh() ? '运行中' : 'Running';
-      case 'completed': return this.zh() ? '已完成' : 'Completed';
-      case 'failed': return this.zh() ? '失败' : 'Failed';
+      case 'completed':
+      case 'failed': {
+        const copy = sessionStrings(this.strings.language);
+        const status = task.status === 'failed' ? copy.failed : (this.zh() ? '已完成' : 'Completed');
+        const code = exitCodeFromSummary(task.summary);
+        const detail = code === undefined ? hostFailureReason(task) :
+          copy.boardExitCode.replace('{code}', String(code));
+        return detail ? status + ' · ' + detail : status;
+      }
       case 'stopped': return this.zh() ? '已停止' : 'Stopped';
       default: return this.zh() ? '状态未知' : 'Unknown status';
     }
@@ -1400,7 +1424,7 @@ struct BoardRows {
     Scroll() {
       Column({ space: 14 }) {
         if (!this.work.live) {
-          Text(this.zh() ? '连接中断，重新连接后会自动刷新看板。' : 'Disconnected. The board will update on reconnect.')
+          Text(boardStatusLabel(this.work.status, this.strings.language, true))
             .fontColor(this.palette.ink3);
         } else if (this.unlisted().length > 0) {
           Text(this.unlisted()).fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2);
@@ -1537,7 +1561,7 @@ struct BoardRows {
                   .fontColor(this.palette.ink)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis });
-                Text(task.summary || this.backgroundStatus(task))
+                Text(this.backgroundStatus(task))
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3)
                   .maxLines(1)

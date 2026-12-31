@@ -4,7 +4,7 @@
 import type { GitStatus } from '@shared/git'
 import type { ToastTone } from '@renderer/components/ui/toast'
 import type { GitOperationRequest } from '@renderer/stores/git'
-import { failureOf, lastLine, type FailureKind } from './sync'
+import { failureOf, lastLine, type FailureKind } from './sync-plan'
 
 /** The action a result's toast carries. */
 export type NextStep =

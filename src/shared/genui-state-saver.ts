@@ -66,6 +66,11 @@ export interface GenUiStateSession {
   beginTerminalAction(): void
   /** Finalizes a `submit` or `dismiss` attempt; locks out trailing saves permanently on success. */
   endTerminalAction(succeeded: boolean): void
+  /**
+   * Subscribes to draft state updates made by other handles or remote reconciliation on this card.
+   * Never notifies the handle that triggered the update. Returns an unsubscribe function.
+   */
+  subscribe(listener: (state: GenUiState) => void): () => void
   /** Attaches this mounted card instance (safe across React StrictMode double-effects). */
   attach(): void
   /** Detaches this card instance and flushes any scheduled edit when the last instance unmounts. */
@@ -104,6 +109,11 @@ interface UnackedSave {
   json: string
 }
 
+interface StateListenerEntry {
+  source: symbol
+  listener: (state: GenUiState) => void
+}
+
 interface CardRecord {
   key: string
   draftState: GenUiState
@@ -125,6 +135,7 @@ interface CardRecord {
   terminalSettled: boolean
   epoch: number
   attachedCount: number
+  listeners: Set<StateListenerEntry>
   removed: boolean
 }
 
@@ -227,6 +238,15 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     )
   }
 
+  function notifyListeners(card: CardRecord, excludeSource?: symbol): void {
+    if (card.removed || card.listeners.size === 0) return
+    const snapshot = cloneGenUiState(card.draftState)
+    for (const entry of [...card.listeners]) {
+      if (entry.source === excludeSource) continue
+      entry.listener(cloneGenUiState(snapshot))
+    }
+  }
+
   function discardCard(key: string): void {
     const record = cards.get(key)
     if (!record) return
@@ -238,6 +258,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     record.owedSave = false
     record.dirtyKeys.clear()
     record.unackedSaves.length = 0
+    record.listeners.clear()
   }
 
   function evictOverflow(keepKey?: string): void {
@@ -467,8 +488,10 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
 
   function open(options: GenUiStateSessionOptions): GenUiStateSession {
     const delayMs = options.delayMs ?? GENUI_STATE_SAVE_DEBOUNCE_MS
+    const source = Symbol('genui-state-session')
     let saveFn: GenUiSaveHandler | undefined = options.save
     let attached = false
+    let pendingOpenNotify = false
 
     let card = cards.get(options.key)
     const isExisting = card !== undefined
@@ -497,6 +520,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         terminalSettled: terminal,
         epoch: 0,
         attachedCount: 0,
+        listeners: new Set(),
         removed: false,
       }
       cards.set(options.key, card)
@@ -662,6 +686,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         record.pendingSave = null
         record.owedSave = true
       }
+      notifyListeners(record, source)
       return cloneGenUiState(nextState)
     }
 
@@ -675,7 +700,11 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       return commitLocalEdit(cloneGenUiState(nextState), null)
     }
 
-    function syncRemote(remoteState: Readonly<GenUiState>, status: GenUiStatus): GenUiState | null {
+    function syncRemoteInternal(
+      remoteState: Readonly<GenUiState>,
+      status: GenUiStatus,
+      shouldNotify: boolean,
+    ): GenUiState | null {
       if (record.removed) return null
 
       // Never allow a late non-terminal echo to reopen or revert a locally settled card.
@@ -709,6 +738,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         if (remoteJson === prevDraftJson) return null
         record.draftState = cloneGenUiState(nextRemoteState)
         record.draftJson = remoteJson
+        if (shouldNotify) notifyListeners(record, source)
         return cloneGenUiState(record.draftState)
       }
 
@@ -740,7 +770,9 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         record.owedSave = false
         record.draftState = cloneGenUiState(nextRemoteState)
         record.draftJson = remoteJson
-        return remoteJson === prevDraftJson ? null : cloneGenUiState(record.draftState)
+        if (remoteJson === prevDraftJson) return null
+        if (shouldNotify) notifyListeners(record, source)
+        return cloneGenUiState(record.draftState)
       }
 
       // Merge agent patch with active local edits: preserve locally edited keys whose remote value
@@ -800,11 +832,17 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         record.unackedSaves.length = 0
       }
 
-      return mergedJson === prevDraftJson ? null : cloneGenUiState(merged)
+      if (mergedJson === prevDraftJson) return null
+      if (shouldNotify) notifyListeners(record, source)
+      return cloneGenUiState(merged)
+    }
+
+    function syncRemote(remoteState: Readonly<GenUiState>, status: GenUiStatus): GenUiState | null {
+      return syncRemoteInternal(remoteState, status, true)
     }
 
     if (isExisting) {
-      syncRemote(options.initialState, options.status)
+      pendingOpenNotify = syncRemoteInternal(options.initialState, options.status, false) !== null
     }
 
     function beginTerminalAction(): void {
@@ -847,6 +885,15 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       }
     }
 
+    function subscribe(listener: (state: GenUiState) => void): () => void {
+      if (record.removed) return () => {}
+      const entry: StateListenerEntry = { source, listener }
+      record.listeners.add(entry)
+      return () => {
+        record.listeners.delete(entry)
+      }
+    }
+
     function attach(): void {
       if (attached || record.removed) return
       attached = true
@@ -855,6 +902,10 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       }
       record.attachedCount++
       touchRecord(record)
+      if (pendingOpenNotify) {
+        pendingOpenNotify = false
+        notifyListeners(record, source)
+      }
       if (
         record.online &&
         record.owedSave &&
@@ -894,6 +945,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       commitState,
       beginTerminalAction,
       endTerminalAction,
+      subscribe,
       attach,
       dispose,
     }

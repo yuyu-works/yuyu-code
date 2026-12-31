@@ -17,7 +17,6 @@ struct BotJobDrawer: View {
   /// What runs it; nil for what the Bot itself runs on.
   @State private var agent: String?
   @State private var model: String?
-  @State private var worktree = false
   @State private var sending = false
   @State private var failure: String?
   /// The job as it came back when it could not start at once.
@@ -76,15 +75,16 @@ struct BotJobDrawer: View {
                 value: agentName(on: place.target)
               ) { agents(on: place.target) }
               .truncationMode(.head)
-              Toggle(isOn: $worktree) {
-                Label {
-                  BotRowText(Text("In a worktree"), note: Text("On a branch of its own, away from your checkout"))
-                } icon: {
-                  Image(icon: .branch)
-                }
-              }
             } else {
               NoPlace(bot: live, host: host)
+            }
+          } footer: {
+            if place != nil {
+              FormFootnoteMark {
+                Text("Runs at the higher of the chat level and the project’s grant.")
+                  + Text(verbatim: " ")
+                  + Text("In a Git project, its changes go on a branch of their own, away from your checkout.")
+              }
             }
           }
         }
@@ -113,10 +113,6 @@ struct BotJobDrawer: View {
             .frame(maxWidth: .infinity, alignment: .leading)
           Button("Resume") { host.setBotPaused(live.id, paused: false) }.buttonStyle(.primary(.small)).disabled(!online)
         }
-      }
-    case .dailyLimitReached(let limit)?:
-      Section {
-        BotRowText(Text("Today’s limit is reached"), note: Text("\(limit) jobs a day. You can raise it in Limits."))
       }
     case nil:
       if !online { Section { Text("\(host.displayName) is offline.").foregroundStyle(Palette.ink3) } }
@@ -239,7 +235,7 @@ struct BotJobDrawer: View {
       title: BotTargetAuthorization.derivedTaskTitle(title: "", prompt: words), prompt: trimmed,
       agentId: agent,
       // Another agent on its default says so, or it would take over the Bot's own model.
-      model: agent == nil ? nil : .some(model), worktree: worktree)
+      model: agent == nil ? nil : .some(model))
     run { try await host.dispatchBot(job) }
   }
 

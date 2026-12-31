@@ -1,7 +1,7 @@
 // The Routines pages behind the list that app.render.test.tsx opens: each routine, the empty list,
 // the two settings that hold one permission between them, and the keyboard's way through them.
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { RoutineDelivery } from '@shared/routine-delivery'
@@ -25,6 +25,64 @@ function seed(locale: 'en' | 'zh-CN'): void {
 }
 
 afterEach(cleanup)
+
+it.each(['list', 'detail'])(
+  'starts once directly from the %s while the parent waits for child reports',
+  async (page) => {
+    seed('en')
+    const id = 'r-000000000002'
+    const routine = useRoutinesStore.getState().byId[id]!
+    const parent = routine.activeRun!
+    const receipt = Promise.withResolvers<typeof parent>()
+    const calls: { method: string; params: unknown }[] = []
+    const agents = window.kettu.agents
+    const request = (method: string, params: unknown) => {
+      if (method === 'routines.runNow' || method === 'routines.cancelRun') {
+        calls.push({ method, params })
+        return receipt.promise
+      }
+      return new Promise<never>(() => {})
+    }
+    Object.assign(window.kettu, {
+      agents: new Proxy(agents, {
+        get: (target, key) => (key === 'request' ? request : Reflect.get(target, key)),
+      }),
+    })
+    try {
+      act(() => {
+        useRoutinesStore.getState().receive({
+          ...routine,
+          allowSubsessions: true,
+          activeRun: { ...parent, waitingForChildren: true },
+        })
+        if (page === 'list') openRoutines({ toList: true })
+        else openRoutine(id)
+      })
+      render(<Root />)
+      await settle()
+      const selector = page === 'list' ? `[data-routine="${id}"]` : '.k-routine__acts'
+      const controls = within(document.querySelector<HTMLElement>(selector)!)
+      if (page === 'detail') {
+        expect(controls.getByRole('button', { name: 'View running session' })).toBeTruthy()
+        expect(controls.getByRole('button', { name: 'Stop' })).toBeTruthy()
+      }
+      const start = controls.getByRole('button', { name: 'Run now' })
+      fireEvent.click(start)
+      fireEvent.click(start)
+      if (page === 'list') {
+        fireEvent.click(controls.getByRole('button', { name: 'More' }))
+        await settle()
+        expect(screen.getByRole('menuitem', { name: 'View running session' })).toBeTruthy()
+        expect(screen.getByRole('menuitem', { name: 'Stop' })).toBeTruthy()
+      }
+      expect(calls).toEqual([{ method: 'routines.runNow', params: { routineId: id } }])
+      expect(useRoutinesStore.getState().byId[id]?.activeRun?.id).toBe(parent.id)
+    } finally {
+      Object.assign(window.kettu, { agents })
+      await act(async () => receipt.resolve({ ...parent, id: 'next-run', sessionId: null }))
+    }
+  },
+)
 
 describe.each(['en', 'zh-CN'] as const)('Routines mount (%s)', (locale) => {
   it('opens the list, each routine and the empty list without a crash', async () => {

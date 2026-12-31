@@ -1,8 +1,8 @@
 import {
-  compareSemver, formatDiskBytes, formatRecordingElapsed, formatLoadPercent, formatSponsorRouteLabel, hostMemoryPercent, initialAccountState,
+  compareSemver, formatDeviceJoinHosts, formatDiskBytes, formatRecordingElapsed, formatLoadPercent, formatSponsorRouteLabel, hostMemoryPercent, initialAccountState,
   IOS_PARITY_UI, sanitizeOfficialRegionLabel, TEAM_INSTANCES, trackerIsRestarting, trackerIsRestartTimedOut, updateTargetVersion,
 } from '@yuyu/kit';
-import type { AccountComputer, AccountViewState, HostSummary, RichAgentStatus, TeamDeskState } from '@yuyu/kit';
+import type { AccountComputer, AccountViewState, DeviceJoinHost, HostSummary, RichAgentStatus, TeamDeskState } from '@yuyu/kit';
 import { Drawer, DrawerBar } from '../../components/Drawer';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
 import { HostIcon } from '../../components/HostIcon';
@@ -55,6 +55,7 @@ interface Line {
   platform?: string;
   status?: string;
   share?: number;
+  quotaHost?: string;
   recording?: ComputerRecording;
   danger?: boolean;
   checked?: boolean;
@@ -107,7 +108,8 @@ export struct YuyuComputersPage {
   @Prop @Watch('revealChoice') choice: string = '';
   private chips: Scroller = new Scroller();
   @Prop @Watch('endSelection') adding: boolean = false;
-  @Prop advanced: boolean = false;
+  @Prop @Watch('syncDeviceJoinsViewing') advanced: boolean = false;
+  @Prop @Watch('syncDeviceJoinsViewing') pageVisible: boolean = true;
   @Prop showBack: boolean = false;
   @Prop pairingsRead: boolean = false;
   @Prop @Watch('endSelection') actionEpoch: number = 0;
@@ -130,12 +132,14 @@ export struct YuyuComputersPage {
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   private menuHost: string = '';
   private menuLocks: number = 0;
+  private mounted: boolean = false;
 
   onChoose: (id: string) => void = () => {};
   onOpen: (link: ComputersLink) => Promise<void> = async () => {};
   onHost: (id: string, action: ComputerAction) => void = () => {};
   onAdvanced: (id: string) => void = () => {};
   onStopRecording: (target: ComputerRecording) => void = () => {};
+  onQuota: (id: string) => void = () => {};
   onAgent: (id: string, agentId: string) => void = () => {};
   onRequestRemove: (id: string) => void = () => {};
   onReviewPairing: (key: string) => void = () => {};
@@ -143,6 +147,27 @@ export struct YuyuComputersPage {
   onConnectAll: (computers: AccountComputer[], owner: string) => void = () => {};
   onConnectSelected: (keys: string[], scope: string) => void = () => {};
   onTeam: (serverId: string, teamId: string) => boolean = () => false;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.syncDeviceJoinsViewing();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.store.setDeviceJoinsViewing(false);
+  }
+
+  private showingDeviceJoins(): boolean {
+    if (!this.mounted || !IOS_PARITY_UI || !this.pageVisible || this.security.locked || securityLock.isLocked) {
+      return false;
+    }
+    return !(this.advanced && this.view().chosen?.online === true);
+  }
+
+  private syncDeviceJoinsViewing(): void {
+    this.store.setDeviceJoinsViewing(this.showingDeviceJoins());
+  }
 
   private words(): ComputersWords {
     return computersWords(this.strings.language);
@@ -170,6 +195,7 @@ export struct YuyuComputersPage {
     if (host.signal === 'reconnecting') return hostAdminStrings(s.language).reconnecting;
     if (host.connectionReason === 'update_client') return copy.updateClient;
     if (host.connectionReason === 'update_host') return copy.updateHost;
+    if (host.signal === 'unreachable' && host.connectionReason === 'company_relay') return yuyuInstanceCopy(s.language).ownRelayDenied;
     if (host.signal === 'unreachable') return s.hostsCantConnect;
     if (host.signal === 'offline' || host.connection === 'offline') return s.hostsOffline;
     if (host.connection === 'direct') return s.hostsOnline + ' · ' + providersThemesStrings(s.language).localNetworkLabel;
@@ -230,6 +256,7 @@ export struct YuyuComputersPage {
       this.drawerOpen = false;
       this.pulledUp = false;
     }
+    this.syncDeviceJoinsViewing();
   }
 
   private capture(tap?: () => void, locks?: number): () => void {
@@ -472,7 +499,7 @@ export struct YuyuComputersPage {
     const h = hostAdminStrings(s.language);
     const item: Line = { title: '', icon: '', key: target, tap: (): void => {
       if (target === 'download' && !this.instance.policy.allowOfficialWebsiteLinks) return;
-      if ((target === 'servers' || target === 'invite') && !TEAM_INSTANCES) return;
+      if (!TEAM_INSTANCES && (target === 'servers' || (target === 'invite' && !this.teams?.hosted))) return;
       if (target === 'servers' || target === 'invite') this.drawerOpen = false;
       this.onOpen(target);
     } };
@@ -519,10 +546,16 @@ export struct YuyuComputersPage {
       else if (n) line.title = n === 1 ? damaged.oneDamaged : damaged.manyDamaged.replace('%d', String(n));
       cards.push({ lines: [line] });
     }
+    const knownHosts: DeviceJoinHost[] = this.store.hosts.map((host: HostSummary): DeviceJoinHost => ({
+      hostId: host.id,
+      hostName: host.name,
+      platform: host.platform,
+    }));
     for (const join of this.store.deviceJoins) {
       const copy = pairingText(s.language);
+      const hostLabels = formatDeviceJoinHosts(join, knownHosts, s.language);
       cards.push({ lines: [{ title: copy.joined.replace('%t', new Date(join.receivedAt).toLocaleTimeString())
-        .replace('%d', () => join.name).replace('%h', () => join.hosts.join(s.language === 'zh-CN' ? '、' : ', ')),
+        .replace('%d', () => join.name).replace('%h', () => hostLabels.join(s.language === 'zh-CN' ? '、' : ', ')),
         icon: 'shield', note: copy.manage }] });
     }
     const card = this.store.frontPairingRequest;
@@ -637,7 +670,7 @@ export struct YuyuComputersPage {
             this.store.hostClockNow(row.id));
           const signedOut = agent.signIn === 'required' || agent.signIn === 'expired' || agent.credentialExpired;
           const status = agent.enabled === false ? w.off : signedOut ? section.agentNotSignedIn : figure?.text ?? w.missingLimit;
-          lines.push({ title: agent.name, status, share: figure?.share, icon: 'sparkles', key: row.id + '/' + row.generation + '/' + agent.id,
+          lines.push({ title: agent.name, status, share: figure?.share, quotaHost: figure ? row.id : undefined, icon: 'sparkles', key: row.id + '/' + row.generation + '/' + agent.id,
             note: signedOut ? undefined : agent.account?.plan ?? agent.cli?.version,
             tap: (): void => {
               const live = this.view().chosen;
@@ -764,8 +797,9 @@ export struct YuyuComputersPage {
     if (lines.length) cards.push({ title: this.adding ? w.account : s.acctDevicesTitle, lines });
     const own = d.own.map(row => this.discovered(row, true));
     if (this.own.status === 'loading') own.push({ title: sessionStrings(s.language).loading, icon: 'search' });
-    if (this.own.status === 'keyRefused' || this.own.status === 'unsupported' || this.own.status === 'unreachable') {
-      own.push({ icon: 'relay', title: this.own.status === 'keyRefused' ? s.ownDiscKeyRefused :
+    if (this.own.status === 'companyBlocked' || this.own.status === 'keyRefused' || this.own.status === 'unsupported' || this.own.status === 'unreachable') {
+      own.push({ icon: 'relay', title: this.own.status === 'companyBlocked' ? yuyuInstanceCopy(s.language).ownRelayDenied :
+        this.own.status === 'keyRefused' ? s.ownDiscKeyRefused :
         this.own.status === 'unsupported' ? s.ownDiscUnsupported : s.ownDiscUnreachable,
         tap: (): void => void this.onOpen('ownRelay') });
     }
@@ -827,10 +861,10 @@ export struct YuyuComputersPage {
   }
 
   private teamLines(): Line[] {
-    if (!TEAM_INSTANCES) return [];
-    const lines: Line[] = [this.link('servers'), this.link('invite')];
+    if (!TEAM_INSTANCES && !this.teams?.hosted) return [];
+    const lines: Line[] = TEAM_INSTANCES ? [this.link('servers'), this.link('invite')] : [this.link('invite')];
     const servers = this.instance.instances.filter(record => instanceStore.canSelectInstance(record.id));
-    const rows = computerTeams(TEAM_INSTANCES, this.teams, servers,
+    const rows = computerTeams(true, this.teams, servers,
       this.instance.certAlert?.recordId ?? '', this.strings.language);
     for (const team of rows) {
       lines.push({ icon: 'users', title: team.name, note: team.detail, key: team.serverId + '/' + team.teamId,
@@ -843,6 +877,7 @@ export struct YuyuComputersPage {
   }
 
   private revealChoice(): void {
+    this.syncDeviceJoinsViewing();
     if (this.advanced || this.adding || this.hosts().length < 2) return;
     const ui = this.getUIContext();
     const utils = ui.getComponentUtils();
@@ -905,13 +940,22 @@ export struct YuyuComputersPage {
           RecordingDuration({ store: this.store, hostId: item.recording.host, startedAt: item.recording.startedAt,
             ink: this.palette.ink2 });
         }
-        if (item.share !== undefined) {
-          Stack({ alignContent: Alignment.Start }) {
-            Row().height(5).width(40).backgroundColor(this.palette.subtle);
-            Row().height(5).width(40 * item.share).backgroundColor(this.palette.ink2);
-          }.borderRadius(3).clip(true).accessibilityLevel('no-hide-descendants');
-        }
-        if (item.status) {
+        if (item.quotaHost && item.status) {
+          Column({ space: 4 }) {
+            if (item.share !== undefined) {
+              Stack({ alignContent: Alignment.Start }) {
+                Row().height(5).width(40).backgroundColor(this.palette.subtle);
+                Row().height(5).width(40 * item.share).backgroundColor(this.palette.ink2);
+              }.borderRadius(3).clip(true).accessibilityLevel('no-hide-descendants');
+            }
+            Text(item.status).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 }).backgroundColor(this.palette.subtle)
+              .borderRadius(HomeSize.selectedRadius);
+          }.constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
+            .alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+            .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(item.title + ' ' + item.status)
+            .onClick(this.capture((): void => { if (item.quotaHost) this.onQuota(item.quotaHost); }));
+        } else if (item.status) {
           Text(item.status).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 }).backgroundColor(this.palette.subtle)
             .borderRadius(HomeSize.selectedRadius);
@@ -930,7 +974,7 @@ export struct YuyuComputersPage {
       }
     }
     .constraintSize({ minHeight: HomeSize.row }).width('100%').padding({ top: 12, bottom: 12 })
-    .accessibilityGroup(true).accessibilityText([item.title, item.status ?? '', item.note ?? ''].join(' '))
+    .accessibilityGroup(!item.quotaHost).accessibilityText([item.title, item.status ?? '', item.note ?? ''].join(' '))
     .accessibilityRole(item.tap ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.TEXT)
     .enabled(!item.disabled).opacity(item.disabled ? HomeSize.dimmed : 1)
     .onClick(this.capture(item.tap));
@@ -991,24 +1035,15 @@ export struct YuyuComputersPage {
         YuyuIcon({ icon: 'apps', iconSize: 17, tint: this.palette.ink2 })
           .accessibilityLevel('no-hide-descendants');
       }
-      if (status && this.store.textSizeIndex > 2) {
-        Column({ space: 2 }) {
-          Text(title).fontSize(this.fontPoints(TypeSize.detail)).fontColor(this.palette.ink)
-            .fontWeight(FontWeight.Medium).wordBreak(WordBreak.BREAK_WORD);
-          Text(status).fontSize(this.fontPoints(TypeSize.small)).fontColor(this.palette.ink2)
-            .wordBreak(WordBreak.BREAK_WORD);
-        }.alignItems(HorizontalAlign.Start).flexShrink(1);
-      } else {
-        Text(title).fontSize(this.fontPoints(TypeSize.detail)).fontColor(this.palette.ink)
-          .fontWeight(FontWeight.Medium).wordBreak(WordBreak.BREAK_WORD).flexShrink(1);
-        if (status) {
-          Text(status).fontSize(this.fontPoints(TypeSize.small)).fontColor(this.palette.ink2)
-            .constraintSize({ maxWidth: '48%' }).wordBreak(WordBreak.BREAK_WORD);
-        }
+      Text(title).fontSize(this.fontPoints(TypeSize.detail)).fontColor(this.palette.ink)
+        .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      if (status) {
+        Text(status).fontSize(this.fontPoints(TypeSize.small)).fontColor(this.palette.ink2)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }
     }
     .id('computer-chip-' + id).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-    .constraintSize({ minHeight: BarSize.button, maxWidth: this.headingWidth > 0 ? this.headingWidth : undefined })
+    .constraintSize({ minHeight: BarSize.button })
     .backgroundColor(this.palette.card)
     .border({ width: this.selected() === id ? 1.5 : 0.5, color: this.selected() === id ? this.palette.control : this.palette.line })
     .borderRadius(HomeSize.selectedRadius).accessibilityGroup(true).accessibilityText(title + ' ' + status)
@@ -1041,7 +1076,7 @@ export struct YuyuComputersPage {
       textContent: this.title(), fontSize: `${this.fontPoints(TypeSize.navTitle)}fp`,
       fontWeight: FontWeight.Bold, maxLines: 1,
     });
-    const leading = TEAM_INSTANCES ? BarSize.drawerButton + BarSize.gap : 0;
+    const leading = (TEAM_INSTANCES || this.teams?.hosted) ? BarSize.drawerButton + BarSize.gap : 0;
     return Math.ceil(ui.px2vp(Number(size.width))) + leading + BarSize.gap + this.actionsWidth > this.headingWidth;
   }
 
@@ -1066,7 +1101,7 @@ export struct YuyuComputersPage {
       if (this.adding || this.showBack) {
         GlassButton({ icon: 'back', label: this.strings.back, palette: this.palette, isDark: this.isDark,
           onTap: (): void => void this.onOpen('back') });
-      } else if (TEAM_INSTANCES) {
+      } else if (TEAM_INSTANCES || this.teams?.hosted) {
         GlassButton({ icon: 'users', label: yuyuInstanceCopy(this.strings.language).teamsGroupTitle,
           palette: this.palette, isDark: this.isDark, onTap: (): void => {
             if (this.security.locked || securityLock.isLocked) return;
@@ -1117,7 +1152,7 @@ export struct YuyuComputersPage {
             this.Chip(host.id, host.name, host.platform, this.route(host));
           }, (host: HostSummary): string => JSON.stringify([host.id, host.name, host.platform, this.route(host)]));
         }
-      }.id('computer-chips').width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      }.id('computer-chips').width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
       .onSizeChange((): void => this.revealChoice());
     }
   }
@@ -1169,10 +1204,10 @@ export struct YuyuComputersPage {
           isDark: this.isDark, onTap: (): void => void this.onOpen('refresh') });
       }
       .constraintSize({ maxWidth: 760 }).width('100%').alignItems(HorizontalAlign.Start)
-      .padding({ left: BarSize.edge, right: BarSize.edge, bottom: BarSize.edge,
+      .padding({ left: BarSize.edge, right: BarSize.edge, bottom: BarSize.edge + this.bottomInset,
         top: this.showBack || this.advanced || this.adding ? BarSize.edge : 0 });
     }
-    .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+    .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
     .accessibilityLevel(this.drawerOpen || this.menuOpen ? 'no-hide-descendants' : 'auto');
   }
 
@@ -1193,7 +1228,7 @@ export struct YuyuComputersPage {
         } else {
           this.ComputerList();
         }
-        if (TEAM_INSTANCES) {
+        if (TEAM_INSTANCES || this.teams?.hosted) {
           Drawer({ open: this.drawerOpen, side: 'left', palette: this.palette, isDark: this.isDark,
             closeLabel: partsWords(this.strings.language).closeDrawer, reduceMotion: this.store.reduceMotion,
             pulledUp: $pulledUp, onPutAway: (): void => { this.drawerOpen = false; },
@@ -1205,7 +1240,7 @@ export struct YuyuComputersPage {
           onClose: (): void => { this.menuOpen = false; } });
       }
       .id('computers-stage').width('100%').height('100%').backgroundColor(this.palette.desk)
-      .padding({ top: this.topInset, bottom: this.bottomInset }).onSizeChange((): void => { this.menuOpen = false; });
+      .padding({ top: this.topInset }).onSizeChange((): void => { this.menuOpen = false; });
     }
   }
 }

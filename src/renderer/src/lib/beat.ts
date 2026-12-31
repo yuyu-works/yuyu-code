@@ -3,7 +3,7 @@
 // Pauses completely while the page/window is hidden so hidden windows execute zero DOMTimer/rAF ticks.
 
 import { flushSync } from 'react-dom'
-import { isPageHidden, subscribePageVisibility } from './page-visibility'
+import { isPageHidden, subscribePageVisibility } from './page-hidden'
 
 /** About 16.7 frames a second, and a divisor of the turn dots' loops. */
 export const BEAT_MS = 60

@@ -179,6 +179,8 @@ function sameAttempt(a: CommentAttempt, b: CommentAttempt): boolean {
  */
 export function CommentDraft({
   artifactId,
+  initialText,
+  onTextChange,
   anchor,
   at,
   liveAnchor = null,
@@ -187,12 +189,17 @@ export function CommentDraft({
   sends = false,
   canSave = true,
   disabledReason = null,
+  note = null,
   waiting = null,
   onCancel,
   onSave,
   onSaved,
 }: {
   artifactId?: string
+  /** Optional restored draft text that overrides any artifact-level stash on mount. */
+  initialText?: string
+  /** Called whenever the draft text changes (typing, clearing, or settling a save). */
+  onTextChange?: (text: string) => void
   anchor: CommentAnchor
   /** What it is beside; null for the middle of the content area. */
   at: Box | null
@@ -208,6 +215,8 @@ export function CommentDraft({
   canSave?: boolean
   /** Explanation shown above the actions when submitting is disabled. */
   disabledReason?: string | null
+  /** Supplemental note shown inside the box (e.g. older-host whole-page fallback). */
+  note?: string | null
   /** Said while the computer is away: the comment is saved once it is back. */
   waiting?: string | null
   onCancel: () => void
@@ -217,7 +226,7 @@ export function CommentDraft({
 }) {
   const { t } = useTranslation('artifacts')
   const [draft, setDraft] = useState<CommentDraftState>(() => {
-    const stashed = artifactId ? getStashedDraft(artifactId) : ''
+    const stashed = initialText ?? (artifactId ? getStashedDraft(artifactId) : '')
     const base = createCommentDraftState()
     return stashed ? editCommentDraft(base, stashed) : base
   })
@@ -240,9 +249,11 @@ export function CommentDraft({
     el.focus()
     if (el.value) el.select()
   }, [])
+  const onTextChangeRef = useRef(onTextChange)
   const updateDraft = (next: CommentDraftState) => {
     draftRef.current = next
     setDraft(next)
+    onTextChangeRef.current?.(next.text)
   }
   const busy = draft.inFlight !== null
   const saveBlocked = !canSave || Boolean(disabledReason)
@@ -288,6 +299,7 @@ export function CommentDraft({
   useLayoutEffect(() => {
     saveRef.current = save
     onCancelRef.current = onCancel
+    onTextChangeRef.current = onTextChange
   })
 
   // Pressing outside with text saves it automatically (continuous writing without losing words).
@@ -382,6 +394,11 @@ export function CommentDraft({
             </p>
           )}
           {!disabledReason && waiting && !draft.error && <p className="k-vt-waiting">{waiting}</p>}
+          {note && (
+            <p role="status" className="k-vt-waiting">
+              {note}
+            </p>
+          )}
           <span className="k-vt-pop__foot">
             <Button variant="ghost" size="sm" onClick={cancelAndStash}>
               {t('comments.cancel')}

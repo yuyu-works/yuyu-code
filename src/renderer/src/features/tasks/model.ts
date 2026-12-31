@@ -6,6 +6,8 @@ import {
   showsFailure,
   type SessionSummary,
 } from '@shared/agent-host'
+import { shownModelParts, type ModelLine } from '@shared/model-line'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import type { ModelProvider } from '@shared/providers'
 import type { TokenUnit } from '@shared/settings'
 import { taskNeedKey } from '@shared/task-workbench'
@@ -28,6 +30,7 @@ import {
 } from '@shared/workflow'
 import type { ReviewReason } from '@shared/message-templates'
 import type { AgentId } from '@shared/thread'
+import { lineOrigin } from '@renderer/features/agents/model-origins'
 import { resolveProviderChoiceLabel } from '@renderer/features/session/new-session/start-options'
 import { pickNames, type PickNames } from '@renderer/features/session/new-session/workflow-picks'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
@@ -41,7 +44,6 @@ import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { useShallow } from 'zustand/react/shallow'
 import { resolveStepSession } from './step-session'
 import { stepAt } from './current-step'
 
@@ -166,7 +168,10 @@ export function progressText(task: TaskSummary): string | null {
 export function useModelText(hostId: string | null, pick: StepPick | null): PickNames {
   const { providers } = useHostModelProviders(hostId)
   const levelName = useLevelName()
-  const text = useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
+  // pickNames constructs an origin object. Only subscribe to the stable options
+  // entry so successive reads of the same store snapshot stay referentially equal.
+  const entry = useAgentOptionsStore((s) => (pick ? optionsOn(s, hostId)[pick.agentId] : undefined))
+  const text = pick ? pickNames(entry, pick, providers) : NO_MODEL
   return { ...text, effort: pick?.effort ? levelName(pick.effort, text.effort) : null }
 }
 
@@ -187,13 +192,15 @@ export function modelTextOf(
 
 const NO_MODEL: PickNames = { model: null, origin: null, effort: null }
 
-/** "Claude Code · Sonnet 5.5 · Medium", as far as each is known. */
+/** "Claude Code · Sonnet 5.5 · Medium", as the user arranged the model, as far as each is known. */
 export function pickLine(
+  line: ModelLine,
   pick: StepPick,
   hostId: string | null,
-  text: { model: string | null; origin?: string | null; effort: string | null },
+  text: { model: string | null; origin?: ModelOrigin | null; effort: string | null },
 ): string {
-  return [agentName(pick.agentId, hostId), text.origin, text.model, text.effort]
+  const known = { model: text.model, effort: text.effort, source: lineOrigin(line, text.origin) }
+  return [agentName(pick.agentId, hostId), ...shownModelParts(line).map((part) => known[part])]
     .filter(Boolean)
     .join(t('separator'))
 }

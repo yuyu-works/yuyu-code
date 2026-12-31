@@ -217,7 +217,7 @@ final class FakeAccountService: Sendable {
       let part = rest[..<end.lowerBound]
       guard let split = part.range(of: Data("\r\n\r\n".utf8)) else { continue }
       let head = String(decoding: part[..<split.lowerBound], as: UTF8.self)
-      guard let name = head.firstMatch(of: /name="([^"]+)"/)?.1 else { continue }
+      guard let name = head.firstMatch(of: #/name="([^"]+)"/#)?.1 else { continue }
       parts[String(name)] = Data(part[split.upperBound...].dropLast(2))
     }
     return parts
@@ -294,6 +294,14 @@ struct AccountSetup {
       pause: { await later.pause($0) }, log: { later.log($0) })
     _ = await account.signIn { [service] url in service.approve(url) }
     return account
+  }
+
+  /// A different profile ends the official sign-in. The new account must sign in for itself.
+  func changeProfile(to id: String, on account: YuyuAccount) async throws {
+    service.state.withLock { $0.id = id }
+    try #require(await account.check() == .signedOut(reason: .invalid, failure: nil))
+    let replacement = await account.signIn { [service] url in service.approve(url) }
+    try #require(replacement.account?.profile.id == id)
   }
 
   func refreshToken() throws -> String {
@@ -552,6 +560,13 @@ private final class LockedSecrets: SecretStore {
 }
 
 @Suite struct AccountSignIns {
+  @Test func teamPageUsesTheAppLanguage() {
+    let setup = AccountSetup()
+    let path = "/account/teams/"
+    #expect(setup.account().page(path).absoluteString == "https://www.kettu.test/en/account/teams/")
+    #expect(setup.service.service.page(path, language: "zh-CN").absoluteString == "https://www.kettu.test/account/teams/")
+  }
+
   /// The website may still be an older one, which does not say that it is the one that answered.
   @Test(arguments: ["", "&iss=https%3A%2F%2Fwww.kettu.test"])
   func opensTheWebsitesSignInWithPKCEAndKeepsTheSignIn(server: String) async throws {
@@ -686,6 +701,30 @@ private final class LockedSecrets: SecretStore {
     #expect(status.account?.profile.name == nil)
     #expect(status.account?.profile.displayName == "ada@example.com")
     #expect(await setup.account().status.account?.profile.name == nil)
+  }
+
+  @Test func aDifferentProfileIDEndsTheSignInBeforePublishingTheChange() async throws {
+    let setup = AccountSetup()
+    let account = await setup.signedIn()
+    let owner = account.pairingAccount
+    var statuses = account.statuses().makeAsyncIterator()
+    try #require(await statuses.next()?.account?.profile.id == "account-a")
+    let now = Date()
+    let grant = RelayToken(token: "kr1.first", expiresAt: now + 3600)
+    let main = "https://relay.example"
+    owner.grants.accept(grant, main: main, now: now, revision: owner.grants.revision)
+    try await waitFor { !owner.grants.restoring }
+    try #require(try setup.secrets.read(account: "kettu-account.relay-v1") != nil)
+
+    setup.service.state.withLock { $0.id = "account-b" }
+    let ended = AccountStatus.signedOut(reason: .invalid, failure: nil)
+    #expect(await account.check() == ended)
+    #expect(await statuses.next() == ended)
+    #expect(!owner.isCurrent)
+    #expect(owner.grants.current(main: main, now: now) == nil)
+    #expect(try setup.secrets.read(account: "kettu-account.relay-v1") == nil)
+    #expect(try setup.secrets.read(account: "kettu-account") == nil)
+    #expect(await setup.account().status == .signedOut)
   }
 
   @Test(arguments: ["account_disabled", "invalid_token"])

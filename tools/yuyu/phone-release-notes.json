@@ -1,0 +1,280 @@
+{
+  "android": [
+    {
+      "version": "0.2.19",
+      "date": "2027-01-01",
+      "en": [
+        "The new Overview shows what’s running and what needs your attention across all your computers",
+        "You’ll find Routines in the Library now",
+        "You can join a team on your phone, see shared skills and prompts, and approve new devices",
+        "Only the number font changes in Usage statistics. Plan quota shows a ring card per account, low quotas first",
+        "Every model provider now shows its own logo when you add one",
+        "You can send comments on an artifact straight back to the session or Bot that made it"
+      ],
+      "zh": [
+        "新版总览把各台电脑上正在跑的任务和等你处理的事放在了一起",
+        "定时任务搬到了「资料库」",
+        "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
+        "用量统计只换了数字字体。套餐额度每个账号一张圆环卡片，快用完的默认排前面",
+        "添加模型服务商时，每家都显示自己的图标和中文名",
+        "给产物写完评论，可以直接发回原会话或 Bot 对话"
+      ]
+    },
+    {
+      "version": "0.2.18",
+      "date": "2026-12-31",
+      "en": [
+        "Skills you install from the Marketplace now really stay installed",
+        "Routines have new card pages, with what needs you at the top",
+        "Pin sessions, workflows, projects and Bots to the top (the computer needs 0.2.18)",
+        "Replies can draw charts, tables, checklists and forms",
+        "Usage opens with the last figures and updates as each computer answers",
+        "You get an alert before a subscription ends (the computer needs 0.2.18)",
+        "Background tasks and sub-agents still running show above the message box",
+        "Charts open natively, and you can pinch to zoom",
+        "Dictated words stay in their conversation when you switch or lose the connection",
+        "A notification’s buttons answer only the request they name"
+      ],
+      "zh": [
+        "从市场装的技能，装完真的会留下来了",
+        "定时任务换成新的卡片页，要你处理的排在最前",
+        "会话、工作流、项目和 Bot 可以置顶（电脑要 0.2.18）",
+        "回复里能直接画出图表、表格、清单和表单",
+        "用量页一打开就显示上次读到的数，每台电脑读完就更新",
+        "订阅快到期会提醒（电脑要 0.2.18）",
+        "输入框上方会显示还在跑的后台任务和子智能体",
+        "图表用原生方式打开，可以双指缩放",
+        "语音输入时切换对话或断线，认出来的字会留在原来的对话里",
+        "通知上的按钮只回答它写着的那一条"
+      ]
+    },
+    {
+      "version": "0.2.17",
+      "date": "2026-12-28",
+      "en": [
+        "Home groups sessions by Bot and project, one card each, with running ones first",
+        "Marketplace links on the website open right in the app",
+        "The sharing page puts Private, Access code and Public in one row",
+        "Paste types the text when the remote computer is locked",
+        "The app measures again once it knows you are on Wi-Fi, and takes the faster path"
+      ],
+      "zh": [
+        "首页按 Bot 和项目分组，每个会话一张卡片，在跑的排在前面",
+        "点官网的市场条目链接，可以直接在应用里打开",
+        "分享页把「私密」「访问密码」「公开」排在一行",
+        "远程电脑锁屏时，点粘贴会直接输入文字",
+        "认出是 Wi-Fi 以后会补做一次测速，选更快的线路"
+      ]
+    },
+    {
+      "version": "0.2.16",
+      "date": "2026-12-27",
+      "en": [
+        "Choose the video relay for Remote Desktop by latency and load",
+        "Automatic relay selection also weighs lost packets, so an unsteady relay is dropped sooner",
+        "A relay you picked yourself stays in use as long as it works",
+        "At the device limit, the app suggests signing out a device you no longer use",
+        "A plugin update that starts running scripts says so before you update"
+      ],
+      "zh": [
+        "远程桌面可以按延迟和负载自己挑视频节点",
+        "自动选中继时也看丢包，老断的、送不动的会更早换掉",
+        "手动选中的中继只要连接正常，就会一直用它",
+        "登录设备数到上限时，会提示你退出一台不用的设备",
+        "插件更新后会开始运行脚本的，更新前会写明"
+      ]
+    },
+    {
+      "version": "0.2.15",
+      "date": "2026-12-27",
+      "en": [
+        "Remote Desktop tries several paths at once, and shows the delay in a corner",
+        "Pinned projects come first when you start a session, and agents follow the computer’s order",
+        "An agent you install on a computer can be used for a new session right away",
+        "Approval cards name the server they reach",
+        "Usage figures are no longer cut off at large text sizes"
+      ],
+      "zh": [
+        "打开远程桌面时同时试几条线路，角落里能看到延迟",
+        "新建会话时置顶项目排在前面，智能体按电脑上的顺序排列",
+        "给电脑装好智能体后，马上就能用它新建会话",
+        "审批卡会写明连的是哪台服务器",
+        "把字调大以后，用量页的数字不再被切掉"
+      ]
+    },
+    {
+      "version": "0.2.14",
+      "date": "2026-12-26",
+      "en": [
+        "Search inside a Bot chat",
+        "You can see the whole command before you allow it",
+        "The live notification lists every session that is running or waiting for you",
+        "Sessions you haven’t opened yet show their content right away, even with the computer offline",
+        "Removing a worktree warns you about commits that are on no branch"
+      ],
+      "zh": [
+        "可以在 Bot 的对话里查找",
+        "允许以前能看到整条命令",
+        "实时通知会列出所有在跑、在等你的会话",
+        "没打开过的会话，点开也马上有内容，电脑不在线也能看",
+        "删工作树前，会提醒里面不在任何分支上的提交"
+      ]
+    },
+    {
+      "version": "0.2.13",
+      "date": "2026-12-25",
+      "en": [
+        "“Approve plan” in Overview now really approves it",
+        "What you write while answering a request reaches the session",
+        "Tasks, Bots and the inbox are there right away after reconnecting",
+        "You can cancel while the first sign-in waits for the browser"
+      ],
+      "zh": [
+        "在总览里点「批准计划」，现在真的会批准",
+        "批请求时写的说明会送进会话",
+        "重新连上电脑时，任务、Bot 和收件箱马上就有",
+        "第一次登录等浏览器时，可以取消"
+      ]
+    }
+  ],
+  "harmonyos": [
+    {
+      "version": "0.2.19",
+      "date": "2027-01-01",
+      "en": [
+        "The new Overview shows what’s running and what needs your attention across all your computers",
+        "You’ll find Routines in the Library now",
+        "You can join a team on your phone, see shared skills and prompts, and approve new devices",
+        "Only the number font changes in Usage statistics. Plan quota shows a ring card per account, low quotas first",
+        "Every model provider now shows its own logo when you add one",
+        "You can send comments on an artifact straight back to the session or Bot that made it"
+      ],
+      "zh": [
+        "新版总览把各台电脑上正在跑的任务和等你处理的事放在了一起",
+        "定时任务搬到了「资料库」",
+        "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
+        "用量统计只换了数字字体。套餐额度每个账号一张圆环卡片，快用完的默认排前面",
+        "添加模型服务商时，每家都显示自己的图标和中文名",
+        "给产物写完评论，可以直接发回原会话或 Bot 对话"
+      ]
+    },
+    {
+      "version": "0.2.18",
+      "date": "2026-12-31",
+      "en": [
+        "A new look like the iPhone app’s, with tabs for Home, Library, Routines and Computers",
+        "Everything waiting for you is in one card above the tabs",
+        "Search, usage, projects, Bots and New session are redesigned",
+        "Routines put what needs you first, and details split into Results and Settings",
+        "Pin sessions, workflows, projects and Bots to the top (the computer needs 0.2.18)",
+        "Remote Desktop shows the measured delay and frame rate, and keeps gliding after you lift two fingers",
+        "Comments and feedback that were not sent are kept",
+        "Dictated words stay in their conversation when you switch or lose the connection"
+      ],
+      "zh": [
+        "换上和 iPhone 一致的新界面，底部是首页、资料库、定时任务、电脑四个标签",
+        "等你处理的都收在标签上方那张卡片里",
+        "搜索、用量、项目、Bot 和新建会话的页面都重做了",
+        "定时任务把要你处理的排在最前，详情分「结果」和「设置」",
+        "会话、工作流、项目和 Bot 可以置顶（电脑要 0.2.18）",
+        "远程桌面显示量到的延迟和帧率，双指松手后还会接着滑",
+        "没发出去的反馈和批注会留着",
+        "语音输入时切换对话或断线，认出来的字会留在原来的对话里"
+      ]
+    },
+    {
+      "version": "0.2.17",
+      "date": "2026-12-28",
+      "en": [
+        "Send a document’s open comments back to its session, one by one or together",
+        "The sharing page shows who can open a link, and copies the access code along with it",
+        "Home cards also show the sub-agents a sub-session started",
+        "Preview the documents a request links to before you answer",
+        "Approve several requests with one confirmation, and unfinished forms are kept",
+        "What you share to a Bot from another app is still there after a restart"
+      ],
+      "zh": [
+        "文档里没解决的评论，可以逐条或一起发回原会话",
+        "分享页会写明谁能打开链接，复制时会带上访问密码",
+        "展开首页的卡片，还能看到子会话派出的子智能体",
+        "审批请求里的文档链接可以直接预览",
+        "批量审批只需确认一次，没填完的表单会留着",
+        "从其他应用分享给 Bot 的内容，重启应用后仍在"
+      ]
+    },
+    {
+      "version": "0.2.16",
+      "date": "2026-12-27",
+      "en": [
+        "Write messages by voice, and dictate in Remote Desktop",
+        "Put sessions, Bots, projects and usage on the home screen as widgets",
+        "Browse files on a paired computer, and open a terminal without a session",
+        "Choose the video relay for Remote Desktop, and share clipboard text",
+        "Record a device preview and save it to your album",
+        "See limits by computer, check subscription dates and export usage",
+        "With App lock on, the lock covers every page and dialog"
+      ],
+      "zh": [
+        "可以用语音写消息，远程桌面里也能听写",
+        "会话、Bot、项目和用量可以放到系统桌面",
+        "可以浏览配对电脑上的文件，不用先建会话就能打开终端",
+        "远程桌面可以选视频节点，还能共享剪贴板里的文字",
+        "设备预览可以录下来存到相册",
+        "可以按电脑查看额度、核对订阅日期、导出用量明细",
+        "开了应用锁以后，锁屏会盖住所有页面和弹窗"
+      ]
+    },
+    {
+      "version": "0.2.15",
+      "date": "2026-12-27",
+      "en": [
+        "Security has two new switches: verify before allowing a request, and before choosing full access",
+        "Remote Desktop tries several paths at once and shows the first one that answers",
+        "Approval cards list the files, server and computer involved",
+        "What you type while a file is saving is kept",
+        "Closing a terminal that is still busy asks first"
+      ],
+      "zh": [
+        "「安全」里多了两个开关：允许请求以前、选完全访问以前，先验证身份",
+        "打开远程桌面时同时试几条线路，先通的先出画面",
+        "审批卡把涉及的文件、服务器和电脑都写出来",
+        "保存文件期间继续改的内容会保留",
+        "关掉还在跑东西的终端会先问一句"
+      ]
+    },
+    {
+      "version": "0.2.14",
+      "date": "2026-12-26",
+      "en": [
+        "Search inside a Bot chat",
+        "You can see the whole command before you allow it",
+        "Sessions you haven’t opened yet show their content right away, even with the computer offline",
+        "A pending permission mode change says what it is waiting for, and you can cancel it",
+        "Removing a worktree warns you about commits that are on no branch"
+      ],
+      "zh": [
+        "可以在 Bot 的对话里查找",
+        "允许以前能看到整条命令",
+        "没打开过的会话，点开也马上有内容，电脑不在线也能看",
+        "切换权限模式要等一会儿时，会写明在等什么，也能取消",
+        "删工作树前，会提醒里面不在任何分支上的提交"
+      ]
+    },
+    {
+      "version": "0.2.13",
+      "date": "2026-12-25",
+      "en": [
+        "When a computer’s settings can’t be read, the page says why and lets you retry",
+        "Workflow results show in your language",
+        "Tasks, Bots and the inbox are there right away after reconnecting",
+        "Doubao and TRAE have their own icons"
+      ],
+      "zh": [
+        "电脑的设置读不出来时会写明原因，可以重试",
+        "工作流步骤的结果用你的语言显示",
+        "重新连上电脑时，任务、Bot 和收件箱马上就有",
+        "豆包和 TRAE 换上了自己的图标"
+      ]
+    }
+  ]
+}

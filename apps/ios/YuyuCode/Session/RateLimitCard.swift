@@ -13,7 +13,7 @@ struct RateLimitCard: View {
 
   @Environment(AppModel.self) private var app
   @State private var continuesAt: Double?
-  @State private var cancellingContinue = false
+  @State private var updatingContinue = false
   @State private var confirmingReset = false
   @State private var spendingReset = false
   @State private var spendRequestId = UUID()
@@ -25,13 +25,34 @@ struct RateLimitCard: View {
   static func resolve(_ model: SessionModel, _ session: SessionView) -> SessionLimitNotice? {
     guard model.switchingTo == nil, model.effectiveProvider == nil else { return nil }
     let agent = model.host.agents.first { $0.id == session.agentId }
-    return SessionLimitNotice.resolve(
+    let now = Date.now.timeIntervalSince1970 * 1000
+    let agentName = model.host.agentName(session.agentId)
+    var turn = model.summary?.lastTurn
+    if model.host.supportsQuotaPolicy, turn?.isQuotaLimit == true { turn?.reason = .limit }
+    if let notice = SessionLimitNotice.resolve(
       status: session.status, waitingBackground: session.isWaitingBackground, origin: session.origin,
       model: model.config.first { $0.category == .model && !$0.isBoolean }
         ?? ConfigOption.modelOption(nil, value: model.summary?.model),
-      limits: agent.map(model.host.planLimits) ?? [], lastTurn: model.summary?.lastTurn,
-      accountLabel: agent?.account?.label, agentName: model.host.agentName(session.agentId),
-      now: Date.now.timeIntervalSince1970 * 1000)
+      limits: agent.map(model.host.planLimits) ?? [], lastTurn: turn,
+      accountLabel: agent?.account?.label, agentName: agentName, now: now)
+    {
+      return notice
+    }
+    guard model.host.supportsQuotaPolicy, session.origin != .subagent, session.origin != .botWork,
+      session.status == .ready || session.status == .closed || session.isWaitingBackground,
+      let turn, turn.isQuotaLimit,
+      turn.continueSchedule == .stopped || (turn.continuesAt.map(model.host.clock.local) ?? 0) > now
+    else { return nil }
+    return turn.scheduledLimitNotice(account: agent?.account?.label ?? agentName, now: now)
+  }
+
+  private var quotaTurn: LastTurn? {
+    guard let turn = model.summary?.lastTurn, turn.isQuotaLimit else { return nil }
+    return turn
+  }
+
+  private var supportsPlanContinue: Bool {
+    quotaTurn != nil && model.host.supportsQuotaPolicy
   }
 
   private var agent: AgentStatus? {
@@ -128,7 +149,7 @@ struct RateLimitCard: View {
       .padding(.horizontal, 10)
       .padding(.bottom, 8)
     }
-    .task(id: "\(model.id):\(model.summary?.lastTurn?.endedAt ?? 0)") {
+    .task(id: model.summary?.lastTurn) {
       await loadContinueSchedule()
     }
     .alert("Use a rate-limit reset?", isPresented: $confirmingReset) {
@@ -194,6 +215,21 @@ struct RateLimitCard: View {
     let connected = model.host.state.isConnected
     VStack(alignment: .leading, spacing: 6) {
       WrapLayout(spacing: 8, lineSpacing: 8) {
+        if supportsPlanContinue && !hasAutoContinue {
+          if quotaTurn?.continueSchedule == .stopped, let reset = resolved.resetsAt,
+            reset <= Date.now.timeIntervalSince1970 * 1000
+          {
+            let failure = model.retryTarget
+            Button("Continue now") { model.retry(failure) }
+              .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
+              .disabled(model.retrying || !connected)
+          } else {
+            Button("Continue at reset") { setAutoContinue(true) }
+              .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
+              .disabled(updatingContinue || !connected)
+          }
+        }
+
         if canReset {
           Button {
             spendRequestId = UUID()
@@ -266,16 +302,16 @@ struct RateLimitCard: View {
         WrapLayout(spacing: 8, lineSpacing: 8) {
           if hasAutoContinue {
             Button {
-              cancelAutoContinue()
+              setAutoContinue(false)
             } label: {
-              if cancellingContinue {
+              if updatingContinue {
                 ProgressView().controlSize(.mini)
               } else {
                 Text("Don’t continue").wrapsLargeText()
               }
             }
             .buttonStyle(YuyuButtonStyle(kind: .ghost, size: .small))
-            .disabled(cancellingContinue || !connected)
+            .disabled(updatingContinue || !connected)
           }
 
           Button {
@@ -303,19 +339,24 @@ struct RateLimitCard: View {
   }
 
   private func loadContinueSchedule() async {
-    guard model.host.state.isConnected else { return }
-    if let at = try? await model.host.client.sessionContinuesAt(model.id) {
-      continuesAt = at
+    continuesAt = quotaTurn?.continuesAt.map(model.host.clock.local)
+    guard quotaTurn?.continueSchedule == nil, model.host.state.isConnected else { return }
+    if let at = try? await model.host.client.sessionContinuesAt(model.id), !Task.isCancelled {
+      continuesAt = model.host.clock.local(at)
     }
   }
 
-  private func cancelAutoContinue() {
-    cancellingContinue = true
+  private func setAutoContinue(_ on: Bool) {
+    updatingContinue = true
     Task {
-      defer { cancellingContinue = false }
+      defer { updatingContinue = false }
       do {
-        try await model.host.client.cancelContinue(model.id)
-        continuesAt = nil
+        if on {
+          try await model.host.client.planContinue(model.id)
+        } else {
+          try await model.host.client.cancelContinue(model.id)
+          continuesAt = nil
+        }
       } catch {
         model.fail(error)
       }

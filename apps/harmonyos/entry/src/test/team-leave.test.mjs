@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { TEAM_INSTANCES, TeamApi, TeamStore, teamInUse } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { DAY, HOUR, MINUTE, reply, withPhone } from '../../../yuyu_kit/src/test/company-server.mjs';
 import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { teamLeaveText } from '../main/ets/yuyu/YuyuTeamLeave.ts';
 import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 
 async function example(name = 'chen') {
@@ -77,6 +78,29 @@ test('leaving a team checks for an owner, a last lead and projects that would be
   assert.equal((await prepare(id)).reason, 'last-member');
   assert.deepEqual((await prepare(null)).projects.filter((p) => p.willEmpty).map((p) => p.id), [id]);
   assert.equal(posts.length, 1);
+});
+
+test('owners see the website only for a hosted team and suspended members still count', async () => {
+  const { prepare, current, posts } = await example('lin');
+  const problem = await prepare(null);
+  const open = current();
+  const text = (hosted, language = 'zh', project = null) =>
+    teamLeaveText(open, project, { problem }, language, hosted);
+  const self = open.team.content.people.find((p) => p.accountId === open.server.accountId);
+  const other = open.team.content.people.find((p) => p.accountId !== open.server.accountId);
+  open.team.content.people = [self, { ...other, status: 'suspended' }];
+  assert.match(text(true).message, /先移出其他成员/);
+  assert.equal(text(true).dissolve, '去官网解散');
+  assert.equal(text(true).action, '');
+  assert.equal(text(false).dissolve, undefined);
+  assert.equal(text(true, 'en', 'project').dissolve, undefined);
+  open.team.content.people = [self];
+  assert.match(text(true).message, /只有你一个人，不用转让/);
+  assert.match(text(true, 'en').message, /only member/);
+  assert.equal(text(true, 'en').dissolve, 'Dissolve on the website');
+  open.team.content.people = [];
+  assert.doesNotMatch(text(true).message, /只有你一个人/);
+  assert.equal(posts.length, 0);
 });
 
 function projects(count) {
@@ -169,7 +193,13 @@ test('an old server cannot fall back to a direct leave or clear the team', async
   const { app, server, prepare, current, store, teamId, posts } = await example();
   server.preview = () => reply(404, 'Not Found');
   const start = app.asked.length;
-  assert.ok((await prepare(null)).reason);
+  const problem = await prepare(null);
+  assert.equal(problem.reason, 'leave-unsupported');
+  const text = (lang) => teamLeaveText(current(), null, { problem }, lang);
+  assert.equal(text('zh').message, '这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。');
+  assert.equal(text('en').message,
+    'This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.');
+  assert.equal(text('en').action, '');
   assert.deepEqual(app.asked.slice(start).map((line) => line.split(' ')[1]),
     [`/api/v1/teams/${teamId}/leave/preview`, '/api/v1/teams']);
   assert.equal(posts.length, 0);
@@ -221,6 +251,37 @@ test('a different device or a cancelled preview never authorizes a team leave', 
     await members.confirmLeave();
     assert.equal(posts.length, 0);
   }
+});
+
+test('time in transit counts towards the five minutes of a team leave preview', async () => {
+  const { app, prepare, posts, current } = await example();
+  await app.desk.setInFront(false);
+  let delay = 5 * MINUTE;
+  app.delay = ({ path }) => path.endsWith('/leave/preview') ? app.pass(delay) : null;
+  assert.equal((await prepare(null)).reason, 'changed');
+  delay = 10_000;
+  const preview = await prepare(null);
+  await app.pass(5 * MINUTE - delay);
+  assert.equal((await preview.confirm()).reason, 'changed');
+  assert.equal(posts.length, 0);
+  assert.ok(current().team.content);
+});
+
+test('a scope change requires review even when membership counts stay the same', async () => {
+  const { prepare, server, previews, posts, current } = await example();
+  const first = await prepare(null);
+  const confirm = server.confirm;
+  // A change of member identity can leave all the displayed counts and roles intact.
+  server.confirm = () => reply(409, { error: 'leave_scope_changed' });
+  assert.equal((await first.confirm()).reason, 'changed');
+  server.confirm = confirm;
+  assert.equal((await first.confirm()).reason, 'changed');
+  assert.ok(current().team.content);
+  const second = await prepare(null);
+  assert.deepEqual(previews[0].projects, previews[1].projects);
+  assert.equal(posts.length, 1);
+  assert.equal(await second.confirm(), null);
+  assert.deepEqual(posts.map((r) => JSON.parse(r.body).scopeToken), previews.map((p) => p.scopeToken));
 });
 
 test('after five minutes even an unused confirmation must be replaced', async () => {
@@ -294,13 +355,30 @@ test('a refusal stops without asking again or cleaning up', async () => {
   }
 });
 
+test('leaving a team or project never assumes that tasks are running', async () => {
+  const { page, current, settlement } = await example();
+  for (const project of [null, settlement]) {
+    const opened = page(project);
+    await opened.askToLeave();
+    assert.equal(opened.leaving.stage, 'confirm');
+    for (const hosted of [false, true]) {
+      for (const language of ['zh-CN', 'en']) {
+        const text = teamLeaveText(current(), project?.project ?? null, opened.leaving, language, hosted);
+        assert.match(text.message, language === 'en' ? /Undelivered code/ : /未交付的代码/);
+        assert.doesNotMatch(text.message, /任务|task/i);
+      }
+    }
+    press(opened, '取消');
+  }
+});
+
 test('only an explicit choice after reading the consequences sends a leave', async () => {
   assert.equal(TEAM_INSTANCES, false);
   const { page, pages, app, teamId, posts, store, previews } = await example();
   const members = page();
   press(members, '退出团队');
   await until(() => labels(members).includes('确认退出团队'));
-  has(look(pages, members), '支付组', '任务', '保留', '未交付', '这台手机');
+  has(look(pages, members), '支付组', '保留', '未交付', '这台手机');
   press(members, '取消');
   assert.equal(posts.length, 0);
   press(members, '退出团队');
@@ -836,4 +914,16 @@ test('a pending project check does not postpone a verified removal from the whol
   assert.equal((await store.read(teamId)).keys.device, null);
   assert.equal(await store.departure(teamId), null);
   assert.equal(posts.length, 1);
+});
+
+test('a team update required on confirmation does not clear membership or hide the saved team', async () => {
+  const { prepare, current, store, teamId, world } = await example();
+  const before = current().team.content;
+  const preview = await prepare(null);
+  world.answer = async () => reply(426, { error: 'client_upgrade_required' });
+  assert.equal((await preview.confirm()).reason, 'update-required');
+  assert.equal(await store.departure(teamId), null);
+  assert.deepEqual(current().team.content, before);
+  assert.equal(current().team.updateRequired, true);
+  assert.deepEqual(world.alarms, []);
 });

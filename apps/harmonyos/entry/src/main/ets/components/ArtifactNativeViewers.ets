@@ -144,7 +144,7 @@ export struct ArtifactDocumentViewer {
       const bytes = await this.store.readArtifactFile(targetArt, 'document.md');
       const source = utf8Decode(bytes);
       this.rawSource = source;
-      const parsed = parseMarkdown(source);
+      const parsed = parseMarkdown(source, { allowReplyCards: false });
       const rawTarget = this.initialPlace.length > 0 && this.scrolledAnchorKey !== this.initialPlace
         ? resolveDocumentTargetBlockIndex(parsed, parseArtifactPlace(this.initialPlace))
         : null;

@@ -7,6 +7,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { commandFailureText, type Exec } from '../git/exec'
+import { completeIgnoredList } from '../git/ignored-files'
 
 /** An index that is new knows no file yet, so git reads every one of them. */
 const READ_TIMEOUT_MS = 120_000
@@ -50,6 +51,9 @@ async function withIndex<T>(
     if (!ran || /could not open directory/i.test(result.stderr)) {
       throw new HostError('git_error', commandFailureText(`git ${args[0]}`, result))
     }
+    if (args.includes('--ignored=matching') && !completeIgnoredList(result, folder)) {
+      throw new Error('Incomplete ignored file list')
+    }
     return result.stdout.split('\0').filter((item) => item !== '')
   }
   try {
@@ -82,6 +86,16 @@ export function changedFiles(at: UnlistedFolder, commit: string): Promise<string
   return withIndex(at, commit, changedIn)
 }
 
+async function useMissingRules(git: ReadGit): Promise<void> {
+  const deleted = ['diff-files', '--name-only', '--diff-filter=D', '-z']
+  const rules = await git([...deleted, '--', ':(glob)**/.gitignore'])
+  for (let i = 0; i < rules.length; i += PATHS_PER_COMMAND) {
+    const some = rules.slice(i, i + PATHS_PER_COMMAND)
+    // Git reads the rules of such an entry from the index.
+    await git(['update-index', '--skip-worktree', '--', ...some])
+  }
+}
+
 /**
  * How many files in the folder differ from `commit` or are new, as `git status` counts them.
  * `leftover` is what a removal cut short left: the files it deleted do not count, and the commit's
@@ -96,15 +110,7 @@ export function countUncommitted(
   const isExcept = (name: string): boolean =>
     except.has(at.platform === 'win32' ? name.toLowerCase() : name)
   return withIndex(at, commit, async (git) => {
-    if (leftover) {
-      const deleted = ['diff-files', '--name-only', '--diff-filter=D', '-z']
-      const rules = await git([...deleted, '--', ':(glob)**/.gitignore'])
-      for (let i = 0; i < rules.length; i += PATHS_PER_COMMAND) {
-        const some = rules.slice(i, i + PATHS_PER_COMMAND)
-        // Git reads the rules of such an entry from the index.
-        await git(['update-index', '--skip-worktree', '--', ...some])
-      }
-    }
+    if (leftover) await useMissingRules(git)
     for (const name of (await indexed(git)).submodules) {
       if (isExcept(name)) continue
       const inside = await readdir(path.join(at.folder, name)).catch(emptyWithout)
@@ -153,4 +159,21 @@ function emptyWithout(error: unknown): string[] {
   const { code } = error as NodeJS.ErrnoException
   if (code === 'ENOENT' || code === 'ENOTDIR') return []
   throw error
+}
+
+/** A partial removal can leave ignored files after Git has dropped the worktree entry. */
+export function ignoredInLeftover(at: UnlistedFolder, head: string | null): Promise<string[]> {
+  return withIndex(at, head, async (git) => {
+    await useMissingRules(git)
+    const lines = await git([
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--no-renames',
+      '--ignored=matching',
+      '--untracked-files=normal',
+      '--ignore-submodules=dirty',
+    ])
+    return lines.filter((line) => line.startsWith('!! ')).map((line) => line.slice(3))
+  })
 }

@@ -1,11 +1,7 @@
 // What a task is to the member who looks at it: whose turn it is, which group of the list it
 // belongs to, and how far its ring has come. Pure, from what the shared contract gives.
 
-import type {
-  TeamPermissionLevel,
-  TeamToolConfirmationRequest,
-  TeamWorktreeInspection,
-} from '@shared/team-isolation'
+import type { TeamPermissionLevel, TeamWorktreeInspection } from '@shared/team-isolation'
 import type {
   TeamDetailSnapshot,
   TeamProjectSummary,
@@ -282,35 +278,7 @@ export function withoutSentence(text: string, start: number, end: number): strin
   return (/\s$|^$/.test(before) ? before + rest.trimStart() : before + rest).trim()
 }
 
-const SHELL = /(^|[\\/])(ba|z|da|k|fi)?sh(\.exe)?$/
-
-/**
- * What a run wants to do. A command stays as the shell gets it. An older host sends only its words,
- * with the quotes taken off, so there only a word with a space in it gets them back: in quotes, `&&`
- * or `$(...)` would look harmless.
- */
-export function commandText({
-  command,
-  executable,
-  args = [],
-  toolName,
-  targetPaths,
-  cwd,
-}: TeamToolConfirmationRequest): string {
-  if (command !== undefined) return command
-  if (!executable) {
-    const inside = `${cwd}/`
-    const paths = targetPaths.map((p) => (p.startsWith(inside) ? p.slice(inside.length) : p))
-    return [toolName, ...paths].join(' ')
-  }
-  const [flag, script, ...rest] = args
-  if (SHELL.test(executable) && flag && /^-[a-z]*c$/.test(flag) && script && !rest.length) {
-    return script
-  }
-  return [executable, ...args]
-    .map((word) => (/\s|^$/.test(word) ? `'${word.replaceAll("'", `'\\''`)}'` : word))
-    .join(' ')
-}
+export { commandText } from '@shared/team-tool-description'
 
 /** Whom a project's tasks can go to. */
 export function peopleOf(team: TeamDetailSnapshot, project: TeamProjectSummary): TeamTaskPerson[] {

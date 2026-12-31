@@ -60,3 +60,28 @@ fun <T> sessionSectionCount(
         else -> states.size
     }
 }
+
+/** Whether [this] section starts folded unless expanded or searching. */
+val SessionListSection.isFoldable: Boolean
+    get() = when (this) {
+        is SessionListSection.Project -> true
+        is SessionListSection.Group ->
+            kind == ProjectSessionGroup.Kind.ThisWeek || kind is ProjectSessionGroup.Kind.Month
+        else -> false
+    }
+
+/**
+ * Picks at most one folded section to open by default when a list first gets content.
+ *
+ * Returns null when the list is empty, when any non-foldable section is already visible, or when
+ * two or more project sections exist. Otherwise returns the single project section or the first
+ * folded date section in display order.
+ */
+fun defaultExpandedSection(sections: List<SessionListSection>): SessionListSection? {
+    if (sections.isEmpty()) return null
+    if (sections.any { !it.isFoldable }) return null
+    if (sections.any { it is SessionListSection.Project }) {
+        return sections.singleOrNull()
+    }
+    return sections.first()
+}

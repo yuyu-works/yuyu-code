@@ -52,7 +52,7 @@ internal class TeamJoining(private val api: TeamApi, private val server: TeamSer
         if (said.instance != TeamIds.text(known.instance)) throw TeamCallException.Unreachable()
         val ledger = TeamLedger(TeamSession.scope(known, said.team), known.mode)
         try {
-            RecordReader(server).pull(ledger) { api.invitedChain(token, it) }
+            RecordReader(server).pull(ledger) { api.invitedChain(token, it, said.team) }
         } catch (e: TeamCryptoException) {
             // Something that it names and does not give proves nothing.
             if (e.reason == ProtocolReason.SYNC_REQUIRED) throw TeamCallException.Unreachable()
@@ -81,7 +81,7 @@ internal class TeamJoining(private val api: TeamApi, private val server: TeamSer
     suspend fun claim(invitation: TeamInvitation, team: String, isGuest: Boolean): Taken {
         val token = tokenOf(invitation)
         val answer = try {
-            unlessBusy { api.claim(token) }
+            unlessBusy { api.claim(token, team) }
         } catch (e: TeamCallException.Refused) {
             val isIn = if (e.isNotThere) isIn(team) else null
             if (isIn == null || (!isIn && isGuest)) throw e
@@ -100,10 +100,10 @@ internal class TeamJoining(private val api: TeamApi, private val server: TeamSer
     )
 
     /** Turns [invitation] down. One that is over needs no more of that. */
-    suspend fun decline(invitation: TeamInvitation) {
+    suspend fun decline(invitation: TeamInvitation, team: String) {
         val token = tokenOf(invitation)
         try {
-            api.declineInvite(token)
+            api.declineInvite(token, team)
         } catch (e: TeamCallException.Refused) {
             if (!e.isNotThere) throw e
         }

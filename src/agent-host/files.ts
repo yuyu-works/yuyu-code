@@ -1809,7 +1809,10 @@ export class FilesService {
     const relative = this.normalize(relativePath)
     const real = await this.resolveInside(root, relative)
     const info = await this.fileStat(real, relative)
-    if (info.size > limit) throw invalidParams(t('artifacts.fileTooLarge'))
+    if (info.size > limit) {
+      await access(real, constants.R_OK)
+      throw invalidParams(t('artifacts.fileTooLarge'), 'file_too_large')
+    }
     return this.readFile(real, info.size)
   }
 

@@ -1,5 +1,5 @@
 import { Badge } from '@renderer/components/ui/badge'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -30,6 +30,7 @@ import { genUiStateCoordinator } from '@renderer/stores/genui-drafts'
 import { isHostOnline, useOtherHost } from '@renderer/stores/hosts'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { rememberCard, useReplyCardsStore } from '@renderer/stores/reply-cards'
 import { resolveSessionSidePanel } from '@renderer/features/shell/session-side-panel'
 import { openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -166,8 +167,15 @@ export const GenUiCardView = memo(function GenUiCardView({
   forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
+  const fieldIdPrefix = useId()
   const cardRef = useRef<HTMLDivElement>(null)
   const cardKey = stateKey ?? entry.id
+  const heightMemoryKey = `genui:${cardKey}`
+  const rememberedHeight = useReplyCardsStore.getState().byKey[heightMemoryKey]?.height
+  const handleHtmlHeightChange = useCallback(
+    (height: number) => rememberCard(heightMemoryKey, { height }),
+    [heightMemoryKey],
+  )
   const [sessionState, setSessionState] = useState<{
     key: string
     saver: GenUiStateSession
@@ -243,6 +251,11 @@ export const GenUiCardView = memo(function GenUiCardView({
 
   useEffect(() => {
     saver.attach()
+    const unsubscribe = saver.subscribe((next) => {
+      setDraftState(next)
+    })
+    const latest = saver.currentDraft()
+    setDraftState((prev) => (JSON.stringify(prev) === JSON.stringify(latest) ? prev : latest))
     const onPageHide = () => {
       void saver.flushIfScheduled()
     }
@@ -254,6 +267,7 @@ export const GenUiCardView = memo(function GenUiCardView({
     window.addEventListener('pagehide', onPageHide)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
+      unsubscribe()
       window.removeEventListener('pagehide', onPageHide)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       saver.dispose()
@@ -391,13 +405,14 @@ export const GenUiCardView = memo(function GenUiCardView({
       state: draftState,
       readOnly,
       busy,
+      idPrefix: fieldIdPrefix,
       onChange: handleFieldChange,
       onButton: (button) => {
         void handleButton(button)
       },
       registerDraft,
     }),
-    [busy, draftState, handleButton, handleFieldChange, readOnly, registerDraft],
+    [busy, draftState, fieldIdPrefix, handleButton, handleFieldChange, readOnly, registerDraft],
   )
 
   const showPromote =
@@ -458,7 +473,8 @@ export const GenUiCardView = memo(function GenUiCardView({
               <GenUiHtmlFrame
                 title={entry.title}
                 html={entry.html!}
-                initialHeight={entry.height}
+                initialHeight={rememberedHeight ?? entry.height}
+                onHeightChange={handleHtmlHeightChange}
                 state={draftState}
                 readOnly
                 onStateChange={() => {}}
@@ -549,7 +565,8 @@ export const GenUiCardView = memo(function GenUiCardView({
           <GenUiHtmlFrame
             title={entry.title}
             html={entry.html!}
-            initialHeight={entry.height}
+            initialHeight={rememberedHeight ?? entry.height}
+            onHeightChange={handleHtmlHeightChange}
             state={draftState}
             readOnly={readOnly || busy}
             onStateChange={handleHtmlStateChange}

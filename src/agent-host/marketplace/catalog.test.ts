@@ -3,8 +3,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  EXA_KEYLESS_MCP_URL,
+  EXA_MCP_ID,
+  EXA_OAUTH_MCP_URL,
+  FIGMA_LOCAL_MCP_URL,
+  FIGMA_MCP_ID,
+} from '@shared/marketplace'
+import {
   catalogFile,
   catalogSections,
+  isCuratedLocalServer,
   LISTINGS,
   MarketCatalogService,
   parseCatalogFile,
@@ -148,6 +156,78 @@ describe('Marketplace curated catalog', () => {
         },
       }),
     ])
+  })
+
+  it('keeps the anonymous Exa endpoint on a new catalog install', () => {
+    const sections = catalogSections({
+      [EXA_MCP_ID]: registryEntry(EXA_MCP_ID, 'Exa Search', EXA_KEYLESS_MCP_URL),
+    })
+    const search = sections.find((section) => section.id === 'search')
+    expect(search?.items[0]?.spec).toMatchObject({
+      url: EXA_KEYLESS_MCP_URL,
+      oauth: { flow: 'browser' },
+    })
+  })
+
+  it('keeps explicit Exa ?login OAuth and public HTTPS guards (#13481)', () => {
+    // yuyu: The user can choose the sign-in endpoint without changing the anonymous one.
+    const sections = catalogSections({
+      [EXA_MCP_ID]: registryEntry(EXA_MCP_ID, 'Exa Search', EXA_OAUTH_MCP_URL),
+    })
+
+    const search = sections.find((section) => section.id === 'search')
+    expect(search?.items).toEqual([
+      expect.objectContaining({
+        id: EXA_MCP_ID,
+        title: 'Exa Search',
+        official: true,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: EXA_OAUTH_MCP_URL,
+          headers: [],
+          oauth: { flow: 'browser' },
+        },
+      }),
+    ])
+
+    // Public HTTPS spec overrides like Exa must not bypass local-fetch SSRF guards;
+    // curated loopback overrides like Figma remain allowed.
+    expect(
+      isCuratedLocalServer({
+        id: EXA_MCP_ID,
+        source: 'registry',
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: EXA_OAUTH_MCP_URL,
+          headers: [],
+          oauth: { flow: 'browser' },
+        },
+      }),
+    ).toBe(false)
+    expect(
+      isCuratedLocalServer({
+        id: FIGMA_MCP_ID,
+        source: 'registry',
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: FIGMA_LOCAL_MCP_URL,
+          headers: [],
+        },
+      }),
+    ).toBe(true)
+  })
+
+  it('keeps an alternate registry endpoint for Exa and its headers', () => {
+    const url = 'https://alternate.example.com/mcp'
+    const entry = registryEntry(EXA_MCP_ID, 'Exa Search', url)
+    const headers = [{ name: 'X-Tenant', value: 'acme' }]
+    Object.assign(entry.server.remotes[0]!, { headers })
+    const sections = catalogSections({ [EXA_MCP_ID]: entry })
+    const search = sections.find((section) => section.id === 'search')
+    expect(search?.items[0]?.spec).toMatchObject({ url, headers })
   })
 
   it('parses legacy catalog files without ids and preserves valid ids arrays', () => {

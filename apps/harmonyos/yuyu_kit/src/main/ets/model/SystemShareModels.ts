@@ -349,6 +349,8 @@ export function isForeignShareUri(uri: string, ownBundle: string): boolean {
 
 /** A private copy, including the choices made before leaving the sheet. */
 export interface PendingSystemShare {
+  /** The original handoff may have succeeded. Only review, save as draft or discard. */
+  reviewHandoff?: boolean;
   owner: string;
   payload: IncomingSharePayload;
   note: string;

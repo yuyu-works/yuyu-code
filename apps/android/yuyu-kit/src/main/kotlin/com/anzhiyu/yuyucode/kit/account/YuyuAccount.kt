@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.account
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgressBlockedException
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
@@ -41,6 +43,7 @@ import java.util.UUID
 class AccountStore(
     internal val store: SecretStore,
     private val voice: VoiceInputSecretStore = VoiceInputSecretStore(store),
+    relayVault: SecretStore? = null,
     private val resetVoiceEngine: () -> Unit = {},
 ) {
     @Serializable
@@ -52,9 +55,14 @@ class AccountStore(
         val accessExpiresAtMs: Long? = null,
         /** Set with [refreshToken] for a company sign-in that is renewed, which [CompanySession] reads and writes. */
         val session: Session? = null,
+        /** Carries the same relay binding through a verified refresh of this hosted sign-in. */
+        val relayLogin: RelayLogin? = null,
     ) {
         override fun toString(): String = "Stored(accessExpiresAtMs=$accessExpiresAtMs, session=$session)"
     }
+
+    @Serializable
+    internal class RelayLogin(val original: String, val current: String)
 
     /** What it takes to renew a company sign-in, beside its refresh token. */
     @Serializable
@@ -67,11 +75,14 @@ class AccountStore(
         override fun toString(): String = "Session(endsAtMs=$endsAtMs)"
     }
 
+    internal val keptRelays = relayVault?.let(::RelayVault)
+
     internal fun read(): Stored? = store.read(ITEM_KEY)?.let(::decode)
 
     internal fun write(stored: Stored) = store.write(encode(stored), ITEM_KEY)
 
-    internal fun remove() {
+    internal fun remove(relayBinding: String? = null) {
+        keptRelays?.clear(relayBinding)
         store.delete(ITEM_KEY)
     }
 
@@ -166,6 +177,8 @@ class YuyuAccount(
     company: CompanySession? = null,
     private val log: (String) -> Unit = {},
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val companyAllowsCloudVoice: () -> Boolean = { false },
+    private val onSignInDiscovery: suspend (InstanceDiscoveryResult.Success) -> InstanceDiscovery? = { it.discovery },
 ) {
     /** 兼容静态 [AccountClientInfo] 构造入口。 */
     constructor(
@@ -280,13 +293,56 @@ class YuyuAccount(
     private var dirtyStored: Boolean = false
 
     /** 每次切换账号、取消或登出递增，用于丢弃过期并发请求的返回结果。 */
-    class Session internal constructor(val generation: Long) {
+    class Session internal constructor(
+        val generation: Long,
+        private val companyAllowsCloudVoice: (() -> Boolean)? = null,
+    ) {
         internal val ended = CompletableDeferred<Unit>()
         val isCurrent: Boolean get() = !ended.isCompleted
+        fun onEnd(stop: () -> Unit): DisposableHandle = ended.invokeOnCompletion { stop() }
+
+        @Volatile private var cloudVoiceEnded = CompletableDeferred<Unit>()
+        val allowsCloudVoice: Boolean
+            get() = isCurrent && !cloudVoiceEnded.isCompleted && companyAllowsCloudVoice?.invoke() != false
+
+        fun onCloudVoiceEnd(stop: () -> Unit): DisposableHandle = cloudVoiceEnded.invokeOnCompletion { stop() }
+
+        /** Stop existing streams. A later policy change can allow a new stream under the same login. */
+        @Synchronized
+        fun recheckCloudVoicePolicy() {
+            if (companyAllowsCloudVoice?.invoke() != false || cloudVoiceEnded.isCompleted) return
+            val previous = cloudVoiceEnded
+            cloudVoiceEnded = CompletableDeferred()
+            previous.complete(Unit)
+        }
+
+        /** Leaving a server stops speech even when its sign-in stays on this phone. */
+        @Synchronized
+        fun endCloudVoice() { cloudVoiceEnded.complete(Unit) }
     }
 
-    private val activeSession = MutableStateFlow(Session(0L))
+    private fun newSession(generation: Long, signedIn: Boolean) =
+        Session(generation, if (service.isSelfHosted && signedIn) companyAllowsCloudVoice else null)
+
+    private val _status = MutableStateFlow(loadLocked())
+    private val activeSession = MutableStateFlow(newSession(0L, _status.value is AccountStatus.SignedIn))
     val sessions = activeSession.asStateFlow()
+
+    // A profile refresh can change the speaker without ending the login used by other features.
+    private val activeVoiceSession = MutableStateFlow(newSession(0L, _status.value is AccountStatus.SignedIn))
+    val voiceSessions = activeVoiceSession.asStateFlow()
+
+    /** A server switch also ends on-device recognition, even when the sign-in is kept. */
+    fun endVoice() {
+        val owner = activeVoiceSession.value
+        owner.ended.complete(Unit)
+        owner.endCloudVoice()
+    }
+
+    /** A generation alone cannot distinguish two profiles on the same login. */
+    suspend fun <T : Any> commitVoiceIfCurrent(owner: Session, commit: () -> T): T? = mutex.withLock {
+        if (owner === activeVoiceSession.value && owner.isCurrent) commit() else null
+    }
 
     // A profile refresh can replace the account without a new sign-in.
     class ReportOwner internal constructor(internal val session: Session) {
@@ -295,13 +351,19 @@ class YuyuAccount(
     private val activeReportOwner = MutableStateFlow(ReportOwner(sessions.value))
     val reportOwners = activeReportOwner.asStateFlow()
 
+    /** Opaque identity replaced on every login or profile change, even on a quick return to the same id. */
+    val profileIdentities: StateFlow<Any> get() = reportOwners
+
     private val generation get() = activeSession.value.generation
 
-    private fun advanceSession(signingOut: Boolean = false) {
+    private fun advanceSession(signingOut: Boolean = false, signedIn: Boolean = false) {
         val old = activeSession.value
         old.ended.complete(Unit)
+        old.endCloudVoice()
+        endVoice()
         if (signingOut) runCatching { store.clearVoiceInput() }
-        activeSession.value = Session(old.generation + 1L)
+        activeSession.value = newSession(old.generation + 1L, signedIn)
+        activeVoiceSession.value = newSession(old.generation + 1L, signedIn)
     }
 
     /** Identity of the login, including sign-out followed by a return to the same account. */
@@ -321,8 +383,6 @@ class YuyuAccount(
     private var clientMetadataSyncUnsupportedGen: Long? = null
     private var clientMetadataSyncVersion: Long = 0L
     private var lastSyncedClient: AccountClient? = null
-
-    private val _status = MutableStateFlow(loadLocked())
 
     /** 当前账号状态流。 */
     val status: StateFlow<AccountStatus>
@@ -376,7 +436,7 @@ class YuyuAccount(
         isUnread = false
         val found = loadLocked()
         if (found == AccountStatus.PlainSignedOut) return
-        advanceSession()
+        advanceSession(signedIn = found is AccountStatus.SignedIn)
         setStatusLocked(found)
         followLocked()
     }
@@ -462,8 +522,8 @@ class YuyuAccount(
      */
     private suspend fun askServer(trying: Attempt): SignInFailure? {
         val company = company ?: return null
-        val server = when (val answer = discover?.invoke() ?: return null) {
-            is InstanceDiscoveryResult.Success -> answer.discovery
+        val verified = when (val answer = discover?.invoke() ?: return null) {
+            is InstanceDiscoveryResult.Success -> answer
             is InstanceDiscoveryResult.CertificateChanged -> return SignInFailure.CERTIFICATE_CHANGED
             is InstanceDiscoveryResult.NetworkError ->
                 return if (answer.cause is InstanceEgressBlockedException) SignInFailure.POLICY_BLOCKED else SignInFailure.NETWORK
@@ -472,7 +532,11 @@ class YuyuAccount(
             InstanceDiscoveryResult.RedirectRejected,
             -> return SignInFailure.SERVER_ERROR
         }
-        if (server.instanceId != service.expectedInstanceId) return SignInFailure.SERVER_ERROR
+        if (verified.discovery.instanceId != service.expectedInstanceId) return SignInFailure.SERVER_ERROR
+        // A browser callback can outlive this process. Keep the verified policy before opening it.
+        if (mutex.withLock { attempt !== trying }) return null
+        val server = onSignInDiscovery(verified) ?: return SignInFailure.SERVER_ERROR
+        if (!canSignIn()) return SignInFailure.POLICY_BLOCKED
         if (server.renewsSignIns && service.proofInstanceId != null) {
             // Without a safe place for a key there is none, and the server gives access for a few minutes only.
             trying.key = withContext(dispatcher) { if (company.canKeep()) SessionKey.generate() else null }
@@ -976,16 +1040,71 @@ class YuyuAccount(
         service.signOutClient(id, token)
     }
 
+    private fun relayBinding(login: AccountStore.Stored): String? {
+        if (service.isSelfHosted || login.refreshToken.isNullOrEmpty()) return null
+        val binding = store.keptRelays?.binding(service.normalizedBase, instanceKey, login) ?: return null
+        return login.relayLogin?.takeIf { it.current == binding }?.original ?: binding
+    }
+
+    private fun relayBinding(owner: ReportOwner, id: String): String? =
+        stored?.takeIf { owner.isCurrent() && it.account.profile.id == id }?.let(::relayBinding)
+
+    internal val needsRelayRetry get() = store.keptRelays?.needsRetry == true
+
+    internal suspend fun refusedRelays(owner: ReportOwner, id: String): Set<String>? = withStoredLock {
+        val vault = store.keptRelays ?: return@withStoredLock emptySet()
+        val binding = relayBinding(owner, id) ?: return@withStoredLock null
+        vault.refused(binding)
+    }
+
+    /** Never wait for a keystore read with the login or the region service locked. */
+    internal suspend fun restoreRelay(owner: ReportOwner, id: String, wall: Long, elapsed: Long, bootId: Int? = null): RelayVault.Read? =
+        withContext(NonCancellable + dispatcher) {
+            val vault = store.keptRelays ?: return@withContext RelayVault.Read()
+            fun checked(binding: String, read: RelayVault.Read): RelayVault.Read {
+                val kept = read.grant?.forStorage(id, wall, elapsed, bootId)
+                if (read.repair || kept?.credentials != read.grant?.credentials) {
+                    vault.write(binding, kept, read.refused)
+                }
+                return RelayVault.Read(kept, read.refused)
+            }
+            val binding = mutex.withLock {
+                val current = relayBinding(owner, id) ?: return@withContext RelayVault.Read()
+                if (vault.needsWrite) return@withContext checked(current, vault.retry(current))
+                if (!vault.beginRead()) return@withContext null
+                current
+            }
+            val read = vault.read(binding)
+            mutex.withLock {
+                if (!vault.endRead() || binding != relayBinding(owner, id)) return@withLock RelayVault.Read()
+                read?.let { checked(binding, it) }
+            }
+        }
+
+    internal suspend fun keepRelay(
+        owner: ReportOwner, id: String, grant: RelayGrant?, wall: Long, elapsed: Long,
+        refused: Set<String> = emptySet(), discard: Boolean = true, bootId: Int? = null,
+    ) {
+        withStoredLock {
+            val binding = relayBinding(owner, id) ?: return@withStoredLock
+            val kept = grant?.forStorage(id, wall, elapsed, bootId)
+            if (grant != null && kept == null) return@withStoredLock
+            store.keptRelays?.write(binding, kept, refused, discard)
+        }
+    }
+
     /** 获取短期中继令牌；当 `/api/v1/me` 未返回 `relayGroups` 时将令牌中的分组权限同步回已登录账号。 */
     suspend fun relayToken(rd: Boolean = false): RelayToken {
-        val startGen = mutex.withLock { generation }
+        val (startGen, owner) = mutex.withLock { generation to reportOwners.value }
         val result = authorized { token ->
             service.relayToken(token, rd)
         }
         val tokenGroups = result.relayGroups?.takeIf { it.isNotEmpty() }
             ?: Relay.relayTokenGroups(result.token)?.takeIf { it.isNotEmpty() }
         if (tokenGroups != null) {
-            updateAccount(startGen) { if (it.relayGroups == null) it.copy(relayGroups = tokenGroups) else it }
+            updateAccount(startGen) {
+                if (owner.isCurrent() && it.relayGroups == null) it.copy(relayGroups = tokenGroups) else it
+            }
         }
         return result
     }
@@ -1266,7 +1385,12 @@ class YuyuAccount(
                                     backgroundScope.launch { runCatching { service.revoke(rotatedRefresh) } }
                                     throw SignedOutMidflightException()
                                 }
-                                val updated = kept.copy(refreshToken = rotatedRefresh)
+                                val rotated = kept.copy(refreshToken = rotatedRefresh, relayLogin = null)
+                                val previous = relayBinding(kept)
+                                val current = relayBinding(rotated)
+                                val updated = if (previous != null && current != null && previous != current) {
+                                    rotated.copy(relayLogin = AccountStore.RelayLogin(previous, current))
+                                } else rotated
                                 stored = updated
                                 access = CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs)
                                 val written = writeStoredWithRetry(updated)
@@ -1307,7 +1431,11 @@ class YuyuAccount(
         withStoredLock {
             val kept = stored
             if (expectedGen != generation || kept == null) return@withStoredLock
-            val updated = kept.copy(account = change(kept.account))
+            val changed = change(kept.account)
+            val updated = kept.copy(
+                account = changed,
+                relayLogin = kept.relayLogin?.takeIf { kept.account.profile.id == changed.profile.id },
+            )
             val renewed = renewing
             if (renewed != null) {
                 stored = updated
@@ -1316,6 +1444,7 @@ class YuyuAccount(
                 return@withStoredLock
             }
             if (updated == kept && !dirtyStored) return@withStoredLock
+            if (kept.account.profile.id != updated.account.profile.id) store.keptRelays?.clear(relayBinding(kept))
             stored = updated
             setStatusLocked(AccountStatus.SignedIn(updated.account))
             dirtyStored = !writeStoredWithRetry(updated)
@@ -1362,7 +1491,8 @@ class YuyuAccount(
         attempt = null
         isUnread = false
         val before = stored?.account?.profile?.id
-        advanceSession(signingOut = before != null && before != account.profile.id)
+        store.keptRelays?.clear(stored?.let(::relayBinding))
+        advanceSession(signingOut = before != null && before != account.profile.id, signedIn = true)
         stored = kept
         dirtyStored = false
         access = if (given.renewable == null) CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs) else null
@@ -1413,7 +1543,7 @@ class YuyuAccount(
             if (view.signIn == null || view.account == null) return forgetStateLocked(view.ended)
             if (view.signIn != renewed) {
                 renewing = view.signIn
-                advanceSession()
+                advanceSession(signedIn = true)
                 resetClientMetadataSyncLocked()
                 stored = AccountStore.Stored(account = view.account)
                 setStatusLocked(AccountStatus.SignedIn(view.account))
@@ -1490,7 +1620,8 @@ class YuyuAccount(
                         else -> null
                     }
                 } else {
-                    advanceSession(signingOut = false)
+                    if (!keepSignIn) store.keptRelays?.clear(stored?.let(::relayBinding))
+                    advanceSession(signedIn = _status.value is AccountStatus.SignedIn)
                     access = null
                     refreshing = null
                     resetClientMetadataSyncLocked()
@@ -1539,6 +1670,7 @@ class YuyuAccount(
     }
 
     private fun forgetStateLocked(reason: SignedOutReason?) {
+        val binding = stored?.let(::relayBinding)
         advanceSession(signingOut = stored != null)
         stored = null
         access = null
@@ -1548,14 +1680,18 @@ class YuyuAccount(
         renewing = null
         setStatusLocked(AccountStatus.SignedOut(reason = reason, failure = null))
         // One of its own only: the next one may be there already.
-        if (company != null && renewed != null) company.discard(renewed) else runCatching { store.remove() }
+        if (company != null && renewed != null) company.discard(renewed) else runCatching { store.remove(binding) }
         followLocked()
     }
 
     private fun setStatusLocked(next: AccountStatus): AccountStatus {
-        if (activeReportOwner.value.session !== sessions.value ||
-            _status.value.accountOrNull?.profile?.id != next.accountOrNull?.profile?.id
-        ) {
+        val newLogin = activeReportOwner.value.session !== sessions.value
+        val newProfile = _status.value.accountOrNull?.profile?.id != next.accountOrNull?.profile?.id
+        if (!newLogin && newProfile) {
+            endVoice()
+            activeVoiceSession.value = newSession(generation, next is AccountStatus.SignedIn)
+        }
+        if (newLogin || newProfile) {
             activeReportOwner.value = ReportOwner(sessions.value)
         }
         if (_status.value != next) {

@@ -78,4 +78,31 @@ public enum McpImportPlan {
       McpImportChoice(id: $0.rowId, sourceId: $0.sourceId, name: $0.name, agents: $0.agents, another: $0.another)
     }
   }
+
+  /// Keeps only picks whose rows still exist in `rows` after a discovery refresh.
+  public static func activePicks(_ picks: [McpImportPick], in rows: [McpDiscoveryRow]) -> [McpImportPick] {
+    let visibleIds = Set(rows.map(\.id))
+    return picks.filter { visibleIds.contains($0.rowId) }
+  }
+
+  /// Unchecks picks that just imported so a later skill conflict or failure will not retry or count them.
+  public static func markImported(_ choices: [McpImportChoice], in picks: [McpImportPick]) -> [McpImportPick] {
+    let importedIds = Set(choices.map(\.id))
+    return picks.map { pick in
+      guard importedIds.contains(pick.rowId) else { return pick }
+      var next = pick
+      next.checked = false
+      return next
+    }
+  }
+
+  /// Choices restricted to currently visible `rows`, ignoring stale picks dropped from discovery.
+  public static func choices(
+    _ picks: [McpImportPick],
+    in rows: [McpDiscoveryRow],
+    add: Bool,
+    keptNames: [String]
+  ) -> [McpImportChoice]? {
+    choices(activePicks(picks, in: rows), add: add, keptNames: keptNames)
+  }
 }

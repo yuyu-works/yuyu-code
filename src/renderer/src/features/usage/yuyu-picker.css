@@ -1,0 +1,61 @@
+.y-account-picker {
+  width: calc(252px * var(--ui-scale));
+  max-width: 90vw;
+  padding: 5px;
+}
+.y-account-picker label,
+.y-picker-list button,
+.y-account-picker p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(32px * var(--ui-scale));
+  width: 100%;
+  padding: 0 9px;
+  border-radius: 7px;
+  color: var(--strong);
+  font-size: var(--text-label);
+}
+.y-account-picker label {
+  background: var(--bg-hover);
+  margin-bottom: 5px;
+  color: var(--muted);
+}
+.y-account-picker input {
+  background: none;
+  box-shadow: none;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.y-picker-list {
+  overflow-y: auto;
+  max-height: min(352px * var(--ui-scale), 55vh);
+  overscroll-behavior: contain;
+}
+.y-picker-list button span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.y-picker-list button small,
+.y-account-picker p {
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+.y-picker-list button[aria-pressed='true'] {
+  background: var(--bg-selected);
+}
+.y-picker-list button:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+.y-picker-list button[aria-pressed='true'] > svg:last-child {
+  color: var(--accent);
+}
+.y-picker-list p {
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+}

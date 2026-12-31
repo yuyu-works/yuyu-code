@@ -11,6 +11,7 @@ struct ProjectPage: View {
   let path: String?
   @Environment(AppModel.self) private var app
   @Environment(\.isSplitRoot) private var isSplitRoot
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   // yuyu: A route can switch computers in place, even when the project path stays the same.
   @State private var activeHostId: String
   /// 当前展示的项目路径，支持通过顶栏菜单原地切换同电脑的其他项目而不堆叠导航栈。
@@ -18,6 +19,7 @@ struct ProjectPage: View {
   @State private var runs = RunLines()
   @State private var asks = PendingAsks()
   @State private var query = ""
+  @State private var collapsedMatches: Set<String> = []
   /// The reads stop while another page covers this one, so they do not hold up the session
   /// opened from it.
   @State private var onScreen = false
@@ -59,6 +61,8 @@ struct ProjectPage: View {
     let searching: Bool
   }
 
+  /// This page on the stack. The project it shows can change in place.
+  private var route: AppRoute { path.map { AppRoute.project(hostId: host.id, path: $0) } ?? .noProject(hostId: host.id) }
   private var project: Project? { activePath.flatMap { path in host.projects.first { $0.path == path } } }
   private var online: Bool { host.state.isConnected }
   private var repo: Bool { status?.repo != nil || project?.isRepository == true }
@@ -98,6 +102,7 @@ struct ProjectPage: View {
         page(covered ?? projectList)
       }
     }
+    .onChange(of: query) { collapsedMatches.removeAll() }
     .onChange(of: host.id) { _, _ in switchProject(to: path) }
     .onChange(of: path) { _, next in
       switchProject(to: next)
@@ -173,7 +178,7 @@ struct ProjectPage: View {
       if let project { ImportSessionsSheet(host: host, project: project).popHost() }
     }
     .sheet(isPresented: $editingProject) {
-      if let project { EditProjectSheet(host: host, project: project) { app.goBack() }.popHost() }
+      if let project { EditProjectSheet(host: host, project: project) { app.closePage(route) }.popHost() }
     }
     .removeProjectConfirmation($askingRemove, host: host, project: project) { target in
       remove(target)
@@ -330,11 +335,36 @@ struct ProjectPage: View {
   }
 
   @ViewBuilder private func session(_ node: HomeNode) -> some View {
-    let row = SessionListNode(node: node, run: node.session.flatMap { runs.line(host, $0) })
+    let row = sessionRow(node)
     if node.needsYou, let request = asker(node).flatMap(request) {
       row.accessibilityHint(request.headline(computer: host.displayName, folder: node.projectPath, mono: 13))
     } else {
       row
+    }
+  }
+
+  @ViewBuilder private func sessionRow(_ node: HomeNode) -> some View {
+    let run = node.session.flatMap { runs.line(host, $0) }
+    if host.state.isConnected, let summary = node.session, !node.children.isEmpty {
+      let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+      HomeNodeRow(
+        node: node, run: run, runs: runs, searchExpansion: searchExpansion(node),
+        selected: splitCanDockColumns && (app.selection == ref || app.paths[.home]?.first == .session(ref)))
+    } else {
+      SessionListNode(node: node, run: run)
+    }
+  }
+
+  private func searchExpansion(_ node: HomeNode) -> Binding<Bool>? {
+    guard let expanded = node.core.searchExpansion(
+      query, collapsed: collapsedMatches, untitledSessionTitle: String(localized: "New session"))
+    else { return nil }
+    return Binding(get: { expanded }) { open in
+      if open {
+        collapsedMatches.remove(node.core.id)
+      } else {
+        collapsedMatches.insert(node.core.id)
+      }
     }
   }
 
@@ -523,9 +553,13 @@ struct ProjectPage: View {
 
   /// The session whose request a parent's row names: its own, its sub-agent's, else a child's.
   private func asker(_ node: HomeNode) -> SessionSummary? {
+    ownAsker(node) ?? node.askingChild?.asking
+  }
+
+  /// The session whose request the parent itself owns (excluding expanded child sessions).
+  private func ownAsker(_ node: HomeNode) -> SessionSummary? {
     guard let session = node.session else { return nil }
-    if session.waits { return session }
-    return node.askingSubagent ?? node.askingChild?.asking
+    return session.waits ? session : node.askingSubagent
   }
 
   /// What the session asks, as this page read it, else as the request bar last did.
@@ -542,7 +576,20 @@ struct ProjectPage: View {
 
   /// The sessions with a turn running, whose rows say what it is at.
   private func followed(_ nodes: [HomeNode]) -> [HomeSession] {
-    nodes.compactMap { node in node.session.flatMap { $0.status.isRunning ? (host, $0) : nil } }
+    var out: [HomeSession] = []
+    for node in nodes {
+      if let summary = node.session, summary.status.isRunning {
+        out.append((host, summary))
+      }
+      if !node.children.isEmpty && (searchExpansion(node)?.wrappedValue ?? app.folds.isOpen(node)) {
+        for child in node.children {
+          if let summary = child.session, summary.status.isRunning {
+            out.append((host, summary))
+          }
+        }
+      }
+    }
+    return out
   }
 
   // MARK: The project
@@ -560,7 +607,7 @@ struct ProjectPage: View {
       do {
         _ = try await host.client.archiveProject(archivedPath)
         if activeHostId == host.id, activePath == archivedPath {
-          app.goBack()
+          app.closePage(route)
         }
       } catch {
         failure = error.localizedDescription
@@ -577,7 +624,7 @@ struct ProjectPage: View {
       do {
         try await host.client.removeProject(removedPath)
         if activeHostId == host.id, activePath == removedPath {
-          app.goBack()
+          app.closePage(route)
         }
       } catch {
         failure = error.localizedDescription

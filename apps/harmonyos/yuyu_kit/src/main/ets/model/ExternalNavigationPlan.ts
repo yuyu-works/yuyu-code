@@ -9,7 +9,7 @@ import type { HomeProjectStyle } from './HomeDisplay';
 import { normalizeShortPairingCode } from '../protocol/Pairing';
 import { YUYU_BUNDLE_NAME, YUYU_PAIRING_URL, YUYU_URL_SCHEME } from '../yuyu/YuyuBrand';
 
-export type ExternalNavTab = 'sessions' | 'artifacts' | 'routines' | 'usage';
+export type ExternalNavTab = 'sessions' | 'artifacts' | 'routines' | 'usage' | 'overview' | 'library';
 
 export type ExternalNavRouteKind =
   | 'project'
@@ -17,6 +17,7 @@ export type ExternalNavRouteKind =
   | 'session'
   | 'task'
   | 'bot'
+  | 'routines'
   | 'routine'
   | 'routine_run'
   | 'other';
@@ -88,8 +89,8 @@ function desiredSessionTarget(
   if (context === undefined) {
     if (hintRoutine) {
       return {
-        tab: 'routines',
-        parents: [],
+        tab: 'library',
+        parents: [{ kind: 'routines' }],
         leaf: { kind: 'routine_run', hostId, sessionId },
         needsBackfill: true,
       };
@@ -143,13 +144,13 @@ function desiredSessionTarget(
     const leaf: ExternalNavRoute = { kind: 'routine_run', hostId, sessionId };
     if (context.routineId !== undefined && context.routineId.length > 0) {
       return {
-        tab: 'routines',
-        parents: [{ kind: 'routine', hostId, routineId: context.routineId }],
+        tab: 'library',
+        parents: [{ kind: 'routines' }, { kind: 'routine', hostId, routineId: context.routineId }],
         leaf,
         needsBackfill: false,
       };
     }
-    return { tab: 'routines', parents: [], leaf, needsBackfill: true };
+    return { tab: 'library', parents: [{ kind: 'routines' }], leaf, needsBackfill: true };
   }
 
   if (context.origin === 'task') {
@@ -315,14 +316,16 @@ export function backfillExternalSession(
   context: ExternalSessionContext,
   projectStyle: HomeProjectStyle = 'drilldown',
 ): ExternalNavRoute[] | undefined {
-  if (currentStack.length !== 1) return undefined;
-  const only = currentStack[0];
+  const routine = tab === 'library' && currentStack.length === 2 &&
+    currentStack[0].kind === 'routines' && currentStack[1].kind === 'routine_run';
+  if (!routine && currentStack.length !== 1) return undefined;
+  const only = currentStack[currentStack.length - 1];
   const matchesLeaf = (only.kind === 'session' || only.kind === 'routine_run') &&
     only.hostId === context.hostId && only.sessionId === context.sessionId;
   if (!matchesLeaf) return undefined;
 
-  const target = desiredSessionTarget(context.hostId, context.sessionId, context, tab === 'routines', projectStyle);
-  if (target.tab !== tab || target.parents.length === 0) return undefined;
+  const target = desiredSessionTarget(context.hostId, context.sessionId, context, routine, projectStyle);
+  if (target.tab !== tab || target.parents.length < currentStack.length) return undefined;
   return target.parents.concat([only]);
 }
 
@@ -409,6 +412,8 @@ export interface ExternalDeepLink {
   chatId?: string;
   routineId?: string;
   requestId?: string;
+  itemId?: string;
+  inbox?: boolean;
   artifactVersion?: number;
   artifactType?: string;
   artifactTitle?: string;
@@ -444,6 +449,8 @@ export interface NotificationDeepLinkParams {
   chatId?: string;
   routineId?: string;
   requestId?: string;
+  itemId?: string;
+  inbox?: boolean;
   artifactId?: string;
   artifactVersion?: number;
   artifactType?: string;
@@ -534,7 +541,11 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
   appendQueryPart(queryParts, 'botId', params.botId);
   appendQueryPart(queryParts, 'chatId', params.chatId);
   appendQueryPart(queryParts, 'routineId', params.routineId);
-  if (params.kind === 'artifact' || params.kind === 'bot') {
+  if (params.kind === 'overview') {
+    appendQueryPart(queryParts, 'itemId', params.itemId);
+    if (params.inbox) appendQueryPart(queryParts, 'inbox', '1');
+  }
+  if (params.kind === 'artifact' || params.kind === 'bot' || params.kind === 'overview') {
     appendQueryPart(queryParts, 'requestId', params.requestId);
   }
   appendQueryPart(queryParts, 'artifactId', params.artifactId);
@@ -714,8 +725,14 @@ export function parseExternalDeepLink(
   const deliverableFlag = read('kettuDeliverable', 'deliverable');
   const sourceHostId = read('kettuSourceHostId', 'sourceHostId');
 
-  if (routeHost === 'notification-action') {
-    routeHost = sessionId !== undefined ? 'session' : 'overview';
+  // Legacy public notification URLs identify a destination, never an action.
+  if (routeHost === 'notification-action' || (routeHost === 'session' && requestId)) {
+    const link: ExternalDeepLink = { kind: 'overview', inbox: true };
+    const host = hostId || (sessionId?.includes('/') ? sessionId.split('/')[0] : '');
+    const key = requestId || entryId || sessionId;
+    if (host) link.hostId = host;
+    if (key) link.itemId = key;
+    return link;
   }
   if (routeHost === 'session' && sessionId !== undefined) {
     const link: ExternalDeepLink = { kind: 'session', sessionId };
@@ -760,7 +777,7 @@ export function parseExternalDeepLink(
   }
   // Malformed. The app says so instead of doing nothing, except for a notification of its own, which names the host.
   if (routeHost === 'artifact' && hostId === undefined && matchedPrefix !== KETTU_SCHEME_PREFIX) return { kind: 'artifact', rawUri: artifactUri };
-  if (routeHost === 'routine' && (routineId !== undefined || sessionId !== undefined)) {
+  if (routeHost === 'routine' && (hostId !== undefined || routineId !== undefined || sessionId !== undefined)) {
     const link: ExternalDeepLink = { kind: 'routine' };
     if (hostId !== undefined) link.hostId = hostId;
     if (routineId !== undefined) link.routineId = routineId;
@@ -777,8 +794,24 @@ export function parseExternalDeepLink(
     if (hostId !== undefined) link.hostId = hostId;
     return link;
   }
-  if (routeHost === 'overview') {
-    return { kind: 'overview', rawUri: uri };
+  if (routeHost === 'overview' || routeHost === 'inbox') {
+    const link: ExternalDeepLink = { kind: 'overview', rawUri: uri };
+    const itemId = read('kettuItemId', 'itemId') ?? read('inboxItemId', 'needId');
+    // Already posted waiting summaries used the full session id for both fields.
+    if (matchedPrefix === CUSTOM_SCHEME_PREFIX && routeHost === 'overview' && !subPath && query.inbox === '1' &&
+      hostId && sessionId && sessionId === itemId && sessionId.startsWith(hostId + '/') &&
+      sessionId.length > hostId.length + 1 && !requestId && !entryId && !taskId && !routineId) {
+      return { kind: 'session', hostId, sessionId, rawUri: uri };
+    }
+    if (routeHost === 'inbox' || subPath === 'inbox' || query.inbox === '1' || itemId || requestId) link.inbox = true;
+    if (hostId) link.hostId = hostId;
+    if (itemId) link.itemId = itemId;
+    if (requestId) link.requestId = requestId;
+    if (sessionId) link.sessionId = sessionId;
+    if (entryId && sessionId && itemId?.startsWith(sessionId + '::')) link.entryId = entryId;
+    if (taskId) link.taskId = taskId;
+    if (routineId) link.routineId = routineId;
+    return link;
   }
   if (routeHost === 'new-session') {
     const link: ExternalDeepLink = { kind: 'new_session' };
@@ -846,7 +879,7 @@ export function resolveAdaptiveLayout(widthVp: number, heightVp: number = 840): 
       canDockSidebar: true,
       canDockThreeColumns: false,
       isCompactHeight,
-      sidebarWidthVp: 296,
+      sidebarWidthVp: 320,
       youSidebarWidthVp: 336,
       workbenchWidthVp: 360,
       detailMinWidthVp: 440,

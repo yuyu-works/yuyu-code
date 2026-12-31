@@ -556,8 +556,8 @@ fun BotChannelEntryScreen(
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
                     // Group reply mode
+                    val replyMode = binding?.replyMode ?: channel.defaultReplyMode
                     Box {
-                        val replyMode = binding?.replyMode ?: BotChannelReplyModes.REVIEW_FIRST
                         val replyLabel = when (replyMode) {
                             BotChannelReplyModes.REVIEW_FIRST -> YuyuStrings.t("Review before sending")
                             BotChannelReplyModes.AUTO -> YuyuStrings.t("Reply automatically")
@@ -598,6 +598,16 @@ fun BotChannelEntryScreen(
                                 )
                             }
                         }
+                    }
+                    if (replyMode == BotChannelReplyModes.REVIEW_FIRST && binding?.choosesWhoAsks == true) {
+                        Text(
+                            text = YuyuStrings.t(
+                                "You, and people you set to “Act without asking” on the computer, are answered right away.",
+                            ),
+                            style = YuyuType.tag.copy(lineHeight = 16.sp),
+                            color = colors.ink3,
+                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 11.dp),
+                        )
                     }
 
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)

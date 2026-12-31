@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.decodeFromJsonElement
+import com.anzhiyu.yuyucode.android.ui.bots.isBotWorkHostRestricted
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.buildHostHomeTree
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
@@ -113,7 +114,7 @@ internal data class NeedItem(
             is Kind.Session -> listOf(kind.summary.agentId)
             is Kind.BotMain -> listOf(kind.bot.agentId)
             is Kind.Task -> kind.task.steps.filter { it.state == StepState.NEEDS_YOU }.mapNotNull { it.agentId }
-            is Kind.Run -> listOf(kind.routine.agentId)
+            is Kind.Run -> listOf(hostState.runAgentId(kind.routine))
         }
 
     /** Resolves the owning Bot when this request comes from a `bot_main` or `bot_work` session. */
@@ -300,7 +301,14 @@ internal fun unpassedBotWorkRequests(
     sessionId: String,
     requests: List<ThreadRequest>,
     passedOn: Set<String>,
-): List<ThreadRequest> = requests.filterNot { passedOnBotWorkToken(hostId, sessionId, it) in passedOn }
+): List<ThreadRequest> {
+    if (passedOn.isEmpty()) return requests
+    return requests.filterNot { request ->
+        passedOnBotWorkToken(hostId, sessionId, request) in passedOn ||
+            request.isBotWorkHostRestricted &&
+            "$hostId/$sessionId/${forwardedBotWorkRequestId(hostId, sessionId, request.answerKey)}" in passedOn
+    }
+}
 
 /** The same request can appear under a Bot or routine before its session summary loads. */
 internal val ThreadRequest.hasSharedNote: Boolean
@@ -633,7 +641,10 @@ class RequestStore(
         }
         // A list can supply a waiting target before the first session.summary event.
         val last = askReads.lastRead(key)
-        if (!askReads.answered(key)) return
+        val answers = host.answers.of(sessionId)
+        val stillShown = answers.hidden.isNotEmpty() &&
+            _state.value.waitingRequestsFor(hostId, sessionId, answers, host.state.value.botRequests).isNotEmpty()
+        if (!askReads.answered(key, stillShown)) return
         val waiting = count ?: last?.waiting ?: return
         // Folder confirmations can need the user without contributing to permissionCount.
         if (waiting > 0 || summary?.isWaitingUser == true) {
@@ -1281,11 +1292,13 @@ internal class WaitingReads(private val answerSessions: MutableStateFlow<Set<Str
 
     /** Release old taps but keep the latest queued mark. True if no reader can do the refresh. */
     @Synchronized
-    fun answered(key: String): Boolean {
+    fun answered(key: String, stillShown: Boolean): Boolean {
         done.remove(key)
         val idle = key !in running
         if (!idle) outdated.add(key)
-        settle(key, false)
+        // Revoke earlier taps. A new tap on another visible card may join the follow-up
+        // read, but cannot send until the read succeeds and the card still matches.
+        if (stillShown) waiters.remove(key)?.complete(false) else settle(key, false)
         return idle
     }
 

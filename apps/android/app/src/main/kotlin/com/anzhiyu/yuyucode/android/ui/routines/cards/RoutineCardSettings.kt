@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -72,7 +73,34 @@ internal fun Schedule.label(clock: RoutineClock): String = when (this) {
     else -> describe(clock.locale)
 }
 
-private class ModelOptions(val state: HostUiState, val routine: Routine) {
+internal data class RoutineRunnerState(
+    val routine: Routine,
+    val bot: BotView?,
+    val ownRunner: Boolean,
+)
+
+internal fun resolveRoutineRunner(state: HostUiState, routine: Routine): RoutineRunnerState {
+    val botId = routine.botId?.takeIf { it.isNotBlank() }
+    val bot = botId?.let(state::bot) ?: return RoutineRunnerState(routine = routine, bot = null, ownRunner = false)
+    val targetAgent = if (routine.inheritBotAgent == true) bot.agentId else routine.agentId
+    val agentOpts = state.agentOptions.firstOrNull { it.agentId == targetAgent }
+    val resolved = routineRunAgent(
+        botAgentId = bot.agentId,
+        botModel = bot.model,
+        botEffort = bot.effort,
+        routineAgentId = routine.agentId,
+        routineOptions = routine.options,
+        inheritBotAgent = routine.inheritBotAgent,
+        agentOptions = agentOpts,
+    )
+    return RoutineRunnerState(
+        routine = routine.copy(agentId = resolved.agentId, options = resolved.options),
+        bot = bot,
+        ownRunner = !resolved.followsBot,
+    )
+}
+
+internal class ModelOptions(val state: HostUiState, val routine: Routine) {
     private val agent = routine.agentId
     private val entry = state.agentOptions.firstOrNull { it.agentId == agent }
     private val config = entry?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
@@ -126,15 +154,23 @@ internal fun RoutineCardSettings(
 ) {
     val colors = Palette.colors
     val botId = routine.botId?.takeIf { it.isNotBlank() }
-    val bot = botId?.let(state::bot)
+    val runner = resolveRoutineRunner(state, routine)
+    val bot = runner.bot
+    val ownRunner = runner.ownRunner
+    val effective = runner.routine
     val botName = bot?.name ?: t("Bot")
     val openBot: (() -> Unit)? = botId?.let { id -> { navigate(AppRoute.BotPage(page.host.id, id)) } }
-    val model = ModelOptions(state, routine)
-    val modelName = if (botId == null) model.label else
+    val model = ModelOptions(state, effective)
+    val modelName = if (botId == null || ownRunner) model.label else
         listOfNotNull(bot?.let { state.formatModelChoiceLabel(it.agentId, it.model) }, bot?.effort)
             .joinToString(" · ").ifEmpty { model.label }
     val inherited = botId != null && page.coordinator.displayedBotFullAccess(routine, page.host.isOnline) == null
-    val level = if (inherited) tf("What %@ can do", botName) else levelLabel(routine.scope.level, routine.hasBotFullAccess)
+    val preset = routine.standalonePermissionMode
+    val level = when {
+        inherited -> tf("What %@ can do", botName)
+        preset != null -> permissionModeLabel(preset)
+        else -> levelLabel(routine.scope.level, routine.hasBotFullAccess)
+    }
     var limits by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 16.dp)) {
         SettingsGroup {
@@ -146,12 +182,16 @@ internal fun RoutineCardSettings(
                 Setting(t("Bot"), botName, YuyuIcon.Robot, editable, openBot, avatar = {
                     RoutineAvatar(routine.agentId, bot, page.host, size = 22.dp)
                 })
+                if (ownRunner) {
+                    Setting(t("Agent"), state.agentName(effective.agentId), null, editable, { page.edit(Editor.AGENT) },
+                        leading = { AgentMark(effective.agentId, size = 20.dp) })
+                }
             } else {
                 Setting(t("Agent"), state.agentName(routine.agentId), null, editable, { page.edit(Editor.AGENT) },
                     leading = { AgentMark(routine.agentId, size = 20.dp) })
             }
             val chooseModel: (() -> Unit)? = if (model.available) ({ page.edit(Editor.MODEL) }) else null
-            Setting(t("Model"), modelName, YuyuIcon.Cpu, editable, openBot ?: chooseModel)
+            Setting(t("Model"), modelName, YuyuIcon.Cpu, editable, if (botId != null && !ownRunner) openBot else chooseModel)
             Setting(t("Project"), routine.projectLabel(state) ?: t("No project"), YuyuIcon.Folder, editable,
                 { page.edit(Editor.PROJECT) })
             Setting(t("Computer"), state.name, YuyuIcon.Laptop, false, null)
@@ -186,9 +226,17 @@ internal fun RoutineCardSettings(
                 }
             }
         }
-        Footnote(t("Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval."))
-        if (routine.hasBotFullAccess) {
-            Footnote(com.anzhiyu.yuyucode.android.ui.routines.fullAccessWarning(clock.zh))
+        if (routine.hasStandaloneFullAccess) {
+            Footnote(
+                com.anzhiyu.yuyucode.android.ui.routines.fullAccessWarning(clock.zh),
+                color = colors.dangerStrong,
+            )
+            Footnote(t("A run stops at its time limit, including time spent waiting for approval."))
+        } else {
+            Footnote(t("Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval."))
+            if (routine.hasBotFullAccess) {
+                Footnote(com.anzhiyu.yuyucode.android.ui.routines.fullAccessWarning(clock.zh))
+            }
         }
         RoutineSection(t("Prompt"))
         SettingsGroup {
@@ -205,8 +253,8 @@ internal fun RoutineCardSettings(
 }
 
 @Composable
-private fun Footnote(label: String) {
-    Text(label, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), color = Palette.colors.ink3, style = YuyuType.facts)
+private fun Footnote(label: String, color: Color = Palette.colors.ink3) {
+    Text(label, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), color = color, style = YuyuType.facts)
 }
 
 @Composable
@@ -279,7 +327,7 @@ internal fun RoutineEditors(page: RoutinePageState, state: HostUiState, clock: R
             if (it == base.agentId) close() else save(RoutineChange.Agent(it, emptyList()))
         }, close)
         Editor.MODEL -> {
-            val options = ModelOptions(state, base)
+            val options = ModelOptions(state, resolveRoutineRunner(state, base).routine)
             RoutineEditSheet(t("Model"), online, close, null) {
                 @Composable
                 fun Choices(list: List<ConfigOption.Choice>, selected: String?, effort: Boolean) {

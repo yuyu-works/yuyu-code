@@ -14,9 +14,9 @@ import type {
   Method4PreviewConfirmation,
   TeamDetailSnapshot,
   TeamDeviceResetNotice,
+  TeamFormRequest,
   TeamPostRemovalChecklist,
   TeamRecoveryMode,
-  TeamResourceWithdrawalInfo,
   TeamScopeLockState,
   WithdrawalEntry,
 } from '@shared/teams'
@@ -24,6 +24,8 @@ import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { instanceDataDir, instancesRootDir } from '../instances/storage'
+import type { TeamHttpClient, WireObjectRecord, WireRekeyTask } from './http'
+import { teamFile } from './sync-scope'
 
 const FILE_MODE = 0o600
 const DIR_MODE = 0o700
@@ -127,6 +129,8 @@ export interface StoredList<T> {
   /** The published versions it was read from, so a newer one is not taken for it. */
   source: string
   entries: T[]
+  /** Last verified signed list. An accepted older view must not replace the original. */
+  original?: WireObjectRecord
 }
 
 /**
@@ -146,6 +150,20 @@ export interface StoredOfflineTeamCache {
   activations: Record<string, StoredList<ActivationTableEntry>>
 }
 
+/** Only device and team keys survive dispatch. Neither recovery seed is needed to resume. */
+export interface StoredPendingRecovery {
+  /** Only new proposals can be retried. Never store either recovery code. */
+  proposal?: {
+    parent: string
+    body: Parameters<TeamHttpClient['appendTeamChain']>[1]
+  }
+  seq: number
+  hashB64: string
+  device: StoredTeamDeviceKey
+  teamKeys: Record<string, string>
+  recoveryRekeys: WireRekeyTask[]
+}
+
 export interface StoredTeamSecrets {
   version: 1
   device: StoredTeamDeviceKey | null
@@ -153,17 +171,51 @@ export interface StoredTeamSecrets {
   approverChallenges: Record<string, StoredApproverChallenge>
   inviteSecrets: Record<string, StoredInviteSecret>
   pendingTransferAccept: StoredPendingTransferAccept | null
+  /** Keep the current device intact until a receipt or the verified chain confirms the replacement. */
+  pendingRecovery?: StoredPendingRecovery
+  /** Saved with the recovered device. Even an empty reply needs a fresh task check. */
+  recoveryRekeys?: WireRekeyTask[]
   /** Map of TK epoch (stringified positive integer) -> base64 32-byte TK_e. */
   teamKeys: Record<string, string>
   /** Map of projectId -> (epoch -> base64 32-byte PK_e). */
   projectKeys: Record<string, Record<string, string>>
+  /** Per operation and scope, on this account only. */
+  keyLimits?: Record<string, number>
+  /** Team epochs left after an own-device approval, scoped to its exact enrollment. */
+  teamBackfills?: Record<
+    string,
+    { sender: string; added: number; epochs: number[]; retryAt: number }
+  >
+  nextBackfillProject?: string
+  /** Per project, the team sequence inspected and inclusive epoch ranges still owed by device. */
+  projectBackfills?: Record<
+    string,
+    {
+      through: number
+      pending: Record<string, Array<[number, number]>>
+      /** Only isolated slot conflicts count. Three defers a slot until a confirmed departure. */
+      full?: Record<string, Record<string, number>>
+      split?: Record<string, { first: number; size: number }>
+      limitedUntil?: number
+      retryAt?: number
+      retryHead?: string
+      delay?: number
+      page?: { context: string; cursor: number; held: number[]; retryAt: number }
+    }
+  >
   /** OS-keyring-encrypted read-only cache for offline viewing; wiped atomically on revocation. */
   offlineCache?: StoredOfflineTeamCache
   /**
    * What a list withdrew of versions that the user then went on without, by
    * `<project id or "team">:<digest>`. Here it is written at once with the lists it is taken from.
    */
-  withdrawnContent?: Record<string, Pick<TeamResourceWithdrawalInfo, 'reason' | 'mode'>>
+  withdrawnContent?: Record<
+    string,
+    Pick<WithdrawalEntry, 'reason' | 'mode'> & {
+      /** Earlier caches kept only a digest. A republished list also needs the original number. */
+      target?: Pick<WithdrawalEntry, 'scope' | 'resourceId' | 'version'>
+    }
+  >
 }
 
 export interface StoredChainCommit {
@@ -271,18 +323,17 @@ function safeInstanceRoot(userDataPath: string, instanceStorageKey: string): str
   return instanceDataDir(userDataPath, instanceStorageKey)
 }
 
+function accountDir(root: string, storageKey: string, accountId: string) {
+  return join(safeInstanceRoot(root, storageKey), 'teams', accountStorageKey(accountId))
+}
+
 export function teamDirPath(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
   teamId: string,
 ): string {
-  return join(
-    safeInstanceRoot(userDataPath, instanceStorageKey),
-    'teams',
-    accountStorageKey(accountId),
-    safeTeamIdSegment(teamId),
-  )
+  return join(accountDir(userDataPath, instanceStorageKey, accountId), safeTeamIdSegment(teamId))
 }
 
 /** Where `../team-tasks/storage` keeps the team's tasks. */
@@ -304,11 +355,7 @@ export async function listLocalTeamIds(
   instanceStorageKey: string,
   accountId: string,
 ): Promise<string[]> {
-  const acctDir = join(
-    safeInstanceRoot(userDataPath, instanceStorageKey),
-    'teams',
-    accountStorageKey(accountId),
-  )
+  const acctDir = accountDir(userDataPath, instanceStorageKey, accountId)
   try {
     const entries = await readdir(acctDir, { withFileTypes: true })
     return entries
@@ -357,7 +404,7 @@ async function ensureTeamDirHierarchy(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
-  teamId: string,
+  teamId?: string,
 ): Promise<string> {
   const root = instancesRootDir(userDataPath)
   await ensurePrivateDir(root)
@@ -367,6 +414,7 @@ async function ensureTeamDirHierarchy(
   await ensurePrivateDir(teamsDir)
   const acctDir = join(teamsDir, accountStorageKey(accountId))
   await ensurePrivateDir(acctDir)
+  if (teamId === undefined) return acctDir
   const dir = join(acctDir, safeTeamIdSegment(teamId))
   await ensurePrivateDir(dir)
   return dir
@@ -396,8 +444,84 @@ export async function readTeamFile(
   return 'damaged'
 }
 
+// Keep an unconfirmed creation beside the team folders. Listing local teams must not
+// publish it, even if the app restarts offline. A damaged record is not an empty slot.
+export const creationFile = teamFile(
+  async (
+    root: string,
+    storageKey: string,
+    accountId: string,
+    cipher: IdentityCipher,
+    value?: string | null,
+  ): Promise<string | null> => {
+    const file = join(accountDir(root, storageKey, accountId), 'creating.enc.json')
+    if (value === null) {
+      await rm(file, { force: true })
+      return null
+    }
+    if (value !== undefined) {
+      if (!(await canProtectSecrets(cipher))) throw new KeyringUnavailableError()
+      await ensureTeamDirHierarchy(root, storageKey, accountId)
+      await seal(file, cipher, value)
+      return null
+    }
+    const read = await readJsonFile(file)
+    if (read.kind === 'missing') return null
+    const envelope = read.kind === 'ok' ? (read.value as Record<string, unknown>) : null
+    if (envelope?.version !== 1 || typeof envelope.ciphertext !== 'string')
+      throw new TeamFileUnreadableError('Cannot read team creation')
+    return unseal(cipher, envelope.ciphertext)
+  },
+)
+
+// A draft never rewrites the team's keys or its pending creation. Project drafts share a
+// directory so that leaving one project can erase all its unfinished publications at once.
+export const clearProjectDrafts = teamFile(
+  (root: string, storageKey: string, accountId: string, teamId: string, projectId: string) => {
+    const dir = teamDirPath(root, storageKey, accountId, teamId)
+    return rm(join(dir, 'drafts', safeTeamIdSegment(projectId)), { recursive: true, force: true })
+  },
+)
+
+export const formDraftFile = teamFile(
+  async (
+    root: string,
+    storageKey: string,
+    accountId: string,
+    cipher: IdentityCipher,
+    input: TeamFormRequest,
+  ): Promise<string | null> => {
+    const { teamId, projectId, resourceId, form, values, discard } = input
+    const account = accountDir(root, storageKey, accountId)
+    const dir = teamId
+      ? join(
+          account,
+          safeTeamIdSegment(teamId),
+          'drafts',
+          projectId ? safeTeamIdSegment(projectId) : 'team',
+        )
+      : account
+    const file = join(dir, (resourceId ? safeTeamIdSegment(resourceId) : form) + '.enc.json')
+    if (values && !discard) {
+      if (!(await canProtectSecrets(cipher))) throw new KeyringUnavailableError()
+      await ensureTeamDirHierarchy(root, storageKey, accountId, teamId)
+      if (teamId) await ensurePrivateDir(dir)
+      await seal(file, cipher, JSON.stringify(values))
+      return null
+    }
+    const read = await readTeamFile(file, (entry) => typeof entry.ciphertext === 'string')
+    if (read === 'missing' || read === 'damaged') return null
+    const saved = await unseal(cipher, read.ciphertext as string)
+    // A later edit in a reopened form belongs to a different submission.
+    if (discard && values && saved === JSON.stringify(values)) await rm(file, { force: true })
+    return discard ? null : saved
+  },
+)
+
 /** Reads encrypted team secrets from disk; fails closed when keyring protection is unavailable. */
-export async function readTeamSecrets(
+export const readTeamSecrets = teamFile(readTeamSecretsOnDisk)
+
+async function readTeamSecretsOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -407,17 +531,18 @@ export async function readTeamSecrets(
   const file = secretsPath(userDataPath, instanceStorageKey, accountId, teamId)
   const envelope = await readTeamFile(file, (value) => typeof value.ciphertext === 'string')
   if (envelope === 'missing' || envelope === 'damaged') return null
-  if (!(await canProtectSecrets(cipher))) {
-    throw new KeyringUnavailableError()
-  }
-  let plain: string
+  const plain = await unseal(cipher, envelope.ciphertext as string)
+  return { ...emptyTeamSecrets(), ...(JSON.parse(plain) as StoredTeamSecrets) }
+}
+
+async function unseal(cipher: IdentityCipher, ciphertext: string) {
+  if (!(await canProtectSecrets(cipher))) throw new KeyringUnavailableError()
   try {
-    plain = (await cipher.decrypt(Buffer.from(envelope.ciphertext as string, 'base64'))).result
+    return (await cipher.decrypt(Buffer.from(ciphertext, 'base64'))).result
   } catch {
     // A keyring can report support and still refuse this one item.
     throw new KeyringUnavailableError()
   }
-  return { ...emptyTeamSecrets(), ...(JSON.parse(plain) as StoredTeamSecrets) }
 }
 
 /**
@@ -425,7 +550,9 @@ export async function readTeamSecrets(
  * `unread` says that the keyring would not open the ones saved before. It may open them later, so
  * they are moved aside.
  */
-export async function writeTeamSecrets(
+export const writeTeamSecrets = teamFile(writeTeamSecretsOnDisk)
+
+async function writeTeamSecretsOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -438,8 +565,16 @@ export async function writeTeamSecrets(
     throw new KeyringUnavailableError()
   }
   await ensureTeamDirHierarchy(userDataPath, instanceStorageKey, accountId, teamId)
-  const encrypted = await cipher.encrypt(JSON.stringify(secrets))
-  const file = secretsPath(userDataPath, instanceStorageKey, accountId, teamId)
+  await seal(
+    secretsPath(userDataPath, instanceStorageKey, accountId, teamId),
+    cipher,
+    JSON.stringify(secrets),
+    unread,
+  )
+}
+
+async function seal(file: string, cipher: IdentityCipher, value: string, unread = false) {
+  const encrypted = await cipher.encrypt(value)
   if (unread) await quarantineFile(file)
   await writeFileAtomic(
     file,
@@ -448,7 +583,9 @@ export async function writeTeamSecrets(
   )
 }
 
-export async function readTeamState(
+export const readTeamState = teamFile(readTeamStateOnDisk)
+
+async function readTeamStateOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -486,7 +623,9 @@ export async function readTeamState(
   return state
 }
 
-export async function writeTeamState(
+export const writeTeamState = teamFile(writeTeamStateOnDisk)
+
+async function writeTeamStateOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -498,7 +637,9 @@ export async function writeTeamState(
   await writeFileAtomic(file, `${JSON.stringify(state, null, 2)}\n`, FILE_MODE)
 }
 
-export async function readTeamRepoBindings(
+export const readTeamRepoBindings = teamFile(readTeamRepoBindingsOnDisk)
+
+async function readTeamRepoBindingsOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -522,7 +663,9 @@ export async function readTeamRepoBindings(
   return {}
 }
 
-export async function writeTeamRepoBindings(
+export const writeTeamRepoBindings = teamFile(writeTeamRepoBindingsOnDisk)
+
+async function writeTeamRepoBindingsOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -539,7 +682,9 @@ export async function writeTeamRepoBindings(
  * single team, without touching any other team or instance. After a removal, `removedInfo` and the
  * team's name stay for the notice until the user dismisses the team from their list.
  */
-export async function wipeTeamSecretsAndCache(
+export const wipeTeamSecretsAndCache = teamFile(wipeTeamSecretsAndCacheOnDisk)
+
+async function wipeTeamSecretsAndCacheOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -567,11 +712,14 @@ async function clearTeamFiles(file: string): Promise<void> {
   for (const name of await readdir(dirname(file))) {
     if (name.startsWith('secrets.enc')) await rm(join(dirname(file), name), { force: true })
   }
+  await rm(join(dirname(file), 'drafts'), { recursive: true, force: true })
   await rm(teamTasksPath(dirname(file)), { recursive: true, force: true })
 }
 
 /** Completely removes a dismissed team's local directory (secrets, state, and local bindings). */
-export async function deleteTeamLocalDirectory(
+export const deleteTeamLocalDirectory = teamFile(deleteTeamLocalDirectoryOnDisk)
+
+async function deleteTeamLocalDirectoryOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,

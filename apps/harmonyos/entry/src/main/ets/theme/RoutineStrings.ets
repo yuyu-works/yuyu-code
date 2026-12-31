@@ -624,9 +624,6 @@ export function routineScopeDetail(level: PermissionScopeLevel, lang: AppLanguag
 }
 
 export function routinePermissionLabel(scope: PermissionScope, permissionMode: string | undefined, lang: AppLanguage): string {
-  if (permissionMode === 'full-access' || permissionMode === 'full' || permissionMode === 'bypassPermissions') {
-    return lang === 'zh-CN' ? '完全权限' : 'Full access';
-  }
   const base = routineScopeTitle(scope.level, lang);
   if (scope.web) {
     return lang === 'zh-CN' ? `${base} + 联网` : `${base} + web`;

@@ -11,6 +11,7 @@ import type { AgentId } from '@shared/thread'
 import { shownLevel } from '@renderer/features/session/composer/levels'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { isSelect } from '@renderer/features/session/composer/options'
+import { resolveButtonSpeed } from '@renderer/features/session/new-session/button-labels'
 import { startConfig } from '@renderer/features/session/new-session/start-options'
 import { useModelText } from '@renderer/features/tasks/model'
 import { optionsOn, useAgentOptionsStore, type OptionValues } from '@renderer/stores/agent-options'
@@ -23,6 +24,9 @@ export interface RunAgent {
   values: OptionValues
   /** "Codex 6.2 Sol Medium", as far as each is known. */
   words: string
+  name: string
+  labels: ReturnType<typeof useModelText>
+  speed: string | null
   /** They are the Bot's, and change with the Bot. */
   follows: boolean
 }
@@ -80,30 +84,35 @@ export function useRunAgent(
   const agentId = follows ? bot.agentId : routine.agentId
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[agentId])
   const levelName = useLevelName()
-  const { values, model, effort } = useMemo(() => {
+  const { values, model, effort, speed } = useMemo(() => {
     const values = runValues(routine, bot, agentId, entry)
     const own = modelIn(values, entry)
+    const config = entry ? startConfig(entry, values) : []
+    const speed = resolveButtonSpeed(entry ? config : null, values)
     if (isProviderModel(own ?? undefined)) {
       const effort = values[effortIdOf(agentId, own, entry)]
-      return { values, model: own, effort: isText(effort) ? effort : null }
+      return { values, speed, model: own, effort: isText(effort) ? effort : null }
     }
-    const config = entry ? startConfig(entry, values) : []
     const model = config.find((option) => option.category === 'model')?.value
     const level = config.find((option) => option.category === 'thought_level')
     return {
       values,
+      speed,
       model: isText(model) ? model : own,
       effort: isSelect(level) ? (shownLevel(level, String(level.value))?.value ?? null) : null,
     }
   }, [routine, bot, agentId, entry])
   const names = useModelText(hostId, { agentId, model, effort })
 
+  const name = agentName(agentId, hostId)
+  const level = effort && levelName(effort, names.effort)
   return {
     agentId,
     values,
-    words: [agentName(agentId, hostId), names.model, effort && levelName(effort, names.effort)]
-      .filter(Boolean)
-      .join(' '),
+    name,
+    labels: { ...names, effort: level },
+    speed,
+    words: [name, names.model, level].filter(Boolean).join(' '),
     follows,
   }
 }

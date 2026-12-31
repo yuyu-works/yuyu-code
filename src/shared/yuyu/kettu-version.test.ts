@@ -14,6 +14,8 @@ import {
   KETTU_VERSION,
   SINCE_KETTU_0_1_107,
   SINCE_KETTU_0_1_109,
+  SINCE_KETTU_0_1_112,
+  SINCE_YUYU_0_2_19,
 } from './kettu-version'
 
 const bases = JSON.parse(
@@ -38,6 +40,12 @@ describe('the Kettu release this app is built on', () => {
 })
 
 describe('hostKnownSince', () => {
+  it('requires a Yuyu host with the capabilities introduced in Kettu 0.1.112', () => {
+    expect(hostKnownSince('0.1.112', SINCE_KETTU_0_1_112)).toBe(false)
+    expect(hostKnownSince('0.2.18', SINCE_KETTU_0_1_112)).toBe(false)
+    expect(hostKnownSince('0.2.19', SINCE_KETTU_0_1_112)).toBe(true)
+  })
+
   it('treats missing, placeholder, malformed, and pre-release versions as older (fail-closed)', () => {
     for (const version of [
       undefined,
@@ -78,5 +86,15 @@ it('uses the Yuyu Code release version for workflow parallel requirements and ho
     expect(hostSupportsVerifiedBotMove(SINCE_KETTU_0_1_109)).toBe(true)
     expect(hostSupportsWorkflowParallel(SINCE_KETTU_0_1_109)).toBe(true)
     expect(hostIsSince(SINCE_KETTU_0_1_109, COMPUTER_BLOCKED_APPS_SINCE)).toBe(true)
+  }
+})
+
+it('gates 0.2.19 host capabilities with SINCE_YUYU_0_2_19 (fail-closed)', () => {
+  expect(SINCE_YUYU_0_2_19).toBe('0.2.19')
+  for (const old of [undefined, null, '0.0.0', '0.2.18']) {
+    expect(hostKnownSince(old, SINCE_YUYU_0_2_19), String(old)).toBe(false)
+  }
+  for (const ok of ['0.2.19', '0.2.20', '0.3.0']) {
+    expect(hostKnownSince(ok, SINCE_YUYU_0_2_19), ok).toBe(true)
   }
 })

@@ -418,7 +418,6 @@ public enum BotTargetAuthorization {
 public struct BotPermissionCapInfo: Hashable, Sendable {
   public enum DispatchBlocker: Hashable, Sendable {
     case paused
-    case dailyLimitReached(limit: Int)
   }
 
   public var level: PermissionScope.Level
@@ -479,12 +478,10 @@ public struct BotPermissionCapInfo: Hashable, Sendable {
 
   /// 阻止立即派发的首要原因（若存在）。
   public var dispatchBlocker: DispatchBlocker? {
-    if isPaused { return .paused }
-    if let maxDaily, todayCount >= maxDaily { return .dailyLimitReached(limit: maxDaily) }
-    return nil
+    isPaused ? .paused : nil
   }
 
-  /// True when neither pause state nor daily dispatch limits block dispatching.
+  /// True when the Bot is not paused and can accept direct owner dispatches.
   public var canDispatch: Bool { dispatchBlocker == nil }
 
   /// Canonical English label for the permission ceiling level.

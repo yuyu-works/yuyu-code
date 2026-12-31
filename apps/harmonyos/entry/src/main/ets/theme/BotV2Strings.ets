@@ -651,7 +651,6 @@ export interface BotV2Strings {
   replyModeLabel: string;
   replyModeAuto: string;
   replyModeReview: string;
-  replyModeSilent: string;
   defaultProjectLabel: string;
   webhookSecretWarning: string;
   endpointUrlLabel: string;
@@ -672,7 +671,6 @@ export interface BotV2Strings {
   privateBotLabel: string;
   privateBotBody: string;
   collabAllowExceptions: string;
-  collabBlockExceptions: string;
   notificationsHeader: string;
   notifyWhenWaiting: string;
   notifyWhenDone: string;
@@ -1463,7 +1461,6 @@ const EN_BOT_V2: BotV2Strings = {
   replyModeLabel: 'Reply mode',
   replyModeAuto: 'Auto',
   replyModeReview: 'Review first',
-  replyModeSilent: 'Silent',
   defaultProjectLabel: 'Default project',
   webhookSecretWarning: 'Save this signing secret now. It will not be shown again.',
   endpointUrlLabel: 'Endpoint URL',
@@ -1484,7 +1481,6 @@ const EN_BOT_V2: BotV2Strings = {
   privateBotLabel: 'Private Bot',
   privateBotBody: 'Hide this Bot from other Bots unless listed as an exception.',
   collabAllowExceptions: 'Allow handoffs only from these Bots',
-  collabBlockExceptions: 'Block handoffs from these Bots',
   notificationsHeader: 'Notifications',
   notifyWhenWaiting: 'When waiting for approval',
   notifyWhenDone: 'When a task finishes',
@@ -1547,7 +1543,7 @@ const EN_BOT_V2: BotV2Strings = {
   directChatsHeader: 'Direct chats',
   noDirectChats: 'No active chats yet.',
   botRoutinesHeader: 'Routines',
-  privateModeActiveNote: 'Private mode is on: webhooks and cross-Bot handoffs are blocked unless listed in exceptions.',
+  privateModeActiveNote: 'It only takes your private chats and work from the Bots you list as exceptions. Groups, comments and webhooks are paused.',
   webhookAuthLabel: 'Authentication',
   webhookAuthSignature: 'HMAC signature',
   webhookAuthToken: 'Static token',
@@ -2262,7 +2258,6 @@ const ZH_BOT_V2: BotV2Strings = {
   replyModeLabel: '回复策略',
   replyModeAuto: '自动回复',
   replyModeReview: '先审核再发送',
-  replyModeSilent: '静默',
   defaultProjectLabel: '默认项目',
   webhookSecretWarning: '请立即保存签名密钥，关闭后将无法再次查看。',
   endpointUrlLabel: '接收地址',
@@ -2283,7 +2278,6 @@ const ZH_BOT_V2: BotV2Strings = {
   privateBotLabel: '私有 Bot',
   privateBotBody: '除例外名单外，对其他 Bot 隐藏此 Bot。',
   collabAllowExceptions: '仅允许以下 Bot 交接任务',
-  collabBlockExceptions: '屏蔽以下 Bot 交接任务',
   notificationsHeader: '通知提醒',
   notifyWhenWaiting: '等待你审批时',
   notifyWhenDone: '任务完成时',
@@ -2346,7 +2340,7 @@ const ZH_BOT_V2: BotV2Strings = {
   directChatsHeader: '直连对话',
   noDirectChats: '暂无活跃对话。',
   botRoutinesHeader: '定时任务',
-  privateModeActiveNote: '私密模式已开启：外部 Webhook 与其他 Bot 交办将被拦截，例外列表中的 Bot 除外。',
+  privateModeActiveNote: '只接你的私聊和你列为例外的 Bot 交来的活，群、评论和 Webhook 都停着。',
   webhookAuthLabel: '鉴权方式',
   webhookAuthSignature: 'HMAC 签名',
   webhookAuthToken: '静态 Token',

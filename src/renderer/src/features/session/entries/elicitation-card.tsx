@@ -398,7 +398,7 @@ function FormCard({
     if (!ready) return
     const focused = containsActiveElement(body.current)
     const sent = await send('submit', () =>
-      respondWithValues(targetSessionId, permission.requestId, toValues(request.fields, draft)),
+      respondWithValues(sessionId, permission, toValues(request.fields, draft), targetSessionId),
     )
     if (sent) {
       submittedRef.current = true
@@ -410,7 +410,7 @@ function FormCard({
   const declineIt = () => {
     if (!decline || busy) return
     void send(decline.id, () =>
-      respondToPermission(targetSessionId, permission.requestId, decline.id),
+      respondToPermission(sessionId, permission, decline.id, undefined, targetSessionId),
     ).then((sent) => {
       if (sent) {
         submittedRef.current = true
@@ -554,7 +554,7 @@ function LinkCard({
   const open = async () => {
     if (busy || !accept || !usable) return
     const sent = await send(accept.id, () =>
-      respondToPermission(targetSessionId, permission.requestId, accept.id),
+      respondToPermission(sessionId, permission, accept.id, undefined, targetSessionId),
     )
     if (sent) openLinkIn(request.url, 'browser', null)
   }
@@ -586,7 +586,7 @@ function LinkCard({
           onDeny={() => {
             if (!decline || busy) return
             void send(decline.id, () =>
-              respondToPermission(targetSessionId, permission.requestId, decline.id),
+              respondToPermission(sessionId, permission, decline.id, undefined, targetSessionId),
             )
           }}
           preview={

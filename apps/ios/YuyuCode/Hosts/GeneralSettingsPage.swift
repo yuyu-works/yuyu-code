@@ -15,7 +15,9 @@ struct GeneralSettingsPage: View {
       if let settings = admin.settings {
         Section {
           if !host.setUpAgents.isEmpty {
-            PopButton(items: { agentItems(host.sessionDefault) }) {
+            PopButton(items: {
+              host.defaultAgentMenuItems(includeIcons: false, useRegistrationLabels: true) { failure = $0 }
+            }) {
               HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 1) {
                   Text("Default agent").foregroundStyle(Palette.ink)
@@ -25,14 +27,12 @@ struct GeneralSettingsPage: View {
                     .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
-                MenuValue(
-                  text: host.sessionDefault.map { Text(verbatim: host.agentName($0)) }
-                    ?? Text("Ask each time"))
+                MenuValue(text: host.defaultAgentLabel)
               }
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!host.canManageAccounts || !settings.general.supportsDefaultAgent)
+            .disabled(!host.canManageAccounts || !host.supportsDefaultAgentSetting)
           }
           HostSettingSwitch(
             host: host, title: String(localized: "Write titles for new sessions"),
@@ -148,15 +148,6 @@ struct GeneralSettingsPage: View {
     .padding(.top, 9)
   }
 
-  private func agentItems(_ chosen: String?) -> [PopItem] {
-    [.row(String(localized: "Ask each time"), on: chosen == nil) { setDefaultAgent(nil) }]
-      + host.setUpAgents.filter { host.canUseForSessions($0) }.map { agent in
-        .row(agent.registrationLabel, art: AgentMark(agent.id, size: 19), on: agent.id == chosen) {
-          setDefaultAgent(agent)
-        }
-      }
-  }
-
   /// The models the agent lists, from its cached options.
   private func models(_ agentId: String) -> [ConfigOption.Choice] {
     host.agentOptions.first { $0.agentId == agentId }?.config.first { $0.category == .model }?.choices ?? []
@@ -170,13 +161,4 @@ struct GeneralSettingsPage: View {
     }
   }
 
-  private func setDefaultAgent(_ agent: AgentStatus?) {
-    Task {
-      do {
-        try await host.changeAccount(.use(agent?.id), confirmed: agent.map { [$0] } ?? [])
-      } catch {
-        failure = error.localizedDescription
-      }
-    }
-  }
 }

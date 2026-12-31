@@ -41,6 +41,7 @@ public enum RoutineScopeEdit: Sendable {
       && current.projectPath == shown.projectPath && current.agentId == shown.agentId
       && current.botId == shown.botId && current.scope.level == shown.scope.level
       && current.botFullAccess == shown.botFullAccess
+      && current.standalonePermissionMode == shown.standalonePermissionMode
   }
 
   public func change(for current: Routine, features: Set<String>) -> RoutineChange? {
@@ -52,7 +53,10 @@ public enum RoutineScopeEdit: Sendable {
       return .scope(scope)
     case .level(let level, _):
       scope.level = level
-      return .scope(scope, botFullAccess: current.supportsBotFullAccess(features: features) ? false : nil)
+      return .scope(
+        scope,
+        botFullAccess: current.supportsBotFullAccess(features: features) ? false : nil,
+        clearPermissionMode: current.standalonePermissionMode != nil)
     }
   }
 }

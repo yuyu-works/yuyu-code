@@ -23,7 +23,7 @@ struct NeedDrawer: View {
     let items = store.items(in: app)
     let index = items.firstIndex { $0.id == shownId } ?? min(place, max(items.count - 1, 0))
     let item = items.indices.contains(index) ? items[index] : nil
-    let answersId = item.map { $0.answersId(store.view($0)) }
+    let answersId = item.map { $0.reviewKey(in: store) }
     VStack(spacing: 0) {
       DrawerBar(title: items.count > 1 ? Text("\(index + 1) of \(items.count)") : Text("Needs you")) {
         if items.count > 1 {
@@ -94,8 +94,7 @@ struct NeedDrawer: View {
       }
       .buttonStyle(.plain)
       .accessibilityHint(Text("Opens the session"))
-      NeedBody(item: item, asks: store.asks, view: view) { open(item) }
-        .disabled(!item.host.state.isConnected)
+      OverviewRequestBody(item: item) { open(item) }
     }
   }
 
@@ -107,7 +106,7 @@ struct NeedDrawer: View {
     if posted > 0 || running > 0 || teamWaiting > 0 {
       Button {
         putAway()
-        app.open(.overview)
+        app.showOverview(posted > 0 || teamWaiting > 0 ? .inbox : .overview)
       } label: {
         HStack(spacing: 4) {
           if posted > 0 || running > 0 {
@@ -138,7 +137,7 @@ struct NeedDrawer: View {
     let next = (index + delta + items.count) % items.count
     forward = delta > 0
     shownId = items[next].id
-    chosenId = items[next].answersId(app.requests.view(items[next]))
+    chosenId = items[next].reviewKey(in: app.requests)
     place = next
   }
 
@@ -169,5 +168,30 @@ struct OverviewCounts: View {
       }
     }
     .monospacedDigit()
+  }
+}
+
+extension AppModel {
+  /// Keep the phone's request drawer. A split view reviews the queue over Overview.
+  func openNeeds() {
+    if regular {
+      showOverview()
+      overviewStore.reviewQueueSheet = !overviewStore.waitingEntries(in: self).isEmpty
+    } else {
+      requestSheet = true
+    }
+  }
+
+  /// Says that requests answered here were gone by then: in the drawer while it is open, and at the
+  /// bottom of the screen.
+  func sayRequestsGone(_ count: Int = 1) {
+    let note = Toast(
+      message: count > 1
+        ? String(localized: "\(count) requests were already answered or withdrawn.")
+        : String(localized: "This request was already answered or withdrawn."),
+      action: String(localized: "OK")
+    ) {}
+    requests.goneNote = note.id
+    toast = note
   }
 }

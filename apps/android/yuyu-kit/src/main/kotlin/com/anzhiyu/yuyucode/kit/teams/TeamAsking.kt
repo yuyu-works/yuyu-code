@@ -58,11 +58,7 @@ internal class TeamAsking(
      */
     suspend fun ask(scope: Scope, invite: InviteProof? = null): TeamTrouble? {
         if (session.saved.stops.isNotEmpty()) session.forgetRecords(store, account)
-        val request = OwnRequest.of(scope, account, hasCode = !session.saved.isDigitsOnly, invite)
-        session.keepRequest(store, account, request)
-        view = view.copy(standing = TeamStanding.NOT_APPROVED, ending = null, lastRequest = null)
-        show(request)
-        session.saveState(store, account)
+        val request = begin(scope, invite)
         return try {
             send(request)
             null
@@ -71,6 +67,21 @@ internal class TeamAsking(
             // Who is not in the team yet is not told of any other request.
             if (!session.isGuest && countWaiting() >= MAX_WAITING) TeamTrouble.TOO_MANY_WAITING else TeamTrouble.TOO_OFTEN
         }
+    }
+
+    private fun begin(scope: Scope, invite: InviteProof?): OwnRequest {
+        val decline = view.lastRequest?.takeIf { it.reason == RequestEnd.DECLINED }
+        val proof = if (decline == null) invite else {
+            // Keep the project reference and the record to check against, without asking for one-tap approval.
+            val id = invite?.id ?: session.saved.invited?.retryId?.takeIf(TeamIds::isCanonical)?.let(TeamIds::bytes)
+            id?.let { InviteProof(it, secret = null) }
+        }
+        val request = OwnRequest.of(scope, account, hasCode = decline == null && !session.saved.isDigitsOnly, proof)
+        session.keepRequest(store, account, request)
+        view = view.copy(standing = TeamStanding.NOT_APPROVED, ending = null, lastRequest = decline)
+        show(request)
+        session.saveState(store, account)
+        return request
     }
 
     /** Whether the checked records have the device of the request. */
@@ -85,9 +96,16 @@ internal class TeamAsking(
         } catch (e: TeamCallException.Refused) {
             when {
                 // It is over already, one way or another.
-                e.code == TeamCallException.CONFLICT -> answerTo(request)?.status != DeviceRequestAnswer.APPROVED
+                e.code == TeamCallException.CONFLICT -> {
+                    val answer = answerTo(request)
+                    if (answer?.status == DeviceRequestAnswer.DECLINED) {
+                        declined(request, answer)
+                        return true
+                    }
+                    if (answer == null) !sawApproval(request) else answer.status != DeviceRequestAnswer.APPROVED
+                }
                 // One that never came through is not there.
-                e.isNotThere -> true
+                e.isNotThere -> !sawApproval(request)
                 else -> throw e
             }
         }
@@ -134,7 +152,12 @@ internal class TeamAsking(
         // By the records it is in, and otherwise waits for its user to say that the digits are the same.
         if (isApproved(request)) return request.stage != RequestStage.COMPARING
         if (request.stage == RequestStage.SENDING || request.stage == RequestStage.CHOSEN) return true
-        val answer = answerTo(request) ?: return true
+        val answer = try {
+            answerTo(request, polling = true) ?: return true
+        } catch (_: TeamStoreException) {
+            // Let the guarded team read retry storage and report any failure. Keep the mark in memory.
+            return true
+        }
         return answer.mark != session.answered
     }
 
@@ -142,7 +165,8 @@ internal class TeamAsking(
     suspend fun look(): Look {
         val request = session.request ?: return Look.OVER
         takeApproval(request)?.let { return it }
-        if (request.expiresAtMs != null) return readAnswer(request)
+        // A retry may have found the approval just before saving the expiry failed.
+        if (request.expiresAtMs != null || sawApproval(request)) return readAnswer(request)
         return try {
             send(request)
             Look.SAME
@@ -159,7 +183,13 @@ internal class TeamAsking(
         } catch (e: TeamCallException.Refused) {
             val kept = if (e.code == TeamCallException.CONFLICT) answerTo(request) else null
             if (kept == null) {
-                session.dropRequest(store, account)
+                // A retry that was not accepted (including a rate limit) has no new outcome.
+                session.dropRequest(store, account, keepDecline = true)
+                if (e.status == 400 && view.lastRequest?.reason == RequestEnd.DECLINED && request.enrollment.invite != null) {
+                    // The account can still ask after the invitation expires. Retry once without its reference.
+                    session.saved = session.saved.copy(invited = session.saved.invited?.copy(retryId = null))
+                    return send(begin(Scope(request.enrollment.instance, request.enrollment.team), invite = null))
+                }
                 throw e
             }
             kept.expiresAtMs
@@ -167,9 +197,21 @@ internal class TeamAsking(
         keep(request.copy(expiresAtMs = expiresAtMs))
     }
 
-    /** Null when the server does not have the request any more. */
-    private suspend fun answerTo(request: OwnRequest): DeviceRequestAnswer? = try {
-        api.request(team, request.id)
+    private fun sawApproval(request: OwnRequest) = session.saved.approvedRequestId == request.id
+
+    /** Keep the report even if a poll sees it and the next read cannot find this request. */
+    private suspend fun answerTo(request: OwnRequest, polling: Boolean = false): DeviceRequestAnswer? = try {
+        api.request(team, request.id).also { answer ->
+            if (answer.status == DeviceRequestAnswer.APPROVED && !sawApproval(request) && !isApproved(request) &&
+                answer.record.body.contentEquals(request.record.body) &&
+                answer.record.signature.contentEquals(request.record.signature)
+            ) {
+                session.saved = session.saved.copy(approvedRequestId = request.id)
+                // A cold poll only has the summary. A full resync must not open or replace the old records.
+                if (polling && !session.isStateLost) session.open(store, account)
+                if (session.isOpen && !session.isStateLost) session.saveState(store, account)
+            }
+        }
     } catch (e: TeamCallException.Refused) {
         if (!e.isNotThere) throw e
         null
@@ -194,10 +236,14 @@ internal class TeamAsking(
 
         // Whoever let it in by the invitation had to see from the request that this phone has all of that.
         val isByNamedRecord = approval.method == BY_LINK && asked.mac != null && invited?.anchor != null
+        // A retry after a decline requires a digit approval even when it names the same invitation.
+        if (approval.method == BY_LINK && view.lastRequest?.reason == RequestEnd.DECLINED) {
+            return refuse(request, RequestEnd.UNCONFIRMED, ProtocolReason.INVALID_SIGNATURE)
+        }
         if (approval.method == BY_CODE) {
             if (request.secret == null) return refuse(request, RequestEnd.UNCONFIRMED, ProtocolReason.INVALID_SIGNATURE)
-            // The server clears a request away some time after it was over, and nothing is left to go by then.
-            val answer = answerTo(request) ?: return end(request, RequestEnd.EXPIRED)
+            // Even after the records catch up we still need the answer to the code.
+            val answer = answerTo(request) ?: return if (sawApproval(request)) Look.SAME else end(request, RequestEnd.EXPIRED)
             val signer = state.devices.getValue(TeamSuite.hexEncode(commit.signer)).keys()
             val given = answer.checks.firstOrNull { it.deviceId == TeamIds.text(commit.signer) }?.nonce
             if (given == null || !request.isAnsweredBy(signer, given)) {
@@ -238,6 +284,7 @@ internal class TeamAsking(
     private suspend fun readAnswer(request: OwnRequest): Look {
         val answer = answerTo(request)
         if (answer == null) {
+            if (sawApproval(request)) return Look.SAME
             // A server that is being put back from a backup may not have it yet, and the records can still bring its approval.
             if (!view.isRestoring && !api.isRestoring()) return end(request, RequestEnd.EXPIRED)
             view = view.copy(isRestoring = true)
@@ -246,17 +293,13 @@ internal class TeamAsking(
         return when (answer.status) {
             DeviceRequestAnswer.PENDING -> readChecks(request, answer).also { session.answered = answer.mark }
             DeviceRequestAnswer.APPROVED -> Look.READ_ON
-            DeviceRequestAnswer.DECLINED -> {
-                val isByMe = answer.declinedBy == account
-                val name = answer.declinedBy?.let { session.saved.names[it] } ?: answer.declinedByName
-                session.saved = session.saved.copy(isDigitsOnly = true)
-                end(request, RequestEnd.DECLINED, byName = name, isByMe = isByMe)
-            }
+            DeviceRequestAnswer.DECLINED -> declined(request, answer)
             DeviceRequestAnswer.WITHDRAWN -> {
                 session.dropRequest(store, account)
                 Look.OVER
             }
-            else -> end(request, RequestEnd.EXPIRED)
+            DeviceRequestAnswer.EXPIRED -> end(request, RequestEnd.EXPIRED)
+            else -> throw TeamCallException.Unreachable()
         }
     }
 
@@ -338,10 +381,23 @@ internal class TeamAsking(
         view = view.copy(request = request.shown(account, owner, stage, session.offers))
     }
 
+    private fun declined(request: OwnRequest, answer: DeviceRequestAnswer): Look {
+        val name = answer.declinedBy?.let { session.saved.names[it] } ?: answer.declinedByName
+        val last = EndedRequest(request.id, RequestEnd.DECLINED, name, answer.declinedBy == account)
+        session.saved = session.saved.copy(
+            isDigitsOnly = true,
+            invited = session.saved.invited?.copy(retryId = request.enrollment.invite?.let(TeamIds::text)),
+            view = view.copy(request = null, lastRequest = last),
+        )
+        session.saveState(store, account)
+        session.dropRequest(store, account, keepDecline = true)
+        return Look.OVER
+    }
+
     /** The request is over without having let anybody in. */
-    private fun end(request: OwnRequest, reason: RequestEnd, byName: String? = null, isByMe: Boolean = false): Look {
+    private fun end(request: OwnRequest, reason: RequestEnd): Look {
         session.dropRequest(store, account)
-        view = view.copy(lastRequest = EndedRequest(request.id, reason, byName, isByMe))
+        view = view.copy(lastRequest = EndedRequest(request.id, reason))
         return Look.OVER
     }
 

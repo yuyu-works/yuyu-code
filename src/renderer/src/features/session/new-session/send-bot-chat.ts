@@ -25,6 +25,7 @@ import { draftBrowserAnnotations } from '../composer/browser-annotations'
 import { draftDelegateTarget } from '../composer/delegation'
 import { draftSend, keepDraftSend } from '../composer/draft-send'
 import { draftQuotes } from '../composer/draft-quotes'
+import { draftHostMentions } from '../composer/host-mentions'
 import { draftModelMentions } from '../composer/model-mentions'
 import { draftMentions } from '../composer/plugin-mentions'
 import { draftSessionMentions, dropUngrantedDraftMentions } from '../composer/session-mentions'
@@ -86,6 +87,7 @@ export async function startNewSessionBotChat(
       quotes: draftQuotes(draftKey),
       sessionMentions: draftSessionMentions(draftKey),
       modelMentions: draftModelMentions(draftKey),
+      hostMentions: draftHostMentions(draftKey),
       artifacts,
       browserAnnotations: draftBrowserAnnotations(draftKey),
     })

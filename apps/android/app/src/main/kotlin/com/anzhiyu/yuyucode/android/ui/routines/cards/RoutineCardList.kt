@@ -55,6 +55,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
@@ -259,11 +260,13 @@ internal fun Routine.toRoutineListItem(host: String, since: Long?, asks: List<Ro
     host = host,
     id = id,
     name = name,
-    state = when (state) {
-        Routine.State.Off -> RoutineListItem.State.OFF
-        Routine.State.Done -> RoutineListItem.State.DONE
-        Routine.State.Paused -> RoutineListItem.State.PAUSED
-        else -> if (enabled) RoutineListItem.State.ON else RoutineListItem.State.OFF
+    state = when {
+        owedWait != null -> RoutineListItem.State.OWED
+        state == Routine.State.Off -> RoutineListItem.State.OFF
+        state == Routine.State.Done -> RoutineListItem.State.DONE
+        state == Routine.State.Paused -> RoutineListItem.State.PAUSED
+        enabled -> RoutineListItem.State.ON
+        else -> RoutineListItem.State.OFF
     },
     active = activeRun?.status?.takeIf { it.isActive },
     last = lastRun?.status,
@@ -877,6 +880,12 @@ private fun StandardRow(
     }
 }
 
+internal fun routineOwedListLine(routine: Routine, zh: Boolean): String = when (routine.owedWait) {
+    Routine.Wait.OVERLAP -> YuyuStrings.t("Waiting for last run")
+    Routine.Wait.BOT_SLOTS, Routine.Wait.BOT_DAILY -> YuyuStrings.t("Waiting for its Bot")
+    Routine.Wait.PLAN_LIMIT, Routine.Wait.OTHER, null -> tr(zh, "Waiting for plan limits", "等待套餐额度")
+}
+
 @Composable
 private fun resultLine(entry: ListEntry, line: Line?, clock: ListClock): String {
     val zh = clock.zh
@@ -887,7 +896,7 @@ private fun resultLine(entry: ListEntry, line: Line?, clock: ListClock): String 
         Line.STARTING -> tr(zh, "Starting…", "正在启动…")
         Line.QUEUED -> tr(zh, "Queued", "排队等待中")
         Line.WAITING -> tr(zh, "Waiting for your reply", "等待你的回复")
-        Line.OWED -> tr(zh, "Waiting for plan limits", "等待套餐额度")
+        Line.OWED -> routineOwedListLine(routine, zh)
         Line.PAUSED -> {
             val used = routine.pause?.usedPercent?.roundToInt()
             if (used != null) tr(zh, "$used% used, paused", "额度用了 $used%，先停着")
@@ -994,7 +1003,9 @@ private fun AttentionRow(
     }
     val elapsed = entry.since?.let { clock.elapsed(it + entry.computer.state.clockOffsetMs) }
     val note = when {
-        failed && streak > 1 -> tr(zh, "Failed $streak times in a row", "连着 $streak 次没跑成")
+        failed && streak > 1 -> tr(
+            zh, CountForms.english("Failed %lld {time|times} in a row", streak), "连着 $streak 次没跑成",
+        )
         failed -> tr(zh, "Failed", "没跑成")
         elapsed != null -> tr(zh, "Waiting $elapsed", "等了 $elapsed")
         else -> tr(zh, "Waiting for your reply", "等待你的回复")
@@ -1033,11 +1044,12 @@ private fun AttentionRow(
         val sid = entry.session
         when {
             failed && last != null -> {
-                val agent = entry.computer.state.agentName(entry.routine.agentId)
+                val agent = entry.computer.state.agentName(entry.computer.state.runAgentId(entry.routine))
                 RoutineCardActions(
                     tr(zh, "Run again", "再跑一次"), onRun,
                     tr(zh, "Ask $agent to fix it", "让 $agent 修复"),
-                    { if (entry.host.isOnline) onNavigate(fixRoute(entry, last, zh)) }, enabled = !busy,
+                    { if (entry.host.isOnline) onNavigate(fixRoute(entry.host.id, entry.computer.state, entry.routine, last, zh)) },
+                    enabled = !busy,
                 )
             }
             row.card == Card.ANSWER && quick != null && sid != null -> key(sid, quick) {
@@ -1057,7 +1069,7 @@ private fun AskLine(waiting: Waiting?, zh: Boolean) {
     val style = YuyuType.facts.copy(fontSize = 14.sp, lineHeight = 20.sp)
     val text = buildAnnotatedString {
         when {
-            count > 1 -> append(tr(zh, "$count requests need your OK", "有 $count 件事等你点头"))
+            count > 1 -> append(YuyuStrings.tf("^[%lld request](inflect: true) need your OK", count))
             request is ThreadRequest.Permission -> {
                 val shown = buildPermissionRequestPresentation(request)
                 if (resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE) {
@@ -1092,8 +1104,13 @@ private fun AskLine(waiting: Waiting?, zh: Boolean) {
     )
 }
 
-private fun fixRoute(entry: ListEntry, last: RoutineRun, zh: Boolean): AppRoute {
-    val routine = entry.routine
+internal fun fixRoute(
+    hostId: String,
+    hostState: HostUiState,
+    routine: Routine,
+    last: RoutineRun,
+    zh: Boolean,
+): AppRoute {
     val why = listOfNotNull(failureReason(last, zh), last.error?.detail).joinToString("\n")
     val draft = tr(
         zh,
@@ -1102,8 +1119,8 @@ private fun fixRoute(entry: ListEntry, last: RoutineRun, zh: Boolean): AppRoute 
     )
     return AppRoute.NewSession(
         NewSessionTarget(
-            hostId = entry.host.id, projectPath = routine.projectPath, noProject = routine.projectPath == null,
-            agentId = routine.agentId, draft = draft,
+            hostId = hostId, projectPath = routine.projectPath, noProject = routine.projectPath == null,
+            agentId = hostState.runAgentId(routine), draft = draft,
         ),
     )
 }
@@ -1174,12 +1191,7 @@ private fun RoutineMenu(
         Action(YuyuIcon.Copy, tr(zh, "Duplicate", "复制一份")) {
             openDraft(
                 entry.host.id,
-                RoutineDraft(
-                    name = "${routine.name} (${tr(zh, "copy", "副本")})",
-                    prompt = routine.prompt, agentId = routine.agentId, projectPath = routine.projectPath,
-                    options = routine.options, schedule = routine.schedule, scope = routine.scope,
-                    timeLimitMinutes = routine.timeLimitMinutes,
-                ),
+                routine.duplicateDraft { "$it (${tr(zh, "copy", "副本")})" },
                 navigate,
             )
         }

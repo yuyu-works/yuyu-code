@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { LastTurn, PlanLimit } from './agent-host'
 import {
   evaluateSwitchAgentAvailability,
+  isLatestLimitContinueNotice,
   offersRetryWithAgent,
   formatLimitResetTime,
   resolveLimitContinueDisplay,
@@ -19,7 +20,6 @@ import zhSettings from './locales/zh-CN/settings.json'
 import zhTasks from './locales/zh-CN/tasks.json'
 import {
   failedTurnRetryContent,
-  isLatestLimitContinueNotice,
   latestErrorNotice,
   type ConfigOption,
   type ThreadState,
@@ -916,6 +916,45 @@ describe('resolveLimitContinueDisplay (#6774)', () => {
       phase: 'unknown',
       resetsAt: null,
       contextTokens: null,
+    })
+  })
+
+  it('resolves stopped-after-reset and usage_limit failure notices', () => {
+    const stoppedAfterReset = resolveLimitReachedNotice(
+      baseNoticeInput({
+        lastTurn: {
+          reason: 'limit',
+          endedAt: NOW - 2 * HOUR,
+          continuesAt: null,
+          limit: {
+            window: 'five_hour',
+            label: '5-hour',
+            account: 'Claude Max',
+            resetsAt: NOW - 5_000,
+          },
+        },
+      }),
+    )
+    expect(stoppedAfterReset).toMatchObject({
+      kind: 'stopped',
+      continuesAt: null,
+      resetPassed: true,
+    })
+
+    const usageLimitFailure = resolveLimitReachedNotice(
+      baseNoticeInput({
+        lastTurn: {
+          reason: 'failed',
+          failureReason: 'usage_limit',
+          endedAt: NOW - 10_000,
+          continuesAt: NOW + 30 * 60_000,
+        },
+      }),
+    )
+    expect(usageLimitFailure).toMatchObject({
+      kind: 'stopped',
+      source: 'last_turn',
+      continuesAt: NOW + 30 * 60_000,
     })
   })
 

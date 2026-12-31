@@ -994,12 +994,13 @@ export class Projects {
     return this.records.find((record) => this.key(record.path) === key)
   }
 
-  /** Matches a project by its primary path or any of its associated source folders. */
+  /** Matches a project by its primary path, mapped drive path, or associated source folders. */
   find(value: string): ProjectRecord | undefined {
     const key = this.key(value)
     return (
-      this.records.find((record) => this.key(record.path) === key) ??
-      this.records.find((record) => record.folders?.some((folder) => this.key(folder) === key))
+      this.records.find(
+        (r) => this.key(r.path) === key || (!!r.mappedPath && this.key(r.mappedPath) === key),
+      ) ?? this.records.find((record) => record.folders?.some((folder) => this.key(folder) === key))
     )
   }
 
@@ -1532,13 +1533,13 @@ export class Projects {
         Object.assign(differs, { [key]: settings[key] })
       }
     }
-    if (settings.repositories !== undefined) {
-      differs.repositories = settings.repositories === 'all' ? 'all' : [...settings.repositories]
-    }
-    if (settings.defaultWorkspace === 'local' || settings.defaultWorkspace === 'worktree') {
-      differs.defaultWorkspace = settings.defaultWorkspace
-    }
     // A client that does not know these settings leaves them out, which must not change them.
+    const repositories = settings.repositories ?? record.worktree?.repositories
+    if (repositories !== undefined) {
+      differs.repositories = repositories === 'all' ? 'all' : [...repositories]
+    }
+    const workspace = settings.defaultWorkspace ?? record.worktree?.defaultWorkspace
+    if (workspace === 'local' || workspace === 'worktree') differs.defaultWorkspace = workspace
     if (settings.botsOnCurrentBranch ?? record.worktree?.botsOnCurrentBranch) {
       differs.botsOnCurrentBranch = true
     }

@@ -65,9 +65,10 @@ export interface HostTargetProject {
 }
 
 function stripWinExtendedPrefix(value: string): string {
-  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
-  if (value.startsWith('\\\\?\\')) return value.slice(4)
-  return value
+  const slashed = value.replace(/\//g, '\\')
+  if (/^\\\\\?\\UNC\\/i.test(slashed)) return `\\\\${slashed.slice(8)}`
+  if (slashed.startsWith('\\\\?\\')) return slashed.slice(4)
+  return slashed
 }
 
 function normalizePathSegments(
@@ -230,12 +231,13 @@ export function toHostTargetProject(
   >,
   platform: Platform,
   worktreeRepositoriesOverride?: 'all' | readonly string[],
+  botsOnCurrentBranchOverride?: boolean,
 ): HostTargetProject {
   const gitRepos = uniqueGitRepositories(project, platform)
-  // Without a repository there is no worktree to go without, so the setting says nothing.
+  // Always propagate an explicit project-level setting regardless of shallow repo-scan state;
+  // session launch decides whether a worktree applies to the folder.
   const currentBranch =
-    project.botsOnCurrentBranch === true &&
-    (project.repositories === undefined || gitRepos.length > 0)
+    (botsOnCurrentBranchOverride ?? project.botsOnCurrentBranch) === true
       ? { botsOnCurrentBranch: true as const }
       : {}
   if (gitRepos.length <= 1) {
@@ -315,6 +317,7 @@ export async function resolveRemoteHostTargetProjects(params: {
   }
 
   const overrides = new Map<string, 'all' | readonly string[]>()
+  const currentBranchOverrides = new Map<string, boolean>()
   await new Promise<void>((resolve) => {
     let remaining = probeTargets.length
     let done = false
@@ -340,9 +343,13 @@ export async function resolveRemoteHostTargetProjects(params: {
       req.then(
         (value) => {
           if (!done && value && typeof value === 'object') {
-            const repos = (value as Partial<ProjectWorktreeSettings>).repositories
+            const parsed = value as Partial<ProjectWorktreeSettings>
+            const repos = parsed.repositories
             if (repos === 'all' || Array.isArray(repos)) {
               overrides.set(key, repos)
+            }
+            if (typeof parsed.botsOnCurrentBranch === 'boolean') {
+              currentBranchOverrides.set(key, parsed.botsOnCurrentBranch)
             }
           }
           remaining -= 1
@@ -356,9 +363,15 @@ export async function resolveRemoteHostTargetProjects(params: {
     }
   })
 
-  return projects.map((project) =>
-    toHostTargetProject(project, platform, overrides.get(targetPathKey(project.path, platform))),
-  )
+  return projects.map((project) => {
+    const key = targetPathKey(project.path, platform)
+    return toHostTargetProject(
+      project,
+      platform,
+      overrides.get(key),
+      currentBranchOverrides.get(key),
+    )
+  })
 }
 
 /** Optional Model API provider state overriding `AgentStatus` flags when resolving readiness. */
@@ -464,7 +477,14 @@ export interface RemoteAgentCatalogEntry {
   defaultMode?: string | null
   /** Optional native mode choices for unranked harnesses that expose a select mode option. */
   modes?: { id: string; name: string; description: string }[]
-  models: { id: string; name: string; efforts: string[] | null }[] | null
+  models:
+    | {
+        id: string
+        name: string
+        efforts: string[] | null
+        serviceTiers?: { id: string; name: string; description?: string }[]
+      }[]
+    | null
   efforts: string[] | null
   /** Underlying config option id for `thought_level` (e.g. `effort` or `reasoning_effort`). */
   effortOptionId?: string
@@ -817,7 +837,7 @@ export type HostBridgeCall =
   /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
   | { kind: 'list_targets'; hostsOnly?: true; detail?: 'workflow' | 'recheck' | 'projects' }
   /** Wakes an on-demand standby host and returns its refreshed target snapshot. */
-  | { kind: 'wake_host'; hostId: string }
+  | { kind: 'wake_host'; hostId: string; detail?: 'projects' }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
   /** Answers with its `YuyuRole[]`, or null from a host too old to list them. */
   | { kind: 'list_roles'; hostId: string }

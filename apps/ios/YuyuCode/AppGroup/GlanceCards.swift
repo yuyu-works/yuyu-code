@@ -256,18 +256,25 @@ extension AppModel {
     return hosts.filter { !$0.wasRemoved && $0.loaded }.flatMap { host in host.bots.map { (host, $0) } }
       .sorted { ($0.1.lastActivityAt ?? $0.1.createdAt) > ($1.1.lastActivityAt ?? $1.1.createdAt) }
       .prefix(BotFaces.most)
-      .map { host, bot in
-        BotFaceWriter.Subject(
+      .map { host, bot -> BotFaceWriter.Subject in
+        let rawMain =
+          bot.chats?.first(where: { $0.kind == .main && !$0.archived })?.sessionId
+          ?? bot.defaultChat?.sessionId
+          ?? bot.mainSessionId
+        let mainSessionId = rawMain.flatMap { $0.isEmpty ? nil : $0 }
+        let sessions = hosts.flatMap { sessionHost in
+          sessionHost.summaries.values.filter { summary in
+            guard summary.archivedAt == nil, let ref = summary.bot, ref.botId == bot.id else { return false }
+            let resolvedHomeId = resolveBotHomeHost(for: ref, on: sessionHost.id, snapshotsProvider: snapshots)
+            return pairedBotHomeHost(resolvedHomeId)?.id == host.id
+          }
+        }
+        var sessionIds = Set(sessions.sorted { $0.updatedAt > $1.updatedAt }.prefix(40).map(\.id))
+        if let mainSessionId { sessionIds.insert(mainSessionId) }
+        return BotFaceWriter.Subject(
           key: BotCard.key(hostId: host.id, botId: bot.id), name: bot.name, avatar: bot.avatar,
           updatedAt: bot.updatedAt,
-          sessions: hosts.flatMap { sessionHost in
-            sessionHost.summaries.values.filter { summary in
-              guard summary.archivedAt == nil, let ref = summary.bot, ref.botId == bot.id else { return false }
-              let resolvedHomeId = resolveBotHomeHost(for: ref, on: sessionHost.id, snapshotsProvider: snapshots)
-              return pairedBotHomeHost(resolvedHomeId)?.id == host.id
-            }
-          }
-          .sorted { $0.updatedAt > $1.updatedAt }.prefix(40).map(\.id).sorted(),
+          sessions: sessionIds.sorted(), mainSessionId: mainSessionId,
           load: { [weak host] file in await host?.botAvatarImage(bot.id, file: file) })
       }
   }

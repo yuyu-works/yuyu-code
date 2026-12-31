@@ -77,14 +77,8 @@ struct BoardList: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         if !work.live && work.hasWork {
-          Group {
-            if work.refreshing {
-              Text("Updating…")
-            } else {
-              Text("Reconnect to update the board.", tableName: "Yuyu")
-            }
-          }
-          .foregroundStyle(Palette.ink2).padding()
+          Text(verbatim: work.statusLabel(onBoard: true))
+            .foregroundStyle(Palette.ink2).padding()
         } else if work.live, let label = work.unlistedLabel {
           Text(verbatim: label).foregroundStyle(Palette.ink2).padding()
         } else if live.isEmpty && running.isEmpty && waiting.isEmpty && ended.isEmpty && done.isEmpty
@@ -128,6 +122,7 @@ struct BoardList: View {
       .padding(.bottom, 24)
     }
     .scrollDisabled(!pulledUp)
+    .onAppear { host.retryMissingSessionList() }
     .task(id: SubSessionDetails.key(host, agents)) { await details.refresh(host, agents) }
     .task(id: asks.key(waiting.map { AskSource(host: host, sessionId: $0.id, changedAt: $0.updatedAt) })) {
       await asks.refresh(waiting.map { AskSource(host: host, sessionId: $0.id, changedAt: $0.updatedAt) })
@@ -344,19 +339,11 @@ struct BoardList: View {
   }
 
   @ViewBuilder private func artifactLink(_ id: String, @ViewBuilder label: () -> some View) -> some View {
-    if openTask != nil {
-      Button {
-        putAway()
-        app.open(.artifact(hostId: host.id, id: id, sheet: nil))
-      } label: {
-        label()
-      }
-    } else {
-      NavigationLink {
-        ArtifactViewer(host: host, id: id)
-      } label: {
-        label()
-      }
+    Button {
+      if openTask != nil { putAway() }
+      app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+    } label: {
+      label()
     }
   }
 
@@ -492,10 +479,8 @@ struct BackgroundTaskPage: View {
     return Group {
       if let task {
         content(task)
-      } else if work.refreshing {
-        Text("Updating…")
       } else if !work.live {
-        Text("Reconnect to update the board.", tableName: "Yuyu")
+        Text(verbatim: work.statusLabel(onBoard: true))
       } else {
         ContentUnavailableView("This command is gone", image: .terminal)
       }

@@ -72,6 +72,13 @@ export function ownRelayProblem(url: string): OwnRelayAddressProblem | null {
   return null
 }
 
+/** Only self-hosted routes use this list. An absent list here means no company sign-in. */
+export function allowsOwnRelay(origins: readonly string[] | undefined, url: string): boolean {
+  if (!origins) return true
+  const origin = relayOrigin(url.replace(/^wss:/, 'https:'))
+  return origin?.startsWith('https://') === true && origins.includes(origin)
+}
+
 /** What the link a relay prints holds: `https://<relay>#key=<key>`, with `&pin=<pin>` at an IP. */
 export interface RelayLink {
   url: string
@@ -137,6 +144,7 @@ export interface UpdateOwnRelayInput {
 /** Why a relay did not pass its check before a host adds or switches to it. */
 export type OwnRelayProblem =
   | OwnRelayAddressProblem
+  | 'relay_not_allowed'
   /** No access key given, or not one. */
   | 'key'
   /** Nothing answered at the address. */
@@ -181,6 +189,8 @@ export class RelayReachError extends Error {
 
 export interface OwnRelayCheckOptions {
   url: string
+  /** Re-read the policy after discovery and key preparation, before opening the socket. */
+  allowed?(url: string): boolean
   key: string | null
   pin: string | null
   /** Reads JSON from the relay, through the pin; rejects with a RelayReachError when it cannot. */
@@ -231,6 +241,7 @@ export async function checkOwnRelay(options: OwnRelayCheckOptions): Promise<OwnR
   if (address) return { ok: false, problem: address }
   if (pin && !url.startsWith('https:')) return { ok: false, problem: 'address' }
   if (!isAccessKey(key)) return { ok: false, problem: 'key' }
+  if (options.allowed?.(url) === false) return { ok: false, problem: 'relay_not_allowed' }
   let raw: unknown
   try {
     const fetched = await raceAbort(
@@ -260,13 +271,14 @@ async function trySignIn(
   options: OwnRelayCheckOptions,
   key: string,
   pin: string | undefined,
-): Promise<'ok' | 'key_refused' | 'unreachable'> {
+): Promise<'ok' | 'key_refused' | 'unreachable' | 'relay_not_allowed'> {
   const { url, signal } = options
   if (signal?.aborted) return 'unreachable'
   const timeoutMs = options.timeoutMs ?? SIGN_IN_TIMEOUT_MS * 2
   const relayKey: RelayKey = await importRelayKey(await newRelaySeed())
   const id = await relayHostId(relayKey.publicKey)
   if (signal?.aborted) return 'unreachable'
+  if (options.allowed?.(url) === false) return 'relay_not_allowed'
   return new Promise((resolve) => {
     let socket: WebSocket
     try {

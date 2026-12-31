@@ -151,14 +151,7 @@ struct RoutineTimeSheet: View {
       get: { kind },
       set: { next in
         guard kind != next || draft.isUnknownKind else { return }
-        let nextHour =
-          clock.calendar.nextDate(
-            after: .now, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? .now
-        switch next {
-        case .once: draft = .once(at: clock.once(nextHour))
-        case .every: draft = .every(minutes: 60, from: (nextHour.timeIntervalSince1970 * 1000).rounded())
-        default: draft = ScheduleEditor.convert(draft, to: next)
-        }
+        draft = ScheduleEditor.convert(draft, to: next, clock: clock)
         kind = next
       })
     if type.isAccessibilitySize {

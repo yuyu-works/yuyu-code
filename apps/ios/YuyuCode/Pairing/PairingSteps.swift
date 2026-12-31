@@ -99,7 +99,7 @@ struct PairingFailureView: View {
     case .updateRequired: Text("Update required", tableName: "Yuyu")
     case .authentication: Text("Sign-in required", tableName: "Yuyu")
     case .checkDevices: Text("Check devices", tableName: "Yuyu")
-    case .unreachable: Text("Couldn't reach the computer")
+    case .companyBlocked, .unreachable: Text("Couldn't reach the computer")
     case .codeNotValid: Text("This code no longer works")
     case .closing(.rejected): Text("Your computer didn't add this \(device)")
     case .closing(.otherAccount): Text("This computer belongs to another Kettu account")
@@ -152,6 +152,7 @@ struct PairingFailureView: View {
     case .signedOut:
       Text(
         "This code reaches your computer only through the Official relay. Sign in with the account your computer uses.")
+    case .companyBlocked: Text("Your company hasn’t allowed this relay.")
     case .wrongAccount:
       Text("The relay connects this \(device) only while it is signed in to the same Kettu account as the computer.")
     case .deviceLimit(let devices, let maxDevices):
@@ -182,7 +183,7 @@ struct PairingFailureView: View {
     case .deviceLimit:
       Button("Manage devices on kettu.sh") { openURL(model.app.account.devicesURL) }
         .buttonStyle(.primary(.large, fill: true))
-    case .conflict, .requestRevoked, .checkDevices, .codeNotValid, .closing, .wrongAccount:
+    case .companyBlocked, .conflict, .requestRevoked, .checkDevices, .codeNotValid, .closing, .wrongAccount:
       Button(action: model.scanAgain) { Text("Scan a new code", tableName: "Yuyu") }
         .buttonStyle(.primary(.large, fill: true))
     }

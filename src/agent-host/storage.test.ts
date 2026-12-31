@@ -3764,6 +3764,18 @@ describe('the host files', () => {
       expect(reloaded.list()[0]?.worktreeDefault).toBe('worktree')
       expect(reloaded.worktreeSettings('/work/app').defaultWorkspace).toBe('worktree')
 
+      // As a client that does not know the setting saves: without it.
+      reloaded.setWorktreeSettings('/work/app', {
+        branchTemplate: 'yuyu/{slug}',
+        copy: ['.env'],
+        setup: null,
+        waitForSetup: true,
+      })
+      expect(reloaded.worktreeSettings('/work/app')).toMatchObject({
+        copy: ['.env'],
+        defaultWorkspace: 'worktree',
+      })
+
       // Resetting back to 'inherit' removes the stored override and omits worktreeDefault.
       reloaded.setWorktreeSettings('/work/app', {
         branchTemplate: 'yuyu/{slug}',
@@ -3938,7 +3950,8 @@ describe('the host files', () => {
         setup: null,
         waitForSetup: true,
       })
-      expect(reloaded.list()[0]?.worktreeRepositories).toBeUndefined()
+      // yuyu: the phone apps save without it, which must not take the choice away.
+      expect(reloaded.list()[0]?.worktreeRepositories).toBe('all')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

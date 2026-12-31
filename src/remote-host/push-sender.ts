@@ -1273,23 +1273,28 @@ function fewerParts(event: PushEvent): PushEvent[] {
 
 /** The event without details/answers that require showing content on the Lock Screen. */
 export function withoutActions(event: PushEvent): PushEvent {
+  const side =
+    'sideSessionId' in event && event.sideSessionId ? { sideSessionId: event.sideSessionId } : {}
   switch (event.kind) {
     case 'permission': {
-      const { kind, sessionId, requestId, actionKind } = event
+      const { kind, sessionId, taskId, requestId, actionKind } = event
       return {
         kind,
         sessionId,
+        ...(taskId ? { taskId } : {}),
+        ...side,
         ...(requestId === undefined ? {} : { requestId }),
         // 仅保留提问类别标记以在隐私模式区分「等待审批」与「Agent 提问」，不暴露任何内容。
         ...(actionKind === 'question' ? { actionKind } : {}),
       }
     }
-    case 'turn-ended':
-      return { kind: 'turn-ended', sessionId: event.sessionId }
+    case 'turn-ended': {
+      const { kind, sessionId, taskId } = event
+      return { kind, sessionId, ...(taskId ? { taskId } : {}), ...side }
+    }
     case 'error':
-      return { kind: 'error', sessionId: event.sessionId }
     case 'routine-ended':
-      return { kind: 'routine-ended', sessionId: event.sessionId }
+      return { kind: event.kind, sessionId: event.sessionId, ...side }
     default:
       return event
   }

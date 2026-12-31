@@ -342,6 +342,56 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(PushPresentation(content)?.interruptionLevel == .active)
   }
 
+  @Test func carriesInboxItemIdOnAutoArchiveTurnEndedPush() throws {
+    let file = try #require(PushVectors.file)
+    let host = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64URL: file.keys.hostSeed)!)
+    let payload = #"""
+      {
+        "v": 1,
+        "host": "\#(file.keys.hostId)",
+        "hostName": "Studio",
+        "at": 1766935920000,
+        "tag": "auto-arch-1",
+        "kind": "turn-ended",
+        "sessionId": "s-arch-1",
+        "inboxItemId": "ib-sum-42",
+        "requestId": "request-42",
+        "title": "Login flicker fixed and merged",
+        "body": "Theme is read upfront now.\nNot done: Hero image still jitters."
+      }
+      """#
+    let envelope = try seal(Data(payload.utf8), signer: host, to: file)
+    let content = try #require(file.opener.open(envelope))
+    let shown = try #require(PushPresentation(content))
+    #expect(shown.title == "Login flicker fixed and merged")
+    #expect(shown.body == "Theme is read upfront now.\nNot done: Hero image still jitters.")
+    #expect(shown.notice.kind == .turnEnded)
+    #expect(shown.notice.sessionId == "s-arch-1")
+    #expect(shown.notice.inboxItemId == "ib-sum-42")
+    let roundTripped = try #require(PushNotice(userInfo: shown.notice.userInfo))
+    #expect(roundTripped.inboxItemId == "ib-sum-42")
+    #expect(roundTripped.sessionId == "s-arch-1")
+    #expect(roundTripped.requestId == "request-42")
+
+    let item = AgentInboxItem(
+      id: "ib-sum-42", sessionId: "s-arch-1", kind: .report, renderKind: .report, title: "Summary",
+      taskTitle: "Task", createdAt: 100, updatedAt: 100, unread: true, autoArchiveSummary: true)
+    var scoped = ScopedAgentInboxItem(hostId: "studio", item: item)
+    #expect(roundTripped.inboxSummary(scoped, on: "studio") == item)
+    #expect(roundTripped.inboxSummary(nil, on: "studio") == nil)
+    #expect(roundTripped.inboxSummary(scoped, on: "other") == nil)
+    scoped.item.autoArchiveSummary = nil
+    #expect(roundTripped.inboxSummary(scoped, on: "studio") == nil)
+    scoped.item.autoArchiveSummary = false
+    #expect(roundTripped.inboxSummary(scoped, on: "studio") == nil)
+    scoped.item = item
+    scoped.item.sessionId = "another-session"
+    #expect(roundTripped.inboxSummary(scoped, on: "studio") == nil)
+    scoped.item = item
+    scoped.item.id = "another-item"
+    #expect(roundTripped.inboxSummary(scoped, on: "studio") == nil)
+  }
+
   @Test func downgradesStaleTurnEndedAlertsToPassiveWhileKeepingPermissionsTimeSensitive() throws {
     var content = try #require(PushVectors.file.flatMap { $0.opener.open($0.sealed[0].envelope) })
     let sentAt = Date(timeIntervalSince1970: 1_762_560_000)
@@ -852,8 +902,15 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
   }
 }
 
-@Suite struct PushWhose {
-  private func shown(_ kind: String, session: String, title: String?) throws -> PushPresentation {
+@Suite(ShownLanguageScope("en")) struct PushWhose {
+  private func shown(
+    _ kind: String,
+    session: String,
+    title: String?,
+    botName: String = "Argus",
+    mainSessionId: String? = "chat",
+    extra: JSONObject = [:]
+  ) throws -> PushPresentation {
     var json: JSONObject = [
       "v": 1, "host": .string(Relay.hostId(publicKey: Data("host".utf8))), "hostName": "Studio", "at": 1, "tag": "t",
       "kind": .string(kind), "sessionId": .string(session),
@@ -862,11 +919,12 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
       json["title"] = .string(title)
       json["body"] = "All green"
     }
+    json.merge(extra) { _, new in new }
     let content = try #require(PushContent(localJSON: .object(json)))
     var shown = try #require(PushPresentation(content))
     let face = BotFace(
-      name: "Argus", shape: .figure, color: CardColor(hex: 0x4F5BE6), files: [:], shapes: [:], stamp: "",
-      sessions: ["chat", "job"])
+      name: botName, shape: .figure, color: CardColor(hex: 0x4F5BE6), files: [:], shapes: [:], stamp: "",
+      sessions: ["chat", "job"], mainSessionId: mainSessionId)
     shown.tellWhose(BotFaces(faces: ["mac/argus": face], projects: ["fix": "habit-tracker"]), content: content)
     return shown
   }
@@ -883,12 +941,172 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(job.threadIdentifier == chat.threadIdentifier)
   }
 
+  @Test func botNotificationsStripRepeatedNameMainChatAndDoneSuffix() throws {
+    // Host-formatted Bot main chat in Chinese and English with AttentionParts.
+    let zhMain = try shown(
+      "turn-ended",
+      session: "chat",
+      title: "Github Issue · 主对话 · 已完成",
+      botName: "Github Issue",
+      extra: ["parts": ["kind": "turn-ended", "session": "Github Issue · 主对话", "done": true, "reply": "已确认"]])
+    #expect(zhMain.title == "Github Issue")
+    #expect(zhMain.subtitle.isEmpty)
+    #expect(zhMain.body == "已确认")
+
+    // Legacy BotFace cache without mainSessionId still omits repeated Bot name and main-chat label.
+    let zhMainLegacy = try shown(
+      "turn-ended",
+      session: "chat",
+      title: "Github Issue · 主对话 · 已完成",
+      botName: "Github Issue",
+      mainSessionId: nil)
+    #expect(zhMainLegacy.title == "Github Issue")
+    #expect(zhMainLegacy.subtitle.isEmpty)
+
+    let enMainLegacy = try shown(
+      "turn-ended",
+      session: "chat",
+      title: "Github Issue · Main chat · done",
+      botName: "Github Issue",
+      mainSessionId: nil)
+    #expect(enMainLegacy.title == "Github Issue")
+    #expect(enMainLegacy.subtitle.isEmpty)
+
+    // Renamed Bot whose old session title carries the previous name still clears main-chat subtitle.
+    let renamedMain = try shown(
+      "turn-ended",
+      session: "chat",
+      title: "Old Name · 主对话 · 已完成",
+      botName: "Github Issue",
+      mainSessionId: "chat")
+    #expect(renamedMain.title == "Github Issue")
+    #expect(renamedMain.subtitle.isEmpty)
+
+    // Bot work session or secondary chat keeps only the clean task/chat name.
+    let work = try shown(
+      "turn-ended",
+      session: "job",
+      title: "Github Issue · Fix login · 已完成",
+      botName: "Github Issue",
+      extra: ["parts": ["kind": "turn-ended", "session": "Github Issue · Fix login", "done": true, "reply": "Done"]])
+    #expect(work.title == "Github Issue")
+    #expect(work.subtitle == "Fix login")
+  }
+
+  @Test func botAndProjectNotificationsKeepActionStatusInSubtitle() throws {
+    let mainApproval = try shown(
+      "permission",
+      session: "chat",
+      title: "Github Issue · 主对话",
+      botName: "Github Issue",
+      extra: ["requestId": "req-1"])
+    #expect(mainApproval.title == "Github Issue")
+    #expect(mainApproval.subtitle == "Needs approval")
+
+    let mainQuestion = try shown(
+      "permission",
+      session: "chat",
+      title: "Github Issue · 主对话",
+      botName: "Github Issue",
+      extra: ["requestId": "req-2", "actionKind": "question"])
+    #expect(mainQuestion.title == "Github Issue")
+    #expect(mainQuestion.subtitle == "Question")
+
+    let workApproval = try shown(
+      "permission",
+      session: "job",
+      title: "Github Issue · Fix login",
+      botName: "Github Issue",
+      extra: ["requestId": "req-3"])
+    #expect(workApproval.title == "Github Issue")
+    #expect(workApproval.subtitle == "Needs approval · Fix login")
+
+    let workError = try shown(
+      "error",
+      session: "job",
+      title: "Github Issue · Fix login",
+      botName: "Github Issue",
+      extra: ["exitCode": 2])
+    #expect(workError.title == "Github Issue")
+    #expect(workError.subtitle == "Error (exit 2) · Fix login")
+
+    let projectApproval = try shown(
+      "permission",
+      session: "fix",
+      title: "Fix the reset",
+      extra: ["requestId": "req-4"])
+    #expect(projectApproval.title == "Fix the reset")
+    #expect(projectApproval.subtitle == "Needs approval · habit-tracker")
+  }
+
   @Test func aProjectsSessionsStack() throws {
-    let fix = try shown("turn-ended", session: "fix", title: "Fix the reset")
+    let fix = try shown("turn-ended", session: "fix", title: "Fix the reset · done")
     #expect(fix.title == "Fix the reset")
     #expect(fix.subtitle == "habit-tracker")
     #expect(fix.threadIdentifier.hasSuffix("project:habit-tracker"))
     #expect(fix.category == PushNotice.sessionCategory)
+  }
+
+  @Test func regularTurnEndedDropsTrailingDoneFromTitle() throws {
+    let plain = try shown("turn-ended", session: "unmapped", title: "Fix the reset · 已完成")
+    #expect(plain.title == "Fix the reset")
+    #expect(plain.subtitle == "Turn finished · Studio")
+  }
+
+  @Test func legacyBotFaceDecodesWithoutMainSessionId() throws {
+    let legacyJSON = """
+      {"name":"Argus","shape":"figure","color":{"red":0.3,"green":0.4,"blue":0.9},"files":{},"shapes":{},"stamp":"s","sessions":["chat"]}
+      """
+    let face = try JSONDecoder().decode(BotFace.self, from: Data(legacyJSON.utf8))
+    #expect(face.name == "Argus")
+    #expect(face.mainSessionId == nil)
+  }
+
+  /// Its step can run in the session of a Bot or a project, which the notice must not pass for.
+  @Test func aWorkflowsNoticeIsAboutTheWorkflow() throws {
+    let waits = try shown("permission", session: "job", title: "Fix login needs you", extra: ["taskId": "t-1"])
+    #expect([waits.title, waits.subtitle, waits.body] == ["Fix login needs you", "Workflow · Studio", "All green"])
+    #expect(waits.threadIdentifier.hasSuffix(":t-1") && waits.category.isEmpty)
+    #expect(waits.interruptionLevel == .timeSensitive)
+    #expect(waits.notice.taskId == "t-1" && waits.notice.sessionId == nil && waits.notice.botKey == nil)
+    #expect(PushNotice(userInfo: waits.notice.userInfo) == waits.notice)
+    #expect(NotificationSoundDedupeKey(notice: waits.notice) == nil)
+
+    let ended = try shown("turn-ended", session: "fix", title: "Fix login is done", extra: ["taskId": "t-1"])
+    #expect([ended.title, ended.subtitle, ended.body] == ["Fix login is done", "Workflow · Studio", "All green"])
+    #expect(ended.threadIdentifier == waits.threadIdentifier && ended.category.isEmpty)
+    #expect(!ended.notice.shouldRemove(host: ended.notice.host, sessionId: "fix", answeredRequestId: nil))
+
+    let older = try shown("turn-ended", session: "fix", title: "Fix login is done").notice
+    #expect(older.taskId == nil && older.sessionId == "fix")
+    let failed = try shown("error", session: "fix", title: "Fix login", extra: ["taskId": "t-1"]).notice
+    #expect(failed.taskId == nil && failed.sessionId == "fix")
+  }
+
+  @Test func aWorkflowsNoticeKeepsHiddenDetailsHidden() throws {
+    let waits = try shown("permission", session: "job", title: nil, extra: ["taskId": "t-1"])
+    #expect([waits.title, waits.subtitle, waits.body] == ["Workflow", "Studio", "A workflow is waiting for you"])
+    let ended = try shown("turn-ended", session: "job", title: nil, extra: ["taskId": "t-1"])
+    #expect([ended.title, ended.subtitle, ended.body] == ["Workflow", "Studio", "A workflow ended"])
+  }
+
+  @Test func aWorkflowsNoticeAppliesUntilItIsAnsweredOrSeen() throws {
+    func task(_ more: JSONObject) throws -> TaskSummary {
+      let json: JSONObject = [
+        "id": "t-1", "projectPath": "/code/habits", "title": "Fix login", "workflowId": "ship", "workflowName": "Ship",
+        "status": "running", "steps": [], "needsYou": false, "error": false, "running": true, "agents": [],
+        "unread": false, "createdAt": 1, "updatedAt": 1,
+      ]
+      return try JSONValue.object(json.merging(more) { $1 }).decode(as: TaskSummary.self)
+    }
+    let waits = try shown("permission", session: "job", title: "Fix login needs you", extra: ["taskId": "t-1"]).notice
+    let ended = try shown("turn-ended", session: "job", title: "Fix login is done", extra: ["taskId": "t-1"]).notice
+    let done: JSONObject = ["status": "done", "running": false]
+    #expect(waits.applies(to: try task(["needsYou": true, "unread": true])))
+    #expect(!waits.applies(to: try task(["unread": true])) && !waits.applies(to: nil))
+    #expect(ended.applies(to: try task(done.merging(["unread": true]) { $1 })))
+    #expect(!ended.applies(to: try task(done)) && !ended.applies(to: nil))
+    #expect(!ended.applies(to: try task(done.merging(["unread": true, "archivedAt": 5]) { $1 })))
   }
 
   @Test func hiddenDetailsStayHidden() throws {

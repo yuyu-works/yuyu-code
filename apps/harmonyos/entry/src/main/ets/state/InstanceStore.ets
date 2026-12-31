@@ -20,8 +20,10 @@ import {
   CertificateEvaluationResult,
   constantTimeHexEqual,
   createOfficialInstanceRecord,
+  currentCryptoPrimitives,
   defaultAccountInstanceConfig,
   EffectiveInstancePolicy,
+  encodeHex,
   evaluateCertificateTrust,
   evaluateInstancePolicy,
   InstanceDiscoveryDocument,
@@ -34,6 +36,7 @@ import {
   managedPolicyHold,
   OFFICIAL_INSTANCE_ID,
   OutboundRequestContext,
+  OwnRelayAccess,
   parseCompanyServerInput,
   ParsedCertificate,
   PinnedCertificateError,
@@ -66,6 +69,8 @@ import { appUpdateStore } from './AppUpdateStore';
 import { getAppVersionName } from './AppVersion';
 import { botAvatarImageStore } from './BotAvatarImageStore';
 import { purgeInstanceCache, setDeviceCacheScope } from './DeviceCacheStore';
+import { purgeInstanceShares } from './OfflineShareStore';
+import { purgeInstanceDrafts } from './DraftStore';
 import { LiveHost, setHostStorageScope } from './LiveHost';
 import { ManagedPolicyLoadResult, unmanagedPolicyResult } from './ManagedPolicySource';
 import { ownRelayDiscoveryStore } from './OwnRelayDiscoveryStore';
@@ -100,6 +105,10 @@ export function setInstanceVerifyTarget(origin: string, autoProbe: boolean, isRe
 
 const PREFS_NAME: string = 'yuyu-instances';
 const KEY_REGISTRY_JSON: string = 'registryJson';
+const KEY_REGISTRY_COPY: string = 'registryCopy';
+const KEY_REPAIR_GENERATION: string = 'registryRepair';
+// The empty string is itself a damaged value. A storage fallback must remain distinguishable from it.
+const REGISTRY_UNAVAILABLE: string = 'unavailable';
 const KEY_SERVER_CHOSEN: string = 'serverChosen';
 
 export type RuntimeCertAlertReason = PinnedCertificateFailureReason;
@@ -170,6 +179,7 @@ export type CompanyProbeErrorCode =
   | 'official_domain'
   | 'managed_locked'
   | 'limit_reached'
+  | 'cleanup_pending'
   | 'network'
   | 'timeout'
   | 'invalid_certificate'
@@ -184,6 +194,8 @@ export type CompanyProbeErrorCode =
   | 'instance_id_changed';
 
 export interface CompanyServerProbeOutcome {
+  /** Assigned before contacting the server, including when confirmation waits for the user. */
+  relayOrder?: number;
   ok: boolean;
   error: CompanyProbeErrorCode;
   httpStatus: number;
@@ -231,7 +243,7 @@ export function emptyInstanceSnapshot(): InstanceViewSnapshot {
   };
 }
 
-/** The outcome of a check that ended before any request went out. */
+/** The outcome of a check refused by a local rule. */
 function refusedProbe(
   error: CompanyProbeErrorCode,
   origin: string,
@@ -264,6 +276,23 @@ function fileExistsSync(path: string): boolean {
   }
 }
 
+// Preferences can return an empty cache after failing to load an existing file.
+// Only a new file, an empty store or the old choice marker alone proves absence.
+function registryAbsent(dir: string, prefs: preferences.Preferences): boolean {
+  if (!dir) return false;
+  const files = fileIo.listFileSync(dir);
+  if (files.some((name: string): boolean => name.startsWith(PREFS_NAME + '.') && name !== PREFS_NAME + '.lock')) {
+    return false;
+  }
+  if (!files.includes(PREFS_NAME)) return true;
+  const path = dir + '/' + PREFS_NAME;
+  if (fileIo.statSync(path).size > 256) return false;
+  const xml = fileIo.readTextSync(path).trim().replace(/^<\?xml version="1\.0" encoding="UTF-8"\?>\s*/, '');
+  if (/^<preferences version="1\.0"\s*\/>$/.test(xml)) return true;
+  const marker = /^<preferences version="1\.0">\s*<boolean key="serverChosen" value="(true|false)"\s*\/>\s*<\/preferences>$/.exec(xml);
+  return marker !== null && prefs.getSync(KEY_SERVER_CHOSEN, '') === (marker[1] === 'true');
+}
+
 export class InstanceStore {
   /** Hook attached by AppStore to tear down old hosts/UI state and restore the newly active instance. */
   onInstanceSwitched: ((nextScopeKey: string) => void) | null = null;
@@ -274,7 +303,11 @@ export class InstanceStore {
   /** Clears what else there is of a server that was removed. */
   onServerRemoved: ((scopeKey: string) => Promise<void>) | null = null;
 
-  private readonly registry: InstanceRegistry = new InstanceRegistry();
+  private registry: InstanceRegistry = new InstanceRegistry();
+  private registryReadable: boolean = !TEAM_INSTANCES;
+  private damagedRegistry?: string;
+  private repairGeneration: string = '';
+  private registryContext: common.Context | undefined = undefined;
   private prefs: preferences.Preferences | undefined = undefined;
   private filesDir: string = '';
   private initialized: boolean = false;
@@ -285,6 +318,12 @@ export class InstanceStore {
   private serverReachability: CompanyServerReachability = 'unknown';
   private certAlert: RuntimeCertificateAlert | null = null;
   private leavingId: string = '';
+  private readonly clearing = new Map<string, Promise<void>>();
+  private relaySaveDeferred: boolean = false;
+  private removalWrites: Promise<void> = Promise.resolve();
+  // The account service and manual rechecks share the order in which they started.
+  private relayRequest: number = 0;
+  private readonly acceptedRelays = new Map<string, number>();
   private readonly observedPolicyVersions: Map<string, number> = new Map();
   private rev: number = 0;
 
@@ -308,14 +347,11 @@ export class InstanceStore {
       return;
     }
 
-    try {
-      this.prefs = preferences.getPreferencesSync(context, { name: PREFS_NAME });
-    } catch {
-      this.prefs = undefined;
-    }
-    this.restoreRegistry();
+    this.registryContext = context;
+    this.ensureRegistry();
 
     this.applyManagedPolicy(managedPolicy ?? unmanagedPolicyResult());
+    if (!this.registryReadable) this.registry.enterRecovery();
 
     const savedInstances = this.registry.listInstances();
     for (let i = 0; i < savedInstances.length; i++) {
@@ -417,23 +453,76 @@ export class InstanceStore {
     return this.registry.isRecoveryPending() ? 'recovery' : '';
   }
 
-  /** A list that cannot be read is not an empty one: every server stays closed until the user picks one. */
-  private restoreRegistry(): void {
-    if (this.prefs === undefined) {
-      this.registry.enterRecovery();
-      return;
+  private registryKey(): string {
+    return this.repairGeneration ? KEY_REGISTRY_JSON + '.' + this.repairGeneration : KEY_REGISTRY_JSON;
+  }
+
+  /** Keep the damaged value in place. A new local namespace is published only with the new selection. */
+  private prepareRepair(prefs: preferences.Preferences, damaged: string): boolean {
+    const source = new InstanceRegistry();
+    if (prefs.hasSync(KEY_REGISTRY_COPY)) {
+      const copy = prefs.getSync(KEY_REGISTRY_COPY, REGISTRY_UNAVAILABLE);
+      // Never authorize cleanup from an unrelated or partly readable copy.
+      if (typeof copy !== 'string' || !copy.startsWith(damaged)) return false;
+      const result = source.restoreFromJsonDetailed(copy);
+      if ((!result.ok && result.error !== 'active_instance_lost') ||
+        !source.hasStorageGeneration(this.repairGeneration)) return false;
+      if (source.pendingRemovals().length > 0 && this.onServerRemoved === null) return false;
     }
+    const generation = encodeHex(currentCryptoPrimitives().randomBytes(12));
+    source.isolateForRepair(generation);
+    this.registry = source;
+    this.repairGeneration = generation;
+    return true;
+  }
+
+  /** Reopen the preferences before acting on an explicit choice. A failed read is never evidence of damage. */
+  private ensureRegistry(choosing: boolean = false): boolean {
+    if (this.registryReadable) return true;
+    if (this.registryContext === undefined) return false;
+    const recovering = this.registry.isRecoveryPending();
     try {
-      const saved = this.prefs.getSync(KEY_REGISTRY_JSON, false);
-      if (saved === false) {
-        return; // Never saved.
+      if (recovering && this.prefs !== undefined) {
+        preferences.removePreferencesFromCacheSync(this.registryContext, PREFS_NAME);
       }
-      if (typeof saved !== 'string' || !this.registry.restoreFromJson(saved)) {
-        this.registry.enterRecovery();
+      const prefs = preferences.getPreferencesSync(this.registryContext, { name: PREFS_NAME });
+      this.prefs = prefs;
+      const repaired = prefs.hasSync(KEY_REPAIR_GENERATION);
+      const generation = repaired ? prefs.getSync(KEY_REPAIR_GENERATION, REGISTRY_UNAVAILABLE) : '';
+      if (typeof generation !== 'string' || (repaired && !/^[0-9a-f]{24}$/.test(generation))) {
+        throw new Error('Invalid registry generation');
+      }
+      this.repairGeneration = generation;
+      const key = this.registryKey();
+      if (!prefs.hasSync(key)) {
+        this.registryReadable = !generation && registryAbsent(this.registryContext.preferencesDir, prefs);
+      } else {
+        const saved = prefs.getSync(key, REGISTRY_UNAVAILABLE);
+        if (typeof saved === 'string' && saved !== REGISTRY_UNAVAILABLE) {
+          const result = this.registry.restoreFromJsonDetailed(saved);
+          if (result.error === 'invalid_json') {
+            if (choosing && recovering && !this.managedCorrupted && this.damagedRegistry === saved) {
+              this.registryReadable = this.prepareRepair(prefs, saved);
+            }
+            this.damagedRegistry = saved;
+          } else {
+            this.registryReadable = (result.ok || result.error === 'active_instance_lost') &&
+              this.registry.hasStorageGeneration(generation);
+          }
+        }
       }
     } catch {
-      this.registry.enterRecovery();
+      this.registryReadable = false;
     }
+    if (recovering) {
+      // Reopening storage must not by itself switch accounts or replace the device's current restrictions.
+      this.registry.setManagedLock(this.managedPolicy?.lockedInstanceId ?? null, this.managedPolicy?.lockedInstanceOrigin ?? null);
+      this.registry.enterRecovery();
+      for (const item of this.registry.listInstances()) this.observedPolicyVersions.set(item.id, item.policy.policyVersion);
+    }
+    if (this.registryReadable) this.registryContext = undefined;
+    else this.registry.enterRecovery();
+    return this.registryReadable;
   }
 
   private lockedCertSha256(): string | null {
@@ -492,6 +581,12 @@ export class InstanceStore {
       : storageScopeKeyForInstance(this.registry.activeInstance());
   }
 
+  /** Check again on writes: a company can be added after the ability starts. */
+  hasCompanyStorage(): boolean {
+    return !this.registryReadable || !!this.repairGeneration ||
+      this.registry.listInstances().length > 1 || this.registry.pendingRemovals().length > 0;
+  }
+
   listInstances(): SavedInstanceRecord[] {
     return this.registry.listInstances();
   }
@@ -535,11 +630,25 @@ export class InstanceStore {
     if (active.mode !== 'self-hosted') {
       return null;
     }
-    const outcome = await this.probeCompanyServer(active.origin, nowMs);
+    const access = relayRegions.companyRelays;
+    const generation = accountSession.sessionGeneration;
+    const order = ++this.relayRequest;
+    const outcome = await this.checkCompanyServer(active.origin, nowMs);
+    outcome.relayOrder = order;
+    const current = this.registry.activeInstance();
+    if (this.isLeaving(active.id) || current.id !== active.id || access !== relayRegions.companyRelays ||
+      generation !== accountSession.sessionGeneration || order <= (this.acceptedRelays.get(active.id) ?? 0)) {
+      return outcome;
+    }
     if (outcome.ok) {
       if (outcome.trust !== null && outcome.trust.changeStatus === 'changed' && outcome.certificate !== null) {
         this.reportRuntimeCertificateChange(active, outcome.certificate, 'certificate_changed');
       } else {
+        if (accountSession.state.status === 'signedIn' && outcome.trust?.changeStatus === 'unchanged' &&
+          !outcome.trust.hardBlocked && outcome.discovery !== null && outcome.discovery.instanceId === active.instanceId &&
+          outcome.discovery.mode === 'self-hosted' && outcome.discovery.endpoints.account === active.origin) {
+          this.updateRelayOrigins(current, outcome.discovery, order);
+        }
         this.serverReachability = 'reachable';
         this.publish();
       }
@@ -605,6 +714,27 @@ export class InstanceStore {
 
   /** Probes a candidate company server (TLS leaf inspection + unauthenticated GET /api/v1/instance). */
   async probeCompanyServer(rawInput: string, nowMs: number = Date.now()): Promise<CompanyServerProbeOutcome> {
+    const access = relayRegions.companyRelays;
+    const generation = accountSession.sessionGeneration;
+    const order = ++this.relayRequest;
+    const outcome = await this.checkCompanyServer(rawInput, nowMs);
+    outcome.relayOrder = order;
+    // A version warning can prevent confirmation. Apply withdrawals immediately
+    // for the current pinned server, without granting any new access here.
+    const current = this.registry.activeInstance();
+    const doc = outcome.discovery;
+    if (access && access === relayRegions.companyRelays && generation === accountSession.sessionGeneration &&
+      accountSession.state.status === 'signedIn' && !this.isLeaving(current.id) &&
+      outcome.ok && outcome.existing?.id === current.id && outcome.trust?.changeStatus === 'unchanged' &&
+      !outcome.trust.hardBlocked && current.mode === 'self-hosted' && doc?.mode === 'self-hosted' &&
+      doc.instanceId === current.instanceId && doc.endpoints.account === current.origin &&
+      outcome.certificate?.fingerprintSha256 === current.certificate?.fingerprintSha256 &&
+      this.updateRelayOrigins(current, doc, order, true) === 'changed') this.publish();
+    return outcome;
+  }
+
+  private async checkCompanyServer(rawInput: string, nowMs: number): Promise<CompanyServerProbeOutcome> {
+    if (!this.ensureRegistry(true)) return refusedProbe('cleanup_pending', '', '');
     if (this.managedCorrupted) {
       return refusedProbe('managed_locked', '', '');
     }
@@ -729,6 +859,11 @@ export class InstanceStore {
         policy: null,
       };
     }
+    // Finish a previous removal before a confirmation can open its vault again.
+    for (const scope of this.registry.pendingRemovals(previewRecord)) await this.retryRemoval(scope);
+    if (this.registry.pendingRemovals(previewRecord).length > 0) {
+      return refusedProbe('cleanup_pending', validOrigin, '');
+    }
     const policy = evaluateInstancePolicy(previewRecord, getAppVersionName(), nowMs, {
       previousPolicyVersion: existing?.policy.policyVersion,
       managedPolicy: this.managedPolicy ?? undefined,
@@ -750,6 +885,17 @@ export class InstanceStore {
     };
   }
 
+  /** A certificate can still be accepted without restoring a superseded relay list. */
+  private keepNewerRelays(record: SavedInstanceRecord, existing: SavedInstanceRecord | null,
+    probe: CompanyServerProbeOutcome): number {
+    const accepted = this.acceptedRelays.get(record.id) ?? 0;
+    const order = probe.relayOrder ?? 0;
+    if (existing && (order === 0 || order < accepted)) {
+      record.policy.allowedRelayOrigins = existing.policy.allowedRelayOrigins.slice();
+    }
+    return Math.max(accepted, order);
+  }
+
   /**
    * Commits an explicitly user-verified company server, saves its pinned certificate record,
    * and switches the app into its isolated storage scope.
@@ -759,6 +905,9 @@ export class InstanceStore {
     userItFingerprint: string,
     nowMs: number = Date.now(),
   ): ConfirmCompanyServerResult {
+    if (this.leavingId !== '' || !this.ensureRegistry()) {
+      return { ok: false, error: 'cleanup_pending', record: null, policy: null };
+    }
     if (this.managedCorrupted) {
       return { ok: false, error: 'managed_policy_corrupted', record: null, policy: null };
     }
@@ -790,6 +939,7 @@ export class InstanceStore {
       nowMs,
     );
     const record = buildCompanyInstanceRecord(probe.discovery, trustedCert, nowMs, existing?.addedAtMs);
+    const order = this.keepNewerRelays(record, existing, probe);
     const policy = evaluateInstancePolicy(record, getAppVersionName(), nowMs, {
       previousPolicyVersion: existing?.policy.policyVersion,
       managedPolicy: this.managedPolicy ?? undefined,
@@ -810,6 +960,7 @@ export class InstanceStore {
       const fail = upsert as UpsertInstanceFail;
       return { ok: false, error: fail.error, record: null, policy };
     }
+    this.acceptedRelays.set(record.id, order);
     const okUpsert = upsert as UpsertInstanceOk;
     const prevVersion = this.observedPolicyVersions.get(okUpsert.record.id) ?? 0;
     if (okUpsert.record.policy.policyVersion > prevVersion) {
@@ -840,6 +991,7 @@ export class InstanceStore {
 
   /** Records a successful certificate re-check when the saved certificate is unchanged (no re-paste required). */
   acknowledgeUnchangedCertificate(probe: CompanyServerProbeOutcome, nowMs: number = Date.now()): boolean {
+    if (this.leavingId !== '' || !this.ensureRegistry()) return false;
     if (this.managedCorrupted || !probe.ok || probe.existing === null || probe.certificate === null || probe.discovery === null) {
       return false;
     }
@@ -872,10 +1024,14 @@ export class InstanceStore {
       verifiedOutOfBand: existing.certificate.verifiedOutOfBand,
     };
     const updated = buildCompanyInstanceRecord(probe.discovery, refreshedCert, nowMs, existing.addedAtMs);
+    if (updated.policy.policyVersion < existing.policy.policyVersion) return false;
+    const order = this.keepNewerRelays(updated, existing, probe);
     const upsert = this.registry.upsertCompanyInstance(updated);
     if (!upsert.ok) {
       return false;
     }
+    this.acceptedRelays.set(updated.id, order);
+    this.observedPolicyVersions.set(updated.id, updated.policy.policyVersion);
     if (this.certAlert !== null && this.certAlert.recordId === existing.id) {
       this.certAlert = null;
     }
@@ -893,8 +1049,9 @@ export class InstanceStore {
 
   /** Switches active server instance (Official Hosted or a saved Company Server). */
   switchInstance(id: string): InstanceSwitchTransition {
+    const readable = this.ensureRegistry(id === OFFICIAL_INSTANCE_ID && this.isPersonalAllowed());
     const previousActive = this.registry.activeInstance();
-    if (this.managedCorrupted || (id === OFFICIAL_INSTANCE_ID && !this.isPersonalAllowed())) {
+    if (!readable || this.leavingId !== '' || this.managedCorrupted || (id === OFFICIAL_INSTANCE_ID && !this.isPersonalAllowed())) {
       return {
         ok: false,
         error: 'managed_locked',
@@ -931,47 +1088,120 @@ export class InstanceStore {
 
   /** Removes a saved company server and purges its isolated vault, hosts, discovery links, and cache. */
   async removeCompanyServer(id: string): Promise<boolean> {
-    if (!this.mayRemove(id)) {
+    if (!TEAM_INSTANCES || this.leavingId !== '' || !this.ensureRegistry() || !this.mayRemove(id)) {
       return false;
     }
-    const leaving = this.registry.activeInstance();
-    if (this.onServerLeaving !== null && leaving.id === id) {
-      // Only the server in use can be asked for anything, and only as long as the sign-in there is good.
-      this.leavingId = id;
-      this.publish();
-      await this.onServerLeaving(storageScopeKeyForInstance(leaving));
+    const scopes = this.registry.installationScopes(id);
+    // Keep other registry writers out until the old session has finished leaving.
+    this.leavingId = id;
+    this.publish();
+    try {
+      if (!await this.recordRemoval(id, true)) return false;
+    } finally {
       this.leavingId = '';
-      this.publish();
-      if (!this.mayRemove(id)) {
-        return false;
+      if (this.relaySaveDeferred) {
+        this.relaySaveDeferred = false;
+        this.persistRegistry();
       }
+      this.publish();
     }
-    const previousActive = this.registry.activeInstance();
-    if (previousActive.id === id && previousActive.mode === 'self-hosted') {
+    for (const scope of scopes) await this.retryRemoval(scope);
+    return true;
+  }
+
+  /** Runs once the team store and all other owners are ready. Never infer removal from the visible list. */
+  async retryRemovals(): Promise<void> {
+    if (!TEAM_INSTANCES || !this.ensureRegistry()) return;
+    for (const scope of this.registry.pendingRemovals()) await this.retryRemoval(scope);
+  }
+
+  private retryRemoval(scope: string): Promise<void> {
+    const pending = this.clearing.get(scope);
+    if (pending !== undefined) return pending;
+    const work = this.purgeRemoved(scope).finally((): void => { this.clearing.delete(scope); });
+    this.clearing.set(scope, work);
+    return work;
+  }
+
+  private async purgeRemoved(scope: string): Promise<void> {
+    if (!TEAM_INSTANCES || !this.registry.pendingRemovals().includes(scope) ||
+      this.registry.findById(scope) !== null || this.openScopeKey === scope) return;
+    // Independent stores can make progress while another is locked. Every operation is idempotent.
+    let done = true;
+    try { SecureAccountVault.purgeScope(this.filesDir, scope); } catch { done = false; }
+    try { await LiveHost.purgeScopeHosts(scope); } catch { done = false; }
+    try { await ownRelayDiscoveryStore.purgeScope(scope); } catch { done = false; }
+    // An old avatar save may already be renaming the file when the switch invalidates its owner.
+    try { await accountAvatarStore.pendingDiskWrites(); } catch { /* The purge checks the result. */ }
+    try { await botAvatarImageStore.pendingDiskWrites(); } catch { /* The purge checks the result. */ }
+    try { await purgeInstanceCache(scope); } catch { done = false; }
+    try { await purgeInstanceShares(scope, purgeInstanceDrafts); } catch { done = false; }
+    if (this.onServerRemoved === null) return;
+    try { await this.onServerRemoved(scope); } catch { done = false; }
+    if (done) await this.recordRemoval(scope, false);
+  }
+
+  private recordRemoval(scope: string, starting: boolean): Promise<boolean> {
+    const result = this.removalWrites.then((): Promise<boolean> => this.writeRemoval(scope, starting));
+    this.removalWrites = result.then((): void => {}, (): void => {});
+    return result;
+  }
+
+  /** The registry and its retry list share a single value. A failed flush must leave both unchanged. */
+  private async writeRemoval(scope: string, starting: boolean): Promise<boolean> {
+    const prefs = this.prefs;
+    if (!this.registryReadable || prefs === undefined) return false;
+    const before = this.registry.serialize();
+    const next = new InstanceRegistry(this.registry.snapshot());
+    if (starting) {
+      if (!this.mayRemove(scope) || !next.remove(scope).removed) return false;
+    } else {
+      if (!next.pendingRemovals().includes(scope)) return false;
+      next.finishRemoval(scope);
+    }
+    const updated = next.serialize();
+    let saved = false;
+    try {
+      this.putRegistry(prefs, updated);
+      await prefs.flush();
+      // A switch while finishing cleanup can write the old retry list even if it picked the same server.
+      // While leaving, only the relay list of a different installation can change in memory.
+      const unchanged = this.registry.serialize() === before || (starting && this.relaySaveDeferred);
+      saved = prefs.getSync(this.registryKey(), '') === updated && prefs.getSync(KEY_REGISTRY_COPY, '') === updated &&
+        prefs.getSync(KEY_REPAIR_GENERATION, '') === this.repairGeneration && unchanged && (!starting || this.mayRemove(scope));
+    } catch {
+      // getSync can still see an unflushed value. Replace it before another preference is written.
+    }
+    if (!saved) {
+      this.persistRegistry();
+      return false;
+    }
+    if (!starting) {
+      this.registry.finishRemoval(scope);
+      return true;
+    }
+    const scopes = this.registry.installationScopes(scope);
+    const active = storageScopeKeyForInstance(this.registry.activeInstance());
+    if (scopes.includes(active)) {
+      // No remote revocation before the local removal is durable. The account still belongs to this server.
+      if (this.onServerLeaving !== null && this.openScopeKey === active) {
+        try {
+          await this.onServerLeaving(active);
+        } catch {
+          // Revocation is best effort. The confirmed removal still has to clear this phone.
+        }
+      }
       leaveActiveSelfHostedAccount();
     }
-    const result = this.registry.remove(id);
-    if (!result.removed) {
-      return false;
+    const removed = this.registry.remove(scope);
+    if (this.certAlert !== null && scopes.includes(this.certAlert.recordId)) this.certAlert = null;
+    for (const removedScope of scopes) {
+      this.acceptedRelays.delete(removedScope);
+      this.observedPolicyVersions.delete(removedScope);
     }
-    if (this.certAlert !== null && this.certAlert.recordId === id) {
-      this.certAlert = null;
-    }
-    this.observedPolicyVersions.delete(id);
-    this.persistRegistry();
-
-    // Purge all isolated per-instance data for the removed scope.
-    SecureAccountVault.purgeScope(this.filesDir, result.removedScope);
-    purgeInstanceCache(result.removedScope);
-    await LiveHost.purgeScopeHosts(result.removedScope);
-    await ownRelayDiscoveryStore.purgeScope(result.removedScope);
-    await this.onServerRemoved?.(result.removedScope);
-
-    if (result.transition !== null) {
-      this.applyActiveScope(true);
-    }
-    this.publish();
-    return true;
+    // Retire writers before deleting data, including those attached to the selected server.
+    if (removed.transition !== null) this.applyActiveScope(true);
+    return removed.removed;
   }
 
   reportRuntimeCertificateChange(
@@ -1011,6 +1241,41 @@ export class InstanceStore {
     };
   }
 
+  // The durable removal already includes every address of this installation. Its old
+  // account is still bound while revoking the device, but can no longer save policy.
+  private isLeaving(id: string): boolean {
+    return this.leavingId !== '' && this.registry.installationScopes(this.leavingId).includes(id);
+  }
+
+  /** Discovery may omit the rest of the stored policy, including its expiry. Only take the relay list. */
+  private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument, order: number,
+    withdrawOnly: boolean = false): 'changed' | 'same' | 'blocked' {
+    if (order <= (this.acceptedRelays.get(active.id) ?? 0)) return 'same';
+    const policy = document.policy;
+    // Omitted policy decodes as version 1 with no permitted relays. It can withdraw access,
+    // but never lower our version floor or restore an address from a superseded policy.
+    if (policy.policyVersion < active.policy.policyVersion && policy.allowedRelayOrigins.length > 0) return 'blocked';
+    const allowed = withdrawOnly ? active.policy.allowedRelayOrigins.filter(origin =>
+      policy.allowedRelayOrigins.includes(origin)) : policy.allowedRelayOrigins;
+    const version = Math.max(policy.policyVersion, active.policy.policyVersion);
+    if (active.policy.policyVersion === version &&
+      JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(allowed)) {
+      // An unchanged answer still supersedes every earlier request.
+      this.acceptedRelays.set(active.id, order);
+      return 'same';
+    }
+    active.policy.allowedRelayOrigins = allowed.slice();
+    active.policy.policyVersion = version;
+    if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
+    this.acceptedRelays.set(active.id, order);
+    this.observedPolicyVersions.set(active.id, version);
+    // Another installation can be moving to pending removal in this same registry. Apply the
+    // active list immediately but only persist it together with the result of that transaction.
+    if (this.leavingId !== '') this.relaySaveDeferred = true;
+    else this.persistRegistry();
+    return 'changed';
+  }
+
   private buildAccountBinding(instance: SavedInstanceRecord, scopeKey: string): AccountInstanceBinding {
     const config = this.buildAccountConfig(instance);
     const boundRecord = instance;
@@ -1027,6 +1292,33 @@ export class InstanceStore {
       },
     };
     if (boundRecord.mode === 'self-hosted') {
+      const access = relayRegions.companyRelays;
+      config.onAccountChanged = (): void => {
+        if (access !== relayRegions.companyRelays) return;
+        this.acceptedRelays.set(boundRecord.id, ++this.relayRequest);
+        access?.refresh();
+      };
+      config.beginDiscovery = (): (document: InstanceDiscoveryDocument) => void => {
+        const generation = accountSession.sessionGeneration;
+        const order = ++this.relayRequest;
+        return (document: InstanceDiscoveryDocument): void => {
+          // Only a pinned request from this binding may update it. A late answer after a switch
+          // must not repopulate an old registry entry or change who may use an already-open socket.
+          if (!access || access !== relayRegions.companyRelays || this.openScopeKey !== scopeKey) return;
+          if (generation !== accountSession.sessionGeneration) return;
+          const active = this.registry.activeInstance();
+          if (active.id !== boundRecord.id || active.origin !== document.endpoints.account ||
+            active.instanceId !== document.instanceId || document.mode !== 'self-hosted' || !active.certificate) {
+            throw new AccountError('instance_mismatch');
+          }
+          // Device revocation can still need the server's receipt keys. Only the old registry
+          // write has to stop while leaving this installation.
+          if (this.isLeaving(boundRecord.id)) return;
+          const result = this.updateRelayOrigins(active, document, order);
+          if (result === 'blocked') throw new AccountError('policy_blocked');
+          if (result === 'changed') this.publish();
+        };
+      };
       binding.pinnedRequest = async (
         path: string,
         method: string,
@@ -1091,7 +1383,20 @@ export class InstanceStore {
   private applyActiveScope(isSwitch: boolean): void {
     const active = this.registry.activeInstance();
     const scopeKey = this.activeScopeKey();
+    const previousScope = this.openScopeKey;
     this.openScopeKey = scopeKey;
+    if (previousScope !== scopeKey) {
+      const previous = relayRegions.companyRelays;
+      if (TEAM_INSTANCES && active.mode === 'self-hosted' && scopeKey !== RECOVERY_INSTANCE_ID) {
+        const access: OwnRelayAccess = new OwnRelayAccess((origin: string): boolean =>
+          relayRegions.companyRelays === access && (accountSession.state.status !== 'signedIn' ||
+            this.isUrlAllowed(origin, 'own_relay')), (): string | undefined => accountSession.state.reading?.account.id);
+        relayRegions.companyRelays = access;
+      } else {
+        relayRegions.companyRelays = undefined;
+      }
+      previous?.refresh();
+    }
     setHostStorageScope(scopeKey);
     setDeviceCacheScope(scopeKey);
     if (isSwitch) {
@@ -1109,21 +1414,32 @@ export class InstanceStore {
     }
   }
 
+  /** A removal and the evidence needed to retry it belong to the same preferences flush. */
+  private putRegistry(prefs: preferences.Preferences, value: string): void {
+    prefs.putSync(this.registryKey(), value);
+    // During removal the live registry still contains the company or the pending
+    // directory until this flush succeeds. Never skip that last cleanup receipt.
+    if (this.hasCompanyStorage()) prefs.putSync(KEY_REGISTRY_COPY, value);
+    if (this.repairGeneration) prefs.putSync(KEY_REPAIR_GENERATION, this.repairGeneration);
+  }
+
   private persistRegistry(): void {
     this.writePref(KEY_REGISTRY_JSON, this.registry.serialize());
   }
 
   private readBool(key: string, fallback: boolean): boolean {
+    if (!this.registryReadable) return fallback;
     const val = this.prefs?.getSync(key, fallback);
     return typeof val === 'boolean' ? val : fallback;
   }
 
   private writePref(key: string, value: string | boolean): void {
-    if (this.prefs === undefined) {
+    if (!this.registryReadable || this.prefs === undefined) {
       return;
     }
     try {
-      this.prefs.putSync(key, value);
+      if (key === KEY_REGISTRY_JSON && typeof value === 'string') this.putRegistry(this.prefs, value);
+      else this.prefs.putSync(key, value);
       void this.prefs.flush().catch((): void => {});
     } catch {
       // Non-fatal persistence error; in-memory state stays authoritative for this session.
@@ -1132,6 +1448,7 @@ export class InstanceStore {
 
   private publish(): void {
     this.rev++;
+    if (relayRegions.companyRelays) relayRegions.refreshCompanyRelays();
     const active = this.registry.activeInstance();
     const snapshot: InstanceViewSnapshot = {
       initialized: this.initialized,

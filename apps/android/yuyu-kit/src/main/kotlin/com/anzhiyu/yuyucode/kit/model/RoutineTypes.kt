@@ -893,6 +893,74 @@ data class RoutineRun(
     val time: Double? get() = if (trigger == RunTrigger.Manual) startedAt else scheduledFor ?: startedAt
 }
 
+/** External-turn ceiling kept on routines created or edited outside the owner's private chat. */
+@Serializable(with = RoutineHoldSerializer::class)
+data class RoutineHold(
+    val outside: Boolean,
+    val level: Level,
+    val unreadable: Boolean = false,
+) {
+    enum class Level(val rawValue: String) {
+        READ("read"),
+        WRITE("write"),
+        COMMANDS("commands"),
+        FULL("full");
+
+        companion object {
+            fun fromRaw(raw: String?): Level? = entries.firstOrNull { it.rawValue == raw }
+        }
+    }
+
+    val isHeldBack: Boolean
+        get() = unreadable || outside || level != Level.FULL
+}
+
+private object RoutineHoldSerializer : KSerializer<RoutineHold> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("RoutineHold")
+
+    override fun serialize(encoder: Encoder, value: RoutineHold) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("RoutineHold only supports JSON")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("outside", value.outside)
+                put("level", value.level.rawValue)
+            },
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): RoutineHold {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: return RoutineHold(outside = true, level = RoutineHold.Level.READ, unreadable = true)
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: return RoutineHold(outside = true, level = RoutineHold.Level.READ, unreadable = true)
+        val outside = obj.bool("outside")
+        val level = RoutineHold.Level.fromRaw(obj.str("level"))
+        if (outside == null || level == null) {
+            return RoutineHold(outside = true, level = RoutineHold.Level.READ, unreadable = true)
+        }
+        return RoutineHold(outside = outside, level = level, unreadable = false)
+    }
+}
+
+private object RoutineWaitSerializer : KSerializer<Routine.Wait> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("RoutineWait")
+
+    override fun serialize(encoder: Encoder, value: Routine.Wait) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("RoutineWait only supports JSON")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("for", value.rawValue)
+            },
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): Routine.Wait {
+        val jsonDecoder = decoder as? JsonDecoder ?: return Routine.Wait.OTHER
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: return Routine.Wait.OTHER
+        return Routine.Wait.fromRaw(obj.str("for"))
+    }
+}
+
 @Serializable
 data class Routine(
     val id: String,
@@ -919,9 +987,26 @@ data class Routine(
     val botFullAccess: Boolean? = null,
     /** The use of a plan limit, in percent, that pauses its host's routines (null on older hosts). */
     val pausePercent: Double? = null,
+    val readRoots: List<String>? = null,
+    val inheritBotAgent: Boolean? = null,
+    val permissionMode: String? = null,
+    val allowSubsessions: Boolean? = null,
+    val reportPolicy: String? = null,
+    val keptRunSessions: Int? = null,
+    val keepAllRunSessions: Boolean? = null,
+    val startedOutside: Boolean? = null,
+    val hold: RoutineHold? = null,
+    val waiting: Wait? = null,
 ) {
     val hasBotFullAccess: Boolean
         get() = !botId.isNullOrBlank() && scope.level == PermissionScope.Level.COMMANDS && botFullAccess == true
+
+    /** Standalone session permission preset when the routine has no Bot and a non-blank mode. */
+    val standalonePermissionMode: String?
+        get() = if (botId.isNullOrBlank()) permissionMode?.trim()?.takeIf { it.isNotEmpty() } else null
+
+    val hasStandaloneFullAccess: Boolean
+        get() = standalonePermissionMode == "full-access"
 
     @Serializable(with = RoutineStateSerializer::class)
     sealed class State {
@@ -952,6 +1037,21 @@ data class Routine(
         val usedPercent: Double? = null,
         val resetsAt: Double? = null,
     )
+
+    /** Why a one-time routine's run could not start at its time; it runs once when the reason clears. */
+    @Serializable(with = RoutineWaitSerializer::class)
+    enum class Wait(val rawValue: String) {
+        PLAN_LIMIT("plan_limit"),
+        OVERLAP("overlap"),
+        BOT_SLOTS("bot_slots"),
+        BOT_DAILY("bot_daily"),
+        OTHER("");
+
+        companion object {
+            fun fromRaw(raw: String?): Wait =
+                entries.firstOrNull { it != OTHER && it.rawValue == raw } ?: OTHER
+        }
+    }
 
     @Serializable
     data class Unseen(
@@ -984,6 +1084,10 @@ data class Routine(
 
     val schedule: Schedule get() = trigger.schedule
     val failedUnseen: Boolean get() = unseen.failed > 0
+
+    /** The one-time run this routine still owes, when enabled and the wait reason is known. */
+    val owedWait: Wait?
+        get() = if (enabled) waiting?.takeIf { it != Wait.OTHER } else null
 
     val activity: Activity
         get() {
@@ -1028,10 +1132,108 @@ data class Routine(
             else -> 2
         }
 
+    /**
+     * Builds a copy draft preserving Bot ownership, time zone, folders, and settings,
+     * never carrying full access and never widening a held routine.
+     */
+    fun duplicateDraft(formatName: (String) -> String): RoutineDraft {
+        val effectiveHold = hold ?: if (startedOutside == true) {
+            RoutineHold(outside = false, level = RoutineHold.Level.FULL)
+        } else {
+            null
+        }
+        val heldBack = effectiveHold?.isHeldBack == true
+        val unreadableHold = effectiveHold?.unreadable == true
+
+        val narrowedLevel = when (effectiveHold?.level) {
+            RoutineHold.Level.READ -> PermissionScope.Level.READ
+            RoutineHold.Level.WRITE -> if (scope.level == PermissionScope.Level.READ) {
+                PermissionScope.Level.READ
+            } else {
+                PermissionScope.Level.EDIT
+            }
+            RoutineHold.Level.COMMANDS, RoutineHold.Level.FULL, null -> scope.level
+        }
+        val copiedScope = PermissionScope(
+            level = narrowedLevel,
+            web = if (unreadableHold || effectiveHold?.outside == true) false else scope.web,
+        )
+
+        val copiedPermissionMode = permissionMode
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "full-access" }
+            ?.let { raw ->
+                val safe = if (raw in ALLOWED_COPY_PERMISSION_MODES) raw else "ask"
+                when (effectiveHold?.level) {
+                    RoutineHold.Level.READ -> "ask"
+                    RoutineHold.Level.WRITE -> if (safe == "ask") "ask" else "accept-edits"
+                    RoutineHold.Level.COMMANDS, RoutineHold.Level.FULL, null -> safe
+                }
+            }
+
+        val copiedBotId = botId?.takeIf { it.isNotBlank() }
+        val copiedReadRoots = if (!unreadableHold && !readRoots.isNullOrEmpty()) readRoots.toList() else null
+        val copiedReportPolicy = reportPolicy?.takeIf { it in ALLOWED_REPORT_POLICIES }
+        val copiedKeepAll = if (keepAllRunSessions == true) true else null
+        val copiedKept = if (copiedKeepAll == true) {
+            200
+        } else {
+            keptRunSessions?.takeIf { it in KEPT_RUN_CHOICES }
+        }
+        val copiedTimeZone = (trigger.timeZone ?: trigger.schedule.timeZone)
+            ?.takeIf { it.isNotBlank() }
+            .takeUnless { trigger.schedule is Schedule.Every }
+
+        return RoutineDraft(
+            name = duplicateName(name, formatName),
+            prompt = prompt,
+            agentId = agentId,
+            projectPath = projectPath,
+            options = options.toList(),
+            schedule = trigger.schedule,
+            scope = copiedScope,
+            timeLimitMinutes = timeLimitMinutes,
+            readRoots = copiedReadRoots,
+            botId = copiedBotId,
+            inheritBotAgent = if (copiedBotId != null && inheritBotAgent == true) true else null,
+            timeZone = copiedTimeZone,
+            permissionMode = copiedPermissionMode,
+            allowSubsessions = if (!heldBack && allowSubsessions == true) true else null,
+            reportPolicy = copiedReportPolicy,
+            keptRunSessions = copiedKept,
+            keepAllRunSessions = copiedKeepAll,
+        )
+    }
+
     companion object {
         const val BOT_FULL_ACCESS_FEATURE = "bot-routine-full-access"
+        const val MAX_NAME_CHARS: Int = 120
         val TIME_LIMITS: List<Int> = listOf(15, 30, 60, 120, 240)
+        val KEPT_RUN_CHOICES: Set<Int> = setOf(10, 25, 50, 100, 200)
+        val ALLOWED_COPY_PERMISSION_MODES: Set<String> = setOf("ask", "accept-edits", "auto")
+        val ALLOWED_REPORT_POLICIES: Set<String> = setOf("always", "on_error", "never")
         const val KEPT_RUN_SESSIONS: Int = 100
+
+        /** Cuts `value` to at most `maxUnits` UTF-16 code units without splitting a surrogate pair. */
+        fun sliceUtf16Safe(value: String, maxUnits: Int): String {
+            if (maxUnits <= 0) return ""
+            if (value.length <= maxUnits) return value
+            var end = maxUnits
+            if (Character.isHighSurrogate(value[end - 1])) end -= 1
+            return value.substring(0, end)
+        }
+
+        /** Formats a copy name with a localized suffix, clamped to [MAX_NAME_CHARS] keeping the suffix. */
+        fun duplicateName(name: String, format: (String) -> String): String {
+            val trimmed = name.trim()
+            if (trimmed.isEmpty()) return ""
+            val formatted = format(trimmed)
+            if (formatted.length <= MAX_NAME_CHARS) return formatted
+            val suffixOnly = format("")
+            val budget = (MAX_NAME_CHARS - suffixOnly.length).coerceAtLeast(0)
+            val prefix = sliceUtf16Safe(trimmed, budget).trimEnd()
+            return sliceUtf16Safe(format(prefix), MAX_NAME_CHARS)
+        }
         /** How many runs can work at once across all routines. */
         const val WORKING_RUNS: Int = 2
         val AGENTS: List<String> = listOf("claude-code", "codex")
@@ -1123,6 +1325,26 @@ data class RunPage(
     val older: Double? = null,
 )
 
+data class RoutineAgentSelection(
+    val agentId: String,
+    val options: List<RoutineOption>,
+    val agentChanged: Boolean = false,
+) {
+    fun visibleAgentName(agents: List<AgentStatus>, followingBot: Boolean): String? =
+        if (followingBot) null else agents.firstOrNull { it.id == agentId }?.name ?: agentId
+
+    fun onPickerResult(picked: String?, followingBot: Boolean): RoutineAgentSelection {
+        if (picked == null) return this
+        // Even the checked agent is an explicit choice when returning to the original computer.
+        val reset = followingBot || picked != agentId
+        return copy(
+            agentId = if (reset) picked else agentId,
+            options = if (reset) emptyList() else options,
+            agentChanged = true,
+        )
+    }
+}
+
 /** 创建新 Routine 的表单草稿。 */
 data class RoutineDraft(
     val name: String = "",
@@ -1133,17 +1355,127 @@ data class RoutineDraft(
     val schedule: Schedule = Schedule.STANDARD,
     val scope: PermissionScope = PermissionScope.STANDARD,
     val timeLimitMinutes: Int = 60,
+    val readRoots: List<String>? = null,
+    val botId: String? = null,
+    val inheritBotAgent: Boolean? = null,
+    val timeZone: String? = null,
+    val permissionMode: String? = null,
+    val allowSubsessions: Boolean? = null,
+    val reportPolicy: String? = null,
+    val keptRunSessions: Int? = null,
+    val keepAllRunSessions: Boolean? = null,
 ) {
-    fun toJson(): JsonObject = jsonObjNullable(
-        "name" to name,
-        "prompt" to prompt,
-        "agentId" to agentId,
-        "projectPath" to projectPath,
-        "options" to ModelJson.encodeToJsonElement(options),
-        "trigger" to ModelJson.encodeToJsonElement(RoutineTrigger(schedule = schedule)),
-        "scope" to ModelJson.encodeToJsonElement(scope),
-        "timeLimitMinutes" to timeLimitMinutes,
-    )
+    fun toJson(): JsonObject = buildJsonObject {
+        put("name", name)
+        put("prompt", prompt)
+        put("agentId", agentId)
+        put("projectPath", projectPath?.let(::JsonPrimitive) ?: JsonNull)
+        put("options", ModelJson.encodeToJsonElement(options))
+        val effectiveTz = (timeZone ?: schedule.timeZone)
+            ?.takeIf { it.isNotBlank() }
+            .takeUnless { schedule is Schedule.Every }
+        put("trigger", ModelJson.encodeToJsonElement(RoutineTrigger(schedule = schedule, timeZone = effectiveTz)))
+        put("scope", ModelJson.encodeToJsonElement(scope))
+        put("timeLimitMinutes", timeLimitMinutes)
+        if (!readRoots.isNullOrEmpty()) {
+            put("readRoots", JsonArray(readRoots.map(::JsonPrimitive)))
+        }
+        botId?.takeIf { it.isNotBlank() }?.let { put("botId", it) }
+        if (inheritBotAgent == true) put("inheritBotAgent", true)
+        permissionMode?.takeIf { it in Routine.ALLOWED_COPY_PERMISSION_MODES }?.let {
+            put("permissionMode", it)
+        }
+        if (allowSubsessions == true) put("allowSubsessions", true)
+        reportPolicy?.takeIf { it in Routine.ALLOWED_REPORT_POLICIES }?.let {
+            put("reportPolicy", it)
+        }
+        keptRunSessions?.takeIf { it in Routine.KEPT_RUN_CHOICES }?.let {
+            put("keptRunSessions", it)
+        }
+        if (keepAllRunSessions == true) put("keepAllRunSessions", true)
+    }
+
+    companion object {
+        fun copyFollowsBot(
+            stagedDraft: RoutineDraft?,
+            stagedHostId: String?,
+            targetHostId: String?,
+            agentChanged: Boolean,
+        ): Boolean = stagedDraft?.inheritBotAgent == true && !stagedDraft.botId.isNullOrBlank() &&
+            stagedHostId != null && stagedHostId == targetHostId && !agentChanged
+
+        /**
+         * Combines form edits in NewRoutineScreen with any staged duplicate draft fields,
+         * dropping host-scoped Bot/folder bindings on host change and never widening permissions.
+         */
+        fun resolveForNewRoutineSubmit(
+            stagedDraft: RoutineDraft?,
+            stagedHostId: String?,
+            targetHostId: String,
+            name: String,
+            prompt: String,
+            agentId: String,
+            projectPath: String?,
+            options: List<RoutineOption>,
+            schedule: Schedule,
+            scope: PermissionScope,
+            timeLimitMinutes: Int,
+            agentChanged: Boolean = false,
+            scopeChanged: Boolean = false,
+        ): RoutineDraft {
+            val sameHost = stagedDraft != null && stagedHostId != null && stagedHostId == targetHostId
+            val keptBotId = if (sameHost) stagedDraft?.botId?.takeIf { it.isNotBlank() } else null
+            val keptInheritBotAgent = copyFollowsBot(stagedDraft, stagedHostId, targetHostId, agentChanged)
+                .takeIf { it }
+            val keptReadRoots = if (sameHost) stagedDraft?.readRoots?.takeIf { it.isNotEmpty() } else null
+            val keptReportPolicy = if (keptBotId != null) {
+                stagedDraft?.reportPolicy?.takeIf { it in Routine.ALLOWED_REPORT_POLICIES }
+            } else {
+                null
+            }
+            val keptPermissionMode = stagedDraft?.permissionMode
+                ?.takeIf { it in Routine.ALLOWED_COPY_PERMISSION_MODES }
+                ?.let { raw ->
+                    if (!scopeChanged) {
+                        raw
+                    } else {
+                        when (scope.level) {
+                            PermissionScope.Level.READ -> "ask"
+                            PermissionScope.Level.EDIT -> if (raw == "ask") "ask" else "accept-edits"
+                            PermissionScope.Level.COMMANDS -> raw
+                        }
+                    }
+                }
+            val keptTimeZone = (schedule.timeZone ?: stagedDraft?.timeZone)
+                ?.takeIf { it.isNotBlank() }
+                .takeUnless { schedule is Schedule.Every }
+            val keptKeepAll = if (stagedDraft?.keepAllRunSessions == true) true else null
+            val keptRuns = if (keptKeepAll == true) {
+                200
+            } else {
+                stagedDraft?.keptRunSessions?.takeIf { it in Routine.KEPT_RUN_CHOICES }
+            }
+            return RoutineDraft(
+                name = Routine.sliceUtf16Safe(name.trim(), Routine.MAX_NAME_CHARS),
+                prompt = prompt.trim(),
+                agentId = agentId,
+                projectPath = projectPath,
+                options = options,
+                schedule = schedule,
+                scope = scope,
+                timeLimitMinutes = timeLimitMinutes,
+                readRoots = keptReadRoots,
+                botId = keptBotId,
+                inheritBotAgent = keptInheritBotAgent,
+                timeZone = keptTimeZone,
+                permissionMode = keptPermissionMode,
+                allowSubsessions = if (stagedDraft?.allowSubsessions == true) true else null,
+                reportPolicy = keptReportPolicy,
+                keptRunSessions = keptRuns,
+                keepAllRunSessions = keptKeepAll,
+            )
+        }
+    }
 }
 
 /** 更新 Routine 的增量修改项。 */
@@ -1154,7 +1486,11 @@ sealed class RoutineChange {
     data class ProjectPath(val path: String?) : RoutineChange()
     data class Options(val options: List<RoutineOption>) : RoutineChange()
     data class ScheduleChange(val schedule: Schedule, val timeZone: String? = null) : RoutineChange()
-    data class Scope(val scope: PermissionScope, val botFullAccess: Boolean? = null) : RoutineChange()
+    data class Scope(
+        val scope: PermissionScope,
+        val botFullAccess: Boolean? = null,
+        val clearPermissionMode: Boolean = false,
+    ) : RoutineChange()
     data class TimeLimitMinutes(val minutes: Int) : RoutineChange()
     data class Enabled(val enabled: Boolean) : RoutineChange()
 
@@ -1170,6 +1506,7 @@ sealed class RoutineChange {
         is Scope -> buildJsonObject {
             put("scope", ModelJson.encodeToJsonElement(scope))
             botFullAccess?.let { put("botFullAccess", it && scope.level == PermissionScope.Level.COMMANDS) }
+            if (clearPermissionMode) put("permissionMode", kotlinx.serialization.json.JsonNull)
         }
         is TimeLimitMinutes -> mapOf("timeLimitMinutes" to JsonPrimitive(minutes))
         is Enabled -> mapOf("enabled" to JsonPrimitive(enabled))

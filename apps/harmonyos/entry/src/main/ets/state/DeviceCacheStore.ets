@@ -191,6 +191,7 @@ const pictureFiles: PictureFiles = new HarmonyPictureFiles();
 let cache: DeviceCache | undefined;
 let baseCacheRoot: string = '';
 let activeCacheScope: string = 'official';
+const retiring = new Map<string, Promise<void>>();
 
 function normalizeCacheScope(scopeKey: string): string {
   const clean = scopeKey.trim();
@@ -487,7 +488,18 @@ export function setDeviceCacheScope(scopeKey: string): void {
   if (nextScope === activeCacheScope && cache !== undefined) {
     return;
   }
-  cache?.flush();
+  const previous = activeCacheScope;
+  if (cache !== undefined && /^inst_[0-9a-f]{24}$/.test(previous)) {
+    // A server can be removed after several switches, with a write still in the task pool.
+    const ended = cache.retire();
+    const done = (retiring.get(previous) ?? Promise.resolve()).then((): Promise<void> => ended);
+    retiring.set(previous, done);
+    void done.then((): void => {
+      if (retiring.get(previous) === done) retiring.delete(previous);
+    });
+  } else {
+    cache?.flush();
+  }
   activeCacheScope = nextScope;
   if (baseCacheRoot.length > 0) {
     cache = openCache();
@@ -498,13 +510,21 @@ export function currentDeviceCacheScope(): string {
   return activeCacheScope;
 }
 
-export function purgeInstanceCache(scopeKey: string): void {
-  const normalized = normalizeCacheScope(scopeKey);
-  if (baseCacheRoot.length === 0 || normalized === 'official') {
-    return;
+export async function purgeInstanceCache(scopeKey: string): Promise<void> {
+  if (scopeKey === 'official') return;
+  if (baseCacheRoot.length === 0 || !/^inst_[0-9a-f]{24}$/.test(scopeKey) || scopeKey === activeCacheScope) {
+    throw new Error('Cache is not ready for removal');
   }
-  removeFolder(join(join(baseCacheRoot, 'instances'), normalized));
-  void removePictures(join(join(join(baseCacheRoot, 'instances'), normalized), PICTURES), pictureFiles);
+  await retiring.get(scopeKey);
+  const root = join(join(baseCacheRoot, 'instances'), scopeKey);
+  let incomplete = false;
+  // The picture queue also owns its marker and temporary file. Leave unrecognized paths alone.
+  try { await removePictures(join(root, PICTURES), pictureFiles); } catch { incomplete = true; }
+  for (const name of ['pictures.owner', 'writing.tmp', 'host-cache', 'artifact-files', 'link-icons',
+    'account-avatars', 'bot-avatars', 'media-tmp']) {
+    try { await pictureFiles.remove(join(root, name)); } catch { incomplete = true; }
+  }
+  if (incomplete) throw new Error('Cache cleanup incomplete');
 }
 
 export function deviceCache(): DeviceCache | undefined {

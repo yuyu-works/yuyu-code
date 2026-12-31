@@ -5,26 +5,30 @@
 // - Gracefully renders unknown future schedule kinds.
 
 import {
+  previewSchedule,
+  routineInstant,
+  SCHEDULE_DAY_MS,
   SCHEDULE_EVERY_CHOICES,
-  scheduleProblem,
 } from '@yuyu/kit';
 import type {
   RoutineSchedule,
+  ZoneOffset,
 } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
   formatEveryChoiceMinutes,
-  formatRoutineDateTime,
+  formatRoutineRelativeUntil,
   pad2,
   routineCopy,
   routineScheduleProblemText,
-  scheduleNextPreviewLabels,
   weekdaySingleLabel,
 } from '../theme/RoutineStrings';
 import { ChoiceMenu } from './ChoiceMenu';
 import type { ChoiceMenuItem } from './ChoiceMenu';
 import { YuyuIcon } from './YuyuIcon';
+import { minTouchRegion } from '../theme/TouchRegion';
+import { zoneClock, zoneDay, zoneOffset } from '../yuyu/parity/YuyuRoutineTimeSheet';
 
 type EditorMode = 'once' | 'daily' | 'weekly' | 'every' | 'cron';
 
@@ -45,16 +49,26 @@ function editorModeFor(schedule: RoutineSchedule): EditorMode {
   return 'daily';
 }
 
-function formatCivilOnce(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const HOUR_MS = 3600000;
+
+/** The next full hour on that clock, as the clock reads it. */
+function nextTopOfHour(offset: ZoneOffset): number {
+  const now = Date.now();
+  return (Math.floor((now + offset(now)) / HOUR_MS) + 1) * HOUR_MS;
 }
 
-function nextTopOfHourMs(): number {
-  const d = new Date();
-  d.setMinutes(0, 0, 0);
-  d.setHours(d.getHours() + 1);
-  return d.getTime();
+/** A run's day and time on the schedule's clock: today, tomorrow, else the date. */
+function runWords(wall: number, today: number, lang: AppLanguage): string {
+  const time = zoneClock(wall, lang, true);
+  const days = Math.floor(wall / SCHEDULE_DAY_MS) - Math.floor(today / SCHEDULE_DAY_MS);
+  if (days === 0 || days === 1) return `${zoneDay(wall, today, lang, true)} ${time}`;
+  const d = new Date(wall);
+  const month = d.getUTCMonth() + 1;
+  const day = d.getUTCDate();
+  if (d.getUTCFullYear() !== new Date(today).getUTCFullYear()) {
+    return `${d.getUTCFullYear()}-${pad2(month)}-${pad2(day)} ${time}`;
+  }
+  return lang === 'zh-CN' ? `${month}月${day}日 ${time}` : `${month}/${day} ${time}`;
 }
 
 function everyChoicesIncluding(current: number): number[] {
@@ -66,6 +80,8 @@ function everyChoicesIncluding(current: number): number[] {
 @Component
 export struct ScheduleEditor {
   @Prop @Watch('syncFromProp') schedule: RoutineSchedule;
+  /** The time zone it runs in, as the computer names it. This phone's when that is not known. */
+  @Prop zone: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop disabled: boolean = false;
@@ -73,16 +89,31 @@ export struct ScheduleEditor {
 
   @State mode: EditorMode = 'daily';
   @State isUnknownKind: boolean = false;
-  @State onceAtMs: number = nextTopOfHourMs();
+  /** The date and time as the schedule writes them, on its own clock. */
+  @State onceAt: string = '';
   @State clockHour: number = 9;
   @State clockMinute: number = 0;
   @State weekDays: number[] = [1, 2, 3, 4, 5];
   @State everyMinutes: number = 60;
-  @State everyFrom: number = nextTopOfHourMs();
+  @State everyFrom: number = 0;
   @State cronExpr: string = '0 9 * * 1-5';
 
   aboutToAppear(): void {
     this.syncFromProp();
+  }
+
+  private nextOnce(): string {
+    return new Date(nextTopOfHour(zoneOffset(this.zone))).toISOString().slice(0, 16);
+  }
+
+  private nextFrom(): number {
+    const offset = zoneOffset(this.zone);
+    return routineInstant(nextTopOfHour(offset), offset);
+  }
+
+  /** When an interval is counted from, as its clock reads it. */
+  private fromWall(): Date {
+    return new Date(this.everyFrom + zoneOffset(this.zone)(this.everyFrom));
   }
 
   syncFromProp(): void {
@@ -90,8 +121,7 @@ export struct ScheduleEditor {
     this.isUnknownKind = s.kind === 'unknown';
     this.mode = editorModeFor(s);
     if (s.kind === 'once') {
-      const parsed = Date.parse(s.at);
-      this.onceAtMs = Number.isFinite(parsed) ? parsed : nextTopOfHourMs();
+      this.onceAt = Number.isFinite(Date.parse(s.at)) ? s.at.slice(0, 16) : this.nextOnce();
     } else if (s.kind === 'weekly') {
       const parts = s.time.split(':');
       const h = parts.length === 2 ? Number.parseInt(parts[0], 10) : 9;
@@ -103,7 +133,7 @@ export struct ScheduleEditor {
       }
     } else if (s.kind === 'every') {
       this.everyMinutes = Math.max(1, Math.round(s.minutes));
-      this.everyFrom = s.from > 0 ? s.from : nextTopOfHourMs();
+      this.everyFrom = s.from > 0 ? s.from : this.nextFrom();
     } else if (s.kind === 'cron') {
       if (this.cronExpr !== s.expression) {
         this.cronExpr = s.expression;
@@ -117,7 +147,7 @@ export struct ScheduleEditor {
     }
     const hhmm = `${pad2(this.clockHour)}:${pad2(this.clockMinute)}`;
     if (this.mode === 'once') {
-      return { kind: 'once', at: formatCivilOnce(this.onceAtMs) };
+      return { kind: 'once', at: this.onceAt };
     }
     if (this.mode === 'daily') {
       return { kind: 'weekly', days: [0, 1, 2, 3, 4, 5, 6], time: hhmm };
@@ -141,16 +171,15 @@ export struct ScheduleEditor {
     if (this.disabled) return;
     this.isUnknownKind = false;
     this.mode = nextMode;
-    const nextHour = nextTopOfHourMs();
     if (nextMode === 'once') {
-      this.onceAtMs = nextHour;
+      this.onceAt = this.nextOnce();
     } else if (nextMode === 'weekly') {
       if (this.weekDays.length === 0 || this.weekDays.length === 7) {
         this.weekDays = [1, 2, 3, 4, 5];
       }
     } else if (nextMode === 'every') {
       if (this.everyMinutes < 5) this.everyMinutes = 60;
-      this.everyFrom = nextHour;
+      this.everyFrom = this.nextFrom();
     } else if (nextMode === 'cron') {
       const sortedDays = (this.weekDays.length > 0 ? this.weekDays : [1, 2, 3, 4, 5])
         .slice()
@@ -173,9 +202,17 @@ export struct ScheduleEditor {
 
   private openTimePicker(): void {
     if (this.disabled) return;
-    const base = this.mode === 'once'
-      ? new Date(this.onceAtMs)
-      : (this.mode === 'every' ? new Date(this.everyFrom) : new Date(2026, 0, 1, this.clockHour, this.clockMinute));
+    let hour = this.clockHour;
+    let minute = this.clockMinute;
+    if (this.mode === 'once') {
+      hour = Number.parseInt(this.onceAt.slice(11, 13), 10);
+      minute = Number.parseInt(this.onceAt.slice(14, 16), 10);
+    } else if (this.mode === 'every') {
+      hour = this.fromWall().getUTCHours();
+      minute = this.fromWall().getUTCMinutes();
+    }
+    // Only the hour and minute count. This day has no clock change for them to fall into.
+    const base = new Date(2026, 0, 1, hour, minute);
     TimePickerDialog.show({
       selected: base,
       useMilitaryTime: true,
@@ -184,13 +221,11 @@ export struct ScheduleEditor {
         const h = res.hour ?? base.getHours();
         const m = res.minute ?? base.getMinutes();
         if (this.mode === 'once') {
-          const dt = new Date(this.onceAtMs);
-          dt.setHours(h, m, 0, 0);
-          this.onceAtMs = dt.getTime();
+          this.onceAt = `${this.onceAt.slice(0, 10)}T${pad2(h)}:${pad2(m)}`;
         } else if (this.mode === 'every') {
-          const dt = new Date(this.everyFrom);
-          dt.setHours(h, m, 0, 0);
-          this.everyFrom = dt.getTime();
+          const wall = this.fromWall();
+          wall.setUTCHours(h, m, 0, 0);
+          this.everyFrom = routineInstant(wall.getTime(), zoneOffset(this.zone));
         } else {
           this.clockHour = h;
           this.clockMinute = m;
@@ -202,14 +237,12 @@ export struct ScheduleEditor {
 
   private openDatePicker(): void {
     if (this.disabled) return;
-    const base = new Date(this.onceAtMs);
     CalendarPickerDialog.show({
-      selected: base,
+      selected: new Date(`${this.onceAt.slice(0, 10)}T12:00`),
       onAccept: (picked: Date): void => {
         if (this.disabled) return;
-        const dt = new Date(this.onceAtMs);
-        dt.setFullYear(picked.getFullYear(), picked.getMonth(), picked.getDate());
-        this.onceAtMs = dt.getTime();
+        const day = `${picked.getFullYear()}-${pad2(picked.getMonth() + 1)}-${pad2(picked.getDate())}`;
+        this.onceAt = `${day}T${this.onceAt.slice(11)}`;
         this.emit();
       },
     });
@@ -246,8 +279,7 @@ export struct ScheduleEditor {
   }
 
   private countedFromText(): string {
-    const dt = new Date(this.everyFrom);
-    return `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    return zoneClock(this.fromWall().getTime(), this.lang, true);
   }
 
   build() {
@@ -268,6 +300,8 @@ export struct ScheduleEditor {
               .borderRadius(9)
               .backgroundColor(this.mode === tab.mode ? this.palette.card : Color.Transparent)
               .layoutWeight(1)
+              .responseRegion(minTouchRegion(28))
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick((): void => this.switchMode(tab.mode));
           },
           (tab: ModeTabItem): string => tab.mode,
@@ -347,6 +381,8 @@ export struct ScheduleEditor {
                       width: this.weekDays.includes(day) ? 1.5 : 0,
                       color: this.palette.control,
                     })
+                    .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
                     .onClick((): void => this.toggleWeekday(day));
                   },
                   (day: number): string => String(day),
@@ -504,24 +540,22 @@ export struct ScheduleEditor {
   }
 
   private onceDateText(): string {
-    const dt = new Date(this.onceAtMs);
-    return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+    return this.onceAt.slice(0, 10);
   }
 
   private onceTimeText(): string {
-    const dt = new Date(this.onceAtMs);
-    return `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    return this.onceAt.slice(11);
   }
 
   private problemText(): string | null {
-    const cur = this.currentSchedule();
-    return routineScheduleProblemText(scheduleProblem(cur, Date.now()), this.lang);
+    const result = previewSchedule(this.currentSchedule(), Date.now(), zoneOffset(this.zone));
+    return routineScheduleProblemText(result.problem, this.lang);
   }
 
   private previewRuns(): string[] {
-    const cur = this.currentSchedule();
-    const list = scheduleNextPreviewLabels(cur, this.lang);
-    if (list.length === 0 && this.mode === 'once') return [formatRoutineDateTime(this.onceAtMs, this.lang)];
-    return list;
+    const offset = zoneOffset(this.zone);
+    const now = Date.now();
+    return previewSchedule(this.currentSchedule(), now, offset).times.map((at: number): string =>
+      `${runWords(at + offset(at), now + offset(now), this.lang)} · ${formatRoutineRelativeUntil(at, this.lang, now)}`);
   }
 }

@@ -276,9 +276,9 @@ it('says another account waits for the busy session, then has it', async () => {
     expect(c.status()).toEqual(signedInAs(ADA))
     expect(c.agents.status('codex').account?.id).toBe(before.id)
     expect(c.events).toContain('authorized')
-    await expect(folders.remove('codex', false, before.id, () => c.agents.list())).rejects.toThrow(
-      /confirm again/i,
-    )
+    await expect(
+      folders.remove('codex', false, undefined, before.id, () => c.agents.list()),
+    ).rejects.toThrow(/confirm again/i)
   } finally {
     resume.resolve()
     await signingIn
@@ -319,9 +319,9 @@ it('refuses removal until the replacement process reports its account', async ()
     expect(c.launches()).toBe(2)
     expect(c.status().waits).toBe(false)
     expect(c.agents.status('codex')).toMatchObject({ registered: true, account: { id: before.id } })
-    await expect(folders.remove('codex', false, before.id, () => c.agents.list())).rejects.toThrow(
-      /confirm again/i,
-    )
+    await expect(
+      folders.remove('codex', false, undefined, before.id, () => c.agents.list()),
+    ).rejects.toThrow(/confirm again/i)
     expect(settings.get().agents.codex?.enabled).toBe(true)
     expect(c.agents.status('codex').signInPending).toBe(true)
   } finally {

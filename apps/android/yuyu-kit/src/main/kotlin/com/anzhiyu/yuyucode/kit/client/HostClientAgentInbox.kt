@@ -2,14 +2,20 @@ package com.anzhiyu.yuyucode.kit.client
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxListStatus
+import com.anzhiyu.yuyucode.kit.model.AgentInboxListResponse
+import com.anzhiyu.yuyucode.kit.model.AgentInboxRemoveSenderResult
+import com.anzhiyu.yuyucode.kit.model.AgentInboxSender
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 
 // ============================================================================
@@ -24,16 +30,49 @@ import com.anzhiyu.yuyucode.kit.model.ModelJson
 suspend fun HostClient.agentInboxList(
     status: AgentInboxListStatus = AgentInboxListStatus.ALL,
     limit: Int? = null,
-): List<AgentInboxItem> = try {
+): List<AgentInboxItem> = agentInboxListResponse(status, limit, finished = false).items
+
+/** New hosts include automatic completion reports and an explicit (possibly empty) mute list. */
+suspend fun HostClient.agentInboxListResponse(
+    status: AgentInboxListStatus = AgentInboxListStatus.ALL,
+    limit: Int? = null,
+    finished: Boolean = true,
+): AgentInboxListResponse = try {
     val params = buildJsonObject {
         put("status", status.rawValue)
         if (limit != null) put("limit", limit)
+        if (finished) put("finished", true)
     }
     val result = channel.request("agentInbox.list", params) as? JsonObject
-    val items = result?.get("items") as? JsonArray ?: return emptyList()
-    items.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<AgentInboxItem>(it) }.getOrNull() }
+    val items = (result?.get("items") as? JsonArray).orEmpty()
+    AgentInboxListResponse(
+        items = items.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<AgentInboxItem>(it) }.getOrNull() },
+        muted = (result?.get("muted") as? JsonArray)?.let { ModelJson.decodeFromJsonElement<List<AgentInboxSender>>(it) },
+    )
 } catch (e: HostRpcException) {
-    if (e.isMethodUnavailable) emptyList() else throw e
+    when {
+        finished && e.code == "invalid_params" -> agentInboxListResponse(status, limit, finished = false)
+        e.isMethodUnavailable -> AgentInboxListResponse(emptyList())
+        else -> throw e
+    }
+}
+
+suspend fun HostClient.agentInboxMute(sender: AgentInboxSender, muted: Boolean): List<AgentInboxSender> {
+    val response = call<JsonObject>("agentInbox.mute", buildJsonObject {
+        put("sender", ModelJson.encodeToJsonElement(sender))
+        put("muted", muted)
+    })
+    return ModelJson.decodeFromJsonElement(response.getValue("muted"))
+}
+
+suspend fun HostClient.agentInboxRemoveSender(sender: AgentInboxSender): AgentInboxRemoveSenderResult =
+    call("agentInbox.removeSender", buildJsonObject { put("sender", ModelJson.encodeToJsonElement(sender)) })
+
+suspend fun HostClient.agentInboxRestoreSender(sender: AgentInboxSender): List<AgentInboxItem> {
+    val response = call<JsonObject>("agentInbox.restoreSender", buildJsonObject {
+        put("sender", ModelJson.encodeToJsonElement(sender))
+    })
+    return ModelJson.decodeFromJsonElement(response.getValue("items"))
 }
 
 /** Answers a non-blocking Agent inbox item (`agentInbox.answer`) and returns the updated item. */
@@ -91,10 +130,24 @@ suspend fun HostClient.agentInboxMarkRead(
  * Gracefully degrades to `0` on older hosts.
  */
 suspend fun HostClient.agentInboxMarkAllRead(): Int = try {
-    val result = channel.request("agentInbox.markAllRead", JsonObject(emptyMap())) as? JsonObject
-    result?.int("count") ?: 0
+    agentInboxMarkAllReadPlaced().count
 } catch (e: HostRpcException) {
     if (e.isMethodUnavailable) 0 else throw e
+}
+
+data class AgentInboxReadReceipt(val count: Int, val place: Long?)
+
+/** The local event position distinguishes a delayed allRead broadcast from a later mark on another device. */
+suspend fun HostClient.agentInboxMarkAllReadPlaced(): AgentInboxReadReceipt {
+    val answer = channel.requestPlaced("agentInbox.markAllRead")
+    val value = (answer.result as? JsonObject)?.get("count") as? JsonPrimitive
+    val count = value?.takeUnless { it.isString }?.intOrNull?.takeIf { it >= 0 }
+        ?: throw HostRpcException(
+            "internal",
+            "Malformed response for agentInbox.markAllRead",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
+    return AgentInboxReadReceipt(count, answer.place)
 }
 
 /** Defers an open Agent inbox item until [untilMs] (or host default 1h when null) (`agentInbox.later`). */

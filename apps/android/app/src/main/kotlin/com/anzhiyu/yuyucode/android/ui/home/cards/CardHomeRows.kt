@@ -33,7 +33,9 @@ import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.model.homeCommand
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
+import com.anzhiyu.yuyucode.kit.model.openChatCount
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import java.time.Instant
@@ -94,6 +96,17 @@ internal fun HomeNode.cardRunning(waiting: Boolean): Boolean {
     return activeAgent(session, subagents) || children.any { it.cardRunning }
 }
 
+internal data class HomeCardLine(
+    val text: String,
+    val progress: String? = null,
+    val spoken: String = text,
+) {
+    fun withContext(vararg labels: String?): HomeCardLine {
+        val suffix = labels.filterNotNull().joinToString(" · ")
+        return if (suffix.isEmpty()) this else copy(text = "$text · $suffix", spoken = "$spoken · $suffix")
+    }
+}
+
 internal data class CardHomeRow(
     val key: String,
     val title: String,
@@ -124,14 +137,16 @@ internal data class CardHomeRow(
     /** Nobody knows how far a workflow is while its computer cannot be reached. */
     fun runningAt(nowMs: Long): Int = if (node.task != null && node.hostState.isAway(nowMs)) 0 else running
 
-    fun subtitle(nowMs: Long): String {
-        node.task?.let { return workflowLine(it, nowMs) }
+    fun subtitle(nowMs: Long): String = statusLine(nowMs).spoken
+
+    fun statusLine(nowMs: Long): HomeCardLine {
+        node.task?.let { return HomeCardLine(workflowLine(it, nowMs)) }
         val session = if (running > 0) node.runningSession?.takeUnless { it.blockedOnApproval } else node.session
         val time = formatCardTime(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs)
         val runningChildren = if (running > 0 && waiting == 0 && !node.ownCardRun && batch.isEmpty()) {
             node.children.count { it.cardRunning }
         } else 0
-        return when {
+        val text = when {
             batch.isNotEmpty() -> listOfNotNull(
                 if (running > 0) YuyuStrings.tf("%lld running", running) else null,
                 if (waiting > 0) YuyuStrings.tf("%lld need you", waiting) else null,
@@ -145,11 +160,16 @@ internal data class CardHomeRow(
                 request?.takeIf { it.isNotBlank() },
             ).distinct().joinToString(" · ")
             runningChildren > 0 -> YuyuStrings.tf("^[%lld sub-session](inflect: true) running", runningChildren)
-            running > 0 -> listOfNotNull(
-                YuyuStrings.t("Running"),
-                session?.currentWorkText(),
-                session?.activeRunPlan()?.let { "${it.number}/${it.total}" },
-            ).joinToString(" · ")
+            running > 0 -> {
+                val label = YuyuStrings.t("Running")
+                val work = session?.currentWorkText()
+                val progress = session?.activeRunPlan()?.let { "${it.number}/${it.total}" }
+                return HomeCardLine(
+                    text = listOfNotNull(label, work?.let(::homeCommand)).joinToString(" · "),
+                    progress = progress,
+                    spoken = listOfNotNull(label, work, progress).joinToString(" · "),
+                )
+            }
             node.waitsOnBackground && session != null -> BackgroundWords.of(session).orEmpty()
             node.endedRun != null -> listOf(
                 YuyuStrings.t(
@@ -167,6 +187,7 @@ internal data class CardHomeRow(
             session?.endedReason == LastTurn.Reason.END_TURN -> YuyuStrings.t("Done") + " · " + time
             else -> time
         }
+        return HomeCardLine(text)
     }
 
     /** How a workflow stands and the step it is at. Its own row outlives it only while its result stays here. */
@@ -328,6 +349,7 @@ internal fun cardHomeRows(
         rows.filter { it.node.pinnedAt != null }.forEach { pinned.add(it.copy(key = "pinned:${it.key}")) }
         CardHomeSection(
             "card-bot:${item.key}", item.host, rows, bot = item,
+            count = maxOf(bot.openChatCount, rows.size),
             pinnedBot = item.key !in unpinned,
             dispatched = dispatch.byBot[item.key].orEmpty().sortedByDescending { it.node.updatedAt },
         )

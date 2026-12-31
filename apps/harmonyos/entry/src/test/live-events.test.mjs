@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
-import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol.ts';
+import { executeRoutineFullAccessGrant, withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -165,7 +165,7 @@ test('a Bot renamed or given another avatar on the computer is drawn again in ev
   assert.equal(kit.botFaceKey({ ...bot, status: 'running' }), key);
   assert.notEqual(kit.botFaceKey({ ...bot, name: 'Other' }), key);
   assert.notEqual(kit.botFaceKey({ ...bot, avatar: { kind: 'image', file: 'avatar.2.png' } }), key);
-  for (const [file, lists] of [['components/HomeBotsStrip', 2], ['components/OverviewPanoramaView', 1], ['pages/ProjectPage', 1], ['pages/HostMemoryPage', 1]]) {
+  for (const [file, lists] of [['components/HomeBotsStrip', 2], ['pages/ProjectPage', 1], ['pages/HostMemoryPage', 1]]) {
     const source = read(`${file}.ets`);
     assert.equal(source.split('${botFaceKey(bot)}').length - 1, lists, file);
   }
@@ -180,7 +180,7 @@ function storeClass() {
   const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
-    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withRoutineRuns, withSessionChanges, withThread,
     allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
@@ -368,6 +368,31 @@ test('an older routine refresh keeps edits and removals while loading the other 
   assert.ok(store.routineFor('h1', 'other'));
 });
 
+test('each computer’s time zone comes with its routines, even when it has none', async () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.answers['routines.list'] = { routines: [], problem: null, timeZone: 'Asia/Tokyo' };
+  hosts.h2.answers['routines.list'] = { routines: [routine()], problem: null, timeZone: 'America/New_York' };
+  await store.refreshRoutines('h1');
+  await store.refreshRoutines('h2');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Tokyo', h2: 'America/New_York' });
+
+  // A computer can move to another zone. One that stops saying its zone has none.
+  hosts.h1.answers['routines.list'] = { routines: [], problem: null, timeZone: 'Asia/Kolkata' };
+  hosts.h2.answers['routines.list'] = { routines: [routine()], problem: null };
+  await store.refreshRoutines('h1');
+  await store.refreshRoutines('h2');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Kolkata' });
+
+  // A read that fails keeps what the last one said.
+  delete hosts.h1.answers['routines.list'];
+  await store.refreshRoutines('h1');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Kolkata' });
+
+  store.demoHosts.add('h1');
+  await store.removeHost('h1');
+  assert.deepEqual(store.routineZoneByHost, {});
+});
+
 test('changed workflows and providers are read again from the computer that changed', async () => {
   const { store, hosts } = connect('h1', 'h2');
   hosts.h1.event({ type: 'workflows.changed' });
@@ -435,7 +460,7 @@ test('the end of a routine run is told once, and an old run sent again changes n
 test('finished and failed turn notifications follow host attention events, with legacy fallback for old hosts', () => {
   const { store, hosts } = connect('modern', 'legacy');
   store.hosts[0].version = '0.2.18';
-  store.hosts[1].version = '0.2.17';
+  store.hosts[1].version = '0.2.13';
   const told = [];
   store.onTurnCompleted = (event) => told.push(event);
 
@@ -544,6 +569,47 @@ test('finished and failed turn notifications follow host attention events, with 
   );
 });
 
+test('a workflow that ended is told as a finished turn is, and one that waits is left to the waiting list', () => {
+  const { store, hosts } = connect('modern');
+  store.hosts[0].version = '0.2.17';
+  const told = [];
+  store.onTurnCompleted = (event) => told.push(event);
+  const send = (kind) => hosts.modern.event({
+    type: 'attention', attention: { kind, taskId: 't1', title: 'Ship it is done', body: 'Review · 3 steps' },
+  });
+  send('task-needs-you');
+  assert.deepEqual(told, []);
+
+  send('task-ended');
+  assert.deepEqual(
+    told.map((e) => [e.hostId, e.sessionId, e.taskId, e.sessionTitle, e.summaryText, e.isError]),
+    [['modern', '', 't1', 'Ship it is done', 'Review · 3 steps', false]],
+  );
+
+  const choices = { permission: true, turnEnded: true, errors: true, routines: false, onlyAway: false, details: true, muted: [] };
+  store.hostNotificationsByHost = { modern: { choices: { ...choices, turnEnded: false }, hasTarget: true, signedIn: true } };
+  send('task-ended');
+  assert.equal(told.length, 1, 'finished turns are off for this computer');
+  store.hostNotificationsByHost = { modern: { choices, hasTarget: true, signedIn: true } };
+  send('task-ended');
+  assert.equal(told.length, 2);
+  const previous = kit.shownLanguage();
+  try {
+    kit.setShownLanguage('zh-CN');
+    hosts.modern.event({ type: 'attention', attention: {
+      kind: 'task-ended', taskId: 't1', sessionId: 'step', title: 'Review was cancelled', body: 'Ship · 2 steps',
+      titleTemplate: { key: 'tasks.cancelled', params: { title: 'Review' } },
+      bodyTemplate: { key: 'tasks.endedBody', params: { workflow: 'Ship', steps: 2 } },
+    } });
+    assert.deepEqual([told[2].sessionTitle, told[2].summaryText], ['Review 已取消', 'Ship · 2 步']);
+  } finally {
+    kit.setShownLanguage(previous);
+  }
+  choices.details = false;
+  send('task-ended');
+  assert.deepEqual([told[3].taskId, told[3].sessionTitle, told[3].summaryText], ['t1', '', '']);
+});
+
 test('routine board uses its own connected host, ready thread and separate summary', async () => {
   const { store, hosts } = connect('h1', 'h2');
   const id = 'h2/run';
@@ -559,12 +625,17 @@ test('routine board uses its own connected host, ready thread and separate summa
   store.readySession = 'h1/run';
   assert.equal(board().live, false);
   store.readySession = id;
+  assert.equal(board().status, 'updating');
+  const wire = store.clients.get('h2').wire;
+  wire.receive({ type: 'response', id: wire.listSessions().id, result: [] });
   assert.equal(board().live, true);
   assert.equal(board().runningCount, 3);
   assert.equal(store.isLive(id), false);
   const { load, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const strings = load('theme/Strings.ets', kit);
+  const { boardStatusLabel } = load('yuyu/BoardStrings.ets', strings);
   const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
-    ...kit, scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop' }),
+    ...kit, boardStatusLabel, scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop' }),
   });
   const sheet = Object.assign(new SessionPanelSheet.struct(), {
     panel: 'board', embedded: true, sessionId: id, palette: {}, strings: { language: 'en' }, store,
@@ -574,7 +645,7 @@ test('routine board uses its own connected host, ready thread and separate summa
   assert.ok(stop);
   store.hosts[1].signal = 'reconnecting';
   assert.equal(board().live, false);
-  assert.match(textOn(sheet), /Disconnected/);
+  assert.match(textOn(sheet), /Connecting…/);
   assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
   stop.press();
   assert.deepEqual(hosts.h2.asked, []);

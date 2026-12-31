@@ -206,7 +206,13 @@ export function BotSwarmDrawer({
 
   return (
     <>
-      {overlay && <div className="kbp-browser-backdrop" aria-hidden="true" onClick={onClose} />}
+      {overlay && (
+        <div
+          className="kbp-browser-backdrop app-region-no-drag"
+          aria-hidden="true"
+          onClick={onClose}
+        />
+      )}
       <section
         ref={drawerRef}
         aria-label={t('swarm.title')}
@@ -224,18 +230,6 @@ export function BotSwarmDrawer({
         )}
         style={drawerStyle}
       >
-        {!overlay && !maximized && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('swarm.resize')}
-            tabIndex={0}
-            className="kbp-divider-handle"
-            data-separator={resizing ? 'active' : undefined}
-            onPointerDown={handleResizePointerDown}
-            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_SWARM_WIDTH)}
-          />
-        )}
         <BotDrawerHead left={maximized ? 0 : sheetWidth - layout.width}>
           <div className="kbp-browser__title">
             <Glyph icon={SWARM_ICON} size={14} className="shrink-0 text-secondary" />
@@ -290,6 +284,18 @@ export function BotSwarmDrawer({
             />
           </PartBoundary>
         </div>
+        {!overlay && !maximized && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('swarm.resize')}
+            tabIndex={0}
+            className="kbp-divider-handle app-region-no-drag"
+            data-separator={resizing ? 'active' : undefined}
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_SWARM_WIDTH)}
+          />
+        )}
       </section>
     </>
   )

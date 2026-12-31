@@ -1,8 +1,10 @@
 // What the app asks a server about teams, and what it takes for the server's answer.
 
-import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
+import { decodeBase64, encodeBase64, encodeHex, utf8Encode } from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { TeamChainHead, TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamDraft, TeamSealedKey } from '../crypto/TeamWriter';
+import type { TeamChainAction, TeamScopedRequest } from './TeamRetry';
 import { AccountError, isTeamLeaveStep, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
 import { teamIdText } from './TeamKeys';
@@ -10,10 +12,11 @@ import { teamIdText } from './TeamKeys';
 /**
  * - `offline`: nobody answered, something else did, or the server cannot for now. It says nothing about the team.
  * - `signed-out`: the server wants a new sign-in.
+ * - `update-required`: keep verified content until a newer client can reopen it.
  * - `refused`: the server itself said no, for the reason in `code`.
  * - `later`: it was asked enough for now, so this has to wait.
  */
-export type TeamRequestTrouble = 'offline' | 'signed-out' | 'refused' | 'later';
+export type TeamRequestTrouble = 'offline' | 'signed-out' | 'update-required' | 'refused' | 'later';
 
 /** A record as JSON has it. */
 export type TeamJson = Record<string, unknown>;
@@ -74,6 +77,7 @@ export interface TeamPersonRow {
   role: string;
   status: string;
   isDisabled: boolean;
+  isActive: boolean;
 }
 
 export interface TeamProjectGrant {
@@ -99,6 +103,9 @@ export interface TeamLeaveScope {
 
 export interface TeamDeviceRow {
   deviceId: string;
+  accountId: string;
+  kind: number;
+  isRevoked: boolean;
   /** Only for the caller's own devices, and for all of them as a manager. */
   name: string;
   model: string;
@@ -306,16 +313,33 @@ function notTheServer(): TeamRequestError {
   return new TeamRequestError('offline', 'network');
 }
 
+/** A proxy can issue a 426 of its own. Only the team's explicit response stops requests. */
+export function teamUpdateRequired(response: AccountResponse): boolean {
+  return response.status === 426 && readServiceFailure(response)?.error === 'client_upgrade_required';
+}
+
 function readRefusal(response: AccountResponse): TeamRequestError {
+  if (teamUpdateRequired(response)) {
+    return new TeamRequestError('update-required', 'client_upgrade_required', {}, 426);
+  }
   const failure = readServiceFailure(response);
   const code = failure !== null && failure.error !== undefined ? failure.error : '';
   if (!SERVER_CODE_RE.test(code)) {
+    // A proxy may send only Retry-After. Keep the same status and timing as the retry gate.
+    if (response.status === 429) {
+      const retry = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'];
+      return new TeamRequestError('offline', 'rate_limited', { retry }, 429);
+    }
     return notTheServer();
   }
   if (response.status === 401 || code === 'reauth_required') {
     return new TeamRequestError('signed-out', code, {}, response.status);
   }
   const answer = JSON.parse(response.body) as TeamJson;
+  if (response.status === 429) {
+    const retry = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'];
+    if (retry) answer.retry = retry;
+  }
   const isPassing = response.status === 429 || response.status >= 500;
   return new TeamRequestError(isPassing ? 'offline' : 'refused', code, answer, response.status);
 }
@@ -323,6 +347,7 @@ function readRefusal(response: AccountResponse): TeamRequestError {
 // Keep the status even when an older server or a proxy sends HTML. Never retain a reflected request body.
 function leaveRefusal(response: AccountResponse): TeamRequestError {
   const failure = readRefusal(response);
+  if (failure.trouble === 'update-required') return failure;
   const status = response.status;
   if (status === 401) {
     return new TeamRequestError('signed-out', 'invalid_token', {}, status);
@@ -480,8 +505,12 @@ function readRequestRow(row: TeamJson): TeamRequestRow {
 function readRequestState(answer: TeamJson): TeamRequestState {
   const revealed = answer['revealedNonce'];
   const declinedBy = answer['declinedBy'];
+  const status = text(answer, 'status');
+  if (!['pending', 'approved', 'declined', 'withdrawn', 'expired'].includes(status)) {
+    throw notTheServer();
+  }
   return {
-    row: readRequestRow(answer), status: text(answer, 'status'),
+    row: readRequestRow(answer), status,
     revealed: typeof revealed === 'string' ? decodeBase64(revealed) : null,
     challenges: readList(answer, 'challenges', (row: TeamJson): TeamChallengeRow => ({
       accountId: id(row, 'approverAccountId'), personName: cleanTeamName(optionalText(row, 'approverDisplayName')),
@@ -531,6 +560,11 @@ function requestPath(teamId: string, requestId: string): string {
   return `${teamPath(teamId)}/devices/requests/${requestId}`;
 }
 
+/** The team is unknown until preview. Distinguish links without keeping a token. */
+async function linkRateId(token: string): Promise<string> {
+  return encodeHex(await currentCryptoPrimitives().sha256(utf8Encode(token)));
+}
+
 /** One account's questions to one server. Every method throws a `TeamRequestError` when it got no answer to them. */
 export class TeamApi {
   private readonly sender: TeamSender;
@@ -560,6 +594,11 @@ export class TeamApi {
   /** Whether whatever else there is to ask is left for the next pass. */
   get hasAskedEnough(): boolean {
     return this.rest === null && this.isTooMuch;
+  }
+
+  /** Whether this pass can finish a group of requests without waiting for another window. */
+  hasRoom(count: number): boolean {
+    return !this.givesUp || this.asked + count <= TEAM_REQUEST_BUDGET;
   }
 
   /** Take the usual break before a group of requests so its last checks stay together. */
@@ -605,6 +644,7 @@ export class TeamApi {
     return readList(await this.get(`${teamPath(teamId)}/members`), 'members', (row: TeamJson): TeamPersonRow => ({
       accountId: id(row, 'accountId'), name: cleanTeamName(optionalText(row, 'displayName')), role: text(row, 'role'),
       status: text(row, 'status'), isDisabled: row['accountStatus'] === 'disabled',
+      isActive: row['accountStatus'] === 'active',
     }));
   }
 
@@ -677,6 +717,8 @@ export class TeamApi {
     return readList(await this.get(`${teamPath(teamId)}/devices`), 'devices', (row: TeamJson): TeamDeviceRow => ({
       deviceId: id(row, 'deviceId'), name: cleanTeamName(optionalText(row, 'deviceName')),
       model: cleanTeamName(optionalText(row, 'deviceModel')),
+      accountId: optionalText(row, 'accountId'), kind: typeof row['kind'] === 'number' ? row['kind'] as number : 0,
+      isRevoked: row['revokedSeq'] !== null || row['revokedAt'] !== null,
     }));
   }
 
@@ -761,7 +803,10 @@ export class TeamApi {
 
   /** What an invitation is for. `token` is what a link has for the server that made it, and only that one gets it. */
   async previewLink(token: string): Promise<TeamLinkRow> {
-    const answer = await this.post(`${LINKS}/preview`, { token });
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${LINKS}/preview`, body: JSON.stringify({ token }), rateLinkId: await linkRateId(token),
+    };
+    const answer = await this.ask(request);
     return {
       instanceId: id(answer, 'instanceId'), teamId: id(answer, 'teamId'), name: cleanTeamName(text(answer, 'name')),
       inviterId: id(answer, 'inviterId'), inviterName: cleanTeamName(optionalText(answer, 'inviterDisplayName')),
@@ -771,25 +816,42 @@ export class TeamApi {
   }
 
   /** The commits of the team that an invitation is for, from `seq` on. */
-  async linkChain(token: string, seq: number): Promise<TeamChainPage> {
-    return readChainPage(await this.post(`${LINKS}/chain`, { token, fromSeq: seq }));
+  async linkChain(token: string, seq: number, teamId: string): Promise<TeamChainPage> {
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${LINKS}/chain`, body: JSON.stringify({ token, fromSeq: seq }), rateTeamId: teamId,
+    };
+    return readChainPage(await this.ask(request));
   }
 
   /** Uses an invitation, which works once. */
-  async useLink(token: string): Promise<TeamLinkUse> {
-    const answer = await this.post(`${LINKS}/claim`, { token });
+  async useLink(token: string, teamId?: string): Promise<TeamLinkUse> {
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${LINKS}/claim`, body: JSON.stringify({ token }), rateTeamId: teamId,
+    };
+    const answer = await this.ask(request);
     return { teamId: id(answer, 'teamId'), inviteId: id(answer, 'inviteId') };
   }
 
   /** Turns an invitation down, so that nobody can use it any more. */
   async refuseLink(token: string): Promise<void> {
-    await this.post(`${LINKS}/decline`, { token });
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${LINKS}/decline`, body: JSON.stringify({ token }), rateLinkId: await linkRateId(token),
+    };
+    await this.ask(request);
   }
 
   /** Hands keys that a device of this account has over to others that may have them. */
-  async handOver(teamId: string, projectId: string, senderId: string, keys: TeamSealedKey[]): Promise<void> {
+  async handOver(
+    teamId: string, projectId: string, senderId: string, keys: TeamSealedKey[], canSend?: () => boolean
+  ): Promise<void> {
     const sent: TeamJson = { senderDeviceId: senderId, envelopes: keysJson(keys) };
-    await this.post(`${teamPath(teamId, projectId)}/envelopes`, sent);
+    const answer = await this.ask({
+      method: 'POST', path: `${teamPath(teamId, projectId)}/envelopes`, body: JSON.stringify(sent), canSend,
+    });
+    // A replay after a lost receipt can store zero. A missing or impossible count proves nothing.
+    if (count(answer, 'stored') > keys.length) {
+      throw notTheServer();
+    }
   }
 
   /** Adds what opens published objects with the newest key. */
@@ -808,9 +870,12 @@ export class TeamApi {
   }
 
   /** Puts a commit on a record that takes something away, or only makes another key. */
-  async append(teamId: string, projectId: string, draft: TeamDraft): Promise<void> {
-    await this.post(`${teamPath(teamId, projectId)}/chain`,
-      { commit: signedJson(draft.record), envelopes: newKeysJson(draft) });
+  async append(teamId: string, projectId: string, draft: TeamDraft, chainAction: TeamChainAction): Promise<void> {
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${teamPath(teamId, projectId)}/chain`, chainAction,
+      body: JSON.stringify({ commit: signedJson(draft.record), envelopes: newKeysJson(draft) }),
+    };
+    await this.ask(request);
   }
 
   /** The projects that a commit has to name which takes devices of this account out of the team. */
@@ -946,6 +1011,11 @@ export class TeamApi {
     try {
       response = await this.sender(request);
     } catch (error) {
+      // A locally delayed operation sent nothing. It cannot use the budget or trip the offline cutoff.
+      if (error instanceof TeamRequestError && (error.status === 429 || error.trouble === 'update-required')) {
+        this.asked = Math.max(0, this.asked - 1);
+        throw error;
+      }
       this.unanswered++;
       throw asTeamRequestError(error);
     }

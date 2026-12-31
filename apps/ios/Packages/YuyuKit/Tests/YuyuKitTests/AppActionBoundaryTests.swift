@@ -1,0 +1,144 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+/// The app target isn't linked into the package. Check the handoff from its actions to the
+/// protocol and state policies exercised in YuyuKit.
+struct AppActionBoundaryTests {
+  private func source(_ file: String, from start: String, to end: String) throws -> Substring {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let text = try String(contentsOf: root.appendingPathComponent("YuyuCode/\(file).swift"), encoding: .utf8)
+    let first = try #require(text.range(of: start), "Missing \(start) in \(file)")
+    let last = try #require(text[first.upperBound...].range(of: end), "Missing \(end) in \(file)")
+    return text[first.lowerBound..<last.lowerBound]
+  }
+
+  @Test func selectingAnAgentDoesNotWaitForBackgroundDelivery() throws {
+    let composer = try source("Session/Composer", from: "AgentPanel(", to: "pickProvider:")
+    let modes = try source("Session/Composer", from: "return ModeMenu.items(", to: "isDisabled:")
+    let provider = try source("App/SessionModel", from: "func selectProvider(", to: "let nextView:")
+    #expect(composer.contains("running: running"))
+    #expect(modes.contains("running: running"))
+    #expect(provider.contains("let running = session?.isActivelyRunning == true"))
+    #expect(
+      ComposerStagedSwitchRouting.shouldHoldSend(
+        isConnected: true, hasHeldMessages: false, hasStagedSwitch: true,
+        isActivelyRunning: false, isWaitingBackground: true))
+  }
+
+  @Test func archivedProjectsKeepSessionRecoveryAndRequestActions() throws {
+    let flow = try source("Session/SessionScreen", from: "let replyingToRequest =", to: "ComposerArea(")
+    let project = try #require(flow.range(of: "model.host.archivedProject(for:"))
+    let before = flow[..<project.lowerBound]
+    #expect(before.contains("model.host.isArchived(model.id)"))
+    #expect(before.contains("AwayBar(host: model.host"))
+    #expect(before.contains("dock(request)"))
+    #expect(before.contains("StepWaitDock("))
+    #expect(before.contains("!replyingToRequest, let project"))
+    #expect(flow.contains("model.replyingInstead && (model.dockRequest != nil || waitingDecision != nil)"))
+  }
+
+  @Test func onlyTheActiveWindowReceivesAttachmentCommands() throws {
+    for command in ["kettuAddFiles", "kettuOpenAttachMenu"] {
+      let handler = try source("Session/Composer", from: "publisher(for: .\(command))", to: "else { return }")
+      #expect(handler.contains("isActiveScreen"))
+      #expect(handler.contains("app.isActiveNavigationWindow"))
+    }
+  }
+
+  @Test func browserControlDoesNotWaitForTheTabList() throws {
+    let actions = try source("Surfaces/BrowserLiveView", from: "private func takeOver(", to: "private func answerAsk(")
+    #expect(actions.contains("await host.client.browserTakeOver("))
+    #expect(actions.contains("await host.client.browserHandBack("))
+    #expect(!actions.contains("await host.refreshBrowserTabs"))
+    #expect(actions.components(separatedBy: "refreshControlState()").count == 4)
+  }
+
+  @Test func aRouteChangeCancelsInterruptedVoicePlayback() throws {
+    let handler = try source(
+      "Media/AudioClip", from: "private func handleRouteOldDeviceUnavailable()", to: "guard playing")
+    #expect(handler.contains("interruptedOrigin = nil"))
+  }
+
+  @Test func reconnectReloadsBlockedArtifactBeforeOptionalReads() throws {
+    let reconnect = try source(
+      "Artifacts/ArtifactViewer", from: "private func reconnected(resumed:", to: "await refreshSummary(")
+    let watched = try #require(reconnect.range(of: "try await watch()"))
+    let reload = try #require(reconnect.range(of: "reloads += 1"))
+    #expect(watched.lowerBound < reload.lowerBound)
+    #expect(reconnect.contains("not_found"))
+    #expect(!reconnect.contains("guard watchedOnConnection"))
+  }
+
+  @Test func resizeFailureDoesNotAbandonANewerTerminalSize() throws {
+    let failure = try source(
+      "Terminal/TerminalsModel", from: "self.sentSize = target", to: "self?.resizeSendTask = nil")
+    #expect(failure.contains("self.sentSize = nil"))
+    #expect(!failure.contains("break"))
+    let reconnect = try source("Terminal/TerminalsModel", from: "case .state(let state):", to: "case .event(")
+    #expect(reconnect.contains("sessions[shownId]?.shown()"))
+  }
+
+  @Test func failedGitReadDoesNotInvalidateLandedWrite() {
+    var order = GitRefreshOrder()
+    let old = order.begin()
+    let write = order.begin()
+    order.applied(write)
+    #expect(!order.canApply(old))
+    let refresh = order.begin()
+    // A read that fails to load files must not supersede the write's in-flight file list.
+    #expect(order.canApply(write))
+    order.applied(refresh)
+    #expect(!order.canApply(write))
+  }
+
+  @Test func newSessionDoesNotWaitForAnUnfinishedPreparation() throws {
+    let start = try source(
+      "NewSession/NewSessionView", from: "private func start() {", to: "let summary = try await SendOnce.shared.startSession(")
+    #expect(!start.contains("await preparation"))
+    #expect(!start.contains("orderedOptionPicks("))
+    #expect(start.contains("host.welcomeGeneration == connection ? preparedSession?.id : nil"))
+    #expect(start.contains("await waiting?.value"))
+    #expect(start.contains("startValues(picks: effective)"))
+  }
+
+  @Test func aWelcomeDoesNotInvalidateAnUnchangedSubmission() throws {
+    for method in ["private func start() {", "private func startTask("] {
+      let scope = try source("NewSession/NewSessionView", from: method, to: "let revision = store.newSessionRevision")
+      #expect(scope.contains("currentComposer && self.host === host"))
+      #expect(scope.contains("key == startKey"))
+      #expect(scope.contains("NewSessionDraftSnapshot.matches"))
+      #expect(!scope.contains("host.welcomeGeneration == connection"))
+    }
+  }
+
+  @Test @MainActor func stopAndUpdateSurvivesAStaleSession() async {
+    var attempts: [String] = []
+    let ready = await HarnessUpdateStops.finish(["ended", "running"], isWaiting: { true }) { id in
+      attempts.append(id)
+      if id == "ended" { throw HostRequestError(code: "not_found", message: "") }
+    }
+    #expect(ready)
+    #expect(attempts == ["ended", "running"])
+
+    attempts = []
+    let duplicate = await HarnessUpdateStops.finish(["first", "second"], isWaiting: { attempts.isEmpty }) { id in
+      attempts.append(id)
+    }
+    #expect(!duplicate)
+    #expect(attempts == ["first"])
+  }
+
+  @Test func skipDoesNotRemoveAComputerFromALaterBatch() throws {
+    let skip = try source("Hosts/FleetUpdateModel", from: "func skip(host:", to: "await host.admin.confirmUpdate(")
+    #expect(skip.contains("batch.skip(hostId: host.id)"))
+  }
+
+  @Test func reorderingTheSameComputersPreservesUsageFilters() throws {
+    let scope = try source("Usage/UsageModel", from: "let scopeChanged =", to: "if (switched || scopeChanged)")
+    #expect(scope.contains(#"Set(self.hosts.map(\.id)) != Set(hosts.map(\.id))"#))
+  }
+}

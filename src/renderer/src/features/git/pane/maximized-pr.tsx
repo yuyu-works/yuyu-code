@@ -40,6 +40,7 @@ import { openSessionLink, useLinkSessionId } from '@renderer/features/session/op
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortDuration } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { useOlderHostMessage } from '@renderer/lib/older-host-state'
 import { isMod } from '@renderer/lib/platform'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
@@ -235,6 +236,7 @@ function MaximizedPrSplit({
   const scale = useUiScale()
   const sessionId = useLinkSessionId()
   const hostId = hostOfPath(status.projectPath)
+  const olderHostMsg = useOlderHostMessage(hostId)
   const splitRef = useRef<HTMLDivElement>(null)
   const [passedOpen, setPassedOpen] = useState(false)
   const [selection, setSelection] = useState<PrRightSelection | null>(null)
@@ -591,9 +593,11 @@ function MaximizedPrSplit({
               <Skeleton className="h-4 w-2/3" />
               <Skeleton className="h-4 w-4/5" />
             </div>
-          ) : prFilesState.error !== null || !prFilesState.data ? (
+          ) : prFilesState.unsupported || prFilesState.error !== null || !prFilesState.data ? (
             <div className="kg-pr-empty">
-              <b className="kg-pr-empty__title">{t('pane.pr.filesLoadFailed')}</b>
+              <b className="kg-pr-empty__title">
+                {prFilesState.unsupported ? olderHostMsg : t('pane.pr.filesLoadFailed')}
+              </b>
             </div>
           ) : orderedFiles.length === 0 ? (
             <div className="kg-pr-empty">
@@ -684,9 +688,11 @@ function MaximizedPrSplit({
         ) : (
           <div className="kg-pr-empty">
             <b className="kg-pr-empty__title">
-              {prFilesState.error === null && prFilesState.data && orderedFiles.length === 0
-                ? t('pane.pr.noChangedFiles')
-                : t('pane.pr.filesLoadFailed')}
+              {prFilesState.unsupported
+                ? olderHostMsg
+                : prFilesState.error === null && prFilesState.data && orderedFiles.length === 0
+                  ? t('pane.pr.noChangedFiles')
+                  : t('pane.pr.filesLoadFailed')}
             </b>
             <GitButton
               primary

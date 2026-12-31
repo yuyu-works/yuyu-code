@@ -69,7 +69,8 @@ internal fun Routine.sameSettings(other: Routine): Boolean =
     id == other.id && updatedAt == other.updatedAt && botId == other.botId && agentId == other.agentId &&
         name == other.name && prompt == other.prompt && trigger == other.trigger && options == other.options &&
         projectPath == other.projectPath && enabled == other.enabled && scope == other.scope &&
-        botFullAccess == other.botFullAccess && timeLimitMinutes == other.timeLimitMinutes
+        botFullAccess == other.botFullAccess && permissionMode == other.permissionMode &&
+        timeLimitMinutes == other.timeLimitMinutes
 
 internal class RoutinePageState(
     val app: AppModel, val host: HostModel, val id: String, private val scope: CoroutineScope,
@@ -539,8 +540,7 @@ private fun PageBar(
 
 private fun duplicate(hostId: String, routine: Routine, navigate: (AppRoute) -> Unit) {
     RoutineDraftTransfer.stage(
-        RoutineDraft(tf("%@ (copy)", routine.name), routine.prompt, routine.agentId, routine.projectPath,
-            routine.options, routine.schedule, routine.scope, routine.timeLimitMinutes),
+        routine.duplicateDraft { tf("%@ (copy)", it) },
         hostId,
     )
     navigate(AppRoute.NewRoutine(hostId))
@@ -560,16 +560,42 @@ internal fun DeleteRoutineDialog(page: RoutinePageState, base: Routine, zh: Bool
     )
 }
 
+internal fun routineWaitTitle(wait: Routine.Wait): String = when (wait) {
+    Routine.Wait.PLAN_LIMIT -> t("Waiting for limit")
+    Routine.Wait.OVERLAP -> t("Waiting for last run")
+    Routine.Wait.BOT_SLOTS, Routine.Wait.BOT_DAILY -> t("Waiting for its Bot")
+    Routine.Wait.OTHER -> ""
+}
+
+internal fun routineWaitNote(wait: Routine.Wait, pause: Routine.Pause?, clock: RoutineClock): String = when (wait) {
+    Routine.Wait.PLAN_LIMIT -> {
+        val used = pause?.usedPercent?.roundToInt()?.let { tf("%@ used", "$it%") }
+        val reset = pause?.resetsAt?.let { clock.dateTime(it, includeToday = false) }
+        val detail = if (reset != null) {
+            tf("Runs once after %@.", reset)
+        } else {
+            t("Runs once when the plan has room again.")
+        }
+        if (used != null) "$used · $detail" else detail
+    }
+    Routine.Wait.OVERLAP -> t("Runs once when the run before it ends.")
+    Routine.Wait.BOT_SLOTS -> t("Runs once when its Bot has a free slot.")
+    Routine.Wait.BOT_DAILY -> t("Runs once when its Bot's daily limit starts over.")
+    Routine.Wait.OTHER -> ""
+}
+
 @Composable
 private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enabled: Boolean, toggle: (Boolean) -> Unit) {
     val colors = Palette.colors
     val shape = routineShape(24.dp)
-    val done = routine.state == Routine.State.Done
-    val paused = routine.state == Routine.State.Paused
-    val off = routine.state == Routine.State.Off || !routine.enabled
+    val owed = routine.owedWait
+    val done = owed == null && routine.state == Routine.State.Done
+    val paused = owed == null && routine.state == Routine.State.Paused
+    val off = owed == null && (routine.state == Routine.State.Off || !routine.enabled)
     val next = routine.nextRunAt
     val cadence = routine.schedule.label(clock)
     val value = when {
+        owed != null -> routineWaitTitle(owed)
         done -> t("Done")
         off -> t("Off (routine)")
         paused -> t("On hold (routine)")
@@ -577,6 +603,7 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
         else -> t("No run coming")
     }
     val note = when {
+        owed != null -> routineWaitNote(owed, routine.pause, clock)
         done -> routine.lastRun?.time?.let { tf("Once, ran %@", clock.dateTime(it)) } ?: t("Once (routine)")
         off -> tf("Once on, runs %@", cadence)
         paused -> {
@@ -597,16 +624,16 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
         .padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-            if (!off && !paused && !done) Text(t("Next (routine)"), style = YuyuType.facts, color = colors.ink3)
+            if (owed == null && !off && !paused && !done) Text(t("Next (routine)"), style = YuyuType.facts, color = colors.ink3)
             val label = buildAnnotatedString {
                 append(value)
-                if (!off && !paused && !done && next != null) {
+                if (owed == null && !off && !paused && !done && next != null) {
                     val timeStart = value.lastIndexOf(clock.time(next))
                     if (timeStart > 0) addStyle(SpanStyle(fontSize = 20.sp), 0, timeStart)
                 }
             }
             Text(label, style = YuyuType.navTitle.copy(fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
-                color = if (paused) colors.warning else colors.ink)
+                color = if (owed != null || paused) colors.warning else colors.ink)
             Text(note, style = YuyuType.facts.copy(fontSize = 14.5.sp), color = colors.ink2)
         }
         if (!done) RoutineDetailSwitch(t("Enabled"), routine.enabled, enabled, toggle)

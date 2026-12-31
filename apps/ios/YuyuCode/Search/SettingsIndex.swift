@@ -93,7 +93,7 @@ struct SettingsEntry: Identifiable {
         detail: String(localized: "The open source Kettu uses"), icon: .doc, route: .you(.acknowledgements)),
     ]
     if !YuyuBrand.picksAppIcon { out.removeAll { $0.id == "app-icon" } }
-    if app.teamInstancesEnabled {
+    if app.companyServersEnabled {
       out.append(
         .init(
           id: "servers", title: String(localized: "Server", table: "Yuyu"),

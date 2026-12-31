@@ -20,8 +20,8 @@ final class TeamWorld: Sendable {
 
   enum Answer: Sendable {
     case json(Int, JSONValue)
-    /// The server wants to be asked again a second later.
-    case busy
+    case limited(Int)
+    static let busy = Answer.limited(1)
     /// Something in front of the server answers with a page.
     case page(Int)
     case nothing
@@ -595,9 +595,9 @@ final class TeamWorld: Sendable {
     var headers: [String: String]?
     switch answer {
     case .nothing: throw URLError(.cannotConnectToHost)
-    case .busy:
+    case .limited(let seconds):
       (status, data) = (429, try JSONEncoder().encode(["error": "rate_limited"]))
-      headers = ["Retry-After": "1"]
+      headers = ["Retry-After": String(seconds)]
     case .page(let code): (status, data) = (code, Data("<html></html>".utf8))
     case .json(let code, let json): (status, data) = (code, try JSONEncoder().encode(json))
     }
@@ -1186,7 +1186,7 @@ extension TeamWorld.State {
     let next = chains[nil]!.states.last!
     let older = Self.keys(body["backfillEnvelopes"])
     guard next.epoch == state.epoch || !older.contains(where: { $0.epoch == next.epoch }),
-      take(older, from: commit.signer, in: nil)
+      take(older, from: commit.signer, in: nil) != nil
     else { return .refusal(400, "invalid_request") }
     if let project = body["projectCommit"] {
       let signed = Self.signed(project)
@@ -1335,18 +1335,20 @@ extension TeamWorld.State {
   }
 
   /// Takes keys from before for a device that may have them, from one that has them itself. What it has already stays.
-  private mutating func take(_ sealed: [SealedKey], from sender: Data, in project: String?) -> Bool {
+  private mutating func take(_ sealed: [SealedKey], from sender: Data, in project: String?) -> Int? {
+    var stored = 0
     let (state, team) = (chains[project]!.states.last!, chains[nil]!.states.last!)
     for key in sealed {
       guard let epoch = key.epoch, epoch >= 1, epoch <= state.epoch, chains[project]!.envelopes[sender]?[epoch] != nil,
         let device = team.devices[key.device], !device.revoked, device.kind <= 2, let person = device.account,
         team.members[person] != nil, let member = state.members[person], epoch >= member.epoch
-      else { return false }
+      else { return nil }
       if chains[project]!.envelopes[key.device]?[epoch] == nil {
         chains[project]!.envelopes[key.device, default: [:]][epoch] = [key.envelope]
+        stored += 1
       }
     }
-    return true
+    return stored
   }
 
   private mutating func takeKeys(_ body: JSONValue, in project: String?, as account: String) -> TeamWorld.Answer {
@@ -1356,7 +1358,8 @@ extension TeamWorld.State {
       device.account == TeamIDs.bytes(account)
     else { return .refusal(403, "forbidden") }
     if renewals.contains(where: { $0.project == project }) { return .refusal(409, "rekey_pending") }
-    return take(sealed, from: sender, in: project) ? .json(200, ["stored": true]) : .refusal(403, "forbidden")
+    guard let count = take(sealed, from: sender, in: project) else { return .refusal(403, "forbidden") }
+    return .json(200, ["stored": .int(count)])
   }
 
   /// Takes copies of texts' keys for the newest key.

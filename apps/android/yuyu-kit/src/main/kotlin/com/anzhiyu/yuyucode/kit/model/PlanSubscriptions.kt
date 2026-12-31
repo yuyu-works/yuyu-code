@@ -8,7 +8,7 @@ import java.time.temporal.ChronoUnit
 val subscriptionPlansEnabled = true
 
 enum class PlanAttention { STOPPED, LOGIN, SOON }
-enum class PlanReadError { TIMEOUT, OFFLINE, DENIED, OTHER }
+enum class PlanReadError { TIMEOUT, OFFLINE, DENIED, SIGN_IN, VERIFY, OTHER }
 
 val AgentStatus.needsPlanLogin: Boolean
     get() = credentialExpired == true || signIn == "expired" ||
@@ -72,9 +72,12 @@ internal fun mergeSubscriptions(known: List<Subscription>): Subscription? {
     )
 }
 
-private fun safeReason(error: String): PlanReadError = when {
+private fun safeReason(error: String, verify: Boolean): PlanReadError = when {
+    verify -> PlanReadError.VERIFY
+    error.contains("401") || error.contains("unauthorized", true) ||
+        error.contains("sign in", true) || error.contains("login expired", true) -> PlanReadError.SIGN_IN
     error.contains("timeout", true) || error.contains("timed out", true) -> PlanReadError.TIMEOUT
-    error.contains("offline", true) || error.contains("network", true) -> PlanReadError.OFFLINE
+    error.contains("offline", true) || error.contains("network", true) || error.contains("proxy", true) -> PlanReadError.OFFLINE
     error.contains("403") || error.contains("denied", true) -> PlanReadError.DENIED
     else -> PlanReadError.OTHER
 }
@@ -88,7 +91,7 @@ internal fun PlanLimitSource.withPlanStatus(agents: Map<Pair<String, String>, Ag
         lastStoppedLimits = limits.takeIf { subscription?.stopped != null && it.isNotEmpty() },
         loginRequired = members.any { it.needsPlanLogin },
         errors = hostAgentRefs.mapNotNull { ref ->
-            agents[ref]?.limitsError?.let { ref to safeReason(it) }
+            agents[ref]?.limitsError?.let { ref to safeReason(it, agents[ref]?.limitsErrorAction?.kind == "verify-account") }
         }.toMap(),
     )
     val stale = status.unavailable || (primaryHostId to agentId) in status.errors

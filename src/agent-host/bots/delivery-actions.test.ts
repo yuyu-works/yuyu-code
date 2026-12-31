@@ -601,6 +601,89 @@ describe(
       expect(h.sessions.summary(w1.sessionId).archivedAt).not.toBeNull()
       expect(h.sessions.summary(w2.sessionId).archivedAt).not.toBeNull()
     })
+
+    it('allows cleanup but never restarts a delivery replaced by a retry in chat', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: false })
+      const chat = await h.bots.ensureMainSession(h.bot.id)
+      const work = await h.finishCommittedWork('First attempt')
+      await h.bots.reportDelivery(work.sessionId, {
+        summary: 'Ready to deliver',
+        checks: [],
+        checksMs: null,
+        rule: null,
+        steps: [],
+      })
+      const original = async () =>
+        (await h.bots.workOf(h.bot.id)).find((item) => item.id === work.requestId)!
+      h.bots.onMainUserMessage(chat)
+      await vi.waitFor(async () => expect((await original()).delivery?.passedInChat).toBe(true))
+      const retry = await h.bots.dispatch({
+        botId: h.bot.id,
+        targetHostId: null,
+        projectPath: repo,
+        title: 'Second attempt',
+        prompt: 'Redo the change',
+        worktree: true,
+        source: { kind: 'main', sessionId: chat },
+        retryOf: work.requestId,
+      })
+      expect(await original()).toMatchObject({ supersededBy: retry.id, archivedAt: null })
+      const queue = vi.spyOn(h.sessions, 'queue')
+      for (const action of ['push_pr', 'merge', 'hold', 'continue'] as const) {
+        await expect(h.bots.deliveryAction(work.requestId, action)).rejects.toMatchObject({
+          code: 'conflict',
+        })
+      }
+      expect(queue.mock.calls.some(([id]) => id === work.sessionId)).toBe(false)
+      expect((await original()).delivery?.choice).toBeUndefined()
+      const shown = await h.sessions.inspectWorktree(work.sessionId)
+      await h.bots.deliveryAction(work.requestId, 'discard', shown)
+      expect(h.sessions.worktreeState(work.sessionId)).toBe('removed')
+      const jobs = await h.bots.workOf(h.bot.id)
+      expect(jobs.find((item) => item.id === retry.id)?.status).toBe('running')
+    })
+
+    it('delivers the user note with bots.deliveryAction into a read-only bot_private work session without weakening assertUserWritable (#12188)', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: false })
+      const w = await h.finishCommittedWork('deliver-with-note')
+
+      await h.bots.reportDelivery(w.sessionId, {
+        summary: 'Ready to deliver',
+        checks: [{ name: 'typecheck', ok: true }],
+        checksMs: 500,
+        rule: null,
+        steps: [],
+      })
+
+      expect(h.sessions.isBotWorkReadOnly(w.sessionId)).toBe(true)
+      expect(() => h.sessions.assertUserWritable(w.sessionId)).toThrow()
+
+      await h.bots.deliveryAction(w.requestId, 'push_pr', undefined, 'mark PR as draft')
+
+      const snap = await h.sessions.snapshot(w.sessionId)
+      const delivered = snap.entries.some(
+        (e) =>
+          e.kind === 'user' &&
+          e.content.some(
+            (c) =>
+              c.type === 'text' &&
+              c.text.includes('open a pull request') &&
+              c.text.includes('User note: mark PR as draft'),
+          ),
+      )
+      const queued = snap.session.queue.some((q) =>
+        q.content.some(
+          (c) =>
+            c.type === 'text' &&
+            c.text.includes('open a pull request') &&
+            c.text.includes('User note: mark PR as draft'),
+        ),
+      )
+      expect(delivered || queued).toBe(true)
+      expect(() => h.sessions.assertUserWritable(w.sessionId)).toThrow()
+    })
   },
 )
 
@@ -706,6 +789,7 @@ describe('fetching repositories before checking merged work', () => {
     projectsScanned?: () => Promise<Project[]>
     platform?: Platform
     worktreeRepositories?: (sessionId: string) => readonly string[] | null
+    lastTurn?: (sessionId: string) => number
     fetchProject: (projectPath: string) => Promise<void>
     log?: (level: 'info' | 'warn' | 'error', message: string) => void
   }) {
@@ -724,6 +808,8 @@ describe('fetching repositories before checking merged work', () => {
         sessions: {
           isSessionRunning: () => false,
           worktreeState: () => 'active',
+          workState: (id: string) =>
+            options.lastTurn ? { lastTurnEndedAt: options.lastTurn(id) } : null,
           ...(options.worktreeRepositories
             ? { worktreeRepositories: options.worktreeRepositories }
             : {}),
@@ -921,6 +1007,26 @@ describe('fetching repositories before checking merged work', () => {
       true,
     )
   })
+
+  it.each(['report', 'turn'])(
+    'uses the latest %s for a shared repository in a local sweep',
+    async (latest) => {
+      const older = makeDeliveredRequest({ id: 'older', projectPath: '/repo', sessionId: 'first' })
+      const newer = makeDeliveredRequest({ id: 'newer', projectPath: '/repo', sessionId: 'second' })
+      const since = newer.delivery!.reportedAt + 2000
+      newer.delivery!.reportedAt = latest === 'report' ? since : since - 1
+      const fetchProject = vi.fn(async () => {})
+      const { actions, checked } = makeHarness({
+        requests: [older, newer],
+        lastTurn: (id) => (id === 'second' && latest === 'turn' ? since : since - 1000),
+        fetchProject,
+      })
+      await actions.sweepDeliveries()
+      expect(fetchProject).toHaveBeenCalledOnce()
+      expect(fetchProject).toHaveBeenCalledWith('/repo', false, since)
+      expect(checked).toEqual(['older', 'newer'])
+    },
+  )
 
   it('fetches each shared repository only once across requests in the same sweep, including Windows pathKey dedup', async () => {
     const projectPath = 'C:\\Users\\Dev\\Workspace'

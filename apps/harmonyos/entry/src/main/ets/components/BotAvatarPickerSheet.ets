@@ -4,7 +4,6 @@
 // store.uploadBotAvatar when editing an existing Bot).
 
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
@@ -31,13 +30,20 @@ import type {
   BotAvatarSet,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { pickAttachments, prepareAttachment } from '../state/AttachmentPicker';
+import { pickAttachments } from '../state/AttachmentPicker';
+import { BotAvatarPhotoError, prepareBotAvatarPhoto } from '../state/BotAvatarPhotoPicker';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { AvatarPickerLayout, avatarPickerLayout } from './BotAvatarPickerLayout';
+import {
+  BotAvatarPickerGuard,
+  botAvatarPhotoErrorText,
+  isBotAvatarPayloadWithinLimits,
+  shouldSaveExistingPhotoCrop,
+} from './BotAvatarPhoto';
 import { BotAvatarView, BotFigureCanvas } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -77,8 +83,10 @@ export struct BotAvatarPickerSheet {
   @State cropScale: number = 1;
   @State cropX: number = 0;
   @State cropY: number = 0;
+  @State picking: boolean = false;
   @State uploading: boolean = false;
   @State errorMsg: string = '';
+  private readonly guard: BotAvatarPickerGuard = new BotAvatarPickerGuard();
   // The height the sheet can take and the height of what sits above its list, as laid out.
   @State roomTop: number = 0;
   @State roomWidth: number = 0;
@@ -119,6 +127,14 @@ export struct BotAvatarPickerSheet {
     if (this.monogramText.length === 0 && this.botName.trim().length > 0) {
       this.monogramText = this.botName.trim().slice(0, 2).toUpperCase();
     }
+  }
+
+  aboutToDisappear(): void {
+    this.guard.dispose();
+  }
+
+  private isBusy(): boolean {
+    return this.uploading || this.picking;
   }
 
   private previewAvatar(): BotAvatar {
@@ -167,59 +183,84 @@ export struct BotAvatarPickerSheet {
   }
 
   private async pickPhoto(): Promise<void> {
+    if (this.isBusy() || this.guard.disposed) return;
+    const token = this.guard.beginPick();
+    if (token === null) return;
+    this.picking = true;
     this.errorMsg = '';
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const uris = await pickAttachments('photos', 1, ctx);
+      if (!this.guard.isPickCurrent(token)) return;
       if (uris.length === 0) return;
-      const prep = await prepareAttachment(uris[0], 'photos');
-      const b64 = new util.Base64Helper().encodeToStringSync(prep.bytes);
-      this.photoMimeType = prep.mimeType;
-      this.photoBase64 = b64;
-      this.photoPreviewDataUrl = `data:${prep.mimeType};base64,${b64}`;
+      const encoded = await prepareBotAvatarPhoto(uris[0]);
+      if (!this.guard.acceptPick(token)) return;
+      this.photoMimeType = encoded.mimeType;
+      this.photoBase64 = encoded.dataBase64;
+      this.photoPreviewDataUrl = `data:${encoded.mimeType};base64,${encoded.dataBase64}`;
       this.keepsPack = false;
       this.cropScale = 1;
       this.cropX = 0;
       this.cropY = 0;
     } catch (error) {
-      this.errorMsg = friendlyErrorWords(error, this.lang);
+      if (!this.guard.isPickCurrent(token)) return;
+      if (error instanceof BotAvatarPhotoError) {
+        this.errorMsg = botAvatarPhotoErrorText(error.kind, this.chinese());
+      } else {
+        this.errorMsg = friendlyErrorWords(error, this.lang);
+      }
+    } finally {
+      this.guard.finishPick(token);
+      this.picking = this.guard.picking;
     }
   }
 
   private canApply(): boolean {
-    return !this.uploading && (this.botId.length === 0 || this.store.isHostConnected(this.hostId));
+    return !this.isBusy() && (this.botId.length === 0 || this.store.isHostConnected(this.hostId));
   }
 
   private async applyChoice(): Promise<void> {
-    if (!this.canApply()) return;
+    if (!this.canApply() || this.guard.disposed) return;
     if (this.activeTab === 'photo') {
       if (this.botId.length === 0) {
         this.errorMsg = botV2Strings(this.lang).saveBotBeforePhoto;
         return;
       }
       if (this.photoBase64.length === 0) {
-        this.onDismiss();
+        if (!shouldSaveExistingPhotoCrop(this.initialAvatar, this.keepsPack, this.cropX, this.cropY, this.cropScale)) {
+          this.onDismiss();
+          return;
+        }
+      } else {
+        if (!isBotAvatarPayloadWithinLimits(this.photoMimeType, this.photoBase64)) {
+          this.errorMsg = botAvatarPhotoErrorText('too_large', this.chinese());
+          return;
+        }
+        const token = this.guard.beginUpload();
+        if (token === null) return;
+        this.uploading = true;
+        this.errorMsg = '';
+        try {
+          const crop: BotAvatarCrop = { x: this.cropX, y: this.cropY, scale: this.cropScale };
+          const updated = await this.store.uploadBotAvatar(
+            this.hostId,
+            this.botId,
+            this.photoMimeType,
+            this.photoBase64,
+            crop,
+          );
+          if (!this.guard.isUploadCurrent(token)) return;
+          this.onPhotoUploaded(updated.avatar);
+          this.onDismiss();
+        } catch (error) {
+          if (!this.guard.isUploadCurrent(token)) return;
+          this.errorMsg = friendlyErrorWords(error, this.lang);
+        } finally {
+          this.guard.finishUpload(token);
+          this.uploading = this.guard.uploading;
+        }
         return;
       }
-      this.uploading = true;
-      this.errorMsg = '';
-      try {
-        const crop: BotAvatarCrop = { x: this.cropX, y: this.cropY, scale: this.cropScale };
-        const updated = await this.store.uploadBotAvatar(
-          this.hostId,
-          this.botId,
-          this.photoMimeType,
-          this.photoBase64,
-          crop,
-        );
-        this.onPhotoUploaded(updated.avatar);
-        this.onDismiss();
-      } catch (error) {
-        this.errorMsg = friendlyErrorWords(error, this.lang);
-      } finally {
-        this.uploading = false;
-      }
-      return;
     }
     if (!this.keepsPack) this.onPickAvatar(this.previewAvatar());
     this.onDismiss();
@@ -321,7 +362,10 @@ export struct BotAvatarPickerSheet {
           .backgroundColor(this.activeTab === tab ? this.palette.card : Color.Transparent)
           .borderRadius(9)
           .accessibilitySelected(this.activeTab === tab)
+          .enabled(!this.isBusy())
+          .opacity(this.isBusy() ? 0.55 : 1)
           .onClick((): void => {
+            if (this.isBusy()) return;
             this.activeTab = tab;
             // This tab always has letters to use.
             if (tab === 'monogram') this.keepsPack = false;
@@ -341,7 +385,9 @@ export struct BotAvatarPickerSheet {
       Text(botV2Strings(this.lang).cancel)
         .fontSize(scaledFont(14, this.store.textSizeIndex))
         .fontColor(this.palette.ink2)
-        .onClick((): void => { if (!this.uploading) this.onDismiss(); });
+        .enabled(!this.isBusy())
+        .opacity(this.isBusy() ? 0.45 : 1)
+        .onClick((): void => { if (!this.isBusy()) this.onDismiss(); });
       if (this.layout().sideBySide) {
         Stack() {
           this.Preview(36);
@@ -361,7 +407,7 @@ export struct BotAvatarPickerSheet {
           .textAlign(TextAlign.Center)
           .layoutWeight(1);
       }
-      if (this.uploading) {
+      if (this.isBusy()) {
         TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
       } else {
         Text(botV2Strings(this.lang).done)
@@ -471,7 +517,7 @@ export struct BotAvatarPickerSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Scrim({ tint: '#55000000', onBack: (): void => { if (!this.uploading) this.onDismiss(); } });
+      Scrim({ tint: '#55000000', onBack: (): void => { if (!this.isBusy()) this.onDismiss(); } });
 
       Column({ space: 12 }) {
         Column({ space: 12 }) {
@@ -548,6 +594,8 @@ export struct BotAvatarPickerSheet {
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
                   .borderRadius(12)
+                  .enabled(!this.isBusy())
+                  .opacity(this.isBusy() ? 0.55 : 1)
                   .onClick((): void => { void this.pickPhoto(); });
 
                 if (this.photoPreviewDataUrl.length > 0) {
@@ -565,7 +613,8 @@ export struct BotAvatarPickerSheet {
 
                     Slider({ value: this.cropScale, min: 1, max: 3, step: 0.1 })
                       .selectedColor(this.palette.control)
-                      .onChange((val: number): void => { this.cropScale = val; });
+                      .enabled(!this.isBusy())
+                      .onChange((val: number): void => { if (!this.isBusy()) this.cropScale = val; });
                   }
                   .width('100%');
                 }
@@ -582,7 +631,7 @@ export struct BotAvatarPickerSheet {
             if (!this.layout().sideBySide) {
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 6 }) {
-                  if (this.uploading) {
+                  if (this.isBusy()) {
                     TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
                   }
                   Text(botV2Strings(this.lang).done)

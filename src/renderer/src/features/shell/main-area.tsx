@@ -1,14 +1,17 @@
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { allowedTeamView, useHostedTeams } from '@renderer/stores/hosted-teams'
+import { memo, useDeferredValue, useEffect, useMemo, type ReactNode } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { TEAM_TASKS } from '@shared/yuyu/features'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
+import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
+import { TopBar } from '@renderer/features/shell/top-bar'
 import { SplitView } from '@renderer/features/split/split-view'
-import { allPanes, focusedPane } from '@renderer/features/split/layout'
+import { allPanes, focusedPane, type Layout } from '@renderer/features/split/layout'
 import { shownMain } from '@renderer/features/team/team-landing'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -73,6 +76,7 @@ const TeamCreatePage = lazyPart(() => import('@renderer/features/team/team-creat
 const TeamMembersPage = lazyPart(() => import('@renderer/features/team/team-members-page'))
 const TeamProjectPage = lazyPart(() => import('@renderer/features/team/team-project-page'))
 const TeamResourcesPage = lazyPart(() => import('@renderer/features/team/team-resources-page'))
+const TeamModelsPage = lazyPart(() => import('@renderer/features/team/team-models-page'))
 const TeamDevicesPage = lazyPart(() => import('@renderer/features/team/team-devices-page'))
 const TeamTasksPage = lazyPart(() => import('@renderer/features/team/tasks/tasks-page'))
 
@@ -121,10 +125,12 @@ function mainResetKey(main: MainView): string {
       return `team-project:${main.teamId}:${main.projectId ?? 'new'}`
     case 'team-resources':
       return `team-resources:${main.teamId}:${main.projectId ?? 'team'}`
+    case 'team-models':
+      return `team-models:${main.teamId}`
     case 'team-devices':
       return `team-devices:${main.teamId}`
     case 'team-tasks':
-      return `team-tasks:${main.teamId}:${main.taskId ?? ''}:${main.page ?? ''}`
+      return `team-tasks:${main.teamId}:${main.taskId ?? ''}:${main.page ?? ''}${main.recoverFrom ? ':' + main.recoverFrom : ''}`
     default:
       return main.kind
   }
@@ -136,30 +142,83 @@ function mainResetKey(main: MainView): string {
  * split waits as it was.
  */
 export function MainArea() {
-  const main = useViewStore((s) => s.main)
+  // Defer heavy workspace/session switching via React's concurrent transition so sidebar selection
+  // highlights paint immediately on the click frame and rapid clicks interrupt intermediate renders.
+  const live = useViewStore(
+    useShallow((s) => ({
+      main: s.main,
+      layout: s.layout,
+      projectPath: s.projectPath,
+      visiblePanes: s.visiblePanes,
+      retainedSidePanel: s.retainedSidePanel,
+      settingsOpen: s.settings.open,
+    })),
+  )
+  const deferred = useDeferredValue(live)
   return (
     <ErrorBoundary
       label="main-area"
-      resetKey={mainResetKey(main)}
-      onRecover={() => openNewSession(null, null)}
-      className={cn('h-full', SHEET)}
+      resetKey={mainResetKey(deferred.main)}
+      fallback={({ error, reset }) => (
+        <PageSheet>
+          <div className="flex h-full min-h-0 flex-col">
+            <TopBar>{null}</TopBar>
+            <ErrorBoundaryFallback
+              error={error}
+              onRetry={reset}
+              onRecover={() => openNewSession(null, null)}
+              className="min-h-0 flex-1"
+            />
+          </div>
+        </PageSheet>
+      )}
     >
-      <MainAreaContent />
+      <MainAreaContent
+        main={deferred.main}
+        layout={deferred.layout}
+        selected={deferred.projectPath}
+        visiblePanes={deferred.visiblePanes}
+        retainedSidePanel={deferred.retainedSidePanel}
+        settingsOpen={deferred.settingsOpen}
+      />
     </ErrorBoundary>
   )
 }
 
-function MainAreaContent() {
+const MainAreaContent = memo(function MainAreaContent({
+  main: chosen,
+  layout,
+  selected,
+  visiblePanes,
+  retainedSidePanel,
+  settingsOpen,
+}: {
+  main: MainView
+  layout: Layout
+  selected: string | null
+  visiblePanes: string[]
+  retainedSidePanel: ReturnType<typeof useViewStore.getState>['retainedSidePanel']
+  settingsOpen: boolean
+}) {
   const projects = useProjectsStore((s) => s.projects)
-  const selected = useViewStore((s) => s.projectPath)
-  const chosen = useViewStore((s) => s.main)
   const activeTeam = useActiveTeamDetail()
-  const main = shownMain(chosen, activeTeam)
-  const layout = useViewStore((s) => s.layout)
+  const main = allowedTeamView(shownMain(chosen, activeTeam), useHostedTeams())
   const activeCompany = useActiveCompanyInstance()
   const instancePolicy = useEffectiveInstancePolicy()
-  const paths = useViewStore((s) => shownProjects(s, projects))
-  const shownSessions = useViewStore((s) => shownLayoutSessions(s).join('\n'))
+  const paths = useMemo(
+    () => shownProjects({ layout, visiblePanes, projectPath: selected }, projects),
+    [layout, visiblePanes, selected, projects],
+  )
+  const shownSessions = useMemo(
+    () =>
+      shownLayoutSessions({
+        main,
+        layout,
+        visiblePanes,
+        settings: { open: settingsOpen },
+      }).join('\n'),
+    [main, layout, visiblePanes, settingsOpen],
+  )
   const selectedRepos = useGitStore((s) => s.selectedRepo)
   // The worktrees the sessions in view work in, which their panels follow.
   const worktrees = useSessionsStore((s) =>
@@ -203,10 +262,9 @@ function MainAreaContent() {
   const sidePane = useViewStore((s) => s.sidePane)
   const sideTabs = useViewStore((s) => s.sideTabs)
   // 仅在普通会话分屏视图下订阅 botPagePanel，避免 Bot 页挂载/切换话题写入 botPagePanel 时级联重渲 MainAreaContent。
-  const botPagePanel = useViewStore((s) => (sessionsShown(s.main) ? s.botPagePanel : null))
+  const botPagePanel = useViewStore((s) => (sessionsShown(main) ? s.botPagePanel : null))
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const boardPlacement = useViewStore((s) => s.boardPlacement)
-  const retainedSidePanel = useViewStore((s) => s.retainedSidePanel)
   const resolvedPanel = useMemo(() => {
     void hostsStatus
     return resolveSplitSidePanel(
@@ -370,7 +428,7 @@ function MainAreaContent() {
   }
   if (main.kind === 'bot') {
     return (
-      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<EmptySheet />}>
         <BotWorkbench key={main.botId} botId={main.botId} />
       </PartBoundary>
     )
@@ -379,7 +437,7 @@ function MainAreaContent() {
     // A Bot is managed in its dialog; an older history step naming one shows its page.
     if (main.botId !== null) {
       return (
-        <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
+        <PartBoundary fallback={<EmptySheet />}>
           <BotWorkbench key={main.botId} botId={main.botId} />
         </PartBoundary>
       )
@@ -474,7 +532,7 @@ function MainAreaContent() {
   }
   if (main.kind === 'workflow-editor') {
     return (
-      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<EmptySheet />}>
         <WorkflowEditorPage
           key={`${main.hostId ?? ''}:${main.workflowId ?? 'new'}`}
           workflowId={main.workflowId}
@@ -580,6 +638,15 @@ function MainAreaContent() {
       </PageSheet>
     )
   }
+  if (TEAM_TASKS && main.kind === 'team-models') {
+    return (
+      <PageSheet>
+        <PartBoundary>
+          <TeamModelsPage key={main.teamId} teamId={main.teamId} />
+        </PartBoundary>
+      </PageSheet>
+    )
+  }
   if (main.kind === 'team-devices') {
     return (
       <PageSheet>
@@ -599,7 +666,7 @@ function MainAreaContent() {
   }
   if (main.kind === 'task') {
     const page = (
-      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<EmptySheet />}>
         {/* view.ts 通过省略 flow 字段表示时间线视图，因此仅在显式 flow === true 时进入流程图。 */}
         <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
       </PartBoundary>
@@ -646,10 +713,10 @@ function MainAreaContent() {
       focusedProjectPath={focusedPanelPath}
       focusedPanel={focusedPanel}
     >
-      <SplitView />
+      <SplitView layout={layout} visiblePanes={visiblePanes} />
     </SidePanelArea>
   )
-}
+})
 
 /** A page alone on the main area's sheet; SidePanelArea lays out the sheets beside its pane. */
 function PageSheet({ children }: { children: ReactNode }) {
@@ -657,5 +724,16 @@ function PageSheet({ children }: { children: ReactNode }) {
     <div data-kettu-region="sheet" className={cn('h-full', SHEET)}>
       {children}
     </div>
+  )
+}
+
+/** Empty sheet placeholder that keeps the title row draggable while a lazy page loads. */
+function EmptySheet() {
+  return (
+    <PageSheet>
+      <div className="flex h-full flex-col">
+        <TopBar>{null}</TopBar>
+      </div>
+    </PageSheet>
   )
 }

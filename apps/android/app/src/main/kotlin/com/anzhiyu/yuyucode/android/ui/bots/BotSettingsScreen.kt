@@ -104,6 +104,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChanges
 import com.anzhiyu.yuyucode.kit.model.BotChatLevelSelectionAction
 import com.anzhiyu.yuyucode.kit.model.BotChannelMode
+import com.anzhiyu.yuyucode.kit.model.BotChannelView
 import com.anzhiyu.yuyucode.kit.model.BotCheckFolderResult
 import com.anzhiyu.yuyucode.kit.model.BotCollab
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
@@ -2150,7 +2151,7 @@ private fun BotWhoCanCallSettingsBlock(
                             color = colors.ink,
                         )
                         Text(
-                            text = YuyuStrings.t("Channels, webhooks, and handoffs from other Bots are paused while Private Bot is enabled."),
+                            text = YuyuStrings.t("It only takes your private chats and work from the Bots you list as exceptions. Groups, comments and webhooks are paused."),
                             style = YuyuType.tag.copy(lineHeight = 16.sp),
                             color = colors.ink2,
                         )
@@ -2219,10 +2220,11 @@ private fun BotWhoCanCallSettingsBlock(
                     } else {
                         binding?.enabled == true
                     }
+                    val hears = !isPrivate || ch.takesPrivateChats(bot.id)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .alpha(if (isPrivate) 0.55f else 1f)
+                            .alpha(if (hears) 1f else 0.55f)
                             .clickable { onNavigate(AppRoute.BotChannelEntry(host.id, bot.id, ch.channelKey)) }
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2237,12 +2239,7 @@ private fun BotWhoCanCallSettingsBlock(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val sub = when {
-                                conn?.conflict == true -> YuyuStrings.t("Credential conflict")
-                                conn?.identity != null -> conn.identity!!.label
-                                connected -> YuyuStrings.t("Connected")
-                                else -> YuyuStrings.t("Not connected")
-                            }
+                            val sub = botSettingsChannelSubtitle(ch, bot.id, isPrivate = isPrivate, connected = connected)
                             Text(
                                 text = sub,
                                 style = YuyuType.tag,
@@ -2251,7 +2248,7 @@ private fun BotWhoCanCallSettingsBlock(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (connected && !isPrivate) {
+                        if (connected && hears) {
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
@@ -2996,4 +2993,22 @@ fun BotAddResourceSheet(
             }
         }
     }
+}
+
+internal fun botSettingsChannelSubtitle(
+    channel: BotChannelView,
+    botId: String,
+    isPrivate: Boolean,
+    connected: Boolean,
+): String {
+    val conn = channel.connection(botId)
+    if (conn?.conflict == true) return YuyuStrings.t("Credential conflict")
+    val base = when {
+        conn?.identity != null -> conn.identity!!.label
+        connected -> YuyuStrings.t("Connected")
+        else -> YuyuStrings.t("Not connected")
+    }
+    if (!connected || !isPrivate) return base
+    val hears = channel.takesPrivateChats(botId)
+    return if (hears) "$base · ${YuyuStrings.t("only you")}" else YuyuStrings.t("Off, private")
 }

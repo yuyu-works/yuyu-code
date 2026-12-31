@@ -10,12 +10,6 @@ import { AgentPicture, PICTURE_VIEW_BOX } from '@renderer/components/agents/agen
 import type { AgentMarkModule } from '@renderer/components/agents/marks'
 import { useTrayStore } from './store'
 
-const files = import.meta.glob<AgentMarkModule>('../../components/agents/marks/*.tsx', {
-  query: '?tray',
-})
-const loaders = new Map(
-  Object.entries(files).map(([path, load]) => [/\/([^/]+)\.tsx$/.exec(path)![1]!, load]),
-)
 // Harnesses that share another's mark, as the window's list of marks says.
 const SHARED: Partial<Record<HarnessId, string>> = { 'qoder-cn': 'qoder' }
 
@@ -28,16 +22,17 @@ function useMark(name: string | null): AgentMarkModule | null {
     name === null ? null : (loaded.get(name) ?? (read?.name === name ? read.module : null))
   useEffect(() => {
     if (mark || name === null) return
-    const load = loaders.get(name)
-    if (!load) return
     let current = true
-    void load().then(
-      (module) => {
-        loaded.set(name, module)
-        if (current) setRead({ name, module })
-      },
-      (error: unknown) => console.warn(`Could not load the mark ${name}`, error),
-    )
+    void import('./mark-loaders')
+      .then(({ loadMark }) => loadMark(name))
+      .then(
+        (module) => {
+          if (!module) return
+          loaded.set(name, module)
+          if (current) setRead({ name, module })
+        },
+        (error: unknown) => console.warn(`Could not load the mark ${name}`, error),
+      )
     return () => {
       current = false
     }

@@ -1039,6 +1039,7 @@ fun isBatchSelectablePermission(
     permission: PendingPermission,
     toolKind: ToolEntry.Kind,
 ): Boolean {
+    if (permission.mustAsk == true || !permission.clippedDetails.isNullOrEmpty()) return false
     val hostRisk = permission.risk
     if (hostRisk != null) return hostRisk == PermissionRisk.SAFE
     return permission.risky != true && !isLocallyRiskyPermission(toolKind)
@@ -1080,6 +1081,9 @@ data class PendingPermission(
     val commandPreview: String? = null,
     /** Absent on older hosts. An empty list confirms that all details arrived in full. */
     val clippedDetails: List<String>? = null,
+    val version: Int? = null,
+    /** The host requires a decision on this request even when its risk is low. */
+    val mustAsk: Boolean? = null,
 ) {
     @Serializable
     data class McpTool(val server: String, val tool: String)
@@ -1255,6 +1259,8 @@ data class NoticeEntry(
     val detail: String? = null,
     val retryTurnId: String? = null,
     val dismissed: Boolean = false,
+    @Serializable(with = NullableNoticeMcpServerSerializer::class)
+    val mcpServer: McpServer? = null,
 ) {
     @Serializable(with = NoticeSeveritySerializer::class)
     enum class Severity(val rawValue: String) {
@@ -1270,6 +1276,41 @@ data class NoticeEntry(
             }
         }
     }
+
+    /** Optional MCP server referenced by this notice, used to open that server on this session's host. */
+    data class McpServer(
+        val id: String,
+        val why: Why,
+    ) {
+        enum class Why(val rawValue: String) {
+            HELD("held"),
+            KEY("key"),
+            SIGN_IN("sign-in"),
+            FAILED("failed"),
+            OTHER("other");
+
+            companion object {
+                fun fromRaw(raw: String?): Why = when (raw) {
+                    "held" -> HELD
+                    "key" -> KEY
+                    "sign-in" -> SIGN_IN
+                    "failed" -> FAILED
+                    else -> OTHER
+                }
+            }
+        }
+
+        companion object {
+            fun fromJson(element: JsonElement?): McpServer? {
+                val obj = element as? JsonObject ?: return null
+                val rawId = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                    ?: return null
+                if (rawId.isEmpty()) return null
+                val rawWhy = (obj["why"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                return McpServer(id = rawId, why = Why.fromRaw(rawWhy))
+            }
+        }
+    }
 }
 
 private object NoticeSeveritySerializer : KSerializer<NoticeEntry.Severity> {
@@ -1278,12 +1319,51 @@ private object NoticeSeveritySerializer : KSerializer<NoticeEntry.Severity> {
     override fun deserialize(decoder: Decoder): NoticeEntry.Severity = NoticeEntry.Severity.fromRaw(decoder.decodeString())
 }
 
-/** 上下文压缩条目。 */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+private object NullableNoticeMcpServerSerializer : KSerializer<NoticeEntry.McpServer?> {
+    override val descriptor = buildClassSerialDescriptor("NullableNoticeMcpServer")
+    override fun serialize(encoder: Encoder, value: NoticeEntry.McpServer?) {
+        if (value == null) {
+            encoder.encodeNull()
+            return
+        }
+        val jsonEncoder = encoder as? JsonEncoder
+        if (jsonEncoder != null) {
+            val wireWhy = if (value.why == NoticeEntry.McpServer.Why.OTHER) {
+                NoticeEntry.McpServer.Why.FAILED.rawValue
+            } else {
+                value.why.rawValue
+            }
+            jsonEncoder.encodeJsonElement(
+                JsonObject(
+                    mapOf(
+                        "id" to JsonPrimitive(value.id),
+                        "why" to JsonPrimitive(wireWhy),
+                    ),
+                ),
+            )
+        } else {
+            encoder.encodeNull()
+        }
+    }
+
+    override fun deserialize(decoder: Decoder): NoticeEntry.McpServer? {
+        val jsonDecoder = decoder as? JsonDecoder
+        if (jsonDecoder != null) {
+            return NoticeEntry.McpServer.fromJson(jsonDecoder.decodeJsonElement())
+        }
+        return if (decoder.decodeNotNullMark()) null else decoder.decodeNull()
+    }
+}
+
+/** Context compaction timeline entry. */
 @Serializable
 data class CompactionEntry(
     val id: String,
     val status: String,
-    val summary: String,
+    val summary: String = "",
+    /** What triggered compaction (`"idle"`, `"threshold"`, `"user"`, or null when omitted). */
+    val trigger: String? = null,
 )
 
 /** Turn completion divider entry. */

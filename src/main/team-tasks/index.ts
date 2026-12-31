@@ -34,8 +34,11 @@ export interface TeamTaskDeskOptions extends Pick<
 > {
   teams: TeamTasksOptions['teams'] &
     TeamTaskRunnerOptions['teams'] &
-    Partial<Pick<TeamManager, 'leave' | 'dismissRemovedTeam'>>
-  removeServer?(id: string): Promise<{ ok: boolean }>
+    Partial<Pick<TeamManager, 'leave' | 'dismissRemovedTeam' | 'updates'>>
+  removeServer?(
+    id: string,
+    myAccountId: string | null,
+  ): Promise<{ ok: boolean; code?: 'account-changed' }>
   userDataPath?: string
   /** A port to this computer's agent host that brings these events; null while it does not run. */
   connectHost(events: readonly string[]): MainPort | null
@@ -50,7 +53,12 @@ export class TeamTaskDesk {
   private readonly removals: TeamRemovals
 
   constructor({ connectHost, tell, ...given }: TeamTaskDeskOptions) {
-    const options = { ...given, log: taskLog(given.log) }
+    const updates = given.enabled ? given.teams.updates : undefined
+    const options = {
+      ...given,
+      resolveTransport: updates?.wrap(given.resolveTransport) ?? given.resolveTransport,
+      log: taskLog(given.log),
+    }
     this.tasks = new TeamTasks({
       ...options,
       changed: (change) => {
@@ -82,11 +90,13 @@ export class TeamTaskDesk {
         inspectWorktree: (input) => this.runner.inspectWorktree(input),
         removeWorktree: (input) => this.runner.removeWorktree(input),
       },
+      confirmedCopies: (copies) => this.runner.confirmedCopies(copies),
       teams: () => teams.snapshot().teams,
       account,
       remove: async (target) => {
         if (target.of === 'server') {
-          const result = await removeServer?.(target.instanceId)
+          const result = await removeServer?.(target.instanceId, target.myAccountId)
+          if (result?.code === 'account-changed') return null
           return result?.ok ? { ok: true, data: [] } : { ok: false, code: 'service' }
         }
         // Stop outside the team queue. Check the account again once it is our turn.

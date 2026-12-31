@@ -7,7 +7,7 @@ import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
-import { discoveredRepositories, projectChangedText, repositoryKey } from '../../../entry/src/main/ets/yuyu/parity/YuyuProjectModel.ts';
+import { discoveredRepositories, projectChangedText, projectCheckText, repositoryKey } from '../../../entry/src/main/ets/yuyu/parity/YuyuProjectModel.ts';
 import { controls, load, open } from './ets-page.mjs';
 
 const APP = '/code/app';
@@ -30,9 +30,10 @@ function sheet(raw, { fail } = {}) {
   const shown = {};
   const copy = new Proxy({}, { get: (_, key) => String(key) });
   const securityLock = { snapshot: () => ({ locked: false }), lockCount: 0 };
+  const accountSession = { sessionGeneration: 1 };
   const { EditProjectSheet } = load('components/EditProjectSheet.ets', {
     ...kit, rpcFailureWords, scaledFont: (size) => size, projectStrings: () => copy, homeNewSessionStrings: () => copy,
-    discoveredRepositories, projectChangedText, repositoryKey, securityLock,
+    discoveredRepositories, projectChangedText, projectCheckText, repositoryKey, securityLock, accountSession,
     ProjectIconPickerSheet: (props) => { shown.icons = props; }, HostFolderBrowser: (props) => { shown.folders = props; },
   });
   const initial = read(raw);
@@ -65,6 +66,12 @@ function sheet(raw, { fail } = {}) {
 }
 
 const FULL = { icon: PICTURE, folders: [APP, '/code/docs'], ignoreRepositories: ['old'], repositories: [repo('lib')] };
+
+test('removing a project waits for the refreshed list', () => {
+  const { page } = sheet(FULL);
+  page.store.homeListReads['mac/projects'] = 'reading';
+  assert.match(page.removalHint(), /核对项目列表/);
+});
 
 test('a project edit keeps changes received while reading the folder list', async () => {
   const { store } = openApp();

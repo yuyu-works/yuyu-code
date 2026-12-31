@@ -15,7 +15,8 @@ export function notificationPermissionOption(
 ): PermissionOption | undefined {
   if (permission.resolvedOptionId !== undefined || !permission.requestId?.trim()) return undefined;
   if (action === 'allow' && (!prefs.showDetails || prefs.requireAuthBeforeAllow ||
-    permissionRiskOf(permission) === 'destructive' || asksForAccess(permission))) return undefined;
+    permission.mustAsk || permission.risky || (permission.clippedDetails?.length ?? 0) > 0 ||
+    permissionRiskOf(permission) !== 'safe' || asksForAccess(permission))) return undefined;
   return permission.options.find((option: PermissionOption): boolean => {
     if (option.takesNote === true) return false;
     const kind = option.kind;

@@ -3,7 +3,7 @@
 // 本地快照回滚、重置加密库、Free/SignedOut 降级、非法 IPC 参数拦截与远程主机只读安全边界。
 
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -496,6 +496,138 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     } finally {
       host.stop()
       await settings.flush()
+      await removeDevices()
+    }
+  })
+
+  it('restores either full snapshot after reopening with a truncated retry file', async () => {
+    const gateway = new FakeSyncGateway()
+    const local = await device()
+    const { settings, adapter } = local
+    const dir = join(local.dir, 'sync/acc')
+    const file = join(dir, 'snapshot-retries.json')
+    const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+    const save = async () =>
+      backups.createBackup({
+        reason: 'before sync',
+        domains: ['settings', 'client-prefs'],
+        itemCount: 2,
+        state: exportPortableWorkspace(await adapter.readLocalInput()),
+      })
+    const open = () => service(local, gateway, { id: 'acc' })
+    let host = open()
+    try {
+      settings.update({ appearance: { theme: 'dark', zoom: 1.1 } })
+      const original = await save()
+      settings.update({ appearance: { theme: 'light', zoom: 1.25 } })
+      const other = await save()
+      const update = settings.update.bind(settings)
+      settings.update = (patch, options) => {
+        if ((patch as SettingsPatch).appearance?.theme === 'dark') throw new Error('write failed')
+        return update(patch, options)
+      }
+      let ipc = buildHarness(host)
+      const state = () => ipc.invoke<ConfigSyncState>('config-sync:get-state')
+      const restore = (snapshotId: string) =>
+        ipc.invoke<ConfigSyncState>('config-sync:restore-snapshot', snapshotId)
+      await expect(restore(original.id)).rejects.toThrow(/\[sync_rollback_partial\]$/)
+      const pending = (await state()).snapshotRetries?.[0]
+      expect(pending).toMatchObject({ snapshotId: original.id, count: 1 })
+      settings.update = update
+      host.stop()
+      const truncated = (await readFile(file, 'utf8')).trimEnd().slice(0, -1)
+      await writeFile(file, truncated)
+
+      host = open()
+      ipc = buildHarness(host)
+      const reopened = await state()
+      expect(reopened.snapshots.map(({ id }) => id)).toEqual(
+        expect.arrayContaining([original.id, other.id]),
+      )
+      expect(reopened.snapshotRetries).toEqual([])
+      const retry = () => ipc.invoke('config-sync:retry-snapshot', original.id, pending!.token)
+      await expect(retry()).rejects.toThrow(/\[sync_retry_unavailable\]$/)
+      expect(settings.get().appearance).toMatchObject({ theme: 'light', zoom: 1.1 })
+      expect(await readFile(file, 'utf8')).toBe(truncated)
+
+      expect((await restore(original.id)).snapshotRetries).toEqual([])
+      expect(settings.get().appearance).toMatchObject({ theme: 'dark', zoom: 1.1 })
+      await expect(retry()).rejects.toThrow(/\[sync_retry_unavailable\]$/)
+      await restore(other.id)
+      expect(settings.get().appearance).toMatchObject({ theme: 'light', zoom: 1.25 })
+      const copies = (await readdir(dir)).filter((name) =>
+        name.startsWith('snapshot-retries.corrupt-'),
+      )
+      expect(copies).toHaveLength(1)
+      expect(await readFile(join(dir, copies[0]!), 'utf8')).toBe(truncated)
+      expect(gateway.requests).toHaveLength(0)
+    } finally {
+      host.stop()
+      await settings.flush()
+      await removeDevices()
+    }
+  })
+
+  it.each(['null', '[]', '{}', '{"version":1}', '{"accountId":"acc"}'])(
+    'preserves a damaged retry header and allows a full restore (%s)',
+    async (saved) => {
+      const local = await device()
+      const dir = join(local.dir, 'sync/acc')
+      const host = service(local, new FakeSyncGateway(), { id: 'acc' })
+      try {
+        const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+        local.settings.update({ appearance: { theme: 'dark' } })
+        const { id } = await backups.createBackup({
+          reason: 'before sync',
+          domains: ['settings'],
+          itemCount: 1,
+          state: exportPortableWorkspace(await local.adapter.readLocalInput()),
+        })
+        local.settings.update({ appearance: { theme: 'light' } })
+        await writeFile(join(dir, 'snapshot-retries.json'), saved)
+        await buildHarness(host).invoke('config-sync:restore-snapshot', id)
+        expect(local.settings.get().appearance.theme).toBe('dark')
+        const names = await readdir(dir)
+        const copy = names.find((name) => name.startsWith('snapshot-retries.corrupt-'))
+        expect(await readFile(join(dir, copy!), 'utf8')).toBe(saved)
+      } finally {
+        host.stop()
+        await local.settings.flush()
+        await removeDevices()
+      }
+    },
+  )
+
+  it.each([
+    { version: 1, accountId: 'other' },
+    { version: 2, accountId: 'acc' },
+    { version: 2, accountId: undefined },
+    { version: undefined, accountId: 'other' },
+  ])('keeps an incompatible retry file intact ($version, $accountId)', async (header) => {
+    const local = await device()
+    const dir = join(local.dir, 'sync/acc')
+    const host = service(local, new FakeSyncGateway(), { id: 'acc' })
+    try {
+      const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+      local.settings.update({ appearance: { theme: 'dark' } })
+      const { id } = await backups.createBackup({
+        reason: 'before sync',
+        domains: ['settings'],
+        itemCount: 1,
+        state: exportPortableWorkspace(await local.adapter.readLocalInput()),
+      })
+      local.settings.update({ appearance: { theme: 'light' } })
+      const file = join(dir, 'snapshot-retries.json')
+      const saved = JSON.stringify({ ...header, entries: [] })
+      await writeFile(file, saved)
+      await expect(buildHarness(host).invoke('config-sync:restore-snapshot', id)).rejects.toThrow(
+        /\[sync_retry_unavailable\]$/,
+      )
+      expect(await readFile(file, 'utf8')).toBe(saved)
+      expect(local.settings.get().appearance.theme).toBe('light')
+    } finally {
+      host.stop()
+      await local.settings.flush()
       await removeDevices()
     }
   })

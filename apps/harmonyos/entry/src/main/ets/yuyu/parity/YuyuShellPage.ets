@@ -13,7 +13,7 @@ import { routineCardsEnabled } from './YuyuRoutineCards';
 import type { ComputersDestination } from './YuyuComputersModel';
 import { YuyuComputersRoute } from './YuyuComputersRoute';
 import { YuyuLibraryRoute } from './YuyuLibraryRoute';
-import { YuyuNeedRoute } from './YuyuNeedRoute';
+import { YuyuOverviewShell } from './YuyuOverviewShell';
 import { YuyuRoutinesRoute } from './YuyuRoutinesRoute';
 import { YuyuSearchRoute } from './YuyuSearchRoute';
 import { searchPage, shellRouteFor } from './YuyuShellModel';
@@ -29,6 +29,8 @@ export struct YuyuShellPage {
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop route: ParityRoute;
+  @Prop awaySinceMs: number = 0;
+  @Prop awayDurationMs: number = 0;
   @Prop owner: string = '';
   @Prop routeOwner: string = '';
   @Prop root: boolean = false;
@@ -57,7 +59,7 @@ export struct YuyuShellPage {
   private computers(link: ComputersDestination): void {
     if (link === 'back') this.leave();
     else if (link === 'add') this.nav.openPage({ kind: 'addComputer' });
-    else if (link === 'usage') this.nav.openPage({ kind: 'usage', hostId: '' });
+    else if (link === 'usage') this.nav.openPage({ kind: 'usage', hostId: '', openQuota: true });
     else if (link === 'servers') this.nav.openPage(searchPage('server'));
     else this.nav.openComputersLink(link);
   }
@@ -90,6 +92,7 @@ export struct YuyuShellPage {
       allTasks: this.route.kind === 'tasks', onBack: () => this.leave(), onCreate: this.nav.newSession,
       onOpenArtifact: this.nav.openArtifact,
       onOpenArtifacts: (destination, hostId, project) => this.nav.openPage({ kind: 'artifacts', destination, hostId, project }),
+      onOpenRoutines: () => this.nav.openPage({ kind: 'routines' }), onOpenRoutine: this.nav.openRoutine,
       onOpenTasks: () => this.nav.openPage({ kind: 'tasks' }),
       onOpenTask: this.nav.openTask, onTaskActions: (host, id) => this.nav.openTask(host, id, true),
       onOpenMarket: this.nav.openMarket,
@@ -109,6 +112,7 @@ export struct YuyuShellPage {
         if (action === 'newSession') this.nav.newSession(id);
         else this.nav.openComputer(id, action);
       },
+      onQuota: (id: string): void => this.nav.openPage({ kind: 'usage', hostId: id, openQuota: true }),
       onAgent: (id, agent) => this.nav.openComputer(id, 'agents', agent),
       onTeam: this.nav.openTeam,
     });
@@ -127,11 +131,14 @@ export struct YuyuShellPage {
       });
     } else {
       YuyuUsageRoute({
+        openQuota: this.route.openQuota === true, quotaVisit: this.route.visit ?? 0,
         usageAgentId: this.route.usageAgentId ?? '', providerCardId: this.route.providerCardId ?? '',
         store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
         textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
-        hostId: this.route.hostId ?? '', topInset: this.topInset, bottomInset: this.bottomInset,
+        hostId: this.route.hostId ?? '',
+        topInset: this.topInset, bottomInset: this.bottomInset,
         onLeave: this.nav.back, onOpenCard: this.nav.openUsageCard,
+        onProviders: (host: string): void => this.nav.openComputer(host, 'providers'),
         onOpenAgent: (host, agent) => this.nav.openComputer(host, 'agents', agent),
       });
     }
@@ -184,16 +191,12 @@ export struct YuyuShellPage {
       });
     } else if (this.route.kind === 'youDetail' && this.route.setting && this.settings) {
       this.settings(this.route.setting);
-    } else if (this.route.kind === 'need') {
-      YuyuNeedRoute({
-        store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
-        textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion, isWide: this.isWide,
-        topInset: this.topInset, bottomInset: this.bottomInset, pageVisible: this.pageVisible, onLeave: this.nav.back,
-        onOpenDocument: this.nav.openTaskDocument, onOpenArtifactLink: this.nav.openArtifactLink,
-        onOpenTeam: this.nav.openWaitingDevice, onOpenTeamMembers: this.nav.openTeamMembers,
-        onOpenSession: id => this.session(id), onOpenTask: this.nav.openTask, onOpenBot: this.nav.openBot,
-        onOpenRoutine: this.nav.openRoutine,
-        onOpenDetail: (key, host) => this.nav.openOverviewDetail(host, key), onOpenLegacy: this.nav.openOverviewTools,
+    } else if (this.route.kind === 'need' || this.route.kind === 'overview') {
+      YuyuOverviewShell({
+        store: this.store, palette: this.palette, strings: this.strings, isDark: this.isDark,
+        route: this.route, nav: this.nav, root: this.root, isWide: this.isWide,
+        topInset: this.topInset, bottomInset: this.bottomInset, pageVisible: this.pageVisible,
+        awaySinceMs: this.awaySinceMs, awayDurationMs: this.awayDurationMs,
       });
     } else if (this.route.kind === 'botChats' && this.route.hostId && this.route.botId) {
       YuyuBotChatsRoute({

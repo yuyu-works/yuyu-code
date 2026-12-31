@@ -27,7 +27,7 @@
 
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -965,6 +965,88 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     await expect(h.executor.startRun(h.startParams)).rejects.toThrow(/revoked/i)
   }, 30_000)
 
+  it('preserves the answer to a read-only task outside its workspace and snapshots', async () => {
+    const h = await setupHarness({ userChoice: 'read' })
+    const runId = randomUUID()
+    const initialPrompt = JSON.stringify({ op: 'analysis' })
+    await h.executor.startRun({ ...h.startParams, runId, initialPrompt, endWhenDone: true })
+    const status = () => h.executor.getRun(runId)?.status
+    await expect.poll(status, { timeout: 20_000 }).toBe('completed')
+    const workspace = h.executor.workspacePathOf(runId)!
+    const file = path.join(path.dirname(workspace), 'result.json')
+    const { teamId, taskId } = h.startParams.scope
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+      version: 1,
+      runId,
+      teamId,
+      taskId,
+      reply: 'Read-only answer',
+      changedFiles: [],
+    })
+    expect(JSON.stringify(h.executor.listRuns())).not.toContain('Read-only answer')
+    await expect(stat(path.join(workspace, 'result.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect(await h.executor.cleanupWorktree(runId, true)).toEqual({ removed: true })
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  }, 30_000)
+
+  it('retries saving the original private result without running the task again', async () => {
+    const h = await setupHarness({ userChoice: 'read' })
+    const runId = randomUUID()
+    await h.executor.startRun({ ...h.startParams, runId, endWhenDone: true })
+    const workspace = h.executor.workspacePathOf(runId)!
+    const file = path.join(path.dirname(workspace), 'result.json')
+    await mkdir(file)
+    await h.executor.sendPrompt(runId, JSON.stringify({ op: 'analysis' }))
+    const run = () => h.executor.getRun(runId)!
+    await expect.poll(() => run().status, { timeout: 20_000 }).toBe('completed')
+    expect(run().resultSaveFailed).toBe(true)
+    expect(JSON.stringify(run())).not.toContain('Read-only answer')
+    await h.executor.retryResultSave(runId)
+    expect((await stat(file)).isDirectory()).toBe(true)
+    expect(run().resultSaveFailed).toBe(true)
+    await rm(file, { recursive: true })
+    await writeFile(path.join(workspace, 'later'), 'after completion')
+    await Promise.all([h.executor.retryResultSave(runId), h.executor.retryResultSave(runId)])
+    expect(run().resultSaveFailed).toBeUndefined()
+    expect(run().error).toBeNull()
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({
+      runId,
+      reply: 'Read-only answer',
+      changedFiles: [],
+    })
+    await h.executor.cleanupWorktree(runId, true)
+    await h.executor.retryResultSave(runId)
+    await expect(stat(path.dirname(workspace))).rejects.toMatchObject({ code: 'ENOENT' })
+  }, 30_000)
+
+  it('keeps an approved test command and its outcome outside the audit', async () => {
+    const h = await setupHarness({ userChoice: 'commands', confirmWrites: false })
+    const runId = randomUUID()
+    const command = 'node --test sample.test.js'
+    const input = { path: '/workspace/sample.test.js', content: "console.log('private output')" }
+    const calls = [
+      { id: 'write', toolName: 'write', input },
+      { id: 'test', toolName: 'bash', input: { command } },
+    ]
+    const initialPrompt = JSON.stringify({ op: 'tool_sequence', calls })
+    await h.executor.startRun({ ...h.startParams, runId, initialPrompt, endWhenDone: true })
+    const run = () => h.executor.getRun(runId)!
+    await expect.poll(() => run().pendingConfirmations[0], { timeout: 10_000 }).toBeDefined()
+    const { requestId } = run().pendingConfirmations[0]!
+    h.executor.answerToolConfirmation(runId, requestId, 'allow_once')
+    await expect.poll(() => run().status, { timeout: 10_000 }).toBe('completed')
+    expect(JSON.stringify(run().audit)).not.toContain(command)
+    const folder = path.dirname(h.executor.workspacePathOf(runId)!)
+    const saved = await readFile(path.join(folder, 'result.json'), 'utf8')
+    expect(saved).not.toContain('private output')
+    expect(JSON.parse(saved)).toMatchObject({
+      steps: [{ requestId, description: command, action: 'tool_confirmation_allowed' }],
+      tests: [{ command, passed: true }],
+    })
+  }, 30_000)
+
   it('ends a run by itself once the agent is done, and keeps what it wrote', async () => {
     const h = await setupHarness({ userChoice: 'commands', confirmWrites: false })
     const runId = randomUUID()
@@ -981,6 +1063,11 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     const file = path.join(h.executor.workspacePathOf(runId)!, 'a.txt')
     expect(await readFile(file, 'utf8')).toBe('by the agent')
     expect((await h.executor.inspectWorktree(runId)).dirtyFiles).toHaveLength(1)
+    const saved = path.join(path.dirname(path.dirname(file)), 'result.json')
+    expect(JSON.parse(await readFile(saved, 'utf8'))).toMatchObject({
+      reply: null,
+      changedFiles: ['a.txt'],
+    })
     await expect(h.executor.startRun(params)).rejects.toMatchObject({ code: 'conflict' })
   }, 30_000)
 

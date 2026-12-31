@@ -102,7 +102,7 @@ internal object BareTexFencer {
 
     private val PLAIN_TEXT_ARG_COMMANDS = setOf(
         "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
-        "hbox", "tag",
+        "hbox", "tag", "llap", "rlap",
     )
 
     private val STRUCTURAL_MATH_COMMANDS = setOf(
@@ -176,21 +176,21 @@ internal object BareTexFencer {
 
     private val KNOWN_KATEX_COMMANDS = (MATH_COMMANDS + TEXT_ARG_COMMANDS - "mbox") + setOf(
         "begin", "end", "middle", "big", "Big", "bigg", "Bigg", "bigm", "Bigm", "biggm", "Biggm",
-        "rm", "bf", "it", "sf", "tt", "cal", "scr", "frak", "Bbb", "bold",
+        "rm", "bf", "it", "sf", "tt", "cal", "frak", "Bbb", "bold",
         "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
         "scriptscriptstyle", "mod", "dotsb", "dotsc", "dotsi", "dotsm", "dotso",
-        "Uparrow", "Downarrow", "Updownarrow", "backslash", "slash",
+        "Uparrow", "Downarrow", "Updownarrow", "backslash",
         "lgroup", "rgroup", "lmoustache", "rmoustache", "ulcorner", "urcorner", "llcorner", "lrcorner",
-        "arrowvert", "Arrowvert", "bracevert", "imath", "jmath", "complement", "square", "blacksquare",
+        "imath", "jmath", "complement", "square", "blacksquare",
         "prec", "succ", "preceq", "succeq", "sqsubset", "sqsupset", "sqsubseteq", "sqsupseteq",
         "nparallel", "dashv", "vDash", "Vdash", "nvdash", "nvDash", "bowtie", "Join", "smile", "frown",
         "hookrightarrow", "hookleftarrow", "rightharpoonup", "rightharpoondown", "leftharpoonup", "leftharpoondown",
         "rightleftharpoons", "leftrightharpoons", "xrightarrow", "xleftarrow", "xleftrightarrow",
-        "genfrac", "atop", "over", "above", "brace", "brack", "iiiint", "idotsint", "oiiint", "intop", "smallint",
+        "genfrac", "atop", "over", "above", "brace", "brack", "oiiint", "intop", "smallint",
         "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow", "mathring",
         "hline", "hdashline", "cr", "newline", "kern", "mkern", "mskip", "smash", "mathclap",
         "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
-        "strut", "mathstrut", "vcenter", "raisebox", "rule", "colorbox", "fcolorbox", "negmedspace", "negthickspace",
+        "mathstrut", "vcenter", "raisebox", "rule", "colorbox", "fcolorbox", "negmedspace", "negthickspace",
         "lbrace", "rbrace", "lbrack", "rbrack",
         "colon", "leqslant", "geqslant", "nless", "lesssim", "gtrsim", "nsubseteq", "nmid",
         "xhookrightarrow", "xRightarrow", "xmapsto", "leadsto", "twoheadrightarrow",
@@ -206,8 +206,10 @@ internal object BareTexFencer {
     private val ONE_ARG_COMMANDS = setOf(
         "sqrt", "hat", "widehat", "tilde", "widetilde", "bar", "overline", "underline",
         "vec", "overrightarrow", "overleftarrow", "dot", "ddot", "dddot",
-        "overbrace", "underbrace", "boxed", "cancel", "bcancel", "xcancel", "substack",
-        "phantom", "vphantom", "hphantom",
+        "overbrace", "underbrace", "overbracket", "underbracket", "widecheck", "sout",
+        "boxed", "cancel", "bcancel", "xcancel", "substack",
+        "phantom", "vphantom", "hphantom", "smash", "mathclap", "mathllap",
+        "xrightarrow", "xleftarrow", "xleftrightarrow", "xhookrightarrow", "xRightarrow", "xmapsto",
         "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
         "bold", "Bbb", "frak", "boldsymbol", "bm", "operatorname",
     )
@@ -229,11 +231,10 @@ internal object BareTexFencer {
         "acute", "grave", "breve", "check", "mathring",
         "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow",
         "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
-        "smash", "mathclap", "llap", "rlap", "mathllap", "sout", "overbracket", "underbracket", "widecheck", "varlimsup",
+        "varlimsup",
         "vcenter", "colorbox", "fcolorbox", "raisebox", "rule",
         "hspace", "kern", "mkern", "mskip", "genfrac",
-        "xrightarrow", "xleftarrow", "xleftrightarrow", "xhookrightarrow", "xRightarrow", "xmapsto",
-        "rm", "bf", "it", "sf", "tt", "cal", "scr",
+        "rm", "bf", "it", "sf", "tt", "cal",
         "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
         "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
         "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
@@ -252,7 +253,7 @@ internal object BareTexFencer {
         "lvert", "rvert", "lVert", "rVert", "vert", "Vert",
         "uparrow", "downarrow", "updownarrow", "Uparrow", "Downarrow", "Updownarrow",
         "backslash", "lgroup", "rgroup", "lmoustache", "rmoustache",
-        "ulcorner", "urcorner", "llcorner", "lrcorner", "arrowvert", "Arrowvert", "bracevert",
+        "ulcorner", "urcorner", "llcorner", "lrcorner",
     )
 
     internal val DEFAULT_VALIDATOR: (String) -> Boolean = ::validateDisplayTex
@@ -418,6 +419,27 @@ internal object BareTexFencer {
                 continue
             }
             if (ch == '#' || ch == '&') return true
+            i += codePointStep(text, i)
+        }
+        return false
+    }
+
+    private fun hasDisallowedTextLapContent(text: String, start: Int, end: Int): Boolean {
+        var i = start
+        while (i < end) {
+            val ch = text[i]
+            if (ch == '\\') {
+                if (i + 1 >= end) return true
+                val next = text[i + 1]
+                if (next == '\\' || isAsciiLetter(next)) return true
+                i += 1 + codePointStep(text, i + 1)
+                continue
+            }
+            if (ch == '%') {
+                i = skipPercentComment(text, i, end)
+                continue
+            }
+            if (ch == '#' || ch == '&' || ch == '$' || ch == '^' || ch == '_') return true
             i += codePointStep(text, i)
         }
         return false
@@ -630,7 +652,7 @@ internal object BareTexFencer {
     }
 
     private fun isAllowedBareScriptEscape(ch: Char): Boolean =
-        ch == ' ' || ch == '{' || ch == '}' || ch == '&' || ch == '%' || ch == '#' || ch == '_' || ch == '|'
+        ch == ' ' || ch == '{' || ch == '}' || ch == '&' || ch == '%' || ch == '#' || ch == '_' || ch == '|' || ch == '$'
 
     /**
      * Synchronous structural validator for bare display TeX when KaTeX is not run synchronously:
@@ -658,7 +680,6 @@ internal object BareTexFencer {
                 continue
             }
             if (ch == '%') {
-                frame.primeRun = false
                 i = skipPercentComment(trimmed, i, trimmed.length)
                 continue
             }
@@ -685,6 +706,7 @@ internal object BareTexFencer {
                 continue
             }
             if (ch == ']' && optArgEnds.isNotEmpty() && optArgEnds[optArgEnds.lastIndex] == i) {
+                if (frame.pendingScriptArgs > 0) return false
                 optArgEnds.removeAt(optArgEnds.lastIndex)
                 finishAtom(frame)
                 i += 1
@@ -813,11 +835,18 @@ internal object BareTexFencer {
                         val closeArg = skipBalancedBraces(trimmed, scan)
                         if (closeArg == -1) return false
                         if (hasUnescapedHash(trimmed, scan + 1, closeArg - 1)) return false
+                        if ((cmd == "llap" || cmd == "rlap") && hasDisallowedTextLapContent(trimmed, scan + 1, closeArg - 1)) {
+                            return false
+                        }
                         i = closeArg
                         finishAtom(frame)
                         continue
                     }
                     if (scan >= trimmed.length || trimmed[scan] == '#') return false
+                    if (cmd == "llap" || cmd == "rlap") {
+                        val next = trimmed[scan]
+                        if (next == '\\' || next == '$' || next == '^' || next == '_' || next == '&' || next == '}') return false
+                    }
                     val argEnd = readTexArgEnd(trimmed, scan)
                     if (argEnd == -1) return false
                     i = argEnd
@@ -866,7 +895,7 @@ internal object BareTexFencer {
                     if (wasScriptArg && (frame.inBareScriptCmd || cmd !in BARE_SCRIPT_ONE_ARG_COMMANDS)) return false
                     if (cmd == "operatorname" && i < trimmed.length && trimmed[i] == '*') i++
                     var scan = i
-                    if (cmd == "sqrt") {
+                    if (cmd in OPT_BRACKET_ARG_COMMANDS) {
                         val optStart = skipWsAndComments(trimmed, scan)
                         if (optStart < trimmed.length && trimmed[optStart] == '[') {
                             scan = skipOptionalBracketArg(trimmed, optStart)
@@ -883,14 +912,6 @@ internal object BareTexFencer {
                     continue
                 }
                 if (wasScriptArg && cmd in NON_BARE_SCRIPT_COMMANDS) return false
-                if (cmd in OPT_BRACKET_ARG_COMMANDS) {
-                    val optStart = skipWsAndComments(trimmed, i)
-                    if (optStart < trimmed.length && trimmed[optStart] == '[') {
-                        val optEnd = skipOptionalBracketArg(trimmed, optStart)
-                        if (optEnd == -1) return false
-                        optArgEnds.add(optEnd - 1)
-                    }
-                }
                 finishAtom(frame)
                 continue
             }

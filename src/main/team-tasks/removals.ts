@@ -18,15 +18,17 @@ import { findLeft, removeCopies, type CopyRunner } from './remove-copies'
 
 type Team = Omit<MembershipScope, 'projectId'>
 type Confirmation = Parameters<TeamTasksApi['finishRemoval']>[0]
+export type ConfirmedCopies = Pick<CopyRunner, 'inspectWorktree' | 'removeWorktree'>
 
 interface Options {
   enabled: boolean
   userDataPath?: string
   linux: boolean
   copies: CopyRunner
+  confirmedCopies(copies: readonly TeamTaskCopy[]): ConfirmedCopies
   teams(): readonly Team[]
   account(instanceId: string): string | null
-  remove(target: TeamRemovalTarget): Promise<LeaveMembershipResult>
+  remove(target: TeamRemovalTarget): Promise<LeaveMembershipResult | null>
 }
 
 interface Preview {
@@ -155,13 +157,21 @@ export class TeamRemovals {
       await this.receipts.put({ previewId, of: target.of, status: 'changed' })
       return ok({ failure: 'changed' as const })
     }
+    const batch = { ...this.options.copies }
     const result = await removeCopies(
-      this.options.copies,
+      batch,
       this.options.linux ? scopes : [],
       copies,
       deletes,
       acceptsLoss,
-      async () => (this.current(preview) ? this.options.remove(target) : null),
+      async () => {
+        if (!this.current(preview)) return null
+        // Only this batch can revisit the confirmed copies once the team disappears.
+        const confirmed = deletes ? this.options.confirmedCopies(copies) : null
+        const answer = await this.options.remove(target)
+        if (answer?.ok && confirmed) Object.assign(batch, confirmed)
+        return answer
+      },
     )
     await this.receipts.put(receipt(previewId, target.of, result))
     return ok(result)

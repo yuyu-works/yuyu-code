@@ -72,9 +72,31 @@ const need = (hostId, session, request, more = {}) => ({
   sessionId: `${hostId}/${session}`, folder: '', projectName: '', agentIds: [], ...more,
 });
 const sync = (controller, items, known, foreground = false) =>
-  controller.syncWaitingItems(items, 0, foreground, 'en', null, known);
+  controller.syncWaitingItems(items, 0, foreground, 'en', null, known,
+    item => NoticeSubjects.content(item, 'person', id => id));
 const waiting = (at) => [...at.shade.values()].filter((it) => it.id !== 900001).length;
 const settle = () => new Promise((done) => setTimeout(done, 0));
+
+test('a waiting summary and its Open button go to the session until a specific request arrives', async () => {
+  const at = phone();
+  const app = at.start();
+  await sync(app, [need('h1', 's1')], () => true, true);
+  const summary = [...at.shade.values()][0];
+  const expected = kit.buildNotificationDeepLinkUri({ kind: 'session', hostId: 'h1', sessionId: 'h1/s1' });
+  for (const agent of [summary.wantAgent, summary.actionButtons[0].wantAgent]) {
+    const want = agent.wants[0];
+    assert.equal(want.uri, expected);
+    assert.equal(want.parameters.kettuEntryId, undefined);
+  }
+  const request = { id: 'q', kind: 'questions', entryId: 'e',
+    entry: { question: { requestId: 'q', prompt: 'Choose', secret: true, choices: [] } } };
+  await sync(app, [need('h1', 's1', 'q', { request })], () => true, true);
+  assert.equal(at.shade.size, 1);
+  const rawUri = [...at.shade.values()][0].wantAgent.wants[0].uri;
+  assert.deepEqual(kit.parseExternalDeepLink(rawUri), {
+    kind: 'overview', inbox: true, hostId: 'h1', sessionId: 'h1/s1', itemId: 'h1/s1::q', entryId: 'e', rawUri,
+  });
+});
 
 test('after a restart the notification of a request that is gone is taken away, once that is known', async () => {
   const at = phone();
@@ -263,5 +285,6 @@ test('the page answers from a notification by its request, and says when that is
   assert.equal([...handler.matchAll(/noticedRequest\(items, sessionId, press\.requestId\)/g)].length, 1);
   assert.doesNotMatch(handler, /items\.find\(/);
   assert.match(handler, /if \(target === undefined && \(press\.action === 'allow' \|\| press\.action === 'deny' \|\| press\.action === 'reply'\)\) \{\s*this\.tellIfGone\(sessionId, press\.requestId\);/);
-  assert.match(page, /activeSessionId,\s*\(notice: PublishedNotice\): boolean => this\.store\.waitsKnown\(notice, items\)\);/);
+  assert.match(page, /activeSessionId,\s*\(notice: PublishedNotice\): boolean => this\.store\.waitsKnown\(notice, items\),/);
+  assert.match(page, /NoticeSubjects\.content\(item, this\.store\.workflowOwner\(\), id => this\.store\.hostPairingKey\(id\)\)/);
 });

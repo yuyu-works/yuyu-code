@@ -268,6 +268,14 @@ extension HostClient {
     return try? result.decode(as: HostUpdateStatus.self)
   }
 
+  /// 仅预下载更新包、下载完成后不自动重启安装（需要主机 `host.info.remoteDownloadOnly == true`）。
+  @discardableResult
+  public func downloadUpdateOnly() async throws -> HostUpdateStatus? {
+    let result = try await channel.request("updates.downloadOnly", .null)
+    guard result != .null else { return nil }
+    return try? result.decode(as: HostUpdateStatus.self)
+  }
+
   /// 请求主机重启以安装已就绪的更新；新版主机同步返回最新更新状态，旧版主机返回 `null`。
   @discardableResult
   public func restartToUpdate() async throws -> HostUpdateStatus? {

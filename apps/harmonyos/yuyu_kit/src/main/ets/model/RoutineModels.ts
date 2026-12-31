@@ -188,12 +188,25 @@ export function tellsRunEnd(active: RoutineRun | undefined, run: RoutineRun): bo
 
 export type RoutineState = 'on' | 'off' | 'done' | 'paused' | string;
 
+export type RoutineWaitReason = 'plan_limit' | 'overlap' | 'bot_slots' | 'bot_daily';
+
+export function parseRoutineWaitReason(value: string | undefined): RoutineWaitReason | undefined {
+  if (value === 'plan_limit' || value === 'overlap' || value === 'bot_slots' || value === 'bot_daily') {
+    return value;
+  }
+  return undefined;
+}
+
 export interface RoutinePause {
   agentId: string;
   window: string;
   usedPercent?: number;
   resetsAt?: number;
 }
+
+export type RoutineHoldLevel = 'read' | 'write' | 'commands' | 'full';
+
+export type RoutineReportPolicy = 'always' | 'on_error' | 'never';
 
 export interface RoutineUnseen {
   failed: number;
@@ -209,12 +222,21 @@ export interface Routine {
   prompt: string;
   agentId: string;
   projectPath?: string;
+  readRoots?: string[];
   botId?: string;
+  inheritBotAgent?: boolean;
   botFullAccess?: boolean;
+  permissionMode?: string;
+  allowSubsessions?: boolean;
+  reportPolicy?: RoutineReportPolicy;
   options: RoutineOption[];
   trigger: RoutineTrigger;
   scope: PermissionScope;
   timeLimitMinutes: number;
+  keptRunSessions?: number;
+  keepAllRunSessions?: boolean;
+  startedOutside?: boolean;
+  hold?: RoutineHold;
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
@@ -224,13 +246,21 @@ export interface Routine {
   pause?: RoutinePause;
   /** The use of a plan limit, in percent, that pauses its host's routines; older hosts send none. */
   pausePercent?: number;
+  waiting?: RoutineWaitReason;
   activeRun?: RoutineRun;
   lastRun?: RoutineRun;
   unseen: RoutineUnseen;
   sessions: number;
 }
 
+export function routineOwedWait(routine: Routine): RoutineWaitReason | undefined {
+  if (!routine.enabled) return undefined;
+  return parseRoutineWaitReason(routine.waiting);
+}
+
+export const ROUTINE_NAME_CHARS: number = 120;
 export const ROUTINE_TIME_LIMITS: number[] = [15, 30, 60, 120, 240];
+export const ROUTINE_KEPT_RUN_CHOICES: number[] = [10, 25, 50, 100, 200];
 export const ROUTINE_KEPT_RUN_SESSIONS: number = 100;
 export const ROUTINE_WORKING_RUNS: number = 2;
 export const ROUTINE_ALLOWED_AGENTS: string[] = ['claude-code', 'codex'];
@@ -251,6 +281,8 @@ export interface RoutineListProblem {
 export interface RoutineListResult {
   routines: Routine[];
   problem?: RoutineListProblem;
+  /** The computer's own time zone, which a schedule without one runs by. */
+  timeZone?: string;
 }
 
 export interface RoutineRunPage {
@@ -264,10 +296,241 @@ export interface RoutineDraft {
   prompt: string;
   agentId: string;
   projectPath: string | null;
+  readRoots?: string[];
+  botId?: string;
+  inheritBotAgent?: boolean;
+  permissionMode?: string;
+  allowSubsessions?: boolean;
+  reportPolicy?: RoutineReportPolicy;
   options: RoutineOption[];
   schedule: RoutineSchedule;
   scope: PermissionScope;
   timeLimitMinutes: number;
+  keptRunSessions?: number;
+  keepAllRunSessions?: boolean;
+}
+
+export function sliceRoutineNameUtf16(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const code = value.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return value.slice(0, end);
+}
+
+/** Appends a copy suffix and clamps to the host's UTF-16 character limit while keeping the suffix. */
+export function duplicateRoutineName(name: string, copySuffix: string): string {
+  const trimmed = name.trim();
+  const suffix = copySuffix.trim();
+  if (trimmed.length === 0) return '';
+  if (suffix.length === 0) return sliceRoutineNameUtf16(trimmed, ROUTINE_NAME_CHARS);
+  const tail = ` ${suffix}`;
+  const full = `${trimmed}${tail}`;
+  if (full.length <= ROUTINE_NAME_CHARS) return full;
+  const budget = Math.max(0, ROUTINE_NAME_CHARS - tail.length);
+  const prefix = sliceRoutineNameUtf16(trimmed, budget).trimEnd();
+  return sliceRoutineNameUtf16(prefix.length > 0 ? `${prefix}${tail}` : suffix, ROUTINE_NAME_CHARS);
+}
+
+export function cloneRoutineSchedule(schedule: RoutineSchedule): RoutineSchedule {
+  if (schedule.kind === 'once') {
+    if (schedule.timeZone !== undefined && schedule.timeZone.length > 0) {
+      return { kind: 'once', at: schedule.at, timeZone: schedule.timeZone };
+    }
+    return { kind: 'once', at: schedule.at };
+  }
+  if (schedule.kind === 'every') {
+    return { kind: 'every', minutes: schedule.minutes, from: schedule.from };
+  }
+  if (schedule.kind === 'weekly') {
+    if (schedule.timeZone !== undefined && schedule.timeZone.length > 0) {
+      return { kind: 'weekly', days: schedule.days.slice(), time: schedule.time, timeZone: schedule.timeZone };
+    }
+    return { kind: 'weekly', days: schedule.days.slice(), time: schedule.time };
+  }
+  if (schedule.kind === 'cron') {
+    if (schedule.timeZone !== undefined && schedule.timeZone.length > 0) {
+      return { kind: 'cron', expression: schedule.expression, timeZone: schedule.timeZone };
+    }
+    return { kind: 'cron', expression: schedule.expression };
+  }
+  return { kind: 'unknown', rawKind: schedule.rawKind };
+}
+
+function isAllowedCopyPermissionMode(mode?: string): boolean {
+  return mode === 'ask' || mode === 'accept-edits' || mode === 'auto';
+}
+
+function isAllowedReportPolicy(policy?: string): boolean {
+  return policy === 'always' || policy === 'on_error' || policy === 'never';
+}
+
+function isRoutineHeldBack(hold: RoutineHold | undefined): boolean {
+  return hold !== undefined && (hold.unreadable === true || hold.outside || hold.level !== 'full');
+}
+
+function narrowScopeLevelForHold(level: PermissionScopeLevel, hold?: RoutineHold): PermissionScopeLevel {
+  if (hold === undefined) return level;
+  if (hold.unreadable === true || hold.level === 'read') return 'read';
+  if (hold.level === 'write') return level === 'read' ? 'read' : 'edit';
+  if (hold.level === 'commands' || hold.level === 'full') return level;
+  return 'read';
+}
+
+function capPermissionModeForHold(mode: string, hold?: RoutineHold): string {
+  if (hold === undefined) return mode;
+  if (hold.unreadable === true || hold.level === 'read') return 'ask';
+  if (hold.level === 'write') return mode === 'ask' ? 'ask' : 'accept-edits';
+  if (hold.level === 'commands' || hold.level === 'full') return mode;
+  return 'ask';
+}
+
+function capPermissionModeForScope(mode: string, level: PermissionScopeLevel): string {
+  if (level === 'read') return 'ask';
+  if (level === 'edit') return mode === 'ask' ? 'ask' : 'accept-edits';
+  return mode;
+}
+
+/**
+ * Builds a safe off copy draft preserving Bot ownership, time zone, folders, and settings,
+ * never carrying full access and never widening a held routine.
+ */
+export function buildDuplicateRoutineDraft(routine: Routine, copySuffix: string): RoutineDraft {
+  const effectiveHold: RoutineHold | undefined = routine.hold !== undefined
+    ? routine.hold
+    : (routine.startedOutside === true ? { outside: false, level: 'full' } : undefined);
+  const heldBack = isRoutineHeldBack(effectiveHold);
+  const unreadableHold = effectiveHold?.unreadable === true;
+  const baseLevel: PermissionScopeLevel = routine.unknownScope === true ? 'read' : routine.scope.level;
+  const narrowedLevel: PermissionScopeLevel = narrowScopeLevelForHold(baseLevel, effectiveHold);
+  const copiedScope: PermissionScope = {
+    level: narrowedLevel,
+    web: (unreadableHold || effectiveHold?.outside === true) ? false : routine.scope.web,
+  };
+
+  const optionsCopy: RoutineOption[] = [];
+  for (let i = 0; i < routine.options.length; i++) {
+    optionsCopy.push({ id: routine.options[i].id, value: routine.options[i].value });
+  }
+
+  const draft: RoutineDraft = {
+    name: duplicateRoutineName(routine.name, copySuffix),
+    enabled: false,
+    prompt: routine.prompt,
+    agentId: routine.agentId,
+    projectPath: routine.projectPath ?? null,
+    options: optionsCopy,
+    schedule: cloneRoutineSchedule(routine.trigger.schedule),
+    scope: copiedScope,
+    timeLimitMinutes: routine.timeLimitMinutes,
+  };
+
+  if (!unreadableHold && routine.readRoots !== undefined && routine.readRoots.length > 0) {
+    draft.readRoots = routine.readRoots.slice();
+  }
+  if (routine.botId !== undefined && routine.botId.length > 0) {
+    draft.botId = routine.botId;
+    if (routine.inheritBotAgent === true) draft.inheritBotAgent = true;
+  }
+  const rawPermissionMode = (routine.permissionMode ?? '').trim();
+  if (rawPermissionMode.length > 0 && rawPermissionMode !== 'full-access') {
+    const safeMode = isAllowedCopyPermissionMode(rawPermissionMode) ? rawPermissionMode : 'ask';
+    draft.permissionMode = capPermissionModeForHold(safeMode, effectiveHold);
+  }
+  if (!heldBack && routine.allowSubsessions === true) {
+    draft.allowSubsessions = true;
+  }
+  if (isAllowedReportPolicy(routine.reportPolicy) && routine.reportPolicy !== undefined) {
+    draft.reportPolicy = routine.reportPolicy;
+  }
+  if (routine.keepAllRunSessions === true) {
+    draft.keptRunSessions = 200;
+    draft.keepAllRunSessions = true;
+  } else if (routine.keptRunSessions !== undefined && ROUTINE_KEPT_RUN_CHOICES.includes(routine.keptRunSessions)) {
+    draft.keptRunSessions = routine.keptRunSessions;
+  }
+  return draft;
+}
+
+export function scheduleTimeZoneOf(schedule: RoutineSchedule): string | undefined {
+  if (schedule.kind === 'once' || schedule.kind === 'weekly' || schedule.kind === 'cron') {
+    return schedule.timeZone;
+  }
+  return undefined;
+}
+
+export function withScheduleTimeZone(schedule: RoutineSchedule, timeZone?: string): RoutineSchedule {
+  if (timeZone === undefined || timeZone.length === 0) return cloneRoutineSchedule(schedule);
+  if (schedule.kind === 'once') {
+    return { kind: 'once', at: schedule.at, timeZone: schedule.timeZone ?? timeZone };
+  }
+  if (schedule.kind === 'weekly') {
+    return { kind: 'weekly', days: schedule.days.slice(), time: schedule.time, timeZone: schedule.timeZone ?? timeZone };
+  }
+  if (schedule.kind === 'cron') {
+    return { kind: 'cron', expression: schedule.expression, timeZone: schedule.timeZone ?? timeZone };
+  }
+  return cloneRoutineSchedule(schedule);
+}
+
+/**
+ * Combines form edits in NewRoutinePage with a staged duplicate draft, dropping host-bound
+ * Bot/folder fields if the user switches computers and never widening permissions.
+ */
+export function resolveNewRoutineSubmitDraft(
+  baseCopy: RoutineDraft | undefined,
+  copiedHostId: string | undefined,
+  targetHostId: string,
+  name: string,
+  prompt: string,
+  agentId: string,
+  projectPath: string | null,
+  options: RoutineOption[],
+  schedule: RoutineSchedule,
+  scope: PermissionScope,
+  timeLimitMinutes: number,
+  agentChanged: boolean,
+  scopeChanged: boolean,
+): RoutineDraft {
+  const copyTz = baseCopy !== undefined ? scheduleTimeZoneOf(baseCopy.schedule) : undefined;
+  const draft: RoutineDraft = {
+    name: sliceRoutineNameUtf16(name.trim(), ROUTINE_NAME_CHARS),
+    prompt: prompt.trim(),
+    agentId,
+    projectPath,
+    options: options.slice(),
+    schedule: withScheduleTimeZone(schedule, copyTz),
+    scope: { level: scope.level, web: scope.web },
+    timeLimitMinutes,
+  };
+  if (baseCopy === undefined) return draft;
+  const sameHost = copiedHostId !== undefined && copiedHostId === targetHostId;
+  if (sameHost) {
+    if (baseCopy.botId !== undefined && baseCopy.botId.length > 0) {
+      draft.botId = baseCopy.botId;
+      if (baseCopy.inheritBotAgent === true && !agentChanged) draft.inheritBotAgent = true;
+      if (isAllowedReportPolicy(baseCopy.reportPolicy) && baseCopy.reportPolicy !== undefined) {
+        draft.reportPolicy = baseCopy.reportPolicy;
+      }
+    }
+    if (baseCopy.readRoots !== undefined && baseCopy.readRoots.length > 0) {
+      draft.readRoots = baseCopy.readRoots.slice();
+    }
+  }
+  if (isAllowedCopyPermissionMode(baseCopy.permissionMode) && baseCopy.permissionMode !== undefined) {
+    draft.permissionMode = scopeChanged
+      ? capPermissionModeForScope(baseCopy.permissionMode, scope.level)
+      : baseCopy.permissionMode;
+  }
+  if (baseCopy.allowSubsessions === true) draft.allowSubsessions = true;
+  if (baseCopy.keepAllRunSessions === true) {
+    draft.keptRunSessions = 200;
+    draft.keepAllRunSessions = true;
+  } else if (baseCopy.keptRunSessions !== undefined && ROUTINE_KEPT_RUN_CHOICES.includes(baseCopy.keptRunSessions)) {
+    draft.keptRunSessions = baseCopy.keptRunSessions;
+  }
+  return draft;
 }
 
 export interface RoutineUpdatePatch {
@@ -280,6 +543,7 @@ export interface RoutineUpdatePatch {
   schedule?: RoutineSchedule;
   scope?: PermissionScope;
   botFullAccess?: boolean;
+  clearPermissionMode?: boolean;
   timeLimitMinutes?: number;
   enabled?: boolean;
 }
@@ -396,6 +660,7 @@ export type RoutinePermissionMode = 'ask' | 'accept-edits' | 'auto' | 'full-acce
 export interface RoutineHold {
   outside: boolean;
   level?: string;
+  unreadable?: boolean;
 }
 
 export interface RoutineChangeCardFields {

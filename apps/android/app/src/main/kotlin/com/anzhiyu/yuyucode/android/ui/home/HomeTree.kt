@@ -354,10 +354,6 @@ internal class HostHomeDerivedCache(
         HomeProject.computeRowsForHost(host = host, state = state, tree = tree)
     }
 
-    val overviewAttentionCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        tree.count { it.needsYou }
-    }
-
     val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         tree.count { it.running && !it.needsYou }
     }

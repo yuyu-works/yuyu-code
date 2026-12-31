@@ -15,6 +15,7 @@ import { resetTimeText } from '@shared/plan-limits'
 import {
   cutToolOutput,
   fenceToolOutput,
+  TOOL_OUTPUT_LIMIT,
   trimToolOutputDelta,
   type ContentRef,
   type EntryChanges,
@@ -61,6 +62,7 @@ import {
 import {
   isAsyncQuestion,
   parseReply,
+  parseUndeliveredQuestion,
   questionsMarkdown,
   type AsyncQuestionItem,
   type QuestionReply,
@@ -84,7 +86,59 @@ import type {
   TurnPlanStep,
   UserInput,
 } from './protocol'
-import { unwrapSubagentNotification } from './subagent-notification'
+import type { PromptBlock, PromptOptions } from '../connection'
+import { embeddedTextRef } from '../embedded-text'
+import {
+  shouldWrapSubagentNotification,
+  unwrapSubagentNotification,
+  wrapSubagentNotification,
+} from './subagent-notification'
+
+/** `[@name](uri)`, as codex-acp sent a file link, which a replay reads back as an attachment. */
+function fileLink(name: string | null, uri: string): string {
+  if (name) return `[@${name}](${uri})`
+  if (uri.startsWith('file://')) {
+    const file = uri.replace('file://', '')
+    return `[@${file.split('/').pop() ?? file}](${uri})`
+  }
+  return uri
+}
+
+export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptions): UserInput[] {
+  const inputs = prompt.map((block): UserInput => {
+    switch (block.type) {
+      case 'text':
+        return { type: 'text', text: block.text, text_elements: [] }
+      case 'image':
+        return { type: 'image', url: `data:${block.mimeType};base64,${block.data}` }
+      case 'resource_link':
+        return { type: 'text', text: fileLink(block.name, block.uri), text_elements: [] }
+      case 'audio':
+        return {
+          type: 'text',
+          text: block.uri ? fileLink(null, block.uri) : block.mimeType,
+          text_elements: [],
+        }
+      case 'resource': {
+        const { uri, name } = embeddedTextRef(block.resource, 'link')
+        return {
+          type: 'text',
+          text:
+            'text' in block.resource
+              ? `${fileLink(name, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+              : fileLink(null, uri),
+          text_elements: [],
+        }
+      }
+    }
+  })
+  if (!shouldWrapSubagentNotification(options)) return inputs
+  return inputs.map((input) =>
+    input.type === 'text' && input.text !== ''
+      ? { ...input, text: wrapSubagentNotification(input.text) }
+      : input,
+  )
+}
 
 type Item<K extends ThreadItem['type']> = Extract<ThreadItem, { type: K }>
 type ToolChanges = Partial<Omit<ToolEntry, 'kind' | 'id'>>
@@ -1063,15 +1117,22 @@ export class ThreadMapper {
       const existingId = findMessageEntryId(ctx, 'user', item.id)
       if (existingId || ctx.thread.byId[`m:${item.id}`]?.kind === 'user') return
     }
-    const replies = parseReply(
-      item.content
-        .flatMap((input) =>
-          input.type === 'text' ? [withoutAhead(unwrapSubagentNotification(input.text))] : [],
-        )
-        .join(''),
-    )
+    const text = item.content
+      .flatMap((input) =>
+        input.type === 'text' ? [withoutAhead(unwrapSubagentNotification(input.text))] : [],
+      )
+      .join('')
+    const replies = parseReply(text)
     if (replies) {
       this.answeredQuestions(ctx, out, replies)
+      return
+    }
+    const undeliveredId = parseUndeliveredQuestion(text)
+    if (undeliveredId) {
+      const id = findToolEntryId(ctx, undeliveredId)
+      if (id && ctx.thread.byId[id]?.kind === 'tool') {
+        out.patches.push({ op: 'entry.update', id, changes: { permissionResult: 'withdrawn' } })
+      }
       return
     }
     const id = messageEntryId(ctx, 'user', item.id) ?? ctx.nextId()
@@ -1458,6 +1519,12 @@ export class ThreadMapper {
     state.announced = false
     addEntry(ctx, out, { kind: 'thought', id, markdown: delta, streaming: !ctx.replaying })
     if (!ctx.replaying) ctx.scope.thoughts.set(id, ctx.now)
+  }
+
+  /** A clipped tail can hide earlier differences, so only compare intact streams. */
+  completeCommandOutput(itemId: string): string | undefined {
+    const output = this.outputs.get(itemId)
+    return output !== undefined && output.length <= TOOL_OUTPUT_LIMIT ? output : undefined
   }
 
   private command(

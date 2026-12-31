@@ -1,8 +1,13 @@
 import { create } from 'zustand'
 import { pluginOfTheme } from '@shared/plugin-themes'
-import { collectAllowedThemeIds, readThemeMix, themeChoice } from '@shared/theme-mix'
+import {
+  collectAllowedThemeIds,
+  readThemeMix,
+  resolveMixOwner,
+  themeChoice,
+} from '@shared/theme-mix'
 import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
-import { BUILTIN_THEME_ID, type Theme, type ThemesState } from '@shared/themes'
+import { BUILTIN_THEME_ID, themeVariant, type Theme, type ThemesState } from '@shared/themes'
 import { componentSources, syncThemeComponents } from '@renderer/features/theme-components/sync'
 import { pruneThemeAssetCache, resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
 import {
@@ -54,10 +59,16 @@ const COMPONENTS_WAIT_MS = 600
 export const LOCAL_THEMES_FRESH_MS = 30_000
 
 let syncGeneration = 0
+// A partial refresh supersedes only the resources it will actually replace.
+const latestSync = { css: 0, components: 0, code: 0, prune: 0 }
 let runtimeWatchersInstalled = false
 let lastMixKey = ''
-let lastActiveTweakKey = ''
+let lastActiveTweakAssetKey = ''
+let lastActiveTweakCss: string | boolean = false
 let lastActivePackageKey = ''
+let lastComponentsKey = ''
+let lastCodeKey = ''
+let lastPruneKey = ''
 let lastHasCss = false
 let appliedCssThemeId: string | null = null
 let themesPushVersion = 0
@@ -86,83 +97,118 @@ function showThemeCss(css: string): void {
   useThemesStore.setState(({ cssChanges }) => ({ cssChanges: cssChanges + 1 }))
 }
 
+function codeRuntimeSignature(
+  state: ThemesState,
+  shown: Theme | null,
+  appearance: unknown,
+  revision: number,
+): string {
+  if (state.safeMode?.active) return 'safe'
+  const installedIds = state.installed.map((entry) => entry.id)
+  const mix = readThemeMix(appearance)
+  const owner = resolveMixOwner(state.chosen, mix.code, installedIds)
+  const ownerTheme = resolveEffectiveTheme(state, owner.id, { includeTweaks: owner.useTweaks })
+  const lightCode = ownerTheme ? (themeVariant(ownerTheme, 'light')?.code ?? null) : null
+  const darkCode = ownerTheme ? (themeVariant(ownerTheme, 'dark')?.code ?? null) : null
+  const lightBg = shown ? (themeVariant(shown, 'light')?.colors?.['bg-code-block'] ?? null) : null
+  const darkBg = shown ? (themeVariant(shown, 'dark')?.colors?.['bg-code-block'] ?? null) : null
+  return JSON.stringify([owner.id, revision, lightCode, darkCode, lightBg, darkBg])
+}
+
 async function syncActivePackageRuntime(
   state: ThemesState,
   shownId: string | null,
   shown: Theme | null,
   revision: number,
   appearance: unknown,
+  syncScope: { css: boolean; components: boolean; code: boolean; prune: boolean; fonts: boolean },
 ): Promise<void> {
   const generation = ++syncGeneration
+  for (const resource of ['css', 'components', 'code', 'prune'] as const) {
+    if (syncScope[resource]) latestSync[resource] = generation
+  }
   const safeMode = state.safeMode?.active === true
   const mix = readThemeMix(appearance)
   const installedIds = state.installed.map((entry) => entry.id)
   const tweakedIds = Object.keys(state.tweaks ?? {})
   const allowed = collectAllowedThemeIds(state.chosen, mix, installedIds, safeMode, tweakedIds)
 
-  const cssPromise = (async () => {
-    if (safeMode || !shownId || !shown) {
-      appliedCssThemeId = null
-      showThemeCss('')
-      return
-    }
-    try {
-      const hasCss =
-        state.installed.some((entry) => entry.id === shownId && entry.hasCss === true) ||
-        state.tweaks?.[shownId]?.hasCss === true
-      // Beside the CSS, not after it, so such a theme shows no later.
-      if (hasCss) loadCssParser().catch(() => {})
-      const rawCss = await window.kettu?.themes?.readCss?.(shownId)
-      if (generation !== syncGeneration) return
-      if (!rawCss) {
-        appliedCssThemeId = shownId
-        showThemeCss('')
-        return
-      }
-      const { collectThemeCssAssetRefs, keepTextOffTrust, rewriteThemeCssUrls } =
-        await loadCssParser()
-      const refs = collectThemeCssAssetRefs(rawCss)
-      const resolvedMap = new Map<string, string>()
-      await Promise.all(
-        refs.map(async ({ asset }) => {
-          const url = await resolveThemeAssetUrl(shownId, asset, revision)
-          if (url) resolvedMap.set(asset, url)
-        }),
+  const cssPromise = syncScope.css
+    ? (async () => {
+        if (safeMode || !shownId || !shown) {
+          appliedCssThemeId = null
+          showThemeCss('')
+          return
+        }
+        try {
+          const hasCss =
+            state.installed.some((entry) => entry.id === shownId && entry.hasCss === true) ||
+            state.tweaks?.[shownId]?.hasCss === true
+          // Beside the CSS, not after it, so such a theme shows no later.
+          if (hasCss) loadCssParser().catch(() => {})
+          const rawCss = await window.kettu?.themes?.readCss?.(shownId)
+          if (generation !== latestSync.css) return
+          if (!rawCss) {
+            appliedCssThemeId = shownId
+            showThemeCss('')
+            return
+          }
+          const { collectThemeCssAssetRefs, keepTextOffTrust, rewriteThemeCssUrls } =
+            await loadCssParser()
+          const refs = collectThemeCssAssetRefs(rawCss)
+          const resolvedMap = new Map<string, string>()
+          await Promise.all(
+            refs.map(async ({ asset }) => {
+              const url = await resolveThemeAssetUrl(shownId, asset, revision)
+              if (url) resolvedMap.set(asset, url)
+            }),
+          )
+          if (generation !== latestSync.css) return
+          const rewritten = rewriteThemeCssUrls(rawCss, (asset) => resolvedMap.get(asset) ?? null)
+          appliedCssThemeId = shownId
+          showThemeCss(keepTextOffTrust(rewritten))
+        } catch {
+          // Keep already-applied CSS intact on a transient read error for the same active theme.
+          if (generation === latestSync.css && appliedCssThemeId !== shownId) {
+            appliedCssThemeId = null
+            showThemeCss('')
+          }
+        }
+      })()
+    : Promise.resolve()
+
+  const fontsPromise = syncScope.fonts
+    ? syncThemeFonts(safeMode ? null : shownId, safeMode ? null : shown, revision)
+    : Promise.resolve()
+
+  const codePromise = syncScope.code
+    ? prepareActiveCodeThemes(state, shown, appearance, revision).then(
+        (nextCode) => {
+          if (generation !== latestSync.code) return
+          const current = useThemesStore.getState().codeThemes
+          if (current.light === nextCode.light && current.dark === nextCode.dark) return
+          useThemesStore.setState({ codeThemes: nextCode })
+        },
+        () => {},
       )
-      if (generation !== syncGeneration) return
-      const rewritten = rewriteThemeCssUrls(rawCss, (asset) => resolvedMap.get(asset) ?? null)
-      appliedCssThemeId = shownId
-      showThemeCss(keepTextOffTrust(rewritten))
-    } catch {
-      // Keep already-applied CSS intact on a transient read error for the same active theme.
-      if (generation === syncGeneration && appliedCssThemeId !== shownId) {
-        appliedCssThemeId = null
-        showThemeCss('')
-      }
-    }
-  })()
+    : Promise.resolve()
 
-  const fontsPromise = syncThemeFonts(safeMode ? null : shownId, safeMode ? null : shown, revision)
+  if (syncScope.components) {
+    componentsReady = syncThemeComponents(
+      componentSources(state, shownId, mix.components),
+      state.installed,
+      revision,
+      () => generation === latestSync.components,
+    )
+  }
 
-  const codePromise = prepareActiveCodeThemes(state, shown, appearance, revision).then(
-    (nextCode) => {
-      if (generation !== syncGeneration) return
-      const current = useThemesStore.getState().codeThemes
-      if (current.light === nextCode.light && current.dark === nextCode.dark) return
-      useThemesStore.setState({ codeThemes: nextCode })
-    },
-    () => {},
-  )
-
-  componentsReady = syncThemeComponents(
-    componentSources(state, shownId, mix.components),
-    state.installed,
-    revision,
-    () => generation === syncGeneration,
-  )
-
-  await Promise.all([cssPromise, fontsPromise, codePromise, componentsReady])
-  if (generation === syncGeneration) {
+  await Promise.all([
+    cssPromise,
+    fontsPromise,
+    codePromise,
+    syncScope.components ? componentsReady : Promise.resolve(),
+  ])
+  if (syncScope.prune && generation === latestSync.prune) {
     pruneThemeAssetCache(allowed, revision, safeMode ? [] : state.installed)
   }
 }
@@ -185,7 +231,11 @@ export function receiveThemes(
           : null
         : (activeInstalled?.id ?? null)
   const previous = useThemesStore.getState()
-  const activeTweakKey = JSON.stringify(nextId ? (state.tweaks?.[nextId] ?? null) : null)
+  const activeTweakRecord = nextId ? (state.tweaks?.[nextId] ?? null) : null
+  // Only asset/file additions or removals invalidate cached media URLs; pure tweak values
+  // (colors, options, blur, opacity, reading font) never bump `revision`.
+  const activeTweakAssetKey = JSON.stringify(activeTweakRecord?.assets ?? null)
+  const activeTweakCss = activeTweakRecord?.cssHash ?? activeTweakRecord?.hasCss === true
   const activePackageKey = JSON.stringify([
     activeInstalled && {
       id: activeInstalled.id,
@@ -201,13 +251,17 @@ export function receiveThemes(
   const sameTheme =
     nextId === previous.shownId && JSON.stringify(next) === JSON.stringify(previous.shown)
   const sameState = previous.loaded && JSON.stringify(state) === JSON.stringify(previous.state)
-  const tweakMetaChanged = activeTweakKey !== lastActiveTweakKey || options.forceCssResync === true
   const packageMetaChanged = activePackageKey !== lastActivePackageKey
+  const tweakAssetsChanged = activeTweakAssetKey !== lastActiveTweakAssetKey
+  // An older host has no digest, so a local save is the only signal for a CSS replacement.
+  const tweakCssChanged =
+    activeTweakCss !== lastActiveTweakCss ||
+    (activeTweakCss === true && options.forceCssResync === true)
   const safeChanged = Boolean(state.safeMode?.active) !== Boolean(previous.state.safeMode?.active)
-  const nextRevision =
-    sameTheme && !safeChanged && !tweakMetaChanged && !packageMetaChanged
-      ? previous.revision
-      : previous.revision + 1
+  const shownIdChanged = nextId !== previous.shownId
+  const filesOrIdentityChanged =
+    shownIdChanged || safeChanged || packageMetaChanged || tweakAssetsChanged
+  const nextRevision = filesOrIdentityChanged ? previous.revision + 1 : previous.revision
   const hasCss = activeInstalled?.hasCss === true
   if (!sameTheme || safeChanged || hasCss !== lastHasCss) {
     applyThemeStyle(nextId, next, hasCss)
@@ -223,19 +277,44 @@ export function receiveThemes(
     ...(safeMode ? { codeThemes: DEFAULT_CODE_THEMES } : {}),
   })
   const appearance = useSettingsStore.getState().settings.appearance
-  const mixKey = JSON.stringify(readThemeMix(appearance))
-  const shouldResyncRuntime =
+  const mix = readThemeMix(appearance)
+  const mixKey = JSON.stringify(mix)
+  const componentsKey = JSON.stringify([
+    safeMode,
+    nextRevision,
+    [...componentSources(state, nextId, mix.components).entries()],
+  ])
+  const codeKey = codeRuntimeSignature(state, next, appearance, nextRevision)
+  const installedIds = state.installed.map((entry) => entry.id)
+  const tweakedIds = Object.keys(state.tweaks ?? {})
+  const pruneKey = JSON.stringify([
+    safeMode,
+    nextRevision,
+    [...collectAllowedThemeIds(state.chosen, mix, installedIds, safeMode, tweakedIds)].sort(),
+  ])
+  const cssNeedsSync = !previous.loaded || filesOrIdentityChanged || tweakCssChanged
+  const componentsNeedSync = !previous.loaded || componentsKey !== lastComponentsKey
+  const codeNeedsSync = !previous.loaded || codeKey !== lastCodeKey
+  const pruneNeedsSync = !previous.loaded || pruneKey !== lastPruneKey
+  const fontsNeedSync =
     !previous.loaded ||
-    !sameTheme ||
-    safeChanged ||
-    tweakMetaChanged ||
-    packageMetaChanged ||
-    mixKey !== lastMixKey
+    filesOrIdentityChanged ||
+    JSON.stringify(previous.shown?.fonts) !== JSON.stringify(next?.fonts)
   lastMixKey = mixKey
-  lastActiveTweakKey = activeTweakKey
+  lastActiveTweakAssetKey = activeTweakAssetKey
+  lastActiveTweakCss = activeTweakCss
   lastActivePackageKey = activePackageKey
-  if (shouldResyncRuntime) {
-    void syncActivePackageRuntime(state, nextId, next, nextRevision, appearance)
+  lastComponentsKey = componentsKey
+  lastCodeKey = codeKey
+  lastPruneKey = pruneKey
+  if (cssNeedsSync || componentsNeedSync || codeNeedsSync || pruneNeedsSync || fontsNeedSync) {
+    void syncActivePackageRuntime(state, nextId, next, nextRevision, appearance, {
+      css: cssNeedsSync,
+      components: componentsNeedSync,
+      code: codeNeedsSync,
+      prune: pruneNeedsSync,
+      fonts: fontsNeedSync,
+    })
   }
 }
 
@@ -245,16 +324,52 @@ function installRuntimeWatchers(): void {
 
   useSettingsStore.subscribe((next, prev) => {
     if (next.settings.appearance === prev.settings.appearance) return
-    const nextMixKey = JSON.stringify(readThemeMix(next.settings.appearance))
+    const mix = readThemeMix(next.settings.appearance)
+    const nextMixKey = JSON.stringify(mix)
     if (nextMixKey === lastMixKey) return
     lastMixKey = nextMixKey
     const store = useThemesStore.getState()
+    const safeMode = store.state.safeMode?.active === true
+    const componentsKey = JSON.stringify([
+      safeMode,
+      store.revision,
+      [...componentSources(store.state, store.shownId, mix.components).entries()],
+    ])
+    const codeKey = codeRuntimeSignature(
+      store.state,
+      store.shown,
+      next.settings.appearance,
+      store.revision,
+    )
+    const installedIds = store.state.installed.map((entry) => entry.id)
+    const tweakedIds = Object.keys(store.state.tweaks ?? {})
+    const pruneKey = JSON.stringify([
+      safeMode,
+      store.revision,
+      [
+        ...collectAllowedThemeIds(store.state.chosen, mix, installedIds, safeMode, tweakedIds),
+      ].sort(),
+    ])
+    const componentsNeedSync = componentsKey !== lastComponentsKey
+    const codeNeedsSync = codeKey !== lastCodeKey
+    const pruneNeedsSync = pruneKey !== lastPruneKey
+    lastComponentsKey = componentsKey
+    lastCodeKey = codeKey
+    lastPruneKey = pruneKey
+    if (!componentsNeedSync && !codeNeedsSync && !pruneNeedsSync) return
     void syncActivePackageRuntime(
       store.state,
       store.shownId,
       store.shown,
       store.revision,
       next.settings.appearance,
+      {
+        css: false,
+        components: componentsNeedSync,
+        code: codeNeedsSync,
+        prune: pruneNeedsSync,
+        fonts: false,
+      },
     )
   })
 

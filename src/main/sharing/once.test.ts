@@ -46,6 +46,31 @@ function service() {
 const files = [{ path: 'index.html', bytes: new Uint8Array([1]) }]
 
 describe('a request that must be sent once', () => {
+  it('checks company policy after setting up the connection', async () => {
+    const { state, answer } = service()
+    const session = chromium(answer)
+    let allowed = true
+    session.setProxy = async () => {
+      allowed = false
+    }
+    const create = onceFetch(
+      () => session,
+      () => ({ mode: 'direct' }),
+      () => allowed,
+    )
+    const share = new YuyuShare({
+      base: 'https://account.example',
+      token: 'token',
+      fetch: session.fetch,
+      create,
+    })
+    await expect(share.publish(files, {}, 'private')).rejects.toMatchObject({
+      failure: 'sharing_disabled',
+      uncertain: false,
+    })
+    expect(state.pages).toBe(0)
+  })
+
   it('makes one page when the answer to a first publish is lost', async () => {
     const { state, answer } = service()
     const shared = chromium(answer)

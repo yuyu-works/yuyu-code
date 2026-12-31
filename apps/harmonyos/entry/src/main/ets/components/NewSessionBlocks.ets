@@ -609,12 +609,16 @@ export struct NewSessionComputerSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '关闭' : 'Close')
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -987,12 +991,16 @@ export struct NewSessionProjectSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '关闭' : 'Close')
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -1010,19 +1018,23 @@ export struct NewSessionProjectSheet {
             .placeholderColor(this.palette.faint)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
-            .height(36)
+            .constraintSize({ minHeight: 38 })
             .padding(0)
             .onChange((v: string): void => { this.query = v; });
           if (this.query.length > 0) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+              YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+                .accessibilityLevel('no-hide-descendants');
             }
-            .width(24)
-            .height(24)
+            .width(28)
+            .height(28)
+            .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.lang === 'zh-CN' ? '关闭' : 'Close')
             .onClick((): void => { this.query = ''; });
           }
         }
-        .height(38)
+        .constraintSize({ minHeight: 40 })
         .padding({ left: 12, right: 10 })
         .margin({ left: 16, right: 16, bottom: 10 })
         .borderRadius(12)
@@ -1773,12 +1785,16 @@ export struct NewSessionAgentSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '关闭' : 'Close')
           .onClick((): void => this.onDismiss());
         }
         .width('100%')

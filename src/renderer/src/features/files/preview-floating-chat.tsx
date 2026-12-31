@@ -47,6 +47,7 @@ import {
   DEFAULT_PREVIEW_CHAT_HEIGHT,
   removePreviewChatContext,
   setPreviewChatDraft,
+  setPreviewChatError,
   setPreviewChatHeight,
   setPreviewChatMode,
   togglePreviewChatHidden,
@@ -59,7 +60,11 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { focusSession, useLiveSessionViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
-import { useNoteSendAvailability, type NoteDisabledReason } from './file-note-send'
+import {
+  fileMessageMethod,
+  useNoteSendAvailability,
+  type NoteDisabledReason,
+} from './file-note-send'
 import {
   buildPreviewChatMessage,
   extractRecentChatItems,
@@ -142,6 +147,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   )
   const draft = usePreviewChatStore((s) => s.draftBySession[sessionId] ?? '')
   const revision = usePreviewChatStore((s) => s.draftRevisionBySession[sessionId])
+  const storedError = usePreviewChatStore((s) => s.errorBySession[sessionId] ?? null)
   const contexts = usePreviewChatStore((s) => s.contextsBySession[sessionId] ?? EMPTY_CONTEXTS)
   const focusTick = usePreviewChatStore((s) => s.focusTickBySession[sessionId] ?? 0)
 
@@ -157,7 +163,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   const availability = useNoteSendAvailability(sessionId)
 
   const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [stopError, setStopError] = useState<string | null>(null)
   const { draggingResize, startResize } = usePreviewChatResize({
     active: mode === 'expanded',
     panel,
@@ -243,37 +249,45 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   }, [mode, feedItems.length, lastAgentLength, running])
 
   const hasContent = draft.trim().length > 0 || contexts.length > 0
+  const method = fileMessageMethod(sessionId)
   const activeKey = useMemo(() => {
     if (!hasContent) return null
     const text = buildPreviewChatMessage(contexts, draft)
     return text
-      ? sentMessageKey('preview-chat', sessionId, [{ type: 'text', text }], revision)
+      ? sentMessageKey('preview-chat', sessionId, [{ type: 'text', text }], revision, method)
       : null
-  }, [contexts, draft, hasContent, revision, sessionId])
+  }, [contexts, draft, hasContent, revision, sessionId, method])
+  const sendError = storedError && storedError.key === activeKey ? storedError.message : null
+  const error = stopError ?? sendError
   const inFlight = useSendInFlight(activeKey)
   const busy = sending || inFlight
   const canSubmit = availability.canSend && hasContent && !busy
 
   const submit = useCallback(() => {
-    if (!canSubmit) return
+    if (!canSubmit || !activeKey) return
     const text = buildPreviewChatMessage(contexts, draft)
     if (!text) return
+    const content = [{ type: 'text' as const, text }]
+    const requestKey = activeKey
     setSending(true)
-    setError(null)
+    setStopError(null)
+    setPreviewChatError(sessionId, null)
     const unchanged = () =>
       usePreviewChatStore.getState().draftRevisionBySession[sessionId] === revision
     const clearSentDraft = () => {
       if (!unchanged()) return false
-      setError(null)
+      setStopError(null)
+      setPreviewChatError(sessionId, null)
       setPreviewChatDraft(sessionId, '')
       clearPreviewChatContexts(sessionId)
       return true
     }
     void sendMessage({
+      method,
       place: 'preview-chat',
       sessionId,
       revision,
-      content: [{ type: 'text', text }],
+      content,
       optimistic: availability.canSend && availability.mode === 'send',
       onArrived: clearSentDraft,
     })
@@ -282,18 +296,21 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
         if (clearSentDraft()) setPreviewChatMode(panel, 'expanded')
       })
       .catch((reason: unknown) => {
-        if (unchanged()) setError(fileMessageError(reason))
+        if (unchanged()) {
+          setPreviewChatError(sessionId, { key: requestKey, message: fileMessageError(reason) })
+        }
       })
       .finally(() => {
         setSending(false)
       })
-  }, [availability, canSubmit, contexts, draft, panel, revision, sessionId, t])
+  }, [activeKey, availability, canSubmit, contexts, draft, method, panel, revision, sessionId, t])
 
   const stop = useCallback(() => {
     if (pageIsKept(sessionId)) return
-    setError(null)
+    setStopError(null)
+    setPreviewChatError(sessionId, null)
     void host('sessions.cancel', { sessionId }).catch((reason: unknown) => {
-      setError(errorMessage(reason))
+      setStopError(errorMessage(reason))
     })
   }, [sessionId])
 
@@ -506,7 +523,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
               aria-label={t('files:floatingChat.inputLabel')}
               onChange={(event) => {
                 setPreviewChatDraft(sessionId, event.target.value)
-                if (error) setError(null)
+                if (stopError) setStopError(null)
               }}
               onKeyDown={onTextareaKeyDown}
               className="kfc-textarea"
@@ -661,7 +678,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
             aria-label={t('files:floatingChat.inputLabel')}
             onChange={(event) => {
               setPreviewChatDraft(sessionId, event.target.value)
-              if (error) setError(null)
+              if (stopError) setStopError(null)
             }}
             onKeyDown={onTextareaKeyDown}
             className="kfc-textarea"

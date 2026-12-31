@@ -4,6 +4,14 @@ import Foundation
 // settings, remote access and its devices, the host's facts, its updates and problem reports. The
 // host's parent checks every call with the rules of its own Settings page.
 
+/// What the computer's Default agent setting currently holds, independent of whether that agent
+/// is enabled or listed right now.
+public enum DefaultAgentSetting: Equatable, Hashable, Sendable {
+  case agent(String)
+  case lastUsed
+  case ask
+}
+
 /// The host's part of its settings: what takes effect on the host for every device.
 public struct HostSettings: Codable, Hashable, Sendable {
   public struct General: Codable, Hashable, Sendable {
@@ -14,8 +22,10 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// The model Kettu's own requests ask: titles, branch names, outline titles, commit messages
     /// and report drafts; nil from hosts before 0.1.13.
     public var lightModel: LightModel?
-    /// The agent new sessions start with by default; nil asks each time.
+    /// The agent new sessions start with by default; nil follows `defaultAgentUnset` or asks each time.
     public var defaultAgent: String?
+    /// Behavior when `defaultAgent` is nil: `"last"` or `"ask"`; nil on older hosts or unreadable values.
+    public var defaultAgentUnset: String?
     /// The use of a plan limit, in percent, that pauses an agent's routines, changed on the
     /// computer; nil from older hosts, where it is 90.
     public var routinePausePercent: Double?
@@ -28,9 +38,20 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var agentPasswords: Bool?
     public private(set) var supportsDefaultAgent: Bool
 
+    /// Whether this computer reports `defaultAgentUnset` and therefore supports "Last used".
+    public var supportsLastUsedDefaultAgent: Bool { defaultAgentUnset != nil }
+
+    /// What the Default agent setting currently holds, even if the agent is disabled or unlisted.
+    public var defaultAgentSetting: DefaultAgentSetting {
+      if let id = defaultAgent?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+        return .agent(id)
+      }
+      return defaultAgentUnset == "last" ? .lastUsed : .ask
+    }
+
     private enum CodingKeys: CodingKey {
-      case sessionTitles, promptSuggestions, lightModel, defaultAgent, routinePausePercent, continueAfterLimit,
-        strictPermissions, agentPasswords
+      case sessionTitles, promptSuggestions, lightModel, defaultAgent, defaultAgentUnset, routinePausePercent,
+        continueAfterLimit, strictPermissions, agentPasswords
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,6 +61,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
       promptSuggestions = try values.decodeIfPresent(Bool.self, forKey: .promptSuggestions)
       lightModel = try values.decodeIfPresent(LightModel.self, forKey: .lightModel)
       defaultAgent = try values.decodeIfPresent(String.self, forKey: .defaultAgent)
+      let rawUnset = (try? values.decodeIfPresent(String.self, forKey: .defaultAgentUnset)) ?? nil
+      let trimmedUnset = rawUnset?.trimmingCharacters(in: .whitespacesAndNewlines)
+      defaultAgentUnset = (trimmedUnset == "last" || trimmedUnset == "ask") ? trimmedUnset : nil
       routinePausePercent = try values.decodeIfPresent(Double.self, forKey: .routinePausePercent)
       continueAfterLimit = try values.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)
       strictPermissions = try values.decodeIfPresent(Bool.self, forKey: .strictPermissions)
@@ -52,6 +76,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
       try values.encodeIfPresent(promptSuggestions, forKey: .promptSuggestions)
       try values.encodeIfPresent(lightModel, forKey: .lightModel)
       if supportsDefaultAgent { try values.encode(defaultAgent, forKey: .defaultAgent) }
+      try values.encodeIfPresent(defaultAgentUnset, forKey: .defaultAgentUnset)
       try values.encodeIfPresent(routinePausePercent, forKey: .routinePausePercent)
       try values.encodeIfPresent(continueAfterLimit, forKey: .continueAfterLimit)
       try values.encodeIfPresent(strictPermissions, forKey: .strictPermissions)
@@ -98,7 +123,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
   }
 
   /// When idle Claude Code sessions let their agent go: by the system's memory (`auto`), by these
-  /// minutes (`custom`), or never.
+  /// minutes (`custom`), or never; plus optional idle context auto-compaction settings.
   public struct IdleSessions: Codable, Hashable, Sendable {
     public var release: String
     /// Minutes after a session leaves view: 1, 5, 15, 30 or 60.
@@ -107,21 +132,107 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var inView: Int
     /// The most idle processes kept: 1, 2, 3 or 5; nil for no limit.
     public var limit: Int?
+    /// Compact idle Claude Code sessions before their prompt cache expires; nil from older hosts.
+    public var compact: Bool?
+    /// Minimum context usage percent before idle compaction runs: 30..90; nil from older hosts.
+    public var compactMinPercent: Int?
+    /// Minutes before prompt cache expiry to compact while idle: 2, 5, 10 or 15; nil from older hosts.
+    public var compactLeadMinutes: Int?
+    /// Also compact idle sessions with 5-minute short caches; nil from older hosts.
+    public var compactShortCache: Bool?
 
-    public init(release: String, outOfView: Int, inView: Int, limit: Int?) {
+    public init(
+      release: String,
+      outOfView: Int,
+      inView: Int,
+      limit: Int?,
+      compact: Bool? = nil,
+      compactMinPercent: Int? = nil,
+      compactLeadMinutes: Int? = nil,
+      compactShortCache: Bool? = nil
+    ) {
       self.release = release
       self.outOfView = outOfView
       self.inView = inView
       self.limit = limit
+      self.compact = compact
+      self.compactMinPercent = compactMinPercent
+      self.compactLeadMinutes = compactLeadMinutes
+      self.compactShortCache = compactShortCache
+    }
+
+    private enum CodingKeys: String, CodingKey {
+      case release, outOfView, inView, limit
+      case compact, compactMinPercent, compactLeadMinutes, compactShortCache
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      release = try c.decode(String.self, forKey: .release)
+      outOfView = try c.decode(Int.self, forKey: .outOfView)
+      inView = try c.decode(Int.self, forKey: .inView)
+      limit = try c.decodeIfPresent(Int.self, forKey: .limit)
+      compact = (try? c.decodeIfPresent(Bool.self, forKey: .compact)) ?? nil
+      compactMinPercent = (try? c.decodeIfPresent(Int.self, forKey: .compactMinPercent)) ?? nil
+      compactLeadMinutes = (try? c.decodeIfPresent(Int.self, forKey: .compactLeadMinutes)) ?? nil
+      compactShortCache = (try? c.decodeIfPresent(Bool.self, forKey: .compactShortCache)) ?? nil
     }
 
     public static let outOfViewMinutes = [1, 5, 15, 30, 60]
     public static let inViewMinutes = [5, 15, 30, 60]
     public static let limits: [Int?] = [nil, 1, 2, 3, 5]
+    public static let compactMinPercents = [30, 40, 50, 60, 70, 80, 90]
+    public static let compactLeadMinutesOptions = [2, 5, 10, 15]
   }
 
   /// A harness's program picked on the host, and its default agent's folder and switches.
   public struct Harness: Codable, Hashable, Sendable {
+    /// Post-turn context fullness threshold for Kettu-driven auto-compaction (such as Antigravity):
+    /// `false` disables it, an integer `10...100` sets the percent, and `nil`/absent uses the default (85%).
+    public enum AutoCompactThreshold: Hashable, Sendable, Codable {
+      case off
+      case percent(Int)
+
+      public static let defaultPercent = 85
+      public static let range = 10...100
+      public static let presets = [50, 60, 70, 75, 80, 85, 90, 95]
+      public static let minimumHostVersion = "0.1.109"
+
+      /// True when the host already reports a value, or runs a dev build (`0.0.0`) or `0.1.109+`.
+      public static func isSupported(
+        hostVersion: String?,
+        reported: AutoCompactThreshold?
+      ) -> Bool {
+        reported != nil || YuyuHostVersion.supportsAgentSetting(hostVersion, since: minimumHostVersion)
+      }
+
+      public init(from decoder: any Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let bool = try? c.decode(Bool.self) {
+          if !bool {
+            self = .off
+            return
+          }
+          throw DecodingError.dataCorruptedError(
+            in: c, debugDescription: "Expected false or integer percent for autoCompactThreshold")
+        }
+        if let value = try? c.decode(Int.self), Self.range.contains(value) {
+          self = .percent(value)
+          return
+        }
+        throw DecodingError.dataCorruptedError(
+          in: c, debugDescription: "Invalid autoCompactThreshold value")
+      }
+
+      public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .off: try c.encode(false)
+        case .percent(let value): try c.encode(value)
+        }
+      }
+    }
+
     public var binaryPath: String?
     public var configDir: String?
     public var hidden: Bool?
@@ -129,8 +240,47 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var uninstalled: Bool?
     /// False when Kettu's own install no longer updates by itself; nil means it does.
     public var autoUpdate: Bool?
+    /// Post-turn auto-compaction threshold (`false` or `10...100`); nil uses the default (85%).
+    public var autoCompactThreshold: AutoCompactThreshold?
     /// The host can opt Pi into managed permission modes.
     public var permissionModes: Bool?
+
+    public init(
+      binaryPath: String? = nil,
+      configDir: String? = nil,
+      hidden: Bool? = nil,
+      enabled: Bool? = nil,
+      uninstalled: Bool? = nil,
+      autoUpdate: Bool? = nil,
+      autoCompactThreshold: AutoCompactThreshold? = nil,
+      permissionModes: Bool? = nil
+    ) {
+      self.binaryPath = binaryPath
+      self.configDir = configDir
+      self.hidden = hidden
+      self.enabled = enabled
+      self.uninstalled = uninstalled
+      self.autoUpdate = autoUpdate
+      self.autoCompactThreshold = autoCompactThreshold
+      self.permissionModes = permissionModes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+      case binaryPath, configDir, hidden, enabled, uninstalled, autoUpdate, autoCompactThreshold, permissionModes
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      binaryPath = try c.decodeIfPresent(String.self, forKey: .binaryPath)
+      configDir = try c.decodeIfPresent(String.self, forKey: .configDir)
+      hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
+      enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+      uninstalled = try c.decodeIfPresent(Bool.self, forKey: .uninstalled)
+      autoUpdate = try c.decodeIfPresent(Bool.self, forKey: .autoUpdate)
+      autoCompactThreshold =
+        (try? c.decodeIfPresent(AutoCompactThreshold.self, forKey: .autoCompactThreshold)) ?? nil
+      permissionModes = try c.decodeIfPresent(Bool.self, forKey: .permissionModes)
+    }
   }
 
   /// An agent added beside a harness's default one, with a configuration folder of its own.
@@ -144,9 +294,11 @@ public struct HostSettings: Codable, Hashable, Sendable {
   }
 
   public enum Proxy: Hashable, Sendable {
-    /// The proxy the environment names, if any.
+    /// The proxy the environment or system names, if any.
     case environment
-    case custom(url: String, noProxy: String)
+    /// Agents, npx and updates connect directly, ignoring environment and system proxies.
+    case off
+    case custom(url: String, noProxy: String, applyToBrowser: Bool = false)
   }
 
   public struct Terminal: Codable, Hashable, Sendable {
@@ -181,6 +333,28 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var automatic: String
     /// `stable` or `beta`; nil from hosts with one channel.
     public var channel: String?
+
+    public enum ChannelSummary: Equatable, Sendable {
+      case stable, beta, mixed
+    }
+
+    public static func channelSummary(_ channels: [String?]) -> ChannelSummary? {
+      let reported = Set(channels.compactMap { $0 })
+      if reported.isEmpty { return nil }
+      if reported == ["stable"] { return .stable }
+      if reported == ["beta"] { return .beta }
+      return .mixed
+    }
+
+    /// Returns the `updates.automatic` value to send for one computer when the fleet
+    /// "Update by itself" switch is toggled to `on`, or nil when this computer already matches.
+    public static func automaticMode(from current: String, enabling on: Bool) -> String? {
+      let alreadyOn = current == "download" || current == "restart"
+      if on {
+        return alreadyOn ? nil : "download"
+      }
+      return alreadyOn ? "notify" : nil
+    }
   }
 
   public struct Usage: Codable, Hashable, Sendable {
@@ -363,6 +537,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
   public var mcp: Mcp
   /// The permission mode each agent's new sessions start in; an agent with none starts as its own.
   public var startModes: [String: String]
+  /// Per-agent quota-exhausted rules; nil from hosts older than per-agent `atLimit` settings.
+  public var atLimit: [String: AtLimitRule]?
   public var updates: Updates
   public var usage: Usage
   public var remote: Remote
@@ -386,6 +562,68 @@ public struct HostSettings: Codable, Hashable, Sendable {
 
   /// Effective host cloud availability, defaulting to `true` when older hosts omit `cloud`.
   public var cloudEnabled: Bool { cloud?.enabled ?? true }
+
+  /// True when the host supports per-agent `atLimit` rules (an empty dictionary counts).
+  public var supportsAtLimit: Bool { atLimit != nil }
+
+  public func continuesAfterReset(_ agentId: String) -> Bool {
+    switch atLimit?[agentId]?.mode {
+    case .wait: true
+    case .stop: false
+    default: general.continueAfterLimit ?? true
+    }
+  }
+
+  /// The host replaces this agent's entry. Keep any fields only it understands.
+  public func quotaPolicyPatch(for agentId: String, continueAfterReset: Bool) -> HostSettingsPatch {
+    let rule = AtLimitRule(mode: continueAfterReset ? .wait : .stop, extras: atLimit?[agentId]?.extras ?? [:])
+    return HostSettingsPatch().atLimit(agentId, rule)
+  }
+
+  /// What the summary row of Kettu tools says for the agents currently set up on the host.
+  public enum KettuToolsSummary: Hashable, Sendable {
+    case noAgents
+    case allOn
+    case allOff
+    case partial(on: Int, total: Int)
+  }
+
+  /// Returns the items whose agent id has its own `atLimit` rule, keeping their order.
+  /// Returns empty when the host does not report `atLimit`.
+  public func agentsWithOwnQuotaPolicy<A>(in agents: [A], id: (A) -> String) -> [A] {
+    guard let atLimit else { return [] }
+    return agents.filter { atLimit[id($0)] != nil }
+  }
+
+  /// Returns the agent ids in `agentIds` that have their own `atLimit` rule, keeping their order.
+  public func agentsWithOwnQuotaPolicy(in agentIds: [String]) -> [String] {
+    agentsWithOwnQuotaPolicy(in: agentIds, id: { $0 })
+  }
+
+  /// Returns the updated `mcp.kettu.off` list after toggling one agent's Kettu tools access.
+  /// Keeps every other entry (including agents not currently set up) and avoids duplicates.
+  public static func kettuServerOff(_ currentOff: [String], setting agentId: String, on: Bool) -> [String] {
+    if on {
+      return currentOff.filter { $0 != agentId }
+    }
+    return currentOff.contains(agentId) ? currentOff : currentOff + [agentId]
+  }
+
+  /// Returns the updated `mcp.kettu.off` list from these settings after toggling one agent.
+  public func kettuServerOff(setting agentId: String, on: Bool) -> [String] {
+    Self.kettuServerOff(mcp.kettu.off, setting: agentId, on: on)
+  }
+
+  /// Summarizes how many of `setUpAgentIds` currently have Kettu tools enabled.
+  /// Entries in `mcp.kettu.off` for agents not in `setUpAgentIds` are ignored.
+  public func kettuToolsSummary(for setUpAgentIds: [String]) -> KettuToolsSummary {
+    guard !setUpAgentIds.isEmpty else { return .noAgents }
+    let off = Set(mcp.kettu.off)
+    let onCount = setUpAgentIds.count { !off.contains($0) }
+    if onCount == 0 { return .allOff }
+    if onCount == setUpAgentIds.count { return .allOn }
+    return .partial(on: onCount, total: setUpAgentIds.count)
+  }
 
   /// Effective host computer use settings, defaulting to off when absent from older or headless hosts.
   public var effectiveComputerUse: ComputerUse { computerUse ?? .default }
@@ -467,11 +705,12 @@ public struct HostSettings: Codable, Hashable, Sendable {
   }
 
   /// Match startModeView and isStartMode: a session mode is not always a valid default.
-  public func startModeChoices(_ entry: AgentOptions) -> [ConfigOption.Choice] {
+  public func startModeChoices(_ entry: AgentOptions, hostVersion: String? = nil) -> [ConfigOption.Choice] {
     guard let choices = entry.config.first(where: { $0.category == .mode && $0.isSelect })?.choices else { return [] }
     let harness = entry.agentId.prefix { $0 != "~" }
     switch harness {
     case "qoder", "qoder-cn":
+      guard !ModelPickerNoModelsNotice.isKnownOlderThan(hostVersion, "0.2.18") else { return [] }
       return choices.filter { ["default", "acceptEdits", "auto", "yolo"].contains($0.value) }
     case "pi" where agents["pi"]?.permissionModes == true,
       "claude-code", "codex", "deepseek", "antigravity", "grok", "omp":
@@ -547,15 +786,19 @@ extension HostSettings.LightModel: Codable {
 }
 
 extension HostSettings.Proxy: Codable {
-  private enum Keys: String, CodingKey { case mode, url, noProxy }
+  private enum Keys: String, CodingKey { case mode, url, noProxy, applyToBrowser }
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: Keys.self)
-    if try container.decode(String.self, forKey: .mode) == "custom" {
+    switch try container.decode(String.self, forKey: .mode) {
+    case "off":
+      self = .off
+    case "custom":
       self = .custom(
         url: try container.decode(String.self, forKey: .url),
-        noProxy: try container.decodeIfPresent(String.self, forKey: .noProxy) ?? "")
-    } else {
+        noProxy: try container.decodeIfPresent(String.self, forKey: .noProxy) ?? "",
+        applyToBrowser: (try? container.decodeIfPresent(Bool.self, forKey: .applyToBrowser)) ?? false)
+    default:
       self = .environment
     }
   }
@@ -564,10 +807,12 @@ extension HostSettings.Proxy: Codable {
     var container = encoder.container(keyedBy: Keys.self)
     switch self {
     case .environment: try container.encode("environment", forKey: .mode)
-    case .custom(let url, let noProxy):
+    case .off: try container.encode("off", forKey: .mode)
+    case .custom(let url, let noProxy, let applyToBrowser):
       try container.encode("custom", forKey: .mode)
       try container.encode(url, forKey: .url)
       try container.encode(noProxy, forKey: .noProxy)
+      if applyToBrowser { try container.encode(true, forKey: .applyToBrowser) }
     }
   }
 }
@@ -626,22 +871,52 @@ public struct HostSettingsPatch: Hashable, Sendable {
   public func lightModel(_ model: HostSettings.LightModel) -> Self {
     setting("general", ["lightModel": (try? JSONValue(encoding: model)) ?? .null])
   }
-  /// The default agent for new sessions; nil asks each time.
-  public func defaultAgent(_ agentId: String?) -> Self {
-    setting("general", ["defaultAgent": agentId.map(JSONValue.string) ?? .null])
+  /// The default agent for new sessions; nil with `unset` sets `defaultAgentUnset` (`"last"` or `"ask"`).
+  public func defaultAgent(_ agentId: String?, unset: String? = nil) -> Self {
+    var fields: JSONObject = ["defaultAgent": agentId.map(JSONValue.string) ?? .null]
+    if let unset { fields["defaultAgentUnset"] = .string(unset) }
+    return setting("general", fields)
   }
   /// Whether Kettu's own install of the harness updates by itself; from 0.1.9.
   public func autoUpdate(_ harnessId: String, _ on: Bool) -> Self {
-    setting("agents", [harnessId: ["autoUpdate": .bool(on)]])
+    let current = json["agents"]?[harnessId]?.objectValue ?? [:]
+    return setting("agents", [harnessId: .object(current.merging(changes: ["autoUpdate": .bool(on)]))])
   }
-  /// From 0.1.4.
+  /// Post-turn auto-compaction threshold for Kettu-driven harnesses (such as Antigravity); from 0.1.109.
+  /// `nil` restores the default (85%).
+  public func autoCompactThreshold(
+    _ harnessId: String, _ value: HostSettings.Harness.AutoCompactThreshold?
+  ) -> Self {
+    let encoded: JSONValue =
+      switch value {
+      case .off: .bool(false)
+      case .percent(let percent): .int(percent)
+      case nil: .null
+      }
+    let current = json["agents"]?[harnessId]?.objectValue ?? [:]
+    return setting("agents", [harnessId: .object(current.merging(changes: ["autoCompactThreshold": encoded]))])
+  }
+  /// From 0.1.4; idle compaction fields are included only when non-nil so older hosts never reject them.
   public func idleSessions(_ idle: HostSettings.IdleSessions) -> Self {
-    setting(
-      "idleSessions",
-      [
-        "release": .string(idle.release), "outOfView": .int(idle.outOfView), "inView": .int(idle.inView),
-        "limit": idle.limit.map(JSONValue.int) ?? .null,
-      ])
+    var fields: JSONObject = [
+      "release": .string(idle.release), "outOfView": .int(idle.outOfView), "inView": .int(idle.inView),
+      "limit": idle.limit.map(JSONValue.int) ?? .null,
+    ]
+    if let compact = idle.compact { fields["compact"] = .bool(compact) }
+    if let compactMinPercent = idle.compactMinPercent { fields["compactMinPercent"] = .int(compactMinPercent) }
+    if let compactLeadMinutes = idle.compactLeadMinutes { fields["compactLeadMinutes"] = .int(compactLeadMinutes) }
+    if let compactShortCache = idle.compactShortCache { fields["compactShortCache"] = .bool(compactShortCache) }
+    return setting("idleSessions", fields)
+  }
+  public func idleCompact(_ on: Bool) -> Self { setting("idleSessions", ["compact": .bool(on)]) }
+  public func idleCompactMinPercent(_ percent: Int) -> Self {
+    setting("idleSessions", ["compactMinPercent": .int(percent)])
+  }
+  public func idleCompactLeadMinutes(_ minutes: Int) -> Self {
+    setting("idleSessions", ["compactLeadMinutes": .int(minutes)])
+  }
+  public func idleCompactShortCache(_ on: Bool) -> Self {
+    setting("idleSessions", ["compactShortCache": .bool(on)])
   }
   /// One of `HostSettings.Workflow.workingStepLimits`.
   public func maxWorkingSteps(_ count: Int) -> Self { setting("workflow", ["maxWorkingSteps": .int(count)]) }
@@ -682,11 +957,21 @@ public struct HostSettingsPatch: Hashable, Sendable {
     setting("startModes", [agentId: mode.map(JSONValue.string) ?? .null])
   }
 
+  /// Sets or clears one agent's `atLimit` rule; sends only that agent's entry, never the whole map.
+  public func atLimit(_ agentId: String, _ rule: AtLimitRule?) -> Self {
+    setting("atLimit", [agentId: rule?.json ?? .null])
+  }
+
   public func proxy(_ proxy: HostSettings.Proxy) -> Self {
     switch proxy {
-    case .environment: replacing("proxy", ["mode": "environment"])
-    case .custom(let url, let noProxy):
-      replacing("proxy", ["mode": "custom", "url": .string(url), "noProxy": .string(noProxy)])
+    case .environment:
+      return replacing("proxy", ["mode": "environment"])
+    case .off:
+      return replacing("proxy", ["mode": "off"])
+    case .custom(let url, let noProxy, let applyToBrowser):
+      var fields: JSONObject = ["mode": "custom", "url": .string(url), "noProxy": .string(noProxy)]
+      if applyToBrowser { fields["applyToBrowser"] = .bool(true) }
+      return replacing("proxy", .object(fields))
     }
   }
 
@@ -1379,6 +1664,8 @@ public struct HostDetails: Codable, Hashable, Sendable {
   public var updates: Bool
   /// 支持完整的远程更新生命周期状态与时机确认协议（`updates.confirm`）；旧版主机缺省。
   public var remoteUpdateFlow: Bool?
+  /// Only an explicit true permits `updates.downloadOnly`; older hosts omit it and `updates.download` may install.
+  public var remoteDownloadOnly: Bool?
   /// Turning remote access off, which the desktop app allows and the daemon does not.
   public var remoteSwitch: Bool
   /// Resetting remote access to a new identity.
@@ -1415,6 +1702,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
 
   public init(
     name: String, version: String, system: String, sharing: Bool, updates: Bool, remoteUpdateFlow: Bool? = nil,
+    remoteDownloadOnly: Bool? = nil,
     remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil,
     multiRelay: Bool? = nil, relayMeasure: Bool? = nil, drives: Bool? = nil, computerUse: Bool? = nil,
     logsPath: String? = nil, diagnostics: Bool? = nil, remoteDataControl: Bool? = nil,
@@ -1426,6 +1714,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.sharing = sharing
     self.updates = updates
     self.remoteUpdateFlow = remoteUpdateFlow
+    self.remoteDownloadOnly = remoteDownloadOnly
     self.remoteSwitch = remoteSwitch
     self.remoteReset = remoteReset
     self.ownRelay = ownRelay
@@ -1444,7 +1733,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case name, version, system, sharing, updates, remoteUpdateFlow, remoteSwitch, remoteReset
+    case name, version, system, sharing, updates, remoteUpdateFlow, remoteDownloadOnly, remoteSwitch, remoteReset
     case ownRelay, dualRelay, multiRelay, relayMeasure, drives, computerUse, logsPath, diagnostics
     case remoteDataControl, configSync, sshVault, storage, sessionImportV2
   }
@@ -1457,6 +1746,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
     sharing = try c.decodeIfPresent(Bool.self, forKey: .sharing) ?? false
     updates = try c.decodeIfPresent(Bool.self, forKey: .updates) ?? false
     remoteUpdateFlow = try c.decodeIfPresent(Bool.self, forKey: .remoteUpdateFlow)
+    remoteDownloadOnly = try c.decodeIfPresent(Bool.self, forKey: .remoteDownloadOnly)
     remoteSwitch = try c.decodeIfPresent(Bool.self, forKey: .remoteSwitch) ?? false
     remoteReset = try c.decodeIfPresent(Bool.self, forKey: .remoteReset) ?? false
     ownRelay = try c.decodeIfPresent(Bool.self, forKey: .ownRelay)

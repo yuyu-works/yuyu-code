@@ -37,7 +37,7 @@ internal fun EnterCard(app: AppModel, view: TeamView, now: Long, modifier: Modif
     LaunchedEffect(withdrawing) {
         if (withdrawing == null || withdrawing is TeamProgress.Running) return@LaunchedEffect
         val trouble = (withdrawing as? TeamProgress.Stuck)?.trouble
-        if (trouble != null && trouble != TeamTrouble.GONE) app.showToast(troubleText(trouble))
+        if (trouble != null && trouble != TeamTrouble.GONE) app.showToast(troubleText(trouble, app.state.value.activeInstance.isOfficial))
         withdrawal?.let(app.teams.work::end)
         withdrawal = null
     }
@@ -147,14 +147,14 @@ private fun EndedCard(app: AppModel, view: TeamView, last: EndedRequest, modifie
     TeamBanner(
         icon = if (isAlarming) YuyuIcon.Alert else YuyuIcon.Phone,
         title = last.titleText,
-        text = last.explanation,
+        text = last.explanation(app.state.value.activeInstance.isOfficial),
         modifier = modifier,
         isAlarming = isAlarming,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val before = last.before
             val now = last.now
-            if (before != null && now != null) ChangedFacts(before, now)
+            if (!app.state.value.activeInstance.isOfficial && before != null && now != null) ChangedFacts(before, now)
             CardButton("Request again", if (isAlarming) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary) {
                 app.teams.enterAnew(view.id)
             }

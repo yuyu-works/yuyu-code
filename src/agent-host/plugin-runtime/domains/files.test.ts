@@ -602,6 +602,76 @@ describe('what stays closed', () => {
     expect(await readFile(path.join(project, 'notes', 'b', 'c.txt'), 'utf8')).toBe('fine')
   })
 
+  it('skips only storage.json in a skill tree copy and leaves the file closed', async () => {
+    const { anywhere, home, project, parts } = await withKeys()
+    const logs: string[] = []
+    parts.log = (_level, message) => logs.push(message)
+    const from = { path: path.join(home, '.claude', 'skills') }
+    const sample = path.join(from.path, 'pdf', 'storage.json')
+    await writeFile(sample, '{}')
+    await mkdir(path.join(from.path, 'notes'))
+    await writeFile(path.join(from.path, 'notes', 'SKILL.md'), 'Notes')
+    await expect(anywhere('files.read', { path: sample })).rejects.toThrow(/not open/)
+    await expect(
+      anywhere('files.copy', { from: { path: sample }, to: app('sample') }),
+    ).rejects.toThrow(/not open/)
+    await expect(anywhere('files.move', { from, to: app('move') })).rejects.toThrow(/not open/)
+    await expect(anywhere('files.delete', from)).rejects.toThrow(/not open/)
+    await anywhere('files.copy', { from, to: app('copy') })
+    expect(await readdir(path.join(project, 'copy', 'pdf'))).toEqual(['config.json'])
+    expect(await readFile(path.join(project, 'copy', 'notes', 'SKILL.md'), 'utf8')).toBe('Notes')
+    expect(await readFile(sample, 'utf8')).toBe('{}')
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toMatch(/skipped.*pdf\/storage\.json/i)
+    expect(logs[0]).not.toContain(home)
+    const pdf = { path: path.join(from.path, 'pdf') }
+    await anywhere('files.copy', { from: pdf, to: app('pdf') })
+    expect(await readdir(path.join(project, 'pdf'))).toEqual(['config.json'])
+
+    const to = { path: path.join(home, 'moved-codex', 'skills') }
+    await anywhere('files.copy', { from, to })
+    expect(await readdir(path.join(to.path, 'pdf'))).toEqual(['config.json'])
+
+    const login = path.join(home, 'moved-codex', 'storage.json')
+    await writeFile(login, '{}')
+    await expect(anywhere('files.read', { path: login })).rejects.toThrow(/not open/)
+    for (const name of ['auth.json', 'storage.json.bak']) {
+      const other = path.join(pdf.path, name)
+      await writeFile(other, '{}')
+      await expect(anywhere('files.copy', { from, to: app('bad') })).rejects.toThrow(/not open/)
+      expect(await exists(path.join(project, 'bad'))).toBe(false)
+      await rm(other)
+    }
+  })
+
+  it('refuses storage.json in a different skill even alongside the PDF sample', async () => {
+    const { anywhere, home, project } = await withKeys()
+    const from = { path: path.join(home, '.claude', 'skills') }
+    await writeFile(path.join(from.path, 'pdf', 'storage.json'), '{}')
+    await mkdir(path.join(from.path, 'notes'))
+    await writeFile(path.join(from.path, 'notes', 'storage.json'), '{}')
+    await expect(anywhere('files.copy', { from, to: app('copy') })).rejects.toThrow(/not open/)
+    expect(await exists(path.join(project, 'copy'))).toBe(false)
+  })
+
+  it.skipIf(windows)('keeps linked storage.json files closed in a skill tree copy', async () => {
+    const { anywhere, home, project } = await withKeys()
+    const from = { path: path.join(home, '.claude', 'skills') }
+    const sample = path.join(from.path, 'pdf', 'storage.json')
+    const login = path.join(home, 'moved-codex', 'auth.json')
+    for (const make of [link, symlink]) {
+      await make(login, sample)
+      await expect(anywhere('files.copy', { from, to: app('copy') })).rejects.toThrow(/not open/)
+      expect(await exists(path.join(project, 'copy'))).toBe(false)
+      await rm(sample)
+    }
+    await writeFile(sample, '{}')
+    await symlink(path.join(home, '.claude'), path.join(home, 'alias'))
+    const alias = { path: path.join(home, 'alias', 'skills') }
+    const copy = anywhere('files.copy', { from: alias, to: app('copy') })
+    await expect(copy).rejects.toThrow(/not open/)
+  })
+
   it('takes no change to what starts programs by itself', async () => {
     const { anywhere, home, project, trashed } = await setup()
     await writeFile(path.join(home, '.zshrc'), 'fine')

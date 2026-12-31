@@ -19,7 +19,7 @@ import {
   type DiscoverSources,
 } from './discover-model'
 import { useHereKeys, type HereKeys } from './here-keys'
-import { buildHomeModel, PACKS_SCOPE, RECENT_SCOPE, type HomeModel } from './kind-model'
+import { buildHomeModel, homeFace, PACKS_SCOPE, RECENT_SCOPE, type HomeModel } from './kind-model'
 import { CatalogOffCard } from './catalog-off-card'
 import { CardBones, CardGrid } from './market-cards'
 import { EntryCard } from './market-entries'
@@ -171,7 +171,7 @@ function KindArt({
   }
   if (kind === 'workflow') return <FlowArt item={art.workflow} here={here} />
   const { dark, light, pack } = art.themes
-  const face = pack?.avatarPack?.sample[0]
+  const face = homeFace(pack)
   return (
     <Art>
       {dark && (
@@ -180,6 +180,7 @@ function KindArt({
           here={here}
           tab={kind}
           index={0}
+          above
           className="mkt-art-item--w mkt-art-item--back"
         >
           <ThemeWindow colors={dark.theme?.preview.dark} mode="dark" />
@@ -191,6 +192,7 @@ function KindArt({
           here={here}
           tab={kind}
           index={1}
+          above
           className="mkt-art-item--w"
         >
           <ThemeWindow colors={light.theme?.preview.light} mode="light" />
@@ -264,6 +266,7 @@ function ArtItem({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
+  const desc = entryDescription(entry, i18n.language)
   return (
     <Tooltip>
       <TooltipTrigger
@@ -285,12 +288,12 @@ function ArtItem({
       >
         {children}
       </TooltipTrigger>
-      <TooltipContent side={above ? 'top' : 'bottom'} className="mkt-told">
+      <TooltipContent side={above ? 'top' : 'bottom'} sideOffset={8} className="mkt-told">
         <b>
           {entry.title}
           {here.has(entry) && <small>{t('market.is.installed')}</small>}
         </b>
-        <span>{entryDescription(entry, i18n.language)}</span>
+        {desc && <span>{desc}</span>}
       </TooltipContent>
     </Tooltip>
   )

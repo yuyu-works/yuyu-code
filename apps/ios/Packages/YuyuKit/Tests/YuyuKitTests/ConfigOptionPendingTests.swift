@@ -6,11 +6,23 @@ import Testing
 
 private final class ModeConfigRecordingChannel: HostChannel {
   private let asked = Mutex<[(String, JSONValue)]>([])
+  private let nextError = Mutex<(any Error)?>(nil)
 
   var requests: [(method: String, params: JSONValue)] { asked.withLock { $0 } }
 
+  func failNext(_ error: any Error) {
+    nextError.withLock { $0 = error }
+  }
+
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     asked.withLock { $0.append((method, params)) }
+    if let error = nextError.withLock({ err -> (any Error)? in
+      let current = err
+      err = nil
+      return current
+    }) {
+      throw error
+    }
     return .null
   }
 
@@ -300,5 +312,306 @@ private func modeOptionJSON(value: String = "default", pending: JSONValue? = nil
     let shownOther = [waitingFull].showing(picks: ["mode": .string("auto")], levels: [:])
     #expect(shownOther[0].value == .string("auto"))
     #expect(shownOther[0].pending == nil)
+  }
+
+  @Test func showingPendingModelSwapsOnlyNonBooleanModelAndPreservesOthers() throws {
+    let choices = [
+      ConfigOption.Choice(value: "claude-sonnet-4-6", name: "Sonnet 4.6"),
+      ConfigOption.Choice(value: "claude-opus-4-6", name: "Opus 4.6"),
+    ]
+    let effort = ConfigOption(
+      id: "thought_level",
+      name: "Reasoning",
+      description: nil,
+      category: .thoughtLevel,
+      type: "select",
+      value: .string("high"),
+      choices: [
+        ConfigOption.Choice(value: "low", name: "Low"),
+        ConfigOption.Choice(value: "high", name: "High"),
+      ],
+      idleOnly: nil
+    )
+    let pendingMode = ConfigOption(
+      id: "mode",
+      name: "Permission mode",
+      description: nil,
+      category: .mode,
+      type: "select",
+      value: .string("default"),
+      choices: [
+        ConfigOption.Choice(value: "default", name: "Ask"),
+        ConfigOption.Choice(value: "auto", name: "Auto"),
+      ],
+      idleOnly: nil,
+      defaultValue: nil,
+      pending: ConfigOption.Pending(value: "auto", wait: .turn)
+    )
+    let idleModel = ConfigOption(
+      id: "model",
+      name: "Model",
+      description: nil,
+      category: .model,
+      type: "select",
+      value: .string("claude-sonnet-4-6"),
+      choices: choices,
+      idleOnly: nil
+    )
+
+    // Without pending model, returns equal options untouched.
+    let noPending = [idleModel, effort, pendingMode]
+    #expect(noPending.showingPendingModel() == noPending)
+
+    // Model select with pending swaps value to pending.value, keeps pending, leaves other options untouched.
+    let pendingModel = ConfigOption(
+      id: "model",
+      name: "Model",
+      description: nil,
+      category: .model,
+      type: "select",
+      value: .string("claude-sonnet-4-6"),
+      choices: choices,
+      idleOnly: nil,
+      defaultValue: nil,
+      pending: ConfigOption.Pending(value: "claude-opus-4-6", wait: .turn)
+    )
+    let shown = [pendingModel, effort, pendingMode].showingPendingModel()
+    #expect(shown[0].value == .string("claude-opus-4-6"))
+    #expect(shown[0].valueName == "Opus 4.6")
+    #expect(shown[0].pending == ConfigOption.Pending(value: "claude-opus-4-6", wait: .turn))
+    #expect(shown[1] == effort)
+    #expect(shown[2] == pendingMode)
+    #expect(shown[2].value == .string("default"))
+
+    // Pending value outside choices is still surfaced so the UI never flashes back to the running model.
+    let unlisted = ConfigOption(
+      id: "model",
+      name: "Model",
+      description: nil,
+      category: .model,
+      type: "select",
+      value: .string("claude-sonnet-4-6"),
+      choices: choices,
+      idleOnly: nil,
+      defaultValue: nil,
+      pending: ConfigOption.Pending(value: "claude-opus-next", wait: .turn)
+    )
+    let shownUnlisted = [unlisted].showingPendingModel()
+    #expect(shownUnlisted[0].value == .string("claude-opus-next"))
+    #expect(shownUnlisted[0].pending == unlisted.pending)
+
+    // Boolean option in the model category is ignored.
+    let boolModel = ConfigOption(
+      id: "model-flag",
+      name: "Model flag",
+      description: nil,
+      category: .model,
+      type: "boolean",
+      value: .bool(true),
+      choices: nil,
+      idleOnly: nil,
+      defaultValue: nil,
+      pending: ConfigOption.Pending(value: "false", wait: .turn)
+    )
+    #expect([boolModel].showingPendingModel() == [boolModel])
+
+    // Permission mode with pending is ignored.
+    #expect([pendingMode].showingPendingModel() == [pendingMode])
+  }
+
+  @Test func pendingModelSwitchLifecycleKeepsComposerOnPendingAndLimitsOnRunning() async throws {
+    let channel = ModeConfigRecordingChannel()
+    let client = HostClient(channel: channel)
+
+    func modelOptionJSON(value: String, pending: JSONValue? = nil) -> JSONObject {
+      var obj: JSONObject = [
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "value": .string(value),
+        "choices": .array([
+          .object(["value": "claude-sonnet-4-6", "name": "Sonnet 4.6"]),
+          .object(["value": "claude-opus-4-6", "name": "Opus 4.6"]),
+        ]),
+      ]
+      if let pending { obj["pending"] = pending }
+      return obj
+    }
+
+    func effortOptionJSON(value: String) -> JSONObject {
+      [
+        "id": "thought_level",
+        "name": "Reasoning",
+        "category": "thought_level",
+        "type": "select",
+        "value": .string(value),
+        "choices": .array([
+          .object(["value": "medium", "name": "Medium"]),
+          .object(["value": "high", "name": "High"]),
+        ]),
+      ]
+    }
+
+    var session = baseSessionJSON
+    session["agentId"] = "claude-code"
+    session["config"] = .array([
+      .object(modelOptionJSON(value: "claude-sonnet-4-6")),
+      .object(effortOptionJSON(value: "medium")),
+    ])
+    var thread = try ThreadState(
+      snapshot: SessionSnapshot(session: session, entries: [], seq: 1, older: nil, plan: nil))
+
+    // 1. User picks Opus while running -> host confirms pending Opus + new effort High.
+    try await client.setConfigOption("s-agy", optionId: "model", value: .string("claude-opus-4-6"))
+    #expect(channel.requests.count == 1)
+
+    try thread.apply([
+      .sessionUpdate([
+        "config": .array([
+          .object(
+            modelOptionJSON(
+              value: "claude-sonnet-4-6",
+              pending: .object(["value": "claude-opus-4-6", "wait": "turn"])
+            )),
+          .object(effortOptionJSON(value: "high")),
+        ])
+      ])
+    ])
+
+    let composerOptions = thread.session.config.showingPendingModel()
+    #expect(composerOptions[0].stringValue == "claude-opus-4-6")
+    #expect(composerOptions[0].valueName == "Opus 4.6")
+    #expect(composerOptions[0].pending == ConfigOption.Pending(value: "claude-opus-4-6", wait: .turn))
+    #expect(composerOptions[1].stringValue == "high")
+
+    // Raw session config stays on running Sonnet, so plan limits and limit-reached cards keep reading Sonnet.
+    let runningModel = try #require(thread.session.config.first { $0.category == .model })
+    #expect(runningModel.stringValue == "claude-sonnet-4-6")
+    let limits = [
+      PlanLimit(
+        window: "sonnet", label: "Sonnet", usedPercent: 100, resetsAt: 9_000_000, state: .reached,
+        observedAt: 1_000, models: ["claude-sonnet-4-6"]),
+      PlanLimit(
+        window: "opus", label: "Opus", usedPercent: 10, resetsAt: 9_000_000, state: .ok,
+        observedAt: 1_000, models: ["claude-opus-4-6"]),
+    ]
+    #expect(limits.holding(runningModel).map(\.window) == ["sonnet"])
+    let notice = SessionLimitNotice.resolve(
+      status: .ready, origin: .user, model: runningModel, limits: limits, lastTurn: nil,
+      accountLabel: nil, agentName: "Claude Code", now: 2_000)
+    #expect(notice?.window == "sonnet")
+
+    // Picking the pending model matchesPending (deduplicated); picking back to running cancels it.
+    #expect(runningModel.matchesPending(.string("claude-opus-4-6")))
+    #expect(!runningModel.matchesPending(.string("claude-sonnet-4-6")))
+    let optimisticCancel = runningModel.applyingOptimisticPick(.string("claude-sonnet-4-6"))
+    #expect(optimisticCancel.stringValue == "claude-sonnet-4-6")
+    #expect(optimisticCancel.pending == nil)
+    #expect([optimisticCancel].showingPendingModel()[0].stringValue == "claude-sonnet-4-6")
+
+    let cancelVal = try #require(runningModel.cancelPendingValue)
+    try await client.setConfigOption("s-agy", optionId: "model", value: cancelVal)
+    #expect(channel.requests.count == 2)
+    #expect(channel.requests[1].params["value"] == .string("claude-sonnet-4-6"))
+
+    // 2. Turn ends and host settles pending -> value becomes Opus, pending clears -> never flashes back.
+    try thread.apply([
+      .sessionUpdate([
+        "config": .array([
+          .object(modelOptionJSON(value: "claude-opus-4-6")),
+          .object(effortOptionJSON(value: "high")),
+        ])
+      ])
+    ])
+    let settledComposer = thread.session.config.showingPendingModel()
+    #expect(settledComposer[0].stringValue == "claude-opus-4-6")
+    #expect(settledComposer[0].pending == nil)
+
+    // 3. Host rejects a switch -> error surfaces reason and options remain on the host's model.
+    channel.failNext(HostRequestError(code: "busy", message: "Model switch denied"))
+    var rejectedMessage: String?
+    do {
+      try await client.setConfigOption("s-agy", optionId: "model", value: .string("claude-sonnet-4-6"))
+    } catch let error as HostRequestError {
+      rejectedMessage = error.message
+    }
+    #expect(rejectedMessage == "Model switch denied")
+    #expect(thread.session.config.showingPendingModel()[0].stringValue == "claude-opus-4-6")
+    #expect(thread.session.config.showingPendingModel()[0].pending == nil)
+  }
+
+  @Test func agentPanelOnlyDismissesCheckedModelRepickWhenPendingSwitchExists() throws {
+    let choices = [
+      ConfigOption.Choice(value: "claude-sonnet-4-6", name: "Sonnet 4.6"),
+      ConfigOption.Choice(value: "claude-opus-4-6", name: "Opus 4.6"),
+    ]
+    let idleModel = ConfigOption(
+      id: "model",
+      name: "Model",
+      description: nil,
+      category: .model,
+      type: "select",
+      value: .string("claude-sonnet-4-6"),
+      choices: choices,
+      idleOnly: nil
+    )
+    let pendingModel = ConfigOption(
+      id: "model",
+      name: "Model",
+      description: nil,
+      category: .model,
+      type: "select",
+      value: .string("claude-sonnet-4-6"),
+      choices: choices,
+      idleOnly: nil,
+      defaultValue: nil,
+      pending: ConfigOption.Pending(value: "claude-opus-4-6", wait: .turn)
+    )
+    let shownPendingModel = try #require([pendingModel].showingPendingModel().first)
+
+    // Without a pending switch (New Session / idle / provider session), tapping the checked row still fires pick.
+    #expect(
+      !AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "claude-code",
+        activeAgentId: "claude-code",
+        entryId: "claude-sonnet-4-6",
+        chosenId: "claude-sonnet-4-6",
+        modelOption: idleModel
+      ))
+    #expect(
+      !AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "claude-code",
+        activeAgentId: "claude-code",
+        entryId: "claude-sonnet-4-6",
+        chosenId: "claude-sonnet-4-6",
+        modelOption: nil
+      ))
+
+    // With a pending switch, tapping the checked pending model only dismisses; tapping another model or agent still fires pick.
+    #expect(
+      AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "claude-code",
+        activeAgentId: "claude-code",
+        entryId: "claude-opus-4-6",
+        chosenId: "claude-opus-4-6",
+        modelOption: shownPendingModel
+      ))
+    #expect(
+      !AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "claude-code",
+        activeAgentId: "claude-code",
+        entryId: "claude-sonnet-4-6",
+        chosenId: "claude-opus-4-6",
+        modelOption: shownPendingModel
+      ))
+    #expect(
+      !AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "codex",
+        activeAgentId: "claude-code",
+        entryId: "claude-opus-4-6",
+        chosenId: "claude-opus-4-6",
+        modelOption: shownPendingModel
+      ))
   }
 }

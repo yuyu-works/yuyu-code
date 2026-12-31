@@ -2,8 +2,13 @@
 // Supports blank start, example template prefill, or duplicating an existing routine.
 
 import {
-  scheduleProblem,
+  buildDuplicateRoutineDraft,
+  previewSchedule,
+  resolveNewRoutineSubmitDraft,
+  routineZone,
+  scheduleTimeZoneOf,
   STANDARD_PERMISSION_SCOPE,
+  withScheduleTimeZone,
 } from '@yuyu/kit';
 import type {
   HostSummary,
@@ -23,6 +28,7 @@ import { RoutineScopeRows, RoutineTimeLimitRow, RoutineWhereRows } from '../comp
 import type { RoutineWhereSelection } from '../components/RoutineForm';
 import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
+import { zoneOffset } from '../yuyu/parity/YuyuRoutineTimeSheet';
 
 @Component
 export struct NewRoutinePage {
@@ -51,6 +57,10 @@ export struct NewRoutinePage {
   @State timeLimitMinutes: number = 60;
   @State saving: boolean = false;
   @State errorText: string = '';
+  @State agentChanged: boolean = false;
+  private copiedDraft?: RoutineDraft;
+  private copiedHostId?: string;
+  private scopeChanged: boolean = false;
 
   aboutToAppear(): void {
     const online = this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
@@ -66,14 +76,17 @@ export struct NewRoutinePage {
 
     if (this.duplicateFrom !== undefined) {
       const src = this.duplicateFrom;
-      this.name = this.lang === 'zh-CN' ? `${src.name} 副本` : `${src.name} copy`;
-      this.prompt = src.prompt;
-      this.projectPath = src.projectPath ?? null;
-      this.agentId = src.agentId.length > 0 ? src.agentId : defaultAgent;
-      this.options = src.options.slice();
-      this.schedule = src.trigger.schedule;
-      this.scope = { level: src.scope.level, web: src.scope.web };
-      this.timeLimitMinutes = src.timeLimitMinutes;
+      const copyDraft = buildDuplicateRoutineDraft(src, this.lang === 'zh-CN' ? '副本' : 'copy');
+      this.copiedDraft = copyDraft;
+      this.copiedHostId = src.hostId;
+      this.name = copyDraft.name;
+      this.prompt = copyDraft.prompt;
+      this.projectPath = copyDraft.projectPath;
+      this.agentId = copyDraft.agentId.length > 0 ? copyDraft.agentId : defaultAgent;
+      this.options = copyDraft.options.slice();
+      this.schedule = copyDraft.schedule;
+      this.scope = { level: copyDraft.scope.level, web: copyDraft.scope.web };
+      this.timeLimitMinutes = copyDraft.timeLimitMinutes;
     } else if (this.template !== undefined) {
       this.name = this.template.name;
       this.prompt = this.template.prompt;
@@ -85,11 +98,25 @@ export struct NewRoutinePage {
     }
   }
 
+  private followingBotName(): string {
+    const draft = this.copiedDraft;
+    if (!draft?.botId || draft.inheritBotAgent !== true || this.agentChanged || this.hostId !== this.copiedHostId) {
+      return '';
+    }
+    return this.store.botById(this.hostId, draft.botId)?.name.trim() || 'Bot';
+  }
+
+  /** The clock the routine will run by: a copy keeps the zone it was given, others go by the computer. */
+  private zone(): string {
+    const own = this.copiedDraft === undefined ? undefined : scheduleTimeZoneOf(this.copiedDraft.schedule);
+    return routineZone(withScheduleTimeZone(this.schedule, own), this.store.routineZoneByHost[this.hostId]);
+  }
+
   private canSubmit(): boolean {
     if (this.saving) return false;
     if (this.hostId.length === 0 || !this.store.isHostConnected(this.hostId)) return false;
     if (this.prompt.trim().length === 0) return false;
-    if (scheduleProblem(this.schedule, Date.now()) !== undefined) return false;
+    if (previewSchedule(this.schedule, Date.now(), zoneOffset(this.zone())).problem !== undefined) return false;
     return true;
   }
 
@@ -98,16 +125,21 @@ export struct NewRoutinePage {
     this.saving = true;
     this.errorText = '';
     try {
-      const draft: RoutineDraft = {
-        name: this.name.trim(),
-        prompt: this.prompt.trim(),
-        agentId: this.agentId,
-        projectPath: this.projectPath,
-        options: this.options,
-        schedule: this.schedule,
-        scope: this.scope,
-        timeLimitMinutes: this.timeLimitMinutes,
-      };
+      const draft: RoutineDraft = resolveNewRoutineSubmitDraft(
+        this.copiedDraft,
+        this.copiedHostId,
+        this.hostId,
+        this.name,
+        this.prompt,
+        this.agentId,
+        this.projectPath,
+        this.options,
+        this.schedule,
+        this.scope,
+        this.timeLimitMinutes,
+        this.agentChanged,
+        this.scopeChanged,
+      );
       const created = await this.store.createRoutine(this.hostId, draft);
       this.onCreated(created);
     } catch (e) {
@@ -119,20 +151,24 @@ export struct NewRoutinePage {
   build() {
     Column() {
       // Header bar
-      Row({ space: 10 }) {
+      Row({ space: 6 }) {
         Text(routineCopy(this.lang).cancel)
           .fontSize(15)
           .fontColor(this.palette.ink2)
+          .constraintSize({ minWidth: 48, minHeight: 48 })
+          .padding({ left: 4, right: 4 })
+          .textAlign(TextAlign.Start)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.onClose());
-
-        Column().layoutWeight(1);
 
         Text(routineCopy(this.lang).newRoutineTitle)
           .fontSize(16.5)
           .fontWeight(600)
-          .fontColor(this.palette.ink);
-
-        Column().layoutWeight(1);
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1);
 
         Row({ space: 6 }) {
           if (this.saving) {
@@ -143,10 +179,16 @@ export struct NewRoutinePage {
             .fontWeight(600)
             .fontColor(this.canSubmit() ? this.palette.control : this.palette.disabled);
         }
+        .constraintSize({ minWidth: 48, minHeight: 48 })
+        .padding({ left: 4, right: 4 })
+        .justifyContent(FlexAlign.End)
+        .alignItems(VerticalAlign.Center)
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
         .onClick((): void => { void this.submit(); });
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.topInset + 10, bottom: 12 })
+      .padding({ left: 12, right: 12, top: this.topInset + 4, bottom: 4 })
       .backgroundColor(this.palette.app)
       .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
       .alignItems(VerticalAlign.Center);
@@ -216,6 +258,7 @@ export struct NewRoutinePage {
 
             ScheduleEditor({
               schedule: this.schedule,
+              zone: this.zone(),
               palette: this.palette,
               lang: this.lang,
               onChange: (next: RoutineSchedule): void => { this.schedule = next; },
@@ -239,9 +282,11 @@ export struct NewRoutinePage {
               projectPath: this.projectPath,
               agentId: this.agentId,
               options: this.options,
+              botName: this.followingBotName(),
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {
+                if (sel.runnerPicked) this.agentChanged = true;
                 this.hostId = sel.hostId;
                 this.projectPath = sel.projectPath;
                 this.agentId = sel.agentId;
@@ -264,7 +309,10 @@ export struct NewRoutinePage {
               scope: this.scope,
               palette: this.palette,
               lang: this.lang,
-              onChange: (nextScope: PermissionScope): void => { this.scope = nextScope; },
+              onChange: (nextScope: PermissionScope): void => {
+                this.scope = nextScope;
+                this.scopeChanged = true;
+              },
             });
           }
           .width('100%')
@@ -289,6 +337,8 @@ export struct NewRoutinePage {
           .alignItems(HorizontalAlign.Start);
         }
         .width('100%')
+        .width('100%')
+        .constraintSize({ maxWidth: 760 })
         .padding({ left: 16, right: 16, top: 14, bottom: this.bottomInset + 32 })
         .alignItems(HorizontalAlign.Start);
       }

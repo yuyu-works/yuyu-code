@@ -559,6 +559,78 @@ struct ShareLockTests {
     #expect(!FileManager.default.fileExists(atPath: original.path))
   }
 
+  @Test func newSessionReceiptsAndRestoresAreScopedToTheEditingWindow() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root, inbox: nil)
+    let first = SessionDraft(text: "one")
+    let second = SessionDraft(text: "two")
+    store.saveNewSession(first, on: "desk")
+    let revision = store.newSessionRevision
+    #expect(store.canReceiveNewSessionDraft(slot: 1))
+    store.saveNewSession(second, on: "desk", slot: 1)
+    let other = store.newSessionRevision(slot: 1)
+    #expect(await store.flushAndWait())
+    let reopened = DraftStore(folder: root, inbox: nil)
+    #expect(reopened.newSessionDraft()?.draft == first)
+    #expect(reopened.newSessionDraft(slot: 1)?.draft == second)
+    #expect(store.clearNewSession(ifUnchanged: revision))
+    #expect(await store.saveNewSessionAndFlush(second, on: "desk", ifUnchanged: other, slot: 1))
+    #expect(!store.clearNewSession(ifUnchanged: other, slot: 1))
+    #expect(store.newSessionDraft() == nil)
+    #expect(store.newSessionDraft(slot: 1)?.draft == second)
+    #expect(store.clearNewSession(ifUnchanged: store.newSessionRevision(slot: 1), slot: 1))
+    #expect(await store.flushAndWait())
+    #expect(reopened.newSessionDraft(slot: 1) == nil)
+  }
+
+  @Test func aNewSessionShareBelongsOnlyToItsOriginalWindowEvenBeforeTheReceipt() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root, inbox: nil)
+    let share = PendingShare(
+      destination: .newSession(hostId: "desk", projectPath: "/p", agentId: nil),
+      text: "one", files: [], accountId: "user")
+    store.saveNewSession(SessionDraft(text: share.text, appliedShares: [share.id]), on: "desk", slot: 1)
+    #expect(store.newSessionShareSlot(share) == 1)
+    #expect(await store.flushAndWait())
+    let reopened = DraftStore(folder: root, inbox: nil)
+    #expect(reopened.newSessionShareSlot(share) == 1)
+    reopened.saveNewSession(SessionDraft(text: "unrelated"), on: "other")
+    reopened.remove(host: "desk")
+    #expect(await reopened.flushAndWait())
+    #expect(reopened.newSessionDraft()?.draft.text == "unrelated")
+    let retained = try #require(reopened.newSessionDraft(slot: 1))
+    #expect(retained.hostId == nil)
+    #expect(retained.draft == SessionDraft(text: "one"))
+    #expect(reopened.newSessionShareSlot(share) == nil)
+  }
+
+  @Test func aFileOnlyShareReopensInItsOwnWindowAndLeavesTheOriginalDraftAlone() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root, inbox: nil)
+    let share = PendingShare(
+      destination: .newSession(hostId: "desk", projectPath: "/p", agentId: nil),
+      text: "", files: [.init(name: "note.txt", kind: .file)])
+    let item = SessionDraft.Item(
+      attachment: .init(id: "upload", type: "file", name: "note.txt"),
+      shareKey: PendingShare.shareKey(shareId: share.id, fileIndex: 0), shareDestination: share.destination)
+    store.saveNewSession(SessionDraft(text: "original"), on: "desk")
+    store.saveNewSession(SessionDraft(text: "", items: [item]), on: "desk", slot: 1)
+    #expect(store.newSessionShareSlot(share) == 1)
+    store.flushNow()
+    let original = root.appending(path: "new-session.json")
+    let bytes = try Data(contentsOf: original)
+    let reopened = DraftStore(folder: root, inbox: nil)
+    #expect(reopened.newSessionShareSlot(share) == 1)
+    #expect(reopened.newSessionDraft(slot: 1)?.draft.items == [item])
+    reopened.saveNewSession(SessionDraft(text: ""), on: nil, slot: 1)
+    reopened.flushNow()
+    #expect(try Data(contentsOf: original) == bytes)
+    #expect(reopened.newSessionShareSlot(share) == nil)
+  }
+
   @Test func aLateSuccessOnlyClearsTheSubmittedDraftRevision() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

@@ -6,7 +6,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from 'react'
-import { ArrowUpRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import { ArrowUpRight01Icon, Calendar03Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { enUS, zhCN } from 'react-day-picker/locale'
 import { useTranslation } from 'react-i18next'
 import type { AgentSubscription } from '@shared/agent-subscription'
@@ -109,7 +109,20 @@ export function SubscriptionErrors({ edit, disabled }: { edit: Edit; disabled: b
   )
 }
 
-function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edit: Edit }) {
+function DateCell({
+  plan,
+  today,
+  edit,
+  compact,
+  lastRead,
+}: {
+  plan: AccountPlan
+  today: string
+  edit: Edit
+  compact?: 'cards' | 'list'
+  lastRead?: string
+}) {
+  const { t: y } = useTranslation('yuyu')
   const { t } = useTranslation('usage')
   const name = useHostName()
   const { subscription, attention } = plan
@@ -130,6 +143,21 @@ function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edi
       {status ?? text}
     </small>
   )
+  if (compact && subscription?.stopped)
+    return (
+      <>
+        <b>{y('usagePage.stoppedOn', { date: monthDay(subscription.stopped.at) })}</b>
+        {status && line(null)}
+      </>
+    )
+  if (compact && attention === 'login')
+    return (
+      <b>
+        {lastRead
+          ? y(compact === 'list' ? 'usagePage.readShort' : 'usagePage.lastRead', { ago: lastRead })
+          : '—'}
+      </b>
+    )
   if (subscription?.stopped)
     return (
       <>
@@ -161,8 +189,8 @@ function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edi
   if (!date)
     return (
       <>
-        <b className="k-sub-fill">{t('subscription.fill')}</b>
-        {line(t('subscription.missing'))}
+        {edit.editable && <b className="k-sub-fill">{t('subscription.fill')}</b>}
+        {(!compact || status) && line(t('subscription.missing'))}
       </>
     )
   const count = Math.round((atNoon(date.day) - atNoon(today)) / 86_400_000)
@@ -174,6 +202,21 @@ function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edi
       : date.asOf
         ? t('subscription.asOf', { date: monthDay(atNoon(date.asOf)) })
         : null
+  if (compact) {
+    const shown = date.source === 'estimated' ? t('subscription.estimate', { date: day }) : day
+    return (
+      <>
+        <b title={source ?? undefined}>
+          {soon || !subscription.renews
+            ? t('limits.expiresOn', { date: shown })
+            : date.day < today
+              ? t('subscription.passed', { date: shown })
+              : y('usagePage.renewsOn', { date: shown })}
+        </b>
+        {line(!soon && count > 0 ? t('subscription.left', { count }) : null)}
+      </>
+    )
+  }
   const detail = soon
     ? date.source === 'estimated'
       ? t('subscription.estimate', { date: day })
@@ -338,6 +381,11 @@ export function SubscriptionControls({
   name,
   now,
   away,
+  direct,
+  cardView,
+  lastRead,
+  notice,
+  onSpend,
   onUsage,
   onSettings,
   onRecheck,
@@ -349,6 +397,11 @@ export function SubscriptionControls({
   name: string
   now: number
   away: boolean
+  direct?: boolean
+  cardView?: boolean
+  lastRead?: string
+  notice?: ReactNode
+  onSpend?: () => void
   onUsage?: () => void
   onSettings: () => void
   onRecheck?: () => void
@@ -379,23 +432,34 @@ export function SubscriptionControls({
   const today = localDay(now)
   const disabled = away || edit.busy || recheck === 'reading'
   const canEdit =
-    subscription && plan?.attention !== 'login' && canEditSubscription(plan.target.agent)
+    edit.editable &&
+    subscription &&
+    plan?.attention !== 'login' &&
+    canEditSubscription(plan.target.agent)
   const showDate = plan && (subscription || plan.attention)
   return (
     <Popover
       open={open}
-      onOpenChange={(value) => {
+      onOpenChange={(value, details) => {
         setOpen(value)
-        setEditing(false)
+        setEditing(Boolean(value && direct && canEdit && details.trigger?.id === dateId))
       }}
     >
-      {showDate ? (
-        <PopoverTrigger id={dateId} className="k-sub-date k-num">
-          <DateCell edit={edit} plan={plan} today={today} />
-        </PopoverTrigger>
-      ) : (
-        <span aria-hidden />
-      )}
+      {notice ??
+        (showDate ? (
+          <PopoverTrigger id={dateId} className="k-sub-date k-num">
+            {cardView && plan.attention !== 'login' && <Icon icon={Calendar03Icon} size={13} />}
+            <DateCell
+              edit={edit}
+              plan={plan}
+              today={today}
+              compact={direct ? (cardView ? 'cards' : 'list') : undefined}
+              lastRead={lastRead}
+            />
+          </PopoverTrigger>
+        ) : (
+          <span aria-hidden />
+        ))}
       <div className="k-sub-actions">
         {action ??
           (plan?.attention === 'login' ? (
@@ -442,7 +506,11 @@ export function SubscriptionControls({
               <>
                 <header>
                   <b>
-                    <SubscriptionDateText subscription={subscription} today={today} full />
+                    {!edit.editable && !subscription.date ? (
+                      t('subscription.unknown')
+                    ) : (
+                      <SubscriptionDateText subscription={subscription} today={today} full />
+                    )}
                   </b>
                   <p>
                     <SubscriptionSource subscription={subscription} />
@@ -502,6 +570,18 @@ export function SubscriptionControls({
                 )}
                 <hr />
               </>
+            )}
+            {onSpend && (
+              <button
+                type="button"
+                className="k-sub-item"
+                onClick={() => {
+                  setOpen(false)
+                  onSpend()
+                }}
+              >
+                {t('resets.use')}
+              </button>
             )}
             {onUsage && (
               <button

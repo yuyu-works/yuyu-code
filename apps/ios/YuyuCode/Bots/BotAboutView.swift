@@ -288,9 +288,15 @@ struct BotAboutView: View {
   }
 
   private func channelsValue(_ bot: BotView) -> String? {
-    if bot.isPrivate { return String(localized: "Off, private") }
-    let names = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
-      .map { $0.shownTitle(locale: WorkflowLocale.code) }
+    let active = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
+    if bot.isPrivate {
+      let names = active
+        .filter { $0.takesPrivateChats(for: bot.id) }
+        .map { $0.shownTitle(locale: WorkflowLocale.code) }
+      guard !names.isEmpty else { return String(localized: "Off, private") }
+      return "\(names.formatted(.list(type: .and, width: .narrow))) · \(String(localized: "only you"))"
+    }
+    let names = active.map { $0.shownTitle(locale: WorkflowLocale.code) }
     return names.isEmpty ? nil : names.formatted(.list(type: .and, width: .narrow))
   }
 

@@ -3,13 +3,16 @@
 // No token leaves this module except toward the server it was issued for, through the proxy.
 
 import { randomUUID } from 'node:crypto'
-import type {
-  ConnectStart,
-  MarketConnection,
-  MarketConnections,
-  MarketServer,
-  McpOAuth,
-  McpSpec,
+import {
+  EXA_KEYLESS_MCP_URL,
+  EXA_MCP_ID,
+  EXA_OAUTH_MCP_URL,
+  type ConnectStart,
+  type MarketConnection,
+  type MarketConnections,
+  type MarketServer,
+  type McpOAuth,
+  type McpSpec,
 } from '@shared/marketplace'
 import { hostFetch } from '../network'
 import { HostError } from '../errors'
@@ -245,7 +248,15 @@ export class MarketConnectionsService {
         if (error instanceof SignInInputError) throw error
         throw new SignInError('marketConnect.settings')
       }
-      const asked = await probe(url, headers, fetcher, { allowLocalFetch })
+      // An older entry may already have a browser account bound to the anonymous URL.
+      const probeUrl =
+        server.id === EXA_MCP_ID &&
+        server.source === 'registry' &&
+        url === EXA_KEYLESS_MCP_URL &&
+        this.current(server)?.kind === 'browser'
+          ? EXA_OAUTH_MCP_URL
+          : url
+      const asked = await probe(probeUrl, headers, fetcher, { allowLocalFetch })
       if (!this.logins.has(loginId)) throw cancelledStart()
       if (asked.kind === 'open') return { loginId, kind: 'open' }
       login = await browserLogin({

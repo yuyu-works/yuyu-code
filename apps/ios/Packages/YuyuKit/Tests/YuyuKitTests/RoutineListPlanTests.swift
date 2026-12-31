@@ -36,12 +36,43 @@ import YuyuKit
     for relative in [
       "YuyuCode/Bots/BotSettingsPages.swift",
       "YuyuCode/Main/MainView.swift",
-      "YuyuCode/Main/RootTabs.swift",
       "YuyuCode/Routines/RoutinesGallery.swift",
     ] {
       let file = try Self.repoFile(relative)
       #expect(file.contains("RoutineCards.isOn"), "\(relative)")
     }
+  }
+
+  @Test func newRoutinesUseTheComputersClock() throws {
+    let page = try Self.repoFile("YuyuCode/Routines/NewRoutinePage.swift")
+    let editor = try Self.repoFile("YuyuCode/Routines/ScheduleEditor.swift")
+    #expect(page.contains("ScheduleEditor(schedule: $schedule, clock: clock)"))
+    #expect(page.contains("ScheduleNote(schedule: schedule, clock: clock,"))
+    #expect(page.contains("clock.problem(schedule, now:"))
+    for source in [page, editor] {
+      #expect(!source.contains("schedule.problem(now:"))
+      #expect(!source.contains("schedule.nextRuns("))
+      #expect(!source.contains("Calendar.current"))
+    }
+  }
+
+  @Test func libraryOpensTheCurrentRoutineListFromTheOverviewTabLayout() throws {
+    let tabs = try Self.repoFile("YuyuCode/Main/RootTabs.swift")
+    let library = try Self.repoFile("YuyuCode/Library/LibraryView.swift")
+    let main = try Self.repoFile("YuyuCode/Main/MainView.swift")
+    for prefix in ["Tab(value: Choice.section(", "tab("] {
+      var cursor = tabs.startIndex
+      for name in ["home", "inbox", "library", "computers"] {
+        let range = try #require(tabs.range(of: "\(prefix).\(name))", range: cursor..<tabs.endIndex))
+        cursor = range.upperBound
+      }
+      #expect(!tabs.contains("\(prefix).routines)"))
+    }
+    #expect(tabs.contains("OverviewTabRootView()"))
+    #expect(tabs.contains("Tab(value: Choice.newSession"))
+    #expect(library.contains("LibraryRoutines(hosts: hosts, project: scope.project)"))
+    #expect(library.contains("DeskLink(Text(\"See all\")) { app.open(.routines(hostId: only)) }"))
+    #expect(main.contains("if RoutineCards.isOn { RoutineCardList(hostId: hostId) }"))
   }
 
   @Test func owedOneTimeRoutineMapsToOwedListPlanState() throws {

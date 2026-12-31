@@ -3,6 +3,7 @@
 // - ArtifactVersionsSheet (version history list, preview older version, Restore version)
 
 import {
+  artifactCommentTargetTitle,
   rankArtifactCommentSendTargets,
   rawSessionIdOf,
 } from '@yuyu/kit';
@@ -18,9 +19,10 @@ import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { botV2Strings } from '../theme/BotV2Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-import { documentFailure, readDocumentHead, taskDocumentOwner, writeDocumentThreads } from '../yuyu/YuyuDocumentComments';
+import { documentFailure, documentHead, readDocumentHead, taskDocumentOwner, writeDocumentThreads } from '../yuyu/YuyuDocumentComments';
 import type { DocumentWrite } from '../yuyu/YuyuDocumentComments';
 import { documentWords } from '../yuyu/YuyuDocumentText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -114,7 +116,18 @@ export struct ArtifactCommentsSheet {
       this.art.project,
       this.art.sessionId,
       this.art.editing ?? [],
+      this.store.bots,
     );
+  }
+
+  private sendTarget(): SessionSummary | undefined {
+    const targets = this.sendTargets();
+    return targets.find((s: SessionSummary): boolean => s.id === this.selectedSessionId) ?? targets[0];
+  }
+
+  private targetTitle(session: SessionSummary | undefined): string {
+    if (session === undefined) return '';
+    return artifactCommentTargetTitle(session, this.store.bots, botV2Strings(this.language).newChat);
   }
 
   async reload(): Promise<void> {
@@ -125,7 +138,7 @@ export struct ArtifactCommentsSheet {
       this.threads = rows;
       this.onCommentsUpdated?.(this.openThreads().length);
     } catch {
-      if (document === this.document && !this.replyingThreadId) this.threads = [];
+      // Keep the last successful read for a retry. Changing documents clears the list.
     } finally {
       if (document === this.document) this.loading = false;
     }
@@ -178,7 +191,7 @@ export struct ArtifactCommentsSheet {
 
   private async sendPendingToAgent(): Promise<void> {
     const pending = this.pendingUnsentThreads();
-    const targetFullId = this.selectedSessionId || (this.sendTargets()[0]?.id ?? '');
+    const targetFullId = this.sendTarget()?.id ?? '';
     if (pending.length === 0 || targetFullId.length === 0 || this.busy) return;
     const hostId = this.art.hostId;
     const id = this.art.id;
@@ -191,7 +204,11 @@ export struct ArtifactCommentsSheet {
       const current = (): boolean => allowed() && this.art.hostId === hostId && this.art.id === id &&
         this.headVersion === version && taskDocumentOwner(this.store, hostId) === owner &&
         this.sendTargets().some(s => s.id === targetFullId);
-      const head = await readDocumentHead(this.store, hostId, id);
+      // writeDocumentThreads rechecks the live document after reading the comments.
+      // Scratch summaries omit the original project path needed for the receipt key.
+      const head = this.art.scratch ? await readDocumentHead(this.store, hostId, id) :
+        await documentHead(owner, hostId, { id, version, project: this.art.project,
+          sessionId: this.art.sessionId, title: this.art.title });
       if (!head || head.version !== version) throw new Error(words.version);
       if (head.sessionId !== this.art.sessionId || (!this.art.scratch && head.project !== this.art.project)) {
         throw new Error(words.session);
@@ -216,10 +233,11 @@ export struct ArtifactCommentsSheet {
   }
 
   private sendTargetMenuItems(): ChoiceMenuItem[] {
+    const selected = this.sendTarget()?.id;
     return this.sendTargets().slice(0, 8).map((s: SessionSummary): ChoiceMenuItem => ({
       key: `st-${s.id}`,
-      label: s.title,
-      selected: s.id === this.selectedSessionId,
+      label: this.targetTitle(s),
+      selected: s.id === selected,
       action: (): void => { this.selectedSessionId = s.id; },
     }));
   }
@@ -246,9 +264,13 @@ export struct ArtifactCommentsSheet {
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
-        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }); }
+        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }).accessibilityLevel('no-hide-descendants'); }
           .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
-          .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
+          .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
+          .onClick((): void => this.onClose());
       }
       .width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
 
@@ -334,10 +356,13 @@ export struct ArtifactCommentsSheet {
                 .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                 .borderRadius(12).padding(10).layoutWeight(1)
                 .onChange((v: string): void => this.edit('', v));
-              Row() { YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.palette.onFill }); }
+              Row() { YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.palette.onFill }).accessibilityLevel('no-hide-descendants'); }
                 .width(36).height(36).borderRadius(18)
                 .backgroundColor(this.newBody.trim().length > 0 ? this.palette.control : this.palette.disabled)
                 .justifyContent(FlexAlign.Center)
+                .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilityText(this.language === 'zh-CN' ? '发送' : 'Send')
                 .enabled(!this.busy && this.newBody.trim().length > 0)
                 .onClick((): void => { void this.submitComment(); });
             }.width('100%').margin({ top: 6 });
@@ -349,7 +374,7 @@ export struct ArtifactCommentsSheet {
           Row({ space: 10 }) {
             Column({ space: 2 }) {
               Text(this.copy().sendOpenTo).fontSize(11.5).fontColor(this.palette.ink3);
-              Text(this.sendTargets().find((s: SessionSummary): boolean => s.id === this.selectedSessionId)?.title ?? this.sendTargets()[0].title)
+              Text(this.targetTitle(this.sendTarget()))
                 .fontSize(13.5).fontWeight(600).fontColor(this.palette.ink)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
             }
@@ -445,9 +470,13 @@ export struct ArtifactVersionsSheet {
             : `${this.versions.length || this.headVersion} versions · newest first`)
             .fontSize(12).fontColor(this.palette.ink3);
         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }); }
+        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }).accessibilityLevel('no-hide-descendants'); }
           .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
-          .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
+          .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
+          .onClick((): void => this.onClose());
       }
       .width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
 

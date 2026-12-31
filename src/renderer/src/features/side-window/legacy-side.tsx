@@ -42,7 +42,7 @@ import {
 import { sideChatPlace, useThreadsStore } from '@renderer/stores/threads'
 import { useAnswerAgent } from './legacy-agents'
 import { LegacySideControls } from './legacy-side-controls'
-import { legacySideSend } from './legacy-side-send'
+import { legacySideMode, legacySideSend } from './legacy-side-send'
 
 const FOLLOW_PX = 80
 
@@ -54,7 +54,7 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
   const draft = useSideChatStore((s) => s.drafts[sessionId])
   const override = useSideChatStore((s) => s.overrides[sessionId] ?? FOLLOW_SESSION_OVERRIDE)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
-  const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
+  const runningSend = useSettingsStore((s) => legacySideMode(s.settings.general.runningSend))
   const [sending, setSending] = useState(false)
   const [steering, setSteering] = useState(false)
   const error = useSideWindow(sessionId, (window) => window.error)

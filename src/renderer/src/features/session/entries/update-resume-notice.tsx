@@ -4,11 +4,11 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
-import { host, sessionHost } from '@renderer/lib/host'
-import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { cn } from '@renderer/lib/utils'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { sendSessionMessage } from '../send-with-switch'
 import { canManualResumeUpdate } from './update-resume'
 
 /**
@@ -40,13 +40,12 @@ export function UpdateResumeBlockedNotice({
     setError(null)
     // Kept disabled once a turn begins; cleared if the call fails or only queues a paused item.
     const text = t('thread.continuePrompt')
-    sendOnce({
+    sendSessionMessage({
+      sessionId,
+      content: [{ type: 'text', text }],
+      method: 'queue',
       place: `update-resume:${entryId}`,
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
       sent: text,
-      send: (requestId) =>
-        host('sessions.queue', { sessionId, content: [{ type: 'text', text }], requestId }),
       onArrived: () => setError(null),
     })
       .then((result) => {

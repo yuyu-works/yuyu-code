@@ -7,16 +7,22 @@
 import { harnessOf } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { ModelTotal, RunningTotal, UsageRow } from './model'
+import { baselineSessionContext, isUnknownGapRow } from './unknown-usage'
 
 /** Starts the key of every row that fills a gap in Claude Code's logs. */
 export const GAP_PREFIX = 'claude-gap:'
-/** Starts the key of a row that shows one of Kettu's own small requests among the logs. */
+/** Starts the key of a row of Kettu's record that is shown among the logs, which do not hold it. */
 export const HIDDEN_PREFIX = 'hidden-gap:'
 
 /** Kettu's own requests: a suggestion, a side question, or a small task such as a commit message. */
-const HIDDEN_KEY = /^ob:.*:(?:suggest|side|task)-/
+const HIDDEN_KINDS = ['suggest', 'side', 'task']
+const HIDDEN_KEY = new RegExp(`^ob:.*:(?:${HIDDEN_KINDS.join('|')})-`)
 
 export const isHiddenKey = (key: string): boolean => HIDDEN_KEY.test(key)
+
+/** The same said of a column in SQL. */
+export const hiddenKeySql = (column: string): string =>
+  `(${HIDDEN_KINDS.map((kind) => `${column} GLOB 'ob:*:${kind}-*'`).join(' OR ')})`
 
 /** Whether an agent's hidden sessions are never written to its logs, whatever they are. */
 export const leavesNoLog = (agentId: AgentId): boolean => {
@@ -116,6 +122,7 @@ function since(now: readonly ModelTotal[], before: readonly ModelTotal[]): Model
 function rowsOf(
   parts: Map<string, Parts>,
   row: Pick<UsageRow, 'key' | 'agentId' | 'sessionId' | 'project' | 'at'>,
+  classify?: (model: string, tokens: Parts) => boolean,
 ): UsageRow[] {
   return [...parts].map(([model, tokens]) => ({
     ...row,
@@ -126,6 +133,7 @@ function rowsOf(
     reasoning: null,
     turn: 0,
     cost: null,
+    ...(classify?.(model, tokens) ? { usageUnknown: true } : {}),
   }))
 }
 
@@ -135,6 +143,13 @@ export function sessionGaps(session: SessionUsage): UsageRow[] {
   // The messages count for one account, and so does what is missing beside them.
   const agentId = messages[0]?.agentId
   const gaps: UsageRow[] = []
+  const classifyGap =
+    (known: readonly UsageRow[]) =>
+    (model: string, tokens: Parts): boolean =>
+      isUnknownGapRow(tokens, {
+        hasUnknownInSpan: known.some((row) => row.usageUnknown === true),
+        baselineContext: baselineSessionContext(messages, model),
+      })
 
   const turns = new Map<number, UsageRow[]>()
   for (const row of session.turns) {
@@ -148,13 +163,17 @@ export function sessionGaps(session: SessionUsage): UsageRow[] {
     const known = messages.filter((row) => row.at > from && row.at <= at)
     const first = rows[0]!
     gaps.push(
-      ...rowsOf(beyond(rows, known), {
-        key: `${GAP_PREFIX}turn:${sessionId}:${at}`,
-        agentId: agentId ?? first.agentId,
-        sessionId,
-        project: first.project,
-        at,
-      }),
+      ...rowsOf(
+        beyond(rows, known),
+        {
+          key: `${GAP_PREFIX}turn:${sessionId}:${at}`,
+          agentId: agentId ?? first.agentId,
+          sessionId,
+          project: first.project,
+          at,
+        },
+        classifyGap(known),
+      ),
     )
     from = at
   }
@@ -172,13 +191,17 @@ export function sessionGaps(session: SessionUsage): UsageRow[] {
     const end = total.until ?? Infinity
     const known = [...messages, ...gaps].filter((row) => row.at >= start && row.at < end)
     gaps.push(
-      ...rowsOf(beyond(used, known), {
-        key: `${GAP_PREFIX}total:${sessionId}:${total.seq}`,
-        agentId: session.agentId,
-        sessionId,
-        project: session.project,
-        at: total.at,
-      }),
+      ...rowsOf(
+        beyond(used, known),
+        {
+          key: `${GAP_PREFIX}total:${sessionId}:${total.seq}`,
+          agentId: session.agentId,
+          sessionId,
+          project: session.project,
+          at: total.at,
+        },
+        classifyGap(known),
+      ),
     )
   }
   return gaps

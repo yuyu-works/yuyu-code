@@ -22,6 +22,7 @@ import {
   cellName,
   columnIndex,
   columnName,
+  compactFormats,
   DEFAULT_COLUMN_WIDTH,
   DEFAULT_ROW_HEIGHT,
   EXCEL_LAST_COLUMN,
@@ -229,19 +230,24 @@ function styleData(style: CellStyle): IStyleData {
 }
 
 /** What of a cell the grid neither shows nor changes, which it carries along with the cell. */
-type KeptOfCell = Pick<ResolvedCell, 'text'> & Pick<CellStyle, 'unlocked' | 'hideFormula'>
+type KeptOfCell = Pick<ResolvedCell, 'text'> &
+  Pick<CellStyle, 'unlocked' | 'hideFormula'> & {
+    error?: { value: string; formula: string | null }
+  }
 
 /** What of a sheet the grid has no place for, by the sheet's id. */
-export type KeptOfSheet = Pick<WorkbookSheet, 'charts' | 'hidden' | 'protection'> & {
+export type KeptOfSheet = Pick<WorkbookSheet, 'charts' | 'hidden' | 'protection' | 'formats'> & {
   /** Where rows or columns hidden to Excel's last one, past the grid, start. */
   endless?: { rows?: number; columns?: number }
 }
 
-export function keptOfSheet(sheet: WorkbookSheet): KeptOfSheet {
+export function keptOfSheet(sheet: WorkbookSheet, book?: Workbook): KeptOfSheet {
+  const formats = book && compactFormats(book, sheet)
   const { charts, hidden, protection } = sheet
   const rows = hiddenSpans(sheet, 'rows').at(-1)
   const columns = hiddenSpans(sheet, 'columns').at(-1)
   return {
+    ...(formats && { formats }),
     ...(charts?.length && { charts }),
     ...(hidden && { hidden }),
     ...(protection && { protection }),
@@ -265,9 +271,13 @@ function cellData(cell: ResolvedCell): ICellData {
     }
   }
   if (Object.keys(cell.style).length > 0) data.s = styleData(cell.style)
-  const { text, style } = cell
+  const { text, error, style } = cell
   const kept: KeptOfCell = {
     ...(text !== undefined && { text }),
+    ...(error &&
+      typeof cell.value === 'string' && {
+        error: { value: cell.value, formula: cell.formula },
+      }),
     ...(style.unlocked && { unlocked: true }),
     ...(style.hideFormula && { hideFormula: true }),
   }
@@ -563,9 +573,11 @@ export function workbookOf(
         ICellData | null | undefined,
       ][]) {
         const colIndex = Number(colKey)
-        if (!cell || colIndex >= SHEET_LIMITS.columns || total >= SHEET_LIMITS.cells) continue
+        // Keep the first excess cell so workbook validation refuses the save. Stopping at
+        // the limit would turn a new cell near the top into a deletion at the bottom.
+        if (!cell || colIndex >= SHEET_LIMITS.columns || total > SHEET_LIMITS.cells) continue
         const style = styleOf(typeof cell.s === 'string' ? named[cell.s] : cell.s, face)
-        const { text, unlocked, hideFormula } = (cell.custom ?? {}) as KeptOfCell
+        const { text, error, unlocked, hideFormula } = (cell.custom ?? {}) as KeptOfCell
         if (unlocked) style.unlocked = true
         if (hideFormula) style.hideFormula = true
         const formula =
@@ -576,9 +588,16 @@ export function workbookOf(
         if (value === null && formula === null && Object.keys(style).length === 0) continue
         total++
         const same = text !== undefined && isTextOf(text, { v: value, f: formula })
+        const sameError =
+          error !== undefined &&
+          typeof value === 'string' &&
+          value !== '' &&
+          value === error.value &&
+          formula === error.formula
         cells.push({
           ...{ row: rowIndex, col: colIndex, value, formula, style },
           ...(same && { text }),
+          ...(sameError && { error: true as const }),
         })
       }
     }
@@ -628,6 +647,7 @@ export function workbookOf(
     const its = kept.get(id)
     if (its?.charts && its.charts.length > 0) out.charts = its.charts
     if (its?.protection) out.protection = its.protection
+    if (its?.formats) out.formats = its.formats
     if (sheet.hidden === BooleanNumber.TRUE) out.hidden = its?.hidden ?? true
     const hiddenRows = hiddenOf('rows', sheet.rowData, sheet.rowCount, its?.endless?.rows)
     if (hiddenRows.length > 0) out.hiddenRows = hiddenRows

@@ -67,8 +67,6 @@ function newestFirst(a: TeamWaitingDevice, b: TeamWaitingDevice): number {
 }
 
 export class TeamLetInFlow extends TeamRevoker {
-  /** '' until a code says which one it is. */
-  private teamId: string;
   private last: OpenTeam | null = null;
   private page: 'scan' | 'lookup' | 'choose' | 'device';
   /** What the camera has read. */
@@ -932,7 +930,7 @@ export class TeamLetInFlow extends TeamRevoker {
   private actorOf(accountId: string): string {
     const content = this.open?.team.content ?? null;
     return accountId.length === 0 || content === null ? '' :
-      startOfSentence(teamActorName(content, accountId, this.host.language()));
+      startOfSentence(teamActorName(content, accountId, this.host.language(), this.host.server().isHosted));
   }
 
   private wasFaster(person: string): string {
@@ -963,7 +961,7 @@ export class TeamLetInFlow extends TeamRevoker {
     const isMine = this.isMine(device);
     const facts = [teamStepFact(this.say('kind'), kind === 'phone' ? this.words.phone : this.words.computer)];
     if (isMine || invite === '') {
-      const person = content === null ? device.name : teamPersonName(content, device.accountId, language);
+      const person = content === null ? device.name : teamPersonName(content, device.accountId, language, this.host.server().isHosted);
       facts.push(teamStepFact(this.say('account'),
         isMine ? this.say('accountIsYou', { person, you: this.words.you }) : person));
     } else {

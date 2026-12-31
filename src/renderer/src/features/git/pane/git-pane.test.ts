@@ -90,7 +90,11 @@ vi.mock('../pr-text', () => ({ BADGE: {} }))
 vi.mock('@renderer/lib/platform', () => ({ platform: 'darwin' }))
 vi.mock('@renderer/lib/shortcuts', () => ({ isShortcutRecordingActive: () => false }))
 vi.mock('@renderer/stores/git-commit-action', () => ({ getCommitAction: () => 'commit' }))
-vi.mock('@renderer/stores/git-partial-selection', () => ({ prunePartialSelections: () => {} }))
+vi.mock('@renderer/stores/files', () => ({ useFilesStore: () => 0 }))
+vi.mock('@renderer/stores/git-partial-selection', () => ({
+  prunePartialSelections: () => {},
+  reconcilePartialSelections: async () => {},
+}))
 vi.mock('@renderer/stores/panel-owner', () => ({ usePanelProjectOwner: () => null }))
 vi.mock('@renderer/stores/settings', () => ({ useSettingsStore: () => undefined }))
 vi.mock('../use-git-data', () => ({

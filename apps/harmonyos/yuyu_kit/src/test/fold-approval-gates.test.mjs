@@ -1,3 +1,4 @@
+import { needWords } from '../../../entry/src/main/ets/yuyu/parity/YuyuNeedText.ts';
 import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
 import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
 import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
@@ -34,6 +35,7 @@ const palette = {
 const { open, settled } = answerPageClock();
 
 const parts = {
+  needWords,
   ownAnswers, formatCount, ...botFeedback, ...requestFeedback, ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
   ...kit,
   ...overviewNote,
@@ -114,7 +116,7 @@ for (const path of [
 ]) {
   Object.assign(parts, load(path, parts));
 }
-const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', parts);
+const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', parts);
 const {
   ApprovalCard,
   RequestDock,
@@ -213,7 +215,7 @@ test('the approval card translates the tool alone and sends the original answer'
   assert.deepEqual(sent, [['r-mcp', 'once']]);
 });
 
-for (const surface of ['ApprovalCard', 'RequestDock', 'OverviewDetailPage']) {
+for (const surface of ['ApprovalCard', 'RequestDock', 'YuyuInboxDetailPage']) {
   test(`${surface} shows the scope of read-only access before answering a step`, t => {
     const request = { ...run('git status').permission, requestId: 'read-step', sessionId: 's1', actionKind: 'execute' };
     const labelMessage = kit.hostMessage('permission.allowReadOnly');
@@ -237,7 +239,7 @@ for (const surface of ['ApprovalCard', 'RequestDock', 'OverviewDetailPage']) {
         requests: [need.request],
       });
     } else {
-      page = open(OverviewDetailPage, { store, rowId: need.id, palette, lang: 'en' });
+      page = open(YuyuInboxDetailPage, { store, rowId: need.id, palette, lang: 'en' });
     }
     const original = textOn(page);
     assert.doesNotMatch(original, /Always allow/);
@@ -256,7 +258,7 @@ for (const surface of ['ApprovalCard', 'RequestDock', 'OverviewDetailPage']) {
   });
 }
 
-test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, OverviewDetailPage, and BotWorkRequestCard until expanded', async () => {
+test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, YuyuInboxDetailPage, and BotWorkRequestCard until expanded', async () => {
   // 1. ApprovalCard
   const perm = makeSevenAccessPerm('r-ac');
   const sentCard = [];
@@ -303,20 +305,31 @@ test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, O
     Date.now = realNow41;
   }
 
-  // 3. OverviewDetailPage
+  // 3. YuyuInboxDetailPage
   const ovStore = waiting();
   ovStore.sessions.length = 0;
   ovStore.pendingAsksBySession = {};
   ovStore.ask('Access7', 'r-ov', 10, { kind: 'permission', permission: makeSevenAccessPerm('r-ov') });
-  const ovPage = open(OverviewDetailPage, {
+  let undo;
+  const undoCalls = [];
+  ovStore.showToast = (_message, _label, action) => { if (action) undo = action; };
+  ovStore.deliverOverviewDecisionNote = async (...args) => { undoCalls.push(args); return { delivered: true }; };
+  const ovPage = open(YuyuInboxDetailPage, {
     store: ovStore, rowId: ovStore.globalNeedItems()[0].id, palette, lang: 'en',
   });
   assert.doesNotMatch(textOn(ovPage), /secret-7\.key/);
-  assert.ok(!controls(ovPage).some((c) => c.label === 'Allow once'), 'OverviewDetailPage blocks Allow once while 7th row is folded');
+  assert.ok(!controls(ovPage).some((c) => c.label === 'Allow once'), 'YuyuInboxDetailPage blocks Allow once while 7th row is folded');
   await press(ovPage, 'Open to read all of it');
   assert.match(textOn(ovPage), /secret-7\.key/);
   await press(ovPage, 'Allow once');
   assert.deepEqual(ovStore.allowed, ['r-ov']);
+  undo();
+  undo();
+  assert.equal(undoCalls.length, 1);
+  assert.deepEqual(undoCalls[0].slice(0, 3), ['mac/Access7', parts.overviewStrings('en').detailUndoPrompt, false]);
+  assert.equal(undoCalls[0][5](), true);
+  ovStore.overviewResolutionScope = () => 'replacement';
+  assert.equal(undoCalls[0][5](), false);
 
   // 4. BotWorkRequestCard
   const botStore = {
@@ -345,7 +358,26 @@ test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, O
   assert.deepEqual(botStore.allowed, [['r-bw', 'once']]);
 });
 
-test('4.2: multi-file diff blocks direct allow in ApprovalCard, RequestDock, and OverviewDetailPage until expanded', async () => {
+test('opening a long Bot work command reveals it on the card without also opening its session', async () => {
+  const opened = [];
+  const permission = { ...makeSevenAccessPerm('long'), texts: [], command: 'echo ' + 'x'.repeat(400) };
+  const card = open(BotWorkRequestCard, {
+    store: { textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true },
+    hostId: 'mac', sessionId: 'mac/s1', palette, lang: 'en',
+    entry: {
+      id: 'long-entry', workSessionId: 'work', workSessionTitle: 'Job', workAgentId: 'codex',
+      toolTitle: 'Run helper', toolKind: 'execute', locations: [], permission,
+    },
+    onOpenSession: id => opened.push(id),
+  });
+  await press(card, 'Open to read all of it');
+  assert.deepEqual(opened, []);
+  assert.ok(textOn(card).includes(permission.command));
+  settled(card);
+  assert.ok(controls(card).some(c => c.label.includes('Allow once')));
+});
+
+test('4.2: multi-file diff blocks direct allow in ApprovalCard, RequestDock, and YuyuInboxDetailPage until expanded', async () => {
   // 1. ApprovalCard
   const sent = [];
   const card = open(ApprovalCard, {
@@ -388,20 +420,27 @@ test('4.2: multi-file diff blocks direct allow in ApprovalCard, RequestDock, and
     Date.now = realNow42;
   }
 
-  // 3. OverviewDetailPage
+  // 3. YuyuInboxDetailPage
   const ovStore = waiting();
   ovStore.sessions.length = 0;
   ovStore.pendingAsksBySession = {};
   ovStore.ask('Edit2', 'r-d-ov', 10, { kind: 'permission', permission: makeTwoFileDiffPerm('r-d-ov') });
-  const ovPage = open(OverviewDetailPage, {
+  let undo;
+  const undoCalls = [];
+  ovStore.showToast = (_message, _label, action) => { if (action) undo = action; };
+  ovStore.deliverOverviewDecisionNote = async (...args) => { undoCalls.push(args); return { delivered: true }; };
+  const ovPage = open(YuyuInboxDetailPage, {
     store: ovStore, rowId: ovStore.globalNeedItems()[0].id, palette, lang: 'en',
   });
   assert.doesNotMatch(textOn(ovPage), /backdoor\s*=\s*true/);
-  assert.ok(!controls(ovPage).some((c) => c.label === 'Allow once'), 'OverviewDetailPage hides Allow once before expanding multi-file diff');
+  assert.ok(!controls(ovPage).some((c) => c.label === 'Allow once'), 'YuyuInboxDetailPage hides Allow once before expanding multi-file diff');
   await press(ovPage, 'Open to read all of it');
   assert.match(textOn(ovPage), /backdoor\s*=\s*true/);
   await press(ovPage, 'Allow once');
   assert.deepEqual(ovStore.allowed, ['r-d-ov']);
+  ovStore.overviewResolutionScope = () => 'replacement';
+  undo();
+  assert.deepEqual(undoCalls, [], 'an old undo action must not target a newly paired computer');
 });
 
 test('4.3: browser upload with 4 files shows total count and requires expanding before Allow upload', async () => {
@@ -1494,7 +1533,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
         isOfficialDisabled: () => false,
         allHostSessions: () => [],
         boardWork(id) {
-          return kit.sessionBoardWork(this.allHostSessions(this.activeHost.id), id, this.activeThread, this.isLive(id));
+          return kit.sessionBoardWork(this.allHostSessions(this.activeHost.id), id, this.activeThread, this.isLive(id) ? 'live' : 'lost');
         },
         browserTabsForSession: () => [],
         surfaceNamesForSession: () => [],

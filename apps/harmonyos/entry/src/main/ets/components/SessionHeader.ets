@@ -64,9 +64,9 @@ export struct SessionFindBar {
         .fontColor(this.palette.ink)
         .placeholderColor(this.palette.faint)
         .backgroundColor(Color.Transparent)
-        .padding({ left: 2, right: 2 })
+        .padding({ left: 2, right: 2, top: 6, bottom: 6 })
         .layoutWeight(1)
-        .height(34)
+        .constraintSize({ minHeight: 38 })
         .enterKeyType(EnterKeyType.Search)
         .defaultFocus(true)
         .onChange((val: string): void => this.onFindQueryChange(val))
@@ -79,39 +79,45 @@ export struct SessionFindBar {
       Row() {
         YuyuIcon({ icon: 'chevron-up', iconSize: 17, tint: this.palette.ink2 });
       }
-      .width(30)
-      .height(30)
+      .width(36)
+      .height(36)
       .justifyContent(FlexAlign.Center)
-      .borderRadius(15)
+      .borderRadius(18)
+      .responseRegion({ x: -3, y: -6, width: 42, height: 48 })
       .opacity(this.findTotal === 0 || this.findIndex >= this.findTotal - 1 ? 0.35 : 1)
       .accessibilityText(sessionStrings(this.strings.language).earlierMatch)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => {
         if (this.findTotal > 0 && this.findIndex < this.findTotal - 1) this.onFindStep(1);
       });
       Row() {
         YuyuIcon({ icon: 'chevron-down', iconSize: 17, tint: this.palette.ink2 });
       }
-      .width(30)
-      .height(30)
+      .width(36)
+      .height(36)
       .justifyContent(FlexAlign.Center)
-      .borderRadius(15)
+      .borderRadius(18)
+      .responseRegion({ x: -3, y: -6, width: 42, height: 48 })
       .opacity(this.findTotal === 0 || this.findIndex <= 0 ? 0.35 : 1)
       .accessibilityText(sessionStrings(this.strings.language).laterMatch)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => {
         if (this.findTotal > 0 && this.findIndex > 0) this.onFindStep(-1);
       });
       Row() {
         YuyuIcon({ icon: 'close', iconSize: 17, tint: this.palette.ink2 });
       }
-      .width(30)
-      .height(30)
+      .width(36)
+      .height(36)
       .justifyContent(FlexAlign.Center)
-      .borderRadius(15)
+      .borderRadius(18)
+      .responseRegion({ x: -3, y: -6, width: 42, height: 48 })
       .accessibilityText(sessionStrings(this.strings.language).closeLabel)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => this.onCloseFind());
     }
-    .height(40)
-    .padding({ left: 12, right: 6 })
+    .constraintSize({ minHeight: 40 })
+    .padding({ left: 12, right: 6, top: 2, bottom: 2 })
     .margin({ left: 16, right: 16, bottom: 4 })
     .borderRadius(20)
     .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, headerGlassOptions(this.isDark, this.palette.raised))
@@ -289,6 +295,7 @@ export struct SessionHeader {
             if (this.waitingElsewhere > 0) {
               Text(this.waitingBadgeText())
                 .fontSize(10.5)
+                .maxFontScale(1)
                 .fontWeight(FontWeight.Bold)
                 .fontColor('#FFFFFF')
                 .textAlign(TextAlign.Center)
@@ -298,7 +305,7 @@ export struct SessionHeader {
                 .borderRadius(9)
                 .backgroundColor(this.palette.attDot)
                 .border({ width: 2, color: this.palette.app })
-                .offset({ x: 5, y: -4 });
+                .offset({ x: 7, y: -5 });
             }
           }
           .width(this.buttonSide())
@@ -317,9 +324,9 @@ export struct SessionHeader {
               .placeholderColor(this.palette.faint)
               .textAlign(TextAlign.Center)
               .backgroundColor(Color.Transparent)
-              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+              .padding({ left: 6, right: 6, top: 6, bottom: 6 })
               .width('100%')
-              .height(34)
+              .constraintSize({ minHeight: 38 })
               .enterKeyType(EnterKeyType.Done)
               .defaultFocus(true)
               .onChange((val: string): void => this.onRenameChange(val))

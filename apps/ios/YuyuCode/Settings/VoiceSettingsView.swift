@@ -8,13 +8,17 @@ struct VoiceSettingsView: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    // A server-side sign-out can leave this page open with a cached credential.
-    VoiceSettingsForm().id(app.account.account?.profile.id)
+    // Two profile changes can arrive in one frame and bring back the same visible id.
+    let owner = app.account.pairingAccount
+    VoiceSettingsForm(owner: owner)
+      .id(ObjectIdentifier(owner)).id(app.account.account?.profile.id).id(ObjectIdentifier(app.account))
   }
 }
 
 private struct VoiceSettingsForm: View {
   @Environment(AppModel.self) private var app
+  let owner: PairingAccount
+  private var current: Bool { owner.isCurrent && owner === app.account.pairingAccount }
   @AppStorage(VoiceInputPreferences.engineKey) private var engineRaw = VoiceInputEngine.system.rawValue
   @AppStorage(VoiceInputPreferences.enablePuncKey) private var enablePunc = true
   @AppStorage(VoiceInputPreferences.enableItnKey) private var enableItn = true
@@ -384,7 +388,9 @@ private struct VoiceSettingsForm: View {
           )
         }
       }
-      .disabled(isTesting || !pendingCredentialsToTest.isConfigured || app.isSample || storeUnavailable)
+      .disabled(
+        !app.account.pairingAccount.allowsCloudVoice || isTesting || !pendingCredentialsToTest.isConfigured
+          || app.isSample || storeUnavailable)
 
       if let testOutcome {
         switch testOutcome {
@@ -423,10 +429,14 @@ private struct VoiceSettingsForm: View {
       Text("Verification", tableName: "Yuyu")
     } footer: {
       FormFootnoteMark {
-        Text(
-          "Sends a 0.6-second built-in test clip directly to Volcengine to verify your credentials and account quota.",
-          tableName: "Yuyu"
-        )
+        if !app.account.pairingAccount.allowsCloudVoice {
+          Text(verbatim: VoiceIssueText.message(for: .cloudVoiceBlocked))
+        } else {
+          Text(
+            "Sends a 0.6-second built-in test clip directly to Volcengine to verify your credentials and account quota.",
+            tableName: "Yuyu"
+          )
+        }
       }
     }
   }
@@ -468,7 +478,7 @@ private struct VoiceSettingsForm: View {
 
   private func saveCredentials() {
     let creds = pendingCredentialsToTest
-    guard creds.isConfigured && !app.isSample && !storeUnavailable else { return }
+    guard current, creds.isConfigured && !app.isSample && !storeUnavailable else { return }
     do {
       try VoiceInputSecretStore().save(creds)
       savedCredentials = creds.hasAnySecret ? creds : nil
@@ -483,7 +493,7 @@ private struct VoiceSettingsForm: View {
   }
 
   private func clearCredentials() {
-    guard !app.isSample && !storeUnavailable else { return }
+    guard current, !app.isSample && !storeUnavailable else { return }
     do {
       try VoiceInputSecretStore().clear()
     } catch {
@@ -499,12 +509,13 @@ private struct VoiceSettingsForm: View {
   }
 
   private func runTest() {
+    guard current, owner.allowsCloudVoice else { return }
     let creds = pendingCredentialsToTest
     guard creds.isConfigured && !app.isSample && !storeUnavailable else { return }
-    let owner = app.account.pairingAccount
     isTesting = true
     testOutcome = nil
     Task {
+      defer { isTesting = false }
       let polish = VolcenginePolishOptions(
         enablePunctuation: enablePunc,
         enableItn: enableItn,
@@ -513,36 +524,37 @@ private struct VoiceSettingsForm: View {
       )
       do {
         _ = try await VolcengineAsrClient.testCredentials(creds, polish: polish, account: owner)
-        await MainActor.run {
-          isTesting = false
-          testOutcome = .success
-        }
+        if current && owner.allowsCloudVoice { testOutcome = .success }
       } catch let err as VolcengineAsrError {
-        await MainActor.run {
-          isTesting = false
-          testOutcome = .failure(err)
-        }
+        if current && owner.allowsCloudVoice { testOutcome = .failure(err) }
       } catch {
-        await MainActor.run {
-          isTesting = false
+        if current && owner.allowsCloudVoice {
           testOutcome = .failure(VolcengineAsrError(kind: .network, message: error.localizedDescription))
         }
       }
     }
   }
 
+  @available(iOS 26.0, *)
+  private func canUseSpeechAnalyzer(for locale: Locale) async -> Bool {
+    guard SpeechTranscriber.isAvailable,
+      let resolved = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
+    else { return false }
+    // Without downloads, support for a language only helps if its model is already installed.
+    if app.account.pairingAccount.allowsCloudVoice { return true }
+    let transcriber = SpeechTranscriber(locale: resolved, preset: .progressiveTranscription)
+    if case .installed = await AssetInventory.status(forModules: [transcriber]) { return true }
+    return false
+  }
+
   private func refreshSystemStatus() async {
     let locale = VoiceLanguageResolver.recognitionLocale(appLanguage: app.language)
-    if #available(iOS 26.0, *) {
-      if SpeechTranscriber.isAvailable,
-        await SpeechTranscriber.supportedLocale(equivalentTo: locale) != nil
-      {
-        systemStatusLine = String(
-          localized: "On-device SpeechAnalyzer is available for the current app language. Audio stays on this device.",
-          table: "Yuyu"
-        )
-        return
-      }
+    if #available(iOS 26.0, *), await canUseSpeechAnalyzer(for: locale) {
+      systemStatusLine = String(
+        localized: "On-device SpeechAnalyzer is available for the current app language. Audio stays on this device.",
+        table: "Yuyu"
+      )
+      return
     }
     if let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition {
       systemStatusLine = String(
@@ -550,6 +562,8 @@ private struct VoiceSettingsForm: View {
           "On-device speech recognition is supported for the current app language. Audio stays on this device.",
         table: "Yuyu"
       )
+    } else if !app.account.pairingAccount.allowsCloudVoice {
+      systemStatusLine = VoiceIssueText.message(for: .cloudVoiceBlocked)
     } else {
       systemStatusLine = String(
         localized:

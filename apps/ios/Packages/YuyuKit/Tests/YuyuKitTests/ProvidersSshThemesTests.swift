@@ -1008,6 +1008,162 @@ private final class StubChannel: HostChannel {
     #expect(ThemeColorRGBA.parse("not-a-color") == nil)
     #expect(ThemeColorRGBA.parse("#12345") == nil)
   }
+
+  @Test func undoSameProtocolSwitchRevertsDirectlyWithoutStagingHandoff() {
+    let customView = SessionProviderView(providerId: "prov_relay", model: "gpt-6.3-astra", protocol: .responses)
+    let customTarget = SessionProviderTarget.provider(
+      providerId: "prov_relay", protocol: .responses, model: "gpt-6.3-astra")
+
+    // Normal switch from a custom provider that ran turns back to Official still requires handoff
+    // on Claude Code and Codex.
+    for agent in ["claude-code", "claude-code~work", "codex", "codex~personal"] {
+      #expect(
+        AgentProviderRouting.classifySwitch(
+          agentId: agent, hasTurns: true, current: customTarget, next: .official)
+          == .handoff(reason: .officialBoundary)
+      )
+      // Reverting an unexecuted same-protocol switch back to Official before a turn runs stays
+      // `.sameProtocol` instead of staging a destructive handoff.
+      #expect(
+        AgentProviderRouting.classifySwitch(
+          agentId: agent, hasTurns: true, current: customTarget, next: .official,
+          revertingToOriginalSource: true)
+          == .sameProtocol
+      )
+    }
+
+    // Tapping Undo on a same-protocol notice reverts directly via `sessions.setProvider(..., sameProtocol: true)`.
+    #expect(
+      AgentProviderRouting.decideUndo(isHandoff: false, previousProvider: nil)
+        == .revertSameProtocol(provider: nil)
+    )
+    #expect(
+      AgentProviderRouting.decideUndo(isHandoff: false, previousProvider: customView)
+        == .revertSameProtocol(provider: customView)
+    )
+    // Tapping Undo on a staged handoff notice cancels local staged state without calling `setProvider`.
+    #expect(
+      AgentProviderRouting.decideUndo(isHandoff: true, previousProvider: nil)
+        == .cancelStagedHandoff
+    )
+    #expect(
+      AgentProviderRouting.decideUndo(isHandoff: true, previousProvider: customView)
+        == .cancelStagedHandoff
+    )
+  }
+
+  @Test func crossAgentExplicitOfficialSelectionOverridesDefaultCustomProvider() {
+    let defaultRelay = SessionProviderView(providerId: "prov_relay", model: "relay-default", protocol: .responses)
+    let otherProvider = SessionProviderView(providerId: "prov_other", model: "other-model", protocol: .responses)
+
+    // Explicit Official choice preserves `.official` even when the agent's default is a custom provider.
+    #expect(
+      AgentProviderRouting.resolveProviderArg(
+        explicit: .official(modelId: "gpt-6.3-astra"),
+        officialDisabled: false,
+        defaultProvider: defaultRelay
+      ) == .official
+    )
+    // When official models are disabled, explicit `.official` falls back to the bound default provider.
+    #expect(
+      AgentProviderRouting.resolveProviderArg(
+        explicit: .official(modelId: "gpt-6.3-astra"),
+        officialDisabled: true,
+        defaultProvider: defaultRelay
+      ) == .provider(defaultRelay)
+    )
+    // `nil` explicit choice ("no provider chosen") uses the agent's configured default provider.
+    #expect(
+      AgentProviderRouting.resolveProviderArg(
+        explicit: nil,
+        officialDisabled: false,
+        defaultProvider: defaultRelay
+      ) == .provider(defaultRelay)
+    )
+    // Explicit custom provider always wins over defaultProvider.
+    #expect(
+      AgentProviderRouting.resolveProviderArg(
+        explicit: .provider(otherProvider),
+        officialDisabled: false,
+        defaultProvider: defaultRelay
+      ) == .provider(otherProvider)
+    )
+
+    // Cross-agent switch from Claude Code to Codex picking an Official model stages `.official`,
+    // not Codex's default custom provider.
+    #expect(
+      AgentProviderRouting.resolveCrossAgentSelection(
+        sessionAgentId: "claude-code",
+        pickedAgentId: "codex",
+        explicit: .official(modelId: "gpt-6.3-astra"),
+        officialDisabled: false,
+        defaultProvider: defaultRelay
+      ) == .stageAgentSwitch(agentId: "codex", provider: .official)
+    )
+    // Cross-agent switch with no explicit model falls back to target's default custom provider.
+    #expect(
+      AgentProviderRouting.resolveCrossAgentSelection(
+        sessionAgentId: "claude-code",
+        pickedAgentId: "codex",
+        explicit: nil,
+        officialDisabled: false,
+        defaultProvider: defaultRelay
+      ) == .stageAgentSwitch(agentId: "codex", provider: .provider(defaultRelay))
+    )
+    // Returning to the session's own agent via an explicit Official model routes through provider
+    // selection (preserving official-boundary handoff on a custom-provider session) instead of
+    // cancelling the switch and dropping the official choice.
+    #expect(
+      AgentProviderRouting.resolveCrossAgentSelection(
+        sessionAgentId: "claude-code",
+        pickedAgentId: "claude-code",
+        explicit: .official(modelId: "claude-opus-4-7"),
+        officialDisabled: false,
+        defaultProvider: defaultRelay
+      ) == .returnToSessionAgentWithProvider(.official(modelId: "claude-opus-4-7"))
+    )
+    #expect(
+      AgentProviderRouting.resolveCrossAgentSelection(
+        sessionAgentId: "claude-code",
+        pickedAgentId: "claude-code",
+        explicit: nil,
+        officialDisabled: false,
+        defaultProvider: defaultRelay
+      ) == .cancelAgentSwitch
+    )
+  }
+
+  @Test func codexUltraEffortPickSurvivesStaleMediumPreparedConfigSnapshot() {
+    let stalePreparedConfig: [ConfigOption] = [
+      ConfigOption(
+        id: "model", name: "Model", description: nil, category: .model, type: "select",
+        value: .string("gpt-6.3-astra"),
+        choices: [
+          .init(value: "gpt-6.3-astra", name: "Codex 6.3 Astra"),
+          .init(value: "gpt-6.1-sol", name: "Codex 6.1 Sol"),
+        ], idleOnly: nil),
+      ConfigOption(
+        id: "fast-mode", name: "Fast mode", description: nil, category: .modelConfig, type: "boolean",
+        value: .bool(false), choices: nil, idleOnly: nil),
+      ConfigOption(
+        id: "reasoning_effort", name: "Reasoning effort", description: nil, category: .thoughtLevel, type: "select",
+        value: .string("medium"),
+        choices: ["low", "medium", "high", "xhigh", "max", "ultra"].map {
+          .init(value: $0, name: $0.prefix(1).uppercased() + $0.dropFirst())
+        }, idleOnly: nil),
+    ]
+    let userPicks: [String: ConfigValue] = [
+      "model": .string("gpt-6.3-astra"),
+      "fast-mode": .bool(true),
+      "reasoning_effort": .string("ultra"),
+    ]
+    let shown = stalePreparedConfig.showing(picks: userPicks, levels: [:], noLevels: [])
+    #expect(shown.first { $0.id == "reasoning_effort" }?.stringValue == "ultra")
+    #expect(shown.first { $0.id == "fast-mode" }?.isBooleanOn == true)
+    let startVals = shown.startValues(picks: userPicks)
+    #expect(startVals["reasoning_effort"] == .string("ultra"))
+    #expect(startVals["fast-mode"] == .bool(true))
+  }
 }
 
 @Suite struct ExtendedHostSettingsTests {

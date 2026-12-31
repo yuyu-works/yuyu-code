@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
-import { all, controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
 import { blankComments, closing, split } from '../../../yuyu_kit/src/test/host-contract.mjs';
 
@@ -192,4 +192,65 @@ test('successive Bot limit selections send only the chosen field, including unli
   assert.deepEqual(writes, [
     { maxConcurrent: 3 }, { maxDaily: 5 }, { timeLimitMinutes: null }, { maxUnattendedRounds: 2 },
   ]);
+});
+
+
+test('BotSettingsPage warns and keeps the identity sheet open when clearing an existing handle', async () => {
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const newBotText = await import('../main/ets/yuyu/YuyuNewBotText.ts');
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+    ...kit,
+    ...newBotText,
+    scaledFont: size => size,
+    botStrings: () => ({ namePlaceholder: 'Name', oneLineRolePlaceholder: 'Role' }),
+    botV2Strings: () => ({ editIdentityTitle: 'Edit identity', cancel: 'Cancel', save: 'Save', savedToast: 'Saved' }),
+  });
+  let bot = { id: 'a', hostId: 'h', name: 'Helper', handle: 'helper', description: 'Original' };
+  let lang = 'en';
+  const sent = [];
+  const page = Object.assign(new BotSettingsPage.struct(), {
+    hostId: 'h',
+    botId: 'a',
+    palette: {},
+    store: {
+      textSizeIndex: 2,
+      reduceMotion: false,
+      updateBot: async (...args) => { sent.push(args); },
+      showToast: () => {},
+    },
+    bot: () => bot,
+    online: () => true,
+    lang: () => lang,
+    build() { this.IdentityEditorModal(); },
+  });
+
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  page.handleDraft = '';
+
+  assert.ok(textOn(page).includes(newBotText.botHandleCannotBeClearedText('en')));
+  assert.equal(controls(page).some(item => item.label === 'Save'), false);
+  lang = 'zh-CN';
+  assert.ok(textOn(page).includes(newBotText.botHandleCannotBeClearedText('zh-CN')));
+
+  await page.saveIdentity();
+  assert.equal(page.identitySheetOpen, true);
+  assert.equal(sent.length, 0);
+
+  // Entering a replacement handle clears the warning and allows saving.
+  lang = 'en';
+  page.handleDraft = 'helper_two';
+  assert.equal(textOn(page).includes(newBotText.botHandleCannotBeClearedText('en')), false);
+  assert.equal(controls(page).some(item => item.label === 'Save'), true);
+  await page.saveIdentity();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0][2], { handle: 'helper_two' });
+  assert.equal(page.identitySheetOpen, false);
+
+  // A Bot without an existing handle shows no warning when handleDraft stays empty.
+  bot = { id: 'a', hostId: 'h', name: 'Helper', handle: '', description: '' };
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  assert.equal(textOn(page).includes(newBotText.botHandleCannotBeClearedText('en')), false);
+  assert.equal(controls(page).some(item => item.label === 'Save'), true);
 });

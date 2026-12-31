@@ -639,6 +639,44 @@ class UsagePageCoordinatorTest {
         state.value.pageSnapshot?.run { calendar.figures(dayTotals(null), range).tokens }
 
     @Test
+    fun `offline custom dates keep their own breakdowns after midnight only on the original calendar`() = runTest {
+        val cache = UsageSessionCacheStore()
+        val dates = UsageRange.Custom(calendar.addDays(-8, todayMs), calendar.addDays(-6, todayMs))
+        val starts = calendar.dayStarts(calendar.heatmapRange(todayMs))
+        fun save(range: UsageRange, tokens: Long, at: Double) {
+            val span = calendar.range(range, todayMs, null)
+            val summary = summaryForRange(starts, span.from, span.to, tokens)
+            cache.saveLivePage("a", UsageScope.COMPUTER, range,
+                UsagePageSnapshot(calendar, todayMs, starts, span, summary), null, at)
+        }
+        save(dates, 17L, todayMs + 1000)
+        save(UsageRange.Days(30), 90L, todayMs + 2000)
+        val offline = listOf(UsageHostTarget("a", false, FakeUsageApi({ _, _, _, _, _ -> error("offline") })))
+        val tomorrow = calendar.addDays(1, todayMs)
+        val page = UsagePageCoordinator(backgroundScope, calendar, cache)
+        page.load(offline, dates, UsageScope.COMPUTER, tomorrow)
+        assertEquals(17L, page.tokens())
+        val state = page.state.value
+        assertEquals(todayMs + 1000, state.cachedAt["a"])
+        assertEquals(listOf("claude-opus-4-6"), state.pageSnapshot?.summary?.models?.map { it.model })
+        assertEquals(listOf("/work/kettu"), state.pageSnapshot?.summary?.projects?.map { it.project })
+        assertFalse(state.includesDisk)
+        page.load(offline, dates, UsageScope.KETTU, tomorrow)
+        assertNull(page.state.value.pageSnapshot)
+        page.cancel()
+
+        val moved = UsageCalendar(zoneId = ZoneId.of("Asia/Singapore"))
+        val elsewhere = UsagePageCoordinator(backgroundScope, moved, cache)
+        elsewhere.load(offline, dates, UsageScope.COMPUTER, moved.day(tomorrow))
+        assertNull(elsewhere.state.value.pageSnapshot)
+        elsewhere.cancel()
+        val cleared = UsagePageCoordinator(backgroundScope, calendar, cache.withoutHost("a", null))
+        cleared.load(offline, dates, UsageScope.COMPUTER, tomorrow)
+        assertNull(cleared.state.value.pageSnapshot)
+        cleared.cancel()
+    }
+
+    @Test
     fun `switching from seven to thirty days shows the previous week only until A answers`() = runTest {
         val week = UsageRange.Days(7)
         val month = UsageRange.Days(30)
@@ -1449,5 +1487,25 @@ class UsagePageCoordinatorTest {
         } finally {
             scope.cancel()
         }
+    }
+}
+
+class UsageRefreshTest {
+    @Test
+    fun refreshOrdersVisibleAccountsFirstAndSharesEightSlots() = runTest {
+        val jobs = (1..1000).toList()
+        val reads = mutableListOf<Int>()
+        var active = 0
+        var peak = 0
+        refreshVisibleFirst(jobs, { it > 990 }) { id ->
+            reads += id
+            active++
+            peak = maxOf(peak, active)
+            delay(10)
+            active--
+        }
+        assertEquals(jobs.takeLast(10), reads.take(10))
+        assertEquals(jobs, reads.sorted())
+        assertEquals(8, peak)
     }
 }

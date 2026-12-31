@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotDeliveryStep } from '@shared/bot-delivery'
 import type { BotDeliveryEntry as BotDeliveryEntryModel, ThreadEntry } from '@shared/thread'
@@ -69,7 +69,7 @@ afterEach(() => {
 })
 
 describe('Protected surface isolation on delivery and workflow suggestion cards', () => {
-  async function renderDelivery(base: string, steps: BotDeliveryStep[] = []) {
+  async function renderDelivery(base: string, steps: BotDeliveryStep[] = [], stoppedAt?: number) {
     const entry: BotDeliveryEntryModel = {
       kind: 'bot_delivery',
       id: 'delivery-1',
@@ -92,6 +92,7 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
         removed: 3,
         files: 2,
         reportedAt: 1,
+        ...(stoppedAt ? { stoppedAt, rule: 'Open a PR and merge after CI' } : {}),
       },
       after: null,
     }
@@ -114,6 +115,26 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
     expect(acts).not.toBeNull()
     expect(acts?.textContent).toContain('Discard')
     expect(acts?.textContent).toContain('Merge')
+  })
+
+  it('keeps retry actions inside the protected card for a stopped PR', async () => {
+    const { card, container } = await renderDelivery(
+      'dev',
+      [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 42 },
+        { kind: 'ci', state: 'failed', passed: 8, total: 10 },
+        { kind: 'merge', state: 'todo', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ],
+      2000,
+    )
+    expect(container.querySelector('.ks-botdl__acts')).toBeNull()
+    expect(card.hasAttribute('data-attn')).toBe(true)
+    const controls = within(card)
+    expect(controls.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+    expect(controls.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
+    expect(controls.getByRole('button', { name: /Discard/i })).toBeTruthy()
   })
 
   function pressEnter(button: HTMLButtonElement) {

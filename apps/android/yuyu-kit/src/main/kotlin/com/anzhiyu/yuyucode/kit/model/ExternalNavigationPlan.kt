@@ -11,15 +11,20 @@ enum class ExternalNavTab {
     ARTIFACTS,
     ROUTINES,
     USAGE,
+    OVERVIEW,
+    LIBRARY,
+    COMPUTERS,
 }
 
 /** Destinations reachable from Android App Shortcuts, Quick Settings tiles, widgets, and `kettu://` system links. */
 sealed class ExternalShortcutDestination {
     data class NewSession(val hostId: String? = null) : ExternalShortcutDestination()
+    data object Overview : ExternalShortcutDestination()
+    data class Inbox(val hostId: String, val target: String, val sessionId: String? = null) : ExternalShortcutDestination()
     data object Requests : ExternalShortcutDestination()
     data class Search(val query: String? = null) : ExternalShortcutDestination()
     data object ScanPairingCode : ExternalShortcutDestination()
-    data class Usage(val hostId: String? = null) : ExternalShortcutDestination()
+    data class Usage(val hostId: String? = null, val quota: Boolean? = null) : ExternalShortcutDestination()
     data object Home : ExternalShortcutDestination()
 }
 
@@ -223,7 +228,7 @@ object ExternalNavigationPlanner {
             hostId = context.hostId,
             sessionId = context.sessionId,
             context = context,
-            hintRoutine = tab == ExternalNavTab.ROUTINES,
+            hintRoutine = tab == ExternalNavTab.LIBRARY,
             projectStyle = projectStyle,
         )
         if (target.tab != tab) return null
@@ -275,8 +280,9 @@ object ExternalNavigationPlanner {
             SHORTCUT_USAGE -> return ExternalShortcutDestination.Usage()
         }
 
-        if (!trimmed.regionMatches(0, "kettu://", 0, 8, ignoreCase = true)) return null
-        val afterScheme = trimmed.substring(8)
+        val current = trimmed.startsWith("yuyu://", ignoreCase = true)
+        if (!current && !trimmed.startsWith("kettu://", ignoreCase = true)) return null
+        val afterScheme = trimmed.substringAfter("://")
         val beforeFragment = afterScheme.substringBefore('#')
         val authorityAndPath = beforeFragment.substringBefore('?')
         val rawQuery = if ('?' in beforeFragment) beforeFragment.substringAfter('?') else null
@@ -293,16 +299,30 @@ object ExternalNavigationPlanner {
         }
         val params = parseQueryParams(rawQuery)
 
+        if (current && host !in setOf("requests", "overview", "waiting", "inbox")) return null
         return when (host) {
             "new-session", "new_session", "new" -> ExternalShortcutDestination.NewSession(
                 hostId = params["host"] ?: params["hostId"] ?: pathSegment,
             )
-            "requests", "overview", "waiting" -> ExternalShortcutDestination.Requests
+            "requests", "overview", "waiting", "inbox" -> {
+                val computer = (params["host"] ?: params["hostId"])?.takeIf { it.isNotBlank() }
+                val session = (params["sessionId"] ?: params["session"])?.takeIf { it.isNotBlank() }
+                val target = (params["requestId"] ?: params["request"])?.let { "request:$it" }
+                    ?: (params["itemId"] ?: params["item"] ?: pathSegment)?.let { "inbox:$it" }
+                    ?: params["taskId"]?.let { "task:$it" }
+                    ?: session?.let { "session:$it" }
+                when {
+                    target != null && computer != null -> ExternalShortcutDestination.Inbox(computer, target, session)
+                    host == "overview" && current && target == null -> ExternalShortcutDestination.Overview
+                    else -> ExternalShortcutDestination.Requests
+                }
+            }
             "search" -> ExternalShortcutDestination.Search(
                 query = params["q"] ?: params["query"],
             )
             "pair", "scan", "add-device" -> ExternalShortcutDestination.ScanPairingCode
             "usage", "limits", "plan-limits" -> ExternalShortcutDestination.Usage(
+                quota = true.takeIf { host != "usage" },
                 hostId = params["host"] ?: params["hostId"] ?: pathSegment,
             )
             "home", "sessions" -> ExternalShortcutDestination.Home
@@ -322,8 +342,10 @@ object ExternalNavigationPlanner {
             tab = ExternalNavTab.SESSIONS,
             destination = destination,
         )
+        ExternalShortcutDestination.Overview,
+        is ExternalShortcutDestination.Inbox,
         ExternalShortcutDestination.Requests -> ExternalShortcutPlan(
-            tab = ExternalNavTab.SESSIONS,
+            tab = ExternalNavTab.OVERVIEW,
             destination = destination,
         )
         is ExternalShortcutDestination.Search -> ExternalShortcutPlan(
@@ -385,7 +407,7 @@ object ExternalNavigationPlanner {
         if (context == null) {
             return if (hintRoutine) {
                 DesiredTarget(
-                    tab = ExternalNavTab.ROUTINES,
+                    tab = ExternalNavTab.LIBRARY,
                     parents = emptyList(),
                     leaf = ExternalNavRoute.RoutineRun(hostId, sessionId),
                     needsBackfill = true,
@@ -455,14 +477,14 @@ object ExternalNavigationPlanner {
                 val routineId = context.routineId
                 if (!routineId.isNullOrEmpty()) {
                     DesiredTarget(
-                        tab = ExternalNavTab.ROUTINES,
+                        tab = ExternalNavTab.LIBRARY,
                         parents = listOf(ExternalNavRoute.Routine(hostId, routineId)),
                         leaf = leaf,
                         needsBackfill = false,
                     )
                 } else {
                     DesiredTarget(
-                        tab = ExternalNavTab.ROUTINES,
+                        tab = ExternalNavTab.LIBRARY,
                         parents = emptyList(),
                         leaf = leaf,
                         needsBackfill = true,

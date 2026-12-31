@@ -21,6 +21,7 @@ const answers = vi.hoisted(() => ({
   pings: [] as string[],
   onPing: null as ((url: string) => Promise<void> | void) | null,
   failMain: false,
+  echoAuthorization: false,
   regionRequests: [] as { url: string; pin?: string }[],
 }))
 
@@ -38,6 +39,9 @@ vi.mock('./relay-net', () => ({
     })
     if (answers.failMain && origin === vectors.regions.main) {
       throw new Error('main relay unreachable')
+    }
+    if (answers.echoAuthorization && request.headers?.authorization) {
+      throw new Error(request.headers.authorization)
     }
     if (pathname === '/v1') {
       return reply(200, { relay: 'kettu', protocol: 1, regions: [], features: answers.features })
@@ -137,6 +141,7 @@ afterEach(async () => {
   answers.pings.length = 0
   answers.onPing = null
   answers.failMain = false
+  answers.echoAuthorization = false
   answers.regionRequests.length = 0
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
@@ -158,6 +163,7 @@ async function regions(options: {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-region-rules-'))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const plans: (RelayRegion[] | null)[] = []
+  const log = vi.fn()
   let relayToken = options.relayToken
   const loaded = await RemoteRegions.load({
     userDataPath: dir,
@@ -177,15 +183,33 @@ async function regions(options: {
     ...(options.measureHostLegs ? { measureHostLegs: options.measureHostLegs } : {}),
     ...(options.statusChanged ? { statusChanged: options.statusChanged } : {}),
     ...(options.onlineDevices ? { onlineDevices: options.onlineDevices } : {}),
-    log: () => {},
+    log,
     ...(options.now ? { now: options.now } : {}),
   })
   cleanups.push(() => loaded.stop())
   loaded.update()
-  return { regions: loaded, plans, setRelayToken: (token: string | null) => (relayToken = token) }
+  return {
+    regions: loaded,
+    plans,
+    log,
+    setRelayToken: (token: string | null) => (relayToken = token),
+  }
 }
 
 describe('the remote host’s relay regions', () => {
+  it('checks the company relay list at the time of each own relay ping', async () => {
+    const { regions: device } = await regions({ features: [], relayToken: null, device: true })
+    const own = { id: 'own', url: 'https://relay.example.com' }
+    let allowed = [own.url]
+    device.options.allowedRelayOrigins = () => allowed
+    await device.measureOwnRelays([own], true)
+    expect(answers.pings).toContain(own.url)
+    answers.pings.length = 0
+    allowed = []
+    await device.measureClientRelays([own])
+    expect(answers.pings).not.toContain(own.url)
+  })
+
   it('persists device rests separately, tolerating corrupt and future files', async () => {
     let now = Date.now()
     const t = await regions({
@@ -425,6 +449,23 @@ describe('the remote host’s relay regions', () => {
     await t.regions.source.refresh()
     expect(t.regions.source.list?.serial).toBe(43)
     expect(answers.regionRequests).toContainEqual({ url: `${SH}/v1/regions`, pin: PIN })
+  })
+
+  it('keeps credentials out of region and report errors that echo the authorization header', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'],
+    })
+    vi.setSystemTime(new Date(2026, 10, 14, 12))
+    answers.echoAuthorization = true
+    const relayToken = 'synthetic-private-relay-token'
+    const t = await regions({ features: ['regions', 'relay-tokens', 'reports'], relayToken })
+    t.regions.hostMeasured({ id: 'main', url: MAIN }, 180)
+    vi.setSystemTime(new Date(2026, 10, 15, 9))
+    await vi.advanceTimersByTimeAsync(60_000)
+    const logs = JSON.stringify(t.log.mock.calls)
+    expect(logs).toContain('Cannot read the relay regions')
+    expect(logs).toContain('Cannot send the round trip report')
+    expect(logs).not.toContain(relayToken)
   })
 
   it('reports the day before once, with the relay token, to a main relay that takes reports', async () => {

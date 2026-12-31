@@ -80,6 +80,7 @@ export function BotMenuItems({
   away,
   expandable,
   expanded,
+  showsWorkOnly = false,
   onRequestDelete,
 }: {
   bot: BotView
@@ -87,6 +88,8 @@ export function BotMenuItems({
   away: boolean
   expandable: boolean
   expanded: boolean
+  /** True when the Bot has only its main chat and the toggle pill counts unlisted active work. */
+  showsWorkOnly?: boolean
   onRequestDelete: () => void
 }) {
   const { t } = useTranslation(['bots', 'yuyu'])
@@ -227,7 +230,13 @@ export function BotMenuItems({
             onClick={() => toggleBotExpanded(bot.id)}
           >
             <MenuGlyph icon={BubbleChatIcon} />
-            {expanded ? t('sidebar.collapseChats') : t('sidebar.expandChats')}
+            {showsWorkOnly
+              ? expanded
+                ? t('sidebar.collapseWork')
+                : t('sidebar.expandWork')
+              : expanded
+                ? t('sidebar.collapseChats')
+                : t('sidebar.expandChats')}
           </DropdownMenuItem>
         )
       case 'sortChats':

@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.settings
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -15,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,11 +29,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +62,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -354,84 +361,76 @@ internal fun HelpSettingsSubScreen(
 }
 
 // ============================================================================
-// 子页 9：WhatsNew（当前版本原生 Android 端核心更新亮点清单）
+// Sub-screen 9: What's new (versioned release notes loaded from assets/release-notes.json)
 // ============================================================================
 
-internal data class WhatsNewHighlight(
-    val icon: YuyuIcon,
-    val title: String,
-    val detail: String,
+internal data class PhoneReleaseNote(
+    val version: String,
+    val date: String,
+    val en: List<String>,
+    val zh: List<String>,
+) {
+    fun items(isChinese: Boolean): List<String> = if (isChinese) zh else en
+
+    fun isCurrentVersion(installedVersion: String): Boolean = version == installedVersion
+}
+
+private val releaseNotesJson = Json { ignoreUnknownKeys = true }
+
+private val SHORT_ENGLISH_MONTHS = arrayOf(
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 )
 
-private data class WhatsNewHighlightSpec(
-    val icon: YuyuIcon,
-    val titleEn: String,
-    val titleZh: String,
-    val detailEn: String,
-    val detailZh: String,
-)
+internal fun parsePhoneReleaseNotes(rawJson: String): List<PhoneReleaseNote> {
+    val root = runCatching { releaseNotesJson.parseToJsonElement(rawJson) }.getOrNull() as? JsonArray
+        ?: return emptyList()
+    return root.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val version = (obj["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val date = (obj["date"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val en = (obj["en"] as? JsonArray)?.mapNotNull { item ->
+            (item as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+        val zh = (obj["zh"] as? JsonArray)?.mapNotNull { item ->
+            (item as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+        if (en.isEmpty() || zh.isEmpty()) return@mapNotNull null
+        PhoneReleaseNote(version = version, date = date, en = en, zh = zh)
+    }.distinctBy { it.version }
+}
 
-private val WHATS_NEW_SPECS = listOf(
-    WhatsNewHighlightSpec(
-        icon = YuyuIcon.ShieldCheck,
-        titleEn = "End-to-end Noise encryption",
-        titleZh = "端到端 Noise 加密通道",
-        detailEn = "Noise_IKpsk1 transport backed by AndroidKeyStore keys, switching smoothly across direct LAN, multi-region Yuyu Code relays, and self-hosted relays.",
-        detailZh = "基于 Noise_IKpsk1 协议与 AndroidKeyStore 硬件密钥库，自动在局域网直连、多区域鱼鱼 Code 中继与自建中继间无感切换。",
-    ),
-    WhatsNewHighlightSpec(
-        icon = YuyuIcon.Sliders,
-        titleEn = "Desktop-grade Model Picker & context breakdown",
-        titleZh = "桌面同款 Model Picker 与上下文环",
-        detailEn = "Switch agents, models, reasoning effort, and permission modes on the fly with live context pie charts.",
-        detailZh = "随时切换各电脑上的智能体、模型、推理强度与权限模式，实时查看上下文占用饼图与分项拆解。",
-    ),
-    WhatsNewHighlightSpec(
-        icon = YuyuIcon.CheckCircle,
-        titleEn = "15 interactive request cards",
-        titleZh = "15 种交互式请求卡片",
-        detailEn = "Approve commands, inspect file diffs, answer questions, review plans, and respond to workflow prompts right from Home or the session dock.",
-        detailZh = "覆盖命令审批、文件改动 Diff、提问表单、计划审阅、Workflow 建议与终端/标签页授权，首页与会话底部均可直接回答。",
-    ),
-    WhatsNewHighlightSpec(
-        icon = YuyuIcon.Artifacts,
-        titleEn = "Artifacts, Routines, Usage, Hosts & Marketplace",
-        titleZh = "产物 · 定时任务 · 用量 · 电脑 · 应用市场",
-        detailEn = "Full native management with offline Mermaid/KaTeX/SVG rendering, scheduled routines, plan-limit rings, activity heatmaps, and community plugins.",
-        detailZh = "全套移动端原生管理：离线渲染 Mermaid/KaTeX/SVG、定时任务调度、套餐限额与热力图用量分析、多机管理与社区市场。",
-    ),
-    WhatsNewHighlightSpec(
-        icon = YuyuIcon.Fingerprint,
-        titleEn = "Glance widgets, Live Updates & biometric lock",
-        titleZh = "Glance 桌面小组件、Live Updates 与生物识别锁",
-        detailEn = "Home-screen widgets for plan limits and active sessions, ongoing waiting notifications, biometric app lock, background blur, and 5-minute terminal lock.",
-        detailZh = "支持主屏幕套餐限额与会话待办小组件、状态栏常驻待办进度、应用生物识别锁、后台隐私模糊与终端 5 分钟独立解锁。",
-    ),
-    WhatsNewHighlightSpec(
-        icon = YuyuIcon.Appearance,
-        titleEn = "Dynamic themes, 7-step text size & instant language switch",
-        titleZh = "动态主题、7 档实时字号与即时语言切换",
-        detailEn = "Sync custom light/dark themes from your computer, scale text across 7 steps, and switch languages without restarting.",
-        detailZh = "同步电脑自定义浅色/深色主题、支持 7 档实时字号缩放，以及无需重启的简体中文 / English 无缝切换。",
-    ),
-    WhatsNewHighlightSpec(
-        icon = YuyuIcon.Server,
-        titleEn = "Model Providers, SSH Servers & owner-editable Remote Access",
-        titleZh = "模型服务商、SSH 服务器与机主远程访问管理",
-        detailEn = "Manage custom AI model providers, inspect and trust SSH host-key fingerprints, and configure remote access directly from your phone.",
-        detailZh = "在手机端直接管理自定义 AI 模型服务商、核验并信任 SSH 主机密钥指纹，以及配置电脑的远程访问选项。",
-    ),
-)
+internal fun formatReleaseNoteDate(isoDate: String, isChinese: Boolean): String {
+    val parts = isoDate.split('-')
+    if (parts.size != 3 || parts[0].length != 4 || parts[0].toIntOrNull() == null) return isoDate
+    val month = parts[1].toIntOrNull() ?: return isoDate
+    val day = parts[2].toIntOrNull() ?: return isoDate
+    if (month !in 1..12 || day !in 1..31) return isoDate
+    return if (isChinese) "${month}月${day}日" else "${SHORT_ENGLISH_MONTHS[month - 1]} $day"
+}
 
-internal fun whatsNewHighlights(isChinese: Boolean): List<WhatsNewHighlight> =
-    WHATS_NEW_SPECS.map { spec ->
-        WhatsNewHighlight(
-            icon = spec.icon,
-            title = if (isChinese) spec.titleZh else spec.titleEn,
-            detail = if (isChinese) spec.detailZh else spec.detailEn,
-        )
+private object PhoneReleaseNotes {
+    @Volatile
+    var cached: List<PhoneReleaseNote>? = null
+        private set
+
+    fun load(context: Context): List<PhoneReleaseNote> {
+        cached?.let { return it }
+        return synchronized(this) {
+            cached ?: runCatching {
+                context.assets.open("release-notes.json").bufferedReader().use {
+                    parsePhoneReleaseNotes(it.readText())
+                }
+            }.getOrElse { emptyList() }.also {
+                if (it.isNotEmpty()) cached = it
+            }
+        }
     }
+}
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WhatsNewSettingsSubScreen(
     app: AppModel,
@@ -441,11 +440,11 @@ internal fun WhatsNewSettingsSubScreen(
     val langVersion = LocalLanguageVersion.current
     val ui by app.state.collectAsState()
     val colors = Palette.colors
+    val context = LocalContext.current.applicationContext
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
-    val highlights = remember(langVersion) {
-        whatsNewHighlights(YuyuStrings.isChinese())
-    }
+    val releases = remember(context) { PhoneReleaseNotes.load(context) }
+    val isChinese = remember(langVersion) { YuyuStrings.isChinese() }
 
     Column(
         modifier = Modifier
@@ -460,46 +459,58 @@ internal fun WhatsNewSettingsSubScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            item(key = "whatsnew_current") {
-                SettingsGroupSection(
-                    header = "v${BuildConfig.VERSION_NAME}",
-                    headerTrailing = {
-                        YuyuTag(text = if (YuyuStrings.isChinese()) "当前版本" else "This version")
-                    },
-                    contentPadding = PaddingValues(14.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        highlights.forEachIndexed { idx, item ->
-                            if (idx > 0) {
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            items(releases, key = { "whatsnew_${it.version}" }) { release ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 6.dp, bottom = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "v${release.version}",
+                            style = YuyuType.section,
+                            color = colors.ink3,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (release.isCurrentVersion(BuildConfig.VERSION_NAME)) {
+                                YuyuTag(text = if (isChinese) "当前版本" else "This version")
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(colors.subtle),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    YuyuIconView(icon = item.icon, size = 18.dp, tint = colors.iconInk)
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                            Text(
+                                text = formatReleaseNoteDate(release.date, isChinese),
+                                style = YuyuType.facts,
+                                color = colors.ink3,
+                            )
+                        }
+                    }
+                    YuyuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 15.dp,
+                        padding = PaddingValues(14.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            release.items(isChinese).forEach { note ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = item.title,
-                                        style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.ink,
+                                        text = "•",
+                                        style = YuyuType.facts.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
+                                        color = colors.ink3,
                                     )
                                     Text(
-                                        text = item.detail,
+                                        text = note,
                                         style = YuyuType.facts.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
                                         color = colors.ink2,
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                             }
@@ -856,8 +867,10 @@ internal fun AcknowledgementsSettingsSubScreen(
             Triple("KaTeX", "MIT", "https://github.com/KaTeX/KaTeX"),
             Triple("Mermaid", "MIT", "https://github.com/mermaid-js/mermaid"),
             Triple("JetBrains Mono", "OFL-1.1", "https://github.com/JetBrains/JetBrainsMono"),
+            Triple("Outfit", "OFL-1.1", "https://github.com/Outfitio/Outfit-Fonts"),
             Triple("Frost UI Serif", "OFL-1.1", "https://github.com/adobe-fonts/source-serif"),
             Triple("Simple Icons", "CC0-1.0", "https://simpleicons.org"),
+            Triple("Lobe Icons", "MIT", "https://github.com/lobehub/lobe-icons"),
             Triple("Hugeicons", "MIT", "https://hugeicons.com"),
         )
     }

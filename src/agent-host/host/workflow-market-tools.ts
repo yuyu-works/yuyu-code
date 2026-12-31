@@ -114,7 +114,7 @@ export class WorkflowMarketTools {
       const kettu = listingIdOf(server.id) !== null
       entry = {
         id: server.id,
-        name: serverName(kettu ? server.title : server.id, marketplace.mcp),
+        name: serverName(kettu ? server.title : server.id, marketplace.mcp, server.title),
         title: server.title,
         source: kettu ? 'kettu' : 'registry',
         version: server.version,

@@ -152,7 +152,7 @@ struct TeamApproveButton: View {
       Text(verbatim: device.isMine && device.check == nil ? yuyuText("Scan") : yuyuText("Check"))
     }
     .buttonStyle(.primary(.small, pill: true))
-    .disabled(team.holdup != nil)
+    .disabled(team.holdup(hosted: app.activeInstance.isOfficial) != nil)
   }
 }
 
@@ -280,14 +280,15 @@ struct TeamUpdateRemark: View {
 
 extension TeamDetail {
   /// Whether what is not known of it is on its way, so that a page may say it is loading.
-  var isComing: Bool { reach == .current && pause == nil && ending == nil }
+  var isComing: Bool { !requiresUpdate && reach == .current && pause == nil && ending == nil }
 
   /// Why nothing of it can be changed for now, for the pages with buttons that would.
-  var holdup: TeamTrouble? {
+  func holdup(hosted: Bool) -> TeamTrouble? {
     if let pause {
-      return pause.isDamagedKey ? .damagedKey : TeamObstacle.paused.trouble(in: title)
+      return pause.isDamagedKey ? .damagedKey : TeamObstacle.paused.trouble(in: title, hosted: hosted)
     }
-    return isRestoring ? TeamObstacle.restoring.trouble(in: title) : nil
+    if requiresUpdate { return TeamTrouble(title: TeamAppUpdate.title) }
+    return isRestoring ? TeamObstacle.restoring.trouble(in: title, hosted: hosted) : nil
   }
 
   /// What helps to get a key that is not here: a computer of the user's own that has it, or else somebody else's

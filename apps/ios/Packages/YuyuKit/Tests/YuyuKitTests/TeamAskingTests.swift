@@ -52,6 +52,35 @@ struct TeamAskingTests {
 
   // MARK: - Asking
 
+  @Test func anUpdateWhileComparingDoesNotDiscardTheRequestOrRaiseAnAlarm() async throws {
+    let setting = try Setting()
+    let (sync, id) = try await setting.comparing()
+    let world = setting.world
+    world.change { $0.once["teams"] = .refusal(426, "client_upgrade_required") }
+    #expect(await sync.refresh(open: world.id) == .updateRequired)
+    await #expect(throws: TeamObstacle.updateRequired) { try await sync.answer(false, to: id, in: world.id) }
+    #expect(try setting.phone.request?.id == id)
+    #expect(setting.alarms.isEmpty)
+  }
+
+  @Test func anUpdateKeepsThePendingRequestUntilTheNextLaunch() async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let sync = await setting.opened()
+    world.change { $0.once["requests"] = .refusal(426, "client_upgrade_required") }
+    await #expect(throws: TeamObstacle.updateRequired) { try await sync.ask(world.id) }
+    let kept = try #require(try phone.request)
+    world.change { $0.asked = [] }
+    await sync.checkRequest(in: world.id)
+    await #expect(throws: TeamObstacle.updateRequired) { try await sync.ask(world.id) }
+    #expect(world.now.asked.isEmpty && world.now.alarms.isEmpty)
+    await sync.end()
+    let next = phone.start()
+    await next.load()
+    await next.checkRequest(in: world.id)
+    #expect(world.now.requests.map(\.id) == [kept.id])
+  }
+
   @Test func aPhoneAsksOnceWithKeysOfItsOwn() async throws {
     let setting = try Setting()
     let (world, phone) = (setting.world, setting.phone)
@@ -155,10 +184,12 @@ struct TeamAskingTests {
     world.change { $0.isRestoring = false }
     for _ in 0..<5 { world.ask(TeamSuite.generateDevice(), of: tang) }
     try await ask(.tooManyWaiting)
+    world.pass(60)
     for _ in 0..<5 { world.ask(TeamSuite.generateDevice(), of: tang) }
     world.change { state in for index in state.requests.indices { state.requests[index].status = "withdrawn" } }
     try await ask(.tooOften)
     // An older server takes no names.
+    world.pass(60)
     world.change { ($0.requests, $0.isOld) = ([], true) }
     try await sync.ask(world.id, model: "iPhone 17 Pro")
     #expect(world.now.requests.count == 1 && world.now.requests[0].model == nil)
@@ -184,6 +215,8 @@ struct TeamAskingTests {
     world.approve(ids[0], by: tang.device, method: 2)
     try await sync.withdraw(waiting[0], in: world.id)
     #expect(world.now.requests[0].status == "approved")
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    world.pass(60)
     try await sync.ask(world.id)
     #expect(await sync.step == .waiting)
   }
@@ -212,6 +245,30 @@ struct TeamAskingTests {
     #expect(await owners.team?.wayIn == .recoveryCode)
   }
 
+  @Test func aBusyServerDoesNotEraseThePreviousDecline() async throws {
+    let setting = try Setting()
+    let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
+    let (sync, _) = try await setting.asked()
+    world.change { state in
+      (state.requests[0].status, state.requests[0].declinedBy) = ("declined", tang.id)
+    }
+    await sync.checkRequest(in: world.id)
+    world.change { $0.once["requests"] = .limited(60) }
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    world.change { $0.asked = [] }
+    world.pass(59)
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    #expect(!world.now.asked.contains("POST /\(world.id)/devices/requests"))
+    #expect(try phone.request == nil)
+    #expect(await sync.step == .over(.declined(by: tang.id)))
+    world.pass(1)
+    let next = phone.start()
+    #expect(await next.step == .over(.declined(by: tang.id)))
+    try await next.ask(world.id)
+    let retry = try #require(await next.team?.joining?.request)
+    #expect(retry.followsDecline && !retry.isScannable)
+  }
+
   @Test func oneThatIsOverMakesRoomForAnother() async throws {
     let setting = try Setting()
     let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
@@ -221,6 +278,8 @@ struct TeamAskingTests {
     #expect(team.joining == TeamJoining(step: .over(.expired)))
     #expect(try phone.request == nil)
     try await sync.ask(world.id)
+    // An expired request alone still permits a scan.
+    #expect(await sync.scanCode(in: world.id) != nil)
     let second = try #require(world.now.requests.last)
     #expect(second.id != first && second.keys != world.request(first).keys)
     world.change { state in
@@ -234,7 +293,21 @@ struct TeamAskingTests {
     #expect(try await phone.look(next).joining?.step == .over(.declined(by: tang.id)))
     try await next.ask(world.id)
     #expect(await next.step == .waiting)
-    #expect(await next.scanCode(in: world.id) != nil)
+    #expect(await next.scanCode(in: world.id) == nil)
+    #expect(try phone.request?.scan == nil)
+    let restarted = phone.start()
+    let retry = try #require(await restarted.team?.joining?.request)
+    #expect(!retry.isScannable && retry.followsDecline)
+    #expect(await restarted.scanCode(in: world.id) == nil)
+    world.check(retry.id, by: tang)
+    await restarted.checkRequest(in: world.id)
+    try await restarted.reveal(to: Setting.id(of: tang.device), in: world.id)
+    let digits = try #require(try world.digits(retry.id, on: tang.device))
+    #expect(await restarted.comparison?.groups == digits)
+    try await restarted.answer(true, to: retry.id, in: world.id)
+    world.approve(retry.id, by: tang.device, method: 2)
+    await restarted.checkRequest(in: world.id)
+    #expect(await restarted.team?.phone == .approved)
     #expect(setting.alarms.isEmpty)
   }
 
@@ -247,6 +320,7 @@ struct TeamAskingTests {
     #expect(try await phone.look(sync).joining?.step == .waiting)
     await #expect(throws: TeamObstacle.self) { try await sync.withdraw(world.id) }
     #expect(try phone.request?.id == request)
+    if case .json(429, _) = answer { world.pass(60) }
     world.change { $0.instead = [:] }
     #expect(try await phone.look(sync).joining?.request?.id == request)
     #expect(world.now.requests.count == 1 && world.request(request).status == "pending")
@@ -261,6 +335,77 @@ struct TeamAskingTests {
     let end = "chain/from/\(world.chain().commits.count)"
     world.change { $0.next[end] = { $0.approve(request, by: tang.device, method: 1) } }
     #expect(try await phone.look(sync).phone == .approved)
+  }
+
+  @Test(arguments: [TeamWorld.Answer.refusal(403, "forbidden"), .refusal(404, "not_found")])
+  func anApprovalWaitsForTheRecordAcrossRestarts(answer: TeamWorld.Answer) async throws {
+    let setting = try Setting()
+    let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
+    let (sync, request) = try await setting.asked()
+    let keys = try #require(try phone.request).device
+    try world.scan(try #require(await sync.scanCode(in: world.id)), by: tang)
+    // Every read in this pass still returns the complete record from before the approval.
+    world.change { $0.requests[0].status = "approved" }
+    let waiting = try await phone.look(sync)
+    #expect(waiting.phone == .unapproved && waiting.joining?.request?.id == request)
+    #expect(try phone.request?.device == keys)
+
+    let next = phone.start()
+    world.change { $0.instead["requests/\(request)"] = answer }
+    #expect(try await phone.look(next).joining?.request?.id == request)
+    await #expect(throws: TeamObstacle.unreached) { try await next.withdraw(world.id) }
+    #expect(try phone.request?.device == keys)
+    // The record has caught up, but the answer to the scan is still missing.
+    world.approve(request, by: tang.device, method: 1)
+    #expect(try await phone.look(next).joining?.request?.id == request)
+    #expect(try phone.request?.device == keys)
+    #expect(!setting.askedForKeys)
+
+    world.change { $0.instead = [:] }
+    #expect(try await phone.look(next).phone == .approved)
+    let device: TeamVault.Device? = try phone.vault.read(.device, of: phone.place)
+    #expect(device == keys && world.now.requests.count == 1)
+    #expect(try phone.request == nil)
+  }
+
+  @Test func anApprovalSeenOnlyByThePollIsKept() async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let (sync, request) = try await setting.asked()
+    let path = "requests/\(request)"
+    world.change { state in
+      state.requests[0].status = "approved"
+      state.next[path] = { $0.instead[path] = .refusal(404, "not_found") }
+    }
+    await sync.checkRequest(in: world.id)
+    #expect(try await phone.look(phone.start()).joining?.request?.id == request)
+    #expect(try phone.request?.id == request)
+  }
+
+  @Test func anApprovalIsSavedWhenTheKeychainIsWritableAgain() async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let (sync, request) = try await setting.asked()
+    world.change { $0.requests[0].status = "approved" }
+    phone.box.refused = ".request"
+    await sync.checkRequest(in: world.id)
+    phone.box.refused = nil
+    world.change { $0.instead["requests/\(request)"] = .refusal(404, "not_found") }
+    #expect(try await phone.look(sync).joining?.request?.id == request)
+    #expect(try await phone.look(phone.start()).joining?.request?.id == request)
+  }
+
+  @Test func anUnknownStatusDoesNotExpireARequest() async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let (sync, request) = try await setting.asked()
+    let kept = try #require(try phone.request)
+    world.change { $0.requests[0].status = "processing" }
+    #expect(try await phone.look(sync).joining?.request?.id == request)
+    #expect(try phone.request == kept)
+    world.change { $0.requests[0].status = "expired" }
+    #expect(try await phone.look(phone.start()).joining?.step == .over(.expired))
+    #expect(try phone.request == nil)
   }
 
   @Test func aRequestCanBeTakenBack() async throws {
@@ -394,6 +539,7 @@ struct TeamAskingTests {
       // Its keys are nowhere else, so another one does not take its place.
       await #expect(throws: TeamObstacle.unreached) { try await sync.ask(world.id) }
       #expect(try phone.request?.id == request)
+      if case .json(429, _) = answer { world.pass(60) }
     }
     #expect(world.now.requests.count == 1 && setting.alarms.isEmpty)
     world.change { $0.instead = [:] }

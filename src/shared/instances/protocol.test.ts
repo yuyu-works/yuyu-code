@@ -12,6 +12,7 @@ import {
   normalizeFingerprintInput,
   normalizeInstanceOrigin,
   parseInstanceDiscovery,
+  parseManagedDevicePolicy,
   parseServerConfigImport,
   parseTeamInviteLink,
   redactTeamInviteUrl,
@@ -75,6 +76,51 @@ describe('normalizeInstanceOrigin', () => {
 })
 
 describe('parseInstanceDiscovery', () => {
+  it('reads the same canonical relay origins in discovery and on a managed device', () => {
+    const named = 'https://relay.corp.example'
+    const read = (allowedRelayOrigins: unknown) => {
+      const policy = { policyVersion: 2, allowedRelayOrigins }
+      const data = baseDiscovery({ policy })
+      const server = parseInstanceDiscovery(data, data.endpoints.account)
+      return [
+        server.ok ? server.document.policy : null,
+        parseManagedDevicePolicy({ schemaVersion: 1, ...policy }),
+      ]
+    }
+    for (const list of [[], [named, 'https://10.0.0.5:8443', 'https://[fd00::1]']]) {
+      for (const policy of read(list)) expect(policy?.allowedRelayOrigins).toEqual(list)
+    }
+    for (const invalid of [
+      null,
+      named,
+      [named, named],
+      [named, 3],
+      Array.from({ length: 33 }, (_, i) => `https://relay${i}.corp.example`),
+      ...[
+        'http://relay.corp.example',
+        'https://Relay.corp.example',
+        'https://user@relay.corp.example',
+        'https://8.8.8.8',
+        'https://[2001:db8::1]',
+        'https://[fd00:0::1]',
+        'https://127.0.0.1',
+        'https://localhost',
+        'https://relay.localhost',
+        'https://bad_name.example',
+        'https://-bad.example',
+        'https://relay.corp.example:0',
+        `${named}:443`,
+        `${named}/`,
+        `${named}?`,
+        `${named}#`,
+        ` ${named}`,
+        `https://${'a'.repeat(260)}`,
+      ].map((origin) => [origin]),
+    ]) {
+      expect(read(invalid)).toEqual([null, null])
+    }
+  })
+
   it('accepts a valid C1 self-hosted discovery document', () => {
     const res = parseInstanceDiscovery(baseDiscovery(), 'https://yuyu.shanque.example')
     expect(res.ok).toBe(true)

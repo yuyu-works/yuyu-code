@@ -433,7 +433,6 @@ export struct QuestionCard {
             .borderRadius(10)
             .padding({ left: 12, right: 12 })
             .enabled(this.online && !this.isBusy())
-            .opacity(this.online && (!this.isBusy() || this.isKeySpinning('skip')) ? 1 : 0.55)
             .onClick((): void => this.send(true));
 
           Blank();
@@ -480,7 +479,6 @@ export struct QuestionCard {
               .borderRadius(10)
               .padding({ left: 16, right: 16 })
               .enabled(this.online && !this.isBusy() && this.answeredCount() > 0)
-              .opacity(this.online && this.answeredCount() > 0 && (!this.isBusy() || this.isKeySpinning('submit')) ? 1 : 0.55)
               .onClick((): void => this.send(false));
           }
         }

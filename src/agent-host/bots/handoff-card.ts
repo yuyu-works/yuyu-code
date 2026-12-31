@@ -1,6 +1,6 @@
 // The owner confirms handing off read-only work from outside.
 
-import { HANDOFF_REASON_CHARS } from '@shared/bot-handoff-ask'
+import { HANDOFF_REASON_CHARS, type BotHandoffAsk } from '@shared/bot-handoff-ask'
 import type { Bot } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { cutText } from '@shared/whole-text'
@@ -12,6 +12,8 @@ export function handoffCard(
   bot: Bot,
   params: Pick<BotHandoffParams, 'title' | 'text' | 'contextSummary'>,
   platform: Platform,
+  external?: BotHandoffAsk['external'],
+  remoteHost?: { hostId: string; hostName: string },
 ): BotTargetAccessCardDraft {
   const title = params.title?.trim()
   const firstLine =
@@ -30,9 +32,9 @@ export function handoffCard(
     botId: from.id,
     botName: from.name,
     botHandle: from.handle,
-    hostId: null,
+    hostId: remoteHost?.hostId ?? null,
     // A client older than this card shows it as an ask for a computer, by this name and reason.
-    hostName: `@${bot.handle}`,
+    hostName: remoteHost ? `@${bot.handle} (${remoteHost.hostName})` : `@${bot.handle}`,
     platform,
     online: true,
     alreadyAuthorizedHost: false,
@@ -48,6 +50,7 @@ export function handoffCard(
       handle: bot.handle,
       text,
       textLength: text.length,
+      ...(external ? { external } : {}),
     },
   }
 }

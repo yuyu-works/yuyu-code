@@ -1,3 +1,4 @@
+import { isHostReconnecting } from '@shared/remote/hosts'
 import { isHostReturning } from '@renderer/features/shell/host-notice'
 import { terminalHost } from '@renderer/lib/host'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -11,14 +12,8 @@ export function useTerminalReconnecting(id: string): boolean {
   const hostId = terminalHost(id)
   const here = useTerminalsStore((s) => isHostReturning(s.connection))
   const there = useHostsStore((s) => {
-    const connection = s.status?.hosts?.find((host) => host.id === hostId)?.connection
-    if (connection?.state === 'connecting') return true
-    return (
-      connection?.state === 'offline' &&
-      !connection.wslPaused &&
-      !connection.sshPaused &&
-      !connection.disconnected
-    )
+    const host = s.status?.hosts?.find((item) => item.id === hostId)
+    return !!host && isHostReconnecting(host)
   })
   return hostId === null ? here : there
 }

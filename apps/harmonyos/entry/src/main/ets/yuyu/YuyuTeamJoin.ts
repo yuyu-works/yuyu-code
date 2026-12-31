@@ -89,13 +89,13 @@ function readyTitle(team: TeamSnapshot, checker: TeamChecker, language: string):
 }
 
 /** How a request ended, as a title and a text. */
-function endText(team: TeamSnapshot, end: TeamRequestEnd, me: string, language: string): [string, string] {
+function endText(team: TeamSnapshot, end: TeamRequestEnd, me: string, language: string, hosted: boolean): [string, string] {
   if (end.reason === 'declined' && end.by === me) {
     return [teamStepText('declinedByMe', language), ''];
   }
   const [title, text] = ENDS[end.reason];
   const person = startOfSentence(personOf(team, end.by, language));
-  return [teamStepText(title, language, { person }), teamStepText(text, language)];
+  return [teamStepText(title, language, { person }), teamStepText(text, language, {}, hosted)];
 }
 
 /** What the device told of itself comes first. It only helps to find it in a list of one's own. */
@@ -110,7 +110,6 @@ function whyReview(facts: TeamFacts, language: string): string {
 
 /** Gets this phone into a team. The first request goes out by itself, since whoever opens the page wants that. */
 export class TeamJoinFlow extends TeamFlow {
-  private readonly teamId: string;
   /** A request has to go out. */
   private isWanted: boolean;
   /** What stood in the way of the last one. */
@@ -532,14 +531,15 @@ export class TeamJoinFlow extends TeamFlow {
     const language = this.host.language();
     const content = team.content as TeamContent;
     const { recovery } = facts;
+    const hosted = this.host.server().isHosted;
     return teamStep({
       id: 'review', mark: 'done', peer: 'users', title: this.say('confirmTeam'), text: whyReview(facts, language),
       facts: [
         teamStepFact(this.say('team'), this.teamName()), teamStepFact(this.say('server'), this.host.server().name),
-        teamStepFact(this.words.owner, teamPersonName(content, facts.ownerId, language)),
-        teamStepFact(this.say('approvedBy'), teamPersonName(content, facts.approverId, language)),
-        this.whoCanRead(this.say('whoCanRead'), recovery),
-        ...(recovery.isByCompany ? [teamStepFact(this.say('companyKey'), '', {
+        teamStepFact(this.words.owner, teamPersonName(content, facts.ownerId, language, hosted)),
+        teamStepFact(this.say('approvedBy'), teamPersonName(content, facts.approverId, language, hosted)),
+        ...(hosted ? [] : [this.whoCanRead(this.say('whoCanRead'), recovery)]),
+        ...(!hosted && recovery.isByCompany ? [teamStepFact(this.say('companyKey'), '', {
           fingerprint: recovery.fingerprint, note: this.say('companyKeyNote'),
         })] : []),
       ],
@@ -553,7 +553,7 @@ export class TeamJoinFlow extends TeamFlow {
   }
 
   private over(team: TeamSnapshot, end: TeamRequestEnd, me: string): TeamStepView {
-    const [title, text] = endText(team, end, me, this.host.language());
+    const [title, text] = endText(team, end, me, this.host.language(), this.host.server().isHosted);
     const again = teamStepButton('ask', this.say('askAgain'), 'primary');
     const toComputers = (look: TeamStepButton['look']): TeamStepButton =>
       teamStepButton('computers', yuyuInstanceCopy(this.host.language()).actionBackToMyComputer, look);
@@ -569,7 +569,7 @@ export class TeamJoinFlow extends TeamFlow {
 
   /** What is not the same as before the user joined. */
   private whatChanged(end: TeamRequestEnd): TeamStepFact[] {
-    if (end.before === null || end.now === null) {
+    if (this.host.server().isHosted || end.before === null || end.now === null) {
       return [];
     }
     const isWho = end.before.isByCompany !== end.now.isByCompany;
@@ -611,9 +611,9 @@ export class TeamJoinFlow extends TeamFlow {
   private recovery(): TeamStepView {
     return teamStep({
       id: 'recover', mark: 'still', peer: 'computer', title: this.say('recoverTitle'),
-      text: this.say('recover', { team: this.teamName() }), remark: this.isUnfolded ? this.say('noCodeEither') : '',
+      text: this.say('recover', { team: this.teamName() }), remark: !this.host.server().isHosted && this.isUnfolded ? this.say('noCodeEither') : '',
       buttons: [
-        this.gotIt(), ...(this.isUnfolded ? [] : [teamStepButton('unfold', this.say('noCode'), 'text')]),
+        this.gotIt(), ...(this.host.server().isHosted || this.isUnfolded ? [] : [teamStepButton('unfold', this.say('noCode'), 'text')]),
       ],
     });
   }
@@ -657,8 +657,10 @@ export class TeamJoinFlow extends TeamFlow {
   /** That nothing goes on right now, whatever the user does. A request that waits is still there. */
   private holdups(team: TeamSnapshot, waits: TeamAsking | null = null): string[] {
     const { restoringBody, restoringTitle } = this.words;
-    return this.isAway(team) ? this.awayNotes(team, waits === null ? 'away' : 'awayAsking') :
+    const notes = this.isAway(team) ? this.awayNotes(team, waits === null ? 'away' : 'awayAsking') :
       team.isRestoring ? [restoringTitle, restoringBody] : [];
+    if (waits?.followsDecline === true) notes.push(this.say('retryDeclined'));
+    return notes;
   }
 
   /** How long somebody can still see to a request. Nobody knows before the server has it. */
@@ -710,7 +712,7 @@ function askingText(
 ): [title: string, body: string] {
   const { checkers, end, expiresAt, facts, isConfirmed, step } = asking;
   if (step === 'over' && end !== null) {
-    return endText(team, end, me, language);
+    return endText(team, end, me, language, server.isHosted);
   }
   if (step === 'reviewing' && facts !== null) {
     return [teamStepText('confirmTeam', language), whyReview(facts, language)];
@@ -738,8 +740,8 @@ export function teamJoinCard(
 ): TeamJoinCard | null {
   const { approval, asking, content, needsDigits } = team;
   const wayIn = wayInOf(team, me);
-  const say = (word: TeamStepWord, fills: Record<string, string> = {}): string => teamStepText(word, language, fills);
-  const words = yuyuTeamCopy(language);
+  const say = (word: TeamStepWord, fills: Record<string, string> = {}): string => teamStepText(word, language, fills, server.isHosted);
+  const words = yuyuTeamCopy(language, server.isHosted);
   if (approval === 'approved' || approval === 'unknown') {
     return null;
   }
@@ -766,7 +768,7 @@ export function teamJoinCard(
   if (wayIn === 'recovery-code') {
     return {
       isStopped: true, title: say('recoverTitle'), body: say('recover', { team: teamTitle(team, language) }),
-      buttons: [teamStepButton('recover', say('noCode'))],
+      buttons: [teamStepButton('recover', say(server.isHosted ? 'goOn' : 'noCode'))],
     };
   }
   const hasComputer = content.devices.some((device: TeamDeviceEntry): boolean =>

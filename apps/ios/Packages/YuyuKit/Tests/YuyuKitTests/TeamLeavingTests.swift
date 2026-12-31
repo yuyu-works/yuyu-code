@@ -5,6 +5,19 @@ import Testing
 @testable import YuyuKit
 
 struct TeamLeavingTests {
+  @Test func anUpdateRefusingLeaveKeepsTheTeamReadable() async throws {
+    let setting = try Setting()
+    let sync = try await setting.open()
+    let world = setting.world
+    let before = try #require(await sync.load().first)
+    let review = try await sync.reviewLeave(world.id)
+    world.change { $0.once["leave/confirm"] = .refusal(426, "client_upgrade_required") }
+    await #expect(throws: TeamLeaveError.updateRequired) { try await sync.leave(review) }
+    let after = try #require(await sync.load().first)
+    #expect(after.requiresUpdate && after.resources == before.resources && after.pause == nil)
+    #expect(try setting.phone.keys != nil)
+  }
+
   struct Setting {
     let world = TeamWorld()
     let phone: TestPhone
@@ -149,6 +162,30 @@ struct TeamLeavingTests {
     #expect(await s.phone.start().team?.id == s.world.id)
   }
 
+  @Test(arguments: [10, 300])
+  func previewTransitCountsTowardExpiry(_ delay: Int) async throws {
+    let s = try Setting()
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let answer = try await s.world.fetch(request)
+      if request.url?.lastPathComponent == "preview" { s.world.pass(TimeInterval(delay)) }
+      return answer
+    } access: { _ in
+      .token(s.me.id)
+    }
+    let sync = s.phone.start(api)
+    _ = try await s.phone.look(sync)
+    s.resetRequests()
+    if delay == 300 {
+      await #expect(throws: TeamLeaveError.changed) { try await sync.reviewLeave(s.world.id) }
+    } else {
+      let review = try await sync.reviewLeave(s.world.id)
+      s.world.pass(TimeInterval(300 - delay))
+      await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
+    }
+    #expect(s.world.now.asked == ["POST /\(s.world.id)/leave/preview"])
+    #expect(await s.phone.start().team?.id == s.world.id)
+  }
+
   @Test func expiryCancellationAndReplacementRequireNewConsent() async throws {
     let s = try Setting()
     let sync = try await s.open()
@@ -265,8 +302,11 @@ struct TeamLeavingTests {
     let sync = try await s.open()
     let team = s.world.id
     let keys = try s.phone.keys
-    let replies: [TeamWorld.Answer] = [.refusal(404, "not_found"), .page(404), .nothing, .refusal(503, "unavailable")]
-    for reply in replies {
+    let replies: [(TeamWorld.Answer, TeamLeaveError)] = [
+      (.refusal(404, "not_found"), .unsupported), (.page(404), .unsupported),
+      (.nothing, .unavailable), (.refusal(503, "unavailable"), .unavailable),
+    ]
+    for (reply, previewError) in replies {
       s.resetRequests()
       let route = confirming ? "/leave/confirm" : "/leave/preview"
       s.world.change { $0.once[route] = reply }
@@ -275,12 +315,29 @@ struct TeamLeavingTests {
         await #expect(throws: TeamLeaveError.unavailable) { try await sync.leave(review) }
         await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
       } else {
-        await #expect(throws: TeamLeaveError.unavailable) { try await sync.reviewLeave(team) }
+        await #expect(throws: previewError) { try await sync.reviewLeave(team) }
       }
       let sent = ["POST /\(team)/leave/preview"] + (confirming ? ["POST /\(team)/leave/confirm"] : [])
       #expect(s.world.now.asked == sent + ["GET "])
       #expect(try s.phone.keys == keys)
       #expect(await s.phone.start().team?.projects.count == 2)
+    }
+  }
+
+  @Test func aMissingPreviewAloneDoesNotIdentifyAnOlderServer() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let keys = try s.phone.keys
+    let replies: [TeamWorld.Answer] = [.json(200, ["teams": []]), .nothing, .refusal(503, "unavailable")]
+    for reply in replies {
+      s.resetRequests()
+      s.world.change {
+        $0.once["/leave/preview"] = .refusal(404, "not_found")
+        $0.once["teams"] = reply
+      }
+      await #expect(throws: TeamLeaveError.unavailable) { try await sync.reviewLeave(s.world.id) }
+      #expect(s.world.now.asked == ["POST /\(s.world.id)/leave/preview", "GET "])
+      #expect(try s.phone.keys == keys)
     }
   }
 
@@ -328,13 +385,14 @@ struct TeamLeavingTests {
     time.date = { Date(timeIntervalSince1970: 0) }
     let window = TeamRequestWindow()
     let first = TeamRequestBudget(window: window, time: time, owner: nil)
-    first.deferLeave(retryAfter: "Thu, 01 Jan 1970 00:00:30 GMT")
+    first.deferRequests(for: TeamServer.leaveOperation(world.id), retryAfter: "Thu, 01 Jan 1970 00:00:30 GMT")
     first.stop()
     let next = TeamRequestBudget(window: window, time: time, owner: nil)
     world.pass(29)
-    #expect(!next.canLeave)
+    #expect(!next.canLeave(world.id))
+    #expect(next.canLeave(TeamWorld.id(999)))
     world.pass(1)
-    #expect(next.canLeave)
+    #expect(next.canLeave(world.id))
   }
 
   @Test(arguments: [false, true])
@@ -584,6 +642,22 @@ struct TeamLeavingTests {
     let teamText = try #require(TeamResourceRead(sharedPage, text: "Team notes", in: before))
     let projectText = try #require(TeamResourceRead(fromProject, text: "Team notes", in: before))
     #expect(opened.text(in: before) == "Project notes")
+    #expect(opened.copyableText(in: before) == "Project notes")
+    #expect(TeamResourceRead(page, text: nil, in: before)?.copyableText(in: before) == nil)
+    var blocked = before
+    let resourceIndex = try #require(blocked.resources.firstIndex { $0.id == id })
+    blocked.resources[resourceIndex].isWithdrawn = true
+    #expect(opened.copyableText(in: blocked) == nil)
+    blocked = before
+    blocked.pause = TeamPause(.teamMissing, since: .now)
+    #expect(opened.copyableText(in: blocked) == nil)
+    blocked = before
+    let projectIndex = try #require(blocked.projects.firstIndex { $0.id == id.project })
+    blocked.projects[projectIndex].pause = TeamPause(.teamMissing, since: .now)
+    #expect(opened.copyableText(in: blocked) == nil)
+    #expect(projectText.copyableText(in: blocked) == nil)
+    #expect(teamText.copyableText(in: blocked) == "Team notes")
+
 
     resume.continuation.finish()
     if reply == .lost {
@@ -593,6 +667,7 @@ struct TeamLeavingTests {
     }
     let after = try #require(await sync.team)
     #expect(opened.text(in: after) == nil)
+    #expect(opened.copyableText(in: after) == nil)
     #expect(TeamResourceRead(page, text: text, in: after) == nil)
     #expect(projectText.text(in: after) == nil)
     #expect(teamText.text(in: after) == "Team notes")
@@ -800,6 +875,47 @@ struct TeamLeavingTests {
     #expect(await sync.load().isEmpty)
     #expect(await s.phone.start().load().isEmpty)
     #expect(s.phone.box.items.isEmpty)
+  }
+
+  @MainActor @Test func aHostedProbeCanFinishAfterAnInviteOpenedTheSync() async throws {
+    let s = try Setting()
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let following = s.following()
+    let sync = try await s.follow(following, login)
+    _ = try await s.phone.look(sync)
+    s.resetRequests()
+    following.apply(HostedTeamListing(nil, requiresUpdate: true), for: login.pairingAccount)
+    await #expect(throws: TeamLeaveError.updateRequired) { try await sync.reviewLeave(s.world.id) }
+    #expect(await sync.load().first?.requiresUpdate == true)
+    #expect(s.world.now.asked.isEmpty)
+  }
+
+  @MainActor @Test(arguments: ["teams", "members"])
+  func aNewSignInChecksForUpdatesAgainButKeepsRateLimits(_ path: String) async throws {
+    let s = try Setting()
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let owner = login.pairingAccount
+    let following = s.following()
+    let old = try await s.follow(following, login)
+    _ = try await s.phone.look(old)
+    s.world.change { $0.once["/leave/preview"] = .limited(120) }
+    await #expect(throws: TeamLeaveError.rateLimited) { try await old.reviewLeave(s.world.id) }
+    s.world.change { $0.once[path] = .refusal(426, "client_upgrade_required") }
+    #expect(try await s.phone.look(old).requiresUpdate)
+    await login.signOut()
+    await old.end()
+    _ = await login.signIn { [service = setup.service] url in service.approve(url) }
+    let next = try await s.follow(following, login)
+    following.apply(HostedTeamListing(nil, requiresUpdate: true), for: owner)
+    s.resetRequests()
+    let team = try await s.phone.look(next)
+    #expect(!team.requiresUpdate && !s.world.now.asked.isEmpty)
+    await #expect(throws: TeamLeaveError.rateLimited) { try await next.reviewLeave(s.world.id) }
+    #expect(!s.world.now.asked.contains { $0.hasSuffix("/leave/preview") })
   }
 
   @MainActor @Test(arguments: [false, true])

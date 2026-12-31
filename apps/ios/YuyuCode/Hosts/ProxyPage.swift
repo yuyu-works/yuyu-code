@@ -1,10 +1,12 @@
 import YuyuKit
 import SwiftUI
 
-/// The proxy the host's agents and requests go through: the environment's, or one set here.
+/// The proxy the host's agents and requests go through: the environment's, none, or one set here.
 struct ProxyPage: View {
+  private enum Choice { case environment, off, custom }
+
   let host: HostModel
-  @State private var custom: Bool
+  @State private var choice: Choice
   @State private var url: String
   @State private var noProxy: String
   @State private var failure: String?
@@ -14,11 +16,15 @@ struct ProxyPage: View {
     self.host = host
     switch proxy {
     case .environment:
-      _custom = State(initialValue: false)
+      _choice = State(initialValue: .environment)
       _url = State(initialValue: "")
       _noProxy = State(initialValue: "")
-    case .custom(let url, let noProxy):
-      _custom = State(initialValue: true)
+    case .off:
+      _choice = State(initialValue: .off)
+      _url = State(initialValue: "")
+      _noProxy = State(initialValue: "")
+    case .custom(let url, let noProxy, _):
+      _choice = State(initialValue: .custom)
       _url = State(initialValue: url)
       _noProxy = State(initialValue: noProxy)
     }
@@ -28,11 +34,18 @@ struct ProxyPage: View {
     Form {
       Section {
         ChoiceRow(
-          title: Text("None"), note: Text("Or the one \(host.displayName)'s environment sets"), on: !custom
-        ) { custom = false }
-        ChoiceRow(title: Text("A proxy"), on: custom) { custom = true }
+          title: Text("Environment & system"),
+          note: Text("Uses the proxy \(host.displayName)’s environment or system sets, if any"),
+          on: choice == .environment
+        ) { choice = .environment }
+        ChoiceRow(
+          title: Text("No proxy"),
+          note: Text("Agents, npx and updates connect directly"),
+          on: choice == .off
+        ) { choice = .off }
+        ChoiceRow(title: Text("Custom"), on: choice == .custom) { choice = .custom }
       }
-      if custom {
+      if choice == .custom {
         Section {
           TextField("http://proxy.example.com:8080", text: $url)
             .font(Typography.mono(14.5, relativeTo: .body))
@@ -55,17 +68,28 @@ struct ProxyPage: View {
     .formPage(Text("Proxy"))
     .toolbar {
       ToolbarItem(placement: .confirmationAction) {
-        Button("Save", action: save).disabled(custom && url.trimmingCharacters(in: .whitespaces).isEmpty)
+        Button("Save", action: save).disabled(choice == .custom && url.trimmingCharacters(in: .whitespaces).isEmpty)
       }
     }
     .failureAlert($failure)
   }
 
+  private var currentAppliesToBrowser: Bool {
+    if case .custom(_, _, let on) = host.admin.settings?.proxy { return on }
+    return false
+  }
+
   private func save() {
     let proxy: HostSettings.Proxy =
-      custom
-      ? .custom(url: url.trimmingCharacters(in: .whitespaces), noProxy: noProxy.trimmingCharacters(in: .whitespaces))
-      : .environment
+      switch choice {
+      case .environment: .environment
+      case .off: .off
+      case .custom:
+        .custom(
+          url: url.trimmingCharacters(in: .whitespaces),
+          noProxy: noProxy.trimmingCharacters(in: .whitespaces),
+          applyToBrowser: currentAppliesToBrowser)
+      }
     Task {
       do {
         try await host.admin.update(HostSettingsPatch().proxy(proxy))

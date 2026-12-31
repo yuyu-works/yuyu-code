@@ -62,7 +62,9 @@ export const PLUGIN_RECALLS: boolean = false
  */
 export const WORKBENCH_MIGRATION: boolean = false
 
-/** Company servers, certificate verification, and team invites; kept off until backend release. */
+/** Ask the official service whether this account has a team workspace. */
+export const HOSTED_TEAMS: boolean = true
+/** Company servers, certificate verification and company sign-in. */
 export const TEAM_INSTANCES: boolean = false
 /** Tasks in a team's projects. They need TEAM_INSTANCES too. */
 export const TEAM_TASKS: boolean = false

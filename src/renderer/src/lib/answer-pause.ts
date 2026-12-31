@@ -37,13 +37,13 @@ export class AnswerPause {
   }
 
   /** Starts over when it runs already. `root` holds the controls that show as unavailable. */
-  start(root: HTMLElement | null): void {
+  start(root: HTMLElement | null, duration = ANSWER_PAUSE_MS): void {
     this.unmark()
-    this.until = performance.now() + ANSWER_PAUSE_MS
+    this.until = performance.now() + duration
     if (!root) return
     markProtectedSurfaces(root, PAUSED_ATTR, true)
     root.setAttribute(PAUSED_ATTR, '')
-    this.shown = { root, timer: setTimeout(() => this.unmark(), ANSWER_PAUSE_MS) }
+    this.shown = { root, timer: setTimeout(() => this.unmark(), duration) }
   }
 
   end(): void {

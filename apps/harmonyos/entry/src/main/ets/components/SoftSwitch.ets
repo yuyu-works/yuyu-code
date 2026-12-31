@@ -122,7 +122,7 @@ struct SoftSwitchFace {
     .width(this.wide())
     .height(this.tall())
     .opacity(this.usable ? 1 : 0.45)
-    .responseRegion({ x: -10, y: -10, width: this.wide() + 20, height: this.tall() + 20 })
+    .responseRegion({ x: -10, y: -11, width: this.wide() + 20, height: this.tall() + 22 })
     .accessibilityLevel('no')
     .onTouch((event: TouchEvent): void => {
       if (!this.usable) return;

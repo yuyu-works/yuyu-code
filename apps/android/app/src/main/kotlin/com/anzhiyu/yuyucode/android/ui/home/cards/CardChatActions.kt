@@ -17,6 +17,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.openChatCount
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -44,7 +45,7 @@ internal suspend fun applyChatChange(
         }
         if (action == ChatChange.Archive || action == ChatChange.Delete) {
             val only = bot.allChats.singleOrNull { !it.archived }
-            if (only?.id == chat.id && chat.sessionId == null) continue
+            if (bot.openChatCount <= 1 && only?.id == chat.id && chat.sessionId == null) continue
         }
         val result = when (action) {
             ChatChange.Archive -> host.archiveBotChat(id, chat.id).onSuccess { updated ->
@@ -140,8 +141,9 @@ internal fun BotListChatRow(
             CardSessionTree(
                 node = node,
                 title = if (main) YuyuStrings.t("Main chat") else chatDisplayTitle(chat, bot, byId),
-                subtitle = if (chat.archived || (session == null && asks.isEmpty())) formatCardTime(chat.updatedAt, now)
-                    else nodeSubtitle(node, asks, now),
+                subtitle = if (chat.archived || (session == null && asks.isEmpty())) {
+                    HomeCardLine(formatCardTime(chat.updatedAt, now))
+                } else nodeSubtitle(node, asks, now),
                 agent = agent, nowMs = now, onSession = onSession,
                 channel = channel?.displayShortLabel ?: channelKey?.substringAfterLast(':'),
                 channelIcon = channel?.pluginIcon,

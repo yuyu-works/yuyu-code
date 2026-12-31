@@ -37,6 +37,7 @@ import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import type { PushPrimaryDeliverable } from '@shared/remote/push'
 import type { RoutineReportPolicy } from '@shared/routines'
+import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
 import type { HostSettings } from '@shared/settings'
 import type { ChannelRoutineResult } from '@shared/from-channel'
 import type {
@@ -93,6 +94,8 @@ export interface BotSessionBridge {
     inheritAgentMode?: boolean
     /** 对话首条消息显式选定的原生权限模式。 */
     mode?: string | null
+    /** Optional speed tier / fast mode override selected before the chat's first turn. */
+    serviceTier?: string | null
     /** A group chat: someone else's text reaches it, so its memory writes wait for the owner. */
     outside?: true
     /** 是否允许该个人对话在首轮结束后按全局设置自动生成/同步短标题。 */
@@ -115,6 +118,7 @@ export interface BotSessionBridge {
       level?: BotGrantLevel
       inheritAgentMode?: boolean
       mode?: string | null
+      serviceTier?: string | null
       outside?: true
       autoTitle?: boolean
       replace?: boolean
@@ -200,6 +204,7 @@ export interface BotSessionBridge {
     sessionId: string
     branch: string | null
     worktree?: boolean
+    currentBranch?: boolean
     baseBranch?: string | null
   }>
   /** Work was asked for in `sessionId`, whose desktop app its session opens pages in. */
@@ -265,11 +270,17 @@ export interface BotSessionBridge {
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<
+        BotChannelReplyEntry,
+        'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error' | 'replyId'
+      >
     >,
   ): Promise<void>
   /** Archives a local session. */
-  archiveSession(sessionId: string): Promise<void>
+  archiveSession(
+    sessionId: string,
+    options?: { summary?: AutoArchiveSummaryPayload },
+  ): Promise<void>
   /** Resolves open auto-generated `report`/`failed` inbox cards owned by local `bot_work` sessions. */
   resolveWorkAutoInbox?(
     sessionIds: readonly string[],
@@ -315,6 +326,12 @@ export interface BotSessionBridge {
   markBotContextDirty?(sessionId: string): void
   /** How far a session goes without asking, for the ceiling of work it hands to a Bot. */
   starterRank?(sessionId: string): ModeRank | null
+  /**
+   * Effective handoff caller permission level for verified top-level native/unranked user
+   * sessions whose `starterRank()` intentionally returns `null` (for example native Pi with
+   * `agents.pi.permissionModes !== true`). Returns `null` for all other sessions (fail-closed).
+   */
+  nativeCallerLevel?(sessionId: string): BotGrantLevel | null
   /** How far the user lets a plugin's sessions with the agent go, for a job it hands to a Bot. */
   pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Bot ownership metadata for a local session, if it belongs to a Bot. */
@@ -559,6 +576,8 @@ export interface BotSessionBridge {
     sessionId: string,
     entryId: string,
     changes: {
+      handoffId?: string
+      botSessionId?: string | null
       status?: 'sent' | 'completed' | 'failed'
       summary?: string | null
       endedAt?: number
@@ -595,6 +614,7 @@ export interface BotWebhookDeps {
 }
 
 export interface BotManagerDeps {
+  isBotMuted?(botId: string): boolean
   /** Whether no work may start now, as while a project's folder is changed; it then queues. */
   runsHeld?(): boolean
   userDataPath: string
@@ -609,6 +629,8 @@ export interface BotManagerDeps {
   git?: Exec
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
   homeDir?: string
+  /** Optional stable host id for cross-host handoff attribution. */
+  hostId?(): string
   hostName(): string
   locale?(): string
   settings(): HostSettings
@@ -660,7 +682,7 @@ export interface BotManagerDeps {
   /** Whether global/project memory is enabled (omitted defaults to true). */
   globalMemoryEnabled?(): boolean
   /** Fetches a project or repository's remote, so a change merged there is seen as merged here. */
-  fetchProject?(projectPath: string): Promise<void>
+  fetchProject?(projectPath: string, fresh?: boolean, since?: number): Promise<void>
   /** Opens a folder or reveals a file in the file manager; absent without a GUI, as in the daemon. */
   revealPath?(targetPath: string, isDirectory: boolean): Promise<boolean>
   /** A grant on the media scheme for a workspace file, or null when it is no media or document. */
@@ -704,6 +726,10 @@ export interface BotManagerDeps {
   releaseTools?(items: readonly BotToolItem[], others: readonly BotToolFields[]): Promise<void>
   /** Resolves a Routine's current completion report policy, or null when it does not exist. */
   routineReportPolicy?(routineId: string): RoutineReportPolicy | null
+  routineWaitingForChildren?(sessionId: string): boolean
+  onRoutineSlotAvailable?(): void
+  /** Notifies RoutinesManager when a routine's child work settled without waking a summary turn. */
+  onRoutineChildWorkSettled?(sessionId: string): void
   /** Shows a system notification about a Bot's work, opening its main conversation. */
   notify?(params: {
     botId: string
@@ -815,9 +841,12 @@ export interface PersonalRouteMatch {
 }
 
 export interface BotHandoffStarted {
+  /** The remote host may already be working, but its acknowledgement has not arrived. */
+  awaitingReceipt?: true
   /** The session the job runs in, or null while it waits in the Bot's queue. */
   botSessionId: string | null
   entryId: string
+  handoffId?: string
   requestId?: string
   status?: BotRequestStatus
 }

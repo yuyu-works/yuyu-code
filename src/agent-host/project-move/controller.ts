@@ -86,6 +86,14 @@ export class FolderChange {
     return true
   }
 
+  /** Ends only the wait, before anything has moved, and tells the initiating window why. */
+  failWaiting(error: string): void {
+    if (this.pending?.phase !== 'waiting') return
+    const { id, from: path, to } = this.pending
+    this.last = { id, path, to, ok: false, error }
+    this.end()
+  }
+
   dispose(): void {
     this.disposed = true
     if (this.timer) clearTimeout(this.timer)

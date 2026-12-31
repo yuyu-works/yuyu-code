@@ -22,10 +22,12 @@ import { FolderConnections, type ProviderProcessLaunch } from '../folder-connect
 import { OmpRequestLog } from '../omp/request-log'
 import { stopHermesGateway, type ProviderDaemon } from '../providers/hermes-gateway'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
+import { withoutDuplicateMode } from '../session-updates'
 import type { AcpHooks } from './connection'
 import { createAcpStderrTracker, ensureBinaryDirOnPath } from './crow-mcp'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
+import { nameOpenClawOptions } from './openclaw-models'
 import { OpenCodeRequestLog } from './opencode-log'
 
 function mergeEnv(
@@ -162,7 +164,8 @@ function restoreConfig(
   if (agentId && harnessOf(agentId) === 'omp') {
     return restoreOmpConfig(config, legacy)
   }
-  return [...config]
+  const restored = withoutDuplicateMode([...config])
+  return agentId && harnessOf(agentId) === 'openclaw' ? nameOpenClawOptions(restored) : restored
 }
 
 export const ACP_DRIVER: ProcessDriver = { kind: 'process', connect, restoreConfig }

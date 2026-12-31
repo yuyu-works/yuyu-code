@@ -55,15 +55,38 @@ internal data class NoticePresentation(
     val icon: NoticeIconKind,
 )
 
+/** Navigation action for an MCP-server notice card (opens that server on this session's host). */
+internal data class NoticeMcpServerAction(
+    val serverId: String,
+    val labelKey: String,
+)
+
+internal fun resolveNoticeMcpServerAction(entry: NoticeEntry): NoticeMcpServerAction? {
+    if (entry.dismissed) return null
+    val server = entry.mcpServer ?: return null
+    val id = server.id.trim()
+    if (id.isEmpty()) return null
+    val labelKey = when (server.why) {
+        NoticeEntry.McpServer.Why.HELD -> "Review changes"
+        NoticeEntry.McpServer.Why.KEY -> "Fill in"
+        NoticeEntry.McpServer.Why.SIGN_IN -> "Sign in"
+        NoticeEntry.McpServer.Why.FAILED,
+        NoticeEntry.McpServer.Why.OTHER,
+        -> "Open server"
+    }
+    return NoticeMcpServerAction(serverId = id, labelKey = labelKey)
+}
+
 /** Action affordances resolved for a specific [NoticeEntry] in a thread. */
 internal data class NoticeCardActions(
     val primaryAction: NoticePrimaryAction? = null,
     val showUsageAction: Boolean = false,
     val showCopyDetails: Boolean = false,
     val allowAgentSwitch: Boolean = false,
+    val mcpServerAction: NoticeMcpServerAction? = null,
 ) {
     val hasAnyAction: Boolean
-        get() = primaryAction != null || showUsageAction || showCopyDetails || allowAgentSwitch
+        get() = primaryAction != null || showUsageAction || showCopyDetails || allowAgentSwitch || mcpServerAction != null
 }
 
 private val RETRYABLE_NOTICE_CAUSES = setOf(
@@ -154,6 +177,48 @@ internal fun resolveNoticeCardActionsMap(
     lastTurn: LastTurn? = null,
     worktree: SessionWorktree? = null,
     allowLatePlan: Boolean = false,
+): Map<String, NoticeCardActions> {
+    val mcpActions = buildMap<String, NoticeMcpServerAction> {
+        for (item in entries) {
+            if (item is ThreadEntry.Notice) {
+                resolveNoticeMcpServerAction(item.entry)?.let { put(item.entry.id, it) }
+            }
+        }
+    }
+    val recovery = resolveRecoveryNoticeActionsMap(
+        entries = entries,
+        hasOlder = hasOlder,
+        status = status,
+        origin = origin,
+        isOnline = isOnline,
+        isArchived = isArchived,
+        botWorkRetry = botWorkRetry,
+        lastTurn = lastTurn,
+        worktree = worktree,
+        allowLatePlan = allowLatePlan,
+    )
+    if (mcpActions.isEmpty()) return recovery
+    val merged = LinkedHashMap<String, NoticeCardActions>(recovery.size + mcpActions.size)
+    for ((id, action) in mcpActions) {
+        merged[id] = recovery[id]?.copy(mcpServerAction = action) ?: NoticeCardActions(mcpServerAction = action)
+    }
+    for ((id, action) in recovery) {
+        if (id !in merged) merged[id] = action
+    }
+    return merged
+}
+
+private fun resolveRecoveryNoticeActionsMap(
+    entries: List<ThreadEntry>,
+    hasOlder: Boolean,
+    status: SessionStatus?,
+    origin: SessionOrigin?,
+    isOnline: Boolean,
+    isArchived: Boolean,
+    botWorkRetry: SessionSummary?,
+    lastTurn: LastTurn?,
+    worktree: SessionWorktree?,
+    allowLatePlan: Boolean,
 ): Map<String, NoticeCardActions> {
     if (!isOnline || isArchived || origin == SessionOrigin.SUBAGENT) return emptyMap()
     if (worktree?.isUnreadable == true) return emptyMap()

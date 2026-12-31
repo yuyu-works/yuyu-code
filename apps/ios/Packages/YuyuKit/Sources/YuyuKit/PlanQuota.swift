@@ -187,6 +187,16 @@ extension [PlanLimit] {
     }
     return rings.sorted { $0.key > $1.key }.map(\.value)
   }
+
+  /// The fullest percentage window in the account's primary quota group (`primaryQuotaGroup`),
+  /// reached windows first; falls back to `tightest(now:)` when no primary group exists.
+  public func leadTightest(now: Double) -> CardWindow? {
+    guard let group = quotaGroups(now: now).primaryQuotaGroup else {
+      return tightest(now: now)
+    }
+    let primary = group.windows.map(\.limit).filter { $0.usedPercent != nil && $0.amount == nil }
+    return primary.tightest(now: now) ?? tightest(now: now)
+  }
 }
 
 extension [QuotaGroup] {

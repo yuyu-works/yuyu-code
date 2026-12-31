@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -12,53 +12,36 @@ import {
   type TrendBar,
   type TrendUnit,
 } from './model'
-import { usageAgentName } from './series'
+import { useUsageName } from './yuyu-names'
+
+/** A chart can label dozens of days. Build at most two date formatters for the whole series. */
+function dateLabel(locale: string, weekday = false) {
+  const options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }
+  if (weekday) options.weekday = 'short'
+  let plain: Intl.DateTimeFormat | undefined
+  let dated: Intl.DateTimeFormat | undefined
+  return (from: number, last = from) => {
+    const year = new Date().getFullYear()
+    const thisYear = new Date(from).getFullYear() === year && new Date(last).getFullYear() === year
+    const format = thisYear
+      ? (plain ??= new Intl.DateTimeFormat(locale, options))
+      : (dated ??= new Intl.DateTimeFormat(locale, { ...options, year: 'numeric' }))
+    return last === from ? format.format(from) : format.formatRange(from, last)
+  }
+}
 
 /** "Sep 1 - Oct 22" for [from, to), or one day alone. */
 export function useRangeText(): (from: number, to: number) => string {
   const { i18n } = useTranslation('usage')
-  return useCallback(
-    (from: number, to: number) => {
-      const last = addDays(to, -1)
-      const sameYear = new Date(from).getFullYear() === new Date(last).getFullYear()
-      const thisYear = new Date(last).getFullYear() === new Date().getFullYear()
-      const format = new Intl.DateTimeFormat(i18n.language, {
-        month: 'short',
-        day: 'numeric',
-        ...(sameYear && thisYear ? {} : { year: 'numeric' }),
-      })
-      return last === from ? format.format(from) : format.formatRange(from, last)
-    },
-    [i18n.language],
-  )
-}
-
-/** "3:00 PM – 4:00 PM" for an hour, with the time zones when `zoned`. */
-function useHourText(zoned: boolean): (from: number, to: number) => string {
-  const { t, i18n } = useTranslation('usage')
-  return useCallback(
-    (from: number, to: number) => {
-      const time = new Intl.DateTimeFormat(i18n.language, {
-        hour: 'numeric',
-        minute: '2-digit',
-        ...(zoned ? { timeZoneName: 'short' } : {}),
-      })
-      // Not formatRange, which adds both dates to the day's last hour.
-      return t('trend.hour', { from: time.format(from), to: time.format(to) })
-    },
-    [t, i18n.language, zoned],
-  )
+  return useMemo(() => {
+    const label = dateLabel(i18n.language)
+    return (from: number, to: number) => label(from, addDays(to, -1))
+  }, [i18n.language])
 }
 
 /** "Tue, Oct 13", with the year when it is not this one. */
 export function dayText(day: number): string {
-  const thisYear = new Date(day).getFullYear() === new Date().getFullYear()
-  return new Intl.DateTimeFormat(currentLocale(), {
-    ...(thisYear ? {} : { year: 'numeric' }),
-    month: 'short',
-    day: 'numeric',
-    weekday: 'short',
-  }).format(day)
+  return dateLabel(currentLocale(), true)(day)
 }
 
 /** "Dec 22, 8:14 PM", with the year when it is not this one. */
@@ -76,6 +59,7 @@ export function momentText(at: number): string {
 /** An amount in the metric, compact, and in words for screen readers. */
 export function useMetricText(kind: MetricKind, currency: string) {
   const { t } = useTranslation('usage')
+  const usageAgentName = useUsageName()
   const tokenUnit = useTokenUnit()
   return useMemo(() => {
     const short = (value: number) =>
@@ -109,15 +93,27 @@ export function useMetricText(kind: MetricKind, currency: string) {
         },
       )
     return { short, sentence, part }
-  }, [kind, currency, t, tokenUnit])
+  }, [kind, currency, t, tokenUnit, usageAgentName])
+}
+
+let percentages: { locale: string; whole: Intl.NumberFormat; change: Intl.NumberFormat } | undefined
+
+function percentFormats() {
+  const locale = currentLocale()
+  if (!percentages || percentages.locale !== locale) {
+    const options = { style: 'percent', maximumFractionDigits: 0 } as const
+    percentages = {
+      locale,
+      whole: new Intl.NumberFormat(locale, options),
+      change: new Intl.NumberFormat(locale, { ...options, signDisplay: 'exceptZero' }),
+    }
+  }
+  return percentages
 }
 
 /** A share as a whole percentage: "21%". */
 export function wholePercent(share: number): string {
-  return new Intl.NumberFormat(currentLocale(), {
-    style: 'percent',
-    maximumFractionDigits: 0,
-  }).format(share)
+  return percentFormats().whole.format(share)
 }
 
 /** A share as `percent` writes it, or "<0.1%" for a sliver that would read as none. */
@@ -134,11 +130,7 @@ export function shareWhole(share: number): string {
 
 /** A change as a signed whole percentage: "+23%", "−8%". */
 export function changePercent(share: number): string {
-  return new Intl.NumberFormat(currentLocale(), {
-    style: 'percent',
-    maximumFractionDigits: 0,
-    signDisplay: 'exceptZero',
-  }).format(share)
+  return percentFormats().change.format(share)
 }
 
 /**
@@ -150,34 +142,40 @@ export function usePeriodText(
   bars: readonly Pick<TrendBar, 'from' | 'to'>[],
   zoned = false,
 ): { short: string[]; long: string[] } {
-  const { i18n } = useTranslation('usage')
-  const rangeText = useRangeText()
-  const hourText = useHourText(zoned)
+  const { t, i18n } = useTranslation('usage')
   return useMemo(() => {
     const froms = bars.map((bar) => bar.from)
     if (unit === 'hour') {
       const time = new Intl.DateTimeFormat(i18n.language, { hour: 'numeric' })
+      const hour = new Intl.DateTimeFormat(i18n.language, {
+        hour: 'numeric',
+        minute: '2-digit',
+        ...(zoned ? { timeZoneName: 'short' } : {}),
+      })
       return {
         short: froms.map((from) => time.format(from)),
-        long: bars.map((bar) => hourText(bar.from, bar.to)),
+        // Not formatRange, which adds both dates to the day's last hour.
+        long: bars.map(({ from, to }) =>
+          t('trend.hour', { from: hour.format(from), to: hour.format(to) }),
+        ),
       }
     }
     const date: Intl.DateTimeFormatOptions =
       unit === 'month' ? { month: 'short' } : { month: 'short', day: 'numeric' }
     const plain = new Intl.DateTimeFormat(i18n.language, date)
     const dated = new Intl.DateTimeFormat(i18n.language, { ...date, year: 'numeric' })
-    const monthYear = new Intl.DateTimeFormat(i18n.language, { month: 'short', year: 'numeric' })
+    const label = unit === 'day' ? dateLabel(currentLocale(), true) : dateLabel(i18n.language)
     return {
       short: froms.map((from, i) =>
         (namesYear(froms, i, i > 0 ? i - 1 : null) ? dated : plain).format(from),
       ),
       long: bars.map((bar) =>
         unit === 'day'
-          ? dayText(bar.from)
+          ? label(bar.from)
           : unit === 'month' && wholeMonth(bar)
-            ? monthYear.format(bar.from)
-            : rangeText(bar.from, bar.to),
+            ? dated.format(bar.from)
+            : label(bar.from, addDays(bar.to, -1)),
       ),
     }
-  }, [unit, bars, i18n.language, hourText, rangeText])
+  }, [unit, bars, i18n.language, zoned, t])
 }

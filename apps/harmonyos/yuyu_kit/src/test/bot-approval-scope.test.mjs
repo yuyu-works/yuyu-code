@@ -57,6 +57,7 @@ const baseParts = {
   AskedAccessRows: () => {},
 };
 for (const path of [
+  'theme/Strings.ets',
   'theme/OverviewStrings.ets',
   'theme/ProjectStrings.ets',
   'theme/RequestStrings.ets',
@@ -643,13 +644,15 @@ test('Bot approval bars and sibling status labels render without colored leading
   assert.doesNotMatch(readComp('BotChannelCardView.ets'), /botChannelDotColor/, 'BotChannelCardView status text must not draw a dot');
   assert.doesNotMatch(readComp('BotChannelConfigSheet.ets'), /botChannelDotColor/, 'BotChannelConfigSheet status text must not draw a dot');
   assert.doesNotMatch(readComp('BotQuickDispatchSheet.ets'), /\.borderRadius\(3\)\s*\.backgroundColor\([^)]*(online|warning)/, 'BotQuickDispatchSheet status text must not draw dots');
-  assert.doesNotMatch(readComp('OverviewResolvedView.ets'), /borderRadius\(3\)\s*\.backgroundColor\(entry\.declined/, 'OverviewResolvedView outcome text must not draw a dot');
+  for (const view of ['YuyuOverviewView', 'YuyuOverviewDetailPage', 'YuyuNeedPage', 'YuyuInboxDetailPage']) {
+    const source = readComp('../yuyu/parity/' + view + '.ets');
+    assert.doesNotMatch(source, /\.attDot\b|Circle\(\)\s*\.width\([4567]\)/, view + ' status text must not draw a dot');
+  }
   assert.doesNotMatch(readComp('HomeBotsStrip.ets'), /attDot[\s\S]{0,160}botsWaitingCount/, 'HomeBotsStrip waiting text must not draw a dot');
   assert.doesNotMatch(readComp('HomeHostGroups.ets'), /homeWaitingCount[\s\S]{0,120}borderRadius|borderRadius\(3\.25\)[\s\S]{0,160}homeWaitingCount/, 'HomeHostGroups waiting text must not draw a dot');
   assert.doesNotMatch(readComp('HomeProjectTree.ets'), /attDot[\s\S]{0,160}homeTreeWaiting/, 'HomeProjectTree waiting text must not draw a dot');
   assert.doesNotMatch(readComp('SessionBarMenus.ets'), /Circle\(\)\.width\(6\)\.height\(6\)\.fill\(this\.palette\.attDot\)/, 'SessionBarMenus sub-session waiting text must not draw a dot');
   assert.doesNotMatch(readComp('PersonalAgentCards.ets'), /waiting_user[\s\S]{0,120}attDot/, 'PersonalAgentCards waiting status must not draw a dot');
-  assert.doesNotMatch(readComp('OverviewPanoramaView.ets'), /\.width\([67]\)[\s\S]{0,160}(pulseReview|pulseHosts|liveEmpty|palette\.attDot)/, 'OverviewPanoramaView status rows must not draw dots');
   assert.doesNotMatch(readComp('RunStatusLine.ets'), /palette\.attDot/, 'RunStatusLine waiting status must not draw a dot');
   assert.doesNotMatch(readComp('SwarmBoardView.ets'), /borderRadius\(3\)[\s\S]{0,160}swarmBoardLive/, 'SwarmBoardView live label must not draw a dot');
 });

@@ -23,6 +23,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  canRunRoutineNow,
   keptRunFields,
   keptRunsOf,
   ROUTINE_NAME_CHARS,
@@ -257,11 +258,11 @@ function Acts({
   const { stopping } = actions
   const renaming = useRef(false)
   const acts = useRef<HTMLSpanElement>(null)
-  // Run now and Stop take each other's place.
+  // A parent waiting for reports can be stopped even while Run now is available.
   const kept = useKeptFocus(() => acts.current?.querySelector<HTMLElement>('[data-run]'))
   return (
     <span ref={acts} inert={away} className={cn('k-routine__acts', away && 'opacity-50')} {...kept}>
-      {active ? (
+      {active && (
         <>
           {(active.status !== 'queued' || active.sessionId) && (
             <Button
@@ -294,13 +295,15 @@ function Acts({
             {t(stopping ? 'routine.stoppingRun' : 'routine.stopRun')}
           </Button>
         </>
-      ) : (
+      )}
+      {canRunRoutineNow(routine) && (
         <Button
           size="sm"
           variant="secondary"
           data-run=""
           icon={<Icon icon={PlayIcon} size={13} />}
           aria-label={t('routine.runNow')}
+          disabled={actions.starting}
           onClick={actions.runNow}
         >
           {t('routine.runNow')}
@@ -337,6 +340,7 @@ function Acts({
           <RoutineMenuItems
             routine={routine}
             onViewRun={actions.viewActive}
+            onRunNow={active?.waitingForChildren ? actions.runNow : undefined}
             onViewLastRun={routine.lastRun?.sessionId ? actions.viewLast : undefined}
             onRename={() => {
               renaming.current = true

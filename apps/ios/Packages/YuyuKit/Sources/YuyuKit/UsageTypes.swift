@@ -1411,6 +1411,17 @@ extension AgentAccount {
   }
 }
 
+extension AgentStatus {
+  /// DevEco reports the sign-in method separately from any subscription or account identity.
+  public func quotaSignInLabel(namesHidden: Bool) -> String? {
+    guard !namesHidden, let account, account.kind == "external",
+      (harnessId ?? String(id.prefix { $0 != "~" })) == "deveco"
+    else { return nil }
+    let label = account.label.trimmingCharacters(in: .whitespacesAndNewlines)
+    return label.isEmpty ? nil : label
+  }
+}
+
 extension [AgentStatus] {
   /// The agents whose plans the page lists: each with plan limits, and each other with usage.
   public func planAgents(used: [String]) -> [AgentStatus] {

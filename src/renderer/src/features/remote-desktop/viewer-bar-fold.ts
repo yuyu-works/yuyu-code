@@ -3,11 +3,24 @@ import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '@renderer/stores/settings'
 
 /**
- * What the viewer's bar gives up as it narrows, in this order: the first three go into More, then
- * Back and the stream's status lose their words. Privacy screen goes into More before the
- * remaining buttons lose their words.
+ * What the viewer's bar gives up as it narrows, in this order:
+ * 1. Route text inside the stats trigger (keeping latency and fps)
+ * 2. Quality picker into More
+ * 3. Capture shortcuts toggle into More
+ * 4. Display picker into More
+ * 5. Read-only toggle into More
+ * 6. Privacy screen into More, when available
+ * 7. Back label and stats text (keeping the diagnostics button)
  */
-const FOLD_STEPS = ['quality', 'shortcuts', 'display', 'status', 'privacy', 'words'] as const
+const FOLD_STEPS = [
+  'route',
+  'quality',
+  'shortcuts',
+  'display',
+  'readOnly',
+  'privacy',
+  'status',
+] as const
 const WITHOUT_PRIVACY = FOLD_STEPS.filter((step) => step !== 'privacy')
 export type ViewerBarFoldStep = (typeof FOLD_STEPS)[number]
 
@@ -80,14 +93,11 @@ export function useViewerBarFold(
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(bar)
-    // These settle after the bar does. Folding one keeps its size, so it never calls for another fit.
-    for (const part of bar.querySelectorAll(
-      '[data-corner-space], [data-caption-space], .k-rd-bar-quality, .k-rd-bar-display',
-    )) {
+    for (const part of bar.querySelectorAll('[data-corner-space], [data-caption-space]')) {
       observer.observe(part)
     }
     let cancelled = false
-    if (document.fonts.status !== 'loaded') {
+    if (document.fonts && document.fonts.status !== 'loaded') {
       void document.fonts.ready.then(() => {
         if (!cancelled) fit()
       })

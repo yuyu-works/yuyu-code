@@ -47,6 +47,9 @@ struct ProvidersSection: View {
           lead: .icon(.plug))
       }
       ForEach(connected) { provider in row(provider) }
+      if host.admin.settings?.supportsAtLimit == true {
+        QuotaPolicyRow(host: host, agentId: agent.id)
+      }
     } header: {
       SetHead(title: Text("Signed in to"), count: connected.isEmpty ? nil : connected.count) {
         SetHeadButton(title: Text("Add provider")) { adding = true }
@@ -64,7 +67,7 @@ struct ProvidersSection: View {
     let expired = shown?.needsAuth == true
     return SetRow(
       Text(verbatim: provider.name), note: line(provider, shown: shown),
-      lead: .view(ProviderInitial(name: provider.name)),
+      lead: .view(ProviderMark(name: provider.name, icon: provider.id)),
       noteTone: expired ? Palette.warning : nil
     ) {
       HStack(spacing: 4) {
@@ -194,12 +197,14 @@ struct AddAgentProviderDrawer: View {
                 } row: {
                   SetRow(
                     Text(verbatim: provider.name), note: Text(verbatim: ProviderText.methods(provider)),
-                    lead: .view(ProviderInitial(name: provider.name)), value: connected ? Text("Signed in") : nil)
+                    lead: .view(ProviderMark(name: provider.name, icon: provider.id)),
+                    value: connected ? Text("Signed in") : nil)
                 }
               } else {
                 SetRow(
                   Text(verbatim: provider.name), note: Text("Sign in on \(host.displayName)"),
-                  lead: .view(ProviderInitial(name: provider.name)), value: connected ? Text("Signed in") : nil
+                  lead: .view(ProviderMark(name: provider.name, icon: provider.id)),
+                  value: connected ? Text("Signed in") : nil
                 )
                 .opacity(0.6)
               }

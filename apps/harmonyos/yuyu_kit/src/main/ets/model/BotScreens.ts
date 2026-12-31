@@ -98,6 +98,7 @@ export class BotScreens {
   private syncedState: 'unknown' | 'sent' = 'unknown';
   private syncedTarget: BotScreenTarget | null = null;
   private generation: number = 0;
+  private connectionGen: number = 0;
   private showTail: Promise<void> | null = null;
 
   constructor(transport: BotShowTransport) {
@@ -133,8 +134,10 @@ export class BotScreens {
   /** Fresh connection: host starts with empty `shownBots`, so only send if a Bot screen is active. */
   reconnected(): void {
     this.connected = true;
+    this.connectionGen += 1;
     this.syncedState = 'sent';
     this.syncedTarget = null;
+    this.showTail = null;
     this.syncIfNeeded();
   }
 
@@ -167,21 +170,29 @@ export class BotScreens {
     this.syncedTarget = target;
     this.generation += 1;
     const currentGen = this.generation;
+    const connGen = this.connectionGen;
     const previous = this.showTail;
+    let tail: Promise<void> | null = null;
     const run = async (): Promise<void> => {
       if (previous !== null) {
         await previous;
+        if (this.connectionGen !== connGen) return;
       }
       try {
         await this.transport.showBot(target !== null ? target.botId : null, target?.chatSessionId);
       } catch {
-        // Mark unknown if no newer visibility change superseded this generation, so reconnect/resume retries.
-        if (this.generation === currentGen) {
+        // Mark unknown if no newer connection or visibility change superseded this generation, so reconnect/resume retries.
+        if (this.connectionGen === connGen && this.generation === currentGen) {
           this.syncedState = 'unknown';
           this.syncedTarget = null;
         }
+      } finally {
+        if (this.showTail === tail) {
+          this.showTail = null;
+        }
       }
     };
-    this.showTail = run();
+    tail = run();
+    this.showTail = tail;
   }
 }

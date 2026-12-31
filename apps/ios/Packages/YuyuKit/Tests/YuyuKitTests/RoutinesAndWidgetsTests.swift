@@ -78,7 +78,115 @@ import YuyuKit
     #expect(channel.last?.params["enabled"] == .bool(false))
     #expect(channel.last?.params["scope"] == desktop["scope"])
     #expect(channel.last?.params["botFullAccess"] == nil)
+    #expect(channel.last?.params["botId"] == "b1")
+    #expect(channel.last?.params["permissionMode"] == nil)
+    #expect(channel.last?.params["allowSubsessions"] == nil)
+    #expect(channel.last?.params["readRoots"] == nil)
     #expect(try RoutineDraft().json["enabled"] == nil)
+
+    // When the source routine has no Bot, its copy omits both botId and inheritBotAgent.
+    let plain = try makeRoutine(["botId": .null, "inheritBotAgent": true])
+    #expect(plain.botId == nil)
+    let plainSent = try plain.duplicateDraft(name: "Plain copy").json
+    #expect(plainSent["botId"] == nil)
+    #expect(plainSent["inheritBotAgent"] == nil)
+  }
+
+  @Test func duplicatesBotRoutineFieldsTimeZoneLongNameAndStripsFullAccessOrWiderHolds() async throws {
+    let source = try makeRoutine([
+      "name": .string(String(repeating: "a", count: Routine.maxNameCharacters)),
+      "botId": "bot-1",
+      "inheritBotAgent": true,
+      "readRoots": ["/docs", "/notes"],
+      "botFullAccess": true,
+      "permissionMode": "auto",
+      "allowSubsessions": true,
+      "reportPolicy": "on_error",
+      "keptRunSessions": 25,
+      "trigger": [
+        "kind": "schedule",
+        "schedule": ["kind": "weekly", "days": [1, 3, 5], "time": "09:30", "timeZone": "Asia/Tokyo"],
+      ],
+      "scope": ["level": "commands", "web": true],
+    ])
+    let off = try makeRoutine(["id": "copy", "enabled": false, "state": "off"])
+    let channel = CallRecorder(["routines.create": try JSONValue(encoding: off)])
+    let copyName = Routine.duplicatedName(from: source.name) { "\($0) copy" }
+    let result = try await HostClient(channel: channel).duplicateRoutine(
+      source, name: copyName, isCurrent: { true }, apply: { _ in })
+
+    #expect(result == .disabled)
+    let sent = channel.last?.params
+    #expect(sent?["enabled"] == .bool(false))
+    #expect(sent?["botId"] == "bot-1")
+    #expect(sent?["inheritBotAgent"] == .bool(true))
+    #expect(sent?["readRoots"] == ["/docs", "/notes"])
+    #expect(sent?["permissionMode"] == "auto")
+    #expect(sent?["allowSubsessions"] == .bool(true))
+    #expect(sent?["reportPolicy"] == "on_error")
+    #expect(sent?["keptRunSessions"] == 25)
+    #expect(sent?["botFullAccess"] == nil)
+    #expect(sent?["trigger"]?["schedule"]?["timeZone"] == "Asia/Tokyo")
+    #expect(sent?["name"]?.stringValue == copyName)
+    #expect(copyName.hasSuffix(" copy"))
+    #expect(copyName.utf16.count == Routine.maxNameCharacters)
+
+    // 120-char name clamps while preserving the suffix (including emoji without splitting surrogates).
+    let maxName = Routine.duplicatedName(from: String(repeating: "x", count: 120)) { "\($0) copy" }
+    #expect(maxName.utf16.count == Routine.maxNameCharacters)
+    #expect(maxName.hasSuffix(" copy"))
+    let emojiName = Routine.duplicatedName(from: String(repeating: "🚀", count: 65)) { "\($0) 副本" }
+    #expect(emojiName.utf16.count <= Routine.maxNameCharacters)
+    #expect(emojiName.hasSuffix(" 副本"))
+
+    // Standalone full-access permissionMode is never carried onto a copy.
+    let standaloneFull = try makeRoutine([
+      "botId": .null, "permissionMode": "full-access", "scope": ["level": "commands", "web": true],
+    ])
+    let standaloneSent = try standaloneFull.duplicateDraft(name: "Copy").json
+    #expect(standaloneSent["botId"] == nil)
+    #expect(standaloneSent["permissionMode"] == nil)
+    #expect(standaloneSent["botFullAccess"] == nil)
+
+    // Unknown/future presets fail closed to "ask" instead of falling back to a wider scope.
+    let unknownPreset = try makeRoutine([
+      "botId": .null, "permissionMode": "future-preset", "scope": ["level": "commands", "web": true],
+    ])
+    #expect(try unknownPreset.duplicateDraft(name: "Copy").json["permissionMode"] == "ask")
+
+    // Held routines are strictly narrowed and never carry allowSubsessions, full access, or outside web.
+    let heldOutside = try makeRoutine([
+      "botId": "bot-1", "botFullAccess": true, "permissionMode": "auto", "allowSubsessions": true,
+      "scope": ["level": "commands", "web": true],
+      "hold": ["outside": true, "level": "read"],
+    ])
+    let heldSent = try heldOutside.duplicateDraft(name: "Held copy").json
+    #expect(heldSent["scope"] == ["level": "read", "web": false])
+    #expect(heldSent["permissionMode"] == "ask")
+    #expect(heldSent["allowSubsessions"] == nil)
+    #expect(heldSent["botFullAccess"] == nil)
+
+    let heldWrite = try makeRoutine([
+      "permissionMode": "auto", "allowSubsessions": true,
+      "scope": ["level": "commands", "web": true],
+      "hold": ["outside": false, "level": "write"],
+    ])
+    let writeSent = try heldWrite.duplicateDraft(name: "Write copy").json
+    #expect(writeSent["scope"] == ["level": "edit", "web": true])
+    #expect(writeSent["permissionMode"] == "accept-edits")
+    #expect(writeSent["allowSubsessions"] == nil)
+
+    // Unknown/future hold shape fails closed instead of throwing during decode or widening the copy.
+    let heldUnread = try makeRoutine([
+      "readRoots": ["/docs"], "permissionMode": "auto", "allowSubsessions": true,
+      "scope": ["level": "commands", "web": true],
+      "hold": ["outside": false, "level": "future-tier"],
+    ])
+    let unreadSent = try heldUnread.duplicateDraft(name: "Unread copy").json
+    #expect(unreadSent["scope"] == ["level": "read", "web": false])
+    #expect(unreadSent["permissionMode"] == "ask")
+    #expect(unreadSent["allowSubsessions"] == nil)
+    #expect(unreadSent["readRoots"] == nil)
   }
 
   @Test func disablesOnlyTheCopyOnOlderHosts() async throws {
@@ -663,6 +771,34 @@ import YuyuKit
       sessionId: "s-main-2",
       context: context)
     #expect(fromSameChat == .keepCurrent)
+  }
+
+  @Test func routineSummaryWaitsForDetailsBeforeBackfillingTheRun() {
+    var context = ExternalSessionContext(hostId: "h1", sessionId: "old-run", origin: .routine)
+    let run = ExternalNavRoute.routineRun(hostId: "h1", sessionId: "old-run")
+    let initial = ExternalNavigationPlanner.planSession(
+      currentTab: .home, currentStacks: [:], hostId: "h1", sessionId: "old-run", context: context,
+      hintRoutine: true)
+    #expect(initial == .replace(tab: .library, stack: [.routines(hostId: nil), run], needsBackfill: true))
+
+    // Library keeps the list on the stack. An older run can open as an ordinary session.
+    let session = ExternalNavRoute.session(hostId: "h1", sessionId: "old-run")
+    let list = ExternalNavRoute.routines(hostId: nil)
+    for stack in [[session], [list, session], [list, run]] {
+      #expect(ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: stack, context: context) == nil)
+    }
+
+    context.routineId = "nightly"
+    for stack in [[session], [list, session], [list, run]] {
+      let backfilled = ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: stack, context: context)
+      let parents = [list, ExternalNavRoute.routine(hostId: "h1", routineId: "nightly")]
+      #expect(backfilled == parents + Array(stack.suffix(1)))
+    }
+    let other = ExternalNavRoute.session(hostId: "h1", sessionId: "other")
+    let otherHost = ExternalNavRoute.session(hostId: "h2", sessionId: "old-run")
+    for stack in [[other], [list, other], [list, otherHost], [.routines(hostId: "h2"), session]] {
+      #expect(ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: stack, context: context) == nil)
+    }
   }
 
   @Test func fallsBackToBotPageWhenChatIdIsMissingAndRoutesBotWorkUnderBot() {

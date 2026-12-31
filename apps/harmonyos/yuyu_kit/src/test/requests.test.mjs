@@ -422,6 +422,22 @@ test('LiveSessions decodes all 17 in-session approval and interactive request en
     },
   });
   assert.equal(sugEvt.workflowSuggestion.id, 'wfs-abcdef234567');
+  assert.equal(sugEvt.workflowSuggestion.pace, 'balanced');
+
+  const noPaceEvt = client.receive({
+    type: 'event',
+    event: {
+      type: 'workflows.suggestion',
+      suggestion: {
+        id: 'wfs-abcdef234568', sessionId: 'session-1', purpose: 'start',
+        source: { kind: 'library', workflowId: 'wf-1' },
+        workflow: { name: 'Release', steps: [{ id: 's1', title: 'Test' }] },
+        hash: 'h1', approves: true, task: 'Ship v0.2',
+        agentId: 'claude-code', tools: [], facts: { runs: 2 }, answer: { kind: 'waiting' }, createdAt: 101,
+      },
+    },
+  });
+  assert.equal(noPaceEvt.workflowSuggestion.pace, undefined);
 
   const allWaiting = waitingOpenRequests(entries, [sugEvt.workflowSuggestion]);
   const dockList = dockOpenRequests(entries, [sugEvt.workflowSuggestion]);

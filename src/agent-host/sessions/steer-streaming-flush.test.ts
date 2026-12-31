@@ -222,7 +222,7 @@ async function createSteerFlushHarness(options?: {
 }
 
 describe('mid-turn steer streaming text flush', () => {
-  it('flushes buffered streaming text and freezes open agent/thought entries before emitting the steered user entry', async () => {
+  it.each(['sendNow', 'steer'] as const)('freezes buffered text before %s', async (send) => {
     let emittedTail = false
     const h = await createSteerFlushHarness({
       onSteer: (target) => {
@@ -286,8 +286,8 @@ describe('mid-turn steer streaming text flush', () => {
     })
     h.advance(300)
 
-    // yuyu: Exercise the Send now path, including its own patch flush and queue receipt.
-    await h.sessions.sendNow(created.id, queued.itemId!)
+    // yuyu: Send now also has its own patch flush and queue receipt.
+    await h.sessions[send](created.id, queued.itemId!)
 
     // Watchers must receive the committed pre-steer text and streaming:false freeze BEFORE the steered user entry.
     const flatPatches = h.batches.flatMap((batch) => batch.patches)
@@ -462,7 +462,7 @@ describe('mid-turn steer streaming text flush', () => {
     expect(later).toEqual({ op: 'entry.appendText', id: 'a:1', text: '!' })
   })
 
-  it('flushes Antigravity stripper-buffered text emitted mid-steer before AcpConnection.steer resolves', async () => {
+  it.each(['user', 'User'])('flushes buffered Antigravity text on steer (%s)', async (text) => {
     const prompts: string[] = []
     let running: ((reason: StopReason) => void) | null = null
     const endRunning = (reason: StopReason): void => {
@@ -489,7 +489,7 @@ describe('mid-turn steer streaming text flush', () => {
             sessionId: 's-1',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'user' },
+              content: { type: 'text', text },
             } as SessionUpdate,
           })
           running('end_turn')
@@ -570,14 +570,13 @@ describe('mid-turn steer streaming text flush', () => {
         'injected',
       )
 
-      // Both the pre-steer buffered space and the mid-steer "user" chunk held by the system-message
-      // stripper must already be committed into the thread before steer() resolves.
+      // The buffered space and the mid-steer chunk must both be committed before steer resolves.
       const committed = threadEntries(state)
         .filter((entry) => entry.kind === 'agent')
         .map((entry) => entry.markdown)
       endRunning('end_turn')
       await turn
-      expect(committed).toEqual(['Checking user'])
+      expect(committed).toEqual([`Checking ${text}`])
     } finally {
       connection.close()
     }

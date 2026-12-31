@@ -23,10 +23,13 @@ import {
   reconcileNewBotAgent,
   reconcileNewBotHome,
   resolveBotChangeOriginAnswer,
+  isValidBotHandle,
   modelNameOnly,
   sanitizeBotHandleInput,
   shouldSetCreatedBotAsPersonal,
+  slugifyBotHandle,
   standardBotLimits,
+  uniqueBotHandle,
   visibleInlineText,
 } from '@yuyu/kit';
 import type {
@@ -53,7 +56,6 @@ import { botStrings } from '../theme/BotStrings';
 import {
   botExampleTitle,
   botV2Strings,
-  deriveBotHandle,
   grantLevelShort,
 } from '../theme/BotV2Strings';
 import { checkBotProjects, NewBotProposal } from '../yuyu/YuyuNewBotProposal';
@@ -127,6 +129,7 @@ export struct NewBotPage {
   @State creationUncertain: boolean = false;
   @State homeSwitchedNotice: string = '';
   private created: boolean = false;
+  private autoDerivedHandle: string = '';
   private lastKnownHostName: string = '';
   private originHostId: string = '';
   private draftVersion: number = 0;
@@ -176,6 +179,7 @@ export struct NewBotPage {
 
   private onStoreChanged(): void {
     this.reconcileSelection(false);
+    this.syncAutoHandle();
   }
 
   private hostChoices(): NewBotHostChoice[] {
@@ -209,6 +213,7 @@ export struct NewBotPage {
       }
     }
     this.reconcileAgent();
+    this.syncAutoHandle();
   }
 
   private reconcileAgent(): void {
@@ -234,13 +239,44 @@ export struct NewBotPage {
       this.effort = '';
       this.handleHomeComputerSwitched();
       this.reconcileAgent();
+      this.syncAutoHandle();
       void this.store.refreshAgentOptions(h.id);
       void this.store.refreshBotTargets(h.id);
     }
   }
 
+  private takenHandlesOnHost(): string[] {
+    const list = this.store.bots ?? [];
+    const handles: string[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const bot = list[i];
+      if (bot.hostId === this.hostId && bot.handle !== undefined && bot.handle.length > 0) {
+        handles.push(bot.handle);
+      }
+    }
+    return handles;
+  }
+
+  private autoHandleFor(name: string): string {
+    if (name.trim().length === 0) return '';
+    return uniqueBotHandle(slugifyBotHandle(name), this.takenHandlesOnHost());
+  }
+
+  private syncAutoHandle(): void {
+    if (this.handleEditedManually) return;
+    if (this.handle.length > 0 && this.handle !== this.autoDerivedHandle) return;
+    const next = this.autoHandleFor(this.name);
+    this.autoDerivedHandle = next;
+    if (next !== this.handle) {
+      this.handle = next;
+    }
+  }
+
   private draftHandle(): string {
-    return sanitizeBotHandleInput(this.handle.length > 0 ? this.handle : deriveBotHandle(this.name));
+    if (this.handle.length > 0 && (this.handleEditedManually || this.handle !== this.autoDerivedHandle)) {
+      return sanitizeBotHandleInput(this.handle);
+    }
+    return this.autoHandleFor(this.name);
   }
 
   private approvalIdentity(): string {
@@ -433,7 +469,8 @@ export struct NewBotPage {
   private applyExample(spec: BotExampleSpec): void {
     this.startDraft();
     this.name = botExampleTitle(spec.id, this.lang());
-    this.handle = spec.defaultHandle;
+    this.handle = uniqueBotHandle(spec.defaultHandle, this.takenHandlesOnHost());
+    this.autoDerivedHandle = '';
     this.handleEditedManually = true;
     this.description = yuyuBotExampleDescription(spec.id, this.lang());
     this.avatar = spec.avatar;
@@ -452,6 +489,7 @@ export struct NewBotPage {
     this.startDraft();
     this.name = '';
     this.handle = '';
+    this.autoDerivedHandle = '';
     this.handleEditedManually = false;
     this.description = '';
     this.avatar = defaultBotAvatar();
@@ -494,6 +532,7 @@ export struct NewBotPage {
       this.hostId.length > 0 && isPairedBotHomeHost(this.store.hostById(this.hostId)) &&
       this.store.isHostConnected(this.hostId) &&
       this.name.trim().length > 0 &&
+      isValidBotHandle(this.draftHandle()) &&
       this.agentId.length > 0;
   }
 
@@ -815,6 +854,10 @@ export struct NewBotPage {
             .height(38)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
+            .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.back)
             .onClick((): void => this.onBack());
           }
 
@@ -1033,12 +1076,11 @@ export struct NewBotPage {
                     .fontColor(this.palette.ink)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(10)
-                    .height(38)
+                    .constraintSize({ minHeight: 40 })
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                     .onChange((v: string): void => {
                       this.name = v;
-                      if (!this.handleEditedManually) {
-                        this.handle = deriveBotHandle(v);
-                      }
+                      this.syncAutoHandle();
                     });
 
                   Row({ space: 4 }) {
@@ -1052,10 +1094,13 @@ export struct NewBotPage {
                       .fontColor(this.palette.ink)
                       .backgroundColor(Color.Transparent)
                       .layoutWeight(1)
-                      .height(34)
-                      .padding(0)
+                      .constraintSize({ minHeight: 38 })
+                      .padding({ top: 6, bottom: 6 })
                       .onChange((v: string): void => {
-                        this.handle = sanitizeBotHandleInput(v);
+                        const next = sanitizeBotHandleInput(v);
+                        if (next === this.handle) return;
+                        this.handle = next;
+                        this.autoDerivedHandle = '';
                         this.handleEditedManually = true;
                       });
                   }
@@ -1306,10 +1351,14 @@ export struct NewBotPage {
                       });
                     }
                     Stack({ alignContent: Alignment.Center }) {
-                      YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
+                      YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 })
+                        .accessibilityLevel('no-hide-descendants');
                     }
-                    .width(24)
-                    .height(24)
+                    .width(28)
+                    .height(28)
+                    .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .accessibilityText(this.strings.nsClose)
                     .onClick((): void => {
                       const gid = botGrantId(g);
                       this.verifiedFullGrantIds.delete(gid);

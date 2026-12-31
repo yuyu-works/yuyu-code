@@ -24,6 +24,7 @@ import {
   HOME_TREE_ROWS_SHOWN,
   IOS_PARITY_UI,
   TEAM_INSTANCES,
+  TeamDeskState,
   activeProjectOwnerByPath,
   botFaceKey,
   botSortTimestamp,
@@ -98,6 +99,8 @@ import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
 import { BotShareQueueCard } from '../components/BotShareQueueCard';
+import { TEAM_STATE_KEY } from '../state/TeamState';
+import { TeamUpdateNote } from '../components/TeamParts';
 import { CompanyServerHome } from '../components/CompanyServerHome';
 import { BotAvatarView } from '../components/BotAvatarView';
 import { botContactSubtitle } from '../components/BotBadges';
@@ -146,6 +149,7 @@ import { movedNotice, RECORD_SINCE_KEY, WorkflowRecords } from '../yuyu/YuyuWork
 import type { RecordedWorkflow } from '../yuyu/YuyuWorkflowRecord';
 import { workflowLineText, workflowRingStates } from '../yuyu/YuyuWorkflowWords';
 import type { WorkflowLine } from '../yuyu/YuyuWorkflowWords';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 PersistentStorage.persistProp(HOME_BOTS_COLLAPSED_KEY, false);
 PersistentStorage.persistProp(HOME_PINNED_COLLAPSED_KEY, false);
@@ -2862,6 +2866,7 @@ export struct HomeSessionsTab {
     .height('100%');
   }
 
+  @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   onOpenVerifyCert: (origin: string) => void = () => {};
   onOpenUpdates: () => void = () => {};
@@ -3086,8 +3091,9 @@ export struct HomeSessionsTab {
         .layoutWeight(1);
     }
     .width('100%')
-    .height(36)
-    .padding({ left: 10, right: 10 })
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    .responseRegion(minTouchRegion(44))
     .borderRadius(10)
     .backgroundColor(this.sidebarSectionIndex === index ? this.palette.selected : Color.Transparent)
     .onClick((): void => this.onSelectSidebarSection(index));
@@ -3187,8 +3193,19 @@ export struct HomeSessionsTab {
   }
 
   @Builder
+  private UpdateTeams() {
+    TeamUpdateNote({
+      language: this.lang(), palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+      onOpenUpdates: (): void => this.onOpenUpdates(),
+    });
+  }
+
+  @Builder
   private Shares() {
     Column() {
+      if (this.teamState?.updateRequired) {
+        this.UpdateTeams();
+      }
       if (this.store.hostsUnread || this.store.unreadableHostIds.length > 0) {
         DamagedPairingsCard({ store: this.store, palette: this.palette, strings: this.strings });
       }
@@ -3267,8 +3284,9 @@ export struct HomeSessionsTab {
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.card)
                   .borderRadius(10)
-                  .height(30)
-                  .padding({ left: 12, right: 12 })
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .responseRegion(minTouchRegion(36))
                   .onClick((): void => {
                     const host = this.scopedHost();
                     if (host !== undefined) void this.store.reconnect(host.id);
@@ -3285,6 +3303,11 @@ export struct HomeSessionsTab {
           }
         }
 
+        if (this.teamState?.updateRequired) {
+          ListItem() {
+            this.UpdateTeams();
+          }.padding({ left: 16, right: 16 });
+        }
         if (this.waitingShares().length > 0) {
           ListItem() {
             BotShareQueueCard({

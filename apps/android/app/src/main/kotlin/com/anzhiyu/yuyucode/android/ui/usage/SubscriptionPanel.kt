@@ -32,8 +32,42 @@ import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.client.SubscriptionChange
 import com.anzhiyu.yuyucode.kit.model.AgentStatus.Subscription
 import com.anzhiyu.yuyucode.kit.model.PlanAttention
+import com.anzhiyu.yuyucode.kit.model.PlanReadError
 import com.anzhiyu.yuyucode.kit.model.calendarDay
 import java.time.LocalDate
+
+internal class PlanEditor(
+    val available: Boolean, val enabled: Boolean, val offline: Boolean, val missingAccount: Boolean,
+    val noTargets: Boolean, val open: () -> Unit,
+)
+
+@Composable
+internal fun rememberPlanEditor(card: PlanCardItem, actions: SubscriptionActions): PlanEditor {
+    val sub = card.status.subscription
+    val attention = card.status.attention(LocalDate.now())
+    val editable = card.hosts.filter { it.editable }
+    val targets = editable.filter { it.isOnline }
+    val enabled = targets.isNotEmpty() && !actions.press.waits
+    val available = sub != null && attention != PlanAttention.STOPPED &&
+        (attention != PlanAttention.LOGIN || targets.isNotEmpty())
+    var picking by remember(card.cardKey) { mutableStateOf(false) }
+    if (picking && available && sub != null) PlanDateDialog(sub, enabled, targets, onDismiss = { picking = false }) { day ->
+        picking = false
+        actions.run(card, SubscriptionChange.Day(day))
+    }
+    return PlanEditor(available, enabled, card.hosts.none { it.isOnline }, editable.isEmpty(), targets.isEmpty()) {
+        picking = true
+    }
+}
+
+@Composable
+internal fun PlanEditorHint(edit: PlanEditor, hasText: Boolean) {
+    if ((edit.available && edit.noTargets) || (edit.offline && hasText)) {
+        Text(if (!edit.offline && edit.missingAccount) t("Sign in with a verifiable account to edit this plan.")
+            else t("No computer that can edit this account is online"),
+            Modifier.padding(vertical = 8.dp), style = YuyuType.facts, color = Palette.colors.ink3)
+    }
+}
 
 // Both callers supply a card with zero padding so the header fills its rounded corners.
 @Composable
@@ -53,13 +87,11 @@ internal fun SubscriptionPanel(
         val stopped = attention == PlanAttention.STOPPED
         val soon = attention == PlanAttention.SOON
         val online = card.hosts.any { it.isOnline }
-        val editable = card.hosts.filter { it.editable }
-        val targets = editable.filter { it.isOnline }
-        val enabled = targets.isNotEmpty() && !actions.press.waits
-        val editor = sub != null && !stopped && (attention != PlanAttention.LOGIN || targets.isNotEmpty())
-        var picking by remember { mutableStateOf(false) }
+        val edit = rememberPlanEditor(card, actions)
+        val editor = edit.available
+        val enabled = edit.enabled
         if (words != null) {
-            SubscriptionHeader(card, words, attention, actions, enabled, inAgent, onNavigate) { picking = true }
+            SubscriptionHeader(card, words, attention, actions, enabled, inAgent, onNavigate, edit.open)
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
             if (editor && sub != null) {
@@ -67,11 +99,7 @@ internal fun SubscriptionPanel(
                 if (!soon) {
                     PlanDivider()
                     PlanLinkRow(if (sub.date?.day?.let(::calendarDay) == null) t("Set end date") else t("Change date"),
-                        enabled = enabled) { picking = true }
-                }
-                if (picking) PlanDateDialog(sub, enabled, targets, onDismiss = { picking = false }) { day ->
-                    picking = false
-                    actions.run(card, SubscriptionChange.Day(day))
+                        enabled = enabled, onClick = edit.open)
                 }
             }
             if (soon || stopped) {
@@ -83,11 +111,7 @@ internal fun SubscriptionPanel(
                     PlanLinkRow(t("Manage subscription"), enabled = online, external = true) { openExternalUrl(context, url) }
                 }
             }
-            if ((editor && targets.isEmpty()) || (!online && words != null)) {
-                Text(if (online && editable.isEmpty()) t("Sign in with a verifiable account to edit this plan.")
-                    else t("No computer that can edit this account is online"),
-                    Modifier.padding(vertical = 8.dp), style = YuyuType.facts, color = Palette.colors.ink3)
-            }
+            PlanEditorHint(edit, words != null)
             if (card.status.errors.isNotEmpty() || actions.error != null) {
                 Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SubscriptionFeedback(card, actions)
@@ -161,7 +185,7 @@ internal fun PlanLinkRow(label: String, enabled: Boolean = true, external: Boole
 }
 
 @Composable
-private fun RenewalRow(card: PlanCardItem, sub: Subscription, actions: SubscriptionActions, enabled: Boolean) {
+internal fun RenewalRow(card: PlanCardItem, sub: Subscription, actions: SubscriptionActions, enabled: Boolean) {
     val colors = Palette.colors
     val toggle: (Boolean) -> Unit = { actions.run(card, SubscriptionChange.Renews(it)) }
     Row(Modifier.fillMaxWidth().kettuSwitchRow(sub.renews, enabled, toggle).heightIn(min = 50.dp).padding(vertical = 10.dp),
@@ -221,7 +245,7 @@ private fun PlanDateDialog(
 }
 
 @Composable
-private fun SubscriptionImpact(
+internal fun SubscriptionImpact(
     card: PlanCardItem,
     sub: Subscription,
     onNavigate: (AppRoute) -> Unit,
@@ -269,15 +293,18 @@ private fun SubscriptionImpact(
 }
 
 @Composable
-internal fun SubscriptionFeedback(card: PlanCardItem, actions: SubscriptionActions) {
+internal fun SubscriptionFeedback(card: PlanCardItem, actions: SubscriptionActions, showsFailure: Boolean = false) {
+    val multiple = card.hosts.map { it.hostId }.distinct().size > 1
     for ((ref, reason) in card.status.errors) {
-        val name = card.hosts.firstOrNull { it.hostId == ref.first }?.hostName.orEmpty()
-        Text("$name · ${reason.description()}", style = YuyuType.facts, color = Palette.colors.warning)
+        if (showsFailure && !multiple && reason == PlanReadError.OTHER) continue
+        val name = if (multiple) card.hosts.firstOrNull { it.hostId == ref.first }?.hostName else null
+        Text(listOfNotNull(name, reason.description()).joinToString(" · "),
+            style = YuyuType.facts, color = Palette.colors.warning)
     }
     if (actions.error != null) PlanActionError(card, actions)
     else if (card.status.errors.isNotEmpty()) {
         PlanButton(t("Plan: Try again"), enabled = !actions.press.waits && card.hosts.any { it.isOnline },
-            loading = actions.press.shows) { actions.run(card) }
+            loading = actions.press.shows, pill = showsFailure) { actions.run(card) }
     }
 }
 

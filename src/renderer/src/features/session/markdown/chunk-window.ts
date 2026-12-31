@@ -1,18 +1,11 @@
-import {
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-} from 'react'
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { findScrollContainer } from '@renderer/lib/collapsible-sticky'
 import { useFindMatches, useFindRevealedId } from '@renderer/stores/find'
 import { canWatch, isNear, staysDrawn, watchNear, watchReader } from '../entries/step-window'
 import { EntryIdContext, SessionIdContext } from '../media/grants'
 import { drewContents } from '../scroll-steady'
+import { onHistoryRelease } from './history-cache'
 
 // A long reply draws only the chunks near the view. The others leave a space of their height, so
 // a reply of 200 KB costs the page no more than the window it shows. The chunks seen last rest
@@ -62,6 +55,14 @@ const NONE: Away = new Map()
 /** What was drawn of the replies shown last, which come back as they were left. */
 const left = new Map<string, { chunks: number; away: Away }>()
 const MAX_LEFT = 50
+
+function chunkKey(sessionId: string | null, entryId: string): string {
+  return `${sessionId ?? ''}\0${entryId}`
+}
+
+onHistoryRelease((sessionId, dropped) => {
+  for (const id of dropped) left.delete(chunkKey(sessionId, id))
+})
 
 interface Drawer {
   /** Draws the chunk with the next render. */
@@ -150,7 +151,7 @@ export function useChunkWindow(
   // Chunks that come while the reply is shown are drawn until they are seen to be away.
   const [{ away: kept, guessed }, setState] = useState(() => {
     if (!enabled) return { away: NONE, guessed: false }
-    const was = entryId === null ? undefined : left.get(entryId)
+    const was = entryId === null ? undefined : left.get(chunkKey(sessionId, entryId))
     if (was?.chunks === chunks.length) return { away: was.away, guessed: false }
     return { away: guess(chunks, PX_PER_CHARACTER), guessed: true }
   })
@@ -370,15 +371,23 @@ export function useChunkWindow(
     }
   }, [root, enabled])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (entryId === null || !enabled) return
+    // The store releases a page before React unmounts its replies.
+    let released = false
+    const stop = onHistoryRelease((session, dropped) => {
+      if (session === sessionId && dropped.has(entryId)) released = true
+    })
     return () => {
+      stop()
+      if (released) return
       const { chunks: last, kept: drawnLast } = latest.current
-      left.delete(entryId)
-      left.set(entryId, { chunks: last.length, away: drawnLast })
+      const key = chunkKey(sessionId, entryId)
+      left.delete(key)
+      left.set(key, { chunks: last.length, away: drawnLast })
       if (left.size > MAX_LEFT) left.delete(left.keys().next().value!)
     }
-  }, [entryId, enabled])
+  }, [sessionId, entryId, enabled])
 
   return away
 }

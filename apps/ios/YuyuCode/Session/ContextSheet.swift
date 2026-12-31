@@ -127,7 +127,9 @@ struct ContextSheet: View {
     guard let view else { return }
     let client = session.host.client
     estimates = try? await client.contextEstimates(session.id)
-    autoCompact = try? await client.autoCompact(view.agentId)
+    if AgentMark.harness(view.agentId) != "antigravity" || !session.host.supportsAntigravityThreshold {
+      autoCompact = try? await client.autoCompact(view.agentId)
+    }
     overview = try? await client.modelRequestsOverview(session.id)
   }
 
@@ -187,14 +189,27 @@ struct ContextSheet: View {
 
   /// "Auto-compacts at 160k", in the harness's own unit.
   private var autoCompactLine: String? {
-    guard let settings = autoCompact else { return nil }
-    let model = view?.config.first { $0.category == .model }.flatMap { $0.stringValue }
-    let value = settings.models?.first { $0.model == model }?.value ?? settings.all
-    guard let value else { return nil }
-    switch settings.unit {
-    case "percent": return String(localized: "Auto-compacts at \(value)% full")
-    case "tokens": return String(localized: "Auto-compacts at \(UsageFormat.tokens(value))")
-    default: return String(localized: "Auto-compacts with \(UsageFormat.tokens(value)) left")
+    if let settings = autoCompact {
+      let model = view?.config.first { $0.category == .model }.flatMap { $0.stringValue }
+      let value = settings.models?.first { $0.model == model }?.value ?? settings.all
+      guard let value else { return nil }
+      switch settings.unit {
+      case "percent": return String(localized: "Auto-compacts at \(value)% full")
+      case "tokens": return String(localized: "Auto-compacts at \(UsageFormat.tokens(value))")
+      default: return String(localized: "Auto-compacts with \(UsageFormat.tokens(value)) left")
+      }
+    }
+    guard let view, AgentMark.harness(view.agentId) == "antigravity",
+      let settings = session.host.admin.settings
+    else { return nil }
+    let threshold = settings.agents["antigravity"]?.autoCompactThreshold
+    guard session.host.supportsAntigravityThreshold else { return nil }
+    switch threshold {
+    case .off: return nil
+    case .percent(let value): return String(localized: "Auto-compacts at \(value)% full")
+    case nil:
+      return String(
+        localized: "Auto-compacts at \(HostSettings.Harness.AutoCompactThreshold.defaultPercent)% full")
     }
   }
 
@@ -272,51 +287,100 @@ struct ContextSheet: View {
     )
   }
 
-  /// The account's windows, one ring each with when it resets, which open the host's usage.
+  /// The account's windows, one ring each with when it resets, which open the host's usage,
+  /// followed by what happens when the quota runs out on hosts with `atLimit`.
   @ViewBuilder private func accountSection(_ usage: SessionUsage) -> some View {
     let now = Date.now.timeIntervalSince1970 * 1000
     let windows = agent.map(session.host.planLimits)?.cardWindows(now: now) ?? []
+    let atLimitInfo = quotaAgentId
     if !windows.isEmpty {
       ContextSection(
         title: Text("Plan limits"),
-        detail: Text(verbatim: account?.label ?? agent?.name ?? "")
+        detail: Text(verbatim: account?.email ?? account?.label ?? agent?.name ?? "")
       ) {
-        Button {
-          putAway()
-          app.open(.usage(hostId: session.host.id, agent: agent?.id))
-        } label: {
-          VStack(spacing: 0) {
-            ForEach(Array(windows.enumerated()), id: \.element.limit.window) { index, window in
-              if index > 0 { Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 30) }
-              HStack(spacing: 10) {
-                LimitRing(window: window, size: 20, showRemaining: planLimitDisplayMode.showsRemaining)
-                VStack(alignment: .leading, spacing: 1) {
-                  Text(
-                    verbatim: window.limit.title.model.map { "\(window.limit.title.name) · \($0)" }
-                      ?? window.limit.title.name
-                  )
-                  .foregroundStyle(Palette.ink)
-                  if let resetsAt = window.limit.resetsAt, !window.limit.isStale(now: now) {
-                    Text("Resets \(UsageFormat.reset(resetsAt))").font(.footnote).foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+          Button {
+            putAway()
+            app.open(.usage(hostId: session.host.id, agent: agent?.id))
+          } label: {
+            VStack(spacing: 0) {
+              ForEach(Array(windows.enumerated()), id: \.element.limit.window) { index, window in
+                if index > 0 { Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 30) }
+                HStack(spacing: 10) {
+                  LimitRing(window: window, size: 20, showRemaining: planLimitDisplayMode.showsRemaining)
+                  VStack(alignment: .leading, spacing: 1) {
+                    Text(
+                      verbatim: window.limit.title.model.map { "\(window.limit.title.name) · \($0)" }
+                        ?? window.limit.title.name
+                    )
+                    .foregroundStyle(Palette.ink)
+                    if let resetsAt = window.limit.resetsAt, !window.limit.isStale(now: now) {
+                      Text("Resets \(UsageFormat.reset(resetsAt))").font(.footnote).foregroundStyle(.secondary)
+                    }
                   }
+                  Spacer(minLength: 6)
+                  Text(verbatim: window.formattedPercent(in: planLimitDisplayMode))
+                    .monospacedDigit()
+                    .foregroundStyle(window.level == .bad ? Palette.limitBad : Palette.ink)
+                    .accessibilityLabel(
+                      Text(verbatim: planLimitDisplayMode.spokenPercent(window.shownPercent(in: planLimitDisplayMode))))
                 }
-                Spacer(minLength: 6)
-                Text(verbatim: window.formattedPercent(in: planLimitDisplayMode))
-                  .monospacedDigit()
-                  .foregroundStyle(window.level == .bad ? Palette.limitBad : Palette.ink)
-                  .accessibilityLabel(
-                    Text(verbatim: planLimitDisplayMode.spokenPercent(window.shownPercent(in: planLimitDisplayMode))))
+                .font(.system(size: rowSize))
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
               }
-              .font(.system(size: rowSize))
-              .padding(.vertical, 6)
-              .contentShape(Rectangle())
             }
           }
+          .buttonStyle(.plain)
+          .accessibilityHint(Text("Usage on \(session.host.displayName)"))
+
+          if let atLimitInfo {
+            Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 30)
+            atLimitRow(atLimitInfo)
+          }
         }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Usage on \(session.host.displayName)"))
+      }
+    } else if let atLimitInfo {
+      ContextSection(title: Text("When the quota runs out")) {
+        atLimitRow(atLimitInfo)
       }
     }
+  }
+
+  private var quotaAgentId: String? {
+    guard session.host.admin.settings?.supportsAtLimit == true,
+      let view,
+      view.origin != .subagent,
+      view.origin != .botWork,
+      view.provider == nil,
+      view.pendingProvider == nil
+    else { return nil }
+    return view.agentId
+  }
+
+  private func atLimitRow(_ agentId: String) -> some View {
+    HStack(spacing: 10) {
+      Group {
+        if session.host.admin.settings?.continuesAfterReset(agentId) == true {
+          Text("Waits for reset, then continues")
+        } else {
+          Text("Stops when quota runs out")
+        }
+      }
+      .foregroundStyle(Palette.ink)
+      .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 8)
+      Button {
+        putAway()
+        app.open(.manage(session.host.id, .atLimit(agentId)))
+      } label: {
+        Text("Change")
+          .foregroundStyle(Palette.control)
+      }
+      .buttonStyle(.plain)
+    }
+    .font(.system(size: rowSize))
+    .padding(.vertical, 6)
   }
 
   /// This session's tokens, with its cost: billed on a pay-as-you-go account or at a provider's own

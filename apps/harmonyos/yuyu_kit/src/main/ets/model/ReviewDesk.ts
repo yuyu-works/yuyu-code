@@ -2,7 +2,6 @@
 // still be sent. The page draws `view` and nothing else, so the position, the text and the buttons
 // always come from the same item.
 
-import type { OverviewReviewFilter } from './AgentInboxModels';
 
 /** What the page draws at one moment. */
 export interface ReviewView<T> {
@@ -242,19 +241,4 @@ export class ReviewDesk<T> {
     const shown = this.view.item;
     return shown !== undefined && this.idOf(shown) === id && drawn === id;
   }
-}
-
-/** The filter bar shows from this many waiting items on. */
-export const REVIEW_FILTER_MIN_ITEMS: number = 4;
-
-/**
- * The filter in effect: the one picked, unless its chip is no longer on the page, as the list
- * would stay empty with no way to show the rest.
- */
-export function activeReviewFilter(
-  picked: OverviewReviewFilter,
-  total: number,
-  matching: number,
-): OverviewReviewFilter {
-  return total < REVIEW_FILTER_MIN_ITEMS || matching === 0 ? 'all' : picked;
 }

@@ -550,31 +550,6 @@ test('Audited pages report user-tapped action failures and keep dialogs truthful
   assert.equal(archiveToasts.length, 1);
   assert.match(archiveToasts[0], /not archived.*did not allow/i);
 
-  // OverviewPanoramaView.stopJob does not falsely toast "Stopped" when session cancel fails.
-  const PanoramaHarness = buildClassFromMethods('components/OverviewPanoramaView.ets', ['stopJob', 'triggerRoutineNow'], {
-    overviewStrings: () => ({ toastStopped: 'Stopped {name}', toastRoutineStarted: 'Started {name}' }),
-  });
-  const ph = new PanoramaHarness();
-  const pToasts = [];
-  Object.assign(ph, {
-    stoppingJobId: '',
-    runningRoutineId: '',
-    lang: 'en',
-    store: {
-      sessionActionResult: async () => ({ ok: false, error: new Error('offline') }),
-      runRoutineNow: async () => { throw Object.assign(new Error(''), { code: 'permission_denied' }); },
-      showToast: (msg) => { pToasts.push(msg); },
-    },
-  });
-  await ph.stopJob({ id: 'j1', kind: 'session', hostId: 'h1', sessionId: 'h1/s1', title: 'Build' });
-  assert.equal(pToasts.length, 1);
-  assert.ok(!pToasts[0].startsWith('Stopped '), 'Must not claim work stopped when cancel failed');
-  assert.match(pToasts[0], /Could not stop.*not connected/i);
-
-  await ph.triggerRoutineNow({ id: 'r1', hostId: 'h1', name: 'Nightly' });
-  assert.equal(pToasts.length, 2);
-  assert.match(pToasts[1], /Routine did not start.*did not allow/i);
-
   // SideChatSheet.sendQuestion restores draft and reports error on failure.
   const SideHarness = buildClassFromMethods('components/SideChatSheet.ets', ['runSideAction', 'sendQuestion'], {
     showAppToast: (msg) => { sideToasts.push(msg); },
@@ -604,9 +579,6 @@ test('Audited pages report user-tapped action failures and keep dialogs truthful
   assert.match(sideToasts[0], /Could not send side chat question.*not connected/i);
 
   const checks = [
-    ['components/OverviewPanoramaView.ets', /formatAppActionFailure\('overview_stop_job'/],
-    ['components/OverviewPanoramaView.ets', /formatAppActionFailure\('overview_run_routine'/],
-    ['components/OverviewResolvedView.ets', /formatAppActionFailure\('overview_reopen_inbox'/],
     ['components/HostDiagnosticsSection.ets', /formatAppActionFailure\(/],
     ['pages/HostAgentsPage.ets', /formatAppActionFailure\('host_check_agent_updates'/],
     ['pages/HostHarnessesPage.ets', /formatAppActionFailure\('host_reload_env'/],

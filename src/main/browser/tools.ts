@@ -28,7 +28,13 @@ import {
 import { ExternalScreenshotHelper, type ExternalScreenshotTimings } from './external-screenshot'
 import { listTabs, tabsText } from './tabs'
 import type { CdpTargetLike } from './transport'
-import { validateLocalUploadFiles, type ValidateUploadFilesOptions } from './upload'
+import {
+  fingerprintLocalUploadFiles,
+  uploadFingerprintsMatch,
+  validateLocalUploadFiles,
+  type UploadFileFingerprint,
+  type ValidateUploadFilesOptions,
+} from './upload'
 import { NoBrowserWindowError, type BrowserViews, type NavigateResult } from './views'
 
 /** 单次文件上传审批令牌最长保留时长（覆盖审批卡等待窗口 + 重试缓冲）。 */
@@ -42,8 +48,10 @@ interface PendingUploadApproval {
   url: string
   site: string
   origin: string
-  /** 审批通过时锁定的规范化绝对路径序列，防止重试篡改或符号链接替换。 */
+  /** Canonical absolute paths locked at approval time to prevent path or symlink swaps. */
   paths: string[]
+  /** SHA-256 content hashes and stat metadata locked at approval time to stop TOCTOU content swaps. */
+  fingerprints: UploadFileFingerprint[]
   createdAt: number
 }
 
@@ -69,6 +77,8 @@ export interface BrowserToolsDeps {
     rawPaths: unknown,
     options?: ValidateUploadFilesOptions,
   ) => ReturnType<typeof validateLocalUploadFiles>
+  /** Optional override for upload file content fingerprinting (defaults to local SHA-256 + stat). */
+  fingerprintUploadFiles?: typeof fingerprintLocalUploadFiles
   /** Optional timing overrides for external browser screenshot stall recovery (tests). */
   externalScreenshotTimings?: ExternalScreenshotTimings
 }
@@ -77,7 +87,13 @@ function isName(value: string): value is BrowserToolName {
   return (BROWSER_TOOL_NAMES as readonly string[]).includes(value)
 }
 
+interface PreparingAsk {
+  callId: number
+  answer?: { outcome: ControlOutcome; tab: string | null }
+}
+
 export class BrowserTools {
+  private readonly preparingAsks = new Map<string, PreparingAsk>()
   readonly controls: SurfaceControls
   readonly cdp: BrowserCdp
   /** Sessions that already had their page opened for an agent's navigation. */
@@ -121,10 +137,10 @@ export class BrowserTools {
           ? this.externalScreenshots.observeTarget(tabId, externalTarget)
           : deps.views.tabContents(tabId)
       },
-      load: async (sessionId, url) => {
+      load: async (sessionId, url, options) => {
         if (useExternal(sessionId) && deps.external) {
           // External desktop browsers render in their own window; never force-open Kettu's side panel.
-          return deps.external.load(sessionId, url)
+          return deps.external.load(sessionId, url, options)
         }
         const result = await deps.views.load(sessionId, url)
         if (!result.ok) throw refused(result)
@@ -242,7 +258,11 @@ export class BrowserTools {
     if (tabId !== undefined && tabId !== null && this.currentControlledTab(sessionId) !== tabId) {
       return false
     }
-    return this.controls.answer(sessionId, outcome)
+    if (this.controls.answer(sessionId, outcome)) return true
+    const ask = this.preparingAsks.get(sessionId)
+    if (tabId != null || !ask || ask.answer) return false
+    ask.answer = { outcome, tab: this.currentControlledTab(sessionId) }
+    return true
   }
 
   private isIsolated(sessionId: string, explicitIsolated = false): boolean {
@@ -274,12 +294,18 @@ export class BrowserTools {
 
   /** The turn that used the session's page ended: the page is nobody's, and waiting calls end. */
   turnEnded(sessionId: string): void {
+    this.preparingAsks.delete(sessionId)
     this.controls.turnEnded(sessionId)
+    this.deps.external?.turnEnded(sessionId)
+  }
+
+  activeSessions(): string[] {
+    return [...new Set([...this.controls.keys(), ...this.preparingAsks.keys()])]
   }
 
   /** The agent host went away: no turn uses any page now. */
-  endTurns(sessionIds: readonly string[] = this.controls.keys()): void {
-    for (const sessionId of sessionIds) this.controls.turnEnded(sessionId)
+  endTurns(sessionIds: readonly string[] = this.activeSessions()): void {
+    for (const sessionId of sessionIds) this.turnEnded(sessionId)
   }
 
   /** Whether an input event a tab's page reports right now is the agent's own. */
@@ -304,6 +330,7 @@ export class BrowserTools {
 
   /** The session's page crashed or stopped responding: its call in flight fails now. */
   pageFailed(sessionId: string, kind: 'crashed' | 'unresponsive', message: string): void {
+    this.preparingAsks.delete(sessionId)
     this.cdp.pageFailed(sessionId, kind, message)
   }
 
@@ -347,6 +374,7 @@ export class BrowserTools {
   }
 
   private bumpClosed(sessionId: string): void {
+    this.preparingAsks.delete(sessionId)
     if (!this.closingByAgent.has(sessionId)) {
       this.closeGeneration.set(sessionId, (this.closeGeneration.get(sessionId) ?? 0) + 1)
     }
@@ -356,7 +384,20 @@ export class BrowserTools {
    * Runs a call the agent host forwarded, and answers its result or error. `waiting` hears that
    * the call waits on a new origin, in place of `deps.waiting`, for a call of another host's.
    */
-  async call(
+  async call(...params: Parameters<BrowserTools['runCall']>): Promise<BrowserCallAnswer> {
+    const [callId, sessionId, tool] = params
+    if (tool !== 'browser_ask_user') return this.runCall(...params)
+    // The thread offers Done and Skip before either tab preparation or the origin check.
+    const ask: PreparingAsk = { callId }
+    this.preparingAsks.set(sessionId, ask)
+    try {
+      return await this.runCall(...params)
+    } finally {
+      if (this.preparingAsks.get(sessionId) === ask) this.preparingAsks.delete(sessionId)
+    }
+  }
+
+  private async runCall(
     callId: number,
     sessionId: string,
     tool: string,
@@ -373,6 +414,7 @@ export class BrowserTools {
     },
   ): Promise<BrowserCallAnswer> {
     const startedAt = Date.now()
+    const ask = tool === 'browser_ask_user' ? this.preparingAsks.get(sessionId) : undefined
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
@@ -472,6 +514,17 @@ export class BrowserTools {
         waiting: wait,
       }
       const callOpts = {
+        takeEarlyAnswer: () => {
+          if (!ask || ask.callId !== callId || this.preparingAsks.get(sessionId) !== ask) {
+            throw new ControlWait('gone')
+          }
+          this.preparingAsks.delete(sessionId)
+          const tab = ask.answer?.tab
+          if (tab != null && tab !== this.currentControlledTab(sessionId)) {
+            throw new ControlWait('gone')
+          }
+          return ask.answer?.outcome
+        },
         isWaiting: () => waits > 0,
         onWaitChange: (listener: (waiting: boolean) => void) => {
           waitListeners.add(listener)
@@ -480,9 +533,10 @@ export class BrowserTools {
       }
       if (tool === 'browser_upload_file') {
         const validate = this.deps.validateUploadFiles ?? validateLocalUploadFiles
-        const files = await validate(args.paths, { baseDir: projectPath })
+        const fingerprint = this.deps.fingerprintUploadFiles ?? fingerprintLocalUploadFiles
         this.prunePendingUploads()
         if (!options?.allowUpload) {
+          const files = await validate(args.paths, { baseDir: projectPath })
           const target = await this.cdp.inspectUpload(
             sessionId,
             args,
@@ -490,6 +544,11 @@ export class BrowserTools {
             waitOpts,
             callOpts,
           )
+          const fingerprints = await fingerprint(files)
+          const approvedFiles = files.map((file, index) => ({
+            ...file,
+            size: fingerprints[index]!.size,
+          }))
           const id = randomUUID()
           this.pendingUploads.set(id, {
             id,
@@ -497,39 +556,71 @@ export class BrowserTools {
             url: target.url,
             site: target.site,
             origin: target.origin,
-            paths: files.map((file) => file.path),
+            paths: approvedFiles.map((file) => file.path),
+            fingerprints,
             createdAt: Date.now(),
           })
           return {
             error: {
               code: 'needs_allow',
-              message: `Uploading ${files.length} local file${files.length === 1 ? '' : 's'} to ${target.site} requires explicit user approval.`,
+              message: `Uploading ${approvedFiles.length} local file${approvedFiles.length === 1 ? '' : 's'} to ${target.site} requires explicit user approval.`,
               upload: {
                 id,
                 site: target.site,
                 url: target.url,
-                files,
+                files: approvedFiles,
               },
             },
           }
         }
         const pending = this.pendingUploads.get(options.allowUpload)
         this.pendingUploads.delete(options.allowUpload)
-        const pathsMatch =
+        const tokenValid =
           pending !== undefined &&
           pending.sessionId === sessionId &&
-          Date.now() - pending.createdAt <= UPLOAD_APPROVAL_TTL_MS &&
-          pending.paths.length === files.length &&
-          pending.paths.every((expected, index) => expected === files[index]!.path)
-        if (!pending || !pathsMatch) {
+          Date.now() - pending.createdAt <= UPLOAD_APPROVAL_TTL_MS
+        if (!tokenValid) {
           return error(
             'not_allowed',
             'Upload approval is missing, expired, already used, or does not match the local files. Call browser_upload_file again to request approval.',
           )
         }
+        const verifyApprovedFiles = async () => {
+          let currentFiles: Awaited<ReturnType<typeof validateLocalUploadFiles>>
+          let currentFingerprints: UploadFileFingerprint[]
+          try {
+            currentFiles = await validate(args.paths, { baseDir: projectPath })
+            currentFingerprints = await fingerprint(currentFiles)
+          } catch {
+            throw new ToolFailure(
+              'not_allowed',
+              'Approved local files changed or became unavailable before upload. Call browser_upload_file again to request approval.',
+            )
+          }
+          const pathsMatch =
+            pending.paths.length === currentFiles.length &&
+            pending.paths.every((expected, index) => expected === currentFiles[index]!.path)
+          if (!pathsMatch || !uploadFingerprintsMatch(pending.fingerprints, currentFingerprints)) {
+            throw new ToolFailure(
+              'not_allowed',
+              'Local file contents changed after upload approval. Call browser_upload_file again to request approval.',
+            )
+          }
+          return currentFiles.map((file, index) => ({
+            ...file,
+            size: currentFingerprints[index]!.size,
+          }))
+        }
+        const files = await verifyApprovedFiles()
         const result = await this.cdp.call(sessionId, tool, args, waitOpts, {
           ...callOpts,
-          upload: { files, approvedOrigin: pending.origin },
+          upload: {
+            files,
+            approvedOrigin: pending.origin,
+            verifyFiles: async () => {
+              await verifyApprovedFiles()
+            },
+          },
         })
         return {
           result: {

@@ -52,6 +52,9 @@ export function PassageActions({
   canComment,
   commentDisabledReason = null,
   queued,
+  initialWriting = false,
+  initialText = '',
+  onDraftChange,
   onComment,
   onAsk,
   onWriting,
@@ -67,6 +70,12 @@ export function PassageActions({
   /** Shown inside an open comment box when commenting becomes unavailable. */
   commentDisabledReason?: string | null
   queued: boolean
+  /** Starts with the comment box open (e.g. restoring an unfinished per-Bot draft). */
+  initialWriting?: boolean
+  /** Initial comment draft text when reopening an unfinished comment box. */
+  initialText?: string
+  /** Notifies the parent as draft text changes so unfinished notes can be preserved. */
+  onDraftChange?: (text: string) => void
   onComment: PassageComment
   onAsk: (passage: FilePassage) => void
   /** The comment card opened, which holds the passage until `onClose`. */
@@ -74,7 +83,7 @@ export function PassageActions({
   onClose: () => void
 }) {
   const { t } = useTranslation(['artifacts', 'files'])
-  const [writing, setWriting] = useState(false)
+  const [writing, setWriting] = useState(initialWriting)
   const bar = useRef<HTMLDivElement>(null)
   const card = useRef<HTMLDivElement>(null)
   // What had the focus when the card took it.
@@ -125,6 +134,8 @@ export function PassageActions({
           at={null}
           inline
           sends
+          initialText={initialText || undefined}
+          onTextChange={onDraftChange}
           canSave={canComment}
           disabledReason={canComment ? null : commentDisabledReason}
           waiting={queued ? t('files:note.queuedHint') : null}

@@ -23,6 +23,7 @@ import {
   IOS_PARITY_UI,
   extractReleaseSummary,
   HARMONY_GITHUB_RELEASES_URL,
+  HARMONY_RELEASE_NOTES,
   KETTU_THEME_BUILTIN_ID,
   OFFICIAL_INSTANCE_ID,
   parseMarkdown,
@@ -34,7 +35,7 @@ import {
   yuyuShownName,
   yuyuSiteUrl,
 } from '@yuyu/kit';
-import type { HarmonyUpdateSnapshot } from '@yuyu/kit';
+import type { HarmonyReleaseNote, HarmonyUpdateSnapshot } from '@yuyu/kit';
 import type { AppStore, LanguagePreference, ThemePreference } from '../state/AppStore';
 import { APP_UPDATE_STATE_KEY, appUpdateStore } from '../state/AppUpdateStore';
 import { resolveEffectiveDeviceName } from '../state/DeviceNameModel';
@@ -153,241 +154,18 @@ type AppIconGroup = 'classic' | 'origami';
 const READING_FONT_CHOICES: ReadingFontChoice[] = ['system', 'serif', 'mono'];
 const APP_ICON_GROUPS: AppIconGroup[] = ['classic', 'origami'];
 
-interface ReleaseNoteEntry {
-  version: string;
-  date: string;
-  itemsEn: string[];
-  itemsZh: string[];
-}
-
-const HARMONY_RELEASES: ReleaseNoteEntry[] = [
-  {
-    version: '0.1.21',
-    date: '2026-12',
-    itemsEn: [
-      'Rebuilt Overview into a three-view workbench (Needs review, Panorama, and Resolved) with badge counts focused on items waiting for your decision.',
-      'Expanded theme customization with full color-token coverage, per-theme options saved offline, five notification sound categories, localized plugin settings, and Check for updates on installed item detail pages.',
-    ],
-    itemsZh: [
-      '将「总览」升级为「待评审 / 全景 / 已处理」三视角工作台，角标仅统计等待你处理的阻塞项。',
-      '升级主题系统：覆盖完整配色体系、支持每个主题独立选项与离线保存、补全五类场景提示音、支持插件设置多语言，并为所有已安装详情页新增「检查更新」。',
-    ],
-  },
-  {
-    version: '0.1.20',
-    date: '2026-12',
-    itemsEn: [
-      'Fixed rendering of inline and display LaTeX formulas, escaped pipes in Markdown tables, and scrolling in tall diagrams.',
-      'You can now choose a model offered by the computer before sending the first message in a new Codex session.',
-      'Aligned the composer with messages in split view and rounded the New Session button. Reasoning effort and device names now use the available width, and Chinese labels for Routines are consistent across the app.',
-    ],
-    itemsZh: [
-      '修复行内和独立成行的 LaTeX 公式显示问题，修正 Markdown 表格中的转义竖线，并支持滚动查看长图表。',
-      '新建 Codex 会话时，可在发送首条消息前选择电脑提供的模型。',
-      '双栏模式下输入框与消息对齐，「新建会话」按钮改用圆角。思考强度和设备名称在空间充足时会完整显示，「定时任务」译名已统一。',
-    ],
-  },
-  {
-    version: '0.1.19',
-    date: '2026-12',
-    itemsEn: [
-      'Added pluggable memory provider switching, per-layer routing, uninstall protection, and Bot source indicators.',
-    ],
-    itemsZh: [
-      '新增可切换记忆后端、分层路由、卸载保护及 Bot 来源标识。',
-    ],
-  },
-  {
-    version: '0.1.18',
-    date: '2026-12',
-    itemsEn: [
-      'Added support for combining the official relay with multiple self-hosted relays, priority failover, updated pairing links, and isolated credential storage.',
-      'Added custom model provider bindings in the model picker, respecting per-agent settings that hide official models.',
-      'Added online HarmonyOS update checks, persisted device name edits, and watched connected device lists only while visible.',
-    ],
-    itemsZh: [
-      '支持官方中继和多个自建中继组合、优先级故障转移、新版配对链接与多自建凭据隔离存储。',
-      '模型选择器支持展示已绑定的自定义模型服务商，并遵守按智能体隐藏官方模型的设置。',
-      '支持在线检查 HarmonyOS 新版本、修复设备名称保存，并改为仅在查看设备列表时监听设备状态。',
-    ],
-  },
-  {
-    version: '0.1.17',
-    date: '2026-12',
-    itemsEn: [
-      'Redesigned the Swarm panel with unified member lanes over a shared message board.',
-      'Added ArkTS (.ets) language detection and decorator syntax highlighting.',
-      'Added Yuyu Code theme package support, replaced unsupported content placeholders, and unified tablet and foldable layouts into a single sidebar.',
-    ],
-    itemsZh: [
-      '重做 Swarm 面板，提供成员泳道与共享消息板统一视图。',
-      '新增 ArkTS（.ets）文件识别与装饰器语法高亮支持。',
-      '支持加载鱼鱼 Code 主题包、消除未支持内容占位，并统一平板与折叠屏单侧边栏布局。',
-    ],
-  },
-  {
-    version: '0.1.16',
-    date: '2026-12',
-    itemsEn: [
-      'Added unlimited device quota support in account plan display and device limit checks.',
-      'Fixed inherited boolean defaults on session configuration options.',
-    ],
-    itemsZh: [
-      '账号套餐展示与设备数上限检查支持不限设备配额。',
-      '修复会话布尔配置项未正确继承默认值的问题。',
-    ],
-  },
-  {
-    version: '0.1.15',
-    date: '2026-12',
-    itemsEn: [
-      'Upgraded Home, block-based New Session, visual decision comparisons, the 13-tile Session Workbench, Swarm, monospace file editor, Bot profile and settings, and the 6-range Usage dashboard.',
-      'Fixed floating bottom navigation dock height and request-bar clearance, added system notification setup and workspace controls, and shipped dynamic Themes, Model Providers, Managed SSH, and Sync management.',
-      'Added adaptive wide and foldable split layouts with a localized navigation rail, slide-over sidebar drawer, and floating Workbench card.',
-    ],
-    itemsZh: [
-      '全面升级首页、分块式新建会话、可视化方案对比、13 磁贴工作台、Swarm、等宽文件编辑器、Bot 资料与单页设置以及 6 档单行用量仪表盘。',
-      '修复悬浮底栏高度与请求栏遮挡，补齐系统通知引导与工作区管理，新增动态主题库、模型服务商、托管 SSH 与同步管理。',
-      '新增折叠屏与平板自适应分栏布局，支持中文导航轨、侧滑会话抽屉与悬浮工作台卡片。',
-    ],
-  },
-  {
-    version: '0.1.14',
-    date: '2026-12',
-    itemsEn: [
-      'Remote connections pick steadier relay paths, back off from failing regions for a while, and keep busy requests alive longer.',
-    ],
-    itemsZh: [
-      '远程连接会选更稳定的中继线路，连续出错的区域会暂时避开，请求进行中保活时间更长。',
-    ],
-  },
-  {
-    version: '0.1.13',
-    date: '2026-12',
-    itemsEn: [
-      'Added remote file downloads, computer file browser, port tunnels, and Sync settings.',
-      'Upgraded Bots with streamlined navigation, webhook authentication modes, MCP tool grants, and Bot work approvals.',
-      'Added per-server terminal switches in Marketplace, browser OAuth sign-in, smoother space switching, and hardened connection close handling.',
-    ],
-    itemsZh: [
-      '新增远端文件下载、电脑文件浏览、端口隧道与同步设置。',
-      '升级 Bot 体验，支持新版导航、Webhook 多种认证方式、MCP 工具授权与 Bot 工作审批。',
-      '市场新增按服务终端开关、浏览器 OAuth 登录并优化空间切换动效，同时加固了断连处理。',
-    ],
-  },
-  {
-    version: '0.1.12',
-    date: '2026-12',
-    itemsEn: [
-      'Open the sub-session list from a session and start a child on the same computer, project, and branch by sending its first message.',
-      'Updated subagent icons and fixed a home screen crash when the last pending request disappears.',
-      'Page backgrounds now extend behind the bottom navigation bar.',
-    ],
-    itemsZh: [
-      '从会话中打开子会话列表，发送第一条消息即可在同一台电脑、同一项目和分支上创建子会话。',
-      '更新子智能体图标，并修复最后一条待处理请求消失时首页崩溃的问题。',
-      '页面背景现在延伸至底部导航栏下方。',
-    ],
-  },
-  {
-    version: '0.1.11',
-    date: '2026-12',
-    itemsEn: [
-      'Added the You account card and dedicated Account detail view with profile info, plan badge, credit and relay usage, and account management.',
-      'Fixed floating bar and capsule sizing across project, top bar, and detail views so overlays no longer block headers or push actions off-screen.',
-      'Stabilized live computer load updates and overflow menus, separated computer selection from the settings button, and improved button text contrast across the app.',
-    ],
-    itemsZh: [
-      '新增「你」账号卡片与独立账号详情页，完整呈现个人资料、套餐徽章、额度与中继用量及账号管理入口。',
-      '修复项目页、顶部导航栏与详情页的悬浮栏和胶囊尺寸异常，避免遮挡标题或挤出操作按钮。',
-      '优化电脑列表实时负载刷新与更多菜单交互，拆分电脑选择器中的选中行与设置按钮点击区，并统一提升全应用实心按钮文字对比度。',
-    ],
-  },
-  {
-    version: '0.1.10',
-    date: '2026-12',
-    itemsEn: [
-      'Rebuilt Marketplace with Discover and Installed spaces, unified item pages, OAuth/bundle/plugin install flows, Your Page, and a 3-step Publish wizard.',
-      'Added Overview Inbox to answer permissions, questions, and plans in place with batch actions, "It just said" context, and destructive approval styling.',
-      'Aligned inter-session and Yuyu Code input cards to the right edge and added Show Bots toggle, Agent detail shortcuts, and account-free self-hosted relay discovery.',
-      'Fixed cross-region bare-IP official relay metadata, relay region sheet scrolling, and large attachment UTF-8 decoding.',
-    ],
-    itemsZh: [
-      '全面重设计市场：全新「发现」与「已安装」双空间、统一详情页、OAuth/Bundle/插件安装流、创作者主页与三步发布向导。',
-      '新增总览收件箱，支持就地处理授权、提问与计划、批量审批、「它刚才说」上下文及破坏性授权样式。',
-      '跨会话与鱼鱼 Code 输入卡片统一靠右对齐，新增显示 Bot 开关、用量页直达智能体详情与免账号自建中继发现。',
-      '修复跨区官方裸 IP 中继元数据识别、中继区域弹层滚动与大附件 UTF-8 解码问题。',
-    ],
-  },
-  {
-    version: '0.1.9',
-    date: '2026-12',
-    itemsEn: [
-      'Updated the Usage token composition chart with a unified five-color palette in light and dark modes.',
-      'Tap to copy account email in Agent detail with inline checkmark feedback and toast.',
-    ],
-    itemsZh: [
-      '用量页 Token 构成图升级为统一五色配色方案（浅色与深色模式同步适配）。',
-      '智能体详情页支持点击账号邮箱一键复制，提供勾号反馈与轻提示。',
-    ],
-  },
-  {
-    version: '0.1.8',
-    date: '2026-12',
-    itemsEn: [
-      'Added Bots hub with 12 animated geometric monster avatars, unlimited default limits, and Managed SSH cards.',
-      'Added three-space Marketplace, computer management suite, Git and file write actions, VT100 Terminal, and interactive Artifacts.',
-      'Added computer-grouped Home projects, drag reorder, and Project list / Expandable tree switching.',
-      'Added offline KaTeX inline math, GitHub Alerts, inline SVG rendering, unified app version display, and sign-out fixes.',
-    ],
-    itemsZh: [
-      '新增 Bot 中心，提供 12 款几何小怪动态头像、默认无限制限额与托管 SSH 卡片。',
-      '新增三空间市场、电脑管理套件、Git 与文件写操作、VT100 终端与可交互产物视图。',
-      '首页支持按电脑分组项目、自定义拖拽排序，以及项目列表与展开树双模式切换。',
-      '支持离线 KaTeX 行内公式、GitHub 提示块与行内 SVG 渲染，并修复应用版本号展示与退出登录确认。',
-    ],
-  },
-  {
-    version: '0.1.7',
-    date: '2026-12',
-    itemsEn: [
-      'Added inline next-message suggestions with quick accept pill and per-computer toggle.',
-      'Added floating plan capsule, waiting-elsewhere back badge, and per-turn file change summaries.',
-      'Added Edit from here, Put back, agent handover, and queued message sending.',
-      'Added device-local input settings, Used / Left plan-limit display, and 3×3 animated activity dots.',
-    ],
-    itemsZh: [
-      '空输入框支持下一条消息建议快捷采纳胶囊，并可在电脑详情中开关。',
-      '新增顶部悬浮计划胶囊、返回键等待角标与每轮改动摘要卡片。',
-      '支持从任意消息重编回退、放回原处、智能体接手与排队发送。',
-      '新增本机输入设置、套餐额度已用/剩余切换，并全面升级为 3×3 九点阵动效。',
-    ],
-  },
-  {
-    version: '0.1.6',
-    date: '2026-12',
-    itemsEn: [
-      'Yuyu Code Bots multi-chat hub, channel pairing, and workspace browser.',
-      'Dual-relay route preference and same-account host discovery approval.',
-    ],
-    itemsZh: [
-      '支持鱼鱼 Code Bot 多对话总览、外部消息渠道配对与工作区文件查看。',
-      '支持官方/自建双中继偏好设置与同账号设备连接审批。',
-    ],
-  },
-  {
-    version: '0.1.5',
-    date: '2026-11',
-    itemsEn: [
-      'Session side chat, worktree inspection and removal, and model request inspector.',
-      'Usage dashboard with plan-limit rings and per-agent breakdowns.',
-    ],
-    itemsZh: [
-      '新增会话侧聊、工作树检查与清理、模型请求详情查看。',
-      '新增用量看板、套餐额度环与各智能体统计。',
-    ],
-  },
+const RELEASE_NOTE_MONTHS_EN: string[] = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
+
+export function formatReleaseNoteDate(isoDate: string, zh: boolean): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (match === null) return isoDate;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return isoDate;
+  return zh ? `${month}月${day}日` : `${RELEASE_NOTE_MONTHS_EN[month - 1]} ${day}`;
+}
 
 const YUYU_GITHUB_URL: string = YUYU_REPOSITORY_URL;
 const YUYU_GITHUB_ISSUES_URL: string = `${YUYU_REPOSITORY_URL}/issues`;
@@ -958,6 +736,7 @@ export struct SettingsPage {
                 this.ConnectionContent();
               }
               .width('100%')
+              .constraintSize({ maxWidth: 760 })
               .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset });
             }
             .layoutWeight(1)
@@ -1020,6 +799,7 @@ export struct SettingsPage {
                 }
               }
               .width('100%')
+              .constraintSize({ maxWidth: 760 })
               .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset });
             }
             .layoutWeight(1)
@@ -2297,6 +2077,8 @@ export struct SettingsPage {
       { name: 'plog', license: 'MIT', url: 'https://github.com/SergiusTheBest/plog/tree/94899e0b926ac1b0f4750bfbd495167b4a6ae9ef' },
       { name: 'Mbed TLS', license: 'Apache-2.0', url: 'https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.8' },
       { name: 'JetBrains Mono & Frost UI Serif', license: 'OFL-1.1' },
+      { name: 'Outfit', license: 'OFL-1.1', url: 'https://github.com/Outfitio/Outfit-Fonts' },
+      { name: 'Lobe Icons', license: 'MIT' },
       { name: 'Hugeicons', license: 'MIT' },
     ];
   }
@@ -2489,7 +2271,7 @@ export struct SettingsPage {
               .fontSize(scaledFont(18, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.ink)
-              .maxLines(1)
+              .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
             Text(this.signInCardText())
               .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2577,12 +2359,16 @@ export struct SettingsPage {
           .fontColor(this.palette.ink)
           .layoutWeight(1);
         Stack() {
-          YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
-        .width(26)
-        .height(26)
-        .borderRadius(13)
+        .width(28)
+        .height(28)
+        .borderRadius(14)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.nsClose)
         .onClick(() => {
           this.store.dismissStarPrompt();
         });
@@ -3161,7 +2947,7 @@ export struct SettingsPage {
 
   @Builder
   private WhatsNewContent() {
-    ForEach(HARMONY_RELEASES, (release: ReleaseNoteEntry) => {
+    ForEach(HARMONY_RELEASE_NOTES, (release: HarmonyReleaseNote) => {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
           Text(`v${release.version}`)
@@ -3179,14 +2965,14 @@ export struct SettingsPage {
               .backgroundColor(this.palette.subtle);
           }
           Blank();
-          Text(release.date)
+          Text(formatReleaseNoteDate(release.date, this.isZh()))
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3);
         }
         .width('100%');
 
         Column({ space: 6 }) {
-          ForEach(this.isZh() ? release.itemsZh : release.itemsEn, (bullet: string) => {
+          ForEach(this.isZh() ? release.zh : release.en, (bullet: string) => {
             Row({ space: 8 }) {
               Text('•')
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -3199,14 +2985,14 @@ export struct SettingsPage {
             }
             .width('100%')
             .alignItems(VerticalAlign.Top);
-          }, (bullet: string) => `${release.version}:${bullet}`);
+          }, (_bullet: string, index: number) => `${release.version}:${this.strings.language}:${index}`);
         }
         .width('100%');
       }
       .width('100%')
       .padding(14)
       .groupCard();
-    }, (release: ReleaseNoteEntry) => release.version);
+    }, (release: HarmonyReleaseNote) => `${release.version}:${this.strings.language}`);
 
     Column() {
       Column() {
@@ -3731,7 +3517,8 @@ struct SettingsCardRow {
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontColor(this.palette.ink2)
             .textAlign(TextAlign.End)
-            .flexGrow(this.expandValue ? 1 : 0);
+            .wordBreak(WordBreak.BREAK_WORD)
+            .flexShrink(1);
         }
       }
       .layoutWeight(1);

@@ -6,7 +6,7 @@ import YuyuKit
 /// allowing RPC and re-checks that the request is still open after authentication.
 @Suite("ApprovalLockGuard")
 struct ApprovalLockGuardTests {
-  private static let iosRoot = URL(fileURLWithPath: #filePath)
+  private static let iosRoot = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
 
@@ -333,8 +333,7 @@ struct ApprovalLockGuardTests {
     #expect(!replySlice.contains("options: []"))
 
     let answers = try read("YuyuCode/Notifications/RequestAnswers.swift")
-    let fnIdx = try #require(answers.range(of: "func answerQuestionText("))
-    let fnSlice = String(answers[fnIdx.lowerBound...].prefix(1500))
+    let fnSlice = try slice(answers, from: "func answerQuestionText(", to: "func reply(")
     let guardIdx = try #require(fnSlice.range(of: "blocksExternalQuestionTextReply"))
     let rpcIdx = try #require(fnSlice.range(of: "respondToQuestions"))
     #expect(guardIdx.lowerBound < rpcIdx.lowerBound)
@@ -461,12 +460,20 @@ struct ApprovalLockGuardTests {
     if let read = body.range(of: "PendingShareStore.appGroup") {
       #expect(body[..<read.lowerBound].contains("canPlace(share, on: host)"))
     }
+    if entry == "performBotShareSend" {
+      let reconnect = try slice(body, from: "defer {", to: "PendingShareStore.appGroup?.entry")
+      #expect(reconnect.contains("canPlace(share, on: host)"))
+      let identity = try slice(source, from: "private var shareIdentityReady:", to: "func canPlace(")
+      #expect(identity.contains("lock.canProcessShares"))
+      let placement = try slice(source, from: "func canPlace(", to: "func draftSharesForEmptyBot(")
+      #expect(placement.contains("shareIdentityReady"))
+    }
   }
 
   @Test("App Lock covers sharing")
   func appLockCoversSharing() throws {
     let root = try read("YuyuCode/YuyuCodeApp.swift")
-    let foreground = try slice(root, from: ".onChange(of: scenePhase,", to: "app.setForeground(")
+    let foreground = try slice(root, from: ".onChange(of: scenePhase,", to: "app.scenePhaseChanged(")
     #expect(foreground.contains("app.lock.sceneChanged("))
     let controller = try read("YuyuShare/ShareViewController.swift")
     let view = try read("YuyuShare/ShareView.swift")
@@ -480,10 +487,10 @@ struct ApprovalLockGuardTests {
     #expect(readBack.contains("lock.canProcessShares"))
     let upload = try slice(inbox, from: "AttachmentFile.readBoundedBytes(at: url)", to: "host.client.addAttachment(")
     #expect(upload.contains("lock.canProcessShares"))
-    #expect(upload.contains("currentTarget(sendingShare)"))
+    #expect(upload.contains("guard !Task.isCancelled, currentTarget(sendingShare) != nil"))
     let send = try slice(inbox, from: "host.client.addAttachment(", to: "sendDispatched = true")
     #expect(send.contains("lock.canProcessShares"))
-    #expect(send.contains("currentTarget(sendingShare)"))
+    #expect(send.contains("guard !Task.isCancelled, let destination = currentTarget(sendingShare)"))
 
     let responder = try read("YuyuCode/Notifications/BackgroundResponder.swift")
     let message = try slice(responder, from: "client.checkSend(", to: "went.mark()")

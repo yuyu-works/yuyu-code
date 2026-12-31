@@ -19,7 +19,7 @@ export interface CardPlace {
   memory: CardMemory
   remember: (change: Partial<CardMemory>) => void
   /** Sends `text` as the user's message; the card folds to `shown`, or stays as it is for null. */
-  send: (text: string, shown: string | null) => void
+  send: (text: string, shown: string | null, pending?: string) => void
 }
 
 export const CardContext = createContext<CardPlace | null>(null)

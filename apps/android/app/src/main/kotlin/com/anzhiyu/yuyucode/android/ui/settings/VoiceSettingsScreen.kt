@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.voice.VolcengineAsrClient
 import com.anzhiyu.yuyucode.kit.voice.VolcengineAsrException
 import com.anzhiyu.yuyucode.kit.voice.VolcengineAuthMode
@@ -101,13 +102,23 @@ private enum class CredentialAction { Save, Test, Clear }
 
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, preview: Boolean = false, onBack: () -> Unit = {}) {
-    val session by model.account.sessions.collectAsState()
-    // Discard editor state and pending operations when a login ends with this page still open.
-    key(session.generation) { VoiceSettingsContent(model, preview, session.generation, onBack) }
+    val ui by model.state.collectAsState()
+    val account = model.account
+    val session = key(ui.activeInstance.key, account) { account.voiceSessions.collectAsState().value }
+    // A different profile can use the same login generation. Do not carry over its editor.
+    key(session) { VoiceSettingsContent(model, preview, session, session.allowsCloudVoice, onBack) }
 }
 
 @Composable
-private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Long, onBack: () -> Unit) {
+private fun VoiceSettingsContent(
+    model: AppModel,
+    preview: Boolean,
+    session: YuyuAccount.Session,
+    cloudAllowed: Boolean,
+    onBack: () -> Unit,
+) {
+    val account = model.account
+    val secrets = model.voiceSecrets
     val language = LocalLanguageVersion.current
     val scope = rememberCoroutineScope()
     val demo = preview || model.isDemoMode
@@ -125,30 +136,33 @@ private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Lon
         "无法访问加密凭据，请解锁设备后重试。",
     )
 
+    fun isCurrent() = session.isCurrent && model.account.voiceSessions.value === session
+
     LaunchedEffect(demo, volcengine) {
         if (!volcengine) return@LaunchedEffect
         try {
             val saved = when {
                 preview -> VolcengineCredentials(apiKey = "demo")
                 demo -> null
-                else -> withContext(Dispatchers.IO) { model.voiceSecrets.load() }
+                else -> withContext(Dispatchers.IO) { secrets.load() }
             }
-            editor = VoiceEditor(saved)
+            if (isCurrent()) editor = VoiceEditor(saved)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            readFailed = true
+            if (isCurrent()) readFailed = true
         }
     }
 
     fun updatePolish(value: VolcenginePolishOptions) {
-        if (demo || action != null) return
+        if (demo || action != null || !isCurrent()) return
         polish = value
         model.setVoicePolish(value)
     }
 
     fun perform(next: CredentialAction) {
-        if (demo || action != null || pending == null) return
+        if (demo || action != null || pending == null || !isCurrent()) return
+        if (next == CredentialAction.Test && !session.allowsCloudVoice) return
         if (next != CredentialAction.Clear && !pending.isConfigured) return
         action = next
         feedback = null
@@ -158,15 +172,16 @@ private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Lon
             try {
                 withContext(Dispatchers.IO) {
                     when (next) {
-                        CredentialAction.Save -> model.account.commitIfCurrent(session) {
-                            model.voiceSecrets.save(pending)
+                        CredentialAction.Save -> account.commitVoiceIfCurrent(session) {
+                            secrets.save(pending)
                         } ?: throw CancellationException()
-                        CredentialAction.Test -> VolcengineAsrClient(pending, options).test()
-                        CredentialAction.Clear -> model.account.commitIfCurrent(session) {
-                            model.voiceSecrets.clear()
+                        CredentialAction.Test -> VolcengineAsrClient(pending, options).test(session)
+                        CredentialAction.Clear -> account.commitVoiceIfCurrent(session) {
+                            secrets.clear()
                         } ?: throw CancellationException()
                     }
                 }
+                if (!isCurrent()) return@launch
                 when (next) {
                     CredentialAction.Save -> {
                         editor = VoiceEditor(pending)
@@ -178,9 +193,9 @@ private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Lon
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VolcengineAsrException) {
-                failure = testFailure(e.kind)
+                if (isCurrent()) failure = testFailure(e.kind)
             } catch (_: Exception) {
-                failure = if (next == CredentialAction.Test) testFailure(VolcengineErrorKind.NETWORK) else storageError
+                if (isCurrent()) failure = if (next == CredentialAction.Test) testFailure(VolcengineErrorKind.NETWORK) else storageError
             } finally {
                 action = null
             }
@@ -194,6 +209,7 @@ private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Lon
                 header = voiceLabel("Recognition engine", "识别方式"),
                 footer = when {
                     demo && !preview -> voiceLabel("Volcengine is disabled in demo mode.", "示例模式下无法使用火山引擎。")
+                    !cloudAllowed -> YuyuStrings.t("Your company’s settings don’t allow cloud speech recognition.")
                     volcengine -> voiceLabel(
                         "Audio goes directly to Volcengine and is billed to your Volcengine account.",
                         "音频从手机直连火山引擎，费用由你的火山引擎账号支付。",
@@ -212,7 +228,7 @@ private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Lon
                     ),
                     selected = volcengine,
                     onSelect = { selected ->
-                        if (editable) {
+                        if (editable && isCurrent()) {
                             volcengine = selected
                             model.setVoiceInputUsesVolcengine(selected)
                         }
@@ -225,7 +241,7 @@ private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Lon
         item {
             SettingsGroupSection(
                 header = voiceLabel("Volcengine credentials", "火山引擎凭据"),
-                footer = voiceLabel(
+                footer = if (!cloudAllowed) null else voiceLabel(
                     "Credentials are encrypted on this phone and never synced. Test sends 0.6 seconds of built-in audio without saving your edits.",
                     "凭据仅在本机加密保存，不会同步。测试将发送 0.6 秒内置音频，不保存本次编辑。",
                 ),
@@ -254,7 +270,7 @@ private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Lon
                                 onClick = { perform(CredentialAction.Test) },
                                 style = YuyuButtonStyle.Subtle,
                                 modifier = Modifier.weight(1f),
-                                enabled = editable && pending?.isConfigured == true,
+                                enabled = editable && cloudAllowed && pending?.isConfigured == true,
                                 loading = action == CredentialAction.Test,
                             )
                             YuyuButton(

@@ -1,12 +1,11 @@
-import os from 'node:os'
 import {
   BOT_WORKING_STATUSES,
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
 } from '@shared/bots'
-import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
 import type { BotTargetsHost } from './bot-targets'
+import { buildLocalBotTarget, projectListToTargetProjects } from './target-cache'
 
 export interface TargetOptions {
   skipRemote?: boolean
@@ -25,27 +24,13 @@ export async function localTarget(host: BotTargetsHost): Promise<BotHostTarget> 
         (r) => r.targetHostId === null && BOT_WORKING_STATUSES.has(r.status),
       ).length
   const rawLocalProjects = deps.projectsScanned ? await deps.projectsScanned() : deps.projects()
-  return {
-    hostId: null,
-    name: deps.hostName().trim() || os.hostname(),
+  return buildLocalBotTarget({
+    hostName: deps.hostName(),
     platform: deps.platform,
-    online: true,
-    self: true,
-    projects: rawLocalProjects
-      .filter((p) => !p.missing)
-      .map((p) => toHostTargetProject(p, deps.platform)),
-    agents: deps
-      .agents()
-      .filter((a) => !a.disabled && !a.uninstalled)
-      .map((a) => ({
-        id: a.id,
-        name: a.name,
-        ready:
-          (a.state === 'ready' || a.state === 'available') && resolveToolAgentStatus(a) === 'ready',
-        mcp: a.kettuServer.runs && a.capabilities.mcpHttp !== false,
-      })),
-    load: { cpuPct: null, memPct: null, workingSessions: selfWorking },
-  }
+    projects: projectListToTargetProjects(rawLocalProjects, deps.platform),
+    agents: deps.agents(),
+    workingSessions: selfWorking,
+  })
 }
 
 interface Probe {

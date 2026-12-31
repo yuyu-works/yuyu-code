@@ -51,6 +51,11 @@ public struct WorkflowOutcome: Codable, Hashable, Sendable {
 public struct StepTools: Codable, Hashable, Sendable {
   public var mcp: [String]
   public var skills: [String]
+
+  public init(mcp: [String] = [], skills: [String] = []) {
+    self.mcp = mcp
+    self.skills = skills
+  }
 }
 
 public struct WorkflowStep: Codable, Hashable, Sendable, Identifiable {
@@ -77,6 +82,54 @@ public struct WorkflowStep: Codable, Hashable, Sendable, Identifiable {
   /// The steps it reviews, whose agent and model it must not share.
   public var reviewOf: [String]
   public var tools: StepTools
+  public var role: String?
+  public var host: String?
+  public var project: String?
+  public var permission: String?
+  public var allowedPaths: [String]?
+  public var interactive: Bool?
+  public var mode: String?
+  public var output: String?
+
+  public init(
+    id: String,
+    name: String,
+    prompt: String,
+    by: StepBy,
+    handIn: HandIn,
+    outcomes: [WorkflowOutcome],
+    youReview: Bool,
+    hint: String? = nil,
+    reviewOf: [String] = [],
+    tools: StepTools = StepTools(mcp: [], skills: []),
+    role: String? = nil,
+    host: String? = nil,
+    project: String? = nil,
+    permission: String? = nil,
+    allowedPaths: [String]? = nil,
+    interactive: Bool? = nil,
+    mode: String? = nil,
+    output: String? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.prompt = prompt
+    self.by = by
+    self.handIn = handIn
+    self.outcomes = outcomes
+    self.youReview = youReview
+    self.hint = hint
+    self.reviewOf = reviewOf
+    self.tools = tools
+    self.role = role
+    self.host = host
+    self.project = project
+    self.permission = permission
+    self.allowedPaths = allowedPaths
+    self.interactive = interactive
+    self.mode = mode
+    self.output = output
+  }
 }
 
 /// A workflow's name, description, step names and outcome names in another language.
@@ -105,6 +158,9 @@ public struct Workflow: Codable, Hashable, Sendable {
   public var description: String
   public var locales: [String: WorkflowLocale]
   public var sendBackLimit: Int
+  public var parallel: Int?
+  public var maxRounds: Int?
+  public var maxDurationMinutes: Int?
   /// In forward order; the first is the start. An arrow to itself or an earlier step sends back.
   public var steps: [WorkflowStep]
 
@@ -145,19 +201,6 @@ public struct Workflow: Codable, Hashable, Sendable {
 }
 
 extension Workflow {
-  /// Only stored task snapshots may omit display metadata. Keep the workflow definition strict.
-  fileprivate init(taskSnapshot decoder: any Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    format = try c.decode(Int.self, forKey: .format)
-    name = try c.decode(String.self, forKey: .name)
-    description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-    locales = try c.decodeIfPresent([String: WorkflowLocale].self, forKey: .locales) ?? [:]
-    sendBackLimit = try c.decode(Int.self, forKey: .sendBackLimit)
-    steps = try c.decode([WorkflowStep].self, forKey: .steps)
-  }
-}
-
-extension Workflow {
   /// The text only a list or a translation shows is read as empty when a host leaves it out.
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -166,6 +209,9 @@ extension Workflow {
     description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
     locales = try c.decodeIfPresent([String: WorkflowLocale].self, forKey: .locales) ?? [:]
     sendBackLimit = try c.decode(Int.self, forKey: .sendBackLimit)
+    parallel = try c.decodeIfPresent(Int.self, forKey: .parallel)
+    maxRounds = try c.decodeIfPresent(Int.self, forKey: .maxRounds)
+    maxDurationMinutes = try c.decodeIfPresent(Int.self, forKey: .maxDurationMinutes)
     steps = try c.decode([WorkflowStep].self, forKey: .steps)
   }
 }
@@ -225,24 +271,94 @@ public enum WorkflowApproval: String, Codable, Hashable, Sendable {
 }
 
 /// Who does a step: an agent with its model and effort; nil ones leave the agent's own.
+/// Computer-set fields (`fast`, `serviceTier`, `host`, `project`, `permissionMode`) stay as raw
+/// JSON values so omitted keys and explicit `null` stay distinct on the wire.
 public struct StepPick: Codable, Hashable, Sendable {
+  public static let extraKeys: [String] = ["fast", "serviceTier", "host", "project", "permissionMode"]
+
   public var agentId: String
   public var model: String?
   public var effort: String?
+  public var extra: JSONObject
 
-  public init(agentId: String, model: String?, effort: String?) {
+  private enum CodingKeys: String, CodingKey {
+    case agentId, model, effort, fast, serviceTier, host, project, permissionMode
+  }
+
+  private static let extraCodingKeys: [(CodingKeys, String)] = [
+    (.fast, "fast"),
+    (.serviceTier, "serviceTier"),
+    (.host, "host"),
+    (.project, "project"),
+    (.permissionMode, "permissionMode"),
+  ]
+
+  public init(agentId: String, model: String?, effort: String?, extra: JSONObject = [:]) {
     self.agentId = agentId
     self.model = model
     self.effort = effort
+    var kept: JSONObject = [:]
+    for key in Self.extraKeys {
+      if let value = extra[key] { kept[key] = value }
+    }
+    self.extra = kept
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? nil
+    effort = (try? c.decodeIfPresent(String.self, forKey: .effort)) ?? nil
+    var kept: JSONObject = [:]
+    for (key, name) in Self.extraCodingKeys where c.contains(key) {
+      if (try? c.decodeNil(forKey: key)) == true {
+        kept[name] = .null
+      } else if let value = try? c.decode(JSONValue.self, forKey: key) {
+        kept[name] = value
+      }
+    }
+    extra = kept
   }
 
   public func encode(to encoder: any Encoder) throws {
     // The host checks for null, not a missing key, when the agent's own is meant.
     var c = encoder.container(keyedBy: CodingKeys.self)
+    for (key, name) in Self.extraCodingKeys {
+      guard let value = extra[name] else { continue }
+      if value == .null {
+        try c.encodeNil(forKey: key)
+      } else {
+        try c.encode(value, forKey: key)
+      }
+    }
     try c.encode(agentId, forKey: .agentId)
     try c.encode(model, forKey: .model)
     try c.encode(effort, forKey: .effort)
   }
+}
+
+/// Keeps computer-only fields (`host`, `project`, `permissionMode`, and `fast`/`serviceTier` while
+/// the agent stays the same) from the pick a phone replaces, matching host `phoneStepPick`.
+public func phoneStepPick(_ pick: StepPick?, own: StepPick?, workflow: StepPick? = nil) -> StepPick? {
+  guard let pick else { return nil }
+  var extra: JSONObject = [:]
+  if let own {
+    for key in ["host", "project", "permissionMode"] {
+      if let value = own.extra[key] { extra[key] = value }
+    }
+  }
+  let speed = own ?? workflow
+  let keepsSpeed =
+    speed?.agentId == pick.agentId && pick.extra["fast"] == nil && pick.extra["serviceTier"] == nil
+  if keepsSpeed, let speed {
+    for key in ["fast", "serviceTier"] {
+      if let value = speed.extra[key] { extra[key] = value }
+    }
+  }
+  for key in StepPick.extraKeys {
+    if let value = pick.extra[key] { extra[key] = value }
+  }
+  return StepPick(agentId: pick.agentId, model: pick.model, effort: pick.effort, extra: extra)
 }
 
 /// Why an enabled workflow cannot start a task now, most pressing first.
@@ -309,14 +425,29 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
     public var hash: String
     public var version: String?
     public var at: Double?
+    /// Whether the user edited the current file; nil when unknown or from an older host.
+    public var edited: Bool?
+    /// Whether the host supports `workflows.keepMine` for this waiting version.
+    public var keepable: Bool?
 
-    private enum CodingKeys: String, CodingKey { case hash, version, at }
+    private enum CodingKeys: String, CodingKey { case hash, version, at, edited, keepable }
 
-    public init(hash: String, version: String? = nil, at: Double? = nil) {
+    public init(
+      hash: String,
+      version: String? = nil,
+      at: Double? = nil,
+      edited: Bool? = nil,
+      keepable: Bool? = nil
+    ) {
       self.hash = hash
       self.version = version
       self.at = at
+      self.edited = edited
+      self.keepable = keepable
     }
+
+    /// True when the user may choose between taking the new version and keeping their own file.
+    public var choosesVersion: Bool { keepable == true && edited != false }
 
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -327,19 +458,31 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
       }
       hash = decodedHash
       version = try c.decodeIfPresent(String.self, forKey: .version)
-      at = try c.decodeIfPresent(Double.self, forKey: .at)
+      let decodedAt = try c.decodeIfPresent(Double.self, forKey: .at)
+      if let decodedAt, !decodedAt.isFinite {
+        throw DecodingError.dataCorruptedError(
+          forKey: .at, in: c, debugDescription: "pending timestamp must be finite")
+      }
+      at = decodedAt
+      edited = try c.decodeIfPresent(Bool.self, forKey: .edited)
+      keepable = try c.decodeIfPresent(Bool.self, forKey: .keepable)
     }
   }
 
   /// Whether this workflow is enabled in the workflow menu; omitted by older hosts (treated as true).
   public var enabled: Bool?
+  /// Whether the file differs from what its source last wrote; nil when unknown or from an older host.
+  public var edited: Bool?
   /// Staged replacement version waiting for approval; absent on older hosts or when none is staged.
   public var pending: PendingVersion?
 
   private enum CodingKeys: String, CodingKey {
     case id, source, workflow, name, problems, approval, hash, origin, file, addedAt, approvedAt, changedAt,
-      pins, enabled, pending
+      pins, enabled, edited, pending
   }
+
+  /// Whether the user chooses between keeping their own version and adopting the waiting update.
+  public var choosesVersion: Bool { pending?.choosesVersion == true }
 
   /// Whether this workflow is currently enabled.
   public var isEnabled: Bool { enabled ?? true }
@@ -387,8 +530,12 @@ extension WorkflowEntry {
     addedAt = try c.decodeIfPresent(Double.self, forKey: .addedAt)
     approvedAt = try c.decodeIfPresent(Double.self, forKey: .approvedAt)
     changedAt = try c.decodeIfPresent(Double.self, forKey: .changedAt)
-    pins = try c.decode([String: StepPick].self, forKey: .pins)
+    pins =
+      (try? c.decodeIfPresent([String: JSONValue].self, forKey: .pins))?.compactMapValues {
+        try? $0.decode(as: StepPick.self)
+      } ?? [:]
     enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+    edited = (try? c.decodeIfPresent(Bool.self, forKey: .edited)) ?? nil
     pending = (try? c.decodeIfPresent(PendingVersion.self, forKey: .pending)) ?? nil
   }
 }
@@ -541,13 +688,320 @@ public struct ApprovedWorkflow: Decodable, Hashable, Sendable {
   public var changedAt: Double?
 }
 
+/// The waiting workflow version as read by `workflows.read`, for comparing beside the active copy.
+public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
+  public var hash: String
+  public var version: String?
+  public var at: Double?
+  public var edited: Bool?
+  public var keepable: Bool?
+  public var text: String
+  /// Nil when the waiting version no longer reads or fails strict decoding.
+  public var workflow: Workflow?
+  /// Validation and tool problems blocking approval; empty when none or omitted by an older host.
+  public var problems: [WorkflowProblem]
+  /// True when a non-null `workflow` or `problems` payload failed to decode; strictly blocks approval.
+  public var unreadablePayload: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case hash, version, at, edited, keepable, text, workflow, problems
+  }
+
+  public init(
+    hash: String,
+    version: String? = nil,
+    at: Double? = nil,
+    edited: Bool? = nil,
+    keepable: Bool? = nil,
+    text: String,
+    workflow: Workflow?,
+    problems: [WorkflowProblem] = [],
+    unreadablePayload: Bool = false
+  ) {
+    self.hash = hash
+    self.version = version
+    self.at = at
+    self.edited = edited
+    self.keepable = keepable
+    self.text = text
+    self.workflow = workflow
+    self.problems = problems
+    self.unreadablePayload = unreadablePayload
+  }
+
+  public var choosesVersion: Bool { keepable == true && edited != false }
+
+  private static let recognizedPermissions: Set<String> = ["read-only", "ask", "accept-edits", "auto"]
+  private static let recognizedStepBys: Set<String> = ["agent", "you"]
+  private static let recognizedHandIns: Set<String> = ["document", "outcome", "note"]
+  private static let recognizedTaskEnds: Set<String> = ["done", "dropped"]
+
+  private static func isNonEmptyStringArray(_ value: JSONValue) -> Bool {
+    guard case .array(let items) = value else { return false }
+    for item in items {
+      guard case .string(let text) = item,
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return false }
+    }
+    return true
+  }
+
+  private static func isOptionalString(_ value: JSONValue?) -> Bool {
+    guard let value, value != .null else { return true }
+    if case .string = value { return true }
+    return false
+  }
+
+  private static func isOptionalBool(_ value: JSONValue?) -> Bool {
+    guard let value, value != .null else { return true }
+    if case .bool = value { return true }
+    return false
+  }
+
+  private static func isRequiredInt(_ value: JSONValue?, min: Int, max: Int? = nil) -> Bool {
+    guard let value, value != .null else { return false }
+    let intValue: Int
+    switch value {
+    case .int(let n): intValue = n
+    case .double(let d):
+      guard let exact = Int(exactly: d) else { return false }
+      intValue = exact
+    default: return false
+    }
+    if intValue < min { return false }
+    if let max, intValue > max { return false }
+    return true
+  }
+
+  private static func isOptionalPositiveInt(_ value: JSONValue?) -> Bool {
+    guard let value, value != .null else { return true }
+    return isRequiredInt(value, min: 1)
+  }
+
+  /// Validates the raw JSON structure of a staged workflow so unknown executors, duplicate or empty
+  /// step ids, empty step lists, or malformed approval-relevant fields never pass silently.
+  public static func isValidRawWorkflow(_ raw: JSONValue) -> Bool {
+    guard case .object(let obj) = raw else { return false }
+    guard isRequiredInt(obj["format"], min: 1, max: 2) else { return false }
+    guard case .string = obj["name"] else { return false }
+    if !isOptionalString(obj["description"]) { return false }
+    if let locales = obj["locales"], locales != .null {
+      guard case .object = locales else { return false }
+    }
+    guard isRequiredInt(obj["sendBackLimit"], min: 1) else { return false }
+    if !isOptionalPositiveInt(obj["parallel"]) { return false }
+    if !isOptionalPositiveInt(obj["maxRounds"]) { return false }
+    if !isOptionalPositiveInt(obj["maxDurationMinutes"]) { return false }
+    guard case .array(let rawSteps) = obj["steps"], !rawSteps.isEmpty else { return false }
+
+    var seenIds = Set<String>()
+    var seenTrimmedIds = Set<String>()
+    for item in rawSteps {
+      guard case .object(let step) = item else { return false }
+      guard case .string(let id) = step["id"] else { return false }
+      let trimmedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedId.isEmpty, seenIds.insert(id).inserted, seenTrimmedIds.insert(trimmedId).inserted else {
+        return false
+      }
+      guard case .string = step["name"] else { return false }
+      guard case .string = step["prompt"] else { return false }
+      guard case .string(let by) = step["by"], recognizedStepBys.contains(by) else { return false }
+      guard case .bool = step["youReview"] else { return false }
+      guard case .string(let rawHandIn) = step["handIn"], recognizedHandIns.contains(rawHandIn) else {
+        return false
+      }
+      guard case .array(let outcomes) = step["outcomes"] else { return false }
+      for outcomeItem in outcomes {
+        guard case .object(let outcome) = outcomeItem else { return false }
+        guard case .string = outcome["name"] else { return false }
+        guard case .array(let targets) = outcome["to"] else { return false }
+        for target in targets {
+          guard case .string(let targetId) = target,
+            !targetId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          else { return false }
+        }
+        if let end = outcome["end"], end != .null {
+          guard case .string(let rawEnd) = end, recognizedTaskEnds.contains(rawEnd) else { return false }
+        }
+        if !isOptionalPositiveInt(outcome["limit"]) { return false }
+      }
+      guard let reviewOf = step["reviewOf"], reviewOf != .null, isNonEmptyStringArray(reviewOf) else {
+        return false
+      }
+      guard let tools = step["tools"], tools != .null, case .object(let toolsObj) = tools else {
+        return false
+      }
+      guard let mcp = toolsObj["mcp"], mcp != .null, isNonEmptyStringArray(mcp),
+        let skills = toolsObj["skills"], skills != .null, isNonEmptyStringArray(skills)
+      else { return false }
+      if let permission = step["permission"], permission != .null {
+        guard case .string(let rawPerm) = permission, recognizedPermissions.contains(rawPerm) else {
+          return false
+        }
+      }
+      if let allowedPaths = step["allowedPaths"], allowedPaths != .null {
+        guard isNonEmptyStringArray(allowedPaths) else { return false }
+      }
+      if !isOptionalString(step["host"]) { return false }
+      if !isOptionalString(step["project"]) { return false }
+      if !isOptionalString(step["role"]) { return false }
+      if !isOptionalString(step["mode"]) { return false }
+      if !isOptionalString(step["output"]) { return false }
+      if !isOptionalBool(step["interactive"]) { return false }
+    }
+    return true
+  }
+
+  /// Model-level completeness check for a staged workflow (also catches direct construction).
+  public static func isCompleteWorkflow(_ workflow: Workflow) -> Bool {
+    guard workflow.format == 1 || workflow.format == 2 else { return false }
+    guard workflow.sendBackLimit >= 1 else { return false }
+    guard !workflow.steps.isEmpty else { return false }
+    var seenIds = Set<String>()
+    var seenTrimmedIds = Set<String>()
+    for step in workflow.steps {
+      let trimmedId = step.id.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedId.isEmpty, seenIds.insert(step.id).inserted, seenTrimmedIds.insert(trimmedId).inserted else {
+        return false
+      }
+      guard step.by == .agent || step.by == .you else { return false }
+      guard step.handIn == .document || step.handIn == .outcome || step.handIn == .note else {
+        return false
+      }
+      for target in step.reviewOf where target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return false
+      }
+      if let permission = step.permission, !recognizedPermissions.contains(permission) {
+        return false
+      }
+      if let allowedPaths = step.allowedPaths {
+        for path in allowedPaths where path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          return false
+        }
+      }
+      for mcp in step.tools.mcp where mcp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return false
+      }
+      for skill in step.tools.skills where skill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return false
+      }
+    }
+    return true
+  }
+
+  /// True only when the waiting file was read cleanly, parsed completely, and has no problems.
+  public var isApprovable: Bool {
+    guard !hash.isEmpty, !text.isEmpty, let workflow, problems.isEmpty, !unreadablePayload else {
+      return false
+    }
+    return Self.isCompleteWorkflow(workflow)
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let decodedHash = try c.decode(String.self, forKey: .hash)
+    guard !decodedHash.isEmpty else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .hash, in: c, debugDescription: "pending read hash must not be empty")
+    }
+    hash = decodedHash
+    version = try c.decodeIfPresent(String.self, forKey: .version)
+    let decodedAt = try c.decodeIfPresent(Double.self, forKey: .at)
+    if let decodedAt, !decodedAt.isFinite {
+      throw DecodingError.dataCorruptedError(
+        forKey: .at, in: c, debugDescription: "pending read timestamp must be finite")
+    }
+    at = decodedAt
+    edited = try c.decodeIfPresent(Bool.self, forKey: .edited)
+    keepable = try c.decodeIfPresent(Bool.self, forKey: .keepable)
+    text = try c.decode(String.self, forKey: .text)
+
+    var payloadCorrupt = false
+    if let rawWorkflow = try c.decodeIfPresent(JSONValue.self, forKey: .workflow), rawWorkflow != .null {
+      if Self.isValidRawWorkflow(rawWorkflow),
+        let decodedWorkflow = try? rawWorkflow.decode(as: Workflow.self),
+        Self.isCompleteWorkflow(decodedWorkflow)
+      {
+        workflow = decodedWorkflow
+      } else {
+        workflow = nil
+        payloadCorrupt = true
+      }
+    } else {
+      workflow = nil
+    }
+
+    if let rawProblems = try c.decodeIfPresent(JSONValue.self, forKey: .problems), rawProblems != .null {
+      if let decodedProblems = try? rawProblems.decode(as: [WorkflowProblem].self) {
+        problems = decodedProblems
+      } else {
+        problems = []
+        payloadCorrupt = true
+      }
+    } else {
+      problems = []
+    }
+    unreadablePayload = payloadCorrupt
+  }
+}
+
 /// A workflow's entry with the file's text as read, for its page; the text is nil for an official
-/// one, and `approved` carries what was approved before the file changed.
+/// one, `approved` carries what was approved before the file changed, and `pending` carries a
+/// waiting newer version when present.
 public struct WorkflowFile: Decodable, Hashable, Sendable {
   public var entry: WorkflowEntry
   public var text: String?
   /// What was approved before the file changed; nil while unapproved, unchanged, or from an older host.
   public var approved: ApprovedWorkflow?
+  /// A newer version waiting for approval beside the active copy; nil when absent, malformed, or on older hosts.
+  public var pending: PendingWorkflowRead?
+
+  private enum CodingKeys: String, CodingKey { case entry, text, approved, pending }
+
+  public init(
+    entry: WorkflowEntry,
+    text: String? = nil,
+    approved: ApprovedWorkflow? = nil,
+    pending: PendingWorkflowRead? = nil
+  ) {
+    self.entry = entry
+    self.text = text
+    self.approved = approved
+    self.pending = pending
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    entry = try c.decode(WorkflowEntry.self, forKey: .entry)
+    text = try c.decodeIfPresent(String.self, forKey: .text)
+    approved = try c.decodeIfPresent(ApprovedWorkflow.self, forKey: .approved)
+    pending = (try? c.decodeIfPresent(PendingWorkflowRead.self, forKey: .pending)) ?? nil
+  }
+}
+
+/// Result of `workflows.approve`: the updated entry plus an optional backup copy id when adopting a
+/// newer version replaced edits made to the user's file.
+public struct ApprovedWorkflowReceipt: Decodable, Hashable, Sendable {
+  public var entry: WorkflowEntry
+  public var replacedCopy: String?
+
+  private enum CodingKeys: String, CodingKey { case replacedCopy }
+
+  public init(entry: WorkflowEntry, replacedCopy: String? = nil) {
+    self.entry = entry
+    self.replacedCopy = replacedCopy
+  }
+
+  public init(from decoder: any Decoder) throws {
+    entry = try WorkflowEntry(from: decoder)
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    if let raw = try? c.decodeIfPresent(String.self, forKey: .replacedCopy) {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      replacedCopy = trimmed.isEmpty ? nil : trimmed
+    } else {
+      replacedCopy = nil
+    }
+  }
 }
 
 /// A GitHub workflow read again; a changed file waits for approval again.
@@ -567,7 +1021,7 @@ public struct WorkflowSettings: Decodable, Hashable, Sendable {
 
   /// Agents of ordinary sessions see list_workflows and suggest_workflow.
   public var suggest: Bool
-  /// The Claude Code and Codex agents and whether Auto may pick them; disabled ones are left out.
+  /// The agents that can run workflow steps and whether Auto may pick them; disabled ones are left out.
   public var agents: [Agent]
 }
 
@@ -726,6 +1180,11 @@ public struct RoundView: Decodable, Hashable, Sendable, Identifiable {
   /// Waiting for the person's review with no document handed in, as a `hand_in: note` step does:
   /// the note is all there is to read, and Approve and Send back still answer it.
   public var isNoteOnlyReview: Bool { state == .reviewing && document == nil }
+
+  /// The host checks unresolved comments as part of the review. Local counts can be stale.
+  public func needsSendBackReason(note: String?) -> Bool {
+    document == nil && note == nil
+  }
 
   /// The files and links it handed over that this version can list.
   public var handedFiles: [TaskDeliveryEntry.Deliverable] {
@@ -941,11 +1400,57 @@ public struct TaskNote: Decodable, Hashable, Sendable {
   public var text: String
 }
 
+/// A workflow edge carried on a `TaskSummary` so list rows can draw branches, joins, and send-back
+/// loops without fetching per-row task details. Intentionally omits `id` and `agentId`.
+public struct TaskSummaryEdge: Codable, Hashable, Sendable {
+  public var from: String
+  public var outcome: String
+  /// Optional localized label from the host; falls back to `outcome`.
+  public var label: String?
+  /// Target step ids (multiple elements indicate parallel fan-out; empty when `end != nil`).
+  public var to: [String]
+  public var end: TaskEnd?
+  public var back: Bool?
+  public var taken: Int?
+  public var limit: Int?
+
+  public init(
+    from: String,
+    outcome: String,
+    label: String? = nil,
+    to: [String],
+    end: TaskEnd? = nil,
+    back: Bool? = nil,
+    taken: Int? = nil,
+    limit: Int? = nil
+  ) {
+    self.from = from
+    self.outcome = outcome
+    self.label = label
+    self.to = to
+    self.end = end
+    self.back = back
+    self.taken = taken
+    self.limit = limit
+  }
+
+  public var isBack: Bool { back == true }
+  public var takenCount: Int { taken ?? 0 }
+  public var shownLabel: String {
+    if let label, !label.isEmpty { return label }
+    return outcome
+  }
+}
+
 public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
   /// The name its latest round's agent gave it; nil before one and from an older host.
   public var generatedTitle: String?
+  /// Optional localized step label supplied by newer hosts; falls back to `name`.
+  public var displayName: String? = nil
+  /// Optional step mode (`review`, `auto`, `person`) from newer hosts.
+  public var mode: String? = nil
   public var state: StepState
   /// What it asked the person and waits for; nil otherwise and from an older host.
   public var question: String?
@@ -954,6 +1459,8 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   public var agentId: String?
   public var sessionId: String?
   public var startedAt: Double?
+  /// Start timestamp of the latest round (epoch ms) when a step runs again after send-back.
+  public var roundStartedAt: Double? = nil
   public var endedAt: Double?
   /// A session for each round that had one of its own, oldest first; nil from an older host.
   public var roundSessions: [RoundSession]?
@@ -967,6 +1474,15 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
     let rounds = roundSessions?.map(\.sessionId) ?? []
     return sessionId.map { rounds.contains($0) ? rounds : rounds + [$0] } ?? rounds
   }
+
+  public var shownName: String {
+    if let displayName, !displayName.isEmpty { return displayName }
+    return name
+  }
+
+  public var effectiveRoundStartedAt: Double? {
+    roundStartedAt ?? startedAt
+  }
 }
 
 /// A task as a list row shows it.
@@ -976,9 +1492,16 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   public var title: String
   public var workflowId: String
   public var workflowName: String
+  /// Short workflow label when provided by the host; falls back to `workflowName`.
+  public var workflowShortName: String? = nil
   public var status: TaskStatus
   public var end: TaskEnd?
   public var steps: [TaskStepSummary]
+  /// Optional workflow topology edges supplied by newer hosts. When `nil` (older hosts), list rows
+  /// must render steps sequentially without guessing connectors.
+  public var edges: [TaskSummaryEdge]? = nil
+  /// Default send-back limit for this workflow when supplied by newer hosts.
+  public var sendBackLimit: Int? = nil
   /// The step furthest along the workflow that started, 1-based, for step/total; nil before any.
   public var at: Int?
   public var needsYou: Bool
@@ -1002,6 +1525,11 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   /// The session whose suggestion card started it; nil from an older host.
   public var from: TaskView.From?
 
+  public var shownWorkflowName: String {
+    if let workflowShortName, !workflowShortName.isEmpty { return workflowShortName }
+    return workflowName
+  }
+
   /// Effective pin place when pinned (`nil` when unpinned; absent or unknown `pinScope` reads as `.global`).
   public var effectivePinScope: PinScope? {
     guard pinnedAt != nil else { return nil }
@@ -1009,7 +1537,8 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, projectPath, title, workflowId, workflowName, status, end, steps, at, needsYou, needKinds, error, running
+    case id, projectPath, title, workflowId, workflowName, workflowShortName, status, end, steps
+    case edges, sendBackLimit, at, needsYou, needKinds, error, running
     case branch, worktreePath, agents, pinnedAt, pinScope, archivedAt, unread, createdAt, updatedAt, endedAt, from
   }
 
@@ -1020,9 +1549,13 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
     title = try container.decode(String.self, forKey: .title)
     workflowId = try container.decode(String.self, forKey: .workflowId)
     workflowName = try container.decode(String.self, forKey: .workflowName)
+    workflowShortName = try container.decodeIfPresent(String.self, forKey: .workflowShortName)
     status = try container.decode(TaskStatus.self, forKey: .status)
     end = try container.decodeIfPresent(TaskEnd.self, forKey: .end)
     steps = try container.decode([TaskStepSummary].self, forKey: .steps)
+    // A host with a different edge format can still show all steps without connectors.
+    edges = try? container.decode([TaskSummaryEdge].self, forKey: .edges)
+    sendBackLimit = try? container.decode(Int.self, forKey: .sendBackLimit)
     at = try container.decodeIfPresent(Int.self, forKey: .at)
     needsYou = try container.decode(Bool.self, forKey: .needsYou)
     needKinds = try container.decodeIfPresent([String].self, forKey: .needKinds)
@@ -1091,7 +1624,7 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
     text = try c.decode(String.self, forKey: .text)
     pace = try c.decodeIfPresent(Pace.self, forKey: .pace)
     paceReason = try c.decodeIfPresent(String.self, forKey: .paceReason)
-    workflow = try Workflow(taskSnapshot: c.superDecoder(forKey: .workflow))
+    workflow = try c.decode(Workflow.self, forKey: .workflow)
     workflowHash = try c.decodeIfPresent(String.self, forKey: .workflowHash) ?? ""
     rounds = try c.decode([RoundView].self, forKey: .rounds)
     from = try c.decodeIfPresent(From.self, forKey: .from)
@@ -1207,7 +1740,7 @@ public struct TaskStart: Encodable, Hashable, Sendable {
   public var workflowId: String
   public var text: String
   public var title: String?
-  public var pace: Pace
+  public var pace: Pace?
   public var paceReason: String?
   /// The first step's agent and its option values, as New session's tray chose them.
   public var agentId: String
@@ -1220,7 +1753,7 @@ public struct TaskStart: Encodable, Hashable, Sendable {
   public var from: From?
 
   public init(
-    projectPath: String, workflowId: String, text: String, title: String? = nil, pace: Pace,
+    projectPath: String, workflowId: String, text: String, title: String? = nil, pace: Pace? = nil,
     paceReason: String? = nil, agentId: String, options: [String: ConfigValue] = [:],
     pins: [String: StepPick]? = nil, worktree: Worktree? = nil, fromSession: String? = nil
   ) {

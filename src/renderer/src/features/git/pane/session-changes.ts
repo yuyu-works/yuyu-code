@@ -4,12 +4,12 @@
 import { useRef } from 'react'
 import { hostFilePath, isAbsolutePath, relativeToRoot } from '@shared/file-location'
 import type { ChangedFile } from '@shared/git'
-import { diffPathOf, toolContentItems, type ThreadState } from '@shared/thread'
+import type { ThreadState } from '@shared/thread'
 import { hostPath } from '@renderer/lib/host-paths'
+import { forEachTouchedPath, type EarlierHistory } from '@renderer/stores/thread-earlier'
 import { useThreadsStore } from '@renderer/stores/threads'
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
-const WRITE_TOOL_KINDS = new Set(['edit', 'delete', 'move'])
 const WINDOWS_DRIVE = /^[a-z]:/i
 
 function isWindowsRoot(root: string): boolean {
@@ -38,10 +38,11 @@ function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
   return true
 }
 
-function collectSessionRepoPaths(
-  state: ThreadState | null | undefined,
+export function collectSessionRepoPaths(
+  state: Pick<ThreadState, 'order' | 'byId'> | null | undefined,
   repoRoot: string,
   sessionProjectPath: string,
+  earlier?: EarlierHistory,
 ): ReadonlySet<string> {
   if (!state) return EMPTY_SET
   const windows = isWindowsRoot(repoRoot)
@@ -53,22 +54,10 @@ function collectSessionRepoPaths(
     paths.add(windows ? rel.toLowerCase() : rel)
   }
 
+  earlier?.paths.forEach(add)
   for (const id of state.order) {
     const entry = state.byId[id]
-    if (!entry || entry.kind !== 'tool' || entry.status !== 'completed') continue
-    let foundDiff = false
-    for (const item of toolContentItems(entry)) {
-      const path = diffPathOf(item)
-      if (path !== null) {
-        add(path)
-        foundDiff = true
-      }
-    }
-    if (WRITE_TOOL_KINDS.has(entry.toolKind) || foundDiff) {
-      for (const location of entry.locations) {
-        if (location.path) add(location.path)
-      }
-    }
+    if (entry) forEachTouchedPath(entry, add)
   }
   return paths ?? EMPTY_SET
 }
@@ -90,8 +79,13 @@ export function useSessionTouchedPaths(
   }>({ sessionId: null, repoRoot: '', sessionProjectPath: '', result: EMPTY_SET })
 
   return useThreadsStore((s) => {
-    const state = sessionId ? s.replicas[sessionId]?.state : null
-    const next = collectSessionRepoPaths(state, repoRoot, sessionProjectPath)
+    const replica = sessionId ? s.replicas[sessionId] : undefined
+    const next = collectSessionRepoPaths(
+      replica?.state,
+      repoRoot,
+      sessionProjectPath,
+      replica?.earlier,
+    )
     const prev = cacheRef.current
     if (
       prev.sessionId === sessionId &&

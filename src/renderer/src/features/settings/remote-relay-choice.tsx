@@ -2,6 +2,7 @@
 // (with legacy 2-switch fallback for older remote hosts that do not advertise `multiRelay`).
 
 import { Badge } from '@renderer/components/ui/badge'
+import type { TFunction } from 'i18next'
 import { useState, type ReactNode } from 'react'
 import {
   Add01Icon,
@@ -74,7 +75,7 @@ import { RemoteCliGuide, type CliGuideCommand } from './remote-cli-guide'
 import { useWebRemoteAdmin } from './remote-web-admin'
 import { BlockLine, GroupNote, Notice, RowGroup, RowLine, RowShell, RowText } from './rows'
 import { SyncRelayPushRow } from './sync-section'
-import { errorGroup, relayHostName } from './relay-text'
+import { errorGroup, relayHostName, relayNotAllowed } from './relay-text'
 import { useApply } from './use-apply'
 import {
   buildRelayChainEntries,
@@ -267,10 +268,12 @@ function MultiRelayCard({ extras }: { extras?: ReactNode }) {
     accountRelayGroups,
   })
   const slotOrder = entries.map((entry) => entry.slot)
-  const enabledEntries = entries.filter((entry) => entry.enabled)
+  const enabledEntries = entries.filter(
+    (entry) => entry.enabled && !entry.ownReport?.blockedByPolicy,
+  )
   const enabledSlots = enabledEntries.map((entry) => entry.slot)
   const enabledOwnCount = ownRelays.filter((entry) => entry.enabled).length
-  const preview = buildRoutePreview(entries, relayMode)
+  const preview = buildRoutePreview(enabledEntries, relayMode)
   const desktopNodes = !isWeb
     ? enabledEntries
         .find((entry) => entry.kind === 'community')
@@ -345,7 +348,11 @@ function MultiRelayCard({ extras }: { extras?: ReactNode }) {
       .updateOwnRelay({ id: entry.id, enabled: next })
       .then((res) => {
         if (!res.ok) {
-          setActionError(t(`remote.relay.own.problem.${res.problem}`))
+          setActionError(
+            res.problem === 'relay_not_allowed'
+              ? relayNotAllowed()
+              : t(`remote.relay.own.problem.${res.problem}`),
+          )
         } else if (!next && options?.notifyOnDisable) {
           notifyRelayDisabled(entry)
         }
@@ -1057,6 +1064,7 @@ function RelayChainRow({
 
 function RelayEntryStatusPill({ entry }: { entry: RelayChainEntry }) {
   const { t } = useTranslation('settings')
+  if (entry.ownReport?.blockedByPolicy) return <Pill tone="warning">{relayNotAllowed()}</Pill>
   if (entry.lockedReason === 'pro_required') {
     return (
       <Pill>
@@ -1173,6 +1181,32 @@ type CheckPhase =
   | { kind: 'failed'; problem: OwnRelayProblem }
   | { kind: 'error'; message: string }
 
+/** The current and legacy forms report the same address and key failures. */
+function relayProblemText(
+  t: TFunction<'settings'>,
+  problem: OwnRelayProblem,
+  url: string,
+  pin: string | null,
+): ReactNode {
+  if (problem === 'relay_not_allowed') return relayNotAllowed()
+  if (problem === 'key_refused') {
+    return (
+      <>
+        {t('remote.relay.own.problem.key_refused')}{' '}
+        <span className="k-mono">{RELAY_COMMAND} link</span>{' '}
+        {t('remote.relay.own.problem.key_refusedEnd')}
+      </>
+    )
+  }
+  const port = URL.parse(url)?.port || (url.startsWith('http:') ? '80' : '443')
+  return t(
+    problem === 'certificate' && pin
+      ? 'remote.relay.own.problem.certificatePinned'
+      : `remote.relay.own.problem.${problem}`,
+    { host: relayHostName(url), port },
+  )
+}
+
 /** The address with https when none was typed, since an own relay is reached over https. */
 function withScheme(text: string): string {
   const trimmed = text.trim()
@@ -1261,22 +1295,7 @@ function MultiOwnRelayForm({
   }
 
   const host = relayHostName(url)
-  const port = URL.parse(url)?.port || (url.startsWith('http:') ? '80' : '443')
-  const problemText = (problem: OwnRelayProblem): ReactNode =>
-    problem === 'key_refused' ? (
-      <>
-        {t('remote.relay.own.problem.key_refused')}{' '}
-        <span className="k-mono">{RELAY_COMMAND} link</span>{' '}
-        {t('remote.relay.own.problem.key_refusedEnd')}
-      </>
-    ) : (
-      t(
-        problem === 'certificate' && pin
-          ? 'remote.relay.own.problem.certificatePinned'
-          : `remote.relay.own.problem.${problem}`,
-        { host, port },
-      )
-    )
+  const problemText = (problem: OwnRelayProblem) => relayProblemText(t, problem, url, pin)
 
   const problem = phase.kind === 'failed' ? phase.problem : null
   const keyProblem = problem && KEY_PROBLEMS.has(problem) ? problem : null
@@ -1796,10 +1815,10 @@ function LegacyOwnRelayState({ own }: { own: OwnRelayReport | null }) {
     s.status?.relay?.state === 'on' ? s.status.relay.relays[0]?.connection : undefined,
   )
   const connection = own?.connection ?? fallback
-  if (!own) {
+  if (!own || own.blockedByPolicy) {
     return (
       <Badge variant="error" className="h-auto whitespace-normal">
-        {t('remote.relay.own.state.noKey')}
+        {own ? relayNotAllowed() : t('remote.relay.own.state.noKey')}
       </Badge>
     )
   }
@@ -1928,23 +1947,7 @@ function LegacyOwnRelayForm({
       .catch((e: unknown) => setPhase({ kind: 'error', message: errorMessage(e) }))
   }
 
-  const host = relayHostName(url)
-  const port = URL.parse(url)?.port || (url.startsWith('http:') ? '80' : '443')
-  const problemText = (problem: OwnRelayProblem): ReactNode =>
-    problem === 'key_refused' ? (
-      <>
-        {t('remote.relay.own.problem.key_refused')}{' '}
-        <span className="k-mono">{RELAY_COMMAND} link</span>{' '}
-        {t('remote.relay.own.problem.key_refusedEnd')}
-      </>
-    ) : (
-      t(
-        problem === 'certificate' && pin
-          ? 'remote.relay.own.problem.certificatePinned'
-          : `remote.relay.own.problem.${problem}`,
-        { host, port },
-      )
-    )
+  const problemText = (problem: OwnRelayProblem) => relayProblemText(t, problem, url, pin)
   const problem = phase.kind === 'failed' ? phase.problem : null
   const keyProblem = problem && KEY_PROBLEMS.has(problem) ? problem : null
   const addressProblem = problem && !keyProblem ? problem : null

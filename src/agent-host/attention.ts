@@ -6,10 +6,12 @@ import path from 'node:path'
 import { displayExplicitToolTitle, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
+import { commandFields, isCommandDirectory } from '@shared/command-input'
 import { maskCommand } from '@shared/command-preview'
 import { requestFacts } from './plugin-runtime/hooks'
 import type { SessionEvents } from './sessions/deps'
 import { MAX_BODY } from '@shared/attention'
+import { markHidden } from '@shared/hidden-text'
 import { clippedParts, type RequestParts } from '@shared/attention-parts'
 import { diffHunkStats } from '@shared/diff-hunks'
 import { isExternalStarter } from '@shared/external-mcp'
@@ -346,6 +348,27 @@ export function hasEditChanges(tool: ToolEntry, projectPath: string): boolean {
   }
 }
 
+// The command is in the body and its directory in the title. Other execution
+// arguments still need the full card.
+function onlyCommandDirectory(tool: ToolEntry): boolean {
+  if (tool.toolKind !== 'execute' || tool.commandInput?.endsWith('\n…')) return false
+  const fields = commandFields(tool.commandInput)
+  if (!fields || typeof fields.command !== 'string' || Object.keys(fields).length !== 2)
+    return false
+  // Codex shows just the script of a single shell invocation.
+  if (fields.command !== tool.rawInput) {
+    const shell = /^(?:\/bin\/)?(?:bash|zsh|sh) -l?c '([^'\r\n]+)'$/.exec(fields.command)
+    if (!shell || shell[1] !== tool.rawInput) return false
+  }
+  return Object.entries(fields).some(
+    ([key, value]) =>
+      isCommandDirectory(key, value) &&
+      !/[\r\n]/.test(value) &&
+      howShown(value, true) === 'whole' &&
+      maskCommand(value) === value,
+  )
+}
+
 /**
  * The option a notification's Allow once gives: a request's one-time allowing, only where the
  * notification's line (`requestText`) says all it allows. A question, a command of several steps,
@@ -362,7 +385,7 @@ export function allowOnceOption(
   if (
     !tool ||
     tool.question !== undefined ||
-    tool.commandInput != null ||
+    (tool.commandInput != null && !onlyCommandDirectory(tool)) ||
     tool.permission?.commandPreview !== undefined
   )
     return null
@@ -436,6 +459,34 @@ export function permissionNotice(
   ]
 }
 
+export function commandRequestTitle(
+  tool: Pick<ToolEntry, 'toolKind' | 'commandInput'> | undefined,
+  project: string,
+  title: string,
+): string {
+  if (tool?.toolKind !== 'execute') return title
+  const fields = commandFields(tool.commandInput)
+  const cwd = fields && Object.entries(fields).find(([key, v]) => isCommandDirectory(key, v))?.[1]
+  const folder = typeof cwd === 'string' ? cwd : project
+  return folder ? `${markHidden(maskCommand(folder))} · ${title}` : title
+}
+
+/** Put the actual destination first, before the system truncates the chat title. */
+export function workRequestTitle(
+  draft: Omit<BotWorkRequestEntry, 'id' | 'after'>,
+  projectPath: string,
+  title: string,
+): string {
+  const host = draft.workHostName || draft.workHostId
+  const folder = draft.workProjectPath || (draft.workHostId ? '' : projectPath)
+  const target = folder || t('attention.projectUnknown')
+  const name = commandRequestTitle(draft, target, title)
+  return [host, draft.toolKind === 'execute' ? name : target + ' · ' + title]
+    .filter((part): part is string => Boolean(part))
+    .map(markHidden)
+    .join(' · ')
+}
+
 /** What a Bot's chat notifies of a request of its work session, and the answers it may give. */
 export function workRequestNotice(
   draft: Omit<BotWorkRequestEntry, 'id' | 'after'>,
@@ -479,6 +530,29 @@ export function workRequestNotice(
       ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
     },
   }
+}
+
+export function workRequestAttention(
+  draft: BotWorkRequestEntry,
+  title: string,
+): [string, string, AttentionRequest, undefined, Parameters<SessionEvents['attention']>[6]] {
+  const permission = draft.permission!
+  const project = draft.workProjectPath || ''
+  const notice = workRequestNotice(draft, permission, project)
+  const localized =
+    !notice.parts && !permission.questions?.length && draft.toolTitle
+      ? displayToolTitle(draft.toolTitle, currentLocale(), draft) || draft.workSessionTitle
+      : notice.body
+  const meta =
+    notice.parts || (draft.toolTitleTemplate && !permission.questions?.length)
+      ? {
+          ...(notice.parts ? { parts: notice.parts } : {}),
+          ...(draft.toolTitleTemplate && !notice.parts && !permission.questions?.length
+            ? { bodyTemplate: draft.toolTitleTemplate }
+            : {}),
+        }
+      : undefined
+  return [workRequestTitle(draft, project, title), localized, notice.request, undefined, meta]
 }
 
 /** Computes added/removed line counts from a tool's diff content for mobile approval cards. */
@@ -769,16 +843,19 @@ export function shouldSuppressSubSessionAttention(
   )
 }
 
-/** Whether the user's settings keep the end of this Bot work or sub-session from notifying. */
+/** Whether the user's settings or active viewing keep this session attention event quiet. */
 export function endStaysQuiet(
   kind: 'permission' | 'turn-ended' | 'error',
-  sessions: Pick<SessionManager, 'isBotWork' | 'botRefOf' | 'sessionOrigin' | 'sessionInfo'>,
+  sessions: Pick<SessionManager, 'isBotWork' | 'botRefOf' | 'sessionOrigin' | 'sessionInfo'> & {
+    showingFocused?: (sessionId: string) => boolean
+  },
   sessionId: string,
   settings: Pick<HostSettings, 'botWorkNotifications' | 'subSessionNotifications'>,
+  focused?: boolean,
 ): boolean {
-  // The side chat's icon in its session shows that it has answered.
   const info = sessions.sessionInfo(sessionId)
-  if (kind === 'turn-ended' && info?.sideOf) return true
+  // Suppress side-chat notifications while the user is actively viewing that side chat.
+  if (info?.sideOf && (focused ?? sessions.showingFocused?.(sessionId) === true)) return true
   const isBotWork = sessions.isBotWork(sessionId) || sessions.botRefOf(sessionId)?.role === 'work'
   return (
     shouldSuppressBotWorkAttention(kind, isBotWork, settings.botWorkNotifications === true) ||

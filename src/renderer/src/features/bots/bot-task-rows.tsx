@@ -48,6 +48,7 @@ import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSshServers } from './bot-page-model'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
+import { revealMessage } from '@renderer/stores/reveal'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { closeBotManage, openSession, openTask } from '@renderer/stores/view'
 import { TaskPart } from './bot-task-part'
@@ -323,6 +324,9 @@ export function ChatWaitingRow({
   const open = () => {
     closeBotManage()
     showChat(bot.id, chat.id)
+    if (display.entryId) {
+      revealMessage({ sessionId: summary.id, entryId: display.entryId, pos: null })
+    }
   }
 
   return (

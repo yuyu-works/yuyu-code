@@ -1,6 +1,10 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildSshRevokeLeaseParams,
+  MAX_SSH_BATCH_CONCURRENCY,
   type ManagedSshServer,
   type SshAccessLease,
   type SshAuditRecord,
@@ -58,6 +62,7 @@ function createHarness(options: { waitMs?: number; deps?: Partial<SshToolsDeps> 
   let execResolve: ((answer: SshExecAnswer) => void) | null = null
   let accessResolve: ((answer: SshAccessAnswer) => void) | null = null
   const execAsks: string[] = []
+  const execDrafts: Parameters<SshToolsDeps['askExec']>[1][] = []
   const accessAsks: string[] = []
   const execUpdates: { entryId: string; changes: Record<string, unknown> }[] = []
   const accessSettlements: { entryId: string; outcome: Record<string, unknown> }[] = []
@@ -82,9 +87,10 @@ function createHarness(options: { waitMs?: number; deps?: Partial<SshToolsDeps> 
     settleAccess: (_sessionId, entryId, outcome) => {
       accessSettlements.push({ entryId, outcome: outcome as unknown as Record<string, unknown> })
     },
-    askExec: () => {
+    askExec: (_sessionId, draft) => {
       const entryId = `exec-${execAsks.length + 1}`
       execAsks.push(entryId)
+      execDrafts.push(draft)
       const answer = new Promise<SshExecAnswer>((resolve) => {
         execResolve = resolve
       })
@@ -125,6 +131,7 @@ function createHarness(options: { waitMs?: number; deps?: Partial<SshToolsDeps> 
     tools,
     execSpy,
     execAsks,
+    execDrafts,
     accessAsks,
     execUpdates,
     accessSettlements,
@@ -1022,7 +1029,6 @@ describe('SshTools production servers below Full access (#8807)', () => {
   const READS = [
     [SSH_READ_FILE, { path: '/var/log/syslog' }],
     [SSH_LIST_PORTS, {}],
-    [SSH_FORWARD_PORT, { remotePort: 3000 }],
   ] as const
 
   function start(info: Info, deps: Partial<SshToolsDeps> = {}) {
@@ -1186,6 +1192,353 @@ describe('SshTools production servers below Full access (#8807)', () => {
     }
     expect(h.reached).not.toHaveBeenCalled()
     h.tools.disconnectAll()
+  })
+
+  it('consumes a late forward approval once on an in-turn retry', async () => {
+    const h = createHarness({ waitMs: 10 })
+    const { tools } = h
+    const sessionId = 's-prod'
+    const acquire = vi.spyOn(tools.pool, 'acquireForForward').mockResolvedValue({
+      sessionId,
+      serverId: PROD_SERVER.id,
+      openForwardStream: vi.fn(),
+      isClosed: () => false,
+      onDisconnect: () => () => {},
+      release: vi.fn(),
+    })
+    const args = { server: PROD_SERVER.alias, remotePort: 6379 }
+    const open = () => tools.call(SSH_FORWARD_PORT, args, caller)
+    try {
+      tools.leases.grant({
+        sessionId,
+        agentName: 'agy',
+        servers: [PROD_SERVER],
+        level: 'exec',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Host',
+      })
+      expect((await open()).structuredContent).toMatchObject({ status: 'pending' })
+      h.answerExec({ decision: 'run', canary: false })
+      await vi.waitFor(() => expect(tools.portForwards.list(sessionId)).toHaveLength(1))
+      const [forward] = tools.portForwards.list(sessionId)
+      expect((await open()).structuredContent).toMatchObject({ id: forward!.id })
+      expect(acquire).toHaveBeenCalledOnce()
+      expect(h.execAsks).toHaveLength(1)
+      tools.abortTurn(sessionId)
+      expect(h.told).toEqual([])
+      expect(tools.owesOutcome(sessionId)).toBe(false)
+    } finally {
+      tools.disconnectAll()
+    }
+  })
+
+  it.each([true, false])('forgets a closed late forward after retry=%s', async (retry) => {
+    const h = createHarness({ waitMs: 10 })
+    const { tools } = h
+    const sessionId = 's-prod'
+    const acquire = vi.spyOn(tools.pool, 'acquireForForward').mockResolvedValue({
+      sessionId,
+      serverId: PROD_SERVER.id,
+      openForwardStream: vi.fn(),
+      isClosed: () => false,
+      onDisconnect: () => () => {},
+      release: vi.fn(),
+    })
+    const args = { server: PROD_SERVER.alias, remotePort: 6379 }
+    const open = () => tools.call(SSH_FORWARD_PORT, args, caller)
+    try {
+      tools.leases.grant({
+        sessionId,
+        agentName: 'agy',
+        servers: [PROD_SERVER],
+        level: 'exec',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Host',
+      })
+      expect((await open()).structuredContent).toMatchObject({ status: 'pending' })
+      h.answerExec({ decision: 'run', canary: false })
+      await vi.waitFor(() => expect(tools.portForwards.list(sessionId)).toHaveLength(1))
+      const first = tools.portForwards.list(sessionId)[0]!
+      if (retry) expect((await open()).structuredContent).toMatchObject({ id: first.id })
+      expect(tools.stopForwardsFromUi({ id: first.id })).toBe(1)
+
+      expect((await open()).structuredContent).toMatchObject({ status: 'pending' })
+      expect(h.execAsks).toHaveLength(2)
+      expect(tools.portForwards.list(sessionId)).toEqual([])
+      h.answerExec({ decision: 'run', canary: false })
+      await vi.waitFor(() => expect(tools.portForwards.list(sessionId)).toHaveLength(1))
+      const next = tools.portForwards.list(sessionId)[0]!
+      expect(next.id).not.toBe(first.id)
+      expect(acquire).toHaveBeenCalledTimes(2)
+      tools.stopForwardsFromUi({ id: next.id })
+      tools.abortTurn(sessionId)
+      expect(h.told).toEqual([])
+      expect(tools.owesOutcome(sessionId)).toBe(false)
+    } finally {
+      tools.disconnectAll()
+    }
+  })
+
+  it.each([
+    ['ask', STANDARD_SERVER],
+    ['auto', PROD_SERVER],
+  ] as const)('reuses only the live forward approved in %s mode', async (mode, server) => {
+    const info: Info = { ...ASK, mode }
+    const askExec = vi.fn<SshToolsDeps['askExec']>().mockReturnValue({
+      entryId: 'other',
+      answer: Promise.resolve<SshExecAnswer>({ decision: 'deny' }),
+    })
+    askExec.mockReturnValueOnce({
+      entryId: 'approved',
+      answer: Promise.resolve<SshExecAnswer>({ decision: 'run', canary: false }),
+    })
+    const { tools } = createHarness({
+      waitMs: 5_000,
+      deps: { sessionMode: () => info, askExec },
+    })
+    const trusted = vi.spyOn(tools.pool, 'isServerHostTrusted').mockResolvedValue(true)
+    const isClosed = vi.fn(() => false)
+    const acquire = vi.spyOn(tools.pool, 'acquireForForward').mockResolvedValue({
+      sessionId: 's-prod',
+      serverId: server.id,
+      openForwardStream: vi.fn(),
+      isClosed,
+      onDisconnect: () => () => {},
+      release: vi.fn(),
+    })
+    const grant = () =>
+      tools.leases.grant({
+        sessionId: 's-prod',
+        agentName: 'agy',
+        servers: [server],
+        level: 'exec',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Mac',
+      })
+    const open = (changes: Record<string, unknown> = {}) =>
+      tools.call(SSH_FORWARD_PORT, { server: server.alias, remotePort: 6379, ...changes }, caller)
+    try {
+      const lease = grant()
+      expect((await open()).structuredContent).toMatchObject({ reused: false })
+      const forward = tools.portForwards.list('s-prod')[0]!
+      expect((await open()).structuredContent).toMatchObject({ id: forward.id, reused: true })
+      expect(askExec).toHaveBeenCalledTimes(1)
+      askExec.mockClear()
+      trusted.mockResolvedValueOnce(false)
+      expect((await open()).isError).toBe(true)
+      info.mode = 'plan'
+      expect((await open()).isError).toBe(true)
+      info.mode = mode
+      expect(askExec).not.toHaveBeenCalled()
+      expect((await open({ remotePort: 6380 })).isError).toBe(true)
+      expect((await open({ remoteHost: '::1' })).isError).toBe(true)
+      const localPort = forward.localPort === 8080 ? 8081 : 8080
+      expect((await open({ localPort })).isError).toBe(true)
+      info.outside = true
+      expect((await open()).isError).toBe(true)
+      info.outside = false
+      isClosed.mockReturnValueOnce(true)
+      expect((await open()).isError).toBe(true)
+      expect(askExec).toHaveBeenCalledTimes(5)
+      askExec.mockClear()
+      if (mode === 'ask') {
+        trusted.mockImplementationOnce(async () => {
+          tools.portForwards.stop(forward.id)
+          return true
+        })
+        expect((await open()).isError).toBe(true)
+        expect(askExec).toHaveBeenCalledTimes(1)
+        askExec.mockClear()
+      }
+      tools.leases.revoke(lease.id)
+      expect(tools.portForwards.list()).toEqual([])
+      expect((await open()).isError).toBe(true)
+      expect(askExec).not.toHaveBeenCalled()
+      grant()
+      expect((await open()).isError).toBe(true)
+      expect(askExec).toHaveBeenCalledTimes(1)
+      expect(acquire).toHaveBeenCalledTimes(1)
+      if (mode === 'ask') {
+        info.mode = 'auto'
+        expect((await open()).structuredContent).toMatchObject({ reused: false })
+        info.mode = mode
+        expect((await open()).isError).toBe(true)
+        expect(askExec).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      tools.disconnectAll()
+    }
+  })
+
+  it('requires an exec lease and exec confirmation gate for ssh_forward_port (#13510)', async () => {
+    // 1. In Ask mode or strict Auto, a read-only lease cannot open a writable port forward.
+    const askInfo: Info = { mode: 'ask', tier: 'ask', unattended: false, agentName: 'agy' }
+    const hAsk = start(askInfo)
+    hAsk.tools.leases.grant({
+      sessionId: 's-prod',
+      agentName: 'agy',
+      servers: [STANDARD_SERVER, PROD_SERVER],
+      level: 'read',
+      durationMinutes: 30,
+      approvedByDevice: 'Test Mac',
+    })
+    for (const alias of ['stage-web-01', 'prod-web-01']) {
+      const denied = await hAsk.tools.call(
+        SSH_FORWARD_PORT,
+        { server: alias, remotePort: 6379 },
+        caller,
+      )
+      expect(denied.isError).toBe(true)
+      expect((denied.content[0] as { text: string }).text).toContain('level "exec"')
+    }
+    expect(hAsk.reached).not.toHaveBeenCalled()
+    expect(hAsk.execAsks).toEqual([])
+
+    // With a confirmed exec lease in Ask mode, ssh_forward_port still requires confirmation.
+    hAsk.tools.leases.grant({
+      sessionId: 's-prod',
+      agentName: 'agy',
+      servers: [STANDARD_SERVER],
+      level: 'exec',
+      durationMinutes: 30,
+      approvedByDevice: 'Test Mac',
+    })
+    const askWait = hAsk.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'stage-web-01', remotePort: 6379 },
+      caller,
+    )
+    await vi.waitFor(() => expect(hAsk.execAsks).toHaveLength(1))
+    expect(hAsk.execDrafts[0]?.command).toContain('127.0.0.1:6379')
+    hAsk.answerExec({ decision: 'deny' })
+    const askDenied = await askWait
+    expect(askDenied.isError).toBe(true)
+    expect(hAsk.reached).not.toHaveBeenCalled()
+
+    // Plan mode denies port forwarding even when an exec lease already exists.
+    hAsk.state.info = { mode: 'plan', tier: 'ask', unattended: false, agentName: 'agy' }
+    const planDenied = await hAsk.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'stage-web-01', remotePort: 6379 },
+      caller,
+    )
+    expect(planDenied.isError).toBe(true)
+    expect((planDenied.content[0] as { text: string }).text).toContain('Plan or Read-only')
+    hAsk.tools.disconnectAll()
+
+    // 2. Auto mode still requires an explicit exec lease before the production card.
+    const hAuto = start(ASK)
+    const askedRead = hAuto.ask('prod-web-01')
+    await vi.waitFor(() => expect(hAuto.accessAsks).toHaveLength(1))
+    hAuto.answerAccess({ decision: 'allow', durationMinutes: 30 })
+    await askedRead
+    const readOnly = await hAuto.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    expect(readOnly.isError).toBe(true)
+    expect(hAuto.execAsks).toEqual([])
+    expect(hAuto.tools.leases.hasAccess('s-prod', [PROD_SERVER.id], 'exec')).toBe(false)
+    const lease = hAuto.tools.leases.grant({
+      sessionId: 's-prod',
+      agentName: 'agy',
+      servers: [PROD_SERVER],
+      level: 'exec',
+      durationMinutes: 30,
+      approvedByDevice: 'Test Mac',
+    })
+    const execLeases = () => hAuto.tools.leases.listActive().filter((l) => l.level === 'exec')
+    const prodDenyWait = hAuto.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    await vi.waitFor(() => expect(hAuto.execAsks).toHaveLength(1))
+    expect(hAuto.execDrafts[0]?.hasProduction).toBe(true)
+    expect(hAuto.execDrafts[0]?.command).toContain('127.0.0.1:6379')
+    expect(execLeases()).toEqual([lease])
+    hAuto.answerExec({ decision: 'deny' })
+    const prodDenied = await prodDenyWait
+    expect(prodDenied.isError).toBe(true)
+    expect(hAuto.reached).not.toHaveBeenCalled()
+
+    // Approving the confirmation card opens the forward and settles the card.
+    const prodRunWait = hAuto.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    await vi.waitFor(() => expect(hAuto.execAsks).toHaveLength(2))
+    hAuto.answerExec({ decision: 'run', canary: false })
+    await prodRunWait
+    expect(hAuto.reached).toHaveBeenCalledTimes(1)
+    expect(execLeases()).toEqual([lease])
+    const revoked = hAuto.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    await vi.waitFor(() => expect(hAuto.execAsks).toHaveLength(3))
+    hAuto.tools.leases.revoke(lease.id)
+    hAuto.answerExec({ decision: 'run', canary: false })
+    expect((await revoked).isError).toBe(true)
+    expect(hAuto.reached).toHaveBeenCalledTimes(1)
+    expect(hAuto.tools.leases.hasAccess('s-prod', [PROD_SERVER.id], 'exec')).toBe(false)
+    hAuto.tools.disconnectAll()
+
+    // 3. Unconfirmed Full-access exec lease cannot bypass production confirmation after dropping tier.
+    const hFull = start(FULL)
+    await hFull.tools.call(SSH_FORWARD_PORT, { server: 'prod-web-01', remotePort: 6379 }, caller)
+    expect(hFull.reached).toHaveBeenCalledTimes(1)
+    expect(hFull.tools.leases.hasAccess('s-prod', [PROD_SERVER.id], 'exec')).toBe(true)
+    hFull.state.info = { mode: 'auto', tier: 'ask', unattended: false, agentName: 'agy' }
+    const dropped = await hFull.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    expect(dropped.isError).toBe(true)
+    expect((dropped.content[0] as { text: string }).text).toContain('level "exec"')
+    expect(hFull.reached).toHaveBeenCalledTimes(1)
+    hFull.tools.disconnectAll()
+
+    // 4. Bot with read-only grant is refused; Bot with exec grant on production requires
+    //    confirmation during outside turns.
+    let botLevel: 'read' | 'exec' = 'read'
+    const hBot = start(FULL, {
+      botGrants: () => ({
+        botName: 'Ops',
+        canExec: true,
+        servers: [{ serverId: PROD_SERVER.id, level: botLevel }],
+      }),
+    })
+    const botReadDenied = await hBot.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    expect(botReadDenied.isError).toBe(true)
+    expect((botReadDenied.content[0] as { text: string }).text).toContain('exec grant')
+    expect(hBot.reached).not.toHaveBeenCalled()
+
+    botLevel = 'exec'
+    await hBot.tools.call(SSH_FORWARD_PORT, { server: 'prod-web-01', remotePort: 6379 }, caller)
+    expect(hBot.reached).toHaveBeenCalledTimes(1)
+    expect(hBot.execAsks).toEqual([])
+
+    hBot.state.info = { ...FULL, tier: 'ask', outside: true }
+    const botOutside = hBot.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    await vi.waitFor(() => expect(hBot.execAsks).toHaveLength(1))
+    expect(hBot.execDrafts[0]?.hasProduction).toBe(true)
+    hBot.answerExec({ decision: 'deny' })
+    await botOutside
+    expect(hBot.reached).toHaveBeenCalledTimes(1)
+    hBot.tools.disconnectAll()
   })
 })
 
@@ -1533,5 +1886,181 @@ describe('SshTools server names', () => {
     expect((await run()).isError).toBeUndefined()
     expect(h.execSpy.mock.calls.map(([call]) => call.server.id)).toEqual([NAMED.id])
     h.tools.disconnectAll()
+  })
+
+  it('bounds list trust checks and keeps late, failed and stalled aliases unverified', async () => {
+    vi.useFakeTimers()
+    const aliases = ['ok', 'stalled', 'late', 'error', 'a', 'b', 'c', 'd', 'e']
+    const servers = aliases.map((alias) => ({
+      ...STANDARD_SERVER,
+      id: alias,
+      alias,
+      signIn: 'ssh_config' as const,
+    }))
+    const { tools } = createHarness({ deps: { vault: () => ({ ...VAULT, servers }) } })
+    let active = 0
+    let peak = 0
+    vi.spyOn(tools.pool, 'isServerHostTrusted').mockImplementation(async ({ alias }) => {
+      peak = Math.max(peak, ++active)
+      try {
+        if (alias === 'error') throw new Error('offline mount')
+        if (alias === 'stalled') await new Promise(() => {})
+        await new Promise((resolve) => setTimeout(resolve, alias === 'late' ? 5000 : 10))
+        return true
+      } finally {
+        active--
+      }
+    })
+    try {
+      const listing = tools.call(SSH_LIST_SERVERS, {}, caller).catch(() => null)
+      await vi.advanceTimersByTimeAsync(2000)
+      const result = await Promise.race([listing, Promise.resolve(null)])
+      const expected = aliases.map((alias) => ({
+        alias,
+        fingerprintVerified: !['stalled', 'late', 'error'].includes(alias),
+      }))
+      expect(result?.structuredContent).toMatchObject({ servers: expected })
+      expect(peak).toBeLessThanOrEqual(MAX_SSH_BATCH_CONCURRENCY)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(result?.structuredContent).toMatchObject({ servers: expected })
+    } finally {
+      tools.disconnectAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('unifies ssh_list_servers fingerprintVerified with ssh_exec trust for non-22 ssh_config servers (#12919)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-ssh-tools-12919-'))
+    const userKh = path.join(dir, 'known_hosts')
+    const fakePubKey = Buffer.concat([
+      Buffer.from([0, 0, 0, 11]),
+      Buffer.from('ssh-ed25519', 'ascii'),
+      Buffer.from([0, 0, 0, 32]),
+      Buffer.alloc(32, 5),
+    ]).toString('base64')
+
+    const non22TrustedServer: ManagedSshServer = {
+      id: 'cfg-2222',
+      alias: 'box-2222',
+      host: '10.0.2.10',
+      port: 2222,
+      username: 'ops',
+      groups: ['stage'],
+      tier: 'standard',
+      note: '',
+      signIn: 'ssh_config',
+      source: 'ssh_config',
+      updatedAt: 1,
+    }
+    const staleReadyUntrustedServer: ManagedSshServer = {
+      id: 'cfg-stale',
+      alias: 'box-stale',
+      host: '10.0.2.20',
+      port: 2222,
+      username: 'ops',
+      groups: ['stage'],
+      tier: 'standard',
+      note: '',
+      signIn: 'ssh_config',
+      source: 'ssh_config',
+      hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:stale', verifiedAt: 1 },
+      lastCheck: { status: 'ready', checkedAt: 1 },
+      updatedAt: 1,
+    }
+
+    try {
+      await writeFile(userKh, `10.0.2.10 ssh-ed25519 ${fakePubKey}\n`)
+      const vault: SshVaultSnapshot = {
+        enabled: true,
+        servers: [non22TrustedServer, staleReadyUntrustedServer],
+        credentials: [],
+        plainTextSecrets: false,
+      }
+      const tools = new SshTools({
+        hostName: () => 'Test Host',
+        vault: () => vault,
+        secrets: () => ({ byId: {}, plainText: false }),
+        sessionMode: () => ({
+          mode: 'full_access',
+          tier: 'full',
+          unattended: false,
+          agentName: 'agy',
+        }),
+        askAccess: () => null,
+        settleAccess: () => {},
+        askExec: () => null,
+        recordExecDirect: () => 'direct-1',
+        updateExec: () => {},
+        askRollout: () => Promise.resolve({ decision: 'stop' }),
+        recordAlert: () => {},
+        audit: () => {},
+        systemTransport: {
+          dataPath: dir,
+          home: dir,
+          platform: 'linux',
+          resolve: async (alias: string) => ({
+            stdout: [
+              `host ${alias}`,
+              'user ops',
+              `hostname ${alias === 'box-2222' ? '10.0.2.10' : '10.0.2.20'}`,
+              'port 2222',
+              ...(alias === 'box-stale' ? ['hostkeyalias missing-alias'] : []),
+              `userknownhostsfile ${userKh}`,
+            ].join('\n'),
+          }),
+        },
+      })
+      const execSpy = vi.spyOn(tools.pool, 'exec').mockResolvedValue({
+        exitCode: 0,
+        stdout: 'ok\n',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+        durationMs: 5,
+      })
+
+      try {
+        const listed = await tools.call(SSH_LIST_SERVERS, {}, caller)
+        expect(listed.isError).toBeUndefined()
+        const listedServers = (
+          listed.structuredContent as {
+            servers: { alias: string; fingerprintVerified: boolean }[]
+          }
+        ).servers
+        expect(listedServers).toEqual([
+          expect.objectContaining({ alias: 'box-2222', fingerprintVerified: true }),
+          expect.objectContaining({ alias: 'box-stale', fingerprintVerified: false }),
+        ])
+        expect(text(listed)).toContain(
+          'box-2222 (tier=standard, groups=stage, fingerprint=verified',
+        )
+        expect(text(listed)).toContain(
+          'box-stale (tier=standard, groups=stage, fingerprint=unverified',
+        )
+
+        // box-2222 (trusted via bare-hostname fallback) executes without an unverified error.
+        const execOk = await tools.call(
+          SSH_EXEC,
+          { servers: ['box-2222'], command: 'uptime' },
+          caller,
+        )
+        expect(execOk.isError).toBeUndefined()
+        expect(execSpy).toHaveBeenCalledTimes(1)
+
+        // box-stale (stale ready/hostKey but not trusted in known_hosts) is refused identically.
+        const execDenied = await tools.call(
+          SSH_EXEC,
+          { servers: ['box-stale'], command: 'uptime' },
+          caller,
+        )
+        expect(execDenied.isError).toBe(true)
+        expect(text(execDenied)).toContain('unverified')
+        expect(execSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        tools.disconnectAll()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -3,16 +3,22 @@
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FileAccessReopenItem } from '@shared/file-access'
 import type { HostToMain } from '@shared/host-control'
+import { UPDATE_RESUME_FILE } from '@shared/update-resume'
 import { clearFlagSettings, writeFlagSettings } from '../claude/flag-settings'
+import { saveFileAccessReopen } from '../file-access/reopen'
 import { stopLeftoverGateways } from '../providers/hermes-gateway'
 import { createPrivateRun, sweepPrivateRuns } from '../providers/private-run'
 import {
   createProviderRunsGate,
+  loadStartupStores,
+  readPendingFileAccessReopen,
   runPostReadyCleanups,
   safeErrorReason,
   snapshotDirEntries,
+  startPostReadyBackfills,
   StartupRunner,
 } from './startup'
 
@@ -231,6 +237,149 @@ describe('StartupRunner', () => {
     expect(
       logs.some((line) => line.includes('Timed out waiting for leftover provider run recovery')),
     ).toBe(true)
+  })
+})
+
+describe('one-shot startup recovery', () => {
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'kettu-startup-recovery-'))
+    vi.useFakeTimers()
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+
+  // yuyu: Release each read explicitly after the fake clock passes its startup deadline.
+  class SlowMarkerReader extends StartupRunner {
+    readonly marker = Promise.withResolvers<void>()
+
+    override bounded<T>(step: string, read: () => Promise<T>, options: { fallback: T }) {
+      return super.bounded<T>(
+        step,
+        async () => {
+          if (step === 'store.update-resume' || step === 'file-access-reopen') {
+            await this.marker.promise
+          }
+          return read()
+        },
+        options,
+      )
+    }
+  }
+
+  it('rechecks the original file access card once when its marker arrives after ready', async () => {
+    const item: FileAccessReopenItem = {
+      sessionId: 'original',
+      entryId: 'access-2',
+      paths: ['/tmp/example'],
+      access: 'read',
+      source: 'tool',
+    }
+    await saveFileAccessReopen(dir, [item])
+    const runner = new SlowMarkerReader({ send: () => {}, log: () => {} })
+    const read = readPendingFileAccessReopen(runner, dir, () => {})
+    await vi.advanceTimersByTimeAsync(3_000)
+    const pending = await read
+    expect(pending.timedOut).toBe(true)
+    const probe = vi.fn(async () => 'granted' as const)
+    const resume = vi.fn(async () => ['original'])
+    const finished = vi.fn()
+    startPostReadyBackfills({
+      platform: 'darwin',
+      userDataPath: dir,
+      pre: { flagDir: dir, leftoverFlagEntries: [], runsFolder: dir, leftoverRuns: [] },
+      pendingFileAccessReopen: pending.completion,
+      log: () => {},
+      reconcileRoutines: async () => {},
+      startRoutines: () => {},
+      loadAutofix: async () => {},
+      claimArtifactOwners: async () => 0,
+      probeFileAccess: probe,
+      reconcileFileAccessReopen: resume,
+      fileAccessFinished: finished,
+    })
+    expect(probe).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    runner.marker.resolve()
+    await pending.settled
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ items: [item] }))
+    expect(finished).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains the update marker after the store deadline without consuming it twice', async () => {
+    const marker = {
+      version: 1,
+      createdAt: Date.now(),
+      fromVersion: '0.2.17',
+      sessions: [
+        { sessionId: 'original', waitingForUser: false },
+        { sessionId: 'ask', waitingForUser: true },
+      ],
+    }
+    const file = path.join(dir, UPDATE_RESUME_FILE)
+    await writeFile(file, JSON.stringify(marker))
+    const runner = new SlowMarkerReader({ send: () => {}, log: () => {} })
+    const done = async () => {}
+    const stores = loadStartupStores(runner, {
+      userDataPath: dir,
+      log: () => {},
+      remembered: async () => ({ version: 1, agents: {} }),
+      updates: async () => ({ version: 1, agents: {} }),
+      registryListing: async () => ({ version: 1, readAt: 0, agents: [] }),
+      harnessManifest: async () => ({ version: 1, readAt: 0, payload: '', signature: '' }),
+      agentProviders: async () => ({ version: 1, agents: {}, legacyMigrated: true }),
+      scratchReady: done,
+      projects: done,
+      sessions: done,
+      trees: done,
+      agentOptions: done,
+      gateways: done,
+      preparedRecords: done,
+      mcpAnswers: done,
+      mcpToolChanges: done,
+      findBridge: done,
+      attachments: done,
+      artifactService: done,
+      routines: done,
+      memory: done,
+      workflowLibrary: done,
+      plugins: done,
+      workflowSuggestions: done,
+      providerLibrary: done,
+      agentInbox: done,
+    })
+    await vi.advanceTimersByTimeAsync(3_000)
+    const { pendingUpdateResume } = await stores
+    expect(pendingUpdateResume.timedOut).toBe(true)
+    expect(pendingUpdateResume.value).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    runner.marker.resolve()
+    expect(await pendingUpdateResume.completion).toEqual(marker)
+    expect(await exists(file)).toBe(false)
+  })
+
+  it('keeps the original interrupted ids when marking finishes after ready', async () => {
+    const runner = new StartupRunner({ send: () => {}, log: () => {} })
+    const ids = Promise.withResolvers<string[]>()
+    const mark = vi.fn(() => ids.promise)
+    const marking = runner.bounded('interrupted-sessions', mark, { fallback: [] as string[] })
+    await vi.advanceTimersByTimeAsync(10_000)
+    const pending = await marking
+    expect(pending.timedOut).toBe(true)
+    const resume = vi.fn()
+    const resumed = pending.completion.then(resume)
+    expect(resume).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    ids.resolve(['original'])
+    await resumed
+    expect(mark).toHaveBeenCalledTimes(1)
+    expect(resume).toHaveBeenCalledExactlyOnceWith(['original'])
   })
 })
 

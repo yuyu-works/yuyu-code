@@ -146,6 +146,9 @@ test('each request status has its mark', () => {
   assert.equal(delivered({ steps: merge('todo'), stoppedAt: 2 }), 'waiting');
   assert.equal(delivered({ steps: merge('todo'), stoppedAt: 2, held: true }), 'done');
   assert.equal(delivered({ steps: merge('todo'), stoppedAt: 2, passedAt: 3 }), 'done');
+  assert.equal(delivered({ steps: merge('failed'), passedInChat: true }), 'done');
+  assert.equal(delivered({ steps: [], passedInChat: true }), 'done');
+  assert.equal(delivered({ steps: merge('failed'), stoppedAt: 2, triaging: true }), 'done');
   assert.equal(delivered({ steps: merge('done'), stoppedAt: 2 }), 'done');
 });
 

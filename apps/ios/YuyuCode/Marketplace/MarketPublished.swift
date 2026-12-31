@@ -1265,7 +1265,6 @@ struct MineListingPage: View {
   }
 
   private func worksWith(_ listing: MineListing) -> [String] {
-    if listing.kind == "workflow" { return ["claude-code", "codex"] }
     if let harness = listing.harness { return [harness] }
     return ["claude-code", "codex", "opencode", "pi"]
   }

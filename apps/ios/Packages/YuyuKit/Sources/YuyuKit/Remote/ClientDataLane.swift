@@ -149,8 +149,22 @@ public final class ClientDataLane: Sendable {
     static let desktop = Keepalive(quiet: .seconds(3), answer: .seconds(3))
   }
 
+  private final class WeakLaneBox: Sendable {
+    private struct Inner {
+      weak var value: ClientDataLane?
+    }
+
+    private let inner = Mutex(Inner())
+
+    var value: ClientDataLane? {
+      get { inner.withLock { $0.value } }
+      set { inner.withLock { $0.value = newValue } }
+    }
+  }
+
   private struct State {
     var closed = false
+    var permitsRelay: (@Sendable () -> Bool)?
     var closingReason: ClosingReason?
     var heardAt: ContinuousClock.Instant = .now
     var pingedAt: ContinuousClock.Instant?
@@ -158,6 +172,7 @@ public final class ClientDataLane: Sendable {
     var idleTimerToken: UInt64 = 0
     var keepaliveTask: Task<Void, Never>?
     var readTask: Task<Void, Never>?
+    var onEnded: (@Sendable () -> Void)?
     var onActiveCountChangeForTesting: (@Sendable (_ count: Int, _ apply: @Sendable () -> Void) -> Void)?
   }
 
@@ -171,8 +186,8 @@ public final class ClientDataLane: Sendable {
   private let idleTimeout: Duration
   private let quietInterval: Duration
   private let answerTimeout: Duration
-  private let onEnded: (@Sendable () -> Void)?
-  private let state = Mutex(State())
+  private let selfBox: WeakLaneBox
+  private let state: Mutex<State>
 
   /// Creates an active `ClientDataLane` from an already-welcomed `NoiseChannel` and `Transport`.
   public init(
@@ -193,23 +208,23 @@ public final class ClientDataLane: Sendable {
     self.idleTimeout = idleTimeout
     self.quietInterval = quietInterval
     self.answerTimeout = answerTimeout
-    self.onEnded = onEnded
+    self.state = Mutex(State(onEnded: onEnded))
 
     // The lane owns its mux. A strong callback reference would retain every closed viewer.
-    struct WeakLane { weak var lane: ClientDataLane? }
-    let selfBox = Mutex(WeakLane())
+    let selfBox = WeakLaneBox()
+    self.selfBox = selfBox
     // It ends before a stream closes over the message, or that would look like the host's doing.
     let muxTransport = NoiseStreamMuxTransport(
-      transport: transport, channel: channel, onBroken: { selfBox.withLock { $0.lane }?.end() })
+      transport: transport, channel: channel, onBroken: { selfBox.value?.end() })
     self.muxTransport = muxTransport
     self.mux = StreamMux(
       role: .initiator,
       transport: muxTransport,
       onActiveCountChange: { count in
-        selfBox.withLock { $0.lane }?.handleActiveCountChange(count)
+        selfBox.value?.handleActiveCountChange(count)
       }
     )
-    selfBox.withLock { $0.lane = self }
+    selfBox.value = self
 
     // Dedicated receive channel for inbound decryption (receive cipher state is independent of send).
     let receiveChannel = channel
@@ -252,6 +267,14 @@ public final class ClientDataLane: Sendable {
     state.withLock { $0.onActiveCountChangeForTesting = hook }
   }
 
+  /// A viewer can wait for a stream acknowledgement after the lane's welcome.
+  var relayIsCurrent: Bool {
+    guard routeKind == .ownRelay else { return true }
+    let (permits, closed) = state.withLock { ($0.permitsRelay, $0.closed) }
+    guard let permits else { return true }
+    return !closed && permits()
+  }
+
   /// Opens a logical stream over this Data Lane.
   public func openStream(
     target: LaneTarget,
@@ -259,10 +282,16 @@ public final class ClientDataLane: Sendable {
     meta: JSONObject? = nil,
     timeout: Duration = DataLaneConstants.defaultOpenTimeout
   ) async throws -> MuxStream {
-    guard !isClosed else {
+    guard !isClosed, relayIsCurrent else {
+      close()
       throw HostRequestError(code: "unavailable", message: "Data lane is closed")
     }
-    return try await mux.openStream(target: target, initWindow: initWindow, meta: meta, timeout: timeout)
+    let stream = try await mux.openStream(target: target, initWindow: initWindow, meta: meta, timeout: timeout)
+    guard relayIsCurrent else {
+      close()
+      throw HostRequestError(code: "host_offline", message: "The host connection changed.")
+    }
+    return stream
   }
 
   /// Closes the Data Lane, cancelling all streams and tearing down the underlying transport.
@@ -374,6 +403,7 @@ public final class ClientDataLane: Sendable {
     p2pFeature: Bool, rd: RDViewerBinding? = nil, computerLive: Bool = false,
     welcomeTimeout: Duration = DataLaneConstants.welcomeTimeout, clock: RemoteDesktopWatchdogClock = .continuous,
     idleTimeout: Duration = DataLaneConstants.idleTimeout, keepalive: Keepalive = .standard,
+    permitsRelay: (@Sendable () -> Bool)? = nil,
     onEnded: (@Sendable () -> Void)? = nil
   ) async throws -> ClientDataLane {
     try await open(
@@ -385,6 +415,7 @@ public final class ClientDataLane: Sendable {
         pattern: .ik, role: .initiator(remoteStaticKey: hostKey), staticKey: deviceKey)
       try transport.send(try handshake.writeMessage())
       _ = try handshake.readMessage(try await transport.receive())
+      guard permitsRelay?() != false else { throw TransportError.closed }
       return try handshake.split()
     }
   }
@@ -535,27 +566,19 @@ public final class ClientDataLane: Sendable {
         : timeout
 
       do {
-        let (transport, routeKind) = try await dialNonOfficialTransport(
+        let path = try await dialNonOfficialTransport(
           addresses: ctx.addresses,
           connect: ctx.connect,
           ownRelays: canTryOwnRelay ? permittedRelays.filter { !$0.sendsToken } : [],
           hostRelayId: hostRelayId,
-          relayOpen: ctx.relay?.open,
+          relay: ctx.relay,
           timeout: directProbeTimeout
         )
-        guard routeKind.satisfies(policy) else {
-          transport.close()
+        guard path.routeKind.satisfies(policy) else {
+          path.transport.close()
           throw officialRelayRestrictedError(p2pReason: .unsupported)
         }
-        return try await handshake(
-          transport: transport,
-          hostKey: hostKey,
-          deviceKey: key,
-          client: ctx.client,
-          routeKind: routeKind,
-          p2pFeature: ctx.hasLocalPeers,
-          onEnded: onEnded
-        )
+        return try await path.open(via: remote, context: ctx, key: key, onEnded: onEnded)
       } catch is CancellationError {
         throw CancellationError()
       } catch let error as HostRequestError
@@ -579,7 +602,7 @@ public final class ClientDataLane: Sendable {
 
     if !permittedRelays.isEmpty, let hostRelayId, let access = ctx.relay {
       onStage?(.dialingRelay)
-      let (transport, routeKind) = try await dialPermittedRelays(
+      let path = try await dialPermittedRelays(
         relays: permittedRelays,
         hostRelayId: hostRelayId,
         mode: ctx.rdRelayMode,
@@ -587,19 +610,7 @@ public final class ClientDataLane: Sendable {
         policy: policy,
         timeout: timeout
       )
-      guard routeKind.satisfies(policy) else {
-        transport.close()
-        throw officialRelayRestrictedError(p2pReason: .unsupported)
-      }
-      return try await handshake(
-        transport: transport,
-        hostKey: hostKey,
-        deviceKey: key,
-        client: ctx.client,
-        routeKind: routeKind,
-        p2pFeature: ctx.hasLocalPeers,
-        onEnded: onEnded
-      )
+      return try await path.open(via: remote, context: ctx, key: key, onEnded: onEnded)
     }
 
     throw HostRequestError(code: "host_offline", message: "The host is unreachable.")
@@ -637,6 +648,45 @@ public final class ClientDataLane: Sendable {
     }
   }
 
+  private struct DialOutcome: Sendable {
+    let transport: any Transport
+    let routeKind: DataLaneRouteKind
+    var ownRelayOrigin: String?
+
+    func open(
+      via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, key: NoiseKeyPair,
+      computerLive: Bool = false, keepalive: Keepalive = .standard, onEnded: (@Sendable () -> Void)?
+    ) async throws -> ClientDataLane {
+      let owner = context.client.account
+      let permits: (@Sendable () -> Bool)?
+      if routeKind == .ownRelay, let access = context.relay, access.recheckOwnRelay != nil {
+        guard let origin = ownRelayOrigin, let relay = transport as? RelayTransport,
+          await remote.keepRelayLane(relay, origin: origin, owner: owner)
+        else {
+          transport.close()
+          throw TransportError.closed
+        }
+        permits = {
+          !relay.withdrawn && (access.account == nil || access.account?() == owner) && !access.barsOwnRelay(at: origin)
+        }
+      } else {
+        permits = nil
+      }
+      let lane = try await performHandshake(
+        transport: transport, hostKey: context.host.publicKey, deviceKey: key, client: context.client,
+        routeKind: routeKind, p2pFeature: context.hasLocalPeers, computerLive: computerLive, keepalive: keepalive,
+        permitsRelay: permits, onEnded: onEnded)
+      if let permits, let origin = ownRelayOrigin, let relay = transport as? RelayTransport {
+        lane.state.withLock { $0.permitsRelay = permits }
+        guard await remote.keepRelayLane(relay, origin: origin, owner: owner, lane: lane) else {
+          lane.close()
+          throw TransportError.closed
+        }
+      }
+      return lane
+    }
+  }
+
   /// Dials permitted Data Lane relays (self-hosted own relays and/or paid Official Pro relays) in
   /// effective chain order. Never sends an account token to any self-hosted relay and fail-closes
   /// if any endpoint violates `policy`.
@@ -648,7 +698,7 @@ public final class ClientDataLane: Sendable {
     policy: DataLaneRelayPolicy,
     timeout: Duration,
     onAnswer: (RelayDialResult) -> Void = { _ in }
-  ) async throws -> (any Transport, DataLaneRouteKind) {
+  ) async throws -> DialOutcome {
     let normalizedMain = Relay.origin(of: access.main) ?? access.main
     let (result, _, _) = try await access.dial(
       id: hostRelayId, timeout: timeout, stagger: access.stagger, plan: { (relays, mode) })
@@ -671,7 +721,8 @@ public final class ClientDataLane: Sendable {
       socket.close()
       throw officialRelayRestrictedError(p2pReason: .unsupported)
     }
-    return (RelayTransport(socket), routeKind)
+    return DialOutcome(
+      transport: RelayTransport(socket), routeKind: routeKind, ownRelayOrigin: routeKind == .ownRelay ? origin : nil)
   }
 
   /// Builds the canonical fail-closed relay restriction error with optional NAT diagnostics.
@@ -778,13 +829,9 @@ public final class ClientDataLane: Sendable {
     ownRelay: RelayEndpoint? = nil,
     ownRelays: [RelayEndpoint] = [],
     hostRelayId: String?,
-    relayOpen: (@Sendable (URL, _ pin: String?) throws -> any RelaySocket)?,
+    relay: RemoteChannel.RelayAccess?,
     timeout: Duration
-  ) async throws -> (any Transport, DataLaneRouteKind) {
-    struct DialOutcome: Sendable {
-      let transport: any Transport
-      let routeKind: DataLaneRouteKind
-    }
+  ) async throws -> DialOutcome {
     enum Event: Sendable {
       case connected(DialOutcome)
       case directFailed
@@ -794,7 +841,7 @@ public final class ClientDataLane: Sendable {
 
     let safeOwns = (ownRelays.isEmpty ? ownRelay.map { [$0] } ?? [] : ownRelays).filter { !$0.sendsToken }
     let directCount = addresses.count
-    let hasOwnRelay = !safeOwns.isEmpty && hostRelayId != nil && relayOpen != nil
+    let hasOwnRelay = !safeOwns.isEmpty && hostRelayId != nil && relay != nil
     let headStart: Duration = (directCount > 0 && hasOwnRelay) ? DataLaneConstants.directHeadStart : .zero
     let (directFailedStream, directFailedContinuation) = AsyncStream.makeStream(of: Void.self)
     let remainingDirect = DirectFailureCounter(directCount)
@@ -821,21 +868,18 @@ public final class ClientDataLane: Sendable {
         }
       }
 
-      if hasOwnRelay, let hostRelayId, let relayOpen {
+      if hasOwnRelay, let hostRelayId, let relay {
         group.addTask {
           if headStart > .zero {
             await Self.waitHeadStart(headStart, until: directFailedStream)
           }
           guard !Task.isCancelled else { return .ownRelayFailed }
-          let result = try? await Relay.dial(
-            relays: safeOwns,
-            id: hostRelayId,
-            token: { nil },
-            timeout: timeout,
-            open: relayOpen
-          )
-          if case .joined(let socket, _) = result {
-            return .connected(DialOutcome(transport: RelayTransport(socket), routeKind: .ownRelay))
+          // Keep the same race and token-free endpoints, including the policy check after opening.
+          let dial = try? await relay.dial(
+            id: hostRelayId, timeout: timeout, stagger: Relay.stagger, plan: { (safeOwns, .auto) })
+          if case .joined(let socket, let origin)? = dial?.result {
+            return .connected(
+              DialOutcome(transport: RelayTransport(socket), routeKind: .ownRelay, ownRelayOrigin: origin))
           }
           return .ownRelayFailed
         }
@@ -854,7 +898,7 @@ public final class ClientDataLane: Sendable {
           while let late = try? await group.next() {
             if case .connected(let extra) = late { extra.transport.close() }
           }
-          return (winner.transport, winner.routeKind)
+          return winner
         case .directFailed, .ownRelayFailed:
           pendingAttempts -= 1
           if pendingAttempts <= 0 {
@@ -971,8 +1015,8 @@ public final class ClientDataLane: Sendable {
   private func handleActiveCountChange(_ count: Int) {
     guard !isClosed else { return }
     if let hook = state.withLock({ $0.onActiveCountChangeForTesting }) {
-      hook(count) { [self] in
-        self.applyActiveCountChange()
+      hook(count) { [weak self] in
+        self?.applyActiveCountChange()
       }
     } else {
       applyActiveCountChange()
@@ -1034,18 +1078,21 @@ public final class ClientDataLane: Sendable {
   private func end() {
     let teardown = state.withLock {
       state -> (
-        reason: ClosingReason?, idle: Task<Void, Never>?, keepalive: Task<Void, Never>?, read: Task<Void, Never>?
+        reason: ClosingReason?, idle: Task<Void, Never>?, keepalive: Task<Void, Never>?, read: Task<Void, Never>?,
+        onEnded: (@Sendable () -> Void)?
       )? in
       guard !state.closed else { return nil }
       state.closed = true
-      let info = (state.closingReason, state.idleTimer, state.keepaliveTask, state.readTask)
+      let info = (state.closingReason, state.idleTimer, state.keepaliveTask, state.readTask, state.onEnded)
       state.idleTimer = nil
       state.keepaliveTask = nil
       state.readTask = nil
+      state.onEnded = nil
       state.onActiveCountChangeForTesting = nil
       return info
     }
     guard let teardown else { return }
+    selfBox.value = nil
     teardown.idle?.cancel()
     teardown.keepalive?.cancel()
     teardown.read?.cancel()
@@ -1054,7 +1101,7 @@ public final class ClientDataLane: Sendable {
     let msg = teardown.reason.map { "Data lane closed by host (\($0.rawValue))" } ?? "Data lane closed"
     mux.close(HostRequestError(code: code, message: msg))
     transport.close()
-    onEnded?()
+    teardown.onEnded?()
   }
 }
 
@@ -1237,13 +1284,11 @@ extension ClientDataLane {
       guard let id = context.host.relay?.id, let access = context.relay else { return nil }
       progress.withLock { $0.failure.relay = .failed }
       do {
-        let (transport, routeKind) = try await dialPermittedRelays(
+        let path = try await dialPermittedRelays(
           relays: relays, hostRelayId: id, mode: context.rdRelayMode, access: access, policy: policy, timeout: timeout,
           onAnswer: { answer in progress.withLock { $0.relay = answer.trace } })
-        return try await performHandshake(
-          transport: transport, hostKey: context.host.publicKey, deviceKey: key, client: context.client,
-          routeKind: routeKind, p2pFeature: context.hasLocalPeers, computerLive: computerLive, keepalive: keepalive,
-          onEnded: onEnded)
+        return try await path.open(
+          via: remote, context: context, key: key, computerLive: computerLive, keepalive: keepalive, onEnded: onEnded)
       } catch let error as HostRequestError where error.endsDial {
         throw error
       } catch {

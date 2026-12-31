@@ -450,10 +450,8 @@ export function SshServersBody() {
     unhide(id)
   }
 
-  const handleDeleteSavedLogin = (id: string): void => {
-    void scope.api.sshVault.deleteCredential(id).catch((err: unknown) => {
-      toast(formatSshDialogError(err))
-    })
+  const handleDeleteSavedLogin = async (id: string): Promise<void> => {
+    await scope.api.sshVault.deleteCredential(id)
   }
 
   const handleRevokeLease = async (lease?: SshAccessLease): Promise<void> => {

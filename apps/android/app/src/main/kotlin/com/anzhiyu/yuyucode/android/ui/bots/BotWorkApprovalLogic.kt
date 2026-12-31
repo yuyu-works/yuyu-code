@@ -149,8 +149,9 @@ internal fun resolveBotWorkApprovalRoute(
     val resolvedMainSid = escalatedSessionId ?: botMainSessionId?.takeIf { it.isNotBlank() }
     val resolvedHomeHostId = botHomeHostId?.takeIf { it.isNotBlank() } ?: workHostId
     // Older hosts can name the forwarded card without naming its chat.
+    // A webhook puts the work permission ID there and asks only in the work session.
     val forwardedLink = request is ThreadRequest.Elicitation && request.elicitation is PendingElicitation.Url &&
-        !job?.escalatedEntryId.isNullOrBlank()
+        job?.source?.kind != BotRequestSourceKind.Webhook && !job?.escalatedEntryId.isNullOrBlank()
     val isCrossHostEscalation = resolvedMainSid != null && (escalatedSessionId != null || forwardedLink) &&
         resolvedHomeHostId != workHostId &&
         botHomeHostOnline

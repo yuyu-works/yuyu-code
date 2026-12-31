@@ -10,7 +10,7 @@ enum RequestBarPlace {
 }
 
 /// What the request bar says: whose requests wait, how many and their names; in the tab bar's row,
-/// the count alone. With nothing waiting it says what agents posted to look at.
+/// the count alone. Non-blocking messages live in Inbox.
 struct RequestBarLabel: View {
   let items: [NeedItem]
   /// Squeezed into the tab bar's row once the tab bar is minimized.
@@ -35,18 +35,11 @@ struct RequestBarLabel: View {
         }
       } else if !teamWaiting.isEmpty {
         Image(icon: .users).font(Typography.icon(17)).foregroundStyle(Palette.ink2)
-      } else {
-        Image(icon: .overview).font(Typography.icon(17)).foregroundStyle(Palette.ink2)
       }
       VStack(alignment: .leading, spacing: 0) {
-        Group {
-          if waitingCount > 0 {
-            Text("\(waitingCount) need you").foregroundStyle(Palette.att)
-          } else {
-            Text("\(posted.count) to look at").foregroundStyle(Palette.ink)
-          }
-        }
-        .font(Typography.scaled(15, .semibold, relativeTo: .subheadline, largest: largest))
+        Text("\(waitingCount) need you")
+          .foregroundStyle(Palette.att)
+          .font(Typography.scaled(15, .semibold, relativeTo: .subheadline, largest: largest))
         // The bar's height is the system's, so the largest text sizes keep the count alone.
         if !inline, !type.isAccessibilitySize {
           second.font(Typography.scaled(12, relativeTo: .caption, largest: largest)).foregroundStyle(Palette.ink3)
@@ -59,7 +52,7 @@ struct RequestBarLabel: View {
       }
     }
     .accessibilityElement(children: .combine)
-    .accessibilityHint(waitingCount == 0 ? Text("Shows what agents posted") : Text("Shows the requests"))
+    .accessibilityHint(Text("Shows the requests"))
   }
 
   /// Up to three of those who ask, each once.
@@ -73,13 +66,8 @@ struct RequestBarLabel: View {
       }.prefix(3))
   }
 
-  private var posted: [ScopedAgentInboxItem] { app.agentInbox.openMessages().filter(\.item.unread) }
-
   private var second: Text {
     let teamWaiting = app.teams.waiting
-    if items.isEmpty && teamWaiting.isEmpty {
-      return Text(verbatim: posted.map(\.item.title).joined(separator: ", "))
-    }
     if items.isEmpty, let first = teamWaiting.first, teamWaiting.count == 1 {
       return Text(verbatim: "\(first.team.title) · \(first.team.task(for: first.device))")
     }
@@ -102,13 +90,24 @@ struct RequestBarLabel: View {
 }
 
 extension AppModel {
-  /// Whether the bar shows: something waits, or agents posted what nobody looked at yet.
+  /// Whether the floating request bar shows: hidden on the Overview/Inbox tab to avoid duplication,
+  /// and shown elsewhere for pending requests and team tasks.
   fileprivate var barShows: Bool {
-    requests.digest(in: self).any || agentInbox.unreadOpenMessagesCount > 0 || !teams.waiting.isEmpty
+    section != .inbox && (requests.digest(in: self).any || !teams.waiting.isEmpty)
+  }
+
+  /// Whether the tab bar's bottom accessory slot is active (Overview/Inbox switcher/batch bar, or RequestBar).
+  fileprivate var bottomAccessoryShows: Bool {
+    section == .inbox || barShows
   }
 
   fileprivate func openBar(_ items: [NeedItem]) {
-    if items.isEmpty { open(.overview) } else { openNeeds() }
+    if !items.isEmpty {
+      openNeeds()
+    } else if !teams.waiting.isEmpty {
+      section = .inbox
+      overviewStore.side = .inbox
+    }
   }
 }
 
@@ -139,11 +138,18 @@ private struct RequestBarInset: ViewModifier {
   @Environment(AppModel.self) private var app
 
   func body(content: Content) -> some View {
-    let shown = on && app.barShows
+    let showOverviewBar = on && app.section == .inbox
+    let showRequests = on && app.barShows
     content
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 0) {
-          if shown {
+          if showOverviewBar {
+            OverviewBottomAccessoryButton()
+              .frame(maxWidth: 560)
+              .padding(.horizontal, 12)
+              .padding(.bottom, 8)
+              .frame(maxWidth: .infinity)
+          } else if showRequests {
             RequestBarButton()
               .frame(maxWidth: 560)
               .padding(.horizontal, 8)
@@ -152,13 +158,14 @@ private struct RequestBarInset: ViewModifier {
               .transition(.move(edge: .bottom).combined(with: .opacity))
           }
         }
-        .animation(.snappy, value: shown)
+        .animation(.snappy, value: showRequests)
       }
       .ignoresSafeArea(.keyboard, edges: .bottom)
   }
 }
 
-/// The request bar in the tab bar's accessory, on every tab root while something waits.
+/// The request bar (or Overview/Inbox switch & batch toolbar on the Overview tab) in the tab bar's
+/// accessory on iOS 26.1+.
 private struct RequestBarAccessory: ViewModifier {
   let on: Bool
   @Environment(AppModel.self) private var app
@@ -166,9 +173,9 @@ private struct RequestBarAccessory: ViewModifier {
   func body(content: Content) -> some View {
     if #available(iOS 26.1, *) {
       // Because `NavigationStack` wraps `TabView`, pushed screens already cover the tab bar and
-      // its accessory. Keeping the accessory enabled while requests wait lets it slide back with
-      // the Tab Dock from frame 0 during interactive swipe-back instead of snapping in on release.
-      let shown = on && app.barShows
+      // its accessory. Keeping the accessory enabled lets it slide back with the Tab Dock from
+      // frame 0 during interactive swipe-back instead of snapping in on release.
+      let shown = on && app.bottomAccessoryShows
       content.tabViewBottomAccessory(isEnabled: shown) { AccessoryRequestBar() }
     } else {
       content
@@ -176,25 +183,30 @@ private struct RequestBarAccessory: ViewModifier {
   }
 }
 
-/// The accessory's content: the bar on the system's glass, small once the tab bar is minimized.
+/// The accessory's content: Overview/Inbox switch (or Edit Mode batch bar) on the Overview tab,
+/// or the floating request bar on other tabs.
 @available(iOS 26.0, *)
 private struct AccessoryRequestBar: View {
   @Environment(AppModel.self) private var app
   @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
   var body: some View {
-    let items = app.requests.standing(in: app)
     let inline = placement == .inline
-    Button {
-      app.openBar(items)
-    } label: {
-      // The system keeps the accessory 48 points high, which holds two lines up to this size.
-      RequestBarLabel(items: items, inline: inline, largest: 1.15)
-        .padding(.horizontal, inline ? 10 : 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+    if app.section == .inbox {
+      OverviewBottomAccessory(inline: inline)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      let items = app.requests.standing(in: app)
+      Button {
+        app.openBar(items)
+      } label: {
+        RequestBarLabel(items: items, inline: inline, largest: 1.15)
+          .padding(.horizontal, inline ? 10 : 14)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
     }
-    .buttonStyle(.plain)
   }
 }
 

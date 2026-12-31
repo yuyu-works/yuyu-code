@@ -19,6 +19,7 @@ import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, type MarketServer } from '@shared/ma
 import type { Platform } from '@shared/platform'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { ArtifactService, type AgentProcess, type ArtifactServiceDeps } from '../artifacts/service'
+import { McpCheckTracker } from '../host/mcp-checks'
 import { createPublicFetch } from '../marketplace/mcp-fetch'
 import { serverHeaders } from '../marketplace/servers'
 import { publicLookup } from '../plugin-runtime/network'
@@ -2164,5 +2165,181 @@ describe('startFailed, started and listed router callbacks', () => {
       await expect(pending).rejects.toThrow()
       expect(aborts).toEqual([])
     }
+  })
+
+  it('reports [] from knownTools after handshake without tools capability and recovers without tools/list (#2414)', async () => {
+    const resourcesOnly: MarketServer = {
+      ...echo,
+      id: 'manual:resources-only',
+      name: 'resources-only',
+      spec: { type: 'stdio', command: 'resources-only-mcp', args: [], env: [] },
+    }
+    const withTools: MarketServer = {
+      ...echo,
+      id: 'manual:with-tools',
+      name: 'with-tools',
+      spec: { type: 'stdio', command: 'with-tools-mcp', args: [], env: [] },
+    }
+    const brokenInit: MarketServer = {
+      ...echo,
+      id: 'manual:broken-init',
+      name: 'broken-init',
+      spec: { type: 'stdio', command: 'broken-init-mcp', args: [], env: [] },
+    }
+
+    const resourcesScript = `
+const readline = require('node:readline')
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: message.id, result: {
+      protocolVersion: message.params.protocolVersion,
+      capabilities: { resources: {} },
+      serverInfo: { name: 'resources-only', version: '1.0.0' },
+    } })
+  } else {
+    send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'method not found' } })
+  }
+})
+`
+    const brokenScript = `
+const readline = require('node:readline')
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'handshake failed' } })
+})
+`
+
+    const servers = [resourcesOnly, withTools, brokenInit]
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-toolless-'))
+    closers.push(() => rm(dir, { recursive: true, force: true }))
+    const resourcesPath = path.join(dir, 'resources.cjs')
+    const toolsPath = path.join(dir, 'tools.cjs')
+    const brokenPath = path.join(dir, 'broken.cjs')
+    await Promise.all([
+      writeFile(resourcesPath, resourcesScript),
+      writeFile(toolsPath, COMMAND_SERVER),
+      writeFile(brokenPath, brokenScript),
+    ])
+
+    const trackerRef: { current?: McpCheckTracker } = {}
+    let heldServerIds = new Set<string>()
+    const router = new McpRouter({
+      servers: () => servers,
+      command: (server) => ({
+        command: process.execPath,
+        args: [
+          server.id === resourcesOnly.id
+            ? resourcesPath
+            : server.id === brokenInit.id
+              ? brokenPath
+              : toolsPath,
+        ],
+        env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
+      }),
+      headers: () => ({}),
+      signsIn: () => false,
+      token: async () => null,
+      refused: async () => null,
+      answers: new Answers(null),
+      started: ({ serverId, startMs }) => trackerRef.current?.started(serverId, startMs),
+      appVersion: '0.0.0',
+      home: dir,
+      log: () => {},
+      processes: { platform: process.platform as Platform },
+    })
+    closers.push(() => router.close())
+
+    const tracker = new McpCheckTracker({
+      servers: () => servers,
+      heldCheck: () => null,
+      hasHeldKeys: (serverId) => heldServerIds.has(serverId),
+      sessionFolder: () => null,
+      routerState: (server) => router.state(server),
+      knownTools: (server) => router.knownTools(server),
+      check: async () => ({ state: 'error', reason: 'cannot-connect' }),
+      changed: () => {},
+    })
+    trackerRef.current = tracker
+
+    // Before handshake: all servers report unknown (null).
+    expect(router.knownTools(resourcesOnly)).toBeNull()
+    expect(router.knownTools(withTools)).toBeNull()
+    expect(router.knownTools(brokenInit)).toBeNull()
+
+    // Failed handshake leaves knownTools null.
+    await expect(
+      router.client(brokenInit, {
+        key: 'c-broken',
+        sessionId: 's-broken',
+        folder: dir,
+        servers: new Set([brokenInit.id]),
+      }),
+    ).rejects.toThrow(/handshake failed/)
+    expect(router.knownTools(brokenInit)).toBeNull()
+
+    // Seed prior cannot-connect errors on both servers before connecting without tools/list.
+    tracker.set(resourcesOnly.id, { state: 'error', reason: 'cannot-connect' })
+    tracker.set(withTools.id, { state: 'error', reason: 'cannot-connect' })
+
+    // Server declaring only resources recovers to connected (0 tools) right after initialize.
+    await router.client(resourcesOnly, {
+      key: 'c-res',
+      sessionId: 's-res',
+      folder: dir,
+      servers: new Set([resourcesOnly.id]),
+    })
+    expect(router.knownTools(resourcesOnly)).toEqual([])
+    await Promise.resolve()
+    expect(tracker.last(resourcesOnly.id)).toEqual({
+      state: 'connected',
+      tools: 0,
+      startMs: expect.any(Number),
+      initializeMs: 0,
+      toolsMs: 0,
+    })
+
+    // Needs-sign-in and held-keys states are never turned into connected even when knownTools is [].
+    tracker.set(resourcesOnly.id, { state: 'needs-sign-in' })
+    tracker.started(resourcesOnly.id, 10)
+    await Promise.resolve()
+    expect(tracker.last(resourcesOnly.id)).toEqual({ state: 'needs-sign-in' })
+
+    heldServerIds = new Set([resourcesOnly.id])
+    tracker.set(resourcesOnly.id, { state: 'error', reason: 'cannot-connect' })
+    tracker.started(resourcesOnly.id, 10)
+    await Promise.resolve()
+    expect(tracker.last(resourcesOnly.id)).toEqual({ state: 'error', reason: 'cannot-connect' })
+
+    heldServerIds = new Set()
+    tracker.set(resourcesOnly.id, {
+      state: 'error',
+      reason: 'missing-variable',
+      detail: 'TOKEN',
+      held: true,
+    })
+    tracker.started(resourcesOnly.id, 10)
+    await Promise.resolve()
+    expect(tracker.last(resourcesOnly.id)).toEqual({
+      state: 'error',
+      reason: 'missing-variable',
+      detail: 'TOKEN',
+      held: true,
+    })
+
+    // Control: server declaring capabilities.tools without tools/list still reports null and waits.
+    await router.client(withTools, {
+      key: 'c-tools',
+      sessionId: 's-tools',
+      folder: dir,
+      servers: new Set([withTools.id]),
+    })
+    expect(router.knownTools(withTools)).toBeNull()
+    await Promise.resolve()
+    expect(tracker.last(withTools.id)).toEqual({ state: 'error', reason: 'cannot-connect' })
   })
 })

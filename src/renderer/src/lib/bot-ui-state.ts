@@ -1,6 +1,7 @@
 // Pure and store-level helpers shared by Bot creation, Bot settings, AgentModelPicker, and
 // BotWorkBar so core state transitions stay testable without DOM/platform imports.
 
+import { DEFAULT_MODEL_LINE, type ModelLine } from '@shared/model-line'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { formatModelChoiceLabel, type ModelChoiceOptions } from '@shared/model-choice-label'
 import type { SessionSummary } from '@shared/agent-host'
@@ -11,6 +12,7 @@ import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
+import { namedModelLine, providerModelOrigin } from '@renderer/features/agents/model-origins'
 import {
   defaultUses,
   nameParts,
@@ -72,11 +74,12 @@ export function resolveExampleIdentity(
   return { name, handle, avatar }
 }
 
-/** What a Bot's main chat runs: the agent, its model and effort, null for the agent's own. */
+/** What a Bot's main chat runs: the agent, its model, effort and optional speed tier, null for the agent's own. */
 export interface BotAgentChoice {
   agentId: AgentId
   model: string | null
   effort: string | null
+  serviceTier?: string | null
 }
 
 const isModelOption = (o: ConfigOption): o is SelectOption => o.category === 'model' && isSelect(o)
@@ -171,8 +174,19 @@ export function formatBotModelDisplay(
   model: string | null | undefined,
   providers: readonly ModelProvider[] = [],
   options?: ModelChoiceOptions | null,
+  line: ModelLine = DEFAULT_MODEL_LINE,
 ): string | null {
-  return formatModelChoiceLabel({ model, providers, options })
+  const raw = model?.trim()
+  if (!raw) return null
+  const decoded = decodeProviderModelChoice(raw)
+  if (!decoded) return formatModelChoiceLabel({ model, providers, options })
+  const provider = providers.find((p) => p.id === decoded.providerId)
+  const entry = provider?.models.find((m) => m.id === decoded.modelId)
+  const modelName = resolveProviderModelName(decoded.modelId, entry?.name)
+  return namedModelLine(line, {
+    origin: providerModelOrigin(providers, decoded),
+    name: modelName,
+  })
 }
 
 export interface PickerHostHydrationDeps {

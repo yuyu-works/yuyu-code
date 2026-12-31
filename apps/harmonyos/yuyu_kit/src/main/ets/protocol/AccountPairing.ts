@@ -15,7 +15,7 @@ import type { DiscoveryPairGroup, DiscoveryTranscript, GroupTranscriptInput } fr
 import { DISCOVER_PROLOGUE, groupCodeOf, pairCode, pairCommit } from './Discovery';
 import { isOwnRelayDiscoveredHost } from './AccountDevices';
 import type { AccountHost, AccountHostRelay } from './AccountDevices';
-import { HostClosedError, dialRelays, RelayDialCancelledError, waitForRelayToken } from './RelayDial';
+import { HostClosedError, dialRelays, RelayDialCancelledError, RelayDialCredentials, waitForRelayToken } from './RelayDial';
 import type { RelayAttempt, RelayCredentialCheck, RelayEndpoint } from './RelayDial';
 import { parseHostWelcome } from './HostConnection';
 import { isRelayHostId, parseHttpOrigin, RELAY_STAGGER_MS, RELAY_URL, trustedRelay } from './Relay';
@@ -23,6 +23,8 @@ import { isValidPin, pinnedTarget } from './RelayPin';
 import type { PairedHost } from './HostConnection';
 import type { HelloMessage, OwnRelayEndpoint } from './ProtocolTypes';
 import { CancelController } from '../transport/Transport';
+import { dialOwnRelay } from '../transport/OwnRelayAccess';
+import type { OwnRelayAccess } from '../transport/OwnRelayAccess';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 import { isForbiddenOwnRelayHost } from '../yuyu/YuyuBrand';
 
@@ -179,6 +181,7 @@ export class AccountPairing {
     }
     const transport = opened.transport;
     this.transport = transport;
+    if (transport.relayCurrent?.() === false) return this.fail('unreachable');
     const reader = new PairingFrameReader(transport);
     try {
       const remoteKey = decodeBase64Url(this.host.publicKey);
@@ -274,6 +277,7 @@ export class AccountPairing {
       if (this.done) {
         return;
       }
+      if (transport.relayCurrent?.() === false) return this.fail('unreachable');
       this.code = code;
       const transcript: DiscoveryTranscript = {
         hash: encodeBase64Url(hash), hostNonce: encodeBase64Url(hostNonce), deviceNonce: encodeBase64Url(nonce),
@@ -293,7 +297,9 @@ export class AccountPairing {
           continue;
         }
         if (value?.['type'] !== 'welcome') continue;
-        if (!this.matched || this.lastClosing !== null) return this.fail('confirmation_incomplete');
+        if (!this.matched || this.lastClosing !== null || transport.relayCurrent?.() === false) {
+          return this.fail('confirmation_incomplete');
+        }
         let endpoint: PairedHost;
         if (isOwnRelayDiscoveredHost(this.host)) {
           let ownPin: string | undefined = undefined;
@@ -369,6 +375,7 @@ export class AccountPairing {
     if (this.code === null || this.matched || this.channel === null) {
       return;
     }
+    if (this.transport?.relayCurrent?.() === false) return this.fail('unreachable');
     this.matched = true;
     try {
       await this.channel.send({ kind: 'json', value: { type: 'pair-confirm' } });
@@ -496,6 +503,7 @@ class PairingFrameReader {
 }
 
 export interface DialOwnRelayHostOptions {
+  ownRelayAccess?: OwnRelayAccess;
   timeout?: number;
   stagger?: number;
   signal?: CancelSignal;
@@ -571,7 +579,7 @@ export async function dialOwnRelayHost(
     staggerMs: stagger,
     signal: options.signal,
     open: (endpoint: RelayEndpoint, signal: CancelSignal): Promise<FrameTransport> =>
-      dialer.dialRelay(endpoint.origin, host.relayId, null, undefined, endpoint.pin ?? undefined, {
+      dialOwnRelay(options.ownRelayAccess, dialer, endpoint.origin, host.relayId, undefined, endpoint.pin ?? undefined, {
         timeoutMs: timeout,
         signal,
       }),
@@ -636,22 +644,27 @@ export async function dialAccountHost(
     return value;
   };
   const token = await credential('');
+  let rejectedToken = token;
   const attempt = async (usedToken: string): Promise<{ transport: FrameTransport; origin: string }> => {
-    const check = options.relayCredentialCheck?.(usedToken);
+    const grants = new RelayDialCredentials(usedToken, options.relayCredentialCheck?.(usedToken));
     const result = await dialRelays({
       endpoints,
       timeoutMs: remaining(),
       staggerMs: stagger,
       signal: options.signal,
-      credentialRefused: check?.refused,
+      credentialRefused: (target: RelayEndpoint): void => {
+        grants.refuse(target);
+        rejectedToken = grants.rejected ?? usedToken;
+      },
       open: (endpoint: RelayEndpoint, signal: CancelSignal): Promise<FrameTransport> => {
-        const canSend = (): boolean => check?.canSend(endpoint.origin) !== false &&
+        const canSend = (): boolean => grants.value(endpoint) !== null &&
           (!endpoint.pin || !options.getRelayPin || options.getRelayPin(endpoint.origin) === endpoint.pin);
         if (!canSend()) throw new RelayDialCancelledError();
         return dialer.dialRelay(endpoint.origin, host.relayId, usedToken, undefined, undefined, {
           timeoutMs: remaining(),
           signal,
           canSend,
+          credential: (): string | null => grants.value(endpoint),
           officialPin: endpoint.pin ?? undefined,
         });
       },
@@ -682,8 +695,8 @@ export async function dialAccountHost(
     firstFailure = error.failure;
   }
   // Every relay refused the token (4401 unauthorized or 4403 forbidden): one retry with a fresh one.
-  const fresh = await credential(token);
-  if (fresh === token) {
+  const fresh = await credential(rejectedToken);
+  if (fresh === rejectedToken) {
     throw new AccountPairingUnreached(firstFailure);
   }
   return attempt(fresh);

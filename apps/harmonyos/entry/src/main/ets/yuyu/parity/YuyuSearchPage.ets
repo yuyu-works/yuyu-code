@@ -647,7 +647,7 @@ export struct YuyuSearchPage {
         });
       }
     }
-    .id('search-stage').width('100%').height('100%')
+    .id('search-stage').width('100%').height('100%').backgroundColor(this.palette.desk)
     .onSizeChange((): void => { this.recentMenuOpen = false; });
   }
 

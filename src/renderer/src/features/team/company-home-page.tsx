@@ -61,7 +61,7 @@ import {
   TeamPageLayout,
 } from './team-parts'
 import { companySignInProblem } from './server-sign-in'
-import { SignInEndsSoon } from './team-connection'
+import { SignInEndsSoon, TeamUpdateNotice } from './team-connection'
 import { isKeptSignIn, teamStatusText } from './team-status-format'
 import { openServer, openTeam } from './team-landing'
 import { teamSwitcherStatusKind } from './team-ui-model'
@@ -235,7 +235,11 @@ export default function CompanyHomePage() {
       if (!result.ok) {
         // A check holds for ten minutes. Do it again, so that trying again can work.
         if (result.code === 'not-probed') setCertProbe(await api.probe(instance.origin))
-        setCertError(t('teamInstances.addServer.errTrustFailed'))
+        setCertError(
+          result.code === 'cleanup-pending'
+            ? t('teamInstances.info.cleanupPending')
+            : t('teamInstances.addServer.errTrustFailed'),
+        )
         return
       }
       applyInstancesSnapshot(result.snapshot)
@@ -850,7 +854,12 @@ export default function CompanyHomePage() {
       tone="ok"
       fadeKey={`${instance.id}-home-${switchEpoch}`}
     >
-      {serverTeams.length > 0 ? (
+      {teamList === 'update-required' ? (
+        <>
+          <TeamUpdateNotice />
+          {savedTeams}
+        </>
+      ) : serverTeams.length > 0 ? (
         <TeamCard>
           <TeamRows teams={serverTeams} />
           <div className="k-row">

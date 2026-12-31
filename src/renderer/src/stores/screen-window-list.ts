@@ -5,19 +5,29 @@ import type { ScreenWindowState } from '@shared/screen-window'
 import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
 
 interface ScreenWindowsStore {
+  pruneWindows?: (kept: ReadonlySet<string>) => void
+  cancelMove?: (hostId: string) => void
   windows: readonly ScreenWindowState[]
   /** The screens coming back to the main window, by computer, and how it connects to them. */
   returning: Readonly<Record<string, RemoteDesktopAttachOptions>>
+  /** Computers currently opening into a window of their own from the hub card. */
+  opening: Readonly<Record<string, boolean>>
 }
 
 export const useScreenWindowsStore = create<ScreenWindowsStore>()(() => ({
   windows: [],
   returning: {},
+  opening: {},
 }))
 
 /** The window that shows the computer's screen, or null. */
 export function useScreenWindow(hostId: string | null): ScreenWindowState | null {
   return useScreenWindowsStore((s) => s.windows.find((w) => w.hostId === hostId) ?? null)
+}
+
+/** Whether a computer is currently being connected and handed over into its own window. */
+export function useScreenWindowOpening(hostId: string | null): boolean {
+  return useScreenWindowsStore((s) => (hostId === null ? false : s.opening[hostId] === true))
 }
 
 /** How many windows of their own are connected to a computer. */

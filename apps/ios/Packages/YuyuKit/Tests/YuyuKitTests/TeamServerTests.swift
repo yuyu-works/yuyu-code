@@ -47,7 +47,7 @@ private func failure(_ ask: () async throws(TeamServerError) -> some Any) async 
 }
 
 struct TeamServerTests {
-  @Test(arguments: [403, 404, 500, 502, 503])
+  @Test(arguments: [403, 404, 426, 500, 502, 503])
   func anAnswerWithoutTheServersOwnCodeSaysNothing(_ status: Int) async {
     for page in ["", "<html>Sign in</html>", #"{"message":"Not Found"}"#, #"{"error":"Not Found"}"#, "[]"] {
       let server = TestWire(.json(status, page)).server()
@@ -60,6 +60,22 @@ struct TeamServerTests {
       let server = TestWire(.json(200, page)).server()
       #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .unreached)
     }
+  }
+
+  @Test func theUpdateNoticeNeedsBothTheStatusAndTheCode() async throws {
+    for (status, code) in [(426, "unavailable"), (409, "client_upgrade_required")] {
+      let wire = TestWire(.json(status, #"{"error":"\#(code)"}"#), .json(200, #"{"teams":[]}"#))
+      let server = wire.server()
+      let error = await failure { () async throws(TeamServerError) in try await server.teams() }
+      #expect(error == .refused(TeamRefusal(status: status, code: code)))
+      #expect(try await server.teams().isEmpty)
+    }
+    let wire = TestWire(.json(426, #"{"error":"client_upgrade_required"}"#))
+    let listing = await wire.server().hostedListing()
+    #expect(listing.requiresUpdate && listing.allowed == nil)
+    let server = wire.server().withHostedListing(listing)
+    #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .updateRequired)
+    #expect(wire.asked.count == 1)
   }
 
   @Test func theServerMayWriteAnEmptyListAsNull() async throws {
@@ -105,6 +121,99 @@ struct TeamServerTests {
     let server = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "30"])).server()
     let error = await failure { () async throws(TeamServerError) in try await server.teams() }
     #expect(error == .refused(TeamRefusal(status: 429, code: "rate_limited", retryAfter: 30)))
+  }
+
+  @Test func onlyTheSameTeamAndOperationWaitAcrossRefreshes() async throws {
+    let world = TeamWorld()
+    let wire = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "60"]), .json(200, "{}"))
+    let window = TeamRequestWindow()
+    var server = wire.server()
+    server.budget = TeamRequestBudget(window: window, time: world.time, owner: nil)
+    let sync = server.forOneSync()
+    let path = "/api/v1/teams/\(team)"
+    let ask = "\(path)/devices/requests"
+    _ = try? await sync.post(ask, [:], as: JSONValue.self)
+    // Checking pending devices, leaving, delivering keys and asking in another team remain independent.
+    _ = try await sync.get(ask, as: JSONValue.self)
+    let preview = UUID()
+    sync.budget.leaveScope.begin(preview)
+    let _: JSONValue = try await sync.send("POST", "\(path)/leave/preview", teamLeave: .preview(preview))
+    _ = try await sync.post("\(path)/projects/\(TeamWorld.id(10))/envelopes", [:], as: JSONValue.self)
+    _ = try await sync.post("/api/v1/teams/\(TeamWorld.id(3))/devices/requests", [:], as: JSONValue.self)
+    #expect(wire.asked.count == 5)
+    world.pass(59)
+    _ = try? await server.forOneSync().post(ask, [:], as: JSONValue.self)
+    server.budget = TeamRequestBudget(window: window, time: world.time, owner: nil)
+    _ = try? await server.post(ask, [:], as: JSONValue.self)
+    #expect(wire.asked.count == 5)
+    // Another server or account has a separate window.
+    var other = wire.server()
+    other.budget = TeamRequestBudget(window: TeamRequestWindow(), time: world.time, owner: nil)
+    _ = try await other.post(ask, [:], as: JSONValue.self)
+    world.pass(1)
+    _ = try await server.post(ask, [:], as: JSONValue.self)
+    #expect(wire.asked.count == 7)
+  }
+
+  @Test func aRateLimitDuringAccessRenewalPreventsReplayingTheRequest() async {
+    let wire = TestWire(
+      .json(401, #"{"error":"invalid_token"}"#),
+      .json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "60"]),
+      .json(200, #"{"members":[]}"#))
+    let budget = TeamRequestBudget(window: TeamRequestWindow(), time: SessionTime(), owner: nil)
+    var server = wire.server { refused in
+      guard refused != nil else { return .token("a1") }
+      var other = wire.server()
+      other.budget = budget
+      _ = try? await other.members(team)
+      return .token("a2")
+    }
+    server.budget = budget
+    _ = try? await server.members(team)
+    #expect(wire.asked.count == 2)
+  }
+
+  @Test(arguments: [true, false])
+  func anEnvelopeLimitIncludesOtherProjectsInThatTeam(_ hasDelay: Bool) async throws {
+    let world = TeamWorld()
+    let body = hasDelay ? #"{"error":"rate_limited","retryAfter":90}"# : #"{"error":"rate_limited"}"#
+    let wire = TestWire(.json(429, body), .json(200, "{}"))
+    var server = wire.server()
+    server.budget = TeamRequestBudget(window: TeamRequestWindow(), time: world.time, owner: nil)
+    let path = "/api/v1/teams/\(team)/projects"
+    _ = try? await server.post("\(path)/\(TeamWorld.id(10))/envelopes", [:], as: JSONValue.self)
+    world.pass(hasDelay ? 89 : 59)
+    _ = try? await server.post("\(path)/\(TeamWorld.id(11))/envelopes", [:], as: JSONValue.self)
+    #expect(wire.asked.count == 1)
+    world.pass(1)
+    _ = try await server.post("\(path)/\(TeamWorld.id(11))/envelopes", [:], as: JSONValue.self)
+    #expect(wire.asked.count == 2)
+  }
+
+  @Test func aTeamLeaveLimitDoesNotBlockAnotherTeam() async throws {
+    let wire = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "60"]), .json(200, "{}"))
+    let budget = TeamRequestBudget(window: TeamRequestWindow(), time: SessionTime(), owner: nil)
+    var server = wire.server()
+    server.budget = budget
+    let id = UUID()
+    budget.leaveScope.begin(id)
+    let _: JSONValue? = try? await server.send("POST", "/api/v1/teams/\(team)/leave/preview", teamLeave: .preview(id))
+    let next = UUID()
+    budget.leaveScope.begin(next)
+    let _: JSONValue = try await server.send(
+      "POST", "/api/v1/teams/\(TeamWorld.id(3))/leave/preview", teamLeave: .preview(next))
+    #expect(wire.asked.count == 2)
+  }
+
+  @Test func anUnknownTeamDoesNotHoldUpOtherInvitations() async throws {
+    let wire = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "60"]), .json(200, "{}"))
+    var server = wire.server()
+    server.budget = TeamRequestBudget(window: TeamRequestWindow(), time: TeamWorld().time, owner: nil)
+    try? await server.forOneSync().turnDown("one")
+    try? await server.forOneSync().turnDown("one")
+    #expect(wire.asked.count == 1)
+    try await server.forOneSync().turnDown("two")
+    #expect(wire.asked.count == 2)
   }
 
   @Test func accessTheServerDoesNotTakeIsReplacedOnce() async throws {
@@ -160,7 +269,7 @@ struct TeamServerTests {
     let busy = TestWire(.json(429, #"{"error":"rate_limited"}"#), .json(200, #"{"teams":[]}"#))
     let other = busy.server().forOneSync()
     for _ in 0..<2 { _ = await failure { () async throws(TeamServerError) in try await other.teams() } }
-    #expect(busy.asked.count == 1 && other.hasGivenUp)
+    #expect(busy.asked.count == 1 && !other.hasGivenUp)
   }
 
   @Test func theServersSamplesRead() throws {
@@ -232,5 +341,79 @@ struct TeamServerTests {
       #expect(!shown.contains(secret.map(String.init).prefix(4).joined(separator: "\n")))
       #expect(!shown.contains("- \(secret[0])\n"))
     }
+  }
+}
+
+@MainActor
+struct HostedTeamGateTests {
+  @Test func explicitInvitationSurvivesSignInAndExpiration() {
+    let world = TeamWorld()
+    let sent = world.invite(world.somebody("唐棠"))
+    #expect(HostedTeamGate.acceptsInvite(sent.app))
+    #expect(HostedTeamGate.acceptsInvite(sent.web))
+    #expect(!HostedTeamGate.acceptsInvite(sent.code))
+    #expect(HostedTeamGate.inviteStep(signedIn: false, needsSignIn: false, official: nil) == .signIn)
+    #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: false, official: nil) == .load)
+    #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: true, official: nil) == .signIn)
+    #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: false, official: false) == .unsupported)
+  }
+
+  @Test func foregroundUsesOnlyTheRestOfTheMinute() {
+    let gate = HostedTeamGate()
+    gate.didRead(now: 100)
+    #expect(gate.resumeDelay(hasTeams: true, now: 145) == 15)
+    #expect(gate.resumeDelay(hasTeams: true, now: 160) == 0)
+    #expect(gate.resumeDelay(hasTeams: true, now: 180) == 0)
+    #expect(gate.resumeDelay(hasTeams: false, now: 180) == 600)
+  }
+
+  @Test func noTeamsUntilAllowed() async {
+    let wire = TestWire(.json(404, ""), .json(200, #"{"teams":[]}"#), .nothing, .json(404, ""))
+    let gate = HostedTeamGate()
+    var saved = Set<String>()
+    var opened = 0
+    func ask(_ id: String?, at second: Double, enabled: Bool = true) async {
+      guard gate.begin(id, enabled: enabled, now: second), let id else { return }
+      let answer = await wire.server().hostedListing()
+      if gate.finish(id, answer: answer, cached: saved.contains(id), remember: { allowed in
+        if allowed { saved.insert(id) } else { saved.remove(id) }
+      }) { opened += 1 }
+    }
+    #expect(YuyuBrand.HOSTED_TEAMS && !YuyuBrand.TEAM_INSTANCES)
+    await ask(nil, at: 0)
+    await ask("a", at: 0, enabled: false)
+    #expect(wire.asked.isEmpty)
+    await ask("a", at: 1)
+    await ask("a", at: 1800)
+    #expect(wire.asked.count == 1 && saved.isEmpty && opened == 0)
+    await ask("a", at: 1801)
+    await ask("a", at: 3601)
+    #expect(opened == 2 && saved.contains("a"))
+    await ask("b", at: 3602)
+    #expect(opened == 2 && saved.contains("a"))
+    await ask("a", at: 3603)
+    #expect(saved.isEmpty && wire.asked.count == 5)
+    #expect(wire.asked.allSatisfy { $0.url?.path == "/api/v1/teams" })
+  }
+
+  @Test func firstSyncConsumesTheSameList() async throws {
+    let wire = TestWire(.json(200, #"{"teams":[]}"#))
+    let api = wire.server()
+    let listing = await api.hostedListing()
+    let teams = try await api.withHostedListing(listing).teams()
+    #expect(teams.isEmpty && wire.asked.count == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func theUpdateKeepsTheExistingGrantAndStopsProbes(_ cached: Bool) async {
+    let gate = HostedTeamGate()
+    let wire = TestWire(.json(426, #"{"error":"client_upgrade_required"}"#))
+    #expect(gate.begin("a", enabled: true, now: 0))
+    let answer = await wire.server().hostedListing()
+    var changed = false
+    let allowed = gate.finish("a", answer: answer, cached: cached) { _ in changed = true }
+    #expect(allowed == cached && !changed)
+    #expect(!gate.begin("a", enabled: true, now: 3600))
+    #expect(gate.begin("b", enabled: true, now: 3601))
   }
 }

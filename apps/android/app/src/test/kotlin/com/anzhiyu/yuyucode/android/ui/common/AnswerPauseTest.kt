@@ -160,6 +160,23 @@ class AnswerPauseTest {
     }
 
     @Test
+    fun `inbox turns between queued cards immediately but a changed action under the same key waits`() {
+        val waiting = listOf("a", "b")
+        pause.show(AnswerableItem("a"), waiting, subject = a)
+        time += ANSWER_PAUSE_OPEN_MS
+        pause.show(AnswerableItem("b"), waiting, subject = b)
+        assertFalse(pause.active)
+        val down = pause.press()
+        pause.show(AnswerableItem("b"), waiting, subject = c)
+        assertTrue(pause.active)
+        time += ANSWER_PAUSE_OPEN_MS
+        lift(down, c)
+        assertEquals(0, sent)
+        pause.show(AnswerableItem("b"), waiting, subject = c)
+        assertFalse(pause.active)
+    }
+
+    @Test
     fun `turning to another item while the page is still opening does not cancel the open pause`() {
         show(a, a, b)
         assertTrue(pause.active)

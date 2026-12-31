@@ -9,6 +9,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../main/ets/index.ts';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { usageLimitsDurationName, usageLimitsResetTime } from '../../../entry/src/main/ets/state/UsageLimitsFormat.ts';
 import { SessionCardFeed } from '../../../entry/src/main/ets/form/SessionCardFeed.ts';
 import { launch } from '../../../entry/src/test/external-arrival.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
@@ -26,7 +27,7 @@ const rawfile = new URL('../../../entry/src/main/resources/rawfile/', import.met
 
 /** The app's own controller, with the system's notifications and preferences given by the test. */
 function controller({ themed = [], refuse = () => false, dates = false, failWrite = () => false,
-  failRead = () => false, failCancel = () => false } = {}) {
+  failRead = () => false, failFlush = () => false, failCancel = () => false, active = [] } = {}) {
   const published = [];
   const notices = [];
   const cancelled = [];
@@ -36,6 +37,7 @@ function controller({ themed = [], refuse = () => false, dates = false, failWrit
   const reads = [];
   const timers = [];
   let ids = 0;
+  let lastWrite;
   const preferences = { getPreferencesSync: () => ({
     getSync(key, fallback) {
       if (failRead(key)) throw new Error('storage unavailable');
@@ -44,12 +46,20 @@ function controller({ themed = [], refuse = () => false, dates = false, failWrit
     },
     putSync(key, value) {
       if (failWrite(key, value)) throw new Error('storage unavailable');
+      lastWrite = key;
       writes.push(value);
       stored.set(key, value);
     },
-    flush: async () => {},
+    flush: async () => {
+      if (failFlush(lastWrite)) {
+        stored.delete(lastWrite);
+        throw new Error('flush failed');
+      }
+    },
   }) };
   const parts = {
+    ...load('theme/SystemTabletStrings.ets'), ...load('theme/RoutineStrings.ets', kit),
+    usageLimitsDurationName, usageLimitsResetTime,
     ...kit, ...subscriptionAlerts, PublishedNotices, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
     AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption, waitingNotification,
     cryptoFramework: { createMd(algorithm) {
@@ -60,6 +70,7 @@ function controller({ themed = [], refuse = () => false, dates = false, failWrit
     wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },
     NOTIFICATION_STATE_KEY: 'n',
     notificationManager: {
+      getActiveNotifications: async () => active,
       addSlot: async () => {}, isNotificationEnabledSync: () => true, SlotType: {}, ContentType: {},
       cancel: async id => {
         if (failCancel(id)) throw new Error('cancel refused');
@@ -133,12 +144,15 @@ test('the buttons work on a notification shown without its tone, and end when no
   assert.deepEqual(await press(() => true), [false, null]);
 });
 
-test('a reached plan limit sounds like an error, and news with a notification sounds once', async () => {
+test('a plan alert without its computer stays silent, and news with a notification sounds once', async () => {
   const phone = controller();
   const app = phone.start();
   app.setSoundChoice('error', 'basso');
   app.setSoundChoice('approval', 'glass');
-  assert.equal(app.handleHostSoundEvent('host:attention', { kind: 'plan-limit', level: 'reached' }), true);
+  assert.equal(app.handleHostSoundEvent('host:attention', { kind: 'plan-limit', level: 'reached' }), false);
+  phone.runTimers();
+  assert.deepEqual(phone.played, []);
+  app.handleHostSoundEvent('host:attention', { kind: 'error' });
   phone.runTimers();
   assert.deepEqual(phone.played, ['yuyu_sound_basso.wav']);
   app.handleHostSoundEvent('host:attention', { kind: 'permission' });
@@ -304,6 +318,7 @@ function subscriptionPhone(notificationController = {}, system = {}) {
   sessionCardFeed.observe('local', { status: 'signedOut' });
   const { page, ability, messages } = launch({
     sessionCardFeed, SUBSCRIPTION_DATES: system.SUBSCRIPTION_DATES ?? true, showComputers() {}, notificationController,
+    resolveLanguage: () => 'en',
     themeStore: { attachUIContext() {}, initialize() {}, handleHostWireEvent() {}, refresh() {} },
   }, { sessionCardFeed });
   const { store } = openApp(new Map(), {
@@ -322,6 +337,150 @@ function subscriptionPhone(notificationController = {}, system = {}) {
   page.account.status = 'signedOut';
   return { sessionCardFeed, agent, page, ability, messages, store };
 }
+
+function agentPhone() {
+  const phone = controller();
+  const app = phone.start();
+  app.setSoundChoice('error', 'basso');
+  app.setSoundChoice('turnEnded', 'glass');
+  const { page, ability, store } = subscriptionPhone(app, { SUBSCRIPTION_DATES: false });
+  page.strings = () => ({ language: 'zh-CN' });
+  store.hosts[0].version = '0.2.14';
+  page.aboutToAppear();
+  const send = async (attention, flat = false, host = 'one') => {
+    const client = new HostSessions(host, 'Studio', async () => {}, update => store.receiveUpdate(host, update));
+    const event = flat ? { type: 'host:attention', ...attention } : { type: 'attention', attention };
+    client.receive(JSON.stringify({ type: 'event', event }));
+    await tick();
+    phone.runTimers();
+  };
+  const tap = notice => {
+    ability.onNewWant(notice.wantAgent.wants[0]);
+    page.consumeDeepLink();
+  };
+  return { ...phone, app, page, store, send, tap };
+}
+
+test('workflow alerts wait for this computer’s settings without waiting for its task list', async () => {
+  for (const response of ['off', 'failed', 'private', 'on', 'reconnected']) {
+    const { store, notices, published, played, app } = agentPhone();
+    app.prefs.showDetails = true;
+    Object.assign(store.hosts[0], { name: 'Mac', signal: 'connected', connection: 'direct', pushSupported: true });
+    const connection = { pushSupported: true, connectionGeneration: 1 };
+    store.connections.set('one', connection);
+    const requests = [];
+    const client = new HostSessions('one', 'Mac', async raw => { requests.push(JSON.parse(raw)); },
+      update => store.receiveUpdate('one', update));
+    store.clients.set('one', client);
+    const read = store.refreshHostNotifications('one', true);
+    const event = { type: 'attention', attention: {
+      kind: 'task-ended', taskId: 't1', title: 'Secret project', body: 'Private step',
+    } };
+    client.receive({ type: 'event', event });
+    await tick();
+    assert.deepEqual([notices, played], [[], []], response);
+    assert.deepEqual(requests.map(r => r.method), ['notifications.get']);
+    const id = requests[0].id;
+    if (response === 'reconnected') connection.connectionGeneration++;
+    const choices = { turnEnded: response !== 'off', details: response !== 'private', permission: true };
+    client.receive(response === 'failed'
+      ? { type: 'error', id, error: { code: 'offline', message: 'Unavailable' } }
+      : { type: 'response', id, result: { choices } });
+    await read;
+    await tick();
+    assert.deepEqual(played, []);
+    if (response !== 'private' && response !== 'on') {
+      assert.deepEqual(published, [], response);
+      continue;
+    }
+    assert.deepEqual(published, ['yuyu_sound_glass.wav']);
+    const content = notices[0].content.normal;
+    if (response === 'private') {
+      assert.doesNotMatch(JSON.stringify(content), /Secret|Private/);
+      assert.match(content.text, /Workflow ended/);
+    } else {
+      assert.deepEqual([content.title, content.text], ['Secret project', 'Private step']);
+    }
+  }
+});
+
+test('plan limits require an explicit opt-in for both the alert and sound, including legacy events', async () => {
+  const { store, page, send, tap, notices, published, played, app } = agentPhone();
+  const limit = { kind: 'plan-limit', agentId: 'codex', key: 'week', level: 'near', usedPercent: 91,
+    title: 'Weekly limit 91% used', body: 'Studio',
+    titleTemplate: { key: 'planLimitNotice.near', params: { limit: { key: 'planWindow.seven_day' }, percent: 91 } } };
+  for (const choices of [undefined, {}, { permission: true }, { turnEnded: true, planLimits: false }]) {
+    store.hostNotificationsByHost = choices ? { one: { choices } } : {};
+    assert.equal(store.allowsLocalNotification('one', 'planLimits'), false);
+    await send(limit);
+    await send(limit, true);
+  }
+  assert.deepEqual([published, played], [[], []]);
+  // A quota warning or reset is not a finished turn. Reaching the limit is not a failed turn either.
+  app.prefs.turnEnded = false;
+  app.prefs.errors = false;
+  store.hostNotificationsByHost = { one: { choices: { planLimits: true, details: true } } };
+  await send(limit);
+  assert.deepEqual(published, ['yuyu_sound_glass.wav']);
+  assert.deepEqual(played, []);
+  assert.equal(notices[0].content.normal.title, '每周限额已用 91%');
+  assert.equal(notices[0].content.normal.text, 'Studio');
+  tap(notices[0]);
+  assert.deepEqual(store.usageHosts().map(host => host.id), ['one']);
+  assert.equal(page.currentTab, 3);
+
+  const at = Date.UTC(2034, 3, 4, 12);
+  await send({ ...limit, sessionId: 's1', level: 'reached', title: 'Build', titleTemplate: undefined,
+    bodyTemplate: { key: 'planLimitNotice.sessionReached', params: {
+      limit: { key: 'planWindow.five_hour' }, time: { key: 'planLimitNotice.resetTime', params: { time: at } },
+    } } }, true);
+  assert.deepEqual(published, ['yuyu_sound_glass.wav', 'yuyu_sound_basso.wav']);
+  assert.equal(notices[1].id, notices[0].id);
+  assert.match(notices[1].content.normal.text, /^5 小时限额已用完 · .*月.*日 重置$/);
+  const opens = [];
+  page.openSessionWithExternalPlan = id => opens.push(id);
+  tap(notices[1]);
+  assert.deepEqual(opens, ['one/s1']);
+  app.prefs.showDetails = false;
+  await send({ ...limit, key: undefined });
+  await send({ ...limit, key: '' });
+  assert.equal(notices[2].id, notices[3].id);
+  assert.notEqual(notices[2].id, notices[0].id);
+  assert.doesNotMatch(JSON.stringify(notices[2].content), /Studio|91|codex/);
+  store.hostNotificationsByHost.other = { choices: { planLimits: true } };
+  await send(limit, false, 'other');
+  assert.notEqual(notices[4].id, notices[0].id);
+  assert.deepEqual(played, []);
+});
+
+test('routine pauses follow routines alone, replace by agent and open this computer’s routines', async () => {
+  const { store, page, send, tap, notices, published, played, app } = agentPhone();
+  const pause = { kind: 'routine-paused', agentId: 'codex', title: 'On hold', body: 'Weekly limit reached',
+    titleTemplate: { key: 'routines.pausedTitle', params: { agent: 'Studio' } },
+    bodyTemplate: { key: 'routines.pausedReachedNoReset', params: { limit: 'seven_day', label: 'Weekly' } } };
+  for (const choices of [{ permission: true }, { routines: false, planLimits: true }]) {
+    store.hostNotificationsByHost = { one: { choices } };
+    await send(pause);
+    await send(pause, true);
+  }
+  assert.deepEqual([published, played], [[], []]);
+  app.prefs.errors = false;
+  store.hostNotificationsByHost.one.choices = { routines: true, details: true, planLimits: false };
+  await send(pause);
+  assert.deepEqual(published, ['yuyu_sound_basso.wav']);
+  assert.equal(notices[0].content.normal.title, 'Studio 的定时任务先停着');
+  assert.equal(notices[0].content.normal.text, '每周额度用完了');
+  tap(notices[0]);
+  assert.equal(page.currentTab, 2);
+  assert.equal(store.selectedHostId, 'one');
+  store.hostNotificationsByHost.one.choices.details = false;
+  await send(pause, true);
+  await send({ ...pause, agentId: 'other' });
+  assert.doesNotMatch(JSON.stringify(notices[1].content), /Studio|Weekly|每周/);
+  assert.equal(notices[0].id, notices[1].id);
+  assert.notEqual(notices[0].id, notices[2].id);
+  assert.deepEqual(played, []);
+});
 
 test('host subscription snapshots reach the paired usage card once and withdrawals stay silent', async () => {
   const { HostAdmin } = await hostModule('main/host-admin.ts');
@@ -862,6 +1021,20 @@ test('pairing again retires a pending removal before another publication', async
   assert.equal(phone.stored.get('notifExpiryRemoved'), '');
 });
 
+test('malformed or non-text expiry data allows a fresh delivery and deduplicates after restart', async () => {
+  for (const [key, value] of [['notifExpiry', 'broken'], ['notifExpiry', 42],
+    ['notifExpiryShown', true], ['notifExpiryRemoved', 42]]) {
+    const phone = controller({ dates: true });
+    phone.stored.set(key, value);
+    const send = () => livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+    assert.equal(send(), true, key + '/' + value);
+    await tick();
+    assert.equal(send(), false);
+    await tick();
+    assert.equal(phone.notices.length, 1);
+  }
+});
+
 test('an interrupted receipt read preserves unrelated receipts and the pending removal', async () => {
   let recovering = false;
   const phone = controller({ dates: true, failRead: failOnce(key => recovering && key === 'notifExpiry') });
@@ -949,6 +1122,142 @@ const stopKey = 'f'.repeat(32);
 const stopped = { ...expired, key: stopKey, items: [{ ...expired.items[0], key: stopKey }] };
 const mixedExpiry = { kind: stopped.kind, level: 'stopped', key: 'd'.repeat(32), keys: [stopped.key, reminder().key],
   items: [...stopped.items, ...reminder().items] };
+
+test('pairing before the receipt book loads still clears the previous pairing', async () => {
+  const phone = controller({ dates: true });
+  livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  const cold = livePhone(phone, vaultUnavailable);
+  await cold.store.removeHost('one');
+  cold.store.subscriptionInbox.paired('one');
+  await tick();
+  const restored = livePhone(phone).app;
+  await tick();
+  assert.equal(restored.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+  await tick();
+  assert.equal(phone.notices.length, 2);
+});
+
+test('a failed late flush cannot restore an old receipt after removal', async () => {
+  const phone = controller({ dates: true });
+  const { app } = livePhone(phone);
+  let reject;
+  const store = app.prefsStore;
+  const flush = store.flush;
+  store.flush = () => {
+    store.flush = flush;
+    return new Promise((_, fail) => { reject = fail; });
+  };
+  const old = app.saveExpiryState('notifExpiry', 'old');
+  assert.equal(await app.saveExpiryState('notifExpiry', ''), true);
+  reject(new Error('late failure'));
+  assert.equal(await old, false);
+  assert.equal(phone.stored.get('notifExpiry'), '');
+});
+
+test('logout retires a legacy expiry but leaves a turn that reused its id', async () => {
+  for (const replaced of ['buttons', 'subject', null]) {
+    const active = [];
+    const phone = controller({ dates: true, active });
+    livePhone(phone).app.handleHostSoundEvent('host:attention', stopped, expiryHost);
+    await tick();
+    const notice = phone.notices[0];
+    const id = notice.id - 1000000;
+    active.push({ ...notice, id, actionButtons: replaced === 'buttons' ? [{ title: 'Open' }] : undefined });
+    phone.stored.set('notifExpiryShown', phone.stored.get('notifExpiryShown').replace(notice.id + ':', id + ':'));
+    const restored = livePhone(phone);
+    if (replaced === 'subject') {
+      restored.app.subjects.keep({ id, sessionId: 'one/s', requestId: '', entryId: '', actions: ['mute'] });
+    }
+    restored.logout();
+    await tick();
+    assert.equal(phone.cancelled.includes(id), !replaced);
+  }
+});
+
+test('a refused replacement keeps the active legacy alert until a successful post', async () => {
+  const active = [];
+  let blocked = false;
+  const phone = controller({ dates: true, active, refuse: () => blocked });
+  livePhone(phone).app.handleHostSoundEvent('host:attention', stopped, expiryHost);
+  await tick();
+  const notice = phone.notices[0];
+  const id = notice.id - 1000000;
+  active.push({ ...notice, id });
+  phone.stored.set('notifExpiryShown', phone.stored.get('notifExpiryShown').replace(notice.id + ':', id + ':'));
+  const restored = livePhone(phone);
+  blocked = true;
+  restored.app.handleHostSoundEvent('host:attention', mixedExpiry, expiryHost);
+  await tick();
+  assert.deepEqual(phone.cancelled, []);
+  blocked = false;
+  restored.app.handleHostSoundEvent('host:attention', mixedExpiry, expiryHost);
+  await tick();
+  assert.deepEqual(phone.cancelled, [id]);
+});
+
+test('an expiry uses a separate id range from turn and request notifications', async () => {
+  const phone = controller({ dates: true });
+  const { app, logout } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  const id = phone.notices[0].id;
+  assert.ok(id >= 1000000);
+  logout();
+  await tick();
+  assert.ok(phone.cancelled.includes(id));
+  assert.ok(phone.cancelled.every(value => value >= 1000000));
+});
+
+for (const failure of ['failWrite', 'failFlush']) {
+  test('an expiry receipt survives a single ' + failure + ' and restart', async () => {
+    const phone = controller({ dates: true, [failure]: failOnce(key => key === 'notifExpiry') });
+    livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+    await tick();
+    assert.equal(livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+    assert.equal(phone.notices.length, 1);
+  });
+}
+
+for (const failure of ['failWrite', 'failRead']) {
+  test('a renewal retires the restored batch after one ' + failure, async () => {
+    let restarting = false;
+    const phone = controller({ dates: true, [failure]: failOnce(key =>
+      key === 'notifExpiryShown' && (restarting || failure === 'failWrite')) });
+    livePhone(phone).app.handleHostSoundEvent('host:attention', mixedExpiry, expiryHost);
+    await tick();
+    restarting = true;
+    const restored = livePhone(phone).app;
+    assert.equal(restored.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+    await tick();
+    assert.deepEqual(phone.cancelled, [phone.notices[0].id]);
+  });
+}
+
+test('a removal survives a missed write without a foreground change before restart', async () => {
+  const phone = controller({ dates: true, failWrite: failOnce(key => key === 'notifExpiryRemoved') });
+  livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  await livePhone(phone, vaultUnavailable).store.removeHost('one');
+  await tick();
+  const restored = livePhone(phone).app;
+  await tick();
+  assert.deepEqual(phone.cancelled, [phone.notices[0].id]);
+  assert.equal(restored.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+});
+
+test('a missed removal read cannot hide a deletion or silence a paired computer', async () => {
+  let restarting = false;
+  const phone = controller({ dates: true, failRead: failOnce(key => restarting && key === 'notifExpiryRemoved') });
+  livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  await livePhone(phone, vaultUnavailable).store.removeHost('one');
+  restarting = true;
+  const restored = livePhone(phone).app;
+  await tick();
+  assert.deepEqual(phone.cancelled, [phone.notices[0].id]);
+  assert.equal(restored.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+});
 
 test('an interrupted replacement write cannot make the previous membership retract the new alert', async () => {
   let replacing = false;
@@ -1061,11 +1370,13 @@ for (const offset of [-1, 15]) {
 }
 
 test('legacy receipts do not identify the displayed members but logout still retires paired alerts', async () => {
-  const phone = controller({ dates: true });
+  const active = [];
+  const phone = controller({ dates: true, active });
   const { app } = livePhone(phone);
   app.handleHostSoundEvent('host:attention', stopped, expiryHost);
   await tick();
-  const id = phone.notices[0].id;
+  const id = phone.notices[0].id - 1000000;
+  active.push({ ...phone.notices[0], id });
   phone.stored.delete('notifExpiryShown');
   const restored = livePhone(phone);
   assert.equal(restored.app.handleHostSoundEvent('host:attention', stopped, expiryHost), false);
@@ -1074,7 +1385,7 @@ test('legacy receipts do not identify the displayed members but logout still ret
   restored.logout();
   await tick();
   assert.ok(phone.cancelled.includes(id));
-  assert.equal(phone.cancelled.length, 2);
+  assert.equal(phone.cancelled.length, 3);
 });
 
 test('a cold login change withdraws the previous owner’s alerts even without a current pairing list', async () => {
@@ -1327,7 +1638,7 @@ test('mixed subscription snapshots deduplicate each item at its own level across
   assert.equal(phone.notices.length, 2);
 });
 
-test('nested attention accepts only subscription alerts and never borrows outer fields', () => {
+test('nested attention rejects malformed alerts and never borrows outer fields', () => {
   const wire = new LiveSessions('one', 'Studio');
   const event = { type: 'attention', kind: 'subscription-expiry', level: 'soon', key: 'outer' };
   const alert = { kind: 'subscription-expiry', level: 'stopped', key: 'inner', agentId: 'codex',

@@ -121,10 +121,20 @@ function createFakeDirectOverlayEnv() {
   html.append(body)
 
   const messages: Record<string, unknown>[] = []
+  const docListeners = new Map<string, Array<() => void>>()
   const doc = {
     documentElement: html,
     body,
     activeElement: body as FakeElement | null,
+    visibilityState: undefined as string | undefined,
+    addEventListener: (event: string, listener: () => void) => {
+      const list = docListeners.get(event) ?? []
+      list.push(listener)
+      docListeners.set(event, list)
+    },
+    dispatchEvent: (event: string) => {
+      for (const listener of docListeners.get(event) ?? []) listener()
+    },
     createElement: (tag: string) => new FakeElement(tag),
     createTextNode: (text: string) => {
       const node = new FakeElement('#text')
@@ -269,5 +279,27 @@ describe('buildExternalOverlayScript peer conflict reporting (#6325)', () => {
       'Yuyu Code Agent asked you to finish this step',
     )
     expect(host.shadow!.querySelector('.k-btn')!.textContent).toBe('Done')
+  })
+
+  it('reports tab-visible once when a background direct tab becomes visible via visibilitychange (#12950)', () => {
+    vi.useFakeTimers()
+    const env = createFakeDirectOverlayEnv()
+    env.doc.visibilityState = 'hidden'
+
+    env.evalScript(
+      buildExternalOverlayScript({
+        kind: 'agent',
+        agentName: 'Claude Code',
+        locale: 'en',
+      }),
+    )
+    expect(env.messages).toEqual([])
+
+    // Even after transitioning to idle, bringing the tab to foreground reports tab-visible once.
+    env.evalScript(buildExternalOverlayScript({ kind: 'idle', agentName: '' }))
+    env.doc.visibilityState = 'visible'
+    env.doc.dispatchEvent('visibilitychange')
+    env.doc.dispatchEvent('visibilitychange')
+    expect(env.messages).toEqual([{ type: 'tab-visible' }])
   })
 })

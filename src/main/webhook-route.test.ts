@@ -2,6 +2,42 @@ import { describe, expect, it, vi } from 'vitest'
 import { OwnRelayCapabilities, resolveBotWebhookRoute } from './webhook-route'
 
 describe('resolveBotWebhookRoute', () => {
+  it('applies the current company relay list to cached and legacy webhook routes', () => {
+    const first = 'https://relay.example.com'
+    const second = 'https://relay.example.com:8443'
+    const input = {
+      cloudEnabled: false,
+      signedIn: false,
+      officialRelayEnabled: false,
+      officialAccessToken: null,
+      ownRelayEnabled: true,
+      ownRelay: { url: first, pin: null },
+      ownRelayKey: 'key',
+      ownRelayFeatures: ['webhooks'],
+      allowedRelayOrigins: [second],
+    }
+    expect(resolveBotWebhookRoute(input).route).toBeNull()
+    const ownRelays = [first, second].map((url, i) => ({
+      id: String(i),
+      url,
+      pin: null,
+      key: 'key',
+      enabled: true,
+      features: ['webhooks'],
+    }))
+    expect(resolveBotWebhookRoute({ ...input, ownRelays }).route?.url).toBe(second)
+    expect(
+      resolveBotWebhookRoute({ ...input, ownRelays, allowedRelayOrigins: [] }).route,
+    ).toBeNull()
+  })
+
+  it('does not probe capabilities for a blocked relay', async () => {
+    const fetchInfo = vi.fn()
+    const caps = new OwnRelayCapabilities(fetchInfo, Date.now, () => [])
+    await expect(caps.ensure('https://relay.example.com', null)).resolves.toBeNull()
+    expect(fetchInfo).not.toHaveBeenCalled()
+  })
+
   it('routes to official connectors when signed in with cloud enabled and no own relay', () => {
     const res = resolveBotWebhookRoute({
       officialUrl: 'https://connectors.kettu.sh',

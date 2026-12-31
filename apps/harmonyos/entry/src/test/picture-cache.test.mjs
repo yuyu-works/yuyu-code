@@ -13,7 +13,7 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import { draftTileToMediaItem } from '../main/ets/state/AttachmentPreview.ts';
 import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import * as layout from '../main/ets/state/MediaViewerLayout.ts';
-import { PictureStore } from '../main/ets/state/PictureCache.ts';
+import { PictureStore, removePictures } from '../main/ets/state/PictureCache.ts';
 import { isSessionPending } from '../main/ets/state/RequestStore.ts';
 import { openApp } from './app-store.mjs';
 
@@ -145,9 +145,10 @@ async function start(root, computers, limitBytes, pictureFiles = files) {
   return app;
 }
 
-const place = async (t) => {
+const place = async (t, io = files) => {
   const root = await mkdtemp(join(tmpdir(), 'pictures-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  // A fetched data URL can be displayed before the blob and its index finish writing.
+  t.after(() => removePictures(root, io));
   return root;
 };
 
@@ -819,4 +820,183 @@ test('an upload finishing during the local check can use the new record without 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reads, 1);
   assert.equal(viewer.slotStateOf(pending.sourceKey).status, 'ready');
+});
+
+test('SessionBlobCache enforces count and data URL length caps by LRU while protecting the active session', () => {
+  const cache = new kit.SessionBlobCache(2, 100);
+  cache.set('h1/s1:a', 'data:image/png;base64,AAAA', 'h1/s1:');
+  cache.set('h1/s2:b', 'data:image/png;base64,BBBB', 'h1/s1:');
+  // Adding a third image while h1/s1 is displayed evicts h1/s2:b, never the displayed session.
+  let snap = cache.set('h1/s3:c', 'data:image/png;base64,CCCC', 'h1/s1:');
+  assert.deepEqual(Object.keys(snap).sort(), ['h1/s1:a', 'h1/s3:c']);
+  assert.equal(cache.size, 2);
+
+  // Touching h1/s1:a promotes it ahead of h1/s3:c once the user leaves h1/s1.
+  assert.equal(cache.touch('h1/s1:a'), 'data:image/png;base64,AAAA');
+  snap = cache.set('h1/s4:d', 'data:image/png;base64,DDDD', 'h1/s4:');
+  assert.deepEqual(Object.keys(snap).sort(), ['h1/s1:a', 'h1/s4:d']);
+
+  // Data URL length cap evicts oldest inactive entries even when count is under maxEntries.
+  const sized = new kit.SessionBlobCache(10, 40);
+  sized.set('h1/s1:big1', 'x'.repeat(30));
+  assert.equal(sized.bytes, 30);
+  snap = sized.set('h1/s2:big2', 'y'.repeat(30));
+  assert.deepEqual(Object.keys(snap), ['h1/s2:big2']);
+  assert.equal(sized.bytes, 30);
+
+  // Prefix drop removes only matching session keys and keeps byte totals accurate.
+  const dropped = sized.dropPrefix('h1/s2:');
+  assert.equal(dropped.changed, true);
+  assert.deepEqual(dropped.snapshot, {});
+  assert.equal(sized.size, 0);
+  assert.equal(sized.bytes, 0);
+});
+
+for (const operation of ['clearAll', 'teardown']) {
+  test(`picture ${operation} waits for a fetched session blob to finish writing`, async t => {
+    const writing = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const events = [];
+    const bytes = picture(22, 96);
+    const hash = hashOf(bytes);
+    const io = {
+      ...files,
+      async write(path, data) {
+        if (path.endsWith('/' + hash)) {
+          writing.resolve();
+          await resume.promise;
+        }
+        await files.write(path, data);
+        events.push(path.endsWith('/' + hash) ? 'blob' : 'index');
+      },
+      async remove(path) {
+        events.push(path === root ? 'teardown' : 'clearAll');
+        await files.remove(path);
+      },
+    };
+    // Run the actual after hook under control of the test, before releasing the write.
+    let cleanup;
+    const root = await place({ after: fn => { cleanup = fn; } }, io);
+    const mac = computer();
+    mac.blobs.set(hash, bytes);
+    const app = await start(root, { h1: mac }, undefined, io);
+    t.after(async () => {
+      resume.resolve();
+      await app.drain();
+      await files.remove(root);
+    });
+    assert.equal(await app.store.fetchSessionBlobUrl('h1/s1', hash), urlOf(bytes));
+    await writing.promise;
+    const removing = operation === 'clearAll' ? app.pictures.clearAll() : cleanup();
+    resume.resolve();
+    await removing;
+    await app.drain();
+    assert.deepEqual(events, ['blob', 'index', operation]);
+    await assert.rejects(stat(operation === 'clearAll' ? join(root, 'pictures') : root), { code: 'ENOENT' });
+  });
+}
+
+test('AppStore evicts oldest inactive session blobs and reloads evicted pictures on scroll back', async (t) => {
+  const root = await place(t);
+  const mac = computer();
+  mac.sessions = ['s1', 's2', 's3', 's4'];
+  const p1 = picture(11, 48);
+  const p2 = picture(12, 48);
+  const p3 = picture(13, 48);
+  const p4 = picture(14, 48);
+  const app = await start(root, { h1: mac });
+  const { store } = app;
+  await app.send('h1', 's1', p1);
+  await app.send('h1', 's2', p2);
+  await app.send('h1', 's3', p3);
+  await app.send('h1', 's4', p4);
+  await app.drain();
+  mac.blobs.set(hashOf(p2), p2);
+
+  // Cap to 2 entries in memory; s1 is on screen so s2 is evicted first.
+  store.sessionBlobCache = new kit.SessionBlobCache(2, 10000);
+  store.activeSessionId = 'h1/s1';
+  assert.equal(await store.fetchSessionBlobUrl('h1/s1', hashOf(p1)), urlOf(p1));
+  assert.equal(await store.fetchSessionBlobUrl('h1/s2', hashOf(p2)), urlOf(p2));
+  assert.equal(await store.fetchSessionBlobUrl('h1/s3', hashOf(p3)), urlOf(p3));
+  assert.equal(store.sessionBlobUrl('h1/s1', hashOf(p1)), urlOf(p1));
+  assert.equal(store.sessionBlobUrl('h1/s2', hashOf(p2)), undefined);
+  assert.equal(store.sessionBlobUrl('h1/s3', hashOf(p3)), urlOf(p3));
+
+  // Scrolling back to s2 reloads from local disk cache (zero host RPC) and shows the image.
+  store.activeSessionId = 'h1/s2';
+  const { ThreadEntryView } = screen('components/ThreadEntryView.ets');
+  const openRow = () => open(ThreadEntryView, {
+    row: { id: 'u2', work: false, entries: [{ id: 'u2', kind: 'user', imageBlobs: [{ hash: hashOf(p2), mimeType: 'image/png', thumb: THUMB }] }] },
+    sessionId: 'h1/s2', strings: { language: 'en' }, palette,
+    blobUrls: store.sessionBlobsByKey, blobsRevision: store.sessionBlobsRevision,
+    onEnsureBlob: (hash) => store.ensureSessionBlob('h1/s2', hash),
+  });
+  const fromDisk = openRow();
+  await store.fetchSessionBlobUrl('h1/s2', hashOf(p2));
+  fromDisk.blobUrls = store.sessionBlobsByKey;
+  fromDisk.blobsRevision = store.sessionBlobsRevision;
+  assert.ok(textOn(fromDisk).includes(urlOf(p2)));
+  assert.equal(mac.fetched(), 0);
+
+  // When not on local disk either, evicting and scrolling back fetches from the computer instead of leaving a blank tile.
+  await app.pictures.clearAll();
+  store.activeSessionId = 'h1/s4';
+  assert.equal(await store.fetchSessionBlobUrl('h1/s4', hashOf(p4)), urlOf(p4));
+  assert.equal(await store.fetchSessionBlobUrl('h1/s3', hashOf(p3)), urlOf(p3));
+  assert.equal(store.sessionBlobUrl('h1/s2', hashOf(p2)), undefined);
+
+  const fetchesBeforeRevisit = mac.fetched();
+  store.activeSessionId = 'h1/s2';
+  const fromHost = openRow();
+  await store.fetchSessionBlobUrl('h1/s2', hashOf(p2));
+  fromHost.blobUrls = store.sessionBlobsByKey;
+  fromHost.blobsRevision = store.sessionBlobsRevision;
+  assert.ok(textOn(fromHost).includes(urlOf(p2)));
+  assert.equal(mac.fetched(), fetchesBeforeRevisit + 1);
+
+  // Byte cap evicts older inactive session images when total data URL length exceeds the limit.
+  const big1 = picture(21, 96);
+  const big2 = picture(22, 96);
+  mac.blobs.set(hashOf(big1), big1);
+  mac.blobs.set(hashOf(big2), big2);
+  store.sessionBlobCache = new kit.SessionBlobCache(10, urlOf(big1).length + 10);
+  store.sessionBlobsByKey = {};
+  store.activeSessionId = null;
+  assert.equal(await store.fetchSessionBlobUrl('h1/s1', hashOf(big1)), urlOf(big1));
+  assert.equal(await store.fetchSessionBlobUrl('h1/s2', hashOf(big2)), urlOf(big2));
+  assert.equal(store.sessionBlobUrl('h1/s1', hashOf(big1)), undefined);
+  assert.equal(store.sessionBlobUrl('h1/s2', hashOf(big2)), urlOf(big2));
+});
+
+test('deleting a session clears its in-memory blobs and ignores in-flight blob replies', async (t) => {
+  const root = await place(t);
+  const mac = computer();
+  mac.sessions = ['s1', 's2'];
+  const p1 = picture(31, 48);
+  const p2 = picture(32, 48);
+  const p3 = picture(33, 48);
+  mac.blobs.set(hashOf(p1), p1);
+  mac.blobs.set(hashOf(p2), p2);
+  mac.blobs.set(hashOf(p3), p3);
+  const app = await start(root, { h1: mac });
+  const { store } = app;
+
+  assert.equal(await store.fetchSessionBlobUrl('h1/s1', hashOf(p1)), urlOf(p1));
+  assert.equal(await store.fetchSessionBlobUrl('h1/s2', hashOf(p2)), urlOf(p2));
+  assert.equal(await store.deleteSession('h1/s1'), true);
+  assert.equal(store.sessionBlobUrl('h1/s1', hashOf(p1)), undefined);
+  assert.equal(store.sessionBlobsByKey[`h1/s1:${hashOf(p1)}`], undefined);
+  assert.equal(store.sessionBlobUrl('h1/s2', hashOf(p2)), urlOf(p2));
+
+  // A blob reply arriving after its session is deleted must not repopulate memory.
+  const { arrived, release } = mac.holdBlob();
+  const inFlight = store.fetchSessionBlobUrl('h1/s2', hashOf(p3));
+  await arrived;
+  assert.equal(await store.deleteSession('h1/s2'), true);
+  release();
+  await inFlight;
+  await app.drain();
+  assert.equal(store.sessionBlobUrl('h1/s2', hashOf(p2)), undefined);
+  assert.equal(store.sessionBlobUrl('h1/s2', hashOf(p3)), undefined);
 });

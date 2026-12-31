@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const VALID_KEY = `krk_${kit.encodeBase64Url(new Uint8Array(32).fill(6))}`;
 const VALID_PIN = kit.encodeBase64Url(new Uint8Array(32).fill(11));
@@ -18,12 +19,16 @@ function createStoreHarness() {
     ACCESSIBILITY: 4,
     SYNC_TYPE: 5,
     CONFLICT_RESOLUTION: 6,
+    RETURN_LIMIT: 7,
+    RETURN_OFFSET: 8,
   };
   const assetRecords = new Map();
+  const keyQueries = [];
   let failAdd = false;
+  let failRemove = false;
   const asset = {
     Tag: tags,
-    ReturnType: { ALL: 1 },
+    ReturnType: { ALL: 1, ATTRIBUTES: 2 },
     Accessibility: { DEVICE_FIRST_UNLOCKED: 2 },
     SyncType: { NEVER: 0 },
     ConflictResolution: { OVERWRITE: 1 },
@@ -39,13 +44,25 @@ function createStoreHarness() {
       assetRecords.set(alias, attrs.get(tags.SECRET));
     },
     async query(query) {
+      if (query.get(tags.RETURN_TYPE) === this.ReturnType.ATTRIBUTES) {
+        const offset = query.get(tags.RETURN_OFFSET) ?? 0;
+        return Array.from(assetRecords.keys()).slice(offset, offset + query.get(tags.RETURN_LIMIT)).map((alias) => ({
+          get(tag) {
+            assert.equal(tag, tags.ALIAS);
+            return kit.utf8Encode(alias);
+          },
+        }));
+      }
       const alias = kit.utf8Decode(query.get(tags.ALIAS));
+      keyQueries.push(alias);
       if (!assetRecords.has(alias)) {
         throw Object.assign(new Error('not found'), { code: 24000002 });
       }
       return [new Map([[tags.SECRET, assetRecords.get(alias)]])];
     },
     async remove(query) {
+      if (failRemove) throw Object.assign(new Error('asset store unavailable'), { code: 24000001 });
+      assert.equal(query.size, 1);
       const alias = kit.utf8Decode(query.get(tags.ALIAS));
       if (!assetRecords.has(alias)) {
         throw Object.assign(new Error('not found'), { code: 24000002 });
@@ -84,6 +101,7 @@ function createStoreHarness() {
     .replace(/^export /gm, '');
 
   const bindings = {
+    removeCompanyAliases: load('state/CompanyAssets.ets', { asset, utf8Encode: kit.utf8Encode }).removeCompanyAliases,
     preferences,
     asset,
     AppStorage,
@@ -109,11 +127,64 @@ function createStoreHarness() {
   return {
     mod,
     assetRecords,
+    keyQueries,
     prefsData,
     appStorageMap,
     setFailAdd(v) { failAdd = v; },
+    setFailRemove(v) { failRemove = v; },
   };
 }
+
+test('removal retains the company relay index until every key can be deleted', async () => {
+  const h = createStoreHarness();
+  const store = h.mod.ownRelayDiscoveryStore;
+  const scope = kit.computeInstanceScopeKey('https://corp.example', '550e8400-e29b-41d4-a716-446655440010');
+  store.initialize({}, scope);
+  for (const host of ['one', 'two']) {
+    assert.equal((await store.addLink(`https://${host}.example.test#key=${VALID_KEY}`)).ok, true);
+  }
+  store.switchScope('official');
+  h.setFailRemove(true);
+  await assert.rejects(store.purgeScope(scope));
+  assert.equal(JSON.parse(h.prefsData.get('entries')).length, 2);
+  h.setFailRemove(false);
+  await store.purgeScope(scope);
+  assert.equal(h.assetRecords.size, 0);
+  assert.equal(h.prefsData.get('entries'), '');
+});
+
+test('a damaged company relay index can be cleared by exact alias without opening any keys', async () => {
+  const h = createStoreHarness();
+  const store = h.mod.ownRelayDiscoveryStore;
+  const scope = 'inst_' + 'a'.repeat(24);
+  store.initialize({});
+  h.prefsData.set('entries', '{broken');
+  const keep = ['kettu.own-relay-discovery.key', `yuyu.inst.${scope}.own-relay-extra.abc`,
+    `yuyu.inst.${scope}1.own-relay.abc`, `yuyu.inst.${scope}.damaged-host.abc`];
+  for (const name of keep) h.assetRecords.set(name, new Uint8Array());
+  for (let i = 0; i < 90; i++) h.assetRecords.set(`yuyu.inst.${scope}.own-relay.${i}`, new Uint8Array());
+  await store.purgeScope(scope);
+  assert.deepEqual(h.keyQueries, []);
+  assert.deepEqual([...h.assetRecords.keys()], keep);
+  assert.equal(h.prefsData.get('entries'), '');
+});
+
+test('company relay reads never return a late key or fall back to a personal key after switching', async () => {
+  for (const missing of [true, false]) {
+    const h = createStoreHarness();
+    const store = h.mod.ownRelayDiscoveryStore;
+    const scope = 'inst_' + 'a'.repeat(24);
+    store.initialize({}, scope);
+    assert.equal((await store.saveLink(`https://company.example.test#key=${VALID_KEY}`)).ok, true);
+    const alias = `yuyu.inst.${scope}.own-relay.default`;
+    h.assetRecords.set('kettu.own-relay-discovery.key', kit.utf8Encode(VALID_KEY));
+    if (missing) h.assetRecords.delete(alias);
+    const read = store.loadAccessKeyFor('default');
+    store.switchScope('official');
+    assert.equal(await read, null);
+    assert.deepEqual(h.keyQueries, [alias]);
+  }
+});
 
 test('OwnRelayDiscoveryStore stores access keys only in the asset store', async () => {
   const h = createStoreHarness();
@@ -363,7 +434,7 @@ test('Own relay discovery works while signed out and respects read-only discover
   assert.match(section, /if\s*\(this\.ownSummary\.configured\)/);
 
   const appStore = readEts('state/AppStore.ets');
-  assert.match(appStore, /dialOwnRelayHost\(target,\s*dialer,\s*\{\s*signal\s*\}\)/);
+  assert.match(appStore, /dialOwnRelayHost\(target,\s*dialer,\s*\{\s*signal,\s*ownRelayAccess\s*\}\)/);
   assert.match(appStore, /if\s*\(isOwnRelayDiscoveredHost\(discovered\)\)/);
 
   const remotePage = readEts('pages/RemoteAccessPage.ets');

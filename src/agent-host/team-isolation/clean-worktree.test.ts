@@ -29,6 +29,7 @@ import {
   verifySourceRepository,
 } from './clean-worktree'
 import { TeamIsolationExecutor } from './executor'
+import { LocalRunResult } from './local-result'
 import {
   validateTeamAnswerConfirmation,
   validateTeamCleanupWorktree,
@@ -550,8 +551,196 @@ describe('clean-worktree resource validation', () => {
         gitConfigSha256: params.expectedConfigSha256,
       }),
     )
-    return { root, trash, host, runId, workspace, inspect: () => host.inspectWorktree(runId) }
+    const gitConfigSha256 = params.expectedConfigSha256
+    return {
+      root,
+      trash,
+      host,
+      runId,
+      workspace,
+      gitConfigSha256,
+      inspect: () => host.inspectWorktree(runId),
+    }
   }
+
+  it('keeps only the final reply and changed names beside the isolated copy until cleanup', async () => {
+    const { host, runId, workspace, gitConfigSha256, inspect } = await preservedWorktree()
+    const runDir = path.dirname(workspace)
+    const scope = { teamId: 'team-1', taskId: 'task-1' }
+    const result = new LocalRunResult(['synthetic-secret'])
+    result.observe({ type: 'message_end', message: { role: 'assistant', content: 'First' } })
+    result.observe({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'private' },
+          { type: 'text', text: 'Final: synthetic-' },
+          { type: 'text', text: 'secret' },
+          { type: 'toolCall', id: 'call', name: 'read' },
+        ],
+      },
+    })
+    result.observe({ type: 'message_end', message: { role: 'toolResult', content: 'stdout' } })
+    await appendFile(path.join(workspace, 'lib', 'app.sh'), 'updated')
+    await writeFile(path.join(workspace, 'new file'), 'more')
+    await result.save({ runId, runDir, gitConfigSha256, scope })
+    const file = path.join(runDir, 'result.json')
+    const saved = await readFile(file, 'utf8')
+    expect(JSON.parse(saved)).toEqual({
+      version: 1,
+      runId,
+      ...scope,
+      reply: 'Final: [REDACTED]',
+      changedFiles: ['lib/app.sh', 'new file'],
+    })
+    if (process.platform !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o600)
+    expect(JSON.stringify(await inspect())).not.toContain('Final')
+    expect(await host.cleanupWorktree(runId, true)).toEqual({ removed: true })
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps the reply when the changed names cannot be read', async () => {
+    const { runId, workspace } = await preservedWorktree()
+    const runDir = path.dirname(workspace)
+    const scope = { teamId: 'team-1', taskId: 'task-1' }
+    const result = new LocalRunResult([])
+    result.observe({ type: 'message_end', message: { role: 'assistant', content: 'Done' } })
+    await result.save({ runId, runDir, gitConfigSha256: 'invalid', scope })
+    const saved = await readFile(path.join(runDir, 'result.json'), 'utf8')
+    expect(JSON.parse(saved)).toMatchObject({ reply: 'Done', changedFiles: null })
+  })
+
+  it('keeps confirmation descriptions and only observed test outcomes in the local result', async () => {
+    const { runId, workspace, gitConfigSha256 } = await preservedWorktree()
+    const runDir = path.dirname(workspace)
+    const scope = { teamId: 'team-1', taskId: 'task-1' }
+    const result = new LocalRunResult(['synthetic-secret'])
+    function confirm(id: string, command: string, decision: 'allowed' | 'rejected' | 'timeout') {
+      result.asked({
+        requestId: id,
+        toolCallId: 'call-' + id,
+        toolName: 'bash',
+        cwd: '/workspace',
+        targetPaths: [],
+        command,
+      })
+      result.settled({ requestId: id, at: 100, action: `tool_confirmation_${decision}` })
+    }
+    function end(id: string, isError?: boolean, exitCode?: number) {
+      result.observe({
+        type: 'tool_execution_end',
+        toolCallId: 'call-' + id,
+        toolName: 'bash',
+        isError,
+        result: {
+          content: [{ type: 'text', text: 'private output' }],
+          structuredContent: { exit_code: exitCode },
+        },
+      })
+    }
+    result.asked({
+      requestId: 'file',
+      toolCallId: 'edit',
+      toolName: 'write',
+      cwd: '/workspace',
+      targetPaths: ['/workspace/lib/app.sh'],
+    })
+    result.settled({ requestId: 'file', action: 'tool_confirmation_allowed', at: 99 })
+    confirm('ok', 'pnpm exec vitest run', 'allowed')
+    confirm('fail', 'npm test', 'allowed')
+    confirm('refused', 'go test ./...', 'rejected')
+    confirm('timeout', 'pytest', 'timeout')
+    confirm('unknown', 'cargo test', 'allowed')
+    confirm('other', 'echo npm test', 'allowed')
+    confirm('hidden', 'echo synthetic-secret', 'allowed')
+    confirm('chain', 'npm test || true', 'allowed')
+    end('fail', true, 1)
+    end('ok', false)
+    end('ok', true)
+    end('refused', true)
+    end('timeout', true)
+    end('unknown')
+    end('other', false)
+    end('chain', false)
+
+    await result.save({ runId, runDir, gitConfigSha256, scope })
+    const saved = await readFile(path.join(runDir, 'result.json'), 'utf8')
+    expect(saved).not.toContain('private output')
+    expect(saved).not.toContain('synthetic-secret')
+    const record = JSON.parse(saved)
+    expect(record.steps).toHaveLength(9)
+    expect(record.steps[0]).toEqual({
+      requestId: 'file',
+      description: 'write lib/app.sh',
+      action: 'tool_confirmation_allowed',
+      at: 99,
+    })
+    expect(record.steps[3]).toMatchObject({
+      description: 'go test ./...',
+      action: 'tool_confirmation_rejected',
+    })
+    expect(record.steps[4]).toMatchObject({
+      description: 'pytest',
+      action: 'tool_confirmation_timeout',
+    })
+    expect(record.tests).toEqual([
+      { command: 'npm test', passed: false },
+      { command: 'pnpm exec vitest run', passed: true },
+    ])
+  })
+
+  it('keeps discovery, compilation and uncertain commands as steps without test verdicts', async () => {
+    const { runId, workspace, gitConfigSha256 } = await preservedWorktree()
+    const runDir = path.dirname(workspace)
+    const scope = { teamId: 'team-1', taskId: 'task-1' }
+    const result = new LocalRunResult([])
+    const commands = [
+      'go test -list . ./...',
+      'go test -c',
+      'go test -run "^$"',
+      'cargo test -- --list',
+      'swift test list',
+      'dotnet test --list-tests',
+      'pytest --co',
+      'python -m pytest --collectonly',
+      'ctest -N',
+      'make test -n',
+      'npm run test:list',
+      'pnpm exec vitest list',
+      'npx jest --showConfig',
+      'mocha --dry-run',
+      'node --test --unknown-option',
+      'go test ./...',
+      'node --test sample.test.js',
+    ]
+    for (const [i, command] of commands.entries()) {
+      const id = String(i)
+      result.asked({
+        requestId: id,
+        toolCallId: id,
+        toolName: 'bash',
+        cwd: '/workspace',
+        targetPaths: [],
+        command,
+      })
+      result.settled({ requestId: id, action: 'tool_confirmation_allowed', at: i })
+      result.observe({
+        type: 'tool_execution_end',
+        toolCallId: id,
+        toolName: 'bash',
+        isError: false,
+        result: { content: [], structuredContent: { exit_code: 0 } },
+      })
+    }
+    await result.save({ runId, runDir, gitConfigSha256, scope })
+    const saved = JSON.parse(await readFile(path.join(runDir, 'result.json'), 'utf8'))
+    expect(saved.steps).toMatchObject(commands.map((description) => ({ description })))
+    expect(saved.tests).toEqual([
+      { command: 'go test ./...', passed: true },
+      { command: 'node --test sample.test.js', passed: true },
+    ])
+  })
 
   it('keeps late writes through open handles recoverable after the final departure scan', async () => {
     const { host, runId, workspace, trash, inspect } = await preservedWorktree()

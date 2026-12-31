@@ -24,8 +24,13 @@ public struct TeamJoining: Equatable, Sendable {
     /// Whether one tap is enough for whoever sent the invite, on the computer they sent it from. Where neither of
     /// these holds, digits have to be compared.
     public var isByInvite: Bool
+    public var followsDecline: Bool
 
-    public init(id: String, fingerprint: String, expiresAt: Date?, isScannable: Bool, isByInvite: Bool) {
+    public init(
+      id: String, fingerprint: String, expiresAt: Date?, isScannable: Bool, isByInvite: Bool,
+      followsDecline: Bool = false
+    ) {
+      self.followsDecline = followsDecline
       (self.id, self.fingerprint, self.expiresAt) = (id, fingerprint, expiresAt)
       (self.isScannable, self.isByInvite) = (isScannable, isByInvite)
     }
@@ -158,6 +163,7 @@ public struct TeamFacts: Codable, Hashable, Sendable {
 /// Why something that the user asked for did not happen.
 public enum TeamObstacle: Error, Hashable, Sendable {
   case unreached, signInNeeded
+  case updateRequired
   /// This phone cannot keep keys right now.
   case cannotKeep
   /// As many devices of the account wait as may at a time.
@@ -209,4 +215,11 @@ public enum TeamObstacle: Error, Hashable, Sendable {
   case notAllowed
   /// A project comes with the request, so it takes somebody who leads that. Names who sent the invite.
   case needsLead(by: String?)
+
+  public var isVerificationFailure: Bool {
+    switch self {
+    case .paused, .differs, .mismatch, .anotherTeam, .badRecord: true
+    default: false
+    }
+  }
 }

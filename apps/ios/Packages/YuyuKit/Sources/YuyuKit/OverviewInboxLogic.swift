@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Top-bar badge state for the Home Inbox button: counts ONLY blocking requests (`Needs you`)
 /// across all paired computers. Non-blocking agent messages and ready sessions never increment it,
@@ -312,78 +313,766 @@ public struct ScopedAgentInboxItem: Equatable, Hashable, Sendable, Identifiable 
   }
 }
 
-/// Pure multi-host state reducer for non-blocking `agentInbox` items, mirroring `src/shared/home-inbox.ts`.
+/// Identifies one Inbox sender scoped to the computer it lives on.
+public struct ScopedInboxSender: Hashable, Sendable, Identifiable {
+  public var hostId: String
+  public var sender: AgentInboxSender
+
+  public var id: String { "\(hostId)/\(sender.kind.rawValue):\(sender.id)" }
+
+  public init(hostId: String, sender: AgentInboxSender) {
+    self.hostId = hostId
+    self.sender = sender
+  }
+}
+
+/// Indicator dot shown on the Inbox tab icon: orange when an unmuted hand-off waits,
+/// else blue when an unmuted message is unread, else none. Never displays a count.
+public enum InboxTabDot: Equatable, Hashable, Sendable {
+  case none
+  case unread
+  case waiting
+}
+
+/// A single wake-up for all hosts. A sleeping device can miss a deadline, so foregrounding
+/// also publishes the current wall time and discards any expired deadlines.
+@MainActor @Observable
+public final class InboxDeferralClock {
+  public private(set) var nowMs: Double
+  private let now: () -> Double
+  private let schedule: (Double, @escaping @MainActor () -> Void) -> () -> Void
+  @ObservationIgnored private var deadlines: [Double] = []
+  @ObservationIgnored private var cancel: (() -> Void)?
+
+  public init(
+    now: @escaping () -> Double = { Date.now.timeIntervalSince1970 * 1000 },
+    schedule: @escaping (Double, @escaping @MainActor () -> Void) -> () -> Void
+  ) {
+    self.now = now
+    self.schedule = schedule
+    nowMs = now()
+  }
+
+  public func update(_ state: AgentInboxReducerState) {
+    let updated = state.items.values.compactMap { $0.item.status == .open ? $0.item.laterAt : nil }
+    guard updated != deadlines else { return }
+    deadlines = updated
+    reschedule()
+  }
+
+  public func reschedule() {
+    cancel?()
+    cancel = nil
+    let time = now()
+    nowMs = time
+    guard let next = deadlines.lazy.filter({ $0.isFinite && $0 > time }).min() else { return }
+    cancel = schedule(next - time) { [weak self] in self?.reschedule() }
+  }
+}
+
+/// Pure read-state tracker for an open Inbox message page:
+/// - Marks only the read target (one message or an unpinned sender) while visible and active.
+/// - Does not mark newly arrived messages read while the app is backgrounded or the page is obscured;
+///   marks them once the app returns to the foreground and the page is visible.
+/// - Preserves an explicit "Mark as unread" action when staying on the page (e.g. iPad split view)
+///   until a newer message arrives or the user switches senders.
+/// - Avoids retry loops if a `markRead` RPC fails and rolls back while staying on the same page.
+public struct InboxDetailReadTracker: Equatable, Sendable {
+  public private(set) var activeSender: ScopedInboxSender?
+  public private(set) var suppressedLatestItemId: String?
+  private var attemptedUnreadIds: Set<String> = []
+
+  public init() {}
+
+  /// Resets sender tracking (e.g. when navigating to a new route).
+  public mutating func reset() {
+    activeSender = nil
+    suppressedLatestItemId = nil
+    attemptedUnreadIds.removeAll()
+  }
+
+  /// Records that the user explicitly tapped "Mark as unread" while on this page.
+  public mutating func didMarkUnread(sender: ScopedInboxSender, latestItemId: String) {
+    activeSender = sender
+    suppressedLatestItemId = latestItemId
+    attemptedUnreadIds.removeAll()
+  }
+
+  public mutating func automaticReads(
+    thread: InboxSenderThread?, isPageVisible: Bool, isAppForeground: Bool
+  ) -> [ScopedAgentInboxItem] {
+    guard shouldAutoMarkSenderRead(thread: thread, isPageVisible: isPageVisible, isAppForeground: isAppForeground),
+      let thread
+    else { return [] }
+    return thread.allItems.filter(\.unread).map { ScopedAgentInboxItem(hostId: thread.hostId, item: $0) }
+  }
+
+  /// Evaluates whether the visible read target should be marked as read right now.
+  public mutating func shouldAutoMarkSenderRead(
+    thread: InboxSenderThread?,
+    isPageVisible: Bool,
+    isAppForeground: Bool
+  ) -> Bool {
+    guard isPageVisible, isAppForeground else {
+      attemptedUnreadIds.removeAll()
+      return false
+    }
+    guard let thread else { return false }
+    let scoped = thread.scopedSender
+    if activeSender != scoped {
+      activeSender = scoped
+      suppressedLatestItemId = nil
+      attemptedUnreadIds.removeAll()
+    }
+    let unreadIds = Set(thread.allItems.filter(\.unread).map(\.id))
+    guard !unreadIds.isEmpty else {
+      attemptedUnreadIds.removeAll()
+      return false
+    }
+    if let suppressed = suppressedLatestItemId {
+      if thread.latest.id == suppressed {
+        return false
+      }
+      suppressedLatestItemId = nil
+    }
+    if unreadIds.isSubset(of: attemptedUnreadIds) {
+      return false
+    }
+    attemptedUnreadIds.formUnion(unreadIds)
+    return true
+  }
+}
+
+/// One row in the Inbox list: all messages from a single sender on one computer, newest first.
+public struct InboxSenderThread: Equatable, Identifiable, Sendable {
+  public var hostId: String
+  public var sender: AgentInboxSender
+  public var latest: AgentInboxItem
+  public var earlier: [AgentInboxItem]
+  public var isMuted: Bool
+  /// False when the host did not return `muted` in `agentInbox.list` (older host).
+  public var supportsSenderActions: Bool
+
+  public var id: String { ScopedInboxSender(hostId: hostId, sender: sender).id }
+  public var scopedSender: ScopedInboxSender { ScopedInboxSender(hostId: hostId, sender: sender) }
+  public var allItems: [AgentInboxItem] { [latest] + earlier }
+
+  /// Newest open, non-deferred `hand_off` item for an unmuted sender, even when a newer report followed it.
+  public func waitingMessage(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> AgentInboxItem? {
+    guard !isMuted else { return nil }
+    return allItems.first { $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs) }
+  }
+
+  /// True when tapping a Bot thread should go straight to its chat instead of a message page.
+  /// Any open hand-off (including muted or deferred ones) stays reachable in the Inbox.
+  public var opensBotPage: Bool {
+    sender.kind == .bot && !allItems.contains { $0.kind == .handOff && $0.status == .open }
+  }
+
+  /// True when an unmuted, non-deferred `hand_off` item is still open and waiting for the user.
+  public var hasWaitingHandOff: Bool {
+    waitingMessage() != nil
+  }
+
+  public func indicator(nowMs: Double) -> InboxTabDot {
+    guard !isMuted else { return .none }
+    if waitingMessage(nowMs: nowMs) != nil { return .waiting }
+    return allItems.contains(where: \.unread) ? .unread : .none
+  }
+
+  /// True when this sender has any unread message and is neither muted nor waiting on a hand-off.
+  public var hasUnread: Bool {
+    indicator(nowMs: Date.now.timeIntervalSince1970 * 1000) == .unread
+  }
+
+  /// True when the newest message is an unread failure from an unmuted sender (styled in red).
+  public var isUnreadFailure: Bool {
+    !isMuted && latest.kind == .failed && latest.unread
+  }
+
+  /// Ordering timestamp across all computers (newest message or reply first; reading does not jump).
+  public var sortTimestamp: Double {
+    max(latest.createdAt, latest.done?.at ?? 0)
+  }
+
+  public init(
+    hostId: String,
+    sender: AgentInboxSender,
+    latest: AgentInboxItem,
+    earlier: [AgentInboxItem],
+    isMuted: Bool,
+    supportsSenderActions: Bool
+  ) {
+    self.hostId = hostId
+    self.sender = sender
+    self.latest = latest
+    self.earlier = earlier
+    self.isMuted = isMuted
+    self.supportsSenderActions = supportsSenderActions
+  }
+}
+
+/// Older notifications identify only the session. A message ID, when present, must match it too.
+public enum InboxReadNotifications: Sendable {
+  case session(String)
+  case batch(through: Date, items: [String: Set<String>])
+
+  public func includes(_ notice: PushNotice, signingId: String, deliveredAt: Date) -> Bool {
+    guard notice.host == signingId, notice.typed == nil, let session = notice.sessionId else { return false }
+    switch notice.kind {
+    case .turnEnded, .error, .routineEnded: break
+    case .permission, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: return false
+    }
+    switch self {
+    case .session(let id): return session == id
+    case .batch(let through, let items):
+      guard deliveredAt <= through, let ids = items[session] else { return false }
+      return notice.inboxItemId.map { ids.contains($0) } ?? true
+    }
+  }
+}
+
+/// Pure multi-host state reducer for non-blocking `agentInbox` items, sender grouping, and muted senders.
 public struct AgentInboxReducerState: Equatable, Sendable {
   /// Items keyed by `"\(hostId)/\(item.id)"`.
   public var items: [String: ScopedAgentInboxItem]
+  private struct LocalRead: Equatable, Sendable {
+    enum Phase: Equatable, Sendable { case sending, deferred, confirmed }
+    let original: ScopedAgentInboxItem
+    let token = UUID()
+    var phase: Phase = .sending
+
+    func matches(_ incoming: AgentInboxItem) -> Bool {
+      incoming.unread == original.item.unread && incoming.updatedAt == original.item.updatedAt
+        && incoming.answerTarget == original.item.answerTarget
+    }
+  }
+  private var localReads: [String: LocalRead] = [:]
+  private struct AllReadBatch: Equatable, Sendable {
+    let token = UUID()
+    let reads: Set<UUID>
+    var earlier: Set<UUID>
+    var confirmed = false
+  }
+  private var allReadBatches: [String: AllReadBatch] = [:]
+  /// The RPC and the ordered stream can reach the main actor in either order.
+  private var allReadMarks: [String: UUID] = [:]
   /// Host ids that have completed at least one `agentInbox.list` sync.
   public var loadedHosts: Set<String>
+  /// Muted senders per host, populated from `agentInbox.list` / `agentInbox.changed` / `agentInbox.mute`.
+  public var mutedByHost: [String: Set<AgentInboxSender>]
+  /// Hosts whose `agentInbox.list` or `agentInbox.changed` included `muted`, indicating sender-action support.
+  public var supportsSenderActionsHosts: Set<String>
+  /// Keep the reservation until the RPC returns, even if a host event closes or replaces the item.
+  private struct PendingReply: Equatable, Sendable {
+    let token = UUID()
+    var valid = true
+  }
+  private var pendingReplies: [String: PendingReply] = [:]
 
-  public init(items: [String: ScopedAgentInboxItem] = [:], loadedHosts: Set<String> = []) {
+  public init(
+    items: [String: ScopedAgentInboxItem] = [:],
+    loadedHosts: Set<String> = [],
+    mutedByHost: [String: Set<AgentInboxSender>] = [:],
+    supportsSenderActionsHosts: Set<String> = []
+  ) {
     self.items = items
     self.loadedHosts = loadedHosts
+    self.mutedByHost = mutedByHost
+    self.supportsSenderActionsHosts = supportsSenderActionsHosts
   }
 
   /// Replaces every item belonging to `hostId` with the fresh list from `agentInbox.list`.
-  public mutating func applyList(hostId: String, items newItems: [AgentInboxItem]) {
-    items = items.filter { $0.value.hostId != hostId }
-    for item in newItems {
-      let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
-      items[scoped.id] = scoped
-    }
-    loadedHosts.insert(hostId)
+  /// When `muted` is non-nil, records the host's muted senders and marks sender actions supported;
+  /// when `muted` is nil, treats the host as an older version without mute/remove support.
+  public mutating func applyList(hostId: String, items newItems: [AgentInboxItem], muted: [AgentInboxSender]?) {
+    applyRefresh(hostId: hostId, response: AgentInboxListResponse(items: newItems, muted: muted), since: self)
   }
 
-  /// Applies one live `agentInbox.changed` event from `hostId`.
-  public mutating func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
-    if event.allRead == true {
+  /// Keep changes received during the request. A local read can be confirmed by an event
+  /// without changing the visible item, so compare its reservation too.
+  public mutating func applyRefresh(hostId: String, response: AgentInboxListResponse, since start: Self) {
+    var refreshed = items.filter { $0.value.hostId != hostId }
+    for item in response.items {
+      let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
+      if start.items[scoped.id] != nil && items[scoped.id] == nil { continue }
+      refreshed[scoped.id] = scoped
+    }
+    for (key, current) in items where current.hostId == hostId {
+      let next = refreshed[key]?.item
+      if current != start.items[key] || localReads[key]?.token != start.localReads[key]?.token {
+        refreshed[key] = current
+      } else if let next, next.unread, !current.item.unread,
+        current.item.createdAt == next.createdAt, current.item.updatedAt > next.updatedAt
+      {
+        // A reconnect list may predate a read already confirmed on this device.
+        refreshed[key] = current
+      } else if let read = localReads[key] {
+        if let next, read.matches(next) {
+          refreshed[key] = current
+          if read.phase == .deferred { localReads[key]?.phase = .confirmed }
+        } else {
+          localReads[key] = nil
+        }
+      }
+      checkPendingReply(key: key, next: refreshed[key]?.item)
+    }
+    items = refreshed
+    loadedHosts.insert(hostId)
+    guard mutedByHost[hostId] == start.mutedByHost[hostId] else { return }
+    if let muted = response.muted {
+      mutedByHost[hostId] = Set(muted)
+      supportsSenderActionsHosts.insert(hostId)
+    } else {
+      mutedByHost.removeValue(forKey: hostId)
+      supportsSenderActionsHosts.remove(hostId)
+    }
+  }
+
+  /// Legacy overload for callers without muted sender info (older host behavior).
+  public mutating func applyList(hostId: String, items newItems: [AgentInboxItem]) {
+    applyList(hostId: hostId, items: newItems, muted: nil)
+  }
+
+  /// Returns true for a host-wide read from another device. A local read only covers its snapshot.
+  @discardableResult
+  public mutating func applyEvent(hostId: String, event: AgentInboxChangedEvent) -> Bool {
+    if let muted = event.muted {
+      mutedByHost[hostId] = Set(muted)
+      supportsSenderActionsHosts.insert(hostId)
+    }
+    let readWholeHost = event.allRead == true && !consumeAllReadEvent(hostId: hostId)
+    if readWholeHost {
+      clearPendingReads(hostId: hostId)
       for (key, scoped) in items where scoped.hostId == hostId && scoped.item.unread {
         var copy = scoped
         copy.item.unread = false
         items[key] = copy
       }
-      return
     }
     if let removedId = event.removedId, !removedId.isEmpty {
-      items.removeValue(forKey: "\(hostId)/\(removedId)")
-      return
+      let key = "\(hostId)/\(removedId)"
+      checkPendingReply(key: key, next: nil)
+      localReads[key] = nil
+      items.removeValue(forKey: key)
     }
     if let item = event.item {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
+      if localReads[scoped.id]?.matches(item) == true { return readWholeHost }
+      localReads[scoped.id] = nil
+      checkPendingReply(key: scoped.id, next: item)
       items[scoped.id] = scoped
+    }
+    return readWholeHost
+  }
+
+  /// A notification or review link identifies a message, not the sender's newest post.
+  public func messageThread(hostId: String, itemId: String, sessionId: String?) -> InboxSenderThread? {
+    guard let scoped = items["\(hostId)/\(itemId)"], scoped.hostId == hostId, scoped.item.id == itemId,
+      sessionId == nil || scoped.item.sessionId == sessionId
+    else { return nil }
+    return InboxSenderThread(
+      hostId: hostId, sender: scoped.item.resolvedSender, latest: scoped.item, earlier: [],
+      isMuted: false, supportsSenderActions: false)
+  }
+
+  public func isSending(hostId: String, itemId: String) -> Bool {
+    pendingReplies["\(hostId)/\(itemId)"] != nil
+  }
+
+  /// Reserve only the exact message the user saw. Read receipts do not change that message.
+  public mutating func beginReply(hostId: String, item: AgentInboxItem) -> UUID? {
+    let key = "\(hostId)/\(item.id)"
+    guard pendingReplies[key] == nil, !item.isArchivedInInbox, item.autoArchiveSummary != true,
+      items[key]?.item.answerTarget == item.answerTarget
+    else { return nil }
+    let pending = PendingReply()
+    pendingReplies[key] = pending
+    return pending.token
+  }
+
+  private mutating func checkPendingReply(key: String, next: AgentInboxItem?) {
+    guard pendingReplies[key] != nil else { return }
+    guard let previous = items[key]?.item, let next,
+      (previous.status == .open && next.status == .done) || previous.answerTarget == next.answerTarget
+    else {
+      pendingReplies[key]?.valid = false
+      return
     }
   }
 
-  /// A host can publish the answer and then reopen or remove the message before the RPC returns.
-  public mutating func settleAnswer(hostId: String, optimistic: AgentInboxItem, result: AgentInboxItem) -> Bool {
-    guard result.id == optimistic.id, let current = items["\(hostId)/\(optimistic.id)"]?.item else {
-      return false
-    }
-    guard current == optimistic else { return current.status == .done && current == result }
+  public func isCurrentReply(hostId: String, itemId: String, token: UUID) -> Bool {
+    guard let pending = pendingReplies["\(hostId)/\(itemId)"] else { return false }
+    return pending.valid && pending.token == token
+  }
+
+  /// A late completion from a removed host must not release a new pairing's request.
+  public mutating func finishReply(hostId: String, itemId: String, token: UUID) {
+    let key = "\(hostId)/\(itemId)"
+    if pendingReplies[key]?.token == token { pendingReplies[key] = nil }
+  }
+
+  /// An event can arrive before the receipt. Only the original question and its own confirmed
+  /// answer can consume a draft, and a later reopen or removal takes precedence.
+  public mutating func settleAnswer(
+    hostId: String, token: UUID, submitted: AgentInboxItem, answer: AgentInboxAnswer, result: AgentInboxItem
+  ) -> Bool {
+    guard isCurrentReply(hostId: hostId, itemId: submitted.id, token: token),
+      submitted.status == .open, result.status == .done, result.done?.answer == answer,
+      let current = items["\(hostId)/\(submitted.id)"]?.item
+    else { return false }
+    var expected = submitted
+    expected.status = .done
+    expected.laterAt = nil
+    expected.done = result.done
+    guard expected.answerTarget == result.answerTarget else { return false }
+    if current.status == .done { return current.answerTarget == result.answerTarget }
+    guard current.answerTarget == submitted.answerTarget else { return false }
     applyEvent(hostId: hostId, event: AgentInboxChangedEvent(item: result))
     return true
   }
 
-  /// Removes every item belonging to a removed/unpaired host.
+  /// Removes every item and muted state belonging to a removed/unpaired host.
   public mutating func removeHost(_ hostId: String) {
     items = items.filter { $0.value.hostId != hostId }
+    clearPendingReads(hostId: hostId)
     loadedHosts.remove(hostId)
+    pendingReplies = pendingReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
+    mutedByHost.removeValue(forKey: hostId)
+    supportsSenderActionsHosts.remove(hostId)
   }
 
-  /// Optimistically marks all unread open items read across all hosts (or a specific host),
+  public func supportsSenderActions(on hostId: String) -> Bool {
+    supportsSenderActionsHosts.contains(hostId)
+  }
+
+  public func isMuted(hostId: String, sender: AgentInboxSender) -> Bool {
+    mutedByHost[hostId]?.contains(sender) == true
+  }
+
+  /// Updates the local muted set for a host (used by optimistic mute/unmute).
+  public mutating func setMuted(hostId: String, sender: AgentInboxSender, muted: Bool) {
+    var set = mutedByHost[hostId] ?? []
+    if muted {
+      set.insert(sender)
+    } else {
+      set.remove(sender)
+    }
+    mutedByHost[hostId] = set
+  }
+
+  /// Removes all local items of a sender and returns the removed snapshot for rollback or undo.
+  @discardableResult
+  public mutating func removeSender(hostId: String, sender: AgentInboxSender) -> [AgentInboxItem] {
+    var removed: [AgentInboxItem] = []
+    for (key, scoped) in items where scoped.hostId == hostId && scoped.item.resolvedSender == sender {
+      removed.append(scoped.item)
+      items.removeValue(forKey: key)
+      localReads.removeValue(forKey: key)
+    }
+    return removed
+  }
+
+  /// Undo must not roll a live update back to the snapshot taken before removal.
+  public mutating func restoreItems(hostId: String, items restored: [AgentInboxItem]) {
+    for item in restored {
+      let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
+      if items[scoped.id] == nil { items[scoped.id] = scoped }
+    }
+  }
+
+  /// Replaces a single message only when the local copy still matches `expected`, so a rollback
+  /// or late RPC response cannot overwrite a newer live event or resurrect a removed message.
+  @discardableResult
+  public mutating func replaceItem(hostId: String, expected: AgentInboxItem, with next: AgentInboxItem) -> Bool {
+    let key = "\(hostId)/\(expected.id)"
+    guard next.id == expected.id, items[key]?.item == expected else { return false }
+    localReads[key] = nil
+    checkPendingReply(key: key, next: next)
+    items[key] = ScopedAgentInboxItem(hostId: hostId, item: next)
+    return true
+  }
+
+  /// Returns all currently unread items across all hosts (or a single host) for rollback snapshots.
+  public func unreadItems(hostId: String? = nil) -> [ScopedAgentInboxItem] {
+    items.values.filter { scoped in
+      if let hostId, scoped.hostId != hostId { return false }
+      return scoped.item.unread
+    }
+  }
+
+  /// Returns whether a scoped item should appear in `senderThreads()`, `senderThread()`, and
+  /// `tabDot`. Excludes explicitly archived messages as well as messages whose session or workflow
+  /// task is archived — except auto-archive summaries (`autoArchiveSummary == true`), which stay
+  /// visible in Inbox so the user can read the summary and open the original session.
+  public func isVisibleInInbox(
+    _ scoped: ScopedAgentInboxItem,
+    isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
+    isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
+    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
+  ) -> Bool {
+    let item = scoped.item
+    if item.isArchivedInInbox { return false }
+    if item.autoArchiveSummary != true {
+      if isSessionArchived(scoped.hostId, item.sessionId) { return false }
+      if item.resolvedSender.kind == .session,
+        item.resolvedSender.id != item.sessionId,
+        isSessionArchived(scoped.hostId, item.resolvedSender.id)
+      {
+        return false
+      }
+    }
+    let resolvedTaskId =
+      item.taskId
+      ?? (item.resolvedSender.kind == .task ? item.resolvedSender.id : nil)
+      ?? taskIdForSession(scoped.hostId, item.sessionId)
+    if let resolvedTaskId, !resolvedTaskId.isEmpty, isTaskArchived(scoped.hostId, resolvedTaskId) {
+      return false
+    }
+    return true
+  }
+
+  /// Groups visible messages across all computers into one row per sender, newest first.
+  /// Both open and non-archived done messages stay; older hosts group by `botId`/`routineId`/`taskId`/`sessionId`.
+  public func senderThreads(
+    isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
+    isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
+    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
+  ) -> [InboxSenderThread] {
+    let visible = items.values.filter {
+      isVisibleInInbox(
+        $0,
+        isSessionArchived: isSessionArchived,
+        isTaskArchived: isTaskArchived,
+        taskIdForSession: taskIdForSession
+      )
+    }
+    let grouped = Dictionary(grouping: visible) { scoped in
+      ScopedInboxSender(hostId: scoped.hostId, sender: scoped.item.resolvedSender)
+    }
+    return grouped.compactMap { scopedSender, entries -> InboxSenderThread? in
+      let sorted = entries.map(\.item).sorted { a, b in
+        if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+        if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+        return a.id > b.id
+      }
+      guard let latest = sorted.first else { return nil }
+      return InboxSenderThread(
+        hostId: scopedSender.hostId,
+        sender: scopedSender.sender,
+        latest: latest,
+        earlier: Array(sorted.dropFirst()),
+        isMuted: isMuted(hostId: scopedSender.hostId, sender: scopedSender.sender),
+        supportsSenderActions: supportsSenderActions(on: scopedSender.hostId)
+      )
+    }
+    .sorted { a, b in
+      if a.sortTimestamp != b.sortTimestamp { return a.sortTimestamp > b.sortTimestamp }
+      return a.id < b.id
+    }
+  }
+
+  /// Looks up one visible sender thread by host and sender.
+  public func senderThread(
+    hostId: String,
+    sender: AgentInboxSender,
+    isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
+    isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
+    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
+  ) -> InboxSenderThread? {
+    let matching = items.values
+      .filter {
+        $0.hostId == hostId
+          && $0.item.resolvedSender == sender
+          && isVisibleInInbox(
+            $0,
+            isSessionArchived: isSessionArchived,
+            isTaskArchived: isTaskArchived,
+            taskIdForSession: taskIdForSession
+          )
+      }
+      .map(\.item)
+      .sorted { a, b in
+        if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+        if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+        return a.id > b.id
+      }
+    guard let latest = matching.first else { return nil }
+    return InboxSenderThread(
+      hostId: hostId,
+      sender: sender,
+      latest: latest,
+      earlier: Array(matching.dropFirst()),
+      isMuted: isMuted(hostId: hostId, sender: sender),
+      supportsSenderActions: supportsSenderActions(on: hostId)
+    )
+  }
+
+  /// Inbox tab dot state across visible items: orange when an unmuted, non-deferred hand-off
+  /// waits, else blue when something is unread.
+  public func tabDot(
+    nowMs: Double = Date.now.timeIntervalSince1970 * 1000,
+    isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
+    isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
+    taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
+  ) -> InboxTabDot {
+    var anyUnread = false
+    for scoped in items.values {
+      guard
+        isVisibleInInbox(
+          scoped,
+          isSessionArchived: isSessionArchived,
+          isTaskArchived: isTaskArchived,
+          taskIdForSession: taskIdForSession
+        )
+      else { continue }
+      let sender = scoped.item.resolvedSender
+      guard !isMuted(hostId: scoped.hostId, sender: sender) else { continue }
+      if scoped.item.kind == .handOff && scoped.item.status == .open && !scoped.item.isDeferred(nowMs: nowMs) {
+        return .waiting
+      }
+      if scoped.item.unread {
+        anyUnread = true
+      }
+    }
+    return anyUnread ? .unread : .none
+  }
+
+  /// Inbox tab dot state when session/task archive context is not supplied.
+  public var tabDot: InboxTabDot {
+    tabDot()
+  }
+
+  public mutating func clearPendingReads(hostId: String) {
+    cancelMarkAllRead(hostId: hostId)
+    localReads = localReads.filter { $0.value.original.hostId != hostId }
+  }
+
+  public mutating func markRead(_ snapshot: ScopedAgentInboxItem) {
+    guard snapshot.item.unread, items[snapshot.id] == snapshot else { return }
+    localReads[snapshot.id] = LocalRead(original: snapshot)
+    items[snapshot.id]?.item.unread = false
+  }
+
+  public func pendingReadToken(for snapshot: ScopedAgentInboxItem) -> UUID? {
+    guard let read = localReads[snapshot.id], read.original == snapshot else { return nil }
+    return read.token
+  }
+
+  /// Retry only after a host list confirms the same unread version.
+  public mutating func deferRead(_ snapshot: ScopedAgentInboxItem) {
+    guard localReads[snapshot.id]?.original == snapshot else { return }
+    localReads[snapshot.id]?.phase = .deferred
+  }
+
+  public func hasDeferredReads(hostId: String) -> Bool {
+    localReads.values.contains { $0.original.hostId == hostId && $0.phase == .deferred }
+  }
+
+  public mutating func takeDeferredReads(hostId: String) -> [AgentInboxItem] {
+    var retry: [AgentInboxItem] = []
+    for (key, read) in localReads where read.original.hostId == hostId && read.phase == .confirmed {
+      localReads[key]?.phase = .sending
+      retry.append(read.original.item)
+    }
+    return retry
+  }
+
+  @discardableResult
+  public mutating func finishRead(_ snapshot: ScopedAgentInboxItem) -> Bool {
+    guard localReads[snapshot.id]?.original == snapshot else { return false }
+    localReads.removeValue(forKey: snapshot.id)
+    return true
+  }
+
+  /// A late batch failure only owns the unread bit of the version it changed.
+  @discardableResult
+  public mutating func restoreUnread(_ snapshot: ScopedAgentInboxItem) -> Bool {
+    // The single read failed first. Keep the optimistic state until the covering batch settles.
+    if let token = pendingReadToken(for: snapshot), allReadBatches[snapshot.hostId]?.earlier.remove(token) != nil {
+      return false
+    }
+    var expected = snapshot
+    expected.item.unread = false
+    guard finishRead(snapshot), items[snapshot.id] == expected else { return false }
+    items[snapshot.id]?.item.unread = true
+    return true
+  }
+
+  /// Optimistically marks all unread items read across all hosts (or a specific host),
   /// returning the set of host ids that had unread items modified.
   @discardableResult
   public mutating func markAllRead(hostId: String? = nil) -> Set<String> {
     var affected: Set<String> = []
-    for (key, scoped) in items {
+    for scoped in items.values {
       if let hostId, scoped.hostId != hostId { continue }
-      guard scoped.item.status == .open, scoped.item.unread else { continue }
-      var copy = scoped
-      copy.item.unread = false
-      items[key] = copy
+      guard scoped.item.unread else { continue }
+      markRead(scoped)
       affected.insert(scoped.hostId)
     }
     return affected
+  }
+
+  public func pendingMarkAllRead(hostId: String) -> UUID? { allReadBatches[hostId]?.token ?? allReadMarks[hostId] }
+
+  /// Capture before applying the read. A batch also confirms earlier optimistic single reads.
+  public func notificationsForMarkAllRead(hostId: String, through: Date) -> InboxReadNotifications {
+    var ids: [String: Set<String>] = [:]
+    for scoped in items.values where scoped.hostId == hostId {
+      guard scoped.item.unread || localReads[scoped.id] != nil else { continue }
+      ids[scoped.item.sessionId, default: []].insert(scoped.item.id)
+    }
+    return .batch(through: through, items: ids)
+  }
+
+  private func readTokens(on hostId: String) -> Set<UUID> {
+    Set(localReads.values.compactMap { $0.original.hostId == hostId ? $0.token : nil })
+  }
+
+  /// A successful batch also confirms earlier reads. A later read of the same item has its own token.
+  public mutating func beginMarkAllRead(hostId: String) -> UUID? {
+    guard pendingMarkAllRead(hostId: hostId) == nil else { return nil }
+    let earlier = readTokens(on: hostId)
+    guard markAllRead(hostId: hostId).contains(hostId) else { return nil }
+    let batch = AllReadBatch(reads: readTokens(on: hostId), earlier: earlier)
+    allReadBatches[hostId] = batch
+    allReadMarks[hostId] = batch.token
+    return batch.token
+  }
+
+  /// No event after the answer in the stream can be the local allRead, even if its event was lost.
+  public mutating func markAllReadAnswered(hostId: String, mark: UUID) {
+    if allReadMarks[hostId] == mark { allReadMarks[hostId] = nil }
+  }
+
+  private mutating func consumeAllReadEvent(hostId: String) -> Bool {
+    guard allReadMarks.removeValue(forKey: hostId) != nil else { return false }
+    allReadBatches[hostId]?.confirmed = true
+    return true
+  }
+
+  /// A missing result is a failure unless the host's event has already confirmed the read.
+  @discardableResult
+  public mutating func finishMarkAllRead(hostId: String, token: UUID, count: Int?, marked: Bool = false) -> Bool {
+    guard let batch = allReadBatches[hostId], batch.token == token else { return false }
+    allReadBatches[hostId] = nil
+    let confirmed = batch.confirmed || count != nil
+    if !marked || (count ?? 0) == 0 { allReadMarks[hostId] = nil }
+    for read in localReads.values where batch.reads.contains(read.token) {
+      if confirmed {
+        finishRead(read.original)
+      } else if !batch.earlier.contains(read.token) {
+        restoreUnread(read.original)
+      }
+    }
+    return confirmed
+  }
+
+  public mutating func cancelMarkAllRead(hostId: String) {
+    if let token = pendingMarkAllRead(hostId: hostId) {
+      finishMarkAllRead(hostId: hostId, token: token, count: nil)
+    }
+    allReadMarks[hostId] = nil
   }
 
   /// Open non-blocking messages: non-deferred newest first (`createdAt` desc), followed by
@@ -454,6 +1143,8 @@ public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
     self.label = label
   }
 
+  /// True when the resolved payload actually sends the user's draft note (`.reply` with non-empty text).
+  /// Decline and empty-note approvals do not consume the draft, so the UI must preserve any typed text.
   public var consumesNote: Bool {
     if case .reply(_, let text) = answer {
       return !(text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -501,6 +1192,7 @@ public struct InboxReplyDraft: Sendable, Equatable {
   }
 
   public var reply: String { suggestion ?? text }
+  public var unsentText: String { text.isEmpty ? reply : text }
   public var hasNote: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
   public func activeOption(for item: AgentInboxItem) -> AgentInboxOption? {
@@ -530,6 +1222,40 @@ public struct InboxReplyDraft: Sendable, Equatable {
       text = ""
     }
     if !hasNote { self = Self() }
+  }
+}
+
+/// Canonical answer label for a resolved `.handOff` Done action (localized by the UI layer).
+public enum AgentInboxHandOffLabel: String, Equatable, Hashable, Sendable {
+  case done = "Done"
+}
+
+/// Resolved `agentInbox.answer` payload and optional default label when tapping Done on a `.handOff`.
+public struct AgentInboxHandOffSubmission: Equatable, Hashable, Sendable {
+  public var answer: AgentInboxAnswer
+  public var label: AgentInboxHandOffLabel?
+
+  public init(answer: AgentInboxAnswer, label: AgentInboxHandOffLabel?) {
+    self.answer = answer
+    self.label = label
+  }
+
+  /// Preserves the chosen option when the open `.handOff` presents selectable options; otherwise
+  /// resolves to `.approve` with `.done`.
+  public static func resolve(
+    item: AgentInboxItem,
+    selectedOption: AgentInboxOption?
+  ) -> AgentInboxHandOffSubmission {
+    if item.status == .open,
+      let selectedOption,
+      item.options?.contains(where: { $0.id == selectedOption.id }) == true
+    {
+      return AgentInboxHandOffSubmission(
+        answer: .reply(option: selectedOption.id, text: nil),
+        label: nil
+      )
+    }
+    return AgentInboxHandOffSubmission(answer: .approve, label: .done)
   }
 }
 
@@ -898,5 +1624,344 @@ public enum OverviewRunningNowLogic {
     }
 
     return InboxOrdering.sortRunningNow(out, group: \.group, updatedAt: \.updatedAt, id: \.id)
+  }
+}
+
+// MARK: - Auto-Archive Summary Attachments & PR Deduplication
+
+public enum InboxItemAction: Equatable, Sendable {
+  case later, archive, reopen
+
+  public func optimisticUpdate(
+    of previous: AgentInboxItem, nowMs: Double = Date.now.timeIntervalSince1970 * 1000
+  ) -> AgentInboxItem? {
+    guard previous.status == (self == .reopen ? .done : .open), previous.autoArchiveSummary != true else { return nil }
+    var item = previous
+    switch self {
+    case .later:
+      item.unread = false
+      item.laterAt = nowMs + 60 * 60_000
+    case .archive:
+      item.status = .done
+      item.unread = false
+      item.laterAt = nil
+      item.done = AgentInboxDone(
+        answer: .archive, at: nowMs, label: "Archived", outcome: ["Archived"],
+        artifacts: previous.artifacts?.isEmpty == false ? previous.artifacts : nil)
+    case .reopen:
+      item.status = .open
+      item.done = nil
+      item.laterAt = nil
+    }
+    return item
+  }
+
+  public func request(client: HostClient, itemId: String) async throws -> AgentInboxItem {
+    switch self {
+    case .later: try await client.agentInboxLater(id: itemId)
+    case .archive: try await client.agentInboxArchive(id: itemId)
+    case .reopen: try await client.agentInboxReopen(id: itemId)
+    }
+  }
+
+  public func shouldDismiss(draft: InboxReplyDraft, inSplitView: Bool) -> Bool {
+    !inSplitView && (self == .later || (self == .archive && draft.unsentText.isEmpty))
+  }
+}
+
+/// Resolves whether an Inbox message's backing session is currently archived, preferring live
+/// `SessionSummary.archivedAt` over the snapshot recorded on the Inbox item.
+public enum InboxArchiveState: Equatable, Sendable {
+  case active, message, session, container
+
+  public var allowsItemActions: Bool { self == .active || self == .message }
+
+  public static func resolve(item: AgentInboxItem, sessionArchived: Bool, containerArchived: Bool) -> Self {
+    if sessionArchived { return .session }
+    if containerArchived { return .container }
+    return item.isArchivedInInbox ? .message : .active
+  }
+
+  public static func isSessionArchived(summary: SessionSummary?, item: AgentInboxItem) -> Bool {
+    if let summary {
+      return summary.archivedAt != nil
+    }
+    return item.sessionArchived == true
+  }
+}
+
+/// Resolved pull request row for an Inbox detail attachments card (deduplicated across
+/// `finished.pullRequests`, `link`, `facts`, and live `SessionSummary.prs`).
+public struct ResolvedInboxPullRequest: Equatable, Hashable, Sendable {
+  public var key: String
+  public var url: String
+  public var repo: String
+  public var number: Int
+  /// Effective lowercase state (`"open"`, `"draft"`, `"merged"`, `"closed"`, or `nil`),
+  /// preferring live `SessionSummary.prs` / `pr` over `finished.pullRequests[].state`.
+  public var state: String?
+
+  public var isMerged: Bool { state == "merged" }
+
+  public init(key: String, url: String, repo: String, number: Int, state: String?) {
+    self.key = key
+    self.url = url
+    self.repo = repo
+    self.number = number
+    self.state = state
+  }
+}
+
+/// Resolved non-PR link or fact row for an Inbox detail attachments card.
+public enum ResolvedInboxAttachmentItem: Equatable, Hashable, Sendable {
+  case pullRequest(ResolvedInboxPullRequest)
+  case link(id: String, title: String, subtitle: String?, url: String)
+  case artifact(AgentInboxArtifact)
+  case fact(index: Int, label: String, value: String, mono: Bool, opensSession: Bool)
+}
+
+/// Pure resolver for Inbox attachments: deduplicates GitHub PRs across `finished.pullRequests`,
+/// `link`, and `facts`; prefers live `SessionSummary.prs` state; turns safe `facts[].url` entries
+/// into clickable links; and preserves empty `facts[].value` without trailing blanks.
+public enum InboxAttachmentResolver {
+  public struct ParsedGitHubPR: Equatable, Hashable, Sendable {
+    public var key: String
+    public var repo: String
+    public var number: Int
+    public var canonicalURL: String
+  }
+
+  /// Validates that `raw` is a safe `http` or `https` URL with a non-empty host.
+  public static func safeExternalURL(_ raw: String?) -> URL? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+      let url = URL(string: trimmed),
+      let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https",
+      let host = url.host(), !host.isEmpty
+    else { return nil }
+    return url
+  }
+
+  /// Extracts host display label for an external URL.
+  public static func linkHost(of raw: String) -> String {
+    guard let url = safeExternalURL(raw), let host = url.host() else { return raw }
+    return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+  }
+
+  /// Parses a canonical GitHub pull request URL (`https://github.com/<owner>/<repo>/pull/<number>`).
+  public static func parseGitHubPR(url raw: String) -> ParsedGitHubPR? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let match = trimmed.firstMatch(
+        of:
+          #/^https?:\/\/[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]\/([^\/\s]+\/[^\/\s]+)\/[Pp][Uu][Ll][Ll]\/(\d+)(?:[\/?#].*)?$/#
+      )
+    else { return nil }
+    let repo = String(match.1)
+    guard let number = Int(match.2), number > 0 else { return nil }
+    let lowerRepo = repo.lowercased()
+    return ParsedGitHubPR(
+      key: "\(lowerRepo)#\(number)",
+      repo: repo,
+      number: number,
+      canonicalURL: "https://github.com/\(lowerRepo)/pull/\(number)"
+    )
+  }
+
+  /// Matches a pull request against live `SessionSummary.prs` (and legacy `SessionSummary.pr`),
+  /// returning the live state when known.
+  public static func livePullRequestState(
+    url: String,
+    repo: String,
+    number: Int,
+    summary: SessionSummary?
+  ) -> String? {
+    guard let summary else { return nil }
+    let parsed = parseGitHubPR(url: url)
+    let targetURL = parsed?.canonicalURL ?? url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let targetRepo = (parsed?.repo ?? repo).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+    if let prs = summary.prs {
+      for live in prs {
+        let liveParsed = parseGitHubPR(url: live.url)
+        let liveURL = liveParsed?.canonicalURL ?? live.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if liveURL == targetURL {
+          return normalizedState(live.state)
+        }
+        let liveRepo = "\(live.owner)/\(live.repo)".lowercased()
+        if !targetRepo.isEmpty && liveRepo == targetRepo && live.number == number {
+          return normalizedState(live.state)
+        }
+      }
+    }
+    if let single = summary.pr {
+      let singleParsed = parseGitHubPR(url: single.url)
+      let singleURL =
+        singleParsed?.canonicalURL ?? single.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if singleURL == targetURL
+        || (single.number == number && (targetRepo.isEmpty || singleParsed?.repo.lowercased() == targetRepo))
+      {
+        return normalizedState(single.state)
+      }
+    }
+    return nil
+  }
+
+  /// Returns true when a plain (non-URL) fact duplicates a pull request already listed in the card.
+  public static func factDuplicatesKnownPR(
+    label: String,
+    value: String,
+    knownPRs: [ResolvedInboxPullRequest]
+  ) -> Bool {
+    guard !knownPRs.isEmpty else { return false }
+    for text in [label, value] {
+      if let match = text.firstMatch(
+        of: #/https?:\/\/[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]\/([^\/\s]+\/[^\/\s]+)\/[Pp][Uu][Ll][Ll]\/(\d+)/#
+      ),
+        let num = Int(match.2)
+      {
+        let key = "\(String(match.1).lowercased())#\(num)"
+        if knownPRs.contains(where: { $0.key == key }) { return true }
+      }
+    }
+    let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let numMatch = trimmedLabel.firstMatch(
+        of: #/^(?:(?:合并请求|[Pp][Uu][Ll][Ll]\s*[Rr][Ee][Qq][Uu][Ee][Ss][Tt]|[Pp][Rr])\s*)?#(\d+)$/#
+      ),
+      let number = Int(numMatch.1)
+    else { return false }
+    let sameNum = knownPRs.filter { $0.number == number }
+    guard !sameNum.isEmpty else { return false }
+    if let repoMatch = value.firstMatch(of: #/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#(\d+))?\b/#) {
+      let mentionedRepo = String(repoMatch.1).lowercased()
+      return sameNum.contains { $0.repo.lowercased() == mentionedRepo }
+    }
+    return sameNum.count == 1
+  }
+
+  /// Builds the ordered, deduplicated attachment items preceding the final "Full session" row.
+  public static func resolve(
+    item: AgentInboxItem,
+    summary: SessionSummary?,
+    hasSessionTarget: Bool
+  ) -> [ResolvedInboxAttachmentItem] {
+    var out: [ResolvedInboxAttachmentItem] = []
+    var knownPRs: [ResolvedInboxPullRequest] = []
+    var seenPRKeys: Set<String> = []
+
+    func pushPR(url: String, repo: String, number: Int, fallbackState: String?) {
+      let parsed = parseGitHubPR(url: url)
+      let resolvedRepo = (parsed?.repo ?? repo).trimmingCharacters(in: .whitespacesAndNewlines)
+      let key = parsed?.key ?? "\(resolvedRepo.lowercased())#\(number)"
+      guard seenPRKeys.insert(key).inserted else { return }
+      let liveState = livePullRequestState(url: url, repo: resolvedRepo, number: number, summary: summary)
+      let effectiveState = liveState ?? normalizedState(fallbackState)
+      let resolved = ResolvedInboxPullRequest(
+        key: key,
+        url: url,
+        repo: resolvedRepo,
+        number: number,
+        state: effectiveState
+      )
+      knownPRs.append(resolved)
+      out.append(.pullRequest(resolved))
+    }
+
+    // 1. Pull requests from `finished.pullRequests`, or fallback to live session PRs when none listed.
+    if let finishedPRs = item.finished?.pullRequests, !finishedPRs.isEmpty {
+      for pr in finishedPRs {
+        pushPR(url: pr.url, repo: pr.repo, number: pr.number, fallbackState: pr.state)
+      }
+    } else if let sessionPRs = summary?.prs, !sessionPRs.isEmpty {
+      for pr in sessionPRs {
+        pushPR(url: pr.url, repo: "\(pr.owner)/\(pr.repo)", number: pr.number, fallbackState: pr.state)
+      }
+    } else if let single = summary?.pr {
+      let parsed = parseGitHubPR(url: single.url)
+      pushPR(url: single.url, repo: parsed?.repo ?? "", number: single.number, fallbackState: single.state)
+    }
+
+    // 2. External link (deduplicated against PRs if it points to a GitHub PR).
+    if let link = item.link {
+      if let parsedPR = parseGitHubPR(url: link.url) {
+        pushPR(url: link.url, repo: parsedPR.repo, number: parsedPR.number, fallbackState: nil)
+      } else {
+        let host = linkHost(of: link.url)
+        let subtitle: String? = {
+          if let sub = link.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
+            return sub
+          }
+          return host != link.label ? host : nil
+        }()
+        out.append(.link(id: "link:\(link.url)", title: link.label, subtitle: subtitle, url: link.url))
+      }
+    }
+
+    // 3. Artifacts.
+    for artifact in item.artifacts ?? [] {
+      out.append(.artifact(artifact))
+    }
+
+    // 4. Facts (with optional `url` and empty `value` support, deduplicated against known PRs).
+    let isAutoSummary = item.autoArchiveSummary == true
+    for (idx, fact) in (item.facts ?? []).enumerated() {
+      if let safeURL = safeExternalURL(fact.url) {
+        let rawURL = safeURL.absoluteString
+        if let parsedPR = parseGitHubPR(url: rawURL) {
+          pushPR(url: rawURL, repo: parsedPR.repo, number: parsedPR.number, fallbackState: nil)
+          continue
+        }
+        let host = linkHost(of: rawURL)
+        let trimmedVal = fact.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitle: String? =
+          !trimmedVal.isEmpty ? trimmedVal : (host != fact.label ? host : nil)
+        out.append(.link(id: "fact:\(idx):\(rawURL)", title: fact.label, subtitle: subtitle, url: rawURL))
+        continue
+      }
+      if factDuplicatesKnownPR(label: fact.label, value: fact.value, knownPRs: knownPRs) {
+        continue
+      }
+      out.append(
+        .fact(
+          index: idx,
+          label: fact.label,
+          value: fact.value.trimmingCharacters(in: .whitespacesAndNewlines),
+          mono: fact.mono == true,
+          opensSession: isAutoSummary && hasSessionTarget
+        )
+      )
+    }
+
+    return out
+  }
+
+  private static func normalizedState(_ raw: String?) -> String? {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else { return nil }
+    return s
+  }
+}
+
+/// Identifies host errors returned by older daemons that do not support atomic `unarchive: true`
+/// on `sessions.prompt` / `sessions.queue` / `sessions.switchAgent` or `agentInbox.answer`.
+public enum LegacyUnarchiveFallback {
+  public static func shouldFallback(for error: any Error) -> Bool {
+    guard let hostError = error as? HostRequestError else { return false }
+    if hostError.isUnsupportedMethod { return true }
+    let code = hostError.code.lowercased()
+    let message = hostError.message.lowercased()
+    if code == "invalid_params" && message.contains("unarchive") {
+      return true
+    }
+    if code == "restricted" {
+      // Never auto-unarchive a session whose project itself is archived.
+      if message.contains("project") || hostError.message.contains("项目") {
+        return false
+      }
+      if message.contains("archived") || hostError.message.contains("已归档") {
+        return true
+      }
+    }
+    return false
   }
 }

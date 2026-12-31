@@ -31,6 +31,8 @@ import type { DigestedThreadEntry, SlashCommand, ThreadEntry } from '@shared/thr
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
 import { commandListHash } from './command-refs'
+import { fromDevice } from './host/helpers'
+import type { SessionManager } from './sessions'
 import { eventWithoutPluginAgents, resultWithoutPluginAgents } from './plugin-runtime/older-clients'
 
 // A market request can make several API calls through async services shared by all devices.
@@ -53,6 +55,56 @@ export type Handlers = {
   ) => Promise<HostResult<M> | DeviceResult<M>> | HostResult<M> | DeviceResult<M>
 }
 
+type SessionAccessMethod =
+  | 'sessions.answerBotTargetAccess'
+  | 'sessions.answerBotSshAccess'
+  | 'sessions.answerSshAccess'
+  | 'sessions.answerSshExec'
+  | 'sessions.answerSshRollout'
+
+export function sessionAccessHandlers(
+  sessions: SessionManager,
+): Pick<Handlers, SessionAccessMethod> {
+  return {
+    'sessions.answerBotTargetAccess': (
+      {
+        sessionId,
+        entryId,
+        decision,
+        projectMode,
+        projectPaths,
+        level,
+        registerProject,
+        unregisterProject,
+        shown,
+        grantRevision,
+      },
+      { device },
+    ) =>
+      sessions.answerBotTargetAccess(
+        sessionId,
+        entryId,
+        decision,
+        projectMode,
+        projectPaths,
+        fromDevice(device),
+        level,
+        registerProject,
+        unregisterProject,
+        shown,
+        grantRevision,
+      ),
+    'sessions.answerBotSshAccess': ({ sessionId, entryId, decision, level }, { device }) =>
+      sessions.answerBotSshAccess(sessionId, entryId, decision, level, fromDevice(device)),
+    'sessions.answerSshAccess': ({ sessionId, entryId, decision, durationMinutes }, { device }) =>
+      sessions.answerSshAccess(sessionId, entryId, decision, durationMinutes, fromDevice(device)),
+    'sessions.answerSshExec': ({ sessionId, entryId, decision, canary, canaryAlias }, { device }) =>
+      sessions.answerSshExec(sessionId, entryId, decision, canary, canaryAlias, fromDevice(device)),
+    'sessions.answerSshRollout': ({ sessionId, entryId, decision }, { device }) =>
+      sessions.answerSshRollout(sessionId, entryId, decision, fromDevice(device)),
+  }
+}
+
 export type Validators = { [M in HostMethod]: (params: unknown) => HostParams<M> }
 
 export interface PortHubDeps {
@@ -62,6 +114,8 @@ export interface PortHubDeps {
   closed(portId: string): void
   /** Sees every event broadcast, whether or not a port is open. */
   broadcasted?(event: HostEvent): void
+  /** Notifies when in-flight RPC request count changes. */
+  onRequestActivity?(activeRequests: number): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -109,7 +163,9 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'host.shortage.unwatch', // yuyu: ours
   'tasks.reportInUse', // yuyu: ours
   'sessions.cancel',
+  'sessions.goalAction',
   'sessions.cancelContinue',
+  'sessions.planContinue',
   'sessions.cancelRestart',
   'permissions.respond',
   'sessions.toolRespondPermission',
@@ -154,6 +210,9 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'agentInbox.mute',
+  'agentInbox.removeSender',
+  'agentInbox.restoreSender',
   'reminders.set',
   'reminders.cancel',
   'reminders.complete',
@@ -406,8 +465,13 @@ export class PortHub {
   /** The ports that take only some events, by port: the menu bar panel's takes its few. */
   private readonly takes = new Map<string, ReadonlySet<string>>()
   private counter = 0
+  private activeRequests = 0
 
   constructor(private readonly deps: PortHubDeps) {}
+
+  get activeRequestCount(): number {
+    return this.activeRequests
+  }
 
   /**
    * Serves a window's port, or a paired device's when `device` names it; with `events`, the port
@@ -710,60 +774,69 @@ export class PortHub {
     }
     const op = `${portId}.${id}`
     const ctx = { portId, device: device ?? null }
-    let ran = arrived
-    const run = (): Promise<Outcome> => {
-      ran = performance.now()
-      return withOperation(op, () => this.dispatch(method as HostMethod, message.params, ctx)).then(
-        (result): Outcome => ({ ok: true, result }),
-        (error: unknown): Outcome => ({ ok: false, error }),
-      )
-    }
-    const load = this.loads.get(portId)
-    const { outcome, shared } =
-      load && device
-        ? this.throttled(load, device.id, method, message.params, run)
-        : { outcome: run(), shared: false }
-    const answer = (response: FromPort<HostEvent>): void => {
-      const sent = reply(response)
-      if (!sent || !device) return
-      const done = performance.now()
-      withOperation(op, () =>
-        logDeviceAnswer(method, {
-          device: device.id,
-          ms: Math.round(done - arrived),
-          waitedMs: Math.round(ran - arrived),
-          bytes: responseBytes(sent),
-          shared,
-          ...(sent.type === 'error' ? { error: sent.error.code } : {}),
-        }),
-      )
-    }
-    const settled = await outcome
-    if (settled === 'busy') {
-      answer({
-        type: 'error',
-        id,
-        error: { code: 'busy', message: t('hostError.tooManyRequests') },
-      })
-      return
-    }
-    if (settled.ok) {
-      answer({ type: 'response', id, result: settled.result })
-      return
-    }
-    const { error } = settled
-    const portError = toPortError(error)
-    // The request whose answer it shared logged the failure.
-    if (shared) {
+    this.activeRequests++
+    this.deps.onRequestActivity?.(this.activeRequests)
+    try {
+      let ran = arrived
+      const run = (): Promise<Outcome> => {
+        ran = performance.now()
+        return withOperation(op, () =>
+          this.dispatch(method as HostMethod, message.params, ctx),
+        ).then(
+          (result): Outcome => ({ ok: true, result }),
+          (error: unknown): Outcome => ({ ok: false, error }),
+        )
+      }
+      const load = this.loads.get(portId)
+      const { outcome, shared } =
+        load && device
+          ? this.throttled(load, device.id, method, message.params, run)
+          : { outcome: run(), shared: false }
+      const answer = (response: FromPort<HostEvent>): void => {
+        const sent = reply(response)
+        if (!sent || !device) return
+        const done = performance.now()
+        withOperation(op, () =>
+          logDeviceAnswer(method, {
+            device: device.id,
+            ms: Math.round(done - arrived),
+            waitedMs: Math.round(ran - arrived),
+            bytes: responseBytes(sent),
+            shared,
+            ...(sent.type === 'error' ? { error: sent.error.code } : {}),
+          }),
+        )
+      }
+      const settled = await outcome
+      if (settled === 'busy') {
+        answer({
+          type: 'error',
+          id,
+          error: { code: 'busy', message: t('hostError.tooManyRequests') },
+        })
+        return
+      }
+      if (settled.ok) {
+        answer({ type: 'response', id, result: settled.result })
+        return
+      }
+      const { error } = settled
+      const portError = toPortError(error)
+      // The request whose answer it shared logged the failure.
+      if (shared) {
+        answer({ type: 'error', id, error: portError })
+        return
+      }
+      if (portError.code === 'internal') {
+        this.deps.log('error', `${method} failed: ${(error as Error)?.stack ?? String(error)}`)
+      } else if (!isReadMethod(method)) {
+        withOperation(op, () => writeLog('info', 'request', `${method} failed: ${portError.code}`))
+      }
       answer({ type: 'error', id, error: portError })
-      return
+    } finally {
+      this.activeRequests--
+      this.deps.onRequestActivity?.(this.activeRequests)
     }
-    if (portError.code === 'internal') {
-      this.deps.log('error', `${method} failed: ${(error as Error)?.stack ?? String(error)}`)
-    } else if (!isReadMethod(method)) {
-      withOperation(op, () => writeLog('info', 'request', `${method} failed: ${portError.code}`))
-    }
-    answer({ type: 'error', id, error: portError })
   }
 
   /**

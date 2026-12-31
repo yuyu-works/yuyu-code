@@ -708,7 +708,9 @@ test('HostLink.connectionGeneration ignores metadata pushes and advances on netw
   assert.equal(connectedCount, 1);
   assert.equal(typeof link.connectionGeneration, 'number');
   const gen1 = link.connectionGeneration;
+  const welcome1 = link.welcomeGeneration;
   assert.ok(gen1 >= 1);
+  assert.equal(welcome1, 1);
 
   let retired = 0;
   const conn = link.computerLiveConnection(hostKey, 'req-meta-1', 'sess-1', () => {}, () => { retired++; });
@@ -720,6 +722,7 @@ test('HostLink.connectionGeneration ignores metadata pushes and advances on netw
   for (let i = 0; i < 100 && connectedCount < 3; i++) await new Promise(r => setTimeout(r, 5));
   assert.equal(connectedCount, 3);
   assert.equal(link.connectionGeneration, gen1);
+  assert.equal(link.welcomeGeneration, welcome1);
   assert.equal(retired, 0);
   assert.equal(conn.options.signal.aborted, false);
 
@@ -728,6 +731,7 @@ test('HostLink.connectionGeneration ignores metadata pushes and advances on netw
   link.networkChanged(false);
   assert.equal(retired, 1);
   assert.ok(link.connectionGeneration > gen1);
+  assert.equal(link.welcomeGeneration, welcome1);
   assert.ok(readyNotifications > beforeReady);
 
   // Foreground return and unlock fire onComputerLiveReady so views recover if their watcher raced the store.
@@ -746,17 +750,123 @@ test('HostLink.connectionGeneration ignores metadata pushes and advances on netw
   let moveRetired = 0;
   const connMove = link.computerLiveConnection(hostKey, 'req-move-1', 'sess-1', () => {}, () => { moveRetired++; });
   assert.ok(connMove);
+  let attempted = false;
   const failedCandidate = {
     pathKey: 'direct 10.0.0.2:12345',
+    // A LAN candidate passes the relay check before its connection attempt fails.
+    relayCurrent: true,
     origin: undefined,
     failure: null,
     supportsStandby: false,
-    async connectPrepared() { throw new Error('move candidate failed'); },
+    async connectPrepared() {
+      attempted = true;
+      throw new Error('move candidate failed');
+    },
     disconnect() {},
   };
   const moved = await link.move(link.connection, failedCandidate, false);
+  assert.equal(attempted, true);
   assert.equal(moved, false);
   assert.equal(moveRetired, 1);
   assert.ok(link.connectionGeneration > genBeforeMove);
+  assert.equal(link.welcomeGeneration, welcome1);
   assert.ok(readyNotifications > readyBeforeMove);
+});
+
+test('HostLink.welcomeGeneration stays unchanged across network probe and advances on a real reconnect welcome', async t => {
+  const keys = currentCryptoPrimitives();
+  const hostPair = await keys.generateX25519KeyPair();
+  const devicePair = await keys.generateX25519KeyPair();
+  const hostKey = encodeBase64Url(hostPair.publicKey);
+  const relay = { id: 'd'.repeat(26), urls: ['https://relay.invalid'] };
+  const account = 'acct-1';
+  let serverChannel;
+  let closeCurrent;
+  let dialCount = 0;
+
+  const dialer = {
+    async dialDirect() {
+      dialCount++;
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostPair });
+      let deliver;
+      let closed;
+      let channel;
+      closeCurrent = () => closed?.(1006, 'drop');
+      return {
+        onFrame(fn) { deliver = fn; },
+        onClose(fn) { closed = fn; },
+        close() { closed?.(0, ''); },
+        async send(frame) {
+          if (channel) return channel.receive(frame);
+          await handshake.readMessage(frame);
+          const reply = await handshake.writeMessage();
+          channel = new EncryptedChannel(await handshake.split(), {
+            write(bytes) { deliver(bytes); },
+            end() {},
+            message(msg) {
+              if (msg.kind !== 'json') return;
+              if (msg.value.type === 'hello') {
+                return channel.send({
+                  kind: 'json',
+                  value: {
+                    type: 'welcome', protocol: 4, role: 'owner',
+                    features: [DATA_LANE_FEATURE, COMPUTER_LIVE_FEATURE],
+                    resume: `resume-tok-${dialCount}`,
+                    host: { name: 'Mac', platform: 'darwin', version: '1' },
+                    addresses: [{ host: '127.0.0.1', port: 12345 }],
+                    relay,
+                    account,
+                    device: { id: 'd1', name: 'Phone' }, terminal: false,
+                  },
+                });
+              }
+              if (msg.value.type === 'ping') {
+                return channel.send({ kind: 'json', value: { type: 'pong' } });
+              }
+            },
+          });
+          serverChannel = channel;
+          deliver(reply);
+        },
+      };
+    },
+    async dialRelay() { throw new Error('relay unavailable'); },
+  };
+
+  let connectedCount = 0;
+  const link = new HostLink(dialer, {
+    appVersion: '0.2.18',
+    osVersion: 'HarmonyOS',
+    device: { name: 'Phone', model: 'Mate' },
+    getAccount: () => account,
+  }, {
+    onState() {},
+    onConnected() { connectedCount++; },
+    onReceive() {},
+  });
+  t.after(() => link.close());
+
+  link.start({
+    id: hostKey, hostKey, name: 'Mac', platform: 'darwin', version: '1', route: 'direct',
+    addresses: [{ host: '127.0.0.1', port: 12345 }], relay, account,
+  }, devicePair);
+
+  for (let i = 0; i < 100 && connectedCount < 1; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(link.welcomeGeneration, 1);
+  const connGen1 = link.connectionGeneration;
+
+  // Network probe advances connectionGeneration but keeps welcomeGeneration steady across host rename.
+  link.networkChanged(false);
+  assert.ok(link.connectionGeneration > connGen1);
+  assert.equal(link.welcomeGeneration, 1);
+  await serverChannel.send({ kind: 'json', value: { type: 'host.renamed', name: 'Mac Pro' } });
+  for (let i = 0; i < 100 && connectedCount < 2; i++) await new Promise(r => setTimeout(r, 5));
+  assert.equal(link.welcomeGeneration, 1);
+
+  // Dropping and completing a real new welcome advances welcomeGeneration.
+  closeCurrent();
+  link.retry();
+  for (let i = 0; i < 150 && connectedCount < 3; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(connectedCount, 3);
+  assert.equal(link.welcomeGeneration, 2);
 });

@@ -22,8 +22,9 @@ import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
-import { discoveredRepositories, projectChangedText, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
+import { discoveredRepositories, projectChangedText, projectCheckText, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
 import type { ProjectEditStart } from '../yuyu/parity/YuyuProjectModel';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { HostFolderBrowser } from './HostFolderBrowser';
@@ -96,7 +97,7 @@ function extraFolders(project: Project): string[] {
 @Component
 export struct EditProjectSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
-  @ObjectLink @Watch('syncProjectListState') store: AppStore;
+  @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop hostId: string = '';
   @Prop project: Project;
   @Prop palette: ThemePalette;
@@ -126,16 +127,22 @@ export struct EditProjectSheet {
   private openedArchivedAt: number | undefined = undefined;
   private openedPairingKey: string = '';
   private openedOwner: string = '';
+  private openedAccountGeneration: number = 0;
   private seenGeneration: number = 0;
   private seenProjectsRef: Project[] | undefined = undefined;
   private projectListReady: boolean = false;
+  private seenOnline: boolean = false;
+  private errorTransient: boolean = false;
+  private errorExpired: boolean = false;
 
   aboutToAppear(): void {
     this.openedArchivedAt = this.project.archivedAt;
     this.openedPairingKey = this.store.hostPairingKey(this.hostId);
     this.openedOwner = this.store.workflowOwner();
+    this.openedAccountGeneration = accountSession.sessionGeneration;
     this.seenGeneration = this.store.hostConnectionGeneration(this.hostId);
     this.seenProjectsRef = this.store.hostProjectsByHost[this.hostId];
+    this.seenOnline = this.hostOnline();
     this.projectListReady = this.store.projectsLoadedHosts[this.hostId] === true ||
       this.store.projectFor(this.hostId, this.project.path) !== undefined;
     this.openedName = this.project.customName === true ? this.project.name : '';
@@ -149,7 +156,7 @@ export struct EditProjectSheet {
     const start = this.takeStart?.();
     if (!start || securityLock.snapshot().locked) return;
     if (start.action === 'rescan') void this.rescan();
-    if (start.action === 'add' && this.hostOnline()) this.folderBrowserOpen = true;
+    if (start.action === 'add' && this.canSubmitNow()) this.folderBrowserOpen = true;
     if (start.action === 'ignore' && start.repository &&
       this.visibleDiscoveredRepos().some(repo => repo.path === start.repository)) this.ignoreRepo(start.repository);
   }
@@ -204,11 +211,30 @@ export struct EditProjectSheet {
     return discoveredRepositories(this.project, this.discoveredRepos, this.foldersDraft, this.ignoredDraft);
   }
 
+  private onStoreChanged(): void {
+    this.syncProjectListState();
+    if (this.errorExpired && this.errorMessage.length > 0) {
+      this.errorMessage = '';
+      this.errorTransient = false;
+      this.errorExpired = false;
+    }
+  }
+
+  private clearError(): void {
+    this.errorMessage = '';
+    this.errorTransient = false;
+    this.errorExpired = false;
+  }
+
   private syncProjectListState(): void {
+    const online = this.hostOnline();
+    const reconnected = online && !this.seenOnline;
+    this.seenOnline = online;
     const gen = this.store.hostConnectionGeneration(this.hostId);
     const listRef = this.store.hostProjectsByHost[this.hostId];
     if (gen !== this.seenGeneration) {
       this.seenGeneration = gen;
+      if (this.errorTransient) this.errorExpired = true;
       if (listRef !== this.seenProjectsRef) {
         this.seenProjectsRef = listRef;
         this.projectListReady = listRef !== undefined;
@@ -217,10 +243,14 @@ export struct EditProjectSheet {
       }
       return;
     }
+    if (reconnected && this.errorTransient) {
+      this.errorExpired = true;
+    }
     if (listRef !== this.seenProjectsRef) {
       this.seenProjectsRef = listRef;
       if (!this.projectListReady) {
         this.projectListReady = listRef !== undefined;
+        if (this.projectListReady && this.errorTransient) this.errorExpired = true;
       }
     }
   }
@@ -232,12 +262,16 @@ export struct EditProjectSheet {
 
   private projectUnavailable(): boolean {
     this.syncProjectListState();
-    if (!this.hostOnline() || !this.store.cardForeground() || securityLock.snapshot().locked) {
+    if (!this.store.cardForeground() || securityLock.snapshot().locked) {
       return false;
     }
     if (this.store.hostPairingKey(this.hostId) !== this.openedPairingKey ||
-      this.store.workflowOwner() !== this.openedOwner) {
+      this.store.workflowOwner() !== this.openedOwner ||
+      accountSession.sessionGeneration !== this.openedAccountGeneration) {
       return true;
+    }
+    if (!this.hostOnline()) {
+      return false;
     }
     if (!this.projectListReady || this.store.homeListReads[this.hostId + '/projects'] === 'reading') {
       return false;
@@ -253,6 +287,7 @@ export struct EditProjectSheet {
     if (!this.hostOnline() || securityLock.snapshot().locked) return false;
     if (!this.projectListArrived()) return false;
     if (this.store.workflowOwner() !== this.openedOwner ||
+      accountSession.sessionGeneration !== this.openedAccountGeneration ||
       this.store.hostPairingKey(this.hostId) !== this.openedPairingKey) {
       return false;
     }
@@ -263,13 +298,19 @@ export struct EditProjectSheet {
     return this.canSubmit === undefined || this.canSubmit();
   }
 
+  private removalHint(): string {
+    if (this.projectUnavailable()) return projectChangedText(this.lang() === 'zh-CN');
+    if (!this.hostOnline()) return projectStrings(this.lang()).computerOffline;
+    return this.projectListArrived() ? '' : projectCheckText(this.lang() === 'zh-CN');
+  }
+
   private canSave(): boolean {
     return this.isDirty() && !this.saving && this.canSubmitNow();
   }
 
   private shownErrorMessage(): string {
-    if (!this.hostOnline()) return '';
     if (this.projectUnavailable()) return projectChangedText(this.lang() === 'zh-CN');
+    if (!this.hostOnline() || this.errorExpired) return '';
     return this.errorMessage;
   }
 
@@ -277,6 +318,8 @@ export struct EditProjectSheet {
     if (this.canSubmitNow()) return false;
     if (this.projectUnavailable() || (this.hostOnline() && this.projectListArrived() && !securityLock.snapshot().locked)) {
       this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
+      this.errorTransient = false;
+      this.errorExpired = false;
     }
     return true;
   }
@@ -285,7 +328,7 @@ export struct EditProjectSheet {
     if (this.rescanning || !this.hostOnline()) return;
     if (this.rejectBlocked()) return;
     this.rescanning = true;
-    this.errorMessage = '';
+    this.clearError();
     const hostId = this.hostId;
     const generation = this.store.hostConnectionGeneration(hostId);
     const locks = securityLock.lockCount;
@@ -329,7 +372,13 @@ export struct EditProjectSheet {
       }
       await this.store.refreshHostProjects(this.hostId);
     } catch (error) {
-      this.errorMessage = rpcFailureWords(error, this.lang(), homeNewSessionStrings(this.lang()).couldNotRescanProject);
+      if (!this.hostOnline() || this.store.hostConnectionGeneration(hostId) !== generation) {
+        this.clearError();
+      } else {
+        this.errorMessage = rpcFailureWords(error, this.lang(), homeNewSessionStrings(this.lang()).couldNotRescanProject);
+        this.errorTransient = true;
+        this.errorExpired = false;
+      }
     } finally {
       this.rescanning = false;
     }
@@ -362,7 +411,7 @@ export struct EditProjectSheet {
     if (this.saving || !this.hostOnline()) return;
     if (this.rejectBlocked()) return;
     this.saving = true;
-    this.errorMessage = '';
+    this.clearError();
     // Only what was changed here goes out, so the rest stays as it is on the computer.
     const hostId = this.hostId;
     const generation = this.store.hostConnectionGeneration(hostId);
@@ -394,7 +443,7 @@ export struct EditProjectSheet {
         }
       }
       if (!this.hostOnline()) {
-        this.errorMessage = '';
+        this.clearError();
         return;
       }
       if (this.rejectBlocked()) return;
@@ -405,7 +454,13 @@ export struct EditProjectSheet {
       this.onSaved();
       this.onDismiss();
     } catch (error) {
-      this.errorMessage = rpcFailureWords(error, this.lang(), homeNewSessionStrings(this.lang()).couldNotSaveProject);
+      if (!this.hostOnline() || this.store.hostConnectionGeneration(hostId) !== generation) {
+        this.clearError();
+      } else {
+        this.errorMessage = rpcFailureWords(error, this.lang(), homeNewSessionStrings(this.lang()).couldNotSaveProject);
+        this.errorTransient = true;
+        this.errorExpired = false;
+      }
     } finally {
       this.saving = false;
     }
@@ -470,7 +525,7 @@ export struct EditProjectSheet {
 
         Scroll() {
           Column({ space: 18 }) {
-            if (!this.hostOnline()) {
+            if (!this.hostOnline() && !this.projectUnavailable()) {
               Row({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
                 Text(projectStrings(this.lang()).computerOffline)
@@ -579,14 +634,17 @@ export struct EditProjectSheet {
                       reduceMotion: this.store.reduceMotion,
                     });
                   } else {
-                    YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.hostOnline() ? this.palette.control : this.palette.faint });
+                    YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.canSubmitNow() ? this.palette.control : this.palette.faint });
                   }
                   Text(this.rescanning ? homeNewSessionStrings(this.lang()).rescanning : homeNewSessionStrings(this.lang()).rescan)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.hostOnline() ? this.palette.control : this.palette.faint);
+                    .fontColor(this.canSubmitNow() ? this.palette.control : this.palette.faint);
                 }
-                .onClick((): void => { void this.rescan(); });
+                .enabled(this.canSubmitNow() && !this.rescanning)
+                .onClick((): void => {
+                  if (this.canSubmitNow()) void this.rescan();
+                });
               }
               .width('100%')
               .padding({ left: 4, right: 4 });
@@ -719,18 +777,19 @@ export struct EditProjectSheet {
                 // Add folder... action row
                 Divider().color(this.palette.lineSubtle).margin({ left: 38 });
                 Row({ space: 10 }) {
-                  YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.hostOnline() ? this.palette.control : this.palette.faint });
+                  YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.canSubmitNow() ? this.palette.control : this.palette.faint });
                   Text(homeNewSessionStrings(this.lang()).addFolderEllipsis)
                     .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.hostOnline() ? this.palette.control : this.palette.faint)
+                    .fontColor(this.canSubmitNow() ? this.palette.control : this.palette.faint)
                     .layoutWeight(1);
                   YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });
                 }
                 .width('100%')
                 .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+                .enabled(this.canSubmitNow())
                 .onClick((): void => {
-                  if (this.hostOnline()) this.folderBrowserOpen = true;
+                  if (this.canSubmitNow()) this.folderBrowserOpen = true;
                 });
               }
               .width('100%')
@@ -800,14 +859,22 @@ export struct EditProjectSheet {
               .borderRadius(14)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.dangerStrong)
-              .backgroundColor(this.palette.dangerTint)
+              .enabled(this.canSubmitNow())
+              .fontColor(this.canSubmitNow() ? this.palette.dangerStrong : this.palette.faint)
+              .backgroundColor(this.canSubmitNow() ? this.palette.dangerTint : this.palette.subtle)
+              .accessibilityDescription(this.removalHint())
               .onClick((): void => {
                 if (!this.hostOnline()) return;
                 if (this.rejectBlocked()) return;
                 this.onDismiss();
                 this.onRequestRemove();
               });
+            if (this.hostOnline() && !this.projectUnavailable() && !this.projectListArrived()) {
+              Text(this.removalHint())
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .width('100%');
+            }
           }
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });

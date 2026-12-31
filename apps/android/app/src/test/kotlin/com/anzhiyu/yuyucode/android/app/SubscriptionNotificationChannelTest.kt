@@ -33,7 +33,7 @@ class SubscriptionNotificationChannelTest {
     private val host = KnownHost("Studio", ByteArray(32) { 1 }, signingKey = ByteArray(32) { 2 })
     private val paired = PushHosts.fromKnownHosts(listOf(host))
     private var receipts: String? = null
-    private val alerts = SubscriptionAlerts(saveSeen = { receipts = it }, update = notices::updateSubscription)
+    private val alerts = SubscriptionAlerts(save = { receipts = it.receipts }, update = notices::updateSubscription)
 
     @Before
     fun setup() {

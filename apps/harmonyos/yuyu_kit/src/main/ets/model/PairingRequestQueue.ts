@@ -3,6 +3,7 @@
 // computation, closed/expiry/disconnect cleanup, pending-fetch race protection, and
 // parallel answerDiscovery dispatch.
 
+import { formatDevicePlatformName } from './AccountPresentation';
 import { discoveryEndsAt, groupCodeOf, sanitizeDiscoveryDeviceName } from '../protocol/Discovery';
 import type {
   DiscoveryAnswerResult,
@@ -745,10 +746,22 @@ export function parseDeviceJoin(raw: Object): DeviceJoin | undefined {
   return join;
 }
 
+export const DEVICE_JOIN_APPROVAL_TTL_MS: number = 30_000;
+export const DEVICE_JOIN_SEEN_DWELL_MS: number = 2_000;
+export const DEVICE_JOIN_SHOWN_TTL_MS: number = 30_000;
+export const MAX_DEVICE_JOIN_NOTICES: number = 20;
+
+export interface DeviceJoinHost {
+  hostId: string;
+  hostName: string;
+  platform: string;
+}
+
 export interface DeviceJoinNotice {
   id: string;
   name: string;
   hosts: string[];
+  hostEntries?: DeviceJoinHost[];
   receivedAt: number;
 }
 
@@ -764,20 +777,203 @@ interface ReceivedJoin {
   device: DeviceJoin;
   at: number;
   approval?: LocalApproval;
+  displaySince?: number;
+  seenAt?: number;
+}
+
+interface DeviceJoinCapEntry {
+  id: string;
+  latestAt: number;
+  allSeen: boolean;
+}
+
+function formatJoinPlatform(platform: string): string {
+  const trimmed = platform.trim();
+  if (trimmed.length === 0) return '';
+  if (trimmed.toLowerCase() === 'win') return 'Windows';
+  return formatDevicePlatformName(trimmed);
+}
+
+function shortHostDisambiguator(hostId: string, peers: ReadonlyArray<DeviceJoinHost>): string {
+  const trimmed = hostId.trim();
+  if (trimmed.length <= 8) return trimmed;
+  for (let len = 6; len < trimmed.length; len++) {
+    const prefix = trimmed.slice(0, len);
+    let collides = false;
+    for (let i = 0; i < peers.length; i++) {
+      const otherId = peers[i].hostId.trim();
+      if (otherId !== trimmed && otherId.startsWith(prefix)) {
+        collides = true;
+        break;
+      }
+    }
+    if (!collides) return prefix;
+  }
+  return trimmed;
+}
+
+/**
+ * Formats joined host labels for display, appending platform (and shortest unique hostId
+ * when same-named computers share a platform) whenever two or more computers share a name.
+ */
+export function formatDeviceJoinHosts(
+  notice: DeviceJoinNotice,
+  knownHosts?: ReadonlyArray<DeviceJoinHost>,
+  language: string = 'en',
+): string[] {
+  const entries = notice.hostEntries;
+  if (entries === undefined || entries.length === 0) {
+    return notice.hosts.slice();
+  }
+  const allHosts: Map<string, DeviceJoinHost> = new Map<string, DeviceJoinHost>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.hostId.length === 0) continue;
+    allHosts.set(entry.hostId, {
+      hostId: entry.hostId,
+      hostName: entry.hostName,
+      platform: entry.platform,
+    });
+  }
+  if (knownHosts !== undefined) {
+    for (let i = 0; i < knownHosts.length; i++) {
+      const known = knownHosts[i];
+      if (known.hostId.length === 0) continue;
+      const existing = allHosts.get(known.hostId);
+      allHosts.set(known.hostId, {
+        hostId: known.hostId,
+        hostName: known.hostName.trim().length > 0 ? known.hostName : (existing?.hostName ?? known.hostId),
+        platform: known.platform.trim().length > 0 ? known.platform : (existing?.platform ?? ''),
+      });
+    }
+  }
+  const byName: Map<string, DeviceJoinHost[]> = new Map<string, DeviceJoinHost[]>();
+  allHosts.forEach((host: DeviceJoinHost): void => {
+    const displayName = host.hostName.trim().length > 0 ? host.hostName.trim() : host.hostId;
+    const key = displayName.toLowerCase();
+    const group = byName.get(key);
+    if (group !== undefined) {
+      group.push(host);
+    } else {
+      byName.set(key, [host]);
+    }
+  });
+  const zh = language.toLowerCase().startsWith('zh');
+  const labels: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const resolved = allHosts.get(entry.hostId) ?? entry;
+    const displayName = resolved.hostName.trim().length > 0 ? resolved.hostName.trim() : resolved.hostId;
+    const peers = byName.get(displayName.toLowerCase()) ?? [resolved];
+    if (peers.length <= 1) {
+      labels.push(displayName);
+      continue;
+    }
+    const platformLabel = formatJoinPlatform(resolved.platform);
+    let samePlatformCount = 0;
+    if (platformLabel.length > 0) {
+      const lowerPlatform = platformLabel.toLowerCase();
+      for (let j = 0; j < peers.length; j++) {
+        if (formatJoinPlatform(peers[j].platform).toLowerCase() === lowerPlatform) {
+          samePlatformCount++;
+        }
+      }
+    }
+    let detail: string;
+    if (platformLabel.length > 0 && samePlatformCount === 1) {
+      detail = platformLabel;
+    } else {
+      const tag = shortHostDisambiguator(resolved.hostId, peers);
+      detail = platformLabel.length > 0 ? `${platformLabel} · ${tag}` : tag;
+    }
+    labels.push(zh ? `${displayName}（${detail}）` : `${displayName} (${detail})`);
+  }
+  return labels;
 }
 
 export class DeviceJoins {
+  private readonly maxNotices: number;
   private joins: ReceivedJoin[] = [];
   private approvals: LocalApproval[] = [];
+  private displayActive: boolean = false;
+
+  constructor(maxNotices: number = MAX_DEVICE_JOIN_NOTICES) {
+    this.maxNotices = Math.max(1, Math.floor(maxNotices));
+  }
 
   clear(): void {
     this.joins = [];
     this.approvals = [];
   }
 
+  /**
+   * Tracks whether the unlocked Computers page is currently displaying join notices.
+   * Notices stay indefinitely until shown for at least `DEVICE_JOIN_SEEN_DWELL_MS`,
+   * then expire `DEVICE_JOIN_SHOWN_TTL_MS` after being seen.
+   */
+  setDisplayActive(active: boolean, now: number = Date.now()): void {
+    this.expire(now);
+    this.displayActive = active;
+    for (let i = 0; i < this.joins.length; i++) {
+      const item = this.joins[i];
+      if (item.approval !== undefined || item.seenAt !== undefined) continue;
+      if (active) {
+        if (item.displaySince === undefined) item.displaySince = now;
+      } else {
+        item.displaySince = undefined;
+      }
+    }
+  }
+
   private expire(now: number): void {
-    this.joins = this.joins.filter(item => now - item.at < 30000);
-    this.approvals = this.approvals.filter(item => now - item.at < 30000);
+    if (this.displayActive) {
+      for (let i = 0; i < this.joins.length; i++) {
+        const item = this.joins[i];
+        if (item.approval !== undefined || item.seenAt !== undefined || item.displaySince === undefined) continue;
+        if (now - item.displaySince >= DEVICE_JOIN_SEEN_DWELL_MS) {
+          item.seenAt = item.displaySince + DEVICE_JOIN_SEEN_DWELL_MS;
+          item.displaySince = undefined;
+        }
+      }
+    }
+    this.joins = this.joins.filter((item: ReceivedJoin): boolean => {
+      if (item.approval !== undefined) return now - item.at < DEVICE_JOIN_APPROVAL_TTL_MS;
+      if (item.seenAt !== undefined) return now - item.seenAt < DEVICE_JOIN_SHOWN_TTL_MS;
+      return true;
+    });
+    this.approvals = this.approvals.filter((item: LocalApproval): boolean => now - item.at < DEVICE_JOIN_APPROVAL_TTL_MS);
+  }
+
+  private enforceCap(): void {
+    const byDevice: Map<string, DeviceJoinCapEntry> = new Map<string, DeviceJoinCapEntry>();
+    for (let i = 0; i < this.joins.length; i++) {
+      const item = this.joins[i];
+      if (item.approval !== undefined) continue;
+      const existing = byDevice.get(item.device.id);
+      const seen = item.seenAt !== undefined;
+      if (existing === undefined) {
+        byDevice.set(item.device.id, { id: item.device.id, latestAt: item.at, allSeen: seen });
+      } else {
+        if (item.at > existing.latestAt) existing.latestAt = item.at;
+        if (!seen) existing.allSeen = false;
+      }
+    }
+    if (byDevice.size <= this.maxNotices) return;
+    const ranked: DeviceJoinCapEntry[] = [];
+    byDevice.forEach((entry: DeviceJoinCapEntry): void => {
+      ranked.push(entry);
+    });
+    ranked.sort((a: DeviceJoinCapEntry, b: DeviceJoinCapEntry): number => {
+      if (a.allSeen !== b.allSeen) return a.allSeen ? -1 : 1;
+      return a.latestAt - b.latestAt;
+    });
+    const toDrop: Set<string> = new Set<string>();
+    const excess = byDevice.size - this.maxNotices;
+    for (let i = 0; i < excess; i++) {
+      toDrop.add(ranked[i].id);
+    }
+    this.joins = this.joins.filter((item: ReceivedJoin): boolean =>
+      item.approval !== undefined || !toDrop.has(item.device.id));
   }
 
   // Discovery exposes a name, not the new device id. Reserve at most one event while
@@ -791,39 +987,92 @@ export class DeviceJoins {
       if (counted) {
         approval.at = at;
       } else {
-        this.approvals = this.approvals.filter(item => item !== approval);
-        this.joins.forEach(item => {
-          if (item.approval === approval) item.approval = undefined;
-        });
+        this.approvals = this.approvals.filter((item: LocalApproval): boolean => item !== approval);
+        for (let i = 0; i < this.joins.length; i++) {
+          const item = this.joins[i];
+          if (item.approval === approval) {
+            item.approval = undefined;
+            if (this.displayActive && item.seenAt === undefined && item.displaySince === undefined) {
+              item.displaySince = at;
+            }
+          }
+        }
+        this.enforceCap();
       }
     };
   }
 
   receive(host: PairingHostMeta, device: DeviceJoin, now: number = Date.now()): void {
     this.expire(now);
-    if (this.joins.some(item => item.host.hostId === host.hostId && item.device.id === device.id)) return;
-    const approval = device.via === 'account' ? this.approvals.find(item =>
+    if (this.joins.some((item: ReceivedJoin): boolean => item.host.hostId === host.hostId && item.device.id === device.id)) {
+      return;
+    }
+    const approval = device.via === 'account' ? this.approvals.find((item: LocalApproval): boolean =>
       !item.matched && item.hostId === host.hostId && item.name === device.name) : undefined;
-    if (approval) approval.matched = true;
-    this.joins.push({ host, device, at: now, approval });
+    if (approval !== undefined) approval.matched = true;
+    const entry: ReceivedJoin = { host, device, at: now, approval };
+    if (approval === undefined && this.displayActive) {
+      entry.displaySince = now;
+    }
+    this.joins.push(entry);
+    this.enforceCap();
   }
 
   nextExpiry(): number | undefined {
-    return this.joins.length > 0 ? this.joins[0].at + 30000 : undefined;
+    let earliest: number | undefined = undefined;
+    for (let i = 0; i < this.joins.length; i++) {
+      const item = this.joins[i];
+      if (item.approval !== undefined) continue;
+      let due: number | undefined = undefined;
+      if (item.seenAt !== undefined) {
+        due = item.seenAt + DEVICE_JOIN_SHOWN_TTL_MS;
+      } else if (this.displayActive && item.displaySince !== undefined) {
+        due = item.displaySince + DEVICE_JOIN_SEEN_DWELL_MS;
+      }
+      if (due !== undefined && (earliest === undefined || due < earliest)) {
+        earliest = due;
+      }
+    }
+    return earliest;
   }
 
-  recent(now: number = Date.now()): DeviceJoinNotice[] {
+  recent(
+    now: number = Date.now(),
+    knownHosts?: ReadonlyArray<DeviceJoinHost>,
+    language: string = 'en',
+  ): DeviceJoinNotice[] {
     this.expire(now);
-    const notices = new Map<string, DeviceJoinNotice>();
-    for (const item of this.joins) {
-      if (item.approval) continue;
-      const device = item.device;
-      const notice: DeviceJoinNotice = notices.get(device.id) ??
-        { id: device.id, name: device.name, hosts: [], receivedAt: item.at };
-      notice.hosts.push(item.host.hostName);
-      notice.receivedAt = item.at;
-      notices.set(device.id, notice);
+    const notices: Map<string, DeviceJoinNotice> = new Map<string, DeviceJoinNotice>();
+    const peerHosts: DeviceJoinHost[] = [];
+    if (knownHosts !== undefined) {
+      for (let i = 0; i < knownHosts.length; i++) {
+        peerHosts.push(knownHosts[i]);
+      }
     }
-    return Array.from(notices.values()).sort((a, b) => b.receivedAt - a.receivedAt);
+    for (let i = 0; i < this.joins.length; i++) {
+      const item = this.joins[i];
+      if (item.approval !== undefined) continue;
+      const hostEntry: DeviceJoinHost = {
+        hostId: item.host.hostId,
+        hostName: item.host.hostName,
+        platform: item.host.platform,
+      };
+      peerHosts.push(hostEntry);
+      const device = item.device;
+      let notice = notices.get(device.id);
+      if (notice === undefined) {
+        notice = { id: device.id, name: device.name, hosts: [], hostEntries: [], receivedAt: item.at };
+        notices.set(device.id, notice);
+      }
+      notice.hosts.push(item.host.hostName);
+      notice.hostEntries?.push(hostEntry);
+      if (item.at > notice.receivedAt) notice.receivedAt = item.at;
+    }
+    const result: DeviceJoinNotice[] = [];
+    notices.forEach((notice: DeviceJoinNotice): void => {
+      notice.hosts = formatDeviceJoinHosts(notice, peerHosts, language);
+      result.push(notice);
+    });
+    return result.sort((a: DeviceJoinNotice, b: DeviceJoinNotice): number => b.receivedAt - a.receivedAt);
   }
 }

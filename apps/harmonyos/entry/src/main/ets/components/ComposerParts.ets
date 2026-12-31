@@ -56,10 +56,15 @@ struct FittedLine {
     let width = 0;
     let height = 0;
     for (let at = 0; at < fitted.length; at++) {
+      if (fitted[at] <= 0) {
+        measure(at * 2, 0);
+        measure(at * 2 + 1, 0);
+        continue;
+      }
       // A text measured to the width it was measured at is cut when that was rounded.
       const free = fitted[at] >= slots[at].width ? texts[at] + 1 : fitted[at] - dots[at];
       const size = measure(at * 2, Math.max(0, free));
-      const dot = measure(at * 2 + 1, fitted[at] > 0 && dots[at] > 0 ? dots[at] : 0);
+      const dot = measure(at * 2 + 1, dots[at] > 0 ? dots[at] : 0);
       if (size.width <= 0) continue;
       width += size.width + (dot.width > 0 ? PART_GAP + dot.width : 0) + (width > 0 ? PART_GAP : 0);
       height = Math.max(height, size.height);
@@ -356,9 +361,15 @@ export struct YuyuSegmented {
   @Prop selection: string = '';
   @Prop palette: ThemePalette;
   @Prop dimmed: boolean = false;
+  /** When `dimmed` is true, this single stop stays interactive (e.g. re-tapping the running value to cancel a pending switch). */
+  @Prop enabledValue: string = '';
   @Prop round: boolean = false;
   @Prop textSizeIndex: number = 2;
   onPick: (value: string) => void = () => {};
+
+  private isStopDisabled(value: string): boolean {
+    return this.dimmed && (this.enabledValue.length === 0 || value !== this.enabledValue);
+  }
 
   build() {
     Row() {
@@ -378,17 +389,18 @@ export struct YuyuSegmented {
         .padding({ left: 4, right: 4 })
         .backgroundColor(this.selection === value ? this.palette.raised : Color.Transparent)
         .shadow(this.selection === value ? { radius: this.round ? 4 : 1, color: '#19000000', offsetY: 1 } : { radius: 0 })
+        .opacity(this.isStopDisabled(value) ? 0.45 : 1)
+        .enabled(!this.isStopDisabled(value))
         .accessibilityRole(AccessibilityRoleType.BUTTON)
         .accessibilitySelected(this.selection === value)
         .onClick(() => {
-          if (!this.dimmed) this.onPick(value);
+          if (!this.isStopDisabled(value)) this.onPick(value);
         });
       }, (value: string): string => value);
     }
     .width('100%')
     .padding(this.round ? 3 : 2)
     .borderRadius(this.round ? 20 : 11)
-    .backgroundColor(this.round ? this.palette.selected : this.palette.subtle)
-    .opacity(this.dimmed ? 0.45 : 1);
+    .backgroundColor(this.round ? this.palette.selected : this.palette.subtle);
   }
 }

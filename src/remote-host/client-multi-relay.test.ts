@@ -503,6 +503,139 @@ describe('HostClient multi-relay priority routing, anti-flap failback, discovery
     }
   }
 
+  it('applies the own relay policy to saved, live and discovered routes without forgetting them', async () => {
+    const { client, knownHost, rId } = await setupComboEnv()
+    const { id, relay } = knownHost
+    const measured: string[] = []
+    client.options.relay!.regions!.measureOwnRelays = async (entries) => {
+      measured.push(...entries.map((entry) => entry.url))
+    }
+    const legacy = { id: rId, urls: [OWN_A] }
+    const routes = () => client.regionRoutes(relay, id).map((r) => r.url)
+    const stale = client.relayVia(rId, null, [{ url: OWN_A, own: true }])
+    client.setAllowedRelayOrigins([OWN_B])
+    client.setOwnRelayState(id, {
+      owns: [OWN_A, OWN_B].map((url) => ({ url, hostRtt: 4 })),
+    })
+    expect(measured).toEqual([OWN_B])
+    expect(routes()).toContain(OWN_B)
+    expect(routes()).not.toContain(OWN_A)
+    expect(client.relayNodes().own.map((entry) => entry.origin)).toEqual([OWN_B])
+    expect(client.relayRoute(legacy, null)).toBe('relay_not_allowed')
+    expect(
+      client.discoveryRelayEndpoints(
+        [{ url: OWN_A, own: true }, { url: OWN_B, own: true }, { url: MAIN }],
+        KETTU_TOKEN,
+      ),
+    ).toEqual([
+      { url: OWN_B, token: null },
+      { url: MAIN, token: KETTU_TOKEN },
+    ])
+    const open = vi.spyOn(client.options.relay!, 'openSocket')
+    await expect(stale(new AbortController().signal)).rejects.toMatchObject({
+      problem: 'relay_not_allowed',
+    })
+    expect(open).not.toHaveBeenCalled()
+    client.setAllowedRelayOrigins([])
+    expect(routes()).toContain(OFFICIAL_SG)
+    expect(routes()).not.toContain(OWN_B)
+    client.setAllowedRelayOrigins(undefined)
+    expect(routes()).toContain(OWN_A)
+    expect(typeof client.relayRoute(legacy, null)).toBe('function')
+  })
+
+  it('rechecks the own relay policy before discovery and staggered dials', async () => {
+    const { client, rId } = await setupComboEnv()
+    const relay = client.options.relay!
+    const fetch = vi.fn(relay.fetchJson!)
+    relay.fetchJson = fetch
+    const listing = client.accountHosts(null)
+    client.setAllowedRelayOrigins([OWN_B])
+    await listing
+    const queried = fetch.mock.calls.map(([url]) => new URL(url).origin)
+    expect(queried).toContain(OWN_B)
+    expect(queried).not.toContain(OWN_A)
+
+    // Both requests start before the list changes. Only B's answer is still current.
+    const key = Buffer.from((await generateKeyPair()).publicKey).toString('base64url')
+    relay.token = () => null
+    fetch.mockResolvedValue({
+      status: 200,
+      body: { hosts: [{ id: rId, key, name: 'Shared', platform: 'linux' }] },
+    })
+    client.setAllowedRelayOrigins(undefined)
+    const late = client.accountHosts(null)
+    client.setAllowedRelayOrigins([OWN_B])
+    client.setAllowedRelayOrigins(undefined)
+    await expect(late).resolves.toMatchObject({
+      state: 'ok',
+      hosts: [{ relays: [{ url: OWN_B, own: true }] }],
+    })
+
+    const first = new FakeSocket(OWN_A)
+    const open = vi.spyOn(relay, 'openSocket').mockReturnValueOnce(first as unknown as WebSocket)
+    const route = client.relayVia(rId, null, [{ url: OWN_A }, { url: OWN_B }])
+    const pending = route(new AbortController().signal)
+    expect(open).toHaveBeenCalledTimes(1)
+    client.setAllowedRelayOrigins([OWN_A])
+    first.closed(1006)
+    await expect(pending).rejects.toThrow()
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not accept a late join after the own relay policy withdraws and restores a route', async () => {
+    const { client, rId } = await setupComboEnv()
+    const socket = new FakeSocket(OWN_A)
+    client.options.relay!.openSocket = () => socket as unknown as WebSocket
+    const route = client.relayVia(rId, null, [{ url: OWN_A }])
+    const pending = route(new AbortController().signal)
+    socket.opened()
+    socket.receive(JSON.stringify({ type: 'joined' }))
+    // Let the join arrive but change the policy before the transport is handed to the channel.
+    await Promise.resolve()
+    client.setAllowedRelayOrigins([])
+    client.setAllowedRelayOrigins(undefined)
+    await expect(pending).rejects.toThrow()
+    expect(socket.readyState).toBeGreaterThanOrEqual(socket.CLOSING)
+  })
+
+  it('withdraws only affected connections when the own relay policy changes', async () => {
+    const { client, rId, relays } = await setupComboEnv()
+    client.start()
+    const active = () => client.list()[0]?.connection
+    await vi.waitFor(() => expect(active()).toMatchObject({ state: 'online', relay: OWN_A }))
+    const b = await client.relayVia(rId, null, [{ url: OWN_B }])(new AbortController().signal)
+    const closed = vi.fn()
+    b.transport.onClose(closed)
+    try {
+      client.setAllowedRelayOrigins([OWN_B])
+      await vi.waitFor(() =>
+        expect(active()).toMatchObject({ state: 'online', relay: OFFICIAL_SG }),
+      )
+      expect(closed).not.toHaveBeenCalled()
+      const cloud = relays.relay(OFFICIAL_SG).sockets.find((s) => s.url.includes('/connect'))!
+      client.setAllowedRelayOrigins([])
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
+      expect(cloud.readyState).toBe(cloud.OPEN)
+    } finally {
+      b.transport.close()
+    }
+  })
+
+  it('keeps direct and official data paths available under an empty own relay policy', async () => {
+    const { client, knownHost, directAttempts, relays } = await setupComboEnv({ withDirect: true })
+    client.setAllowedRelayOrigins([])
+    const stream = await client.openDataStream(knownHost.id, {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_ID,
+      channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+    })
+    await stream.end()
+    expect(directAttempts).toContain('192.168.1.50:47821')
+    expect(client.dataLane(knownHost.id)?.via).toMatchObject({ relay: OFFICIAL_SG })
+    expect(relays.relay(OWN_A).sockets.some((s) => s.url.includes('/connect'))).toBe(false)
+  })
+
   it('skips the paid tier even when a paired host advertises it first', async ({
     onTestFinished,
   }) => {

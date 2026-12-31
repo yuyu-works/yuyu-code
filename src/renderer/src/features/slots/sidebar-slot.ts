@@ -6,10 +6,11 @@ import { useTranslation } from 'react-i18next'
 import { entryNameProblem } from '@shared/plugin-pages'
 import type { PluginBadge } from '@shared/plugin-slots'
 import type { SidebarPage } from '@shared/settings'
-import type { PluginSidebarPage } from '@shared/sidebar-pages'
+import { disambiguateSidebarPluginEntries, type PluginSidebarPage } from '@shared/sidebar-pages'
 import { joinBadges, usePluginBadgesStore } from '@renderer/stores/plugin-badges'
 import { openPluginMain } from '@renderer/stores/plugin-page'
 import type { MainView } from '@renderer/stores/view'
+import { useHostName } from '@renderer/stores/window-host'
 import { pluginEntry, type SlotEntry } from './entry'
 import { useOwnPages } from './own-slots'
 import { useWindowSources, type PlacedSource } from './use-entries'
@@ -20,6 +21,10 @@ export interface SidebarPageEntry extends SlotEntry {
   shows: (main: MainView) => boolean
   /** What a plugin's script says waits there. */
   badge: PluginBadge | null
+  /** Host computer name(s) shown when multiple sidebar entries share the same display name. */
+  hostLabel?: string
+  /** Disambiguated tooltip/title with host computer name(s) appended when duplicate. */
+  title?: string
 }
 
 /** The page of one entry, which each of `placed` gives on a computer of its own. */
@@ -49,6 +54,7 @@ export function useSidebarPages(): SidebarPageEntry[] {
   const own = useOwnPages()
   const sources = useWindowSources('sidebar.page')
   const badges = usePluginBadgesStore((s) => s.byHost)
+  const hostName = useHostName()
 
   const locale = i18n.language
   const added = useMemo(() => {
@@ -68,9 +74,9 @@ export function useSidebarPages(): SidebarPageEntry[] {
       const page = pluginPage(key, placed, badge, locale)
       const label = page.label.trim()
       if (!label || entryNameProblem(label)) return []
-      return [page]
+      return [{ entry: page, hostNames: placed.map(({ hostId }) => hostName(hostId)) }]
     })
-  }, [sources, badges, locale])
+  }, [sources, badges, locale, hostName])
 
   const ownEntries = own.map((page): SidebarPageEntry => ({
     key: page.key,
@@ -83,15 +89,24 @@ export function useSidebarPages(): SidebarPageEntry[] {
     badge: null,
   }))
   const taken = new Set(ownEntries.map((page) => page.label.trim().toLowerCase()))
-  const used = new Set(taken)
-  const visible: SidebarPageEntry[] = []
-  for (const page of added) {
-    const label = page.label.trim()
-    if (taken.has(label.toLowerCase())) continue
-    const unique = used.has(label.toLowerCase()) ? `${label} · ${page.plugin!.title}` : label
-    used.add(unique.toLowerCase())
-    visible.push(unique === page.label ? page : { ...page, label: unique })
-  }
+  const raw = added.filter(({ entry }) => !taken.has(entry.label.trim().toLowerCase()))
+  const disambiguated = disambiguateSidebarPluginEntries(
+    raw.map(({ entry, hostNames }) => ({ label: entry.label, hostNames })),
+    ownEntries.map((entry) => entry.label),
+  )
 
-  return [...ownEntries, ...visible]
+  return [
+    ...ownEntries,
+    ...raw.map(({ entry }, index) => {
+      const details = disambiguated[index]
+      const title = details?.title ?? entry.label.trim()
+      const duplicate = taken.has(title.toLowerCase())
+      const label = duplicate
+        ? `${entry.label.trim()} · ${entry.plugin!.title}`
+        : entry.label.trim()
+      const unique = details?.hostLabel ? `${label} (${details.hostLabel})` : label
+      taken.add(unique.toLowerCase())
+      return { ...entry, ...details, label, title: unique }
+    }),
+  ]
 }

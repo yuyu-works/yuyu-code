@@ -10,8 +10,8 @@
     .ui-xcc__action,
     .ks-dec__opt,
     .ks-dec__btn,
-    .k-ov-dock__buttons > *,
-    .k-ov-inline-extra > *,
+    .k-ib-pop__foot > button,
+    .k-ib-opt,
     [data-answer-enter],
     [data-answer-option]
   ) {
@@ -28,14 +28,14 @@
       .ui-xcc__action,
       .ks-dec__opt,
       .ks-dec__btn,
-      .k-ov-dock__buttons > *,
-      .k-ov-inline-extra > *,
+      .k-ib-pop__foot > button,
+      .k-ib-opt,
       [data-answer-enter],
       [data-answer-option]
     ) {
     animation: answer-pause-end 150ms 450ms var(--ease-out-quart);
   }
-  .k-ov-stage[data-answer-pause] .k-ov-detail-title {
+  .k-ib-pop[data-answer-pause] .k-ib-pop__title {
     animation: answer-pause-title 220ms var(--ease-out-quart);
   }
 }
@@ -52,12 +52,12 @@
     .ui-xcc__action,
     .ks-dec__opt,
     .ks-dec__btn,
-    .k-ov-dock__buttons > *,
-    .k-ov-inline-extra > *,
+    .k-ib-pop__foot > button,
+    .k-ib-opt,
     [data-answer-enter],
     [data-answer-option]
   ),
-:root[data-reduce-motion='always'] .k-ov-stage[data-answer-pause] .k-ov-detail-title {
+:root[data-reduce-motion='always'] .k-ib-pop[data-answer-pause] .k-ib-pop__title {
   animation: none;
 }
 

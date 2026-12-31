@@ -5,6 +5,8 @@
 import type { SurfaceControl } from '@shared/control'
 import type { Locale } from '@shared/locale'
 import { locale as currentLocale, tForLocale } from '../i18n'
+import type { DirectOverlayWorld } from './external-tab-lifecycle'
+import type { CdpTarget } from './transport'
 
 export const EXTERNAL_CONTROL_BINDING = '__kettuExternalControl'
 export const EXTERNAL_ISOLATED_WORLD = 'kettu-external-control'
@@ -133,6 +135,19 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           }
         } catch {}
       };
+
+      let reportedVisible = false;
+      const reportTabVisible = () => {
+        if (reportedVisible) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          reportedVisible = true;
+          send('tab-visible');
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', reportTabVisible);
+      }
+      reportTabVisible();
 
       const checkPeerOverlayConflict = () => {
         const peer = document.getElementById(PEER_HOST_ID);
@@ -869,4 +884,151 @@ export function buildExternalSetInjectingScript(active: boolean): string {
 /** 刷新直连覆盖层的租约心跳时间戳。 */
 export function buildExternalHeartbeatScript(): string {
   return `globalThis.__kettuExternalHeartbeat && globalThis.__kettuExternalHeartbeat()`
+}
+
+/** Apply the direct overlay, retrying once if navigation replaced the isolated world. */
+export async function syncDirectOverlay(
+  target: CdpTarget,
+  directOverlayWorlds: Map<string, DirectOverlayWorld>,
+  directId: string | null,
+  expectedGen: number | undefined,
+  script: string,
+  allowCreate: boolean,
+  isStillValidWithGen: () => boolean,
+  syncDirectHeartbeatTimer: () => void,
+): Promise<void> {
+  try {
+    const cachedWorld = directId ? directOverlayWorlds.get(directId) : undefined
+    let contextId =
+      cachedWorld && (expectedGen === undefined || cachedWorld.generation === expectedGen)
+        ? cachedWorld.contextId
+        : undefined
+    if (contextId === undefined) {
+      if (!allowCreate) return
+      const tree = await target.sendCommand<{ frameTree?: { frame?: { id?: string } } }>(
+        'Page.getFrameTree',
+      )
+      if (!isStillValidWithGen()) return
+      const frameId = tree.frameTree?.frame?.id
+      if (!frameId) return
+      const world = await target.sendCommand<{ executionContextId?: number }>(
+        'Page.createIsolatedWorld',
+        { frameId, worldName: EXTERNAL_ISOLATED_WORLD, grantUniveralAccess: false },
+      )
+      if (!isStillValidWithGen()) return
+      if (typeof world.executionContextId !== 'number') return
+      contextId = world.executionContextId
+      if (directId && expectedGen !== undefined) {
+        directOverlayWorlds.set(directId, { contextId, generation: expectedGen })
+      }
+    }
+    try {
+      if (!isStillValidWithGen()) return
+      await target.sendCommand('Runtime.evaluate', {
+        contextId,
+        expression: script,
+        silent: true,
+      })
+    } catch {
+      // 旧隔离世界失效（如页面刚刷新）时重建隔离世界再补发一次状态。
+      if (directId) {
+        const current = directOverlayWorlds.get(directId)
+        if (current && current.contextId === contextId) {
+          directOverlayWorlds.delete(directId)
+        }
+      }
+      if (!isStillValidWithGen() || !allowCreate) return
+      const tree = await target.sendCommand<{ frameTree?: { frame?: { id?: string } } }>(
+        'Page.getFrameTree',
+      )
+      if (!isStillValidWithGen()) return
+      const frameId = tree.frameTree?.frame?.id
+      if (!frameId) return
+      const world = await target.sendCommand<{ executionContextId?: number }>(
+        'Page.createIsolatedWorld',
+        { frameId, worldName: EXTERNAL_ISOLATED_WORLD, grantUniveralAccess: false },
+      )
+      if (!isStillValidWithGen()) return
+      if (typeof world.executionContextId !== 'number') return
+      if (directId && expectedGen !== undefined) {
+        directOverlayWorlds.set(directId, {
+          contextId: world.executionContextId,
+          generation: expectedGen,
+        })
+      }
+      if (!isStillValidWithGen()) return
+      await target.sendCommand('Runtime.evaluate', {
+        contextId: world.executionContextId,
+        expression: script,
+        silent: true,
+      })
+    }
+    syncDirectHeartbeatTimer()
+  } catch {
+    // 页面处于跳转过渡或 about:blank 时允许静默跳过，待导航完成后再同步。
+  }
+}
+
+/** Clear an idle tab's overlay, reusing its existing world unless explicitly forced. */
+export async function sendDirectIdleOverlay(
+  target: CdpTarget,
+  directOverlayWorlds: Map<string, DirectOverlayWorld>,
+  directId: string,
+  expectedTargetGen: number | undefined,
+  capturedContextId: number | undefined,
+  forceDirectWorld: boolean,
+  isValid: () => boolean,
+): Promise<void> {
+  const resolveDirectWorld = async (): Promise<number | undefined> => {
+    const tree = await target
+      .sendCommand<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree')
+      .catch(() => null)
+    if (!isValid()) return undefined
+    const frameId = tree?.frameTree?.frame?.id
+    if (!frameId) return undefined
+    const world = await target
+      .sendCommand<{ executionContextId?: number }>('Page.createIsolatedWorld', {
+        frameId,
+        worldName: EXTERNAL_ISOLATED_WORLD,
+        grantUniveralAccess: false,
+      })
+      .catch(() => null)
+    if (!isValid()) return undefined
+    if (typeof world?.executionContextId !== 'number') return undefined
+    if (expectedTargetGen !== undefined) {
+      directOverlayWorlds.set(directId, {
+        contextId: world.executionContextId,
+        generation: expectedTargetGen,
+      })
+    }
+    return world.executionContextId
+  }
+  let contextId = capturedContextId ?? directOverlayWorlds.get(directId)?.contextId
+  if (contextId === undefined) {
+    if (!forceDirectWorld) return
+    contextId = await resolveDirectWorld()
+    if (contextId === undefined) return
+  }
+  try {
+    await target.sendCommand('Runtime.evaluate', {
+      contextId,
+      expression: buildExternalOverlayScript({ kind: 'idle', agentName: '' }),
+      silent: true,
+    })
+  } catch {
+    const current = directOverlayWorlds.get(directId)
+    if (current && current.contextId === contextId) {
+      directOverlayWorlds.delete(directId)
+    }
+    if (!forceDirectWorld || !isValid()) return
+    const refreshed = await resolveDirectWorld()
+    if (refreshed === undefined || !isValid()) return
+    await target
+      .sendCommand('Runtime.evaluate', {
+        contextId: refreshed,
+        expression: buildExternalOverlayScript({ kind: 'idle', agentName: '' }),
+        silent: true,
+      })
+      .catch(() => {})
+  }
 }

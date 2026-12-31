@@ -175,7 +175,8 @@ function planRoute(input: OfferInput, plan: InstallPlan | ReinstallPlan): Instal
     npmPrefix: input.npm?.get('prefix') ?? null,
   })
   const { launch } = def
-  // The vendor's global npm install of the package Kettu's copy is, which runs on the same Node.js.
+  // The vendor's global npm install runs on Node.js when it is the package Kettu's copy is, or
+  // when the harness names a Node.js floor without an external native CLI.
   const samePackage = launch.kind === 'package' && installs.npm === launch.package
   const details: Omit<InstallDetails, 'source' | 'needs'> = {
     what: { kind: 'command' },
@@ -191,7 +192,7 @@ function planRoute(input: OfferInput, plan: InstallPlan | ReinstallPlan): Instal
           ...details,
           source: npmSource(input.npm, installs.npm ?? ''),
           needs: [
-            ...(samePackage || (launch.kind === 'binary' && def.requiresNode)
+            ...(samePackage || ((launch.kind === 'binary' || !def.cli) && def.requiresNode)
               ? [nodeNeed(def, input.node)]
               : []),
             npmNeed(input.node),

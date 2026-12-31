@@ -12,3 +12,7 @@ services
 packages/plugin-api/capabilities.json
 docs/theme-components.md
 src/agent-host/providers/model-facts.json
+
+# Shared cross-client fixtures retain the original byte representation.
+src/shared/yuyu/usage-page-cases.json
+src/shared/yuyu/quota-rules-cases.json

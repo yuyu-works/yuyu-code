@@ -204,6 +204,8 @@ const WORDS = inBoth({
     '数字 10 分钟内有效。约好时间，重新申请一次。',
     'The code works for 10 minutes. Agree on a time, then request again.',
   ],
+  retryDeclined: ['上次被拒绝了，这次核对数字', 'Your last request was declined. Check the digits this time.'],
+  incompleteLink: ['这个链接不完整', 'This link is incomplete'],
   declinedByMe: ['你在另一台设备上拒绝了这台手机', 'You declined this phone on another device'],
   declinedTitle: ['{person}没有核准这台手机', '{person} didn’t approve this phone'],
   declined: [
@@ -496,9 +498,28 @@ const WORDS = inBoth({
 
 export type TeamStepWord = keyof typeof WORDS;
 
+const HOSTED: Partial<Record<TeamStepWord, Phrase>> = {
+  refused: ['请稍后再试。仍有问题请联系团队所有者，还不行请用「报告问题」告诉我们。',
+    'Try again later. Ask the team owner if it persists. If that doesn’t help, use “Report a problem”.'],
+  mismatch: ['这组数字已失效。请重新申请并核对数字。仍对不上请联系邀请你的人，还不行请用「报告问题」告诉我们。',
+    'This code no longer works. Request again and compare the numbers. If they still differ, ask whoever invited you, then use “Report a problem” if needed.'],
+  unproven: ['已删除本次申请的密钥。请重新申请并核对安全码。再次遇到请联系团队所有者，还不行请用「报告问题」告诉我们。',
+    'The request keys were deleted. Request again and check the security code. If this happens again, ask the team owner, then use “Report a problem” if needed.'],
+  changed: ['已清除本机的团队密钥。请勿再用这份邀请。请联系邀请你的人，还不行请用「报告问题」告诉我们。',
+    'Team keys were removed from this phone. Don’t reuse this invite. Ask whoever invited you. If that doesn’t help, use “Report a problem”.'],
+  notMineText: ['有人用你的鱼鱼 Code 账号添加设备。请立即检查账号安全并联系团队所有者。还需要帮助请用「报告问题」告诉我们。',
+    'Someone used your Yuyu Code account to add a device. Secure your account and contact the team owner. If you still need help, use “Report a problem”.'],
+  differOwn: ['没有发送任何内容。请在新设备上选「对不上」，重新申请并核对数字。仍对不上请联系团队所有者，还不行请用「报告问题」告诉我们。',
+    'Nothing was sent. Choose “They don’t match” on the new device, request again and compare the numbers. If they still differ, ask the team owner, then use “Report a problem” if needed.'],
+  differTheirs: ['没有发送任何内容。请在新设备上选「对不上」，重新申请并核对数字。仍对不上请联系团队所有者，还不行请用「报告问题」告诉我们。',
+    'Nothing was sent. Choose “They don’t match” on the new device, request again and compare the numbers. If they still differ, ask the team owner, then use “Report a problem” if needed.'],
+  otherDevice: ['未批准，团队操作已暂停。请勿重试。请把详情发给团队所有者，还不行请用「报告问题」告诉我们。',
+    'Not approved. Team actions are paused. Don’t retry. Send the details to the team owner. If that doesn’t help, use “Report a problem”.'],
+};
+
 /** A sentence with everything it names. What is filled in is taken as it is, also when it looks like a gap. */
-export function teamStepText(word: TeamStepWord, language: string, fills: Record<string, string> = {}): string {
-  const [zh, en] = WORDS[word];
+export function teamStepText(word: TeamStepWord, language: string, fills: Record<string, string> = {}, hosted: boolean = false): string {
+  const [zh, en] = hosted ? HOSTED[word] ?? WORDS[word] : WORDS[word];
   return (isChinese(language) ? zh : en).replace(/\{(\w+)\}/g, (gap: string, name: string, at: number, whole: string) =>
     spacedBetween(whole.slice(0, at), fills[name] ?? '', whole.slice(at + gap.length)));
 }

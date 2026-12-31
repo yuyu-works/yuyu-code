@@ -166,30 +166,6 @@ extension NeedItem {
     }
   }
 
-  /// Non-nil only for connected, unflagged permissions eligible for Inbox batch actions.
-  func batchPermission(_ asks: PendingAsks) -> (sessionId: String, entryId: String, tool: ToolEntry)? {
-    guard host.state.isConnected, let sessionId, case .permission(let tool)? = ask(asks),
-      tool.isBatchSafePermission(folder: folder)
-    else { return nil }
-    return (sessionId, entryId ?? tool.id, tool)
-  }
-
-  /// What it asks for in the batch's list, all of it: its command, file or address.
-  func batchLine(_ asks: PendingAsks) -> String {
-    guard let tool = batchPermission(asks)?.tool else { return "" }
-    let subject = AskedSubject(tool, folder: folder)
-    switch tool.toolKind {
-    case .execute: return subject.line
-    case .read, .edit, .delete, .move, .fetch: return tool.askedLine(folder: folder)
-    default: return subject.batchLine(title: tool.approvalTitle)
-    }
-  }
-
-  /// Whether this row can be selected in Inbox batch mode.
-  func isBatchEligible(_ asks: PendingAsks) -> Bool {
-    batchPermission(asks) != nil
-  }
-
   /// What a task waits for that a person does: a review, a step of theirs, or a stuck step; else
   /// what a step's session asks, which is answered there.
   func taskNeed(_ view: TaskView?) -> TaskNeed? {
@@ -243,7 +219,7 @@ extension NeedItem {
     switch kind {
     case .session(let summary): [summary.agentId]
     case .task(let task): task.steps.filter { $0.state == .needsYou }.compactMap(\.agentId)
-    case .run(let need): [need.routine.agentId]
+    case .run(let need): [host.runAgentId(need.routine)]
     }
   }
 

@@ -84,6 +84,22 @@ public enum LiveActivityReconciler {
     return LiveActivityShown(content).hasContent
   }
 
+  /// The active server's pairings own the mapping. A shared live key can fill in a missing
+  /// signing key, but cannot restore a removed host or override another account's pairing.
+  public static func resolveAppHostId(
+    signingHostId: String,
+    pushHosts: PushHosts?,
+    knownHosts: [KnownHost],
+    signedIn: String?
+  ) -> String? {
+    let mapped = pushHosts?.host(signingHostId)?.appId
+    guard let host = knownHosts.first(where: { $0.signingId == signingHostId })
+      ?? knownHosts.first(where: { $0.id == mapped && $0.signingKey == nil }),
+      !host.wasRemoved, !host.belongsElsewhere(signedIn: signedIn)
+    else { return nil }
+    return host.id
+  }
+
   /// Determines whether an active Live Activity should be ended upon receiving a silent `withdraw`
   /// background push while the host is offline.
   ///
@@ -478,5 +494,39 @@ public enum LiveActivitySessionPicker {
       return candidateFocused
     }
     return candidateTimestamp > currentTimestamp
+  }
+}
+
+/// Generation and dismissal tombstone guard that prevents an in-flight Live Activity sync from
+/// overwriting a newer user dismissal or resurrecting a dismissed card.
+public struct LiveActivitySyncGate: Equatable, Sendable {
+  public private(set) var generation: UInt64 = 0
+
+  public init() {}
+
+  /// Captures the current generation when a sync operation is scheduled.
+  public func beginSync() -> UInt64 {
+    generation
+  }
+
+  /// Advances the generation so any in-flight or previously queued sync aborts before writing
+  /// `live-activity.json` or updating/requesting ActivityKit instances.
+  public mutating func invalidateForDismiss() {
+    generation &+= 1
+  }
+
+  /// Returns `true` when no dismissal has occurred since `token` was captured.
+  public func isCurrent(_ token: UInt64) -> Bool {
+    generation == token
+  }
+
+  /// Returns `true` when `dismissKey` is currently recorded as dismissed in `snapshot`.
+  public func shouldSuppressDraft(
+    dismissKey: String?,
+    snapshot: LocalActivitySnapshot,
+    now: Date = .now
+  ) -> Bool {
+    guard let dismissKey, !dismissKey.isEmpty else { return false }
+    return snapshot.isDismissed(dismissKey, now: now)
   }
 }

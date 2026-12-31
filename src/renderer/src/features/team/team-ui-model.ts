@@ -11,6 +11,7 @@ export {
   restoreWaitsFor,
   rolledBackItems,
   sasGroupsComplete,
+  showRestoreMember,
   teamDevicesAttentionCount,
   teamSwitcherStatusKind,
 } from '@shared/teams'

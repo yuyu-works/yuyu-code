@@ -177,22 +177,21 @@ struct UpdatesPage: View {
           "Update by itself",
           isOn: Binding(
             get: { able.allSatisfy { ["download", "restart"].contains($0.admin.settings?.updates.automatic) } },
-            set: { on in change(able) { HostSettingsPatch().automaticUpdates(on ? "download" : "notify") } }))
+            set: { on in setAutomaticUpdates(able, on: on) }))
         let channels = able.filter { $0.admin.settings?.updates.channel != nil }
-        if !channels.isEmpty {
-          let beta = channels.allSatisfy { $0.admin.settings?.updates.channel == "beta" }
+        if let channel = HostSettings.Updates.channelSummary(channels.map { $0.admin.settings?.updates.channel }) {
           PopButton {
             [
-              .row(String(localized: "Stable"), on: !beta) {
+              .row(String(localized: "Stable"), on: channel == .stable) {
                 change(channels) { HostSettingsPatch().updateChannel("stable") }
               },
-              .row(String(localized: "Beta"), on: beta) {
+              .row(String(localized: "Beta"), on: channel == .beta) {
                 change(channels) { HostSettingsPatch().updateChannel("beta") }
               },
             ]
           } label: {
             LabeledContent {
-              MenuValue(text: beta ? Text("Beta") : Text("Stable"))
+              MenuValue(text: Self.channelTitle(channel))
             } label: {
               Text("Channel").foregroundStyle(Palette.ink)
             }
@@ -214,11 +213,36 @@ struct UpdatesPage: View {
     }
   }
 
+  private static func channelTitle(_ channel: HostSettings.Updates.ChannelSummary) -> Text {
+    switch channel {
+    case .stable: Text("Stable")
+    case .beta: Text("Beta")
+    case .mixed: Text("Mixed", tableName: "Yuyu")
+    }
+  }
+
   static func name(_ strategy: FleetUpdateStrategy) -> String {
     switch strategy {
     case .whenIdle: String(localized: "Wait until idle")
     case .now: String(localized: "Restart now")
     case .downloadOnly: String(localized: "Only download")
+    }
+  }
+
+  private func setAutomaticUpdates(_ hosts: [HostModel], on: Bool) {
+    let targets: [(HostModel, String)] = hosts.compactMap { host in
+      guard let current = host.admin.settings?.updates.automatic,
+        let next = HostSettings.Updates.automaticMode(from: current, enabling: on)
+      else { return nil }
+      return (host, next)
+    }
+    guard !targets.isEmpty else { return }
+    Task {
+      for (host, next) in targets {
+        do { try await host.admin.update(HostSettingsPatch().automaticUpdates(next)) } catch {
+          failure = error.localizedDescription
+        }
+      }
     }
   }
 
@@ -244,7 +268,7 @@ struct UpdatesPage: View {
         }
         .buttonStyle(.primary(.large, fill: true, pill: true))
       }
-    } else if fleet.batchActive && summary.activeCount + summary.waitingIdleCount > 0 {
+    } else if fleet.batchActive && !FleetUpdateCoordinator.cancellableBatchHostIds(in: summary).isEmpty {
       GlassBar {
         Button("Cancel remaining") { Task { await fleet.cancelRemaining(hosts: hosts) } }
           .buttonStyle(.secondary(.large, fill: true, pill: true))
@@ -293,8 +317,8 @@ struct UpdatesDigest {
   @MainActor init(_ hosts: [HostModel]) {
     for host in hosts where host.isMine && host.state.isConnected {
       let queue = HarnessUpdates.of(host)
-      for status in host.harnessStatuses where status.uninstalled != true && status.updateSkipped != true {
-        guard let offer = HarnessOffer(status) else { continue }
+      for status in host.harnessStatuses {
+        guard let offer = HarnessOffer.offered(status) else { continue }
         let updating =
           status.task?.kind == "update" && status.task?.state == "running" || queue.queued.contains(status.id)
         let waiting = queue.waiting.contains(status.id)
@@ -381,6 +405,9 @@ private struct FleetHostRow: View {
     case .manualDaemon: return Text("Run kettu update there")
     case nil: break
     }
+    if item.downloadOnlyUnsupported {
+      return Text("Doesn't support download only", tableName: "Yuyu")
+    }
     switch item.phase {
     case .updated: return Text("Now on \(item.currentVersion)")
     case .upToDate: return Text("Up to date · \(item.currentVersion)")
@@ -400,11 +427,15 @@ private struct FleetHostRow: View {
   @ViewBuilder private var end: some View {
     switch item.phase {
     case .available:
-      Button("Update") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      if !item.downloadOnlyUnsupported {
+        Button("Update") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      }
     case .ready:
       Button("Restart") { Task { await fleet.restartNow(host: host) } }.buttonStyle(.primary(.small))
     case .failed:
-      Button("Retry") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      if !item.downloadOnlyUnsupported {
+        Button("Retry") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      }
     case .downloading(let percent):
       HStack(spacing: 6) {
         DotMatrix(phase: .chase, size: 13, tint: Palette.ink3)

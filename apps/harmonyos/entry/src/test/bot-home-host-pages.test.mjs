@@ -415,20 +415,6 @@ const { ThreadRefDirectory } = load('state/ThreadRefDirectory.ets', {
   ...botHelpers,
 });
 
-const overviewParts = {
-  ...baseParts,
-  botWorkAskedInChats: () => new Set(),
-  AgentBubble: () => {},
-  YuyuIcon: () => {},
-  usageLimitsClosest,
-};
-Object.assign(overviewParts, load('theme/OverviewStrings.ets', overviewParts));
-const overviewReview = load('components/OverviewReviewTypes.ets', overviewParts);
-const { OverviewPanoramaView } = load('components/OverviewPanoramaView.ets', {
-  ...overviewParts,
-  ...overviewReview,
-});
-
 test('ThreadRefDetailsSheet resolves paired device homeHostId and never picks same-ID Bot on session host', () => {
   const store = makeStore({ withRemoteStatus: true });
   const crossSess = makeCrossWorkSession();
@@ -475,51 +461,6 @@ test('ThreadRefDetailsSheet resolves paired device homeHostId and never picks sa
     assert.ok(!unknownText.includes('Mini Impostor'), `must not show Mini Impostor, got: ${unknownText}`);
   } finally {
     dir.dispose();
-  }
-});
-
-test('OverviewPanoramaView and buildPanoramaLiveJobs do not cross-host match same-ID Bot or open unpaired Bot', () => {
-  const store = makeStore({ withRemoteStatus: false });
-  store.botSessions = [];
-  // Request belongs to an unpaired host HOST_C that shares BOT_ID with HOST_B's Mini Impostor.
-  store.botRequests = [{
-    id: 'req-unpaired-1',
-    hostId: 'host-unpaired-c',
-    botId: BOT_ID,
-    targetHostId: HOST_B,
-    title: '',
-    projectName: 'repo',
-    agentId: 'claude-code',
-    status: 'queued',
-    createdAt: 1000,
-    updatedAt: 5000,
-  }];
-
-  const jobs = overviewReview.buildPanoramaLiveJobs(store, null, 'en');
-  assert.equal(jobs.length, 1);
-  assert.equal(jobs[0].botHostId, undefined, 'unpaired req.hostId must not become botHostId');
-  assert.notEqual(jobs[0].title, 'Mini Impostor', 'must not fall back to same-ID Bot on another host');
-
-  store.ensureOverviewUsageLimits = () => {};
-  store.startWatchingHostLoad = () => {};
-  store.stopWatchingHostLoad = () => {};
-  const openedBots = [];
-  const panorama = open(OverviewPanoramaView, {
-    store,
-    hostScope: null,
-    counts: { all: 0, blocking: 0, delivery: 0, failure: 0 },
-    palette: {},
-    lang: 'en',
-    isDark: false,
-    onOpenBot: (hostId, botId) => openedBots.push({ hostId, botId }),
-  });
-  try {
-    const rows = controls(panorama).filter((c) => c.label.includes('repo'));
-    assert.ok(rows.length > 0, 'expected live job row in panorama');
-    for (const row of rows) row.press();
-    assert.deepEqual(openedBots, [], 'clicking an unpaired Bot job without sessionId must not open session host Bot');
-  } finally {
-    panorama.aboutToDisappear?.();
   }
 });
 

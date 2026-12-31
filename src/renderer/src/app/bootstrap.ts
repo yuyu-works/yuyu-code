@@ -1,4 +1,4 @@
-import { CLOUD_SYNC, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
+import { CLOUD_SYNC, HOSTED_TEAMS, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import {
@@ -32,6 +32,7 @@ import { canRestoreDraft, showRestoredDraft } from '@renderer/features/session/c
 import { refreshMigratedDraft } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
+import { pluginInstallHostClosed } from '@renderer/features/marketplace/plugin-hooks'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import { frameTold } from '@renderer/lib/plugin-frame/told'
 import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
@@ -59,6 +60,7 @@ import {
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
+import { installFocusVisibleAncestors } from '@renderer/lib/focus-visible-ancestors'
 import { installScrollbars } from '@renderer/lib/scrollbars'
 import { isHosted, isWeb, multiHost, platform } from '@renderer/lib/platform'
 import {
@@ -79,6 +81,7 @@ import { showRemovalResults } from '@renderer/features/team/tasks/removal-result
 import { identityOf } from '@renderer/features/account/model'
 import { i18n, loadEnglishWhenIdle } from '@renderer/lib/i18n'
 import { initInstances } from '@renderer/stores/instances'
+import { followHostedTeams } from '@renderer/stores/hosted-teams'
 import { initTeams } from '@renderer/stores/teams'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
@@ -159,6 +162,7 @@ import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   useMarketplaceStore,
   marketPluginsChanged,
@@ -243,7 +247,8 @@ import {
   inboxHostOpened,
   observeInboxSessionSummary,
   receiveInboxSuggestion,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
+import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import {
   agentInboxHostClosed,
   agentInboxHostOpened,
@@ -278,7 +283,7 @@ import {
   receiveAgentProviderHostEvent,
 } from '@renderer/stores/agent-providers'
 import { receiveExternalQuotasChanged } from '@renderer/stores/external-quotas'
-import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
+import { hostScopeEvent, hostScopeOpened, invalidateHostSharing } from '@renderer/stores/host-scope'
 import {
   fleetHostClosed,
   fleetHostEvent,
@@ -343,6 +348,7 @@ import {
   registerOpenAgainListener,
   registerOpenSessionHydrator,
   resetLayout,
+  openTeamInvite,
   restoreLayout,
   savedLayout,
   sessionsShown,
@@ -592,9 +598,14 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useSuggestionsStore.getState().receive(event.suggestion)
       receiveInboxSuggestion(event.suggestion)
       return
-    case 'agentInbox.changed':
+    case 'agentInbox.changed': {
+      const existed = event.item ? Boolean(useAgentInboxStore.getState().byId[event.item.id]) : true
       useAgentInboxStore.getState().receive(event, hostId)
+      if (event.item && !existed) {
+        notifyInboxMessageArrived(event.item, hostId)
+      }
       return
+    }
     case 'reminder.changed':
       receiveReminder(event, hostId)
       return
@@ -703,6 +714,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       break
     case 'market.skillProgress':
       skillProgressed(event)
+      break
+    case 'market.pluginProgress':
+      pluginProgressed(event)
       break
     case 'market.skillTerminalChanged':
       if (useMarketplaceStore.getState().skillTerminal)
@@ -1255,6 +1269,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.platform = platform
   syncScrollbarStyles()
   installScrollbars()
+  installFocusVisibleAncestors()
   document.documentElement.dataset.client = window.kettu.client
   watchPresses() // yuyu
   registerRoutineNameReader((id) => useRoutinesStore.getState().byId[id]?.name)
@@ -1289,6 +1304,7 @@ export function bootstrap(): Promise<unknown> {
   followProjectMoves()
   resumeFolderChange()
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
+  agents.onSilent((silentSince) => useConnectionStore.setState({ silentSince }))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
     if (state !== 'connected') {
@@ -1304,6 +1320,7 @@ export function bootstrap(): Promise<unknown> {
       remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)
+      pluginInstallHostClosed(null)
       markHostGenUiDraftsOffline(null)
       return
     }
@@ -1463,6 +1480,7 @@ export function bootstrap(): Promise<unknown> {
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
       connected: (hostId) => {
+        invalidateHostSharing(hostId)
         // A fresh notice can arrive before the lists finish loading and opened runs.
         receiveAppIssue(hostId, null)
         rewatchHost(hostId)
@@ -1502,10 +1520,12 @@ export function bootstrap(): Promise<unknown> {
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
       },
       closed: (hostId) => {
+        invalidateHostSharing(hostId)
         pages?.closed(hostId)
         draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)
+        pluginInstallHostClosed(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
@@ -1568,6 +1588,7 @@ export function bootstrap(): Promise<unknown> {
       }
     })
   }
+  if (HOSTED_TEAMS && !TEAM_INSTANCES && (!isWeb || isHosted)) followHostedTeams()
   if (!isWeb) {
     initBrowser()
     initDevices()
@@ -1583,7 +1604,14 @@ export function bootstrap(): Promise<unknown> {
   }
   if (isWeb && TEAM_INSTANCES && window.kettu?.instances) void initInstances()
   if (isWeb && TEAM_INSTANCES && window.kettu?.teams) void initTeams()
-  if (isHosted) void initAccount()
+  if (isHosted) {
+    void initAccount()
+    if (HOSTED_TEAMS && /^\/(team\/invite|join)\/?$/.test(location.pathname) && location.hash) {
+      const invite = location.href
+      history.replaceState(null, '', '/')
+      openTeamInvite(invite)
+    }
+  }
   initTerminals()
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,
   // including when the last attempt had marked it required.

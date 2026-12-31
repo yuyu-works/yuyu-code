@@ -185,6 +185,7 @@ export function chooseAgentProxyMode(
 /** Status notice displayed beneath the per-agent proxy control. */
 export type AgentProxyStatusNotice =
   | { kind: 'follow-global-custom'; redactedUrl: string }
+  | { kind: 'follow-off' }
   | { kind: 'follow-environment' }
   | { kind: 'direct' }
   | { kind: 'custom-socks-credentials' }
@@ -206,6 +207,9 @@ export function agentProxyStatusNotice(
         kind: 'follow-global-custom',
         redactedUrl: redactProxyCredentials(globalProxy.url),
       }
+    }
+    if (globalProxy.mode === 'off') {
+      return { kind: 'follow-off' }
     }
     return { kind: 'follow-environment' }
   }

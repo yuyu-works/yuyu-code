@@ -118,7 +118,7 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
         let permission = tool.permission,
         tool.permissionResult == nil,
         !tool.asksForAccess,
-        tool.effectivePermissionRisk != .destructive,
+        tool.allowsQuickApproval,
         tool.toolKind != .delete,
         tool.toolKind != .edit,
         tool.toolKind != .move,

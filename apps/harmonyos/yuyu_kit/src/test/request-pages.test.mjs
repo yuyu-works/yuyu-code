@@ -1,8 +1,9 @@
+import { homeWaitingCount } from '../../../entry/src/main/ets/yuyu/YuyuWaitingText.ts';
 import { pendingBotAskDisplayHeadline } from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
 import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
-import { usageLimitsClosest } from '../../../entry/src/main/ets/state/UsageLimitsModel.ts';
 import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,43 +15,41 @@ import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisio
 import * as swarmProtocol from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
+import * as stopText from '../../../entry/src/main/ets/yuyu/YuyuTaskStopText.ts';
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { CLEAN, PUSH, QUESTION, run, SHIP, answerPageClock, waiting } from './asking-store.mjs';
-import { all, controls, load, open as mount, textNodes, textOn } from './ets-page.mjs';
+import { all, controls, load, mountedComponent, open as mount, textNodes, textOn } from './ets-page.mjs';
 
 // The card that takes an answer inside a page, as it was last drawn.
 let card;
 const QuestionCard = props => { card = props; };
 const RequestDock = QuestionCard;
-// The title bar of the Overview, the menu it opens, and what a wide one opens beside its list.
-let bar;
-let menu;
-let beside;
 let swarmLanes;
 
 const { open, settled, realTimers: useRealTimers } = answerPageClock();
 
 const parts = {
   ownAnswers, formatCount, ...botFeedback, ...requestFeedback, ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
-  ...needModel, needWords, securityLock: { lockCount: 0 },
-  ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...teamText, pendingErrorMessage, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
+  ...needModel, needWords, securityLock: { lockCount: 0 }, popMenuOptions: () => ({}),
+  ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...stopText, ...teamText, pendingErrorMessage, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
   LengthMetrics: { vp: n => n },
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
   resolveProtectedPalette: () => ({ subtle: '#ffffff' }),
   setTimeout: fn => { fn(); return 1; }, clearTimeout: () => {},
-  PageTitleBar: props => { bar = props; },
+  homeWaitingCount,
 };
 for (const path of [
-  'theme/OverviewStrings.ets', 'theme/ProjectStrings.ets', 'theme/RequestStrings.ets', 'theme/WorkflowStrings.ets',
+  'theme/OverviewStrings.ets', 'theme/ProjectStrings.ets', 'theme/RequestStrings.ets',
+  'theme/RoutineStrings.ets', 'theme/WorkflowStrings.ets',
   'theme/BotStrings.ets', 'theme/BotV2Strings.ets', 'theme/WorktreeStrings.ets', 'yuyu/YuyuBotDiscard.ets',
   'yuyu/YuyuOverviewNoteStrings.ets',
   'state/WorktreeQuestions.ets',
   'components/ReviewItemTitle.ets', 'components/DockActionRow.ets', 'components/PermissionTargetBox.ets',
   'components/RequestCopy.ets', 'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets', 'yuyu/parity/YuyuNeedActions.ets',
 ]) Object.assign(parts, load(path, parts));
-const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', parts);
+const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', parts);
 const { SwarmPanelPage } = load('pages/SwarmPanelPage.ets', {
   ...parts,
   ...load('theme/WorkbenchSwarmStrings.ets', parts),
@@ -59,24 +58,106 @@ const { SwarmPanelPage } = load('pages/SwarmPanelPage.ets', {
   setInterval: () => 1,
   clearInterval: () => {},
 });
-const { OverviewPage } = load('pages/OverviewPage.ets', {
-  ...parts, OverviewDetailPage: props => { beside = props; }, wrapBuilder: builder => builder,
-  ComponentContent: class { constructor(_, __, { items }) { menu = items; } },
+const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', parts);
+const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
+  ...parts, YuyuNeedPage, YuyuInboxDetailPage, withSessionChanges,
+  accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'one',
+  securityLock: { lockCount: 0, snapshot: () => ({ locked: false }) }, emptySecuritySnapshot: () => ({ locked: false }),
 });
-const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsClosest });
 const { RequestSheet } = load('components/RequestSheet.ets', parts);
+Object.assign(parts, load('yuyu/YuyuTaskPauseDock.ets', parts));
 const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
 
 async function press(page, label) {
   settled(page);
-  controls(page).find(control => control.label === label).press();
+  const button = name => controls(page).find(control => control.label === name);
+  const control = button(label);
+  assert.ok(control, 'missing ' + label + ' among ' + controls(page).map(c => c.label).join(', '));
+  control.press();
   await new Promise(setImmediate);
 }
 const shows = (page, texts) => texts.filter(text => textOn(page).includes(text)).join();
 
+test('the approval dock clears the bottom navigation in both narrow and split Inbox', () => {
+  const store = waiting();
+  const page = open(YuyuInboxDetailPage, {
+    store, rowId: store.globalNeedItems()[1].id, palette: {}, lang: 'en', bottomInset: 104,
+  });
+  for (const embedded of [false, true]) {
+    page.embedded = embedded;
+    assert.equal(shows(page, [PUSH]), PUSH);
+    const insets = all(page, 'Column').filter(node => node.onAreaChange).map(node => node.padding?.[0]?.bottom);
+    assert.ok(insets.some(bottom => bottom >= page.bottomInset), JSON.stringify({ embedded, insets, expected: page.bottomInset }));
+  }
+});
+
+test('Inbox scrolls the actions with the request when the dock would hide the command', async () => {
+  const store = waiting();
+  const page = open(YuyuInboxDetailPage, {
+    store, rowId: store.globalNeedItems()[1].id, palette: {}, lang: 'en', bottomInset: 92,
+  });
+  settled(page);
+  const resize = (width, height, dockHeight) => {
+    // The stage receives only the height left below the switcher and the request toolbar.
+    for (const stack of all(page, 'Stack')) stack.onAreaChange?.[0]({}, { width, height });
+    for (const column of all(page, 'Column')) {
+      if (column.padding?.[0]?.bottom >= page.bottomInset) column.onAreaChange?.[0]({}, { width, height: dockHeight });
+    }
+    assert.ok(textOn(page).includes(PUSH));
+    const approvals = () => controls(page).filter(button => button.label === 'Allow once');
+    assert.equal(approvals().length, 1);
+    // Suppress only the scroll content to distinguish a pinned action from one inside the scroll.
+    const scroll = page.DetailStageScroll;
+    page.DetailStageScroll = () => {};
+    try {
+      return approvals().length;
+    } finally {
+      page.DetailStageScroll = scroll;
+    }
+  };
+  assert.equal(resize(740, 320 - 66 - 62, 206), 0, 'a landscape phone has no space behind the dock');
+  store.textSizeIndex = 6;
+  page.embedded = true;
+  assert.equal(resize(410, 310, 272), 0, 'wrapped English actions leave only 38 vp in a short split pane');
+  store.textSizeIndex = 2;
+  page.embedded = false;
+  assert.equal(resize(360, 640, 206), 1, 'a tall phone keeps the actions pinned');
+  const input = all(page, 'TextInput')[0];
+  input.onFocus?.[0]();
+  assert.equal(resize(360, 260, 206), 1, 'opening the keyboard must not move the focused input out of its dock');
+  input.onBlur?.[0]();
+  assert.equal(resize(360, 260, 206), 0, 'after focus leaves, use the measured height again');
+  const scrollingInput = all(page, 'TextInput')[0];
+  scrollingInput.onFocus[0]();
+  assert.equal(resize(360, 640, 206), 0);
+  scrollingInput.onDisAppear[0]();
+  assert.equal(resize(360, 640, 206), 1, 'a removed input cannot pin the next request to the previous layout');
+  assert.equal(resize(740, 192, 206), 0);
+  await press(page, 'Allow once');
+  assert.deepEqual(store.allowed, ['r2']);
+});
+
+test('putting off a request does not let the same tap answer the next request', async t => {
+  const store = waiting();
+  store.deferOverviewItem = key => { store.overviewDeferredAt[key] = Date.now(); };
+  const page = open(YuyuInboxDetailPage, {
+    store, rowId: store.globalNeedItems()[1].id, palette: {}, lang: 'en',
+  });
+  settled(page);
+  const before = page.view.item;
+  assert.equal(page.answersWait, false);
+  await page.deferActiveItem(before);
+  assert.notEqual(page.view.item.key, before.key);
+  assert.equal(page.answersWait, true);
+  t.mock.timers.tick(kit.ANSWER_PAUSE_MS - 1);
+  assert.equal(page.answersWait, true);
+  t.mock.timers.tick(1);
+  assert.equal(page.answersWait, false);
+});
+
 test('Overview allows the command on screen, however it got there', async () => {
   const at = (store, index) =>
-    open(OverviewDetailPage, { store, rowId: store.globalNeedItems()[index].id, palette: {}, lang: 'en' });
+    open(YuyuInboxDetailPage, { store, rowId: store.globalNeedItems()[index].id, palette: {}, lang: 'en' });
   const asked = page => shows(page, [QUESTION, PUSH, CLEAN]);
   /** What the page asks, and the request its button then allows. */
   const allow = async page => {
@@ -134,7 +215,7 @@ test('Overview names a request that is read only once its page is open', () => {
   const read = store.pendingAsksBySession;
   store.pendingAsksBySession = {};
   let picked;
-  const page = open(OverviewDetailPage, {
+  const page = open(YuyuInboxDetailPage, {
     store, rowId: 'mac/Publish', palette: {}, lang: 'en', onSelectKey: key => { picked = key; },
   });
   const named = () => shows(page, ['1 / 3', '2 / 3', 'Permission · Risky', 'Waiting for you', PUSH, 'Release notes']);
@@ -148,6 +229,26 @@ test('Overview names a request that is read only once its page is open', () => {
   assert.equal(named(), `2 / 3,Permission · Risky,${PUSH},Release notes`);
 });
 
+test('a Bot delivery still waits after an ordinary answer sent by this phone', () => {
+  const store = waiting();
+  store.deliveries = [{ id: 'deliver', hostId: 'mac', botId: 'b', title: 'Site', projectName: 'repo',
+    delivery: { base: 'dev', steps: [], checks: [], reportedAt: 1 } }];
+  const page = open(YuyuInboxDetailPage, {
+    store, rowId: store.globalNeedItems()[2].id, palette: {}, lang: 'en',
+  });
+  settled(page);
+  const previous = page.view.item;
+  ownAnswers.sending('r3');
+  try {
+    store.markRequestAnsweredOptimistically('mac/Tidy');
+    page.advanceAfterResolve(previous.key);
+    assert.equal(page.view.item.kind, 'bot_delivery');
+    assert.equal(page.answersWait, true);
+  } finally {
+    ownAnswers.failed('r3');
+  }
+});
+
 test('Overview shows the delivery its buttons answer when a Bot reports it again', () => {
   const store = waiting();
   const report = (name, more) => {
@@ -155,11 +256,49 @@ test('Overview shows the delivery its buttons answer when a Bot reports it again
     store.deliveries = [{ id: 'd1', hostId: 'mac', botId: 'b1', title: 'Site', projectName: 'repo', delivery }];
   };
   report('unit tests', { reportedAt: 1 });
-  const page = open(OverviewDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' });
+  const page = open(YuyuInboxDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' });
   const answers = () => shows(page, ['unit tests', 'smoke tests', 'Merge into dev', 'Continue']);
   assert.equal(answers(), 'unit tests,Merge into dev');
   report('smoke tests', { reportedAt: 2, stoppedAt: 3, steps: [{ kind: 'pr', state: 'todo' }] });
   assert.equal(answers(), 'smoke tests,Continue');
+});
+
+test('a failed CI after an old PR offers push without merge alongside Continue on both surfaces', async () => {
+  const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
+  const store = waiting();
+  const sent = [];
+  store.botDeliveryAction = async (_, id, action) => { sent.push(action); };
+  const delivery = {
+    summary: 'CI failed', base: 'dev', checks: [], reportedAt: 1, stoppedAt: 2,
+    steps: [{ kind: 'pr', state: 'done', pr: 42 }, { kind: 'ci', state: 'failed' }],
+  };
+  store.deliveries = [{ id: 'd1', hostId: 'mac', botId: 'b1', title: 'Site', projectName: 'repo', delivery }];
+  const detail = (report, workActive = false) => open(BotDeliveryDetailBlock, {
+    delivery: report, workActive, palette: {}, lang: 'en', onAction: action => sent.push(action),
+  });
+  const card = detail(delivery);
+  assert.equal(shows(card, ['Continue delivery', 'Push & PR', 'Discard']), 'Continue delivery,Push & PR,Discard');
+  await press(card, 'Push & PR');
+  await press(open(YuyuInboxDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' }), 'Push & open PR');
+  const quiet = { ...delivery, passedInChat: true };
+  await press(detail(quiet), 'Push & PR');
+  assert.deepEqual(sent, ['push_pr', 'push_pr', 'push_pr']);
+  for (const report of [delivery, quiet]) {
+    assert.equal(shows(detail(report, true), ['Continue delivery', 'Push & PR', 'Discard']), '');
+  }
+});
+
+test('a fresh delivery can be queued while the reporting turn is still running', async () => {
+  const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
+  const sent = [];
+  const delivery = { summary: 'Ready', base: 'dev', checks: [], steps: [], reportedAt: 1 };
+  const card = open(BotDeliveryDetailBlock, {
+    delivery, workActive: true, palette: {}, lang: 'en', onAction: action => sent.push(action),
+  });
+  assert.equal(shows(card, ['Push & PR', 'Merge', 'Discard']), 'Push & PR,Merge');
+  await press(card, 'Push & PR');
+  await press(card, 'Merge');
+  assert.deepEqual(sent, ['push_pr', 'merge']);
 });
 
 test('a change is thrown away only once the user confirms it', async () => {
@@ -173,7 +312,7 @@ test('a change is thrown away only once the user confirms it', async () => {
     store.deliveries = [{ id: 'd1', hostId: 'mac', botId: 'b1', title: 'Site', projectName: 'repo', delivery }];
     return [
       ['Discard', open(BotDeliveryDetailBlock, { delivery, palette: {}, lang: 'en', onAction: action => sent.push(action) })],
-      ['Discard worktree', open(OverviewDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' })],
+      ['Discard worktree', open(YuyuInboxDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' })],
     ];
   };
   for (const steps of [[], failed]) {
@@ -196,8 +335,8 @@ test('a change is thrown away only once the user confirms it', async () => {
 test('the main button of a message says what it sends', async () => {
   const store = waiting();
   const show = message => {
-    store.messages = [{ id: 'm1', sessionId: '', taskTitle: '', title: 'Storage', createdAt: 9, ...message }];
-    return open(OverviewDetailPage, { store, rowId: 'msg:mac/m1', palette: {}, lang: 'en' });
+    store.messages = [{ id: 'm1', status: 'open', sessionId: 's1', taskTitle: '', title: 'Storage', createdAt: 9, ...message }];
+    return open(YuyuInboxDetailPage, { store, hostId: 'mac', rowId: 'msg:mac/m1', palette: {}, lang: 'en' });
   };
   const button = page => {
     settled(page);
@@ -227,126 +366,240 @@ test('the main button of a message says what it sends', async () => {
   assert.equal(await send(page), 'approve');
 });
 
-const overview = (store, more) => open(OverviewPage, {
-  store, palette: {}, strings: { language: 'en' }, getUIContext: () => ({ getPromptAction: () => ({ async openMenu() {} }) }),
-  ...more,
-});
-/** Picks from the menu in the title bar. */
-const choose = (page, name) => {
-  textOn(page);
-  bar.menu.value[0].content.action();
-  menu.find(({ label }) => label.endsWith(name)).action();
+const inbox = (store, more) => open(YuyuNeedPage, { store, palette: {}, language: 'en', ...more });
+
+const at = Date.UTC(2026, 11, 31);
+const report = {
+  id: 'report', botId: 'bot', sessionId: 's', title: 'Progress', taskTitle: '', unread: true,
+  kind: 'report', renderKind: 'report', status: 'open', createdAt: at + 2, updatedAt: at + 2,
 };
-/** What the Overview lists, after the words over its first card. */
-const listed = page => [/.* Blocking \d+/.exec(textOn(page))?.[0], shows(page, [SHIP, QUESTION, PUSH, CLEAN])];
+const choice = {
+  ...report, id: 'choice', title: 'Choose a plan', kind: 'default_chosen', renderKind: 'pick', createdAt: at + 1,
+  options: [{ id: 'a', title: 'Plan A', recommended: true }, { id: 'b', title: 'Plan B' }],
+};
+const ask = { ...report, id: 'ask', title: 'Need help', kind: 'hand_off', renderKind: 'question', createdAt: at };
+const optionAsk = { ...ask, options: choice.options, createdAt: at + 1 };
 
-test('Overview lists and counts what waits now, under the filter that is on', async () => {
-  const store = waiting();
-  const page = overview(store);
-  assert.deepEqual(listed(page), ['Needs review 3 Panorama Resolved Blocking 3', `${QUESTION},${PUSH},${CLEAN}`]);
-  store.ask('Ship', 'r4', 4, run(SHIP));
-  const tabs = 'Needs review 4 Panorama Resolved';
-  const filters = 'All 4 Permissions 3 Plans & decisions 1';
-  assert.deepEqual(listed(page), [`${tabs} ${filters} Blocking 4`, `${SHIP},${QUESTION},${PUSH},${CLEAN}`]);
-  // Waiting sessions need the user rather than actively running (#1250), so none of the four counts as running.
-  assert.equal(bar.subtitle, '4 to review');
-  store.sessions = [...store.sessions, {
-    id: 'mac/Build', title: 'Build', hostId: 'mac', hostName: 'Mac', agentId: 'codex', agentName: 'Codex',
-    projectPath: '/repo', projectName: 'repo', phase: 'running', status: 'running', pendingRequestCount: 0, updatedAt: 5,
-  }];
-  textOn(page);
-  assert.equal(bar.subtitle, '4 to review · 1 running');
-  await press(page, 'Permissions 3');
-  assert.deepEqual(listed(page), [`${tabs} ${filters} Blocking 3`, `${SHIP},${PUSH},${CLEAN}`]);
-  await press(page, 'Plans & decisions 1');
-  assert.deepEqual(listed(page), [`${tabs} ${filters} Blocking 1`, QUESTION]);
-  // With so few left there are no filters, and none is hidden.
-  store.markRequestAnsweredOptimistically('mac/Choose');
-  assert.deepEqual(listed(page), ['Needs review 3 Panorama Resolved Blocking 3', `${SHIP},${PUSH},${CLEAN}`]);
-});
+for (const [name, messages, detail, muted, keepDefault] of [
+  ['plain report', [report]],
+  ['empty options', [{ ...report, options: [] }]],
+  ['newer report', [report, choice], 'choice'],
+  ['latest choice', [choice, { ...report, createdAt: at }], 'choice'],
+  ['return to recommended option', [choice], 'choice', false, true],
+  ['open hand-off', [choice, ask], 'ask'],
+  ['muted hand-off with options opens report detail', [report, optionAsk], 'report', true],
+  ['muted hand-off with options yields to earlier choice', [report, optionAsk, { ...choice, createdAt: at }], 'choice', true],
+  ['waiting hand-off with options beats newer choice', [{ ...choice, createdAt: at + 2 }, optionAsk], 'ask'],
+  ['answered choice', [report, { ...choice, status: 'done' }]],
+  ['muted sender', [report, choice], 'choice', true],
+  ['failure with options', [report, { ...choice, kind: 'failed', renderKind: 'decision' }], 'choice'],
+  ['report with options', [report, { ...choice, kind: 'report', renderKind: 'decision' }], 'choice'],
+]) {
+  test('Bot inbox row: ' + name, async t => {
+    const reads = [], opened = [];
+    const store = Object.assign(waiting(), {
+      messages, bots: [{ id: 'bot', hostId: 'mac' }], globalNeedItems: () => [],
+      onHostConnectionChange: () => () => {}, hostPairingKey: () => 'paired', hostConnectionGeneration: () => 1,
+      inboxThreads: () => kit.inboxSenderThreads(store.openAgentInboxItems(),
+        muted ? new Map([['mac', [{ kind: 'bot', id: 'bot' }]]]) : undefined),
+      markInboxThread: (thread, unread) => reads.push(...thread.allItems.map(item => [item.id, unread])),
+    });
+    const page = open(YuyuNeedRoute, {
+      store, palette: {}, onOpenBot: (host, id) => opened.push([host, 'bot', id]),
+      onSelectTarget(host, key) {
+        opened.push([host, 'detail', key]);
+        page.targetHostId = host;
+        page.targetId = key;
+      },
+    });
+    t.after(() => page.aboutToDisappear());
+    const [row] = mountedComponent(page, YuyuNeedPage).view.messages;
+    controls(page).find(button => button.label.includes(row.title)).press();
+    assert.deepEqual(opened, [detail ? ['mac', 'detail', 'msg:mac/' + detail] : ['mac', 'bot', 'bot']]);
+    if (detail) {
+      const card = mountedComponent(page, YuyuInboxDetailPage);
+      assert.equal(card.view.item.inboxItem.id, detail);
+      if (detail === 'choice') {
+        const answer = t.mock.method(store, 'answerAgentInbox');
+        await press(card, 'Plan B');
+        if (keepDefault) await press(card, 'Plan A Recommended');
+        await press(card, keepDefault ? 'Keep default' : 'Send');
+        assert.deepEqual(answer.mock.calls.map(call => call.arguments.slice(0, 3)),
+          [['mac', detail, { option: keepDefault ? 'a' : 'b' }]]);
+      }
+    }
+    assert.deepEqual(reads, [[detail ?? 'report', false]]);
+  });
+}
 
-test('a wide Overview keeps the item that was picked open beside its list', () => {
+test('Inbox counts current requests separately from messages and drops answered items', () => {
   const store = waiting();
-  const page = overview(store, { isWide: true });
-  const opened = () => {
-    textOn(page);
-    return beside.rowId;
+  const page = inbox(store);
+  const check = (count) => {
+    page.update();
+    assert.equal(page.view.waiting.length, count);
+    assert.equal(page.title(), homeWaitingCount('en', count));
   };
-  assert.equal(opened(), 'mac/Choose::entry-r1');
+  check(3);
   store.ask('Ship', 'r4', 4, run(SHIP));
-  assert.equal(opened(), 'mac/Choose::entry-r1');
-  assert.equal(shows(page, [SHIP]), SHIP);
-  controls(page).find(({ label }) => label.includes(SHIP)).press();
-  assert.equal(opened(), 'mac/Ship::entry-r4');
-  // Answered on the computer, it leaves the list, but no other takes its place under a finger.
-  store.markRequestAnsweredOptimistically('mac/Ship');
-  assert.equal(shows(page, [SHIP]), '');
-  assert.equal(opened(), 'mac/Ship::entry-r4');
-  // Another computer's list comes with its own first item, also when it is chosen in the sidebar.
-  store.hosts.push({ id: 'laptop', name: 'Laptop' });
-  store.ask('Look', 'r5', 1, run('ls'), 'laptop');
-  store.ask('Read', 'r6', 2, run('cat notes.txt'), 'laptop');
-  store.selectedHostId = 'laptop';
-  assert.equal(opened(), 'laptop/Read::entry-r6');
-  choose(page, 'Mac');
-  assert.equal(opened(), 'mac/Choose::entry-r1');
-  // Among all of them it is still there.
-  choose(page, 'All computers');
-  assert.equal(opened(), 'mac/Choose::entry-r1');
+  store.messages.push({ id: 'm1', sessionId: 's1', status: 'open', title: 'Summary', createdAt: 1, updatedAt: 1 });
+  check(4);
+  assert.equal(page.view.messages.length, 1);
+  store.markRequestAnsweredOptimistically('mac/Choose');
+  check(3);
+  assert.ok(page.view.waiting.every(row => row.need?.sessionId !== 'mac/Choose'));
 });
 
-test('wrapping batch rows in Overview leave room for the entire command at large text sizes', () => {
+test('a wide Inbox never transfers the selected request to a replacement or another computer', () => {
+  const store = waiting();
+  const page = inbox(store, { isWide: true, selectedHost: 'mac', selectedItem: store.globalNeedItems()[0].id });
+  const picked = () => page.view.waiting.filter(row => page.selected(row)).map(row => row.key);
+  assert.deepEqual(picked(), [page.selectedItem]);
+  store.ask('Ship', 'r4', 4, run(SHIP));
+  page.update();
+  assert.deepEqual(picked(), [page.selectedItem]);
+  assert.equal(page.selected({ hostId: 'other', key: page.selectedItem }), false);
+  store.markRequestAnsweredOptimistically('mac/Choose');
+  page.update();
+  assert.deepEqual(picked(), []);
+});
+
+test('large Inbox titles ellipsize after two lines and the detail still shows the whole command', () => {
   const store = waiting();
   store.textSizeIndex = 5;
   const command = 'echo ' + 'a'.repeat(115);
   store.ask('Read', 'r5', 5, run(command));
   store.ask('Look', 'r6', 6, run('ls'));
-  const page = overview(store);
-  choose(page, 'Batch select safe permissions');
+  const page = inbox(store, { textSizeIndex: 5 });
   const title = textNodes(page).find(node => node.text === command);
   assert.ok(title);
-  assert.ok((title.set.maxLines?.[0] ?? Infinity) >= command.length);
+  assert.equal(title.set.maxLines?.[0], 2);
+  assert.equal(title.set.textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+  const rowId = store.globalNeedItems().find(n => n.sessionId === 'mac/Read').id;
+  const detail = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en', textSizeIndex: 5 });
+  assert.ok(textOn(detail).includes(command));
 });
 
-test('a batch in Overview allows only what still waits', async () => {
+for (const change of ['answered', 'replaced', 'clipped', 'mustAsk']) {
+  test('batch permission rechecks skip a request that was ' + change + ' after selection', async () => {
+    const store = waiting();
+    store.ask('Look', 'r5', 5, run('ls'));
+    store.ask('Read', 'r6', 6, run('cat notes.txt'));
+    const rows = store.globalNeedItems().filter(r => ['mac/Look', 'mac/Read'].includes(r.sessionId));
+    const chosen = parts.choosePermissions(store, rows, true, 'en', () => () => true);
+    assert.equal(chosen.length, 2);
+    const entry = store.pendingAsksBySession['mac/Look'].requests[0].entry;
+    if (change === 'answered') store.markRequestAnsweredOptimistically('mac/Look');
+    if (change === 'replaced') entry.permission = { ...entry.permission, requestId: 'r5-swapped', command: 'pwd' };
+    if (change === 'clipped') entry.permission = { ...entry.permission, clippedDetails: ['locations'] };
+    if (change === 'mustAsk') entry.permission = { ...entry.permission, mustAsk: true };
+    await parts.answerChoices(store, chosen, true, 'en', () => true);
+    assert.deepEqual(store.allowed, ['r6']);
+  });
+}
+
+test('Inbox shows Allow once beside a complete command, but opens the source for clipped requests', async () => {
+  for (const extra of [{ clippedDetails: ['locations'] }, { clippedDetails: ['content'] },
+    { mustAsk: true }, { risk: 'risky' }, { risk: 'destructive' },
+    { mustAsk: true, rawInput: 'pwd', commandInput: JSON.stringify({ command: 'pwd', cwd: '/repo' }) }]) {
+    const store = waiting();
+    const ask = run('pwd');
+    Object.assign(ask.permission, extra);
+    store.ask('Inspect', 'r-inspect', 100, ask);
+    const rowId = store.globalNeedItems().find(n => n.sessionId === 'mac/Inspect').id;
+    const opened = [];
+    const page = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en', onOpenSession: id => opened.push(id) });
+    const labels = () => controls(page).map(control => control.label);
+    assert.equal(labels().includes('Allow once'), !extra.clippedDetails);
+    assert.ok(labels().includes('Deny'));
+    if (!extra.clippedDetails) {
+      assert.ok(!labels().includes(parts.requestStrings('en').targetOpen));
+      await press(page, 'Allow once');
+      assert.deepEqual(store.allowed, ['r-inspect']);
+      assert.deepEqual(opened, []);
+    } else {
+      await press(page, parts.requestStrings('en').open);
+      assert.deepEqual(opened, ['mac/Inspect']);
+      const item = page.view.item;
+      const permission = item.needItem.request.entry.permission;
+      await page.submitPlainPermission(item, item.needItem, permission, permission.options[0]);
+      assert.deepEqual(store.allowed, []);
+    }
+  }
+});
+
+test('Inbox accepts a visible plan directly and opens the source for clipped plans', async () => {
+  for (const extra of [{ mustAsk: true }, { risk: 'destructive' }, { risk: 'risky' }, { clippedDetails: ['content'] }]) {
+    const store = waiting();
+    const opened = [];
+    const picked = [];
+    const resolve = store.resolvePermissionOutcome.bind(store);
+    store.resolvePermissionOutcome = (...args) => {
+      picked.push(args[2]);
+      return resolve(...args);
+    };
+    const persistent = extra.risk === 'destructive'
+      ? [{ optionId: 'always', label: 'Always allow', kind: 'allow_always', preferred: true }] : [];
+    store.ask('Plan', 'r-plan', 100, { kind: 'permission', permission: {
+      ...extra, title: 'Ship release', plan: { markdown: '1. Run tests' }, options: [
+        ...persistent,
+        { optionId: 'start', label: 'Approve plan', kind: 'allow_once', tone: 'primary' },
+        { optionId: 'revise', label: 'Request changes', kind: 'reject_once', tone: 'secondary' },
+      ],
+    } });
+    const rowId = store.globalNeedItems().find(row => row.sessionId === 'mac/Plan').id;
+    const page = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en', onOpenSession: id => opened.push(id) });
+    assert.ok(!controls(page).some(c => c.label === parts.requestStrings('en').targetOpen));
+    if (extra.clippedDetails) {
+      assert.ok(!controls(page).some(c => c.label === 'Approve plan'));
+      await press(page, parts.requestStrings('en').open);
+      assert.deepEqual(opened, ['mac/Plan']);
+      assert.deepEqual(store.allowed, []);
+    } else {
+      await press(page, 'Approve plan');
+      assert.deepEqual(store.allowed, ['r-plan']);
+      assert.deepEqual(picked, ['start']);
+      assert.deepEqual(opened, []);
+    }
+  }
+});
+
+test('unfolding a long mandatory command still pauses before allowing it', async t => {
   const store = waiting();
-  store.ask('Look', 'r5', 5, run('ls'));
-  store.ask('Read', 'r6', 6, run('cat notes.txt'));
-  const page = overview(store);
-  choose(page, 'Batch select safe permissions');
-  store.markRequestAnsweredOptimistically('mac/Look');
-  await press(page, 'Allow all once');
-  assert.deepEqual(store.allowed, ['r6']);
+  const ask = run('echo ' + 'input '.repeat(500));
+  ask.permission.mustAsk = true;
+  store.ask('Long', 'r-long', 100, ask);
+  const rowId = store.globalNeedItems().find(row => row.sessionId === 'mac/Long').id;
+  const page = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en' });
+  const once = () => controls(page).find(c => c.label === 'Allow once');
+  assert.equal(once(), undefined);
+  await press(page, parts.requestStrings('en').targetOpen);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS - 1);
+  assert.equal(once(), undefined);
+  assert.deepEqual(store.allowed, []);
+  t.mock.timers.tick(1);
+  once().press();
+  await new Promise(setImmediate);
+  assert.deepEqual(store.allowed, ['r-long']);
 });
 
-test('a batch in Overview drops selection when the same entry swaps to another request id', async () => {
+test('Inbox clears each computer warning only when that computer recovers', () => {
   const store = waiting();
-  store.ask('Look', 'r5', 5, run('ls'));
-  store.ask('Read', 'r6', 6, run('cat notes.txt'));
-  const page = overview(store);
-  choose(page, 'Batch select safe permissions');
-  // Replace the permission requestId under the exact same entry id (`entry-r5`).
-  const entry = store.pendingAsksBySession['mac/Look'].requests[0].entry;
-  entry.permission = { ...entry.permission, requestId: 'r5-swapped', command: 'cat .env', title: 'cat .env' };
-  await press(page, 'Allow all once');
-  assert.deepEqual(store.allowed, ['r6'], 'swapped request under same entry id must not stay batch-selected');
-});
-
-test('an alert over Overview goes once it is closed, and the next one shows', async () => {
-  const store = {
-    ...waiting(), closed: [], hostRichAgentsByHost: {}, hostUpdateTrackersByHost: {}, usageLimits: { cards: [] },
-    isOverviewAlertDismissed(id) { return this.closed.includes(id); },
-    dismissOverviewAlert(id) { this.closed = [...this.closed, id]; },
+  store.hosts.push({ id: 'other', name: 'Studio' });
+  store.isHostConnected = id => id === 'mac';
+  const page = inbox(store, { readings: [{ hostId: 'mac', phase: 'failed' }] });
+  const notes = () => {
+    page.update();
+    return page.view.notes.map(row => [row.host.id, row.state]);
   };
-  const strip = open(OverviewAlertStrip, { store, palette: {}, lang: 'en' });
-  assert.equal(textOn(strip), '');
-  Object.assign(store.sessions[0], { status: 'auth_required' });
-  store.hostUpdateTrackersByHost = { mac: { status: { stateKind: 'ready', readyVersion: '9.9.9' } } };
-  assert.match(textOn(strip), /Codex/);
-  await press(strip, 'close');
-  assert.match(textOn(strip), /9\.9\.9/);
-  await press(strip, 'close');
-  assert.equal(textOn(strip), '');
+  assert.deepEqual(notes(), [['mac', 'failed'], ['other', 'offline']]);
+  page.readings = [{ hostId: 'mac', phase: 'ready' }];
+  assert.deepEqual(notes(), [['other', 'offline']]);
+  store.isHostConnected = () => true;
+  assert.deepEqual(notes(), [['other', 'reading']]);
+  page.readings.push({ hostId: 'other', phase: 'ready' });
+  assert.deepEqual(notes(), []);
+  assert.equal(page.view.waiting.length, 3);
 });
 
 test('the task dock answers the need it shows', async () => {
@@ -417,8 +670,59 @@ test('the task dock keeps its place while needs come, go and change', () => {
   assert.equal(asks(), 'Build,3/3,No disk space');
 });
 
-test('OverviewDetailPage localizes disconnect codes and preserves host error messages on approval failure', async () => {
-  const planEntry = {
+for (const change of ['identical', 'different command', 'failed again']) {
+  test('an Inbox approval waits for the current read before sending: ' + change, async () => {
+    const store = waiting();
+    const id = 'mac/Publish';
+    const original = store.pendingAsksBySession[id];
+    const notices = [], refreshes = [], waits = [];
+    const reading = Promise.withResolvers();
+    // A background read keeps the previous card visible without a loading placeholder.
+    let active = change !== 'failed again';
+    if (!active) Object.assign(original, { failure: 'transport', readKey: 'old' });
+    store.readingPendingAsks = sid => sid === id && active;
+    store.refreshPendingAsks = (ids, force) => {
+      refreshes.push([ids, force]);
+      active = true;
+    };
+    store.waitForPendingAsks = sid => {
+      waits.push(sid);
+      return reading.promise;
+    };
+    store.showToast = text => notices.push(text);
+    const page = open(YuyuInboxDetailPage, {
+      store, rowId: store.globalNeedItems().find(need => need.sessionId === id).id, palette: {}, lang: 'en',
+    });
+    settled(page);
+    const allow = controls(page).find(control => control.label === 'Allow once');
+    assert.ok(allow);
+    allow.press();
+    allow.press();
+    await new Promise(setImmediate);
+    assert.deepEqual(waits, [id]);
+    assert.deepEqual(refreshes, change === 'failed again' ? [[[id], true]] : []);
+    assert.equal(page.submitting, true);
+    assert.deepEqual(store.allowed, []);
+    assert.deepEqual(notices, []);
+    const next = structuredClone(original);
+    if (change === 'different command') next.requests[0].entry.permission.command = 'git status';
+    if (change === 'failed again') next.readKey = '';
+    store.pendingAsksBySession = { ...store.pendingAsksBySession, [id]: next };
+    active = false;
+    reading.resolve();
+    await new Promise(setImmediate);
+    assert.equal(page.submitting, false);
+    assert.deepEqual(store.allowed, change === 'identical' ? ['r2'] : []);
+    if (change === 'failed again') {
+      assert.equal(notices.length, 1);
+      assert.ok(notices[0]);
+      assert.notEqual(notices[0], parts.overviewStrings('en').detailItemChanged);
+    }
+  });
+}
+
+function releasePlan() {
+  return {
     kind: 'permission',
     permission: {
       title: 'Ship release',
@@ -430,6 +734,41 @@ test('OverviewDetailPage localizes disconnect codes and preserves host error mes
       ],
     },
   };
+}
+
+for (const kind of ['plan', 'question']) {
+  test('an Inbox ' + kind + ' keeps one tap while a background read finishes', async () => {
+    const store = waiting();
+    if (kind === 'plan') store.ask('ReleasePlan', 'r-plan', 10, releasePlan());
+    const target = store.globalNeedItems().find(n => n.request?.kind === (kind === 'plan' ? 'plan' : 'questions'));
+    const read = Promise.withResolvers();
+    let active = true;
+    store.readingPendingAsks = id => id === target.sessionId && active;
+    store.waitForPendingAsks = () => read.promise;
+    store.submitQuestion = async (_, id, answers, check) => {
+      check(id);
+      store.allowed.push(id);
+      return {};
+    };
+    const page = open(YuyuInboxDetailPage, { store, rowId: target.id, palette: {}, lang: 'en' });
+    settled(page);
+    if (kind === 'plan') await press(page, 'Approve plan');
+    else {
+      assert.equal(shows(page, [QUESTION]), QUESTION);
+      void card.onSubmit('r1', []);
+    }
+    assert.equal(page.submitting, true);
+    assert.deepEqual(store.allowed, []);
+    active = false;
+    read.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(store.allowed, [kind === 'plan' ? 'r-plan' : 'r1']);
+    assert.equal(page.submitting, false);
+  });
+}
+
+test('YuyuInboxDetailPage localizes disconnect codes and preserves host error messages on approval failure', async () => {
+  const planEntry = releasePlan();
 
   const cases = [
     { lang: 'zh-CN', button: '允许一次', planButton: '批准并执行计划', returned: 'host_restarted', expected: '连接已断开，恢复后再试。' },
@@ -446,7 +785,7 @@ test('OverviewDetailPage localizes disconnect codes and preserves host error mes
     const permToasts = [];
     permStore.showToast = (message) => { permToasts.push(message); };
     permStore.resolvePermissionWithReason = async () => returned;
-    const permPage = open(OverviewDetailPage, {
+    const permPage = open(YuyuInboxDetailPage, {
       store: permStore, rowId: permStore.globalNeedItems()[1].id, palette: {}, lang,
     });
     await press(permPage, button);
@@ -462,7 +801,7 @@ test('OverviewDetailPage localizes disconnect codes and preserves host error mes
     planStore.resolvePermissionWithReason = async () => returned;
     const planItem = planStore.globalNeedItems().find((n) => n.request?.kind === 'plan');
     assert.ok(planItem, 'plan need item should exist');
-    const planPage = open(OverviewDetailPage, {
+    const planPage = open(YuyuInboxDetailPage, {
       store: planStore, rowId: planItem.id, palette: {}, lang,
     });
     await press(planPage, planButton);
@@ -573,7 +912,7 @@ test('Overview keeps a failed note banner past 60s and other toasts, isolated fr
   // Start on Publish (r2), with Tidy (r3) after it. Remove Choose (r1) so Tidy is the last item.
   store.markRequestAnsweredOptimistically('mac/Choose');
   const firstNeed = store.globalNeedItems()[0];
-  const page = open(OverviewDetailPage, {
+  const page = open(YuyuInboxDetailPage, {
     store,
     rowId: firstNeed.id,
     palette: {},
@@ -584,6 +923,7 @@ test('Overview keeps a failed note banner past 60s and other toasts, isolated fr
   // No banner when there is no failed note.
   assert.doesNotMatch(textOn(page), /Send note/);
 
+  settled(page);
   // Approve A with a note that fails to deliver.
   const write = text => all(page, 'TextInput')[0].onChange[0](text);
   const timers = [];
@@ -593,9 +933,12 @@ test('Overview keeps a failed note banner past 60s and other toasts, isolated fr
     return 0;
   };
   try {
+    // Model the local send tracked by HostSessions, so the next ordinary card can open immediately.
+    ownAnswers.sending('r2');
     write('Only push the release tag');
     await press(page, 'Allow once');
   } finally {
+    ownAnswers.failed('r2');
     globalThis.setTimeout = realSetTimeout;
   }
 
@@ -686,7 +1029,7 @@ test('Dismissing the failed note banner clears it and backs out only when empty 
   store.markRequestAnsweredOptimistically('mac/Publish');
   store.deliverOverviewDecisionNote = failNote;
   let backed = 0;
-  let page = open(OverviewDetailPage, {
+  let page = open(YuyuInboxDetailPage, {
     store,
     rowId: store.globalNeedItems()[0].id,
     palette: {},
@@ -708,7 +1051,7 @@ test('Dismissing the failed note banner clears it and backs out only when empty 
   store.markRequestAnsweredOptimistically('mac/Publish');
   store.deliverOverviewDecisionNote = failNote;
   backed = 0;
-  page = open(OverviewDetailPage, {
+  page = open(YuyuInboxDetailPage, {
     store,
     rowId: store.globalNeedItems()[0].id,
     palette: {},
@@ -727,7 +1070,7 @@ test('Dismissing the failed note banner clears it and backs out only when empty 
   store.markRequestAnsweredOptimistically('mac/Choose');
   store.deliverOverviewDecisionNote = failNote;
   backed = 0;
-  page = open(OverviewDetailPage, {
+  page = open(YuyuInboxDetailPage, {
     store,
     rowId: store.globalNeedItems()[0].id,
     palette: {},
@@ -758,7 +1101,7 @@ test('Overview skips note delivery and resolved records when a permission was al
     store.recordOverviewResolved = record => { resolved.push(record); };
     store.showToast = message => { toasts.push(message); };
 
-    const page = open(OverviewDetailPage, {
+    const page = open(YuyuInboxDetailPage, {
       store,
       rowId: store.globalNeedItems()[0].id,
       palette: {},
@@ -799,7 +1142,7 @@ test('Overview skips note delivery and resolved records when a permission was al
     return { delivered: true, pendingItemId: null, pendingRequestId: null };
   };
   planStore.recordOverviewResolved = record => { planResolved.push(record); };
-  const planPage = open(OverviewDetailPage, {
+  const planPage = open(YuyuInboxDetailPage, {
     store: planStore,
     rowId: planStore.globalNeedItems()[0].id,
     palette: {},
@@ -928,7 +1271,7 @@ test('RequestSheet blocks stale answers when question or Bot request ids change 
   }
 });
 
-test('OverviewDetailPage never fakes Allow once without allow_once and hides Allow always on destructive permissions', async () => {
+test('YuyuInboxDetailPage never fakes Allow once without allow_once and hides Allow always on destructive permissions', async t => {
   // Case A: only allow_always (no allow_once) -> must NOT show "Allow once" button.
   const storeAlwaysOnly = waiting();
   storeAlwaysOnly.sessions.length = 0;
@@ -946,7 +1289,7 @@ test('OverviewDetailPage never fakes Allow once without allow_once and hides All
       ],
     },
   });
-  const pageAlways = open(OverviewDetailPage, {
+  const pageAlways = open(YuyuInboxDetailPage, {
     store: storeAlwaysOnly, rowId: storeAlwaysOnly.globalNeedItems()[0].id, palette: {}, lang: 'en',
   });
   const alwaysLabels = controls(pageAlways).map(c => c.label);
@@ -957,6 +1300,9 @@ test('OverviewDetailPage never fakes Allow once without allow_once and hides All
   const storeDestructive = waiting();
   storeDestructive.sessions.length = 0;
   storeDestructive.pendingAsksBySession = {};
+  const answers = [];
+  storeDestructive.resolvePermissionWithReason = async (session, request, option, note, check) =>
+    kit.sendAnswer(request, check, async () => { answers.push([session, request, option]); });
   storeDestructive.ask('DropDb', 'r-destr', 10, {
     kind: 'permission',
     permission: {
@@ -966,19 +1312,26 @@ test('OverviewDetailPage never fakes Allow once without allow_once and hides All
       summary: '',
       risk: 'destructive',
       options: [
-        { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+        { optionId: 'host-once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
         { optionId: 'always', label: 'Always allow', kind: 'allow_always', tone: 'secondary' },
         { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
       ],
     },
   });
-  const pageDestructive = open(OverviewDetailPage, {
+  const pageDestructive = open(YuyuInboxDetailPage, {
     store: storeDestructive, rowId: storeDestructive.globalNeedItems()[0].id, palette: {}, lang: 'en',
   });
-  const destrLabels = controls(pageDestructive).map(c => c.label);
+  const actions = () => controls(pageDestructive).map(c => c.label);
+  assert.ok(!actions().includes('Always allow'));
+  assert.ok(!actions().includes(parts.requestStrings('en').targetOpen));
+  assert.deepEqual(answers, []);
+  const destrLabels = actions();
   assert.ok(!destrLabels.includes('Always allow'), `must hide Always allow on destructive permission, got: ${destrLabels}`);
   assert.ok(destrLabels.includes('Allow once'), 'Allow once remains available when allow_once exists');
   assert.ok(destrLabels.includes('Deny'), 'Deny remains available');
+  controls(pageDestructive).find(c => c.label === 'Allow once').press();
+  await new Promise(setImmediate);
+  assert.deepEqual(answers, [['mac/DropDb', 'r-destr', 'host-once']]);
 
   // Case C: allow_once with takesNote: true -> must NOT show Allow once.
   const storeNote = waiting();
@@ -997,7 +1350,7 @@ test('OverviewDetailPage never fakes Allow once without allow_once and hides All
       ],
     },
   });
-  const pageNote = open(OverviewDetailPage, {
+  const pageNote = open(YuyuInboxDetailPage, {
     store: storeNote, rowId: storeNote.globalNeedItems()[0].id, palette: {}, lang: 'en',
   });
   const noteLabels = controls(pageNote).map(c => c.label);
@@ -1412,7 +1765,7 @@ for (const plan of [false, true]) {
     store.ask('Review', 'r2', 10, ask);
     // Publish on this same computer also has request r2.
     const review = () => store.globalNeedItems().find(n => n.sessionId === 'mac/Review').id;
-    const show = () => open(OverviewDetailPage, { store, rowId: review(), palette: {}, lang: 'en' });
+    const show = () => open(YuyuInboxDetailPage, { store, rowId: review(), palette: {}, lang: 'en' });
     const saved = store.pendingAsksBySession;
     const reject = plan ? 'Request changes' : 'Deny';
     const page = show();
@@ -1426,7 +1779,7 @@ for (const plan of [false, true]) {
     await press(page, 'chevron-down');
     assert.equal(page.noteText, draft);
     const other = store.globalNeedItems().find(n => n.sessionId === 'mac/Publish');
-    assert.equal(open(OverviewDetailPage, { store, rowId: other.id, palette: {}, lang: 'en' }).noteText, '');
+    assert.equal(open(YuyuInboxDetailPage, { store, rowId: other.id, palette: {}, lang: 'en' }).noteText, '');
 
     const receipt = Promise.withResolvers();
     store.resolvePermissionOutcome = () => receipt.promise;
@@ -1448,7 +1801,7 @@ test('Overview keeps the rejected request’s note through a failed follow-up an
   const store = waiting();
   const saved = store.pendingAsksBySession;
   const rowId = store.globalNeedItems()[1].id;
-  const show = () => open(OverviewDetailPage, { store, rowId, palette: {}, lang: 'en' });
+  const show = () => open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en' });
   const page = show();
   const note = 'Keep the previous version';
   all(page, 'TextInput')[0].onChange[0](note);

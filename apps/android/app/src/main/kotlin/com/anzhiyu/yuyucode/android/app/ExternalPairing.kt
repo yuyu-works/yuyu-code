@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.app
 import com.anzhiyu.yuyucode.kit.account.DaemonApproval
 import com.anzhiyu.yuyucode.kit.account.DaemonReapproval
 import com.anzhiyu.yuyucode.kit.remote.AccountHost
+import com.anzhiyu.yuyucode.kit.remote.AccountPairing
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.PairingCode
@@ -33,6 +34,7 @@ internal class ExternalPairing(
     private val pair: suspend (PairingCode, (String) -> Unit, Working) -> Result<KnownHost>,
     private val onPaired: (KnownHost) -> Unit,
     private val accountLabel: () -> String? = { null },
+    private val companyOwner: () -> CompanyOwner? = { null },
     private val reviewDaemon: (String, Long) -> DaemonApproval?,
 ) {
     enum class Route { Other, Scan, Handled }
@@ -40,9 +42,11 @@ internal class ExternalPairing(
     // Identity matters: two deliveries of the same link must never share a button callback.
     sealed interface State
     class Invalid : State
-    sealed interface Bound : State { val session: Long }
-    class Lookup(val shortCode: String, override val session: Long, val account: String?) : Bound
-    class Prompt(code: PairingCode, override val session: Long, val account: String?) : Bound {
+    // A profile refresh can change the company account without starting a new sign-in generation.
+    data class CompanyOwner(val server: String, val profile: String?, val identity: Any)
+    sealed class Bound(val session: Long, val owner: CompanyOwner?) : State
+    class Lookup(val shortCode: String, session: Long, val account: String?, owner: CompanyOwner?) : Bound(session, owner)
+    class Prompt(code: PairingCode, session: Long, val account: String?, owner: CompanyOwner? = null) : Bound(session, owner) {
         val addresses = code.addresses.map { (host, port) ->
             if (':' in host) "[$host]:$port" else "$host:$port"
         }.distinct()
@@ -54,9 +58,26 @@ internal class ExternalPairing(
         val relays = relayOrigins.map(OwnRelay::name)
         val fingerprint = KeyFingerprint.of(code.hostKey)
     }
-    class Discovery(hosts: List<AccountHost>, override val session: Long, val account: String?) : Bound {
-        private val targets = hosts.map { KnownHost.deviceId(it.publicKey) }.toSet()
-        fun includes(host: KnownHost) = host.id in targets
+    class Discovery(hosts: List<AccountHost>, session: Long, val account: String?, owner: CompanyOwner?) : Bound(session, owner) {
+        private val targets = hosts.groupBy { KnownHost.deviceId(it.publicKey) }
+        private val pending = mutableListOf<AccountPairing>()
+
+        fun track(pairing: AccountPairing) {
+            pending.add(pairing)
+            cancellations += pairing::cancel
+        }
+
+        fun relayPolicyChanged() = pending.forEach { it.relayPolicyChanged() }
+
+        fun includes(host: KnownHost, allowsOwnRelay: (String) -> Boolean): Boolean {
+            val sources = targets[host.id] ?: return false
+            val origin = host.lastRelay
+            if (origin != null && sources.any { it.ownRelay?.let { own -> Relay.origin(own.url) } == origin }) {
+                return allowsOwnRelay(origin)
+            }
+            return sources.any { it.ownRelay == null }
+        }
+
         val fingerprints = hosts.map { KeyFingerprint.of(it.publicKey) }
         val relayOrigins = hosts.flatMap { host ->
             host.ownRelay?.let { listOf(it.url) } ?: host.relays.ifEmpty { listOf(Relay.MAIN) }
@@ -69,12 +90,13 @@ internal class ExternalPairing(
     }
     class Working(
         val resolving: Boolean,
-        override val session: Long,
+        session: Long,
         val approval: DaemonApproval? = null,
         val prompt: Prompt? = null,
         val deviceName: String? = null,
         val shortCode: String? = null,
-    ) : Bound {
+        owner: CompanyOwner? = prompt?.owner,
+    ) : Bound(session, owner) {
         val challenge = MutableStateFlow<Challenge?>(null)
         val verification = MutableStateFlow<String?>(null)
         // A dismissed request can finish cleanup after another link has taken its place.
@@ -83,7 +105,10 @@ internal class ExternalPairing(
     }
 
     /** The input a failed try may ask about again, with the name typed for it. */
-    internal class Again(val session: Long, val code: PairingCode?, val shortCode: String?, val name: String?)
+    internal class Again(work: Working, val code: PairingCode?, val shortCode: String?, val name: String?) {
+        val session = work.session
+        val owner = work.owner
+    }
 
     class Failed(
         val error: PairingException?,
@@ -95,7 +120,8 @@ internal class ExternalPairing(
         // Only a lookup or a dial that got nowhere may use its input again. Once the computer had
         // something to take back, it has used the code up.
         internal val again = again.takeIf {
-            rollback == null && (error is PairingException.Unreachable || error is PairingException.Dropped)
+            rollback == null && (error is PairingException.Unreachable || error is PairingException.Dropped ||
+                error is PairingException.CompanyRelayDenied)
         }
         val canRetry get() = again != null
     }
@@ -151,7 +177,7 @@ internal class ExternalPairing(
         current.value = request
     }
 
-    fun discoveryRequest(hosts: List<AccountHost>) = Discovery(hosts, session(), accountLabel())
+    fun discoveryRequest(hosts: List<AccountHost>) = Discovery(hosts, session(), accountLabel(), companyOwner())
 
     fun confirm(request: Discovery) {
         if (!canStart(request)) return
@@ -166,17 +192,22 @@ internal class ExternalPairing(
         if (discovery === request) clear()
     }
 
+    fun relayPolicyChanged() {
+        discovery?.relayPolicyChanged()
+    }
+
     fun invalidateSession() {
         val request = (current.value as? Bound) ?: discovery ?: return
-        if (request.session != session()) clear()
+        if (!sameAccount(request)) clear()
     }
 
     private fun lookup(raw: String) {
-        current.value = ShortPairingCode.normalize(raw)?.let { Lookup(it, session(), accountLabel()) } ?: Invalid()
+        current.value = ShortPairingCode.normalize(raw)?.let { Lookup(it, session(), accountLabel(), companyOwner()) } ?: Invalid()
     }
 
-    private fun valid(request: Bound) =
-        request.session == session() && unlocked() && submission?.owner?.isActive != false
+    private fun sameAccount(request: Bound) = request.session == session() && request.owner == companyOwner()
+
+    private fun valid(request: Bound) = sameAccount(request) && unlocked() && submission?.owner?.isActive != false
 
     private fun canStart(request: Bound): Boolean {
         if (current.value !== request) return false
@@ -216,7 +247,7 @@ internal class ExternalPairing(
             return
         }
         target = code
-        current.value = Prompt(code, session(), accountLabel())
+        current.value = Prompt(code, session(), accountLabel(), companyOwner())
     }
 
     /** Back to the question about the same input, never straight to the computer. */
@@ -224,7 +255,7 @@ internal class ExternalPairing(
         val again = request.again ?: return
         if (current.value !== request) return
         clear()
-        if (again.session != session() || !unlocked()) return
+        if (again.session != session() || again.owner != companyOwner() || !unlocked()) return
         if (again.code != null) preview(again.code) else again.shortCode?.let(::lookup)
         retriedName = again.name
     }
@@ -233,7 +264,7 @@ internal class ExternalPairing(
 
     fun resolve(request: Lookup) {
         if (!canStart(request)) return
-        val work = Working(resolving = true, session = request.session, shortCode = request.shortCode)
+        val work = Working(resolving = true, session = request.session, shortCode = request.shortCode, owner = request.owner)
         val name = submission?.name ?: retriedName
         current.value = work
         job = scope.launch {
@@ -244,7 +275,7 @@ internal class ExternalPairing(
                 preview(it)
                 if (current.value is Invalid) finish(Result.failure(IllegalArgumentException()))
             }.onFailure {
-                val again = Again(work.session, null, request.shortCode, name)
+                val again = Again(work, null, request.shortCode, name)
                 current.value = Failed(it as? PairingException, shortCode = request.shortCode, again = again)
                 finish(Result.failure(it))
             }
@@ -289,7 +320,7 @@ internal class ExternalPairing(
                 }, work)
                 if (!isCurrent(work)) return@launch dismiss(work)
                 current.value = result.exceptionOrNull()?.let {
-                    val again = Again(work.session, code, null, work.deviceName)
+                    val again = Again(work, code, null, work.deviceName)
                     Failed(it as? PairingException, work.rollback.value, request, again = again)
                 }
                 finish(result)

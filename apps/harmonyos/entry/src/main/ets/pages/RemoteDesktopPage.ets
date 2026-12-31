@@ -202,6 +202,7 @@ struct DesktopStage {
   private stopRecording?: () => void;
   private unwatchVoice?: () => void;
   private unwatchGrant?: () => void;
+  private unwatchVoiceAccount?: () => void;
   private callChanged?: (state: call.TelCallState) => void;
   @State private areaWidth: number = 0;
   @State private areaHeight: number = 0;
@@ -490,6 +491,8 @@ struct DesktopStage {
     this.unwatchVoice = undefined;
     this.unwatchGrant?.();
     this.unwatchGrant = undefined;
+    this.unwatchVoiceAccount?.();
+    this.unwatchVoiceAccount = undefined;
     if (this.callChanged) {
       try { observer.off('callStateChangeEx', this.callChanged); } catch { /* Service already gone. */ }
       this.callChanged = undefined;
@@ -512,6 +515,13 @@ struct DesktopStage {
     this.voiceStep = step;
     this.unwatchVoice = backSteps.watchCover((): void => this.closeVoice());
     this.unwatchGrant = voiceVault.watch((): void => this.closeVoice());
+    this.unwatchVoiceAccount = voiceVault.watchAccount((): void => {
+      // The recording bar handles live recognition. An unsent desktop preview has no draft of its own.
+      if (this.voiceStep !== step || this.preview === null) return;
+      const hadWords = this.preview.trim().length > 0;
+      this.closeVoice();
+      if (hadWords) showAppToast(voiceText(this.language).interrupted);
+    });
     try {
       if (canIUse('SystemCapability.Telephony.StateRegistry')) {
         this.callChanged = (state: call.TelCallState): void => {

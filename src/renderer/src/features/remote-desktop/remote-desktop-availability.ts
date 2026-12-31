@@ -6,9 +6,10 @@
 import { useEffect, useMemo } from 'react'
 import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { isWeb, multiHost } from '@renderer/lib/platform'
-import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
+import { isHostOnline, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
 import {
   isRemoteDesktopSessionAlive,
+  pruneRemoteDesktopSessions,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
@@ -89,6 +90,7 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
     (s) => !isWeb && remoteDesktopSwitch(s.loaded ? s.settings : undefined) === true,
   )
   const otherHosts = useOtherHosts()
+  const hostsReported = useHostsStore((s) => s.status !== null)
   const webHost = useWebHostStore((s) => (isWeb ? s.host : null))
   const webOnline = isWeb && webHost?.connection.state === 'online'
   const { status: webStatus } = useRemoteDesktopHostStatus(null, webOnline)
@@ -97,8 +99,11 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
   const ownWindows = useScreenWindowCount()
 
   useEffect(() => {
-    if (multiHost) pruneRemoteDesktopHostStatuses(otherHosts)
-  }, [otherHosts])
+    if (!multiHost) return
+    pruneRemoteDesktopHostStatuses(otherHosts)
+    // A cached list during startup cannot confirm that a pairing was removed.
+    if (hostsReported) pruneRemoteDesktopSessions(otherHosts)
+  }, [hostsReported, otherHosts])
 
   // Prefetch Remote Desktop status each time a paired host comes online (deduplicated & cached),
   // so one that failed while the host was still connecting is read again.

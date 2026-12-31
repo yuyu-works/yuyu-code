@@ -46,6 +46,8 @@ struct MarkdownText: View {
   var mediaBefore: Set<String> = []
   /// The sessions a sent message references, whose places `markdown` holds.
   var sent: SentSessions?
+  /// Active session backing native media cards such as `ui gallery`.
+  var sessionModel: SessionModel?
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @AppStorage(TextSizeChoice.replyKey) private var replyTextSize = TextSizeChoice.followsInterface
@@ -65,15 +67,16 @@ struct MarkdownText: View {
     let context = ReferenceContext(
       table: references, repository: projectPath.flatMap { references?.repositories[$0] }, session: pr,
       enabled: references != nil)
-    // Outside a thread nothing takes the sessions' places, so their titles do.
-    let markdown = threadRefs == nil ? sent?.mentions.restored(markdown) ?? markdown : markdown
+    // Outside a thread nothing takes the sessions' or computers' places, so their titles do.
+    let markdown = threadRefs == nil ? sent?.restored(markdown) ?? markdown : markdown
     let linked = Self.linked(blocks ?? MarkdownBlock.text(markdown, keep: !streaming, streaming: streaming), context)
     // Without a computer to open an artifact on, its address stays the text it is.
     let titles = blocks != nil || ArtifactLink.isMentioned(in: markdown) ? artifactLinkHost?.artifactTitles : nil
     let titled = titles.flatMap { Self.titled(linked, $0) }
     let written = titled ?? linked
     // Before the references, whose titles are not the reply's words and name no media.
-    let media = mediaUnder == nil ? [:] : Self.mediaByBlock(written, after: mediaBefore)
+    let media =
+      mediaUnder == nil ? [:] : Self.mediaByBlock(written, after: mediaBefore, nativeGallery: sessionModel != nil)
     let parsed = threadRefs.map { refs in written.map { Self.referring($0, refs, sent) } } ?? written
     let formulas = Self.formulaNumbers(parsed, after: formulasBefore)
     let dark = colorScheme == .dark
@@ -136,10 +139,13 @@ struct MarkdownText: View {
     .modifier(TextSelection(enabled: selectsText))
     .environment(\.openURL, linkAction)
     .onGeometryChange(for: CGFloat.self) { proxy in
+      guard !selectable, !inlineKeys.isEmpty else { return 0 }
       let width = proxy.size.width
       return width.isFinite && width > 0 ? width : 0
     } action: { newWidth in
-      if !selectable, GeometrySafety.valueChangedMeaningfully(from: nonSelectableWidth, to: newWidth) {
+      if !selectable, !inlineKeys.isEmpty,
+        GeometrySafety.valueChangedMeaningfully(from: nonSelectableWidth, to: newWidth)
+      {
         nonSelectableWidth = newWidth
       }
     }
@@ -268,7 +274,8 @@ struct MarkdownText: View {
             ReplyCardText(
               card: ReplyCard(
                 name: name, source: code, done: !(streaming && last && ShellBlock.fenceOpen(markdown))),
-              font: self.font, projectPath: projectPath, pr: pr, onReply: onReply, selectsText: selectsText)
+              font: self.font, projectPath: projectPath, pr: pr, onReply: onReply, selectsText: selectsText,
+              sessionModel: sessionModel)
           } else {
             CodeFrame(code: code, fence: fence, incomplete: incomplete)
           }
@@ -639,20 +646,25 @@ struct MarkdownText: View {
   }
 
   /// The media files each block names that no block before it named, by block. Explicit Markdown
-  /// images (`![alt](src)`) take precedence over prose/table mentions so each image renders in place.
-  private static func mediaByBlock(_ blocks: [MarkdownBlock], after before: Set<String>) -> [Int: [MediaReference]] {
-    let perBlock = blocks.map { ($0.id, mediaPaths($0)) }
+  /// images (`![alt](src)`) and `ui gallery` cards take precedence over prose/table mentions so
+  /// each image renders in place without duplicating under prose blocks.
+  private static func mediaByBlock(
+    _ blocks: [MarkdownBlock], after before: Set<String>, nativeGallery: Bool = true
+  ) -> [Int: [MediaReference]] {
+    let perBlock = blocks.map { (block: $0, refs: mediaPaths($0)) }
     let explicitImages = Set(
-      perBlock.flatMap(\.1).filter { $0.origin == .image }.map { MediaReferences.sameFile($0.path) })
+      perBlock.flatMap(\.refs).filter { $0.origin == .image }.map { MediaReferences.sameFile($0.path) })
     var seen = before
     var out: [Int: [MediaReference]] = [:]
-    for (id, refs) in perBlock {
+    for (block, refs) in perBlock {
       let kept = refs.filter { ref in
         let key = MediaReferences.sameFile(ref.path)
         if ref.origin != .image && explicitImages.contains(key) { return false }
         return seen.insert(key).inserted
       }
-      if !kept.isEmpty { out[id] = kept }
+      // A native `ui gallery` card draws its own images, so keep its files in `seen` /
+      // `explicitImages` for deduplication without attaching a second strip via `mediaUnder`.
+      if !kept.isEmpty && !(nativeGallery && isGalleryCard(block)) { out[block.id] = kept }
     }
     return out
   }
@@ -662,11 +674,22 @@ struct MarkdownText: View {
     Set(blocks.flatMap(mediaPaths).map { MediaReferences.sameFile($0.path) })
   }
 
+  private static func isGalleryCard(_ block: MarkdownBlock) -> Bool {
+    if case .code(let fence) = block.kind, fence.card == "gallery" { true } else { false }
+  }
+
   private static func mediaPaths(_ block: MarkdownBlock) -> [MediaReference] {
     switch block.kind {
-    case .code, .rule: []
-    case .table(let table): MediaReferences.references(inTexts: table.header + table.rows.flatMap { $0 })
-    default: MediaReferences.references(inText: block.text)
+    case .code(let fence):
+      guard fence.card == "gallery" else { return [] }
+      let card = ReplyCard(name: "gallery", source: String(block.text.characters), done: true)
+      return MediaReferences.references(inGalleryCard: card)
+    case .rule:
+      return []
+    case .table(let table):
+      return MediaReferences.references(inTexts: table.header + table.rows.flatMap { $0 })
+    default:
+      return MediaReferences.references(inText: block.text)
     }
   }
 
@@ -711,7 +734,7 @@ struct MarkdownText: View {
     var block = block
     switch block.kind {
     case .code:
-      if let sent { block.text = AttributedString(sent.mentions.restored(String(block.text.characters))) }
+      if let sent { block.text = AttributedString(sent.restored(String(block.text.characters))) }
     case .rule: break
     case .table(var table):
       table.header = table.header.map { refs.linking($0, sent: sent) }
@@ -1082,10 +1105,23 @@ struct CodeBlockView: View {
 
   /// The colored code; while the code is still being written, its colored part and what came since.
   private var shown: AttributedString {
-    guard let colored, colored.language == fence.language else { return AttributedString(code) }
-    if colored.code == code { return colored.text }
-    guard code.hasPrefix(colored.code) else { return AttributedString(code) }
-    return colored.text + AttributedString(String(code.dropFirst(colored.code.count)))
+    if let colored, colored.language == fence.language, colored.code == code {
+      return colored.text
+    }
+    if let cached = parses.cached, cached.language == fence.language, cached.code == code {
+      return cached.text
+    }
+    if let language = CodeLanguage(fenceLanguage: fence.language),
+      let cached = Self.highlighted.object(forKey: Self.cacheKey(code, language)),
+      cached.source == code
+    {
+      parses.cached = Colored(code: code, language: fence.language, text: cached.text)
+      return cached.text
+    }
+    if let colored, colored.language == fence.language, code.hasPrefix(colored.code) {
+      return colored.text + AttributedString(String(code.dropFirst(colored.code.count)))
+    }
+    return AttributedString(code)
   }
 
   private var copyButton: some View {
@@ -1190,11 +1226,14 @@ struct CodeBlockView: View {
       parses.shown = code
       let fenceLanguage = fence.language
       guard let language = CodeLanguage(fenceLanguage: fenceLanguage) else {
-        colored = nil
+        parses.cached = nil
+        if colored != nil { colored = nil }
         return
       }
       if let cached = Self.highlighted.object(forKey: Self.cacheKey(code, language)), cached.source == code {
-        colored = Colored(code: code, language: fenceLanguage, text: cached.text)
+        // Keep cached highlights off `@State` so already-highlighted blocks render colored on
+        // the first frame without triggering an extra SwiftUI layout pass on session open.
+        parses.cached = Colored(code: code, language: fenceLanguage, text: cached.text)
         return
       }
       // Code still streaming in waits a moment, so Tree-sitter is not started for every batch.
@@ -1220,6 +1259,8 @@ struct CodeBlockView: View {
   @MainActor private final class Parses {
     /// The code the block shows now.
     var shown: String?
+    /// Last cache-hit highlight kept without mutating `@State`.
+    var cached: Colored?
     private var running = false
     private var wanted: (code: String, language: CodeLanguage, done: (AttributedString) -> Void)?
 

@@ -35,9 +35,10 @@ export const VENDORS: Partial<Record<HarnessId, string>> = {
   kiro: 'Amazon',
   trae: 'ByteDance',
   deveco: 'Huawei',
+  doubao: 'ByteDance',
+  'gitlab-duo': 'GitLab',
   auggie: 'Augment',
   nova: 'Compass',
-  doubao: 'ByteDance',
 }
 
 export function useAction(): [(run: () => Promise<unknown>) => void, boolean, string | null] {

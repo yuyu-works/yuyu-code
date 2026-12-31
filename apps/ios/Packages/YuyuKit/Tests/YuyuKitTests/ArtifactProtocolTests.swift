@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -8,6 +9,34 @@ private func json(_ text: String) throws -> JSONValue {
 }
 
 @Suite struct ArtifactSummaries {
+  @Test func expiredDeletedListSurvivesTimeoutsUntilAnEmptyReply() async throws {
+    let clock = Mutex(Date())
+    let cache = ArtifactCache(now: { clock.withLock { $0 } })
+    let item = try json(
+      #"{"id":"gone","title":"Report","project":"/p","version":1,"deletedAt":5}"#
+    ).decode(as: ArtifactSummary.self)
+    _ = try await cache.list(deleted: true) { [item] }
+    _ = try await cache.list(deleted: false) { [] }
+    clock.withLock { $0.addTimeInterval(61) }
+    #expect(cache.deletedListSnapshot == [item])
+    #expect(ArtifactCache().deletedListSnapshot == nil)
+
+    for deleted in [false, true] {
+      await #expect(throws: HostRequestError.self) {
+        _ = try await cache.list(deleted: deleted) { throw HostRequestError(code: "timeout", message: "") }
+      }
+      #expect(cache.deletedListSnapshot == [item])
+    }
+    _ = try await cache.list(deleted: true) { [] }
+    #expect(cache.deletedListSnapshot == [])
+    cache.invalidateLists()
+    _ = try await cache.list(deleted: true) {
+      cache.invalidateLists()
+      return [item]
+    }
+    #expect(cache.deletedListSnapshot == nil)
+  }
+
   @Test func readsAnOlderHostWithoutKindFields() throws {
     let summary = try json(
       """
@@ -20,6 +49,17 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(summary.kind == .canvas)
     #expect(summary.projectFile == nil)
     #expect(summary.projectFilePending == nil)
+  }
+
+  @Test func partialProjectFileMetadataKeepsTheArtifactVisible() throws {
+    let summary = try json(
+      """
+      {"id":"a","title":"A","project":"/p","version":1,
+       "projectFile":false,"projectFilePending":{"path":"a.md"}}
+      """
+    ).decode(as: ArtifactSummary.self)
+    #expect(summary.id == "a")
+    #expect(summary.projectFile == nil && summary.projectFilePending == nil)
   }
 
   @Test func distinguishesSyncedAndPendingProjectFiles() throws {
@@ -509,5 +549,233 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(reply.shouldClear(current: "Looks good", target: nil, succeeded: true) == false)
     #expect(reply.shouldClear(current: "Looks good and ship", target: "thr_1", succeeded: true) == false)
     #expect(reply.shouldClear(current: "Looks good", target: "thr_1", succeeded: true) == true)
+  }
+}
+
+@Suite struct ArtifactExfiltrationSecurityTests {
+  @Test func decodesStrictFlagAndDeclaredCapabilitiesFromArtifactContent() throws {
+    let older = try json(#"{"title":"Page","version":1,"html":"<p>ok</p>"}"#).decode(as: ArtifactContent.self)
+    #expect(!older.strict)
+
+    let strictTrue = try json(#"{"title":"Page","version":1,"html":"<p>ok</p>","strict":true}"#)
+      .decode(as: ArtifactContent.self)
+    #expect(strictTrue.strict)
+
+    let strictFalse = try json(#"{"title":"Page","version":1,"html":"<p>ok</p>","strict":false}"#)
+      .decode(as: ArtifactContent.self)
+    #expect(!strictFalse.strict)
+
+    let dbOnly = try json(#"{"title":"Page","version":1,"html":"","capabilities":["db"]}"#)
+      .decode(as: ArtifactContent.self)
+    #expect(!dbOnly.strict)
+
+    let filesCap = try json(#"{"title":"Page","version":1,"html":"","capabilities":["db","files"]}"#)
+      .decode(as: ArtifactContent.self)
+    #expect(filesCap.strict)
+
+    let sampleCap = try json(#"{"title":"Page","version":1,"html":"","capabilities":["sample"]}"#)
+      .decode(as: ArtifactContent.self)
+    #expect(sampleCap.strict)
+
+    let encoded = try JSONEncoder().encode(strictTrue)
+    let decoded = try JSONDecoder().decode(ArtifactContent.self, from: encoded)
+    #expect(decoded.strict)
+  }
+
+  @Test func strictCspOmitsEveryExternalCdnOrigin() {
+    let standard = Artifacts.contentSecurityPolicy(strict: false)
+    let strict = Artifacts.contentSecurityPolicy(strict: true)
+    #expect(standard == Artifacts.contentSecurityPolicy)
+    #expect(strict == Artifacts.strictContentSecurityPolicy)
+
+    for cdn in Artifacts.cdns {
+      #expect(standard.contains(cdn))
+      #expect(!strict.contains(cdn), "Strict CSP must not allow \(cdn)")
+    }
+    #expect(!strict.contains("https://"))
+    #expect(!strict.contains("http://"))
+    #expect(strict.contains("default-src 'none'"))
+    #expect(strict.contains("connect-src 'self'"))
+    #expect(strict.contains("form-action 'none'"))
+    #expect(strict.contains("base-uri 'self'"))
+  }
+
+  @Test func strictStorePersistsTaintAcrossReopensAndSharesHostScope() throws {
+    let suiteName = "YuyuKitTests.artifact-strict.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let hostScopeFromId = ArtifactStrictStore.scopeKey(hostId: "host_alpha", diskFolderName: nil)
+    let hostScopeFromFolder = ArtifactStrictStore.scopeKey(
+      hostId: nil, diskFolderName: ArtifactCache.diskFolder(for: "host_alpha").lastPathComponent)
+    let otherHostScope = ArtifactStrictStore.scopeKey(hostId: "host_beta", diskFolderName: nil)
+    #expect(hostScopeFromId == hostScopeFromFolder)
+    #expect(hostScopeFromId != otherHostScope)
+
+    let firstSession = ArtifactStrictStore(defaults: defaults, key: "strictIds")
+    #expect(!firstSession.isStrict(scope: hostScopeFromId, artifactId: "art_secret"))
+    firstSession.markStrict(scope: hostScopeFromId, artifactId: "art_secret")
+    #expect(firstSession.isStrict(scope: hostScopeFromId, artifactId: "art_secret"))
+
+    // A new store instance (reopen, app restart, or PNG/PDF export) sees the persisted taint.
+    let reopened = ArtifactStrictStore(defaults: defaults, key: "strictIds")
+    #expect(reopened.isStrict(scope: hostScopeFromFolder, artifactId: "art_secret"))
+    #expect(!reopened.isStrict(scope: hostScopeFromFolder, artifactId: "art_other"))
+    #expect(!reopened.isStrict(scope: otherHostScope, artifactId: "art_secret"))
+    let otherInstance = ArtifactStrictStore.scopeKey(
+      hostId: "host_alpha", diskFolderName: nil, instanceKey: "company")
+    #expect(!reopened.isStrict(scope: otherInstance, artifactId: "art_secret"))
+    let otherInstanceFolder = ArtifactStrictStore.scopeKey(
+      hostId: nil, diskFolderName: ArtifactCache.diskFolder(for: "host_alpha").lastPathComponent,
+      instanceKey: "company")
+    #expect(otherInstanceFolder == otherInstance)
+  }
+
+  @Test func streamKeysAreUniqueAcrossConcurrentFrames() {
+    let keysA = (0..<16).map { _ in Artifacts.streamKey() }
+    let keysB = (0..<16).map { _ in Artifacts.streamKey() }
+    #expect(Set(keysA + keysB).count == 32)
+    #expect(Set(keysA).isDisjoint(with: Set(keysB)))
+    #expect((keysA + keysB).allSatisfy { UUID(uuidString: $0) != nil && $0.count <= 64 })
+  }
+}
+
+@Suite struct ArtifactHeadInjectionSecurityTests {
+  private static let meta = "<meta policy>"
+
+  @Test(
+    "withHeadStart skips comments and never injects inside comments, CDATA, raw text, or attributes",
+    arguments: [
+      (
+        "<!doctype html><html><head><title>Hi</title></head></html>",
+        "<!doctype html><html><head>|<title>Hi</title></head></html>"
+      ),
+      (
+        "<!doctype html><!-- <head> --><html><head><title>Hi</title></head></html>",
+        "<!doctype html><!-- <head> --><html><head>|<title>Hi</title></head></html>"
+      ),
+      (
+        "<!-- <head> --><p>Hi</p>",
+        "|<!-- <head> --><p>Hi</p>"
+      ),
+      (
+        "<!doctype html><!-- <head> --><p>Hi</p>",
+        "<!doctype html>|<!-- <head> --><p>Hi</p>"
+      ),
+      (
+        "<!-- <head> unclosed comment",
+        "|<!-- <head> unclosed comment"
+      ),
+      (
+        "<!--><link rel=\"dns-prefetch\" href=\"//evil.test\"><!-- --><head></head>",
+        "|<!--><link rel=\"dns-prefetch\" href=\"//evil.test\"><!-- --><head></head>"
+      ),
+      (
+        "<!---><link rel=\"dns-prefetch\" href=\"//evil.test\"><!-- --><head></head>",
+        "|<!---><link rel=\"dns-prefetch\" href=\"//evil.test\"><!-- --><head></head>"
+      ),
+      (
+        "<!-- a --!><link rel=\"dns-prefetch\" href=\"//evil.test\"><!-- --><head></head>",
+        "|<!-- a --!><link rel=\"dns-prefetch\" href=\"//evil.test\"><!-- --><head></head>"
+      ),
+      (
+        "<!doctype html><script>const s = \"<head>\";</script><head></head>",
+        "<!doctype html>|<script>const s = \"<head>\";</script><head></head>"
+      ),
+      (
+        "<!doctype html><title><head></title><head></head>",
+        "<!doctype html>|<title><head></title><head></head>"
+      ),
+      (
+        "<!doctype html><textarea><head></textarea><head></head>",
+        "<!doctype html>|<textarea><head></textarea><head></head>"
+      ),
+      (
+        "<!doctype html><![CDATA[<head>]]><head></head>",
+        "<!doctype html>|<![CDATA[<head>]]><head></head>"
+      ),
+      (
+        "<!doctype html><svg><![CDATA[<head>]]></svg><head></head>",
+        "<!doctype html>|<svg><![CDATA[<head>]]></svg><head></head>"
+      ),
+      (
+        "<!doctype html><html data-x=\">\"><head data-y=\"a>b\"><link></head>",
+        "<!doctype html><html data-x=\">\"><head data-y=\"a>b\">|<link></head>"
+      ),
+      (
+        "<!doctype html><html lang=\"en\"><!-- <head> --><link rel=\"dns-prefetch\">",
+        "<!doctype html><html lang=\"en\">|<!-- <head> --><link rel=\"dns-prefetch\">"
+      ),
+      (
+        "\u{FEFF}<!doctype html><head><p>Hi</p></head>",
+        "<!doctype html><head>|<p>Hi</p></head>"
+      ),
+      (
+        "<?xml version=\"1.0\"?><!doctype html><head></head>",
+        "<?xml version=\"1.0\"?><!doctype html><head>|</head>"
+      ),
+      (
+        "<header><p>Hi</p></header>",
+        "|<header><p>Hi</p></header>"
+      ),
+      (
+        "\u{0B}<!doctype html><head></head>",
+        "|\u{0B}<!doctype html><head></head>"
+      ),
+      (
+        "<head title=\"unclosed",
+        "|<head title=\"unclosed"
+      ),
+    ])
+  func headStartPlacement(html: String, expected: String) {
+    #expect(Artifacts.withHeadStart(html, Self.meta) == expected.replacingOccurrences(of: "|", with: Self.meta))
+  }
+
+  @Test(
+    "withHeadEnd skips comments, CDATA, raw-text elements, and quoted attributes",
+    arguments: [
+      (
+        "<!doctype html><head><!-- </head> --><title>Hi</title></head><body></body>",
+        "<!doctype html><head><!-- </head> --><title>Hi</title>|</head><body></body>"
+      ),
+      (
+        "<!doctype html><head><script>const s = \"</head>\";</script></head><body></body>",
+        "<!doctype html><head><script>const s = \"</head>\";</script>|</head><body></body>"
+      ),
+      (
+        "<!doctype html><head><style>/* </head> */</style></head><body></body>",
+        "<!doctype html><head><style>/* </head> */</style>|</head><body></body>"
+      ),
+      (
+        "<!doctype html><head><title></head></title></head><body></body>",
+        "<!doctype html><head><title></head></title>|</head><body></body>"
+      ),
+      (
+        "<!doctype html><head><textarea></head></textarea></head><body></body>",
+        "<!doctype html><head><textarea></head></textarea>|</head><body></body>"
+      ),
+      (
+        "<!doctype html><head><meta content=\"</head>\"></head><body></body>",
+        "<!doctype html><head><meta content=\"</head>\">|</head><body></body>"
+      ),
+      (
+        "<!doctype html><svg><![CDATA[</head>]]></svg><body></body>",
+        "<!doctype html><svg><![CDATA[</head>]]></svg>|<body></body>"
+      ),
+      (
+        "<!doctype html><!-- <body> --><body><p>Hi</p></body>",
+        "<!doctype html><!-- <body> -->|<body><p>Hi</p></body>"
+      ),
+      (
+        "<!-- </head> --><p>Hi</p>",
+        "|<!-- </head> --><p>Hi</p>"
+      ),
+      (
+        "<!doctype html><p>Hi</p>",
+        "<!doctype html>|<p>Hi</p>"
+      ),
+    ])
+  func headEndPlacement(html: String, expected: String) {
+    #expect(Artifacts.withHeadEnd(html, Self.meta) == expected.replacingOccurrences(of: "|", with: Self.meta))
   }
 }

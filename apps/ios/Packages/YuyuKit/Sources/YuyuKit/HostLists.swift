@@ -48,6 +48,11 @@ public struct HostItems<Item: Decodable & Sendable>: Sendable {
   /// The ids of the items that were not.
   public var unread: [String] { slots.compactMap { if case .unread(let id?) = $0 { id } else { nil } } }
 
+  /// Whether any unread item lacked even a readable identifier.
+  public var hasUnidentifiedUnread: Bool {
+    slots.contains { if case .unread(id: nil) = $0 { true } else { false } }
+  }
+
   /// The items in the host's order, with what `known` gives by id for each that was not read.
   public func filled(_ known: (String) -> Item?) -> [Item] {
     slots.compactMap { slot in

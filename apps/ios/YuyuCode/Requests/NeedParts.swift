@@ -74,10 +74,10 @@ struct NeedMark: View {
     } else {
       switch item.kind {
       case .session(let summary) where bare: AgentMark(summary.agentId, size: size)
-      case .run(let need) where bare: AgentMark(need.routine.agentId, size: size)
+      case .run(let need) where bare: AgentMark(item.host.runAgentId(need.routine), size: size)
       case .session(let summary): Bubble(size: size) { summary.mark.scaleEffect(size / 30) }
       case .task(let task): TaskMark(task: task, size: size * 28 / 30)
-      case .run(let need): Bubble(size: size) { AgentMark(need.routine.agentId, size: 17 * size / 30) }
+      case .run(let need): Bubble(size: size) { AgentMark(item.host.runAgentId(need.routine), size: 17 * size / 30) }
       }
     }
   }

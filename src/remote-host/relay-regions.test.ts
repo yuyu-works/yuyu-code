@@ -625,9 +625,10 @@ describe('a device dialing a node someone shares', () => {
   const hour = 3_600_000
   const day = 24 * hour
 
-  async function dialer(grants?: NodeTokens) {
+  async function dialer(grants?: NodeTokens, short?: NodeTokens) {
     const t = await host()
     const missing = vi.fn()
+    const refused = vi.fn()
     const loaded = await RemoteRegions.load({
       userDataPath: tempDir(),
       main: MAIN,
@@ -638,6 +639,7 @@ describe('a device dialing a node someone shares', () => {
       relayToken: () => state.relayToken,
       nodeTokens: () =>
         grants ?? { [sponsor.id]: { token: 'node-token', expiresAt: Date.now() + 60_000 } },
+      rdCredentials: short && (() => ({ token: null, nodes: short })),
       nodeTokenMissing: missing,
       officialOnly: () => state.officialOnly,
       relayOn: () => true,
@@ -671,7 +673,7 @@ describe('a device dialing a node someone shares', () => {
         main: MAIN,
         token: () => state.relayToken ?? 'access-token',
         tokenFor: (url) => loaded.tokenFor(url),
-        nodeRefused: (url) => loaded.tokenMissing(url),
+        nodeRefused: (url, token) => (token ? refused(url, token) : loaded.tokenMissing(url)),
         openSocket: t.relays.openSocket,
         fetchJson: t.relays.fetchJson,
         regions: loaded,
@@ -686,12 +688,23 @@ describe('a device dialing a node someone shares', () => {
       )
     const dialed = () =>
       t.relays.relay(NODE).sockets.filter((socket) => socket.url.endsWith('/connect'))
-    return { ...t, client, loaded, route, dialed, missing }
+    return { ...t, client, loaded, route, dialed, missing, refused }
   }
   const state = { relayToken: 'relay-token' as string | null, officialOnly: false }
   afterEach(() => Object.assign(state, { relayToken: 'relay-token', officialOnly: false }))
 
-  async function timedDialer(skew: number) {
+  it('falls back to a verified short grant after restarting with a retained node', async () => {
+    const expiresAt = Date.now() + hour
+    const retained = { token: 'old', retained: true, expiresAt }
+    const short = { token: 'short', expiresAt }
+    const t = await dialer({ [sponsor.id]: retained }, { [sponsor.id]: short })
+    expect(t.loaded.tokenFor(NODE)).toBe('short')
+    expect(t.loaded.tokenFor(NODE, { ...sponsor, pin: 'changed' })).toBeNull()
+    short.expiresAt = Date.now() - 1
+    expect(t.loaded.tokenFor(NODE)).toBeNull()
+  })
+
+  async function timedDialer(skew: number, extended = false) {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'hrtime'] })
     cleanups.push(() => void vi.useRealTimers())
     const { now, ordinary, regionId } = rdVector
@@ -702,7 +715,13 @@ describe('a device dialing a node someone shares', () => {
         {
           token: 'relay-token',
           expiresAt,
-          nodeTokens: { [regionId]: { token: ordinary, expiresAt } },
+          nodeTokens: {
+            [regionId]: {
+              token: ordinary,
+              expiresAt,
+              ...(extended ? { validUntil: now + 2 * hour } : {}),
+            },
+          },
         },
         { headers: { date: new Date(now).toUTCString() } },
       ),
@@ -723,6 +742,14 @@ describe('a device dialing a node someone shares', () => {
     return dialer(grants)
   }
 
+  it('checks the original id and certificate before handing a host its node grant', async () => {
+    const { loaded } = await dialer()
+    expect(loaded.tokenFor(NODE, sponsor)).toBe('node-token')
+    expect(loaded.tokenFor(NODE, { ...sponsor, id: 'other' })).toBeNull()
+    expect(loaded.tokenFor(NODE, { ...sponsor, pin: 'other' })).toBeNull()
+    expect(loaded.tokenFor(NODE, { ...sponsor, pin: undefined })).toBeNull()
+  })
+
   it('reuses the same node token without requesting replacements a day ahead', async () => {
     const t = await timedDialer(day)
     for (let i = 0; i < 3; i++) {
@@ -732,6 +759,27 @@ describe('a device dialing a node someone shares', () => {
       joined.transport.close()
     }
     expect(t.missing).not.toHaveBeenCalled()
+  })
+
+  it('dials with the node grant until its hard deadline across a clock rollback and sleep', async () => {
+    const t = await timedDialer(-day, true)
+    vi.advanceTimersByTime(hour)
+    vi.setSystemTime(Date.now() - day)
+    const joined = await t.route(NODE)(new AbortController().signal)
+    expect(joined.relay).toBe(NODE)
+    joined.transport.close()
+    expect(t.missing).not.toHaveBeenCalled()
+    vi.setSystemTime(Date.now() + hour)
+    expect(t.loaded.tokenFor(NODE)).toBeNull()
+  })
+
+  it('reports the refused node credential even if another relay joins', async () => {
+    const t = await dialer()
+    t.relays.accounts.delete('node-token')
+    const joined = await t.route(NODE, MAIN)(new AbortController().signal)
+    expect(joined.relay).toBe(MAIN)
+    joined.transport.close()
+    expect(t.refused).toHaveBeenCalledWith(NODE, 'node-token')
   })
 
   it.each(['slow clock', 'clock rollback', 'sleep', 'sleep after rollback'])(

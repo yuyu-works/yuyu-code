@@ -1,3 +1,4 @@
+import YuyuKit
 import SwiftUI
 
 /// In the composer's place where a conversation is there to read: why, and the way back.
@@ -59,5 +60,18 @@ struct ReconnectButton: View {
       }
     }
     .disabled(host.signal.isBusy)
+  }
+}
+
+/// An archived project must be restored explicitly before resuming its sessions.
+struct ArchivedProjectBar: View {
+  let host: HostModel
+  let project: Project
+
+  var body: some View {
+    ReadOnlyBar(message: Text("This session's project (\(project.name)) is archived and no longer takes messages.")) {
+      Button("Restore project") { host.unarchiveProject(project.path) }
+        .disabled(!host.state.isConnected)
+    }
   }
 }

@@ -5,6 +5,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
+import * as stopText from '../main/ets/yuyu/YuyuTaskStopText.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 
 const host = id => ({ id, name: 'Computer ' + id, signal: 'connected' });
@@ -122,7 +123,7 @@ const tables = Object.assign({}, ...[
 function mount(t, data, props = {}, cachedArtifactPreview = () => undefined) {
   const { PopEntry } = load('components/PopMenu.ets', { ...theme, backSteps: new BackSteps() });
   const { YuyuLibraryPage } = load('yuyu/parity/YuyuLibraryPage.ets', {
-    ...kit, ...theme, ...tables, ...model, libraryWords, PopEntry, cachedArtifactPreview,
+    ...kit, ...theme, ...tables, ...model, ...stopText, libraryWords, PopEntry, cachedArtifactPreview,
     ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
     ...load('components/GlassParts.ets', theme),
     emptyInstanceSnapshot: () => ({}), partsWords: () => ({ closeMenu: 'Close menu' }),

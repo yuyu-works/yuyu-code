@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -22,7 +23,18 @@ import {
   Undo03Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { splitSessionMentionsPrompt } from '@shared/bot-session-mentions'
+import {
+  findHostMentionTokens,
+  formatHostMentionInlineMarker,
+  splitHostMentionsPrompt,
+} from '@shared/host-mentions'
+import {
+  findModelMentionTokens,
+  formatModelMentionInlineMarker,
+  splitModelMentionsPrompt,
+} from '@shared/model-mentions'
 import {
   kettuEventFrom,
   sessionReportFrom,
@@ -56,6 +68,7 @@ import { uiScale, useUiScale } from '@renderer/lib/ui-scale'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { composerRunState } from './composer/composer-state'
 import { openSessionReport, sessionReportDisplay, useSender } from './entries/session-report'
 import {
@@ -78,16 +91,93 @@ import {
 } from './queue-reorder'
 import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } from './queue-send'
 import { settleQueuedRequest } from './queue-request'
-import { tightenQueueScroll } from './queue-stack-state'
+import {
+  currentQueueError,
+  queueShape,
+  reportQueueError,
+  tightenQueueScroll,
+  type QueueError,
+} from './queue-stack-state'
 import { queuedAttachments, removeQueuedWithUndo } from './queue-undo'
 import { ThemedQueueCard } from './themed-queue-card'
+
+export const ComposerQueueSlot = memo(function ComposerQueueSlot({
+  sessionId,
+  onBeforeOpen,
+  closeRef,
+}: {
+  sessionId: string
+  onBeforeOpen?: () => void
+  closeRef?: RefObject<(() => void) | null>
+}) {
+  const [queueError, setQueueError] = useState<QueueError>({ sessionId, shape: '', message: null })
+  const onQueueError = useCallback(
+    (message: string | null) => {
+      const queue = useThreadsStore.getState().replicas[sessionId]?.state?.session.queue ?? []
+      setQueueError((shown) => reportQueueError(shown, sessionId, queueShape(queue), message))
+    },
+    [sessionId],
+  )
+  const queueData = useThreadsStore(
+    useShallow((s) => {
+      const sess = s.replicas[sessionId]?.state?.session
+      if (!sess || sess.queue.length === 0) return null
+      return {
+        id: sess.id,
+        agentId: sess.agentId,
+        origin: sess.origin,
+        status: sess.status,
+        waitingBackground: sess.waitingBackground,
+        heldOutside: sess.heldOutside,
+        turnStartedAt: sess.turnStartedAt,
+        queue: sess.queue,
+        queuePaused: sess.queuePaused,
+      }
+    }),
+  )
+  const error = currentQueueError(queueError, sessionId, queueShape(queueData?.queue ?? []))
+  if (error !== queueError) setQueueError(error)
+  const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+  if (!queueData || !session || session.queue.length === 0) return null
+  return (
+    <QueueStack
+      key={sessionId}
+      session={session}
+      error={error.message}
+      onError={onQueueError}
+      onBeforeOpen={onBeforeOpen}
+      closeRef={closeRef}
+    />
+  )
+})
 
 function promptText(item: QueuedPrompt): string {
   const raw = item.content
     .map((c) => (c.type === 'text' ? c.text : c.ref.kind === 'link' ? c.ref.uri : ''))
     .join(' ')
     .trim()
-  return splitSessionMentionsPrompt(raw)?.text ?? raw
+  const afterSessions = splitSessionMentionsPrompt(raw)?.text ?? raw
+  const parsedHosts = splitHostMentionsPrompt(afterSessions)
+  let text = parsedHosts ? parsedHosts.text : afterSessions
+  const parsedModels = splitModelMentionsPrompt(text)
+  if (parsedModels) text = parsedModels.text
+  if (parsedHosts && parsedHosts.hosts.length > 0) {
+    const byId = new Map(parsedHosts.hosts.map((h) => [h.id, h]))
+    for (const token of findHostMentionTokens(text, (id) => byId.get(id) ?? null).reverse()) {
+      text =
+        text.slice(0, token.from) + formatHostMentionInlineMarker(token.host) + text.slice(token.to)
+    }
+  }
+  if (parsedModels && parsedModels.models.length > 0) {
+    const byId = new Map(parsedModels.models.map((m) => [m.id, m]))
+    for (const token of findModelMentionTokens(text, (id) => byId.get(id) ?? null).reverse()) {
+      text =
+        text.slice(0, token.from) +
+        formatModelMentionInlineMarker(token.model) +
+        text.slice(token.to)
+    }
+  }
+  return text
 }
 
 type Translate = ReturnType<typeof useTranslation<'session'>>['t']

@@ -14,9 +14,11 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
+import * as stopText from '../main/ets/yuyu/YuyuTaskStopText.ts';
 import * as team from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { homeWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { botWorkAskedInChats, buildGlobalNeedItems, isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 
 function request(hostId, risk = 'safe', target = 'token') {
@@ -44,7 +46,7 @@ const scope = {
   withSessionChanges,
   RequestDock: props => docks.push(props),
   securityLock, ownAnswers, emptySecuritySnapshot: securityLock.snapshot,
-  ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords, homeWaitingCount,
+  ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords, homeWaitingCount, yuyuUiCopy,
   scaledFont: (n, index) => index > 2 ? n * 2 : n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
@@ -56,13 +58,23 @@ for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStri
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 const { LIGHT_PALETTE, resolveProtectedPalette } = load('theme/Palette.ets', scope);
 Object.assign(scope, { resolveProtectedPalette }, load('components/ReviewItemTitle.ets', scope));
-Object.assign(scope, load('components/TaskDock.ets', { ...scope, ANSWER_WAIT_OPACITY: 0.5, TurnDots: () => {} }));
+const taskDockScope = { ...scope, ...stopText, ANSWER_WAIT_OPACITY: 0.5, TurnDots: () => {} };
+Object.assign(taskDockScope, load('yuyu/YuyuTaskPauseDock.ets', taskDockScope));
+Object.assign(scope, load('components/TaskDock.ets', taskDockScope));
 Object.assign(scope, load('components/RequestSheet.ets', scope));
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', scope);
 Object.assign(scope, load('yuyu/parity/YuyuNeedActions.ets', scope));
 
+const notices = { replyKey: async () => '' };
+const questionCards = [];
+const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
+  ...scope, ...decisionNote, ...requestFeedback, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
+  NoticeSubjects: notices, QuestionCard: props => questionCards.push(props),
+  BotWorkRequestCard: props => questionCards.push(props),
+  ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle() {}, showsAskedAccess: () => false,
+});
 const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
-  ...scope, YuyuNeedPage, HostCallError,
+  ...scope, YuyuNeedPage, YuyuInboxDetailPage, HostCallError,
   accountSession: session, accountScopeKey: () => 'one',
 });
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -82,8 +94,18 @@ function mount(t, data = {}, props = {}) {
     workflowOwner: () => 'me', hostConnectionGeneration: id => generation[id],
     hostPairingKey: id => 'pair-' + id, threads: {}, sessionOutputsFor() {}, refreshSessionOutputs() {},
     onPhoneClock: (_hostId, at) => at,
-    showToast() {},
-    overviewResolutionScope: id => id,
+    showToast() {}, requestsCameUp() {}, hasPairedHost: () => true, inboxNotes: new Map(), inboxTaskWrites: new Set(), inboxReplies: new Map(),
+    findSession() {}, hostOnline: id => store.isHostConnected(id), textSizeIndex: 2,
+    inboxThreads: () => kit.inboxSenderThreads(Object.values(store.agentInboxState.byKey ?? {}),
+      store.agentInboxState.mutedByHost),
+    overviewResolutionScope: id => id, overviewBatchGuard: () => () => true,
+    approvalEpoch: 0,
+    botWriteGuard(id) {
+      const pairing = this.hostPairingKey(id), connection = this.hostConnectionGeneration(id);
+      const locks = securityLock.lockCount, epoch = this.approvalEpoch;
+      return () => this.inForeground !== false && this.isHostConnected(id) && this.approvalEpoch === epoch &&
+        this.hostPairingKey(id) === pairing && this.hostConnectionGeneration(id) === connection && securityLock.lockCount === locks;
+    },
     isCurrentOverviewResolution: item => store.overviewResolutionScope(item.hostId) === item.resolutionScope,
     readingPendingAsks: id => store.pendingAsksBySession[id]?.loading === true,
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online),
@@ -104,7 +126,7 @@ function mount(t, data = {}, props = {}) {
     store, palette: LIGHT_PALETTE, getUIContext: () => ({ showAlertDialog: alert => alerts.push(alert) }), ...props,
   });
   const child = mountedComponent(page, YuyuNeedPage);
-  const close = () => { child.aboutToDisappear?.(); page.aboutToDisappear(); };
+  const close = () => { child?.aboutToDisappear?.(); page.aboutToDisappear(); };
   t.after(close);
   return { page, store, child, calls, alerts, events, connections, close, reconnect(id) {
     generation[id]++;
@@ -112,30 +134,212 @@ function mount(t, data = {}, props = {}) {
   } };
 }
 
-test('wide requests answer on distinct cards, headers open sources and phones still use the pager', t => {
-  const rows = [request('a'), request('b')];
+
+test('a cached sender can open links and older messages offline but cannot answer or mark read', t => {
   const opened = [];
-  const { page } = mount(t, {
-    globalNeedItems: () => rows, openRequestSheet: (...args) => opened.push(args),
-  }, { isWide: true, onOpenSession: id => opened.push(id) });
-  docks.length = 0;
-  textOn(page);
-  const cards = docks.slice();
-  assert.deepEqual(cards.map(c => c.sessionId).sort(), ['a/s', 'b/s']);
-  assert.equal(all(page, 'Scrim').length, 0);
-  const sheet = mountedComponent(page, scope.RequestSheet);
-  sheet.answersWait = false;
-  const card = cards.find(c => c.hostId === sheet.scopeHostId);
-  card.check('token');
-  assert.throws(() => card.check('not-this-request'), kit.AnswerNotShown);
-  sheet.onOpenItem(rows.find(r => r.hostId === card.hostId));
-  assert.deepEqual(opened, [card.sessionId]);
-  page.isWide = false;
-  docks.length = 0;
-  textOn(page);
-  assert.equal(docks.length, 0);
-  controls(page).find(button => button.label.includes('git status')).press();
-  assert.equal(opened[1][0], 'identical');
+  const old = { ...report('Earlier report'), id: 'old' };
+  const url = 'https://example.invalid/report';
+  const latest = { ...report('Current report'), createdAt: 3, link: { url, label: 'Report link' } };
+  const { page, store } = mount(t, {
+    hosts: [{ ...host('a'), online: false }],
+    agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [old, latest]),
+    markInboxThread: () => assert.fail('must not mark read offline'),
+  }, {
+    targetHostId: 'a', targetId: 'msg:a/m',
+    onOpenLink: link => opened.push(link), onSelectTarget: (host, id) => opened.push([host, id]),
+  });
+  const card = mountedComponent(page, YuyuInboxDetailPage);
+  assert.equal(card.visitCurrent(), false);
+  card.answersWait = false;
+  const buttons = controls(page);
+  const link = buttons.find(c => c.label.includes('Report link'));
+  const earlier = buttons.find(c => c.label === old.title);
+  assert.ok(link && earlier, JSON.stringify(buttons.map(c => c.label)));
+  link.press();
+  earlier.press();
+  assert.deepEqual(opened, [url, ['a', 'msg:a/old']]);
+  store.hostPairingKey = () => 'replaced';
+  link.press();
+  earlier.press();
+  assert.equal(opened.length, 2);
+});
+
+test('phone and split layouts open a single exact request, ignore the second tap and reject stale rows', t => {
+  for (const isWide of [false, true]) {
+    const rows = [request('a'), request('b')];
+    const selected = [], notices = [];
+    const { child } = mount(t, {
+      globalNeedItems: () => rows, showToast: text => notices.push(text),
+    }, { isWide, onSelectTarget: (...args) => selected.push(args) });
+    const [first, second] = child.view.waiting;
+    child.onOpen(first);
+    child.onOpen(first);
+    child.onOpen(second);
+    assert.deepEqual(selected, [['a', 'identical'], ['b', 'identical']]);
+    rows[0].request.entry.permission.command = 'git diff';
+    child.onOpen(first);
+    assert.equal(selected.length, 2);
+    assert.deepEqual(notices, [words.needWords('en').gone]);
+  }
+});
+
+function detailFor(t, page, need) {
+  page.targetHostId = need.hostId;
+  page.targetId = need.id;
+  page.sync();
+  assert.deepEqual(page.selected, { hostId: need.hostId, key: need.id });
+  const version = page.detailVersion();
+  const detail = open(YuyuInboxDetailPage, {
+    store: page.store, hostId: page.selected.hostId, rowId: page.selected.key, hostScope: page.selected.hostId,
+    palette: page.palette, getUIContext: page.getUIContext,
+    visitCurrent: () => !!page.stop && page.pageVisible && version === page.detailVersion(),
+  });
+  t.after(() => detail.aboutToDisappear());
+  detail.answersWait = false;
+  detail.drawn.id = detail.desk.idOf(detail.view.item);
+  return detail;
+}
+
+test('a resolved notification still opens its own session or workflow without picking another approval', t => {
+  for (const task of [false, true]) {
+    const opened = [];
+    const item = { ...request('a'), id: 'a/s::another' };
+    const source = { id: 'a/s', hostId: 'a' };
+    const { page, store } = mount(t, {
+      hosts: [host('a'), host('b')],
+      tasks: ['a', 'b'].map(hostId => ({ hostId, id: 'one' })),
+      findSession: id => id === source.id ? source : undefined,
+      globalNeedItems: () => [item],
+    }, {
+      targetHostId: 'a', targetId: task ? 'a/task/one' : 'a/s::gone',
+      onOpenSession: id => opened.push(id), onOpenTask: (host, id) => opened.push([host, id]),
+    });
+    assert.equal(page.selected.key, '');
+    const button = controls(page).find(c => c.label === (task ? 'Open task' : 'Open session'));
+    assert.ok(button, textOn(page));
+    button.press();
+    assert.deepEqual(opened, [task ? ['a', 'one'] : 'a/s']);
+    store.tasks = store.tasks.filter(row => row.hostId !== 'a');
+    store.findSession = () => undefined;
+    button.press();
+    assert.equal(opened.length, 1);
+    assert.ok(!controls(page).some(c => c.label === 'Open task' || c.label === 'Open session'));
+  }
+});
+
+test('request links match the actual request on one computer and never fall back to the first result', t => {
+  const rows = [request('a'), request('b')];
+  const { page } = mount(t, { globalNeedItems: () => rows });
+  page.targetId = 'token';
+  page.sync();
+  assert.equal(page.selected.key, '');
+  page.targetHostId = 'b';
+  page.sync();
+  assert.deepEqual(page.selected, { hostId: 'b', key: rows[1].id });
+  rows.shift();
+  page.targetHostId = 'a';
+  page.sync();
+  assert.equal(page.selected.key, '');
+});
+
+test('ambiguous legacy request and session links return to the list even after a late request expansion', t => {
+  for (const id of ['entry', 'token', 's', 'a/s']) {
+    const rows = [{ ...request('a'), id: 'a/s::one' }, { ...request('a'), id: 'a/s::two' }];
+    const selections = [];
+    const { page, child, store } = mount(t, {
+      hosts: [host('a')], agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', []),
+      globalNeedItems: () => rows,
+    }, { onSelectTarget: (...target) => selections.push(target) });
+    page.targetHostId = 'a';
+    page.targetId = id;
+    if (id === 'a/s') {
+      store.globalNeedItems = () => [{ ...request('a'), id, request: undefined }];
+      page.sync();
+      assert.equal(page.selected.key, id);
+      store.globalNeedItems = () => rows;
+    }
+    page.sync();
+    assert.equal(page.selected.key, '');
+    assert.deepEqual(selections, [['', '']]);
+    page.targetHostId = '';
+    page.targetId = '';
+    page.sync();
+    child.update();
+    assert.equal(child.view.waiting.length, 2);
+  }
+});
+
+test('an open Bot hand-off stays accessible after a later report, even when muted', t => {
+  for (const muted of [false, true]) {
+    const ask = { ...report('Choose'), botId: 'bot', kind: 'hand_off', id: 'ask' };
+    const newer = { ...report('Progress'), botId: 'bot', createdAt: 2 };
+    const state = kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [ask, newer]);
+    if (muted) state.mutedByHost = new Map([['a', [{ kind: 'bot', id: 'bot' }]]]);
+    const opened = [];
+    const { child } = mount(t, {
+      hosts: [host('a')], bots: [{ id: 'bot', hostId: 'a' }], agentInboxState: state,
+      markInboxThread: async () => opened.push('read'),
+    }, { onOpenBot: () => opened.push('bot'), onSelectTarget: (...args) => opened.push(args) });
+    child.onOpen(child.view.messages[0]);
+    assert.deepEqual(opened, [['a', muted ? 'msg:a/m' : 'msg:a/ask']]);
+  }
+});
+
+test('a waiting sender opens the unanswered hand-off ahead of a later report', t => {
+  const handOff = { ...report('Decide'), kind: 'hand_off', id: 'ask', createdAt: 1 };
+  const newer = { ...report('Status'), id: 'info', createdAt: 2 };
+  const opened = [];
+  const { child } = mount(t, {
+    hosts: [host('a')], agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [handOff, newer]),
+  }, { onSelectTarget: (...args) => opened.push(args) });
+  const [row] = child.view.messages;
+  assert.equal(row.title, 'Decide');
+  child.onOpen(row);
+  assert.deepEqual(opened, [['a', 'msg:a/ask']]);
+});
+
+test('sender read follows foreground and leaves a new message unread while the original is open', async t => {
+  const writes = [];
+  const { page, store } = mount(t, {
+    hosts: [host('a')], markInboxThread: async (thread, unread) => { writes.push([thread.latest.id, unread]); return true; },
+  });
+  page.targetHostId = 'a';
+  page.targetId = 'msg:a/m';
+  page.foreground = false;
+  page.sync();
+  assert.deepEqual(writes, []);
+  page.foreground = true;
+  page.sync();
+  page.sync();
+  assert.deepEqual(writes, [['m', false]]);
+  await page.threadAction(store.inboxThreads()[0], 'unread');
+  page.sync();
+  assert.deepEqual(writes, [['m', false], ['m', true]]);
+  store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'a',
+    { item: { ...report('Newer'), createdAt: 3, id: 'after' } });
+  page.sync();
+  assert.deepEqual(writes, [['m', false], ['m', true]]);
+});
+
+test('complete individual requests can be allowed once without granting a list or batch action', t => {
+  for (const flag of ['clippedDetails', 'mustAsk', 'risky', 'destructive']) {
+    const row = request('a', ['risky', 'destructive'].includes(flag) ? flag : 'safe');
+    const perm = row.request.entry.permission;
+    if (flag === 'clippedDetails') perm.clippedDetails = ['command'];
+    if (flag === 'mustAsk') perm.mustAsk = true;
+    perm.options.push({ kind: 'allow_always', optionId: 'always', label: 'Always' });
+    const { page } = mount(t, { globalNeedItems: () => [row] });
+    const detail = detailFor(t, page, row);
+    const actions = () => detail.permissionActions(row, perm).map(action => action.id);
+    assert.equal(actions().includes('once'), flag !== 'clippedDetails', flag);
+    assert.deepEqual(scope.choosePermissions(page.store, [row], true, 'en', () => () => true), []);
+    assert.equal(kit.isBatchSafePermission(row.request), false);
+    if (flag === 'clippedDetails') assert.ok(actions().includes('open_session'));
+    detail.setTargetOpen(perm, true);
+    assert.equal(actions().includes('once'), flag !== 'clippedDetails');
+    assert.ok(!actions().includes('always'));
+    assert.ok(actions().includes('deny'));
+  }
 });
 
 test('a queued inline permission cannot follow an old card across a change of owner, connection or request', async t => {
@@ -162,10 +366,8 @@ test('a queued inline permission cannot follow an old card across a change of ow
     const { page, store, reconnect, close } = mount(t, {
       hosts: [host('a')], globalNeedItems: real.globalNeedItems,
     }, { isWide: true });
-    const sheet = mountedComponent(page, scope.RequestSheet);
-    assert.ok(sheet);
-    sheet.answersWait = false;
-    const check = docks.at(-1).check;
+    const detail = detailFor(t, page, row);
+    const check = detail.checkFor(detail.view.item);
     const pending = real.resolvePermission('a/s', 'token', 'no', undefined, check);
     assert.deepEqual(queued, ['guarded']);
     if (change === 'owner') store.workflowOwner = () => 'another';
@@ -188,16 +390,14 @@ test('a replacement request with the same visible title and IDs receives a fresh
   next.request.entry.createdAt++;
   let row = first;
   const { page, child } = mount(t, { globalNeedItems: () => [row] }, { isWide: true });
-  const initial = mountedComponent(page, scope.RequestSheet);
-  initial.answersWait = false;
-  const original = docks.at(-1).check;
+  const initial = detailFor(t, page, first);
+  const original = initial.checkFor(initial.view.item);
   original('token');
   row = next;
   child.update();
-  const replacement = mountedComponent(page, scope.RequestSheet);
-  replacement.answersWait = false;
   assert.throws(() => original('token'), kit.AnswerNotShown);
-  docks.at(-1).check('token');
+  const replacement = detailFor(t, page, next);
+  replacement.checkFor(replacement.view.item)('token');
 });
 
 test('opening the source releases the inline check without releasing an already queued answer', async t => {
@@ -219,9 +419,8 @@ test('opening the source releases the inline check without releasing an already 
   const { page } = mount(t, {
     hosts: [host('a')], globalNeedItems: () => [row],
   }, { isWide: true });
-  const sheet = mountedComponent(page, scope.RequestSheet);
-  sheet.answersWait = false;
-  const inline = real.resolvePermission('a/s', 'token', 'no', undefined, docks.at(-1).check);
+  const detail = detailFor(t, page, row);
+  const inline = real.resolvePermission('a/s', 'token', 'no', undefined, detail.checkFor(detail.view.item));
   page.pageVisible = false;
   textOn(page);
   const source = real.resolvePermission('a/s', 'token', 'no');
@@ -377,7 +576,7 @@ function permissionPair() {
   return [request('h1'), second];
 }
 
-function needPager(t, rows, { verify, send, wide = false, enabled = true } = {}) {
+function needPager(t, rows, { verify, send, enabled = true } = {}) {
   const f = inlineAnswers(t, verify, send, enabled);
   const { store } = f;
   const { RequestSheet } = load('components/RequestSheet.ets', {
@@ -392,19 +591,8 @@ function needPager(t, rows, { verify, send, wide = false, enabled = true } = {})
     markRequestAnsweredOptimistically() {}, showToast() {}, clearActionIssue() {}, requestsMayDiffer() {},
     agentNameForHost: () => 'Agent',
   });
-  const view = mount(t, {
-    hosts: [host('h1')], agentInboxState: { byKey: {}, loadedHosts: { h1: true } },
-    pendingAsksBySession: store.pendingAsksBySession, globalNeedItems: store.globalNeedItems,
-    openRequestSheet: (...args) => store.openRequestSheet(...args),
-    resolveBatchPermission: (...args) => store.resolveBatchPermission(...args),
-    recordOverviewResolved() {}, markRequestAnsweredOptimistically() {},
-  }, { isWide: wide });
   function show() {
-    view.page.isWide = false;
-    view.child.cardsWait = false;
-    textOn(view.page);
-    const title = view.child.reviewRows(false).find(row => row.need).title;
-    controls(view.page).find(button => button.label.includes(title)).press();
+    store.openRequestSheet(rows[0].id, null, 'all', rows);
     assert.ok(store.requestSheetOpen);
     const sheet = open(RequestSheet, {
       store, palette: LIGHT_PALETTE, lang: 'en', initialItemId: store.requestSheetStartId,
@@ -424,13 +612,7 @@ function needPager(t, rows, { verify, send, wide = false, enabled = true } = {})
     }
     return { sheet, answer: shownDock(), shownDock };
   }
-  const batch = () => {
-    view.child.menu()[1].action();
-    assert.equal(view.alerts.length, 1);
-    view.alerts[0].secondaryButton.action();
-    return view.alerts[0].message;
-  };
-  return { ...f, show, batch };
+  return { ...f, show };
 }
 
 for (const [kind, allow, method] of [
@@ -567,14 +749,14 @@ function taskCard(t, kind = 'review', data = {}) {
   const f = mount(t, {
     hosts: [host('a'), host('b')], agentInboxState: { byKey: {}, loadedHosts: { a: true, b: true } },
     globalNeedItems: () => [row], taskViewFor: () => view, loadTaskView() {}, ...data,
-  }, { isWide: true });
+  }, { isWide: true, targetHostId: row.hostId, targetId: row.id });
   const dock = () => mountedComponent(f.page, scope.TaskDock);
   const type = note => all(f.page, 'TextInput').find(field => field.onChange).onChange[0](note);
   return { ...f, dock, type, row, view };
 }
 
-test('reconnecting another computer preserves inline draft and buttons, changing the source discards them', t => {
-  const f = taskCard(t);
+test('reconnecting the same pairing renews task buttons but only a new pairing loses the note', t => {
+  const f = taskCard(t, 'review', { overviewResolutionScope(id) { return this.hostPairingKey(id); } });
   const original = f.dock();
   f.type('please explain');
   assert.equal(original.noteText, 'please explain');
@@ -583,6 +765,10 @@ test('reconnecting another computer preserves inline draft and buttons, changing
   assert.equal(f.dock().noteText, 'please explain');
   f.reconnect('a');
   assert.notEqual(f.dock(), original);
+  // yuyu: A fresh connection invalidates old buttons. The note belongs to the paired host and round.
+  assert.equal(f.dock().noteText, 'please explain');
+  f.store.hostPairingKey = id => 'other-' + id;
+  f.page.sync();
   assert.equal(f.dock().noteText, '');
 });
 
@@ -591,8 +777,8 @@ test('a card follows its own pairing, Bot home and lock, independent of other co
   const { page, store, reconnect } = mount(t, {
     hosts: [host('a'), host('b'), { ...host('c'), online: true }], globalNeedItems: () => [row],
     agentInboxState: { byKey: {}, loadedHosts: { a: true, b: true, c: true } },
-  }, { isWide: true });
-  const card = () => mountedComponent(page, scope.RequestSheet);
+  }, { isWide: true, targetHostId: row.hostId, targetId: row.id });
+  const card = () => mountedComponent(page, YuyuInboxDetailPage);
   let original = card();
   reconnect('c');
   assert.ok(card() === original);
@@ -609,18 +795,71 @@ test('a card follows its own pairing, Bot home and lock, independent of other co
 });
 
 function taskButton(f, action) {
-  const sheet = mountedComponent(f.page, scope.RequestSheet);
+  const sheet = mountedComponent(f.page, YuyuInboxDetailPage);
   sheet.answersWait = false;
-  f.child.cardsWait = false;
   f.dock().answersWait = false;
   const button = controls(f.page).find(c => c.label === action);
   assert.ok(button, action);
   return button;
 }
 
+test('a held workflow answer can be undone without losing its note when leaving and returning', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const writes = [];
+  let undo;
+  const f = taskCard(t, 'review', {
+    showToast: (_text, _label, action) => { if (action) undo = action; },
+    reviewTaskRound: (...args) => writes.push(args),
+  });
+  f.type('needs work');
+  taskButton(f, 'reply Send back').press();
+  t.mock.timers.tick(4999);
+  assert.deepEqual(writes, []);
+  undo();
+  await tick();
+  f.page.targetId = '';
+  textOn(f.page);
+  f.page.targetId = f.row.id;
+  assert.equal(f.dock().noteText, 'needs work');
+  taskButton(f, 'reply Send back').press();
+  f.view.needs[0].roundId = 'replacement';
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.deepEqual(writes, []);
+});
+
 for (const [kind, label, choice] of [['review', 'reply Send back', false], ['review', 'check Approve', true],
   ['person', 'go', 'go']]) {
+  test('a held ' + label + ' survives leaving the task unless undone or no longer current', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const change of ['leave', 'undo', 'pair', 'lock', 'round']) {
+      const writes = [];
+      let undo;
+      const answer = (...args) => writes.push(args.slice(0, 5));
+      const f = taskCard(t, kind, {
+        overviewResolutionScope(id) { return this.hostPairingKey(id); },
+        reviewTaskRound: answer, answerTaskStep: answer,
+        showToast: (_text, _label, action) => { if (action) undo = action; },
+      });
+      f.type('my note');
+      taskButton(f, label).press();
+      f.page.targetId = '';
+      assert.equal(f.dock(), undefined);
+      t.mock.timers.tick(4999);
+      assert.deepEqual(writes, []);
+      if (change === 'undo') undo();
+      if (change === 'pair') f.store.hostPairingKey = id => 'other-' + id;
+      if (change === 'lock') securityLock.lockCount++;
+      if (change === 'round') f.view.needs[0].roundId = 'next';
+      t.mock.timers.tick(1);
+      await tick();
+      assert.deepEqual(writes, change === 'leave' ? [['a', 'task', 'round', choice, 'my note']] : [], change);
+      assert.equal(f.store.inboxTaskWrites.size, 0);
+    }
+  });
+
   test('inline ' + label + ' keeps the note through failure and clears it only on success', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
     const sent = [];
     const gate = Promise.withResolvers();
     const answer = async (...args) => {
@@ -631,10 +870,12 @@ for (const [kind, label, choice] of [['review', 'reply Send back', false], ['rev
     const f = taskCard(t, kind, { reviewTaskRound: answer, answerTaskStep: answer });
     f.type('  check the result  ');
     taskButton(f, label).press();
+    t.mock.timers.tick(5000);
     await tick();
     assert.deepEqual(sent, [['round', choice, 'check the result']]);
     assert.equal(f.dock().noteText, '  check the result  ');
     taskButton(f, label).press();
+    t.mock.timers.tick(5000);
     await tick();
     assert.deepEqual(sent[1], sent[0]);
     assert.equal(f.dock().noteText, '  check the result  ');
@@ -644,7 +885,36 @@ for (const [kind, label, choice] of [['review', 'reply Send back', false], ['rev
   });
 }
 
+test('backgrounding cancels a held answer and reports it on return without dropping the draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const away of [100, 5000]) {
+    const writes = [], notices = [];
+    const f = taskCard(t, 'review', {
+      inForeground: true,
+      reviewTaskRound: (...args) => writes.push(args),
+      showToast(text) { if (this.inForeground) notices.push(text); },
+    });
+    f.type('try again');
+    taskButton(f, 'reply Send back').press();
+    notices.length = 0;
+    f.store.inForeground = f.page.foreground = false;
+    f.store.approvalEpoch++;
+    textOn(f.page);
+    t.mock.timers.tick(away);
+    await tick();
+    f.store.inForeground = f.page.foreground = true;
+    for (const listener of f.connections) listener('');
+    textOn(f.page);
+    t.mock.timers.tick(5000);
+    await tick();
+    assert.deepEqual(writes, [], String(away));
+    assert.deepEqual(notices, [words.needWords('en').taskChanged]);
+    assert.equal(f.dock().noteText, 'try again');
+  }
+});
+
 test('a task note survives an unsent answer and a late success leaves newer typing alone', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const gate = Promise.withResolvers();
   const notes = [];
   const f = taskCard(t, 'review', { reviewTaskRound: (...args) => { notes.push(args[4]); return gate.promise; } });
@@ -656,6 +926,8 @@ test('a task note survives an unsent answer and a late success leaves newer typi
   assert.equal(f.dock().noteText, 'review comment');
   f.store.inForeground = true;
   taskButton(f, 'reply Send back').press();
+  t.mock.timers.tick(5000);
+  await tick();
   assert.deepEqual(notes, ['review comment']);
   f.type('a newer draft');
   gate.resolve(f.view);
@@ -663,27 +935,55 @@ test('a task note survives an unsent answer and a late success leaves newer typi
   assert.equal(f.dock().noteText, 'a newer draft');
 });
 
-test('answering a wide card keeps its scroll offset even when the list would get shorter than the viewport', t => {
-  const rows = [request('a', 'safe', 'one'), request('b', 'safe', 'two')];
-  const { page, child } = mount(t, { globalNeedItems: () => rows }, { isWide: true });
-  textOn(page);
-  child.viewport = 540;
-  child.scroll = { currentOffset: () => ({ yOffset: 180 }) };
-  ownAnswers.sending('one');
-  try {
-    rows.shift();
-    child.update();
-    assert.equal(child.heldHeight, 720);
-    assert.equal(child.view.waiting.length, 1);
-    page.isWide = false;
-    textOn(page);
-    assert.equal(child.heldHeight, 0);
-  } finally {
-    ownAnswers.failed('one');
-  }
+test('retyping the same note during Overview hold keeps it in both the dock and store', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const notes = [];
+  const f = taskCard(t, 'review', { reviewTaskRound: (...args) => { notes.push(args[4]); return gate.promise; } });
+  f.type('same note');
+  taskButton(f, 'reply Send back').press();
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.deepEqual(notes, ['same note']);
+  // The same words typed again while the answer is held or in flight are a new note, which must survive its success.
+  f.type('same not');
+  f.type('same note');
+  gate.resolve(f.view);
+  await tick();
+  assert.equal(f.dock().noteText, 'same note');
+  f.page.targetId = '';
+  textOn(f.page);
+  f.page.targetId = f.row.id;
+  assert.equal(f.dock().noteText, 'same note');
+});
+
+test('a note that went from Overview is dropped though its page was left and opened again meanwhile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = taskCard(t, 'review', { reviewTaskRound: async () => f.view });
+  f.type('my note');
+  taskButton(f, 'reply Send back').press();
+  f.page.targetId = '';
+  textOn(f.page);
+  f.page.targetId = f.row.id;
+  // A field reports the words it comes up with, too, which nobody typed.
+  f.type(f.dock().noteText);
+  assert.equal(f.dock().noteText, 'my note');
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.equal(f.store.inboxNotes.size, 0);
+});
+
+test('the Overview dock follows a note changed on its document page', t => {
+  const f = taskCard(t, 'review', { workflowNoteRevision: 0 });
+  f.type('draft');
+  const [key] = f.store.inboxNotes.keys();
+  f.store.inboxNotes.set(key, { text: 'changed on the page' });
+  f.store.workflowNoteRevision++;
+  assert.equal(f.dock().noteText, 'changed on the page');
 });
 
 test('a wide task shows the first review or person step and rechecks that round before writing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const kind of ['review', 'person']) {
     const summary = { id: 'task', updatedAt: 123, needsYou: true, steps: [] };
     const first = { kind, stepId: 'start', roundId: 'first' };
@@ -696,7 +996,7 @@ test('a wide task shows the first review or person step and rechecks that round 
     const { page, child } = mount(t, {
       hosts: [host('a')], globalNeedItems: () => [row], taskViewFor: () => view,
       loadTaskView: (...args) => reads.push(args), reviewTaskRound: answer, answerTaskStep: answer,
-    }, { isWide: true });
+    }, { isWide: true, targetHostId: row.hostId, targetId: row.id });
     const dock = mountedComponent(page, scope.TaskDock);
     assert.ok(dock);
     assert.deepEqual(dock.taskView.needs, [first]);
@@ -704,6 +1004,7 @@ test('a wide task shows the first review or person step and rechecks that round 
     dock.noteText = 'fix';
     const button = taskButton({ page, child, dock: () => dock }, kind === 'review' ? 'reply Send back' : 'go');
     button.press();
+    t.mock.timers.tick(5000);
     await tick();
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].slice(0, -1), ['a', 'task', 'first', kind === 'review' ? false : 'go', 'fix']);
@@ -712,6 +1013,7 @@ test('a wide task shows the first review or person step and rechecks that round 
     view = { ...view, needs: view.needs.slice(1) };
     assert.equal(current(), false);
     button.press();
+    t.mock.timers.tick(5000);
     await tick();
     assert.equal(writes.length, 1);
   }
@@ -855,29 +1157,31 @@ function approvals(t, send = async () => ({ status: 'answered' })) {
     recordOverviewResolved: record => records.push(record),
     showToast: text => notices.push(text),
   });
-  return { ...data, rows, sent, marked, records, notices };
+  const pick = (items, allow) => scope.choosePermissions(data.store, items, allow, 'en', id => {
+    const source = data.page.sources.get(id);
+    return () => data.page.connected(source);
+  });
+  const prepare = (items, allow) => {
+    const choices = pick(items, allow);
+    const active = data.page.activeOwner();
+    return () => scope.answerChoices(data.store, choices, allow, 'en', active);
+  };
+  return { ...data, rows, sent, marked, records, notices, pick, prepare };
 }
 
 for (const allow of [true, false]) {
   test((allow ? 'allow once' : 'deny') + ' confirms only the supplied rows and checks each one again', async t => {
     const gate = Promise.withResolvers();
-    const { rows, child, alerts, sent, marked, records, notices } = approvals(t, () => gate.promise);
+    const { rows, prepare, sent, marked, records, notices } = approvals(t, () => gate.promise);
     const late = { ...request('a', 'safe', 'late'), id: 'another', sessionId: 'a/another' };
     late.request.entry.permission.sessionId = 'another';
     rows.push(late);
-    child.onBatch(rows.slice(0, 2), allow);
-    child.onBatch(rows, !allow);
-    assert.equal(alerts.length, 1);
-    assert.match(alerts[0].title, /2/);
-    assert.match(alerts[0].message, /git status/);
+    const confirm = prepare(rows.slice(0, 2), allow);
     assert.deepEqual(sent, []);
     const newer = { ...request('b', 'safe', 'newer'), id: 'after', sessionId: 'b/after' };
     newer.request.entry.permission.sessionId = 'after';
     rows.push(newer);
-    alerts[0].secondaryButton.action();
-    alerts[0].secondaryButton.action();
-    child.onBatch(rows, allow);
-    assert.equal(alerts.length, 1);
+    void confirm();
     rows[1].request.entry.permission.command = 'git diff';
     gate.resolve({ status: 'answered' });
     await tick();
@@ -888,12 +1192,11 @@ for (const allow of [true, false]) {
   });
 
   test((allow ? 'allow' : 'deny') + ' reports failures without clearing unrelated requests', async t => {
-    const { child, alerts, sent, marked, records, notices } = approvals(t, async id => {
+    const { prepare, rows, sent, marked, records, notices } = approvals(t, async id => {
       if (id === 'a/s') throw new Error('timeout');
       return { status: 'failed', error: 'no reply' };
     });
-    child.menu()[allow ? 0 : 1].action();
-    alerts[0].secondaryButton.action();
+    void prepare(rows, allow)();
     await tick();
     assert.deepEqual(sent.map(args => args[0]), ['a/s', 'b/s']);
     assert.deepEqual([marked, records], [[], []]);
@@ -903,8 +1206,8 @@ for (const allow of [true, false]) {
 
 test('a stale confirmation never transfers to a new owner, connection or reused request', async t => {
   for (const change of ['owner', 'connection', 'gone', 'unsafe', 'option', 'answered', 'refresh', 'replaced', 'resolved', 'cancel', 'exit']) {
-    const { child, alerts, rows, sent, store, reconnect, close } = approvals(t);
-    child.onBatch(rows.slice(), true);
+    const { prepare, rows, sent, store, reconnect, close } = approvals(t);
+    const confirm = prepare(rows.slice(), true);
     if (change === 'owner') store.workflowOwner = () => 'new';
     if (change === 'connection') reconnect('a');
     if (change === 'gone') rows.shift();
@@ -914,40 +1217,36 @@ test('a stale confirmation never transfers to a new owner, connection or reused 
     if (change === 'refresh') store.readingPendingAsks = id => id === 'a/s';
     if (change === 'replaced') rows[0] = request('a', 'safe', 'other');
     if (change === 'resolved') rows[0].request.entry.permission.resolvedOptionId = 'no';
-    if (change === 'cancel') alerts[0].primaryButton.action();
     if (change === 'exit') close();
-    alerts[0].secondaryButton.action();
+    if (change !== 'cancel') await confirm();
     await tick();
     assert.deepEqual(sent.map(call => call[0]), ['owner', 'cancel', 'exit'].includes(change) ? [] : ['b/s'], change);
     if (change === 'refresh') assert.deepEqual(sent, [['b/s', 'token', 'yes']]);
   }
 });
 
-test('batch confirmation shows both wrapping commands in full and rechecks their last character', async t => {
-  const { rows, child, alerts, sent } = approvals(t);
+test('Inbox keeps unabridged command values and batch submission rechecks their last character', async t => {
+  const { rows, child, pick, prepare, sent } = approvals(t);
   const commands = ['echo ' + 'a'.repeat(56), 'echo ' + 'b'.repeat(115)];
   rows.forEach((row, i) => { row.request.entry.permission.command = commands[i]; });
   child.textSizeIndex = 4;
   child.update();
-  assert.equal(child.view.batch.length, 2);
-  child.menu()[0].action();
-  assert.equal(alerts.length, 1);
-  for (const command of commands) assert.ok(alerts[0].message.split('\n').some(line => line.endsWith(command)));
+  assert.deepEqual(pick(rows, true).map(choice => choice.title), commands);
+  for (const command of commands) assert.ok(textOn(child).includes(command));
+  const confirm = prepare(rows, true);
   rows[1].request.entry.permission.command = commands[1].slice(0, -1) + 'c';
-  alerts[0].secondaryButton.action();
+  await confirm();
   await tick();
   assert.deepEqual(sent, [['a/s', 'token', 'yes']]);
 });
 
 test('unsafe, ambiguous, persistent and cross-computer choices cannot become a batch', t => {
-  const { child, alerts, rows } = approvals(t);
+  const { pick, rows } = approvals(t);
   rows[0].request.entry.permission.options[0].optionId = kit.KETTU_ALLOW_SESSION_OPTION_ID;
   rows[1].sessionId = 'a/s';
-  child.onBatch(rows, true);
-  assert.equal(alerts.length, 0);
+  assert.equal(pick(rows, true).length, 0);
   rows.splice(0, rows.length, request('a'), request('a'), request('b', 'risky'));
-  child.onBatch(rows, false);
-  assert.equal(alerts.length, 0);
+  assert.equal(pick(rows, false).length, 0);
 });
 
 test('the store checks the selected permission after verification and as the send queue drains', async () => {
@@ -999,7 +1298,7 @@ test('mark all read distinguishes success, rejection and a stale result', async 
     const { child, store, reconnect } = mount(t, {
       hosts: [host('a')], markAllAgentInboxRead: () => gate.promise, showToast: text => notices.push(text),
     });
-    child.menu()[0].action();
+    child.onMarkAllRead(child.view.unreadHosts);
     if (status === 'reconnect') reconnect('a');
     if (status === 'owner') store.workflowOwner = () => 'other';
     gate.resolve(status === 'read' ? 'read' : 'failed');
@@ -1025,135 +1324,23 @@ test('an unsupported or failed mark-all does not turn an unread inbox into a rea
   }
 });
 
-test('the overview pager visits all 15 visible requests across both computers and only those requests', t => {
-  const rows = Array.from({ length: 15 }, (_, i) => {
-    const hostId = i < 10 ? 'a' : 'b';
-    const id = 'req-' + (i % 10);
-    return { ...request(hostId), id, sessionId: hostId + '/' + id };
-  });
-  const answered = { ...request('b'), id: 'done', sessionId: 'b/done' };
-  const { store: app } = openApp(new Map());
-  app.requestsCameUp = () => {};
-  const { page, store } = mount(t, {
-    globalNeedItems: ids => [...rows, answered].filter(item => !ids || ids.includes(item.hostId)),
-    pendingAsksBySession: { 'b/done': { answeredHere: true } },
-    openRequestSheet: (...args) => app.openRequestSheet(...args),
-  });
-  controls(page).find(button => button.label.includes('15 need you')).press();
-  assert.ok(app.requestSheetOpen);
-  app.globalNeedItems = store.globalNeedItems;
-  const sheet = Object.assign(new scope.RequestSheet.struct(), {
-    store: app, initialItemId: app.requestSheetStartId, scopeHostId: app.requestSheetScopeHostId,
-    ensureJustSaidLoaded() {},
-  });
-  assert.equal(sheet.items().length, 15);
-  const visited = new Set();
-  for (let i = 0; i < 15; i++) {
-    visited.add(sheet.current().sessionId);
-    sheet.step(1);
-  }
-  assert.deepEqual(visited, new Set(rows.map(row => row.sessionId)));
-  rows.pop();
-  assert.equal(sheet.items().length, 14);
-  app.closeRequestSheet();
-  app.openRequestSheet();
-  assert.equal(sheet.items().length, 15, 'a normal opening is not filtered by the previous overview');
-});
-
-test('a grouped overview on one computer keeps its count when another request arrives', t => {
-  const rows = ['one', 'two'].map(id => ({ ...request('a'), id: 'a/' + id, sessionId: 'a/' + id }));
-  const { store: app } = openApp();
-  app.requestsCameUp = () => {};
-  const { page, store } = mount(t, {
-    globalNeedItems: () => rows,
-    openRequestSheet: (...args) => app.openRequestSheet(...args),
-  });
-  controls(page).find(button => button.label.includes('2 need you')).press();
-  app.globalNeedItems = store.globalNeedItems;
-  rows.push({ ...request('a'), id: 'a/three', sessionId: 'a/three' });
-  const sheet = Object.assign(new scope.RequestSheet.struct(), {
-    store: app, initialItemId: app.requestSheetStartId, scopeHostId: app.requestSheetScopeHostId,
-  });
-  assert.deepEqual(sheet.items().map(item => item.id), ['a/one', 'a/two']);
-});
-
-test('requests open on the exact computer once and stale rows do not open', t => {
-  const opened = [];
-  const notices = [];
-  const rows = [request('a'), request('b')];
-  const { child, store } = mount(t, {
-    globalNeedItems: () => rows, openRequestSheet: (...args) => opened.push(args),
-    showToast: text => notices.push(text),
-  });
-  child.onOpenRequest('a', 'identical');
-  child.onOpenRequest('a', 'identical');
-  rows.pop();
-  child.onOpenRequest('b', 'identical');
-  store.hosts[0].online = false;
-  child.onOpenRequest('a', 'other');
-  assert.deepEqual(opened, [['identical', 'a']]);
-  assert.equal(notices.length, 2);
-});
-
-test('live and completed rows resolve to their exact destinations or explain why they cannot open', t => {
-  const opened = [];
-  const notices = [];
-  const session = { hostId: 'b', id: 'b/s', title: 'Build', phase: 'running', status: 'running', agentName: 'Agent' };
-  const done = { hostId: 'a', key: 'finished', sessionId: 'a/s', title: 'Result', at: 100, projectName: '' };
-  const { store, child } = mount(t, {
-    sessions: [session], overviewResolvedRecords: [done], showToast: text => notices.push(text),
-    tasks: [{ hostId: 'a', id: 'task', title: 'Work', steps: [], status: 'running' }],
-    taskViewFor: () => undefined, agentDisplayName: () => 'Agent', hasPairedHost: () => true,
-    bots: [{ hostId: 'b', id: 'bot', name: 'Helper' }],
-    botRequests: [{ hostId: 'b', id: 'j', botId: 'bot', title: 'Working', status: 'running' }],
-    doneAgentInboxItems: () => [{ hostId: 'a', key: 'a/m', item: report('Read') }],
-  }, {
-    onOpenSession: id => opened.push(['session', id]), onOpenTask: (host, id) => opened.push(['task', host, id]),
-    onOpenBot: (host, id) => opened.push(['bot', host, id]),
-    onOpenDetail: (key, host) => opened.push(['detail', key, host]),
-  });
-  for (let i = 0; i < 2; i++) child.onOpenJob('b', 'session:b/s');
-  child.onOpenJob('a', 'task:a/task');
-  child.onOpenJob('b', 'botreq:b/j');
-  child.onOpenDone('a', 'msg:a/m');
-  child.onOpenDone('a', 'blk:finished');
-  child.onOpenDone('a', 'blk:finished');
-  child.onOpenJob('a', 'session:b/s');
-  child.onOpenDone('b', 'blk:finished');
-  store.hosts[0].online = false;
-  child.onOpenJob('a', 'task:a/missing');
-  child.onOpenDone('a', 'msg:a/missing');
-  assert.deepEqual(opened, [['session', 'b/s'], ['task', 'a', 'task'], ['bot', 'b', 'bot'],
-    ['detail', 'msg:a/m', 'a'], ['session', 'a/s']]);
-  assert.equal(notices.length, 4);
-});
-
 test('two safe requests on one session can be answered independently without touching a third', async t => {
-  const { rows, child, alerts, marked, sent, records } = approvals(t);
+  const { rows, prepare, marked, sent, records } = approvals(t);
   const second = request('a', 'safe', 'second');
   second.id = 'second-entry';
   second.request.id = 'second-request';
   rows.push(second);
-  child.onBatch([second, second, rows[0]], true);
-  assert.match(alerts[0].message, /Computer a/);
-  alerts[0].secondaryButton.action();
-  await tick();
+  await prepare([second, second, rows[0]], true)();
   assert.deepEqual(sent, [['a/s', 'second', 'yes'], ['a/s', 'token', 'yes']]);
   assert.deepEqual(marked, [['a/s', 'second-request', 'second'], ['a/s', rows[0].request.id, 'token']]);
   assert.deepEqual(records.map(record => JSON.parse(record.key)), [['a/s', 'second'], ['a/s', 'token']]);
 });
 
-test('a grant cannot transfer between sessions or survive a changed menu connection', t => {
-  const { rows, child, page, reconnect, alerts } = approvals(t);
-  const [allow] = child.menu();
-  reconnect('a');
-  textOn(page);
-  allow.action();
-  assert.equal(alerts.length, 0);
+test('a grant cannot transfer between sessions or use an ambiguous option', t => {
+  const { rows, pick } = approvals(t);
   rows[0].request.entry.permission.sessionId = 'elsewhere';
   rows[1].request.entry.permission.options.push({ optionId: 'yes', kind: 'allow_always' });
-  child.onBatch(rows, true);
-  assert.equal(alerts.length, 0);
+  assert.equal(pick(rows, true).length, 0);
 });
 
 test('a changed receipt is checked again after system verification, before any call', async () => {
@@ -1190,37 +1377,12 @@ test('marking messages read keeps later arrivals and never extends a selection t
     hosts: [host('a'), host('b')], markAllAgentInboxRead: async id => { sent.push(id); return 'read'; },
     showToast() {}, requestHost: async () => ({ items: [report('New')] }),
   });
-  const mark = view.child.menu()[0];
+  const mark = view.child.markVisible(view.child.view.unreadHosts);
   await tick();
   textOn(view.page);
-  mark.action();
+  mark();
   await tick();
   assert.deepEqual(sent, ['a']);
-});
-
-test('current messages, deliveries and handled team requests keep their own detail routes', t => {
-  const opened = [];
-  const notices = [];
-  const device = { requestId: 'd', name: 'Phone', kind: 'phone', accountId: 'you', isApproved: true, by: 'me', at: 12 };
-  const teamState = { servers: [{ isInUse: true, accountId: 'me', teams: [{
-    teamId: 'team', name: 'Navigation', approval: 'approved', farewell: null, pauses: new Set(),
-    content: { handled: [device], waiting: [] },
-  }] }] };
-  const { child, store } = mount(t, {
-    showToast: text => notices.push(text),
-    pendingBotDeliveries: () => [{ hostId: 'a', id: 'r', botId: 'b', title: 'Result', projectName: '',
-      delivery: { reportedAt: 1, summary: 'Delivered', base: 'dev' } }],
-  }, { teamState, onOpenDetail: (...args) => opened.push(args), onOpenTeamMembers: id => opened.push([id]) });
-  child.onOpenMessage('a', 'm');
-  child.onOpenDelivery('a', 'bot-delivery:a/r');
-  const key = 'team:' + JSON.stringify(team.teamHandledRows(teamState, 'en')[0]);
-  child.onOpenDone('', key);
-  child.onOpenDone('', key);
-  store.pendingBotDeliveries = () => [];
-  child.onOpenDelivery('a', 'bot-delivery:a/r');
-  child.onOpenMessage('b', 'm');
-  assert.deepEqual(opened, [['msg:a/m', 'a'], ['bot-delivery:a/r', 'a'], ['team']]);
-  assert.equal(notices.length, 2);
 });
 
 test('a batch never redirects an answer to a different session or retries a restricted answer', async () => {
@@ -1361,11 +1523,11 @@ test('a batch receipt leaves a replacement permission on the same session intact
 
 function waitingPermissions(store) {
   const reviews = scope.buildUnifiedReviewItems(store, null).map(row => ({
-    key: row.key, hostId: row.hostId, kind: row.kind, at: row.askedAt, need: row.needItem, batchEligible: row.batchEligible,
+    key: row.key, hostId: row.hostId, kind: row.kind, at: row.askedAt, need: row.needItem,
   }));
   return model.needView({
     hosts: [{ id: 'h1', online: true, loaded: true }], hostsUnread: false, readings: [], jobs: [], teams: [],
-    reviews, pending: store.pendingAsksBySession, done: scope.buildOverviewResolvedEntries(store, null, 'en'),
+    reviews, pending: store.pendingAsksBySession, done: store.overviewResolvedRecords,
   }, Date.now());
 }
 
@@ -1405,7 +1567,7 @@ for (const allow of [true, false]) {
       assert.deepEqual(notices.map(n => n[1]), ['check-circle']);
       const view = waitingPermissions(store);
       assert.deepEqual(view.waiting.map(row => row.need.request.entry.permission.requestId), ['replacement']);
-      const choices = scope.choosePermissions(store, view.batch, allow, 'en', () => () => true);
+      const choices = scope.choosePermissions(store, view.waiting.map(row => row.need), allow, 'en', () => () => true);
       assert.deepEqual(choices.map(pick => pick.target.requestId), ['replacement']);
       assert.deepEqual(store.overviewResolvedRecords.map(r => [r.key, r.declined]),
         [[JSON.stringify([item.sessionId, 'token']), !allow]]);
@@ -1452,9 +1614,8 @@ test('batch choices omit tools whose names are hidden behind the same long escap
 
 test('a batch keeps a completed answer and stops remaining decisions when confirmation expires', async t => {
   const gate = Promise.withResolvers();
-  const { child, alerts, rows, records, sent, marked, notices } = approvals(t, () => gate.promise);
-  child.onBatch(rows, true);
-  alerts[0].secondaryButton.action();
+  const { prepare, rows, records, sent, marked, notices } = approvals(t, () => gate.promise);
+  void prepare(rows, true)();
   securityLock.lockCount++;
   gate.resolve({ status: 'answered' });
   await tick();
@@ -1510,9 +1671,8 @@ test('a missing batch receipt after a summary never records success', async t =>
 
 test('a confirmed batch receipt still counts after a connection change, without touching the new list', async t => {
   const gate = Promise.withResolvers();
-  const { child, alerts, rows, reconnect, marked, records, notices } = approvals(t, () => gate.promise);
-  child.onBatch([rows[0]], true);
-  alerts[0].secondaryButton.action();
+  const { prepare, rows, reconnect, marked, records, notices } = approvals(t, () => gate.promise);
+  void prepare([rows[0]], true)();
   reconnect('a');
   gate.resolve({ status: 'answered' });
   await tick();
@@ -1522,10 +1682,9 @@ test('a confirmed batch receipt still counts after a connection change, without 
 });
 
 test('a missing batch receipt stays visible when a later host refuses its answer', async t => {
-  const { child, alerts, rows, marked, records, notices } = approvals(t, async id =>
+  const { prepare, rows, marked, records, notices } = approvals(t, async id =>
     id === 'a/s' ? { status: 'failed' } : { status: 'failed', error: 'refused' });
-  child.onBatch(rows, true);
-  alerts[0].secondaryButton.action();
+  void prepare(rows, true)();
   await tick();
   assert.deepEqual([marked, records], [[], []]);
   assert.deepEqual(notices, [words.needWords('en').writeFailed]);
@@ -1597,27 +1756,6 @@ test('single permission answers still report a host failure and do not use the b
   }]);
   assert.deepEqual(guards, [[true, true]]);
 });
-
-test('long batch confirmations number only eligible requests and announce how many to review', t => {
-  const { rows, child, alerts, store, sent } = approvals(t, () => assert.fail('not confirmed'));
-  for (let i = 2; i < 6; i++) {
-    const key = 'session-' + i;
-    const item = { ...request('a', 'safe', key), id: key, sessionId: 'a/' + key };
-    item.request.entry.permission.sessionId = key;
-    store.pendingAsksBySession[item.sessionId] = { readKey: key, requests: [item.request] };
-    rows.push(item);
-  }
-  child.onBatch(rows, false);
-  assert.equal(alerts.length, 1);
-  const [notice, ...lines] = alerts[0].message.split('\n');
-  assert.equal(notice, 'Scroll to see all 6.');
-  assert.equal(lines.length, 6);
-  lines.forEach((line, i) => assert.ok(line.startsWith((i + 1) + '. ') && line.includes('git status')));
-  assert.deepEqual(sent, []);
-  alerts[0].primaryButton.action();
-});
-
-const { OverviewPage } = load('pages/OverviewPage.ets', scope);
 
 function verifiedBatch(t, verify) {
   const prompts = [], sent = [], marked = [];
@@ -1747,24 +1885,25 @@ function overviewBatch(t, size = 3) {
     };
     store.receiveUpdate(id, { ...update, hostNow: Date.now() });
   }
-  const page = Object.assign(new OverviewPage.struct(), { store, strings: { language: 'en' }, selecting: true,
-    refreshReview() { this.review = scope.buildUnifiedReviewItems(store, null); },
-    visibleReview() { return this.review; } });
-  page.refreshReview();
-  page.selectedBatchKeys = page.safeBatchKeys(page.review);
-  assert.equal(page.selectedBatchKeys.length, size);
+
+  let active = true;
+  const review = () => scope.buildUnifiedReviewItems(store, null);
+  const run = allow => {
+    const selected = scope.choosePermissions(store, store.globalNeedItems(), allow, 'en', id => store.overviewBatchGuard(id));
+    return scope.answerChoices(store, selected, allow, 'en', () => active, true);
+  };
   const finish = (index, error) => {
     const { call, client } = sent[index];
     client.receive({ type: error ? 'error' : 'response', id: call.id, ...(error ? { error } : { result: null }) });
   };
-  return { store, sent, notices, lock, versions, page, finish };
+  return { store, sent, notices, lock, versions, review, run, close: () => { active = false; }, finish };
 }
 
 test('overview stops a confirmed batch before a changed request and never replays it', async t => {
   for (const change of ['account', 'pairing', 'connection', 'lock', 'command', 'option', 'exit']) {
-    const { store, page, sent, notices, versions, lock, finish } = overviewBatch(t);
-    const next = page.review[1];
-    const pending = page.runBatchAction('allow_once');
+    const { store, review, run, close, sent, notices, versions, lock, finish } = overviewBatch(t);
+    const next = review()[1];
+    const pending = run(true);
     assert.equal(sent.length, 1);
     const permission = next.needItem.request.entry.permission;
     if (change === 'account') store.workflowOwner = () => 'second';
@@ -1773,7 +1912,7 @@ test('overview stops a confirmed batch before a changed request and never replay
     if (change === 'lock') lock.lockCount++;
     if (change === 'command') permission.command = 'git diff';
     if (change === 'option') permission.options[0].optionId = 'different';
-    if (change === 'exit') page.aboutToDisappear();
+    if (change === 'exit') close();
     finish(0);
     await tick();
     assert.equal(sent.length, 1, change);
@@ -1783,8 +1922,8 @@ test('overview stops a confirmed batch before a changed request and never replay
 });
 
 test('overview rechecks a queued permission before the first frame', async t => {
-  const { page, sent, versions, finish } = overviewBatch(t, 1);
-  const pending = page.runBatchAction('deny');
+  const { run, sent, versions, finish } = overviewBatch(t, 1);
+  const pending = run(false);
   assert.equal(sent[0].canSend(), true);
   versions.h1 = 2;
   assert.equal(sent[0].canSend(), false);
@@ -1792,14 +1931,10 @@ test('overview rechecks a queued permission before the first frame', async t => 
   await pending;
 });
 
-const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', {
-  ...scope, ...decisionNote, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
-});
-
 function submitOverviewDeny(t, store, id) {
   const item = scope.buildUnifiedReviewItems(store, null).find(row =>
     row.needItem.request.entry.permission.requestId === id);
-  const page = open(OverviewDetailPage, { store, rowId: item.key, lang: 'en' });
+  const page = open(YuyuInboxDetailPage, { store, rowId: item.key, lang: 'en' });
   t.mock.timers.tick(kit.OPEN_PAUSE_MS);
   t.after(() => page.aboutToDisappear());
   page.drawn.id = page.desk.idOf(item);
@@ -1836,7 +1971,7 @@ test('overview receipts only remove the permission that was answered in the orig
   }
 });
 
-test('both overviews keep the next permission on an earlier reused entry after a single answer', async t => {
+test('the inbox list and detail keep the next permission on an earlier reused entry after a single answer', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { store, finish } = overviewBatch(t, 1);
   const pending = submitOverviewDeny(t, store, 'token1');
@@ -1848,7 +1983,7 @@ test('both overviews keep the next permission on an earlier reused entry after a
     requests: [next], readKey: 'refreshed', askedAtByEntry: { entry: 1 } };
   const view = waitingPermissions(store);
   assert.equal(view.waiting.length, 1);
-  assert.deepEqual(scope.choosePermissions(store, view.batch, true, 'en', () => () => true)
+  assert.deepEqual(scope.choosePermissions(store, view.waiting.map(row => row.need), true, 'en', () => () => true)
     .map(p => p.target.requestId), ['next']);
   store.pendingAsksBySession['h1/s'].answeredRequestIds = state.answeredRequestIds;
   assert.deepEqual(store.globalNeedItems().map(i => i.request.entry.permission.requestId), ['next']);
@@ -1860,18 +1995,16 @@ test('overview falls back to entry time only when the computer supplies no permi
   delete need.request.entry.permission.requestId;
   const row = { hostId: 'h1', kind: 'blocking', key: need.id, at: 100, need };
   const view = at => model.needView({ hosts: [host('h1')], readings: [], teams: [], jobs: [], pending: {},
-    reviews: [row], done: [{ hostId: 'h1', key: 'blk:' + row.key, kind: 'blocking', at }] }, 200);
+    reviews: [row], done: [{ hostId: 'h1', key: row.key, kind: 'blocking', at }] }, 200);
   assert.equal(view(101).waiting.length, 0);
   assert.equal(view(99).waiting.length, 1);
 });
 
 test('a stale list arriving between batch receipts cannot put either permission back in Overview', async t => {
-  const { store, page, sent, finish } = overviewBatch(t, 1);
+  const { store, review, run, sent, finish } = overviewBatch(t, 1);
   const first = store.pendingAsksBySession['h1/s'];
   const second = nextPermission('other', 'entry2');
   first.requests.push(second);
-  page.refreshReview();
-  const selected = page.safeBatchKeys(page.review);
   const choices = scope.choosePermissions(store, store.globalNeedItems().reverse(), true, 'en', () => () => true);
   assert.equal(choices.length, 2);
   store.pendingAsksBySession['h1/s'] = { ...first, readKey: 'new', loading: true };
@@ -1888,22 +2021,19 @@ test('a stale list arriving between batch receipts cannot put either permission 
   await pending;
   assert.equal(store.overviewResolvedRecords.length, 2);
   assert.equal(waitingPermissions(store).waiting.length, 0);
-  page.refreshReview();
-  assert.equal(page.review.length, 0);
-  page.selectedBatchKeys = selected;
-  await page.runBatchAction('deny');
+  assert.equal(review().length, 0);
+  await run(false);
   assert.deepEqual(sent.map(x => x.call.params.optionId), ['yes', 'yes']);
   assert.deepEqual(store.filterPendingRequests('h1/s', replacement.requests, [], []), []);
   replacement.requests = [nextPermission('token1', 'moved'), nextPermission('fresh', 'entry2')];
-  page.refreshReview();
-  assert.deepEqual(page.review.map(row => row.needItem.request.entry.permission.requestId), ['fresh']);
+  assert.deepEqual(review().map(row => row.needItem.request.entry.permission.requestId), ['fresh']);
 });
 
 test('overview distinguishes a local answer, an answer elsewhere and an unconfirmed answer', async t => {
   for (const result of ['not_found', 'internal', 'answered']) {
-    const { store, page, sent, notices, finish } = overviewBatch(t, 1);
+    const { store, run, sent, notices, finish } = overviewBatch(t, 1);
     delete store.refreshPendingAsks;
-    const pending = page.runBatchAction('allow_once');
+    const pending = run(true);
     finish(0, result === 'answered' ? undefined : { code: result, message: result });
     await pending;
     assert.equal(store.overviewResolvedRecords.length, result === 'answered' ? 1 : 0);
@@ -1925,11 +2055,144 @@ function returnAsk({ client, call }, requestId) {
     result: { entries: [permissionEntry(requestId)], askedAt: { entry: 100 } } });
 }
 
+async function failedInboxReread(t, prime = false) {
+  const { store, sent, finish, review } = overviewBatch(t, 2);
+  delete store.refreshPendingAsks;
+  store.isHostConnected = () => true;
+  store.requestHost = async () => ({ items: [] });
+  if (prime) {
+    // Start with the exact wire result, including entry timestamps and read metadata.
+    store.refreshPendingAsks(['h1/s'], true);
+    returnAsk(sent.at(-1), 'token1');
+    await tick();
+  }
+  const start = sent.length;
+  const page = open(YuyuNeedRoute, { store, palette: LIGHT_PALETTE });
+  t.after(() => page.aboutToDisappear());
+  const read = id => sent.findIndex((frame, i) => i >= start && frame.client === store.clients.get(id));
+  returnAsk(sent[read('h2')], 'other');
+  finish(read('h1'), { code: 'unknown_method', message: 'sessions.requests' });
+  await tick();
+  assert.equal(sent.at(-1).call.method, 'sessions.snapshot');
+  finish(sent.length - 1, { code: 'internal', message: 'snapshot failed' });
+  await tick();
+  page.sync();
+  const visible = () => review().map(row => row.needItem.request.entry.permission.requestId).sort();
+  assert.deepEqual(visible(), ['other', 'token1']);
+  return { store, sent, page, visible, finish };
+}
+
+function denyOnDetail(detail) {
+  const item = detail.view.item;
+  const permission = item.needItem.request.entry.permission;
+  return detail.submitPlainPermission(item, item.needItem, permission, permission.options[1]);
+}
+
+test('one tap on a retained approval retries the failed read and answers the identical item once', async t => {
+  const { store, sent, page, finish } = await failedInboxReread(t, true);
+  const failed = store.pendingAsksBySession;
+  assert.equal(failed['h1/s'].readKey, '');
+  const need = store.globalNeedItems().find(item => item.hostId === 'h1');
+  const detail = detailFor(t, page, need);
+  const start = sent.length;
+  const first = denyOnDetail(detail);
+  const duplicate = denyOnDetail(detail);
+  await tick();
+  assert.deepEqual(sent.slice(start).map(frame => frame.call.method), ['sessions.requests']);
+  assert.equal(sent[start].client, store.clients.get('h1'));
+  assert.equal(detail.submitting, true);
+  returnAsk(sent[start], 'token1');
+  await tick();
+  assert.notEqual(store.pendingAsksBySession, failed);
+  assert.notEqual(store.pendingAsksBySession['h1/s'].readKey, '');
+  assert.deepEqual(sent.slice(start).map(frame => frame.call.method), ['sessions.requests', 'permissions.respond']);
+  assert.equal(sent[start + 1].call.params.requestId, 'token1');
+  finish(start + 1);
+  await Promise.all([first, duplicate]);
+  assert.equal(detail.submitting, false);
+  assert.equal(sent.filter(frame => frame.call.method === 'permissions.respond').length, 1);
+});
+
+test('the final send guard still rejects an unread snapshot on just the affected computer', async t => {
+  const { store, page } = await failedInboxReread(t);
+  for (const id of ['h1', 'h2']) {
+    const need = store.globalNeedItems().find(item => item.hostId === id);
+    const detail = detailFor(t, page, need);
+    const item = detail.view.item;
+    const check = detail.checkFor(item);
+    const send = () => check(need.request.entry.permission.requestId);
+    if (id === 'h1') assert.throws(send, kit.AnswerNotShown);
+    else assert.doesNotThrow(send);
+  }
+});
+
+test('an Inbox approval times out after 15 seconds and the next tap can finish on a fresh read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store, sent, notices, review, finish } = overviewBatch(t, 1);
+  delete store.refreshPendingAsks;
+  store.refreshPendingAsks(['h1/s'], true);
+  returnAsk(sent[0], 'token1');
+  await tick();
+  const [item] = review();
+  const detail = open(YuyuInboxDetailPage, { store, rowId: item.key, lang: 'en' });
+  t.after(() => detail.aboutToDisappear());
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  detail.drawn.id = detail.desk.idOf(item);
+  store.refreshPendingAsks(['h1/s'], true);
+  assert.equal(store.readingPendingAsks('h1/s'), true);
+  const start = sent.length;
+  const pending = denyOnDetail(detail);
+  await tick();
+  t.mock.timers.tick(14999);
+  await tick();
+  assert.equal(detail.submitting, true);
+  assert.deepEqual(notices, []);
+  assert.equal(sent.length, start);
+  t.mock.timers.tick(1);
+  await pending;
+  assert.equal(detail.submitting, false);
+  assert.equal(notices.length, 1);
+  assert.ok(notices[0]);
+  assert.notEqual(notices[0], scope.overviewStrings('en').detailItemChanged);
+  assert.equal(sent.length, start);
+  const retry = denyOnDetail(detail);
+  await tick();
+  assert.equal(sent.length, start + 1);
+  returnAsk(sent[start], 'token1');
+  await tick();
+  assert.equal(sent[start + 1]?.call.method, 'permissions.respond');
+  assert.equal(sent[start + 1].call.params.requestId, 'token1');
+  finish(start + 1);
+  await retry;
+  returnAsk(sent[start - 1], 'replacement');
+  await tick();
+  assert.equal(sent.filter(frame => frame.call.method === 'permissions.respond').length, 1);
+});
+
+for (const retry of ['toolbar', 'failed computer']) {
+  test('inbox refresh replaces a retained approval after a failed read via the ' + retry, async t => {
+    const { store, sent, page, visible } = await failedInboxReread(t);
+    const before = sent.length;
+    if (retry === 'toolbar') page.refresh();
+    else {
+      assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'failed');
+      page.refresh('h1');
+    }
+    assert.equal(sent.length, before + 1);
+    assert.equal(sent[before].client, store.clients.get('h1'));
+    returnAsk(sent[before], 'replacement');
+    await tick();
+    page.sync();
+    assert.deepEqual(visible(), ['other', 'replacement']);
+    assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'ready');
+  });
+}
+
 for (const change of ['account', 'server', 'pairing', 'pairing before the host list']) {
   test('pending approvals reload the same summary on a new ' + change, async t => {
-    const { store, page, sent, versions, finish } = overviewBatch(t, 1);
+    const { store, review, run, sent, versions, finish } = overviewBatch(t, 1);
     const id = 'h1/s';
-    const pending = page.runBatchAction('allow_once');
+    const pending = run(true);
     finish(0);
     await pending;
     delete store.refreshPendingAsks;
@@ -1959,8 +2222,7 @@ for (const change of ['account', 'server', 'pairing', 'pairing before the host l
     assert.equal(next.answeredRequestIds, undefined);
     returnAsk(sent[1], 'next');
     await tick();
-    page.refreshReview();
-    assert.deepEqual(page.review.map(row => row.needItem.request.entry.permission.requestId), ['next']);
+    assert.deepEqual(review().map(row => row.needItem.request.entry.permission.requestId), ['next']);
     assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['next']);
   });
 }
@@ -1996,20 +2258,334 @@ for (const fallback of [false, true]) {
   });
 }
 
-test('a queued routine job without a session opens the routine detail instead of dropping the tap', t => {
-  const opened = [];
-  const routine = {
-    id: 'daily', hostId: 'a', name: 'Daily', agentId: 'codex', state: 'on', enabled: true, updatedAt: 100,
-    trigger: { schedule: kit.standardRoutineSchedule() }, unseen: { ended: 0, failed: 0 },
-    activeRun: { id: 'run-1', routineId: 'daily', status: 'queued', startedAt: 100, workingMs: 0 },
-  };
+test('a closed detail records its receipt without navigating away from the new selection', async t => {
+  const gate = Promise.withResolvers();
+  const first = request('a');
+  const second = { ...request('b'), id: 'another' };
+  const rows = [first, second];
+  const recorded = [], navigation = [];
   const { page } = mount(t, {
-    hosts: [host('a')], routines: [routine], agentDisplayName: () => 'Codex',
-  }, {
-    onOpenRoutine: (...args) => opened.push(args),
+    globalNeedItems: ids => rows.filter(row => !ids || ids.includes(row.hostId)),
+    resolvePermissionOutcome: () => gate.promise,
+    markRequestAnsweredOptimistically() {},
+    recordOverviewResolved: record => recorded.push(record.hostId),
   });
-  page.open('job', 'a', 'routine:a/daily:run-1');
-  assert.deepEqual(opened, [['a', 'daily']]);
+  const detail = detailFor(t, page, first);
+  detail.onSelectKey = key => navigation.push(key);
+  detail.onBack = () => navigation.push('back');
+  const perm = first.request.entry.permission;
+  const sending = detail.submitPlainPermission(detail.view.item, first, perm, perm.options[1]);
+  detail.aboutToDisappear();
+  rows.shift(); // The computer removes the answered item before its receipt.
+  detailFor(t, page, second);
+  gate.resolve({ status: 'answered' });
+  await sending;
+  assert.deepEqual(recorded, ['a']);
+  assert.deepEqual(navigation, []);
+});
+
+test('approval undo targets the submitted turn even if its receipt came after the request disappeared', async t => {
+  for (const change of ['same turn', 'next turn', 'recreated', 'legacy']) {
+    const need = request('a');
+    let session = { id: need.sessionId, hostId: 'a', createdAt: 10, startedAt: change === 'legacy' ? undefined : 100 };
+    let undo;
+    const records = [], notes = [], alerts = [], rows = [need];
+    const gate = Promise.withResolvers();
+    const { page } = mount(t, {
+      globalNeedItems: () => rows, findSession: () => session,
+      resolvePermissionOutcome: () => gate.promise, markRequestAnsweredOptimistically() {},
+      recordOverviewResolved: row => records.push(row),
+      showToast: (msg, _label, action) => { if (action) undo = action; else alerts.push(msg); },
+      deliverOverviewDecisionNote: async (...args) => {
+        notes.push(args);
+        // The undo starts a new turn before the transport acknowledges the write.
+        session = { ...session, startedAt: 300 };
+        return { delivered: true };
+      },
+    });
+    const detail = detailFor(t, page, need);
+    const permission = need.request.entry.permission;
+    detail.openedKey = kit.permissionOpenKey(permission);
+    const sending = detail.submitPlainPermission(detail.view.item, need, permission, permission.options[0]);
+    rows.length = 0;
+    if (change === 'next turn') session = { ...session, startedAt: 200 };
+    gate.resolve({ status: 'answered' });
+    await sending;
+    assert.equal(records.length, 1);
+    if (change === 'recreated') session = { ...session, createdAt: 20 };
+    undo?.();
+    undo?.();
+    await tick();
+    assert.equal(notes.length, change === 'same turn' || change === 'legacy' ? 1 : 0, change);
+    if (notes.length) assert.deepEqual(alerts, [scope.overviewStrings('en').toastUndone]);
+    if (change === 'recreated') assert.deepEqual(alerts, [scope.overviewStrings('en').detailItemChanged]);
+  }
+});
+
+test('a late decision note cannot create an undo toast in a replacement account', async t => {
+  const gate = Promise.withResolvers();
+  const need = request('a');
+  const sent = [], notices = [];
+  const { page, child, store } = mount(t, {
+    globalNeedItems: () => [need],
+    resolvePermissionOutcome: async () => ({ status: 'answered' }),
+    markRequestAnsweredOptimistically() {},
+    showToast: (...args) => notices.push(args),
+    deliverOverviewDecisionNote(...args) { sent.push(args); return gate.promise; },
+  });
+  const detail = detailFor(t, page, child.view.waiting[0].need);
+  const permission = need.request.entry.permission;
+  detail.openedKey = kit.permissionOpenKey(permission);
+  detail.editNote('Please follow up');
+  const sending = detail.submitPlainPermission(detail.view.item, need, permission, permission.options[0]);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][5](), true);
+  store.overviewResolutionScope = () => 'different';
+  assert.equal(sent[0][5](), false);
+  gate.resolve({ delivered: true });
+  await sending;
+  assert.equal(notices.length, 0);
+});
+
+function noticeQuestion(t, secret = false, forwarded = false) {
+  const need = request('a');
+  [need.request] = kit.waitingOpenRequests([{
+    id: 'entry', kind: 'question', createdAt: 100,
+    question: { requestId: 'question', prompt: 'Next?', choices: [], secret },
+  }]);
+  if (forwarded) {
+    const entry = need.request.entry;
+    [need.request] = kit.waitingOpenRequests([{
+      id: 'forwarded', kind: 'bot_work_request', createdAt: 100,
+      botWorkRequest: {
+        id: 'work', workSessionId: 'other', workHostId: 'b', workSessionTitle: 'Task',
+        toolTitle: 'Next?', toolKind: 'ask', locations: [], permission: { requestId: 'question', options: [] },
+        step: entry,
+      },
+    }]);
+  }
+  const key = 'a/notice/original';
+  const drafts = new Map([[key, { text: 'From notification' }]]);
+  const { page, child, store } = mount(t, {
+    globalNeedItems: () => [need], inboxNotes: drafts,
+    markRequestAnsweredOptimistically() {}, submitQuestion: async () => ({}),
+  });
+  const detail = detailFor(t, page, child.view.waiting[0].need);
+  const card = () => {
+    questionCards.length = 0;
+    detail.BlockingRequestView(detail.view.item, need, need.request);
+    return questionCards[0];
+  };
+  return { key, store, drafts, detail, card, need };
+}
+
+test('the original question recovers a failed notification reply and a receipt only clears that edit', async t => {
+  for (const result of ['sent', 'replaced', 'gone']) {
+    notices.replyKey = async (need, owner, pairing) => {
+      assert.equal(pairing(need.hostId), 'pair-a');
+      assert.equal(owner, 'me');
+      return 'a/notice/original';
+    };
+    const { key, store, drafts, card } = noticeQuestion(t);
+    assert.equal(card(), undefined);
+    await tick();
+    const { draft, onSubmit } = card();
+    assert.deepEqual(draft.read(), [{ question: 0, choices: [], text: 'From notification' }]);
+    const answers = [{ question: 0, choices: [], text: 'Edited' }];
+    draft.write(answers);
+    assert.equal(drafts.get(key).text, 'Edited');
+    const gate = Promise.withResolvers();
+    store.submitQuestion = () => gate.promise;
+    const sending = onSubmit('question', answers);
+    if (result === 'replaced') drafts.set(key, { text: 'Newer' });
+    gate.resolve({ gone: result === 'gone' });
+    await sending;
+    assert.equal(drafts.get(key)?.text, result === 'sent' ? undefined : result === 'replaced' ? 'Newer' : 'Edited');
+  }
+});
+
+test('a late notification draft never fills another visit, a secret field or a replacement account', async t => {
+  for (const change of ['secret', 'moved', 'owner']) {
+    const gate = Promise.withResolvers();
+    let reads = 0;
+    notices.replyKey = () => { reads++; return gate.promise; };
+    const { key, store, drafts, card, detail } = noticeQuestion(t, change === 'secret');
+    if (change === 'moved') {
+      drafts.clear();
+      detail.syncDraftForActiveItem();
+      drafts.set(key, { text: 'Different' });
+    }
+    if (change === 'owner') store.overviewResolutionScope = () => 'other';
+    gate.resolve(key);
+    await tick();
+    assert.equal(reads, change === 'secret' ? 0 : 1);
+    assert.equal(card().draft, undefined);
+  }
+});
+
+test('a forwarded Bot question restores only the matching notification and keeps later edits', async t => {
+  for (const change of ['sent', 'replaced', 'secret', 'different']) {
+    notices.replyKey = async need => need.request.asks.entry.question.requestId === 'question' &&
+      need.request.entry.botWorkRequest.workHostId === 'b' && change !== 'different'
+      ? 'a/notice/original' : '';
+    const { key, drafts, card } = noticeQuestion(t, change === 'secret', true);
+    await tick();
+    const draft = card().questionDraft;
+    if (change === 'secret' || change === 'different') {
+      assert.equal(draft, undefined);
+      continue;
+    }
+    assert.equal(draft.read()[0].text, 'From notification');
+    if (change === 'replaced') drafts.set(key, { text: 'Later' });
+    draft.discard();
+    assert.equal(drafts.get(key)?.text, change === 'sent' ? undefined : 'Later');
+  }
+});
+
+for (const kind of ['permission', 'question']) {
+  test('reopening a ' + kind + ' cannot send a second answer until the first write fails', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { store, review, sent, finish } = overviewBatch(t, 1);
+    if (kind === 'question') {
+      store.pendingAsksBySession['h1/s'].requests = kit.waitingOpenRequests([{
+        id: 'entry', kind: 'question', createdAt: 100,
+        question: { requestId: 'token1', prompt: 'Next?', choices: [] },
+      }]);
+    }
+    const visit = () => {
+      const [item] = review();
+      const page = open(YuyuInboxDetailPage, { store, rowId: item.key, lang: 'en' });
+      t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+      page.drawn.id = page.desk.idOf(item);
+      return page;
+    };
+    const answer = (page, allow) => {
+      const item = page.view.item;
+      const need = item.needItem;
+      if (kind === 'permission') {
+        const perm = need.request.entry.permission;
+        page.openedKey = kit.permissionOpenKey(perm);
+        return page.submitPlainPermission(item, need, perm, perm.options[allow ? 0 : 1]);
+      }
+      questionCards.length = 0;
+      page.BlockingRequestView(item, need, need.request);
+      return questionCards[0].onSubmit('token1', [{ question: 0, choices: [], text: allow ? 'yes' : 'no' }]);
+    };
+    const first = visit();
+    const sending = answer(first, true);
+    assert.equal(sent[0].canSend(), true);
+    first.aboutToDisappear();
+    const next = visit();
+    t.after(() => next.aboutToDisappear());
+    const duplicate = answer(next, false);
+    await tick();
+    assert.equal(sent.length, 1);
+    finish(0, { code: 'internal', message: 'try again' });
+    await Promise.all([sending, duplicate]);
+    const retry = answer(next, false);
+    assert.deepEqual(sent.map(({ call }) => call.params.optionId ?? call.params.answers[0].text), ['yes', 'no']);
+    assert.equal(sent[1].canSend(), true);
+    finish(1);
+    await retry;
+  });
+}
+
+test('a question receipt leaves the replacement or parallel question open and selected', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const question = (requestId, id = 'entry') => kit.waitingOpenRequests([{
+    id, kind: 'question', createdAt: 100,
+    question: { requestId, prompt: 'Next?', choices: [] },
+  }]);
+  for (const change of ['before redraw', 'after redraw', 'parallel']) {
+    const { store, review, sent, finish } = overviewBatch(t, 1);
+    const original = store.pendingAsksBySession['h1/s'];
+    original.requests = question('first');
+    const [item] = review();
+    const navigation = [];
+    const page = open(YuyuInboxDetailPage, {
+      store, rowId: item.key, lang: 'en', getUIContext: () => ({}),
+      onSelectKey: key => navigation.push(key), onBack: () => navigation.push('back'),
+    });
+    t.after(() => page.aboutToDisappear());
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+    page.drawn.id = page.desk.idOf(item);
+    questionCards.length = 0;
+    page.BlockingRequestView(item, item.needItem, item.needItem.request);
+    const sending = questionCards[0].onSubmit('first', [{ question: 0, choices: [], text: 'yes' }]);
+    assert.equal(sent[0].canSend(), true);
+    const requests = change === 'parallel' ? question('first').concat(question('second', 'other')) : question('second');
+    store.pendingAsksBySession['h1/s'] = { ...original, requests };
+    if (change !== 'before redraw') page.refreshQueue();
+    finish(0);
+    await sending;
+    assert.deepEqual(review().map(row => row.needItem.request.entry.question.requestId), ['second']);
+    assert.equal(page.view.item?.needItem.request.entry.question.requestId, 'second');
+    if (change !== 'parallel') assert.deepEqual(navigation, []);
+  }
+});
+
+test('inbox task and routine links select only the matching computer and return to the list for ambiguous runs', async t => {
+  const { externalPage } = await import('../main/ets/yuyu/parity/YuyuShellModel.ts');
+  const rows = ['a', 'b'].flatMap(hostId => [
+    { ...request(hostId), id: hostId + '/task/t', kind: 'task', sessionId: undefined, request: undefined,
+      task: { id: 't', title: 'Check repo', updatedAt: 123, needsYou: true, steps: [] } },
+    { ...request(hostId), id: hostId + '/s::entry', kind: 'routine_run', routine: { id: 'r', name: 'Check repo' } },
+  ]);
+  const selections = [];
+  rows.push({ ...request('b'), id: 'b/other::other', sessionId: 'b/t' });
+  const { page } = mount(t, { globalNeedItems: () => rows, loadTaskView() {} },
+    { onSelectTarget: (...args) => selections.push(args) });
+  const follow = uri => {
+    const route = externalPage(kit.parseExternalDeepLink(uri), 'a');
+    assert.equal(route.kind, 'need');
+    page.targetHostId = route.hostId ?? '';
+    page.targetId = route.targetId ?? '';
+    page.sync();
+    return page.selected;
+  };
+  assert.deepEqual(follow('yuyu://inbox?hostId=b&taskId=t'), { hostId: 'b', key: 'b/task/t' });
+  assert.deepEqual(follow('yuyu://overview/inbox?hostId=b&routineId=r'), { hostId: 'b', key: 'b/s::entry' });
+  assert.equal(follow('yuyu://inbox?taskId=t').key, '');
+  rows.push({ ...rows[3], id: 'b/s::other', request: request('b', 'safe', 'other').request });
+  assert.equal(follow('yuyu://inbox?hostId=b&routineId=r').key, '');
+  assert.deepEqual(selections, [['', ''], ['', '']]);
+});
+
+test('the Inbox detail’s embedded RequestDock waits for the live settings request and answers once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store, sent, review, finish } = overviewBatch(t, 1);
+  const request = pagerRow('settings').request;
+  store.pendingAsksBySession['h1/s'].requests = [request];
+  const [item] = review();
+  const detail = open(YuyuInboxDetailPage, { store, rowId: item.key, palette: LIGHT_PALETTE, lang: 'en' });
+  t.after(() => detail.aboutToDisappear());
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  detail.drawn.id = detail.desk.idOf(item);
+  docks.length = 0;
+  detail.BlockingRequestView(item, item.needItem, request);
+  assert.equal(docks.length, 1);
+  const { RequestDock } = load('components/RequestDock.ets', {
+    ...scope, ...botFeedback, ...requestFeedback, IOS_PARITY_UI: true, PendingActionTracker, showAppToast() {},
+  });
+  const dock = Object.assign(new RequestDock.struct(), docks[0]);
+  const read = Promise.withResolvers();
+  const waits = [];
+  let reading = true;
+  store.readingPendingAsks = id => reading && id === 'h1/s';
+  store.waitForPendingAsks = id => { waits.push(id); return read.promise; };
+  const first = dock.runAction(dock.current(), 'keep');
+  const duplicate = dock.runAction(dock.current(), 'keep');
+  await tick();
+  assert.deepEqual(waits, ['h1/s']);
+  assert.equal(sent.length, 0);
+  reading = false;
+  read.resolve();
+  await tick();
+  assert.deepEqual(sent.map(({ call }) => [call.method, call.params.decision]), [['settings.answerChange', 'keep']]);
+  finish(0);
+  await Promise.all([first, duplicate]);
+  assert.equal(sent.filter(({ call }) => call.method === 'settings.answerChange').length, 1);
 });
 
 
@@ -2056,18 +2632,21 @@ test('#2387 round4: wide YuyuNeedPage keeps inline GenUI card across draft saves
   let row = makeNeed({ stateJson: '{}' });
   const initialIdentity = model.needCardIdentity(row);
   const { page, child } = mount(t, { globalNeedItems: () => [row] }, { isWide: true });
-  const initialSheet = mountedComponent(page, scope.RequestSheet);
-  assert.ok(initialSheet);
-  const initialGuard = initialSheet.inlineCurrent;
-  assert.equal(initialGuard(), true);
+  const detail = detailFor(t, page, row);
+  const initial = detail.view.item;
+  const initialKey = scope.reviewItemRevision(initial, 'en');
+  const initialGuard = detail.checkFor(initial);
+  initialGuard(row.request.id);
 
-  // Draft save updates only genUi.stateJson: identity, cardGuard, and RequestSheet instance stay unchanged.
+  // The embedded inbox draws the stage by reviewItemRevision and checks the live queue at send time.
   row = makeNeed({ stateJson: JSON.stringify({ first: 'hello' }) });
   assert.equal(model.needCardIdentity(row), initialIdentity);
   assert.equal(row.request.entry.genUi.stateJson, JSON.stringify({ first: 'hello' }), 'needCardIdentity must not mutate original stateJson');
   child.update();
-  assert.equal(mountedComponent(page, scope.RequestSheet), initialSheet);
-  assert.equal(initialGuard(), true);
+  detail.refreshQueue();
+  assert.equal(detail.view.item, initial);
+  assert.equal(scope.reviewItemRevision(detail.queueItems()[0], 'en'), initialKey);
+  initialGuard(row.request.id);
 
   // Changing id, status, mode, interaction, title, specBody, html, or specFooterActions must change identity.
   for (const [label, patch] of [
@@ -2083,9 +2662,10 @@ test('#2387 round4: wide YuyuNeedPage keeps inline GenUI card across draft saves
     assert.notEqual(model.needCardIdentity(makeNeed(patch)), initialIdentity, `changing ${label} must change needCardIdentity`);
   }
 
-  // Status change on live wide page must rebuild the inline RequestSheet and invalidate the old guard.
+  // A status change must rebuild the embedded stage and invalidate the old guard.
   row = makeNeed({ stateJson: JSON.stringify({ first: 'hello' }), status: 'expired' });
   child.update();
-  assert.notEqual(mountedComponent(page, scope.RequestSheet), initialSheet);
-  assert.equal(initialGuard(), false);
+  detail.refreshQueue();
+  assert.notEqual(scope.reviewItemRevision(detail.view.item, 'en'), initialKey);
+  assert.throws(() => initialGuard(row.request.id), kit.AnswerNotShown);
 });

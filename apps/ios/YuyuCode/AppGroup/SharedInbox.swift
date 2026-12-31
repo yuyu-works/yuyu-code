@@ -69,11 +69,14 @@ struct SharedFile {
 extension DraftAttachments {
   /// Adds the files that shares for New session on this computer still hold, as New session's
   /// restored or new draft takes them.
-  func addNewSessionShares(opening: UUID?) {
+  func addNewSessionShares(opening: UUID?, slot: Int) {
     guard let shareStore, let host, let app = host.app, app.lock.canProcessShares, !host.wasRemoved else { return }
     let entries = PendingSharePlanner.newSessionEntries(shareStore.pendingEntries(), hostId: host.id, opening: opening)
     for entry in entries {
       guard app.canPlace(entry.share, on: host) else { continue }
+      // A previously opened attachment belongs to the window that saved it. Older drafts used slot zero.
+      let owner = app.draftStore.newSessionShareSlot(entry.share) ?? (entry.id == opening ? slot : 0)
+      guard owner == slot else { continue }
       let plan = PendingSharePlanner.plan(
         entry: entry, appliedShareIds: [entry.id], uploadedShareKeys: uploadedShareKeys,
         attachedShareKeys: shareKeys, existingAttachmentCount: items.count)
@@ -269,7 +272,7 @@ extension AppModel {
           continue
         }
         guard !isOpeningNewSession, share.files.count <= AttachmentLimits.count,
-          draftStore.canPlaceNewSessionShare(share)
+          draftStore.canPlaceNewSessionShare(share, slot: newSessionDraftSlot)
         else {
           waitingForNewSession = true
           continue
@@ -689,28 +692,15 @@ extension AppModel {
 
   func deferShare(_ id: UUID) { openedShareIds.remove(id) }
 
-  private var isOpeningNewSession: Bool {
-    if case .newSession = shared { return true }
-    return newSession != nil
-      || paths.values.contains { routes in
-        routes.contains { if case .newSession = $0 { true } else { false } }
-      }
-  }
+  private var isOpeningNewSession: Bool { hasOpenNewSessionInAnyWindow }
 }
 
 extension DraftStore {
   /// A crash can leave a durable draft whose placement receipt has not reached the inbox.
-  func canPlaceNewSessionShare(_ share: PendingShare) -> Bool {
-    guard case .newSession(let hostId, _, _) = share.destination, share.effectiveAction == .draft else { return false }
-    if canReceiveNewSessionDraft() { return true }
-    guard let saved = newSessionDraft(), saved.hostId == hostId else { return false }
-    return saved.draft.appliedShares?.contains(share.id) == true
-      || saved.draft.items.contains { item in
-        item.shareDestination == share.destination
-          && share.files.indices.contains {
-            PendingShare.shareKey(shareId: share.id, fileIndex: $0) == item.shareKey
-          }
-      }
+  func canPlaceNewSessionShare(_ share: PendingShare, slot: Int) -> Bool {
+    guard case .newSession = share.destination, share.effectiveAction == .draft else { return false }
+    if let owner = newSessionShareSlot(share) { return owner == slot }
+    return canReceiveNewSessionDraft(slot: slot)
   }
 }
 

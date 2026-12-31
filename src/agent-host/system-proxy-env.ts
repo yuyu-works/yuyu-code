@@ -56,6 +56,8 @@ export interface SystemProxyDeps {
   resolve: SystemProxyResolver
   /** Read only when there is a proxy. */
   bypass?: SystemBypassReader
+  /** yuyu: HostNetwork may supply PAC metadata. Only the per-URL answers determine CLI routes. */
+  isPac?: () => Promise<boolean>
   /** The environment without the system's proxy, for the registries npm is told to use. */
   env: () => Env
   /** Addresses of services Kettu hands to agents, of which the local ones are named one by one. */

@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.AccountService
+import com.anzhiyu.yuyucode.kit.account.RelayToken
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ internal class RdTestCatalog(
     file: File? = null,
     consent: RdNodeConsent? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ordinaryExchange: (suspend () -> RelayToken)? = null,
 ) {
     private val seed = ByteArray(32) { it.toByte() }
     val main = "https://main.example"
@@ -140,7 +142,10 @@ internal class RdTestCatalog(
             accessFallbacks.incrementAndGet()
             "fallback"
         },
-        exchangeRelayToken = { accountService.relayToken("account-access", rd = true) },
+        exchangeRelayToken = ordinaryExchange ?: { accountService.relayToken("account-access", rd = true) },
+        exchangeRdToken = if (ordinaryExchange == null) null else {
+            { accountService.relayToken("account-access", rd = true) }
+        },
         dispatcher = dispatcher,
         rdConsent = consent, rdAccount = { account }, accountSession = { session }, nowMs = nowMs, pinger = { ping(it.origin) },
         fetcher = AccountHttpFetcher { request ->

@@ -1865,3 +1865,26 @@ test('HarmonyOS bot_target_access incomplete registration receipts cover all fou
   assert.match(cardSrc, /this\.isRegistrationIncomplete\(\)\s*\?\s*this\.palette\.danger\s*:\s*this\.palette\.ink3/);
   assert.match(cardSrc, /this\.isRegistrationIncomplete\(\)\s*\?\s*VerticalAlign\.Top\s*:\s*VerticalAlign\.Center/);
 });
+
+
+test('parseBotChannelView decodes strict boolean replyReview and computes default replyMode', () => {
+  const base = { channelKey: 'plugin:demo:main', pluginId: 'demo', channelId: 'main' };
+  const autoCh = parseBotChannelView({ ...base, replyReview: false }, 'h1');
+  assert.equal(autoCh?.replyReview, false);
+  assert.equal(kit.botChannelDefaultReplyMode(autoCh), 'auto');
+
+  const reviewCh = parseBotChannelView({ ...base, replyReview: true }, 'h1');
+  assert.equal(reviewCh?.replyReview, true);
+  assert.equal(kit.botChannelDefaultReplyMode(reviewCh), 'review_first');
+
+  const omittedCh = parseBotChannelView(base, 'h1');
+  assert.equal(omittedCh?.replyReview, undefined);
+  assert.equal(kit.botChannelDefaultReplyMode(omittedCh), 'review_first');
+  assert.equal(kit.botChannelDefaultReplyMode(undefined), 'review_first');
+
+  for (const bad of [null, 'false', 'true', 0, 1, {}, []]) {
+    const ch = parseBotChannelView({ ...base, replyReview: bad }, 'h1');
+    assert.equal(ch?.replyReview, undefined, `replyReview should ignore ${JSON.stringify(bad)}`);
+    assert.equal(kit.botChannelDefaultReplyMode(ch), 'review_first');
+  }
+});

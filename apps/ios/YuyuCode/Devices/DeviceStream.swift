@@ -46,7 +46,9 @@ final class DeviceStream {
   @ObservationIgnored private var gate = MobileDeviceFrameGate()
   @ObservationIgnored private var acks = MobileDeviceAcks()
   @ObservationIgnored private var inputs = MobileDeviceInputQueue()
-  @ObservationIgnored private var sending = false
+  @ObservationIgnored private var inputTask: Task<Void, Never>?
+  /// Counts input cancellations so in-flight sends from an earlier session never drain or reset a newer one.
+  @ObservationIgnored private var inputGeneration = 0
   @ObservationIgnored private(set) var watching = false
   /// Counts watches, so what an earlier one answers late is dropped.
   @ObservationIgnored private var watches = 0
@@ -56,6 +58,10 @@ final class DeviceStream {
     self.deviceId = deviceId
     self.sessionId = sessionId
     self.client = client
+  }
+
+  isolated deinit {
+    inputTask?.cancel()
   }
 
   /// Asks the host for the frames, from a keyframe.
@@ -93,6 +99,7 @@ final class DeviceStream {
 
   /// Stops the frames, as when the screen goes away or the app goes to the background.
   func stop() {
+    clearPendingInputs()
     guard watching else { return }
     watching = false
     watches += 1
@@ -100,6 +107,14 @@ final class DeviceStream {
     record = nil
     configuredCodec = nil
     Task { [client, deviceId, sessionId] in try? await client.unwatch(deviceId, sessionId: sessionId) }
+  }
+
+  /// Drops queued device inputs immediately so nothing buffered is sent after leaving the screen.
+  func clearPendingInputs() {
+    inputGeneration += 1
+    inputs = MobileDeviceInputQueue()
+    inputTask?.cancel()
+    inputTask = nil
   }
 
   func receive(_ event: MobileDeviceEvent) {
@@ -110,8 +125,12 @@ final class DeviceStream {
       switch state {
       case .starting: if !decoded { phase = .starting }
       case .live: if decoded { phase = .live }
-      case .stopped: phase = .stopped
-      case .error: phase = .failed(error)
+      case .stopped:
+        clearPendingInputs()
+        phase = .stopped
+      case .error:
+        clearPendingInputs()
+        phase = .failed(error)
       }
     case .frame(let frame): received(frame)
     case .changed, .opened, .restarted, .other: break
@@ -216,18 +235,26 @@ final class DeviceStream {
   func send(_ input: MobileDeviceInput) {
     guard watching else { return }
     inputs.add(input)
-    guard !sending else { return }
-    sending = true
-    Task {
+    guard inputTask == nil else { return }
+    let gen = inputGeneration
+    inputTask = Task { [weak self] in
       // One at a time, so they arrive in the order they happened.
-      while let next = inputs.next() {
+      while let self {
+        guard !Task.isCancelled, self.watching, self.inputGeneration == gen else { break }
+        guard let next = self.inputs.next() else { break }
         do {
-          try await client.input(deviceId, sessionId: sessionId, next)
+          try await self.client.input(self.deviceId, sessionId: self.sessionId, next)
         } catch {
-          if (error as? HostRequestError)?.code == "unavailable" { recover() }
+          if !Task.isCancelled, self.watching, self.inputGeneration == gen,
+            (error as? HostRequestError)?.code == "unavailable"
+          {
+            self.recover()
+          }
         }
       }
-      sending = false
+      if let self, self.inputGeneration == gen {
+        self.inputTask = nil
+      }
     }
   }
 

@@ -83,14 +83,24 @@ struct HomeProjectRow: View {
 
 }
 
-/// A session or a workflow task on Home, one line: its mark, its title and where it stands.
+/// Positions supported by the shared session tree connectors.
+enum HomeNodePlace {
+  case top, project, underBot
+}
+
 struct HomeNodeRow: View {
   let node: HomeNode
   let run: RunLine?
+  var runs: RunLines?
+  var searchExpansion: Binding<Bool>? = nil
   var pinned = false
   /// In a list of several computers' rows, the one it is on.
   var computer: String?
   var selected = false
+
+  @Environment(AppModel.self) private var app
+  @Environment(\.splitCanDockColumns) private var regular
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var host: HostModel { node.host }
 
@@ -109,8 +119,71 @@ struct HomeNodeRow: View {
     .homeListRow()
   }
 
-  private var label: some View {
-    HomeFamilyCard(node: node, run: run, pinned: pinned, computer: computer, selected: selected)
+  @ViewBuilder private var label: some View {
+    if let summary = node.session, !node.children.isEmpty, host.swarmSidebarMembers(for: summary).isEmpty {
+      tree(summary)
+    } else {
+      HomeFamilyCard(node: node, run: run, pinned: pinned, computer: computer, selected: selected)
+    }
+  }
+
+  private func tree(_ summary: SessionSummary) -> some View {
+    let children = node.children
+    let expanded = searchExpansion?.wrappedValue ?? app.folds.isOpen(node)
+    let status = HomeCardStatus(node: node, run: run, decides: node.onlyDecides(in: app))
+    let waiting = children.count(where: \.waits)
+    let running = children.count(where: \.running)
+    let childStatus: Text? =
+      if !node.ownWaits && waiting > 0 {
+        Text("\(waiting) sub-sessions need you", tableName: "Yuyu").foregroundStyle(Palette.att)
+      } else if !expanded && !node.needsYou && node.core.hasFailedDescendant {
+        Text("Failed").foregroundStyle(Palette.danger)
+      } else if !node.ownWaits && !node.ownRuns && running > 0 {
+        Text("\(running) sub-sessions running", tableName: "Yuyu").foregroundStyle(Palette.ink)
+      } else {
+        nil
+      }
+    let tag = HomeCardTag(title: Text("\(children.count) sub-sessions"), expanded: expanded) {
+      withAnimation(reduceMotion ? nil : .homeFold) {
+        if let searchExpansion {
+          searchExpansion.wrappedValue = !expanded
+        } else {
+          app.folds.set(node, open: !expanded)
+        }
+      }
+    }
+    let muted = NotificationsModel.shared.states[host.id]?.choices.muted.contains(summary.id) == true
+    let name = Text(verbatim: node.title)
+    let metrics = SessionTreeMetrics.sessionList
+    func isSelected(_ child: HomeChild) -> Bool {
+      guard regular, let id = child.sessionId else { return false }
+      let ref = SessionRef(hostId: host.id, sessionId: id)
+      return app.selection == ref || app.paths[.home]?.first == .session(ref)
+    }
+    return VStack(spacing: 0) {
+      HomeCardLabel(
+        mark: node.cardMark(in: app), title: muted ? Text("\(name) \(Image(icon: .bellOff))") : name,
+        detail: status.line(replacing: childStatus, context: [
+          pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
+          computer.map { Text(verbatim: $0) },
+        ]), end: status.end, unread: expanded ? status.unread : node.core.hasUnread,
+        tag: tag,
+        open: { app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: regular) }
+      )
+      .sessionTreeStub(expanded, metrics: metrics)
+      if expanded {
+        ForEach(Array(children.enumerated()), id: \.element.id) { index, child in
+          HomeChildRow(
+            node: node, child: child, place: SessionTreePlace(children, index), metrics: metrics,
+            run: child.session.flatMap { runs?.line(host, $0) ?? RunLine(summary: $0) },
+            selected: isSelected(child))
+        }
+        if !node.allSubagents.isEmpty {
+          SubagentBadge(host: host, session: summary, subagents: node.allSubagents)
+        }
+      }
+    }
+    .homeCardSurface(selected: selected || (!expanded && children.contains(where: isSelected)), dim: host.isOffline)
   }
 }
 

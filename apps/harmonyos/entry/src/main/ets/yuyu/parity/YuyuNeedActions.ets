@@ -2,16 +2,15 @@ import {
   AnswerNotShown, KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID, permissionTarget, permissionTargetLine,
   permissionAnswerKey, resolveBatchPermissionTarget,
 } from '@yuyu/kit';
-import type { BatchPermissionTarget, TeamDeskState } from '@yuyu/kit';
+import type { BatchPermissionTarget } from '@yuyu/kit';
 import {
-  buildOverviewResolvedEntries, buildPanoramaLiveJobs, buildUnifiedReviewItems, inboxMessageReviewKey, overviewAlreadyAnswered,
+  overviewAlreadyAnswered,
 } from '../../components/OverviewReviewTypes';
 import type { AppStore, OverviewResolutionTarget, VerifiedPermissionBatch } from '../../state/AppStore';
 import type { NeedItem } from '../../state/RequestStore';
 import { securityLock } from '../../state/SecurityLockStore';
 import { overviewStrings } from '../../theme/OverviewStrings';
 import type { AppLanguage } from '../../theme/Strings';
-import { teamHandledRows } from '../YuyuTeamViewText';
 import { batchIdentity } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
@@ -61,7 +60,7 @@ function currentChoice(
   if (rows.length !== 1 || batchIdentity(rows[0]) !== pick.identity) return undefined;
   const item = rows[0];
   const state = store.pendingAsksBySession[target.sessionId];
-  if (state?.failure || overviewAlreadyAnswered(store, item)) return undefined;
+  if (state?.failure || state?.readKey === '' || overviewAlreadyAnswered(store, item)) return undefined;
   const now = choiceTarget(item, allow);
   return now && now.sessionId === target.sessionId && now.requestId === target.requestId &&
     now.optionId === target.optionId ? item : undefined;
@@ -200,50 +199,4 @@ export async function answerChoices(
   } else {
     store.showToast(label, '', undefined, 'check-circle', 3);
   }
-}
-
-export interface NeedDestination {
-  kind: 'session' | 'task' | 'bot' | 'routine' | 'detail' | 'team';
-  hostId: string;
-  id: string;
-}
-
-function sessionDestination(hostId: string, id: string): NeedDestination | undefined {
-  if (!id.startsWith(hostId + '/') || id.length <= hostId.length + 1) return undefined;
-  return { kind: 'session', hostId, id };
-}
-
-export function needDestination(
-  store: AppStore, hostId: string, key: string, kind: 'job' | 'done' | 'message' | 'delivery',
-  lang: AppLanguage, teams: TeamDeskState | null,
-): NeedDestination | undefined {
-  if (kind === 'job') {
-    const jobs = buildPanoramaLiveJobs(store, hostId, lang).filter(job => job.hostId === hostId && job.id === key);
-    if (jobs.length !== 1) return undefined;
-    const job = jobs[0];
-    if (job.kind === 'workflow' && job.taskId) return { kind: 'task', hostId, id: job.taskId };
-    if (job.sessionId) return sessionDestination(hostId, job.sessionId);
-    if (job.kind === 'routine' && job.routineId) return { kind: 'routine', hostId, id: job.routineId };
-    if (job.botId && job.botHostId && store.hasPairedHost(job.botHostId) && store.isHostConnected(job.botHostId) &&
-      store.bots.some(bot => bot.hostId === job.botHostId && bot.id === job.botId)) {
-      return { kind: 'bot', hostId: job.botHostId, id: job.botId };
-    }
-    return undefined;
-  }
-  if (kind === 'done') {
-    const rows = buildOverviewResolvedEntries(store, hostId || null, lang, teamHandledRows(teams, lang))
-      .filter(row => row.hostId === hostId && row.key === key);
-    if (rows.length !== 1) return undefined;
-    const row = rows[0];
-    if (row.teamRow) return { kind: 'team', hostId, id: row.teamRow.teamId };
-    if (row.inboxItem) return { kind: 'detail', hostId, id: inboxMessageReviewKey(hostId, row.inboxItem.id) };
-    if (row.taskId) return { kind: 'task', hostId, id: row.taskId };
-    if (row.sessionId) return sessionDestination(hostId, row.sessionId);
-    return undefined;
-  }
-  const reviewKey = kind === 'message' ? inboxMessageReviewKey(hostId, key) : key;
-  const items = buildUnifiedReviewItems(store, hostId).filter(row => row.hostId === hostId &&
-    row.key === reviewKey && row.kind === (kind === 'message' ? 'message' : 'bot_delivery'));
-  if (items.length !== 1) return undefined;
-  return { kind: 'detail', hostId, id: reviewKey };
 }

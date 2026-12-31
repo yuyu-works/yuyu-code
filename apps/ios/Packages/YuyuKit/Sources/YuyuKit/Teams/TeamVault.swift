@@ -59,8 +59,8 @@ struct TeamVault: Sendable {
     }
   }
 
-  /// A request of this phone to be let into a team. It is kept before it is sent, since the keys are nowhere else, and
-  /// only for as long as somebody may still approve it.
+  /// A request of this phone to be let into a team. Its keys stay here from before it is sent until the phone
+  /// verifies the approval or learns that the request is over.
   struct Request: Codable, Equatable, Sendable {
     /// The one device that digits are compared with. The digits are only good if there never is a second.
     struct Check: Codable, Equatable, Sendable {
@@ -86,6 +86,13 @@ struct TeamVault: Sendable {
     /// Part of the code that another phone of the account scans, and never told to the server. Nil when only digits
     /// will do.
     var scan: TeamSecret?
+    /// Kept with this request so a restart shows why there is no code to scan.
+    var previousDecline: TeamJoining.End?
+    /// A confirmed decline awaiting a successful write of the team's state.
+    var pendingDecline: TeamJoining.End?
+    /// The server reported approval before the phone could verify it. Older requests have no such marker.
+    enum Approval: String, Codable, Sendable { case unsaved, saved }
+    var approval: Approval?
     var body: Data
     var signature: Data
     var model: String?
@@ -180,7 +187,12 @@ struct TeamVault: Sendable {
 
   /// Forgets the keys of all teams on a server, whatever account they belong to.
   func forget(server: String) throws {
-    for account in try store.accounts() where account.hasPrefix("\(server).") { try store.delete(account: account) }
+    // One item can be unavailable while the other teams' keys can already go.
+    var failure: (any Error)?
+    for account in try store.accounts() where account.hasPrefix("\(server).") {
+      do { try store.delete(account: account) } catch { failure = error }
+    }
+    if let failure { throw failure }
   }
 
   func forgetAll() throws {

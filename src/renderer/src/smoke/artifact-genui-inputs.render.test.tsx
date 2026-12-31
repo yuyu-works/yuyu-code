@@ -2,7 +2,7 @@
 // GenUI number_input editing and submit flushing (#11800), and PageSheet contents list switching
 // after in-page links in virtual sandbox mode (#11796).
 
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasPage } from '@shared/canvas-doc'
@@ -790,6 +790,136 @@ describe('GenUiCardView number_input editing', () => {
       forgetHostGenUiDrafts('other')
     } finally {
       useConnectionStore.setState({ agentHost: 'connected' })
+      vi.useRealTimers()
+    }
+  })
+
+  it('syncs split-mounted views of the same card while preserving cursor, IME composition, and debounced saves (#2414)', async () => {
+    vi.useFakeTimers()
+    try {
+      const entry: GenUiEntry = {
+        id: 'genui-split-sync',
+        kind: 'genui',
+        format: 1,
+        after: null,
+        at: 1,
+        title: 'Split form',
+        mode: 'spec',
+        interaction: 'blocking',
+        status: 'waiting',
+        initialState: { title: 'init', notes: 'hello', count: 5 },
+        state: { title: 'init', notes: 'hello', count: 5 },
+        spec: {
+          format: 1,
+          body: [
+            { type: 'text_input', bind: 'title', label: 'Title' },
+            { type: 'text_input', bind: 'notes', label: 'Notes' },
+            { type: 'number_input', bind: 'count', label: 'Replicas', min: 1, max: 50 },
+          ],
+          footer: {
+            actions: [{ type: 'button', actionId: 'apply', label: 'Apply', variant: 'primary' }],
+          },
+        },
+      }
+
+      const saved: unknown[] = []
+      const onSaveA = vi.fn(async (state) => {
+        saved.push(state)
+      })
+      const onSaveB = vi.fn(async (state) => {
+        saved.push(state)
+      })
+
+      const view = render(
+        <div>
+          <div data-testid="pane-a">
+            <GenUiCardView
+              entry={entry}
+              stateKey="s-split:genui-split-sync"
+              callbacks={{ onSaveState: onSaveA }}
+            />
+          </div>
+          <div data-testid="pane-b">
+            <GenUiCardView
+              entry={entry}
+              stateKey="s-split:genui-split-sync"
+              callbacks={{ onSaveState: onSaveB }}
+            />
+          </div>
+        </div>,
+      )
+
+      const paneA = within(view.getByTestId('pane-a'))
+      const paneB = within(view.getByTestId('pane-b'))
+      const titleA = paneA.getByLabelText('Title') as HTMLInputElement
+      const notesA = paneA.getByLabelText('Notes') as HTMLInputElement
+      const titleB = paneB.getByLabelText('Title') as HTMLInputElement
+      const notesB = paneB.getByLabelText('Notes') as HTMLInputElement
+
+      // 1. Pane A edits Title while Pane B is focused inside Notes with caret in the middle:
+      // Pane B's Title syncs immediately, Notes caret is untouched, and both fields merge into one save.
+      act(() => {
+        notesB.focus()
+      })
+      notesB.setSelectionRange(2, 2)
+
+      fireEvent.change(titleA, { target: { value: 'from-a' } })
+      expect(titleB.value).toBe('from-a')
+      expect(notesB.value).toBe('hello')
+      expect(notesB.selectionStart).toBe(2)
+      expect(notesB.selectionEnd).toBe(2)
+
+      fireEvent.change(notesB, { target: { value: 'heXllo' } })
+      expect(notesA.value).toBe('heXllo')
+      expect(titleA.value).toBe('from-a')
+
+      await vi.advanceTimersByTimeAsync(450)
+      expect(saved).toEqual([{ title: 'from-a', notes: 'heXllo', count: 5 }])
+      expect(onSaveA.mock.calls.length + onSaveB.mock.calls.length).toBe(1)
+
+      fireEvent.blur(notesB)
+
+      // 2. IME composition in Pane B Title is not clobbered by Pane A editing Notes, does not
+      // leak uncommitted pinyin to Pane A, and syncs once on compositionEnd.
+      act(() => {
+        titleB.focus()
+      })
+      fireEvent.compositionStart(titleB)
+      fireEvent.change(titleB, { target: { value: 'from-a-nihao' } })
+      expect(titleA.value).toBe('from-a')
+
+      fireEvent.change(notesA, { target: { value: 'from-a-notes' } })
+      expect(notesB.value).toBe('from-a-notes')
+      expect(titleB.value).toBe('from-a-nihao')
+
+      fireEvent.compositionEnd(titleB, { target: { value: 'from-a-你好' } })
+      expect(titleA.value).toBe('from-a-你好')
+
+      await vi.advanceTimersByTimeAsync(450)
+      expect(saved).toEqual([
+        { title: 'from-a', notes: 'heXllo', count: 5 },
+        { title: 'from-a-你好', notes: 'from-a-notes', count: 5 },
+      ])
+
+      // 3. Focusing Pane B Title with caret in the middle without typing protects it from
+      // external edits while focused, then converges cleanly on blur without clobbering Pane A.
+      titleB.setSelectionRange(4, 4)
+      fireEvent.change(titleA, { target: { value: 'updated-by-a' } })
+      expect(titleB.value).toBe('from-a-你好')
+      expect(titleB.selectionStart).toBe(4)
+      expect(titleB.selectionEnd).toBe(4)
+
+      fireEvent.blur(titleB)
+      expect(titleB.value).toBe('updated-by-a')
+      expect(titleA.value).toBe('updated-by-a')
+
+      await vi.advanceTimersByTimeAsync(450)
+      expect(saved).toEqual([
+        { title: 'from-a', notes: 'heXllo', count: 5 },
+        { title: 'from-a-你好', notes: 'from-a-notes', count: 5 },
+        { title: 'updated-by-a', notes: 'from-a-notes', count: 5 },
+      ])
+    } finally {
       vi.useRealTimers()
     }
   })

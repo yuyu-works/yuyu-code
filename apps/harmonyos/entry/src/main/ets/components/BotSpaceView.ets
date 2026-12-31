@@ -6,7 +6,7 @@
 
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { botSpaceTotalFileCount, emptyBotSpaceList, parseMarkdown } from '@yuyu/kit';
+import { botSpaceTotalFileCount, emptyBotSpaceList, MAX_UPLOAD_BYTES, parseMarkdown } from '@yuyu/kit';
 import type {
   BotSpaceList,
   BotView,
@@ -15,7 +15,8 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { friendlyErrorWords } from '../state/ErrorWords';
-import { attachmentName, pickAttachments } from '../state/AttachmentPicker';
+import { attachmentName, pickAttachments, readBytes } from '../state/AttachmentPicker';
+import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -35,8 +36,8 @@ type SpaceFilterKind = 'all' | 'notes' | 'inbox' | 'temp';
 export struct BotSpaceView {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string;
-  @Prop bot: BotView;
+  @Prop @Watch('onTargetChanged') hostId: string;
+  @Prop @Watch('onTargetChanged') bot: BotView;
   @Prop @Watch('onExternalUploadTrigger') uploadTrigger: number = 0;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -58,8 +59,63 @@ export struct BotSpaceView {
   @State previewError: string = '';
   @State previewSourceMode: boolean = false;
 
+  private closed: boolean = false;
+  private activeTargetKey: string = '';
+  private reloadGen: number = 0;
+  private previewGen: number = 0;
+  private uploadGen: number = 0;
+  private cleanGen: number = 0;
+
+  private targetKey(): string {
+    return `${this.hostId}\u0000${this.bot.hostId}\u0000${this.bot.id}`;
+  }
+
+  private isSameTarget(hostId: string, botId: string): boolean {
+    return !this.closed && this.hostId === hostId && this.bot.id === botId;
+  }
+
+  private closePreview(): void {
+    this.previewGen++;
+    this.previewEntry = null;
+    this.previewContent = null;
+    this.previewLoading = false;
+    this.previewError = '';
+    this.previewSourceMode = false;
+  }
+
   aboutToAppear(): void {
+    this.closed = false;
+    this.activeTargetKey = this.targetKey();
     void this.reloadSpace();
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.reloadGen++;
+    this.previewGen++;
+    this.uploadGen++;
+    this.cleanGen++;
+  }
+
+  onTargetChanged(): void {
+    const nextKey = this.targetKey();
+    if (nextKey === this.activeTargetKey) return;
+    this.activeTargetKey = nextKey;
+    this.reloadGen++;
+    this.previewGen++;
+    this.uploadGen++;
+    this.cleanGen++;
+    this.space = emptyBotSpaceList('');
+    this.loading = false;
+    this.loadError = '';
+    this.uploading = false;
+    this.cleaning = false;
+    this.searchQuery = '';
+    this.activeFilter = 'all';
+    this.closePreview();
+    if (!this.closed && (this.bot.hostId.length === 0 || this.bot.hostId === this.hostId)) {
+      void this.reloadSpace();
+    }
   }
 
   onExternalUploadTrigger(): void {
@@ -77,15 +133,23 @@ export struct BotSpaceView {
   }
 
   private async reloadSpace(): Promise<void> {
-    if (!this.hostOnline()) return;
+    if (this.closed || !this.hostOnline()) return;
+    const targetHostId = this.hostId;
+    const targetBotId = this.bot.id;
+    const runGen = ++this.reloadGen;
     this.loading = true;
     this.loadError = '';
     try {
-      this.space = await this.store.botSpaceList(this.hostId, this.bot.id);
+      const next = await this.store.botSpaceList(targetHostId, targetBotId);
+      if (!this.isSameTarget(targetHostId, targetBotId) || this.reloadGen !== runGen) return;
+      this.space = next;
     } catch (error) {
+      if (!this.isSameTarget(targetHostId, targetBotId) || this.reloadGen !== runGen) return;
       this.loadError = friendlyErrorWords(error, this.lang);
     } finally {
-      this.loading = false;
+      if (this.reloadGen === runGen && !this.closed) {
+        this.loading = false;
+      }
     }
   }
 
@@ -95,71 +159,116 @@ export struct BotSpaceView {
   }
 
   private async openPreview(entry: BotWorkspaceEntry): Promise<void> {
-    if (entry.kind === 'folder' || !this.hostOnline()) return;
+    if (this.closed || entry.kind === 'folder' || !this.hostOnline()) return;
+    const targetHostId = this.hostId;
+    const targetBotId = this.bot.id;
+    const runGen = ++this.previewGen;
     this.previewEntry = entry;
     this.previewContent = null;
     this.previewError = '';
     this.previewLoading = true;
     this.previewSourceMode = !this.isMarkdownFile(entry.name);
     try {
-      this.previewContent = await this.store.botWorkspaceRead(this.hostId, this.bot.id, entry.path);
+      const content = await this.store.botWorkspaceRead(targetHostId, targetBotId, entry.path);
+      if (!this.isSameTarget(targetHostId, targetBotId) || this.previewGen !== runGen) return;
+      this.previewContent = content;
     } catch (error) {
+      if (!this.isSameTarget(targetHostId, targetBotId) || this.previewGen !== runGen) return;
       this.previewError = friendlyErrorWords(error, this.lang);
     } finally {
-      this.previewLoading = false;
+      if (this.previewGen === runGen && !this.closed) {
+        this.previewLoading = false;
+      }
     }
   }
 
   private async uploadFile(): Promise<void> {
-    if (!this.hostOnline() || this.uploading) return;
+    if (this.closed || !this.hostOnline() || this.uploading) return;
+    const targetHostId = this.hostId;
+    const targetBotId = this.bot.id;
+    const runGen = ++this.uploadGen;
+    this.uploading = true;
+    let sent = false;
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const uris = await pickAttachments('files', 1, ctx);
-      if (uris.length === 0) return;
+      if (uris.length === 0 || !this.isSameTarget(targetHostId, targetBotId) || this.uploadGen !== runGen) {
+        return;
+      }
       const uri = uris[0];
       const name = attachmentName(uri);
-      this.uploading = true;
-      const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+      const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
       let bytes = new Uint8Array(0);
       try {
-        const stat = fileIo.statSync(file.fd);
-        const cap = Math.min(stat.size, 8 * 1024 * 1024);
-        const buf = new ArrayBuffer(cap);
-        const readLen = fileIo.readSync(file.fd, buf);
-        bytes = new Uint8Array(buf, 0, readLen);
+        const size = (await fileIo.stat(file.fd)).size;
+        if (!this.isSameTarget(targetHostId, targetBotId) || this.uploadGen !== runGen) {
+          return;
+        }
+        if (size === 0) {
+          this.store.showToast(hostFilesCopy(this.lang).hostUploadEmpty, '', undefined, 'alert');
+          return;
+        }
+        if (size > MAX_UPLOAD_BYTES) {
+          this.store.showToast(hostFilesCopy(this.lang).hostUploadLimit, '', undefined, 'alert');
+          return;
+        }
+        bytes = await readBytes(file.fd, size, MAX_UPLOAD_BYTES);
       } finally {
-        fileIo.closeSync(file);
+        await fileIo.close(file);
       }
-      await this.store.botSpaceAdd(this.hostId, this.bot.id, name, bytes);
-      this.store.showToast(botV2Strings(this.lang).uploadedFileToast.replace('{name}', name), '', undefined, 'upload');
-      await this.reloadSpace();
+      if (!this.isSameTarget(targetHostId, targetBotId) || this.uploadGen !== runGen) {
+        return;
+      }
+      sent = true;
+      await this.store.botSpaceAdd(targetHostId, targetBotId, name, bytes);
+      if (!this.closed) {
+        this.store.showToast(botV2Strings(this.lang).uploadedFileToast.replace('{name}', name), '', undefined, 'upload');
+      }
+      if (this.isSameTarget(targetHostId, targetBotId) && this.uploadGen === runGen) {
+        await this.reloadSpace();
+      }
     } catch (error) {
-      this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
+      if (!this.closed && (sent || this.uploadGen === runGen)) {
+        this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
+      }
     } finally {
-      this.uploading = false;
+      if (this.uploadGen === runGen && !this.closed) {
+        this.uploading = false;
+      }
     }
   }
 
   private async cleanTemp(): Promise<void> {
-    if (!this.hostOnline() || this.cleaning) return;
+    if (this.closed || !this.hostOnline() || this.cleaning) return;
+    const targetHostId = this.hostId;
+    const targetBotId = this.bot.id;
+    const runGen = ++this.cleanGen;
     this.cleaning = true;
     try {
-      const removed = await this.store.botWorkspaceClean(this.hostId, this.bot.id, 'tmp');
-      this.store.showToast(
-        formatBotCount(
-          removed,
-          botV2Strings(this.lang).cleanedTempOneToast,
-          botV2Strings(this.lang).cleanedTempToast,
-        ),
-        '',
-        undefined,
-        'trash',
-      );
-      await this.reloadSpace();
+      const removed = await this.store.botWorkspaceClean(targetHostId, targetBotId, 'tmp');
+      if (!this.closed) {
+        this.store.showToast(
+          formatBotCount(
+            removed,
+            botV2Strings(this.lang).cleanedTempOneToast,
+            botV2Strings(this.lang).cleanedTempToast,
+          ),
+          '',
+          undefined,
+          'trash',
+        );
+      }
+      if (this.isSameTarget(targetHostId, targetBotId) && this.cleanGen === runGen) {
+        await this.reloadSpace();
+      }
     } catch (error) {
-      this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
+      if (!this.closed) {
+        this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
+      }
     } finally {
-      this.cleaning = false;
+      if (this.cleanGen === runGen && !this.closed) {
+        this.cleaning = false;
+      }
     }
   }
 
@@ -301,14 +410,17 @@ export struct BotSpaceView {
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink });
-            BackStep({ over: false, covers: false, onBack: (): void => { this.previewEntry = null; } });
+            BackStep({ over: false, covers: false, onBack: (): void => { this.closePreview(); } });
           }
           .width(34)
           .height(34)
           .borderRadius(17)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
-          .onClick((): void => { this.previewEntry = null; });
+          .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
+          .onClick((): void => { this.closePreview(); });
 
           Column({ space: 1 }) {
             Text(this.previewEntry.name)
@@ -382,7 +494,7 @@ export struct BotSpaceView {
                   .textAlign(TextAlign.Center);
               } else if (!this.previewSourceMode) {
                 MarkdownText({
-                  blocks: parseMarkdown(this.previewContent.content),
+                  blocks: parseMarkdown(this.previewContent.content, { allowReplyCards: false }),
                   palette: this.palette,
                   language: this.lang,
                   textSizeIndex: this.store.textSizeIndex,
@@ -473,8 +585,8 @@ export struct BotSpaceView {
                 .placeholderColor(this.palette.faint)
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
-                .height(34)
-                .padding(0)
+                .constraintSize({ minHeight: 38 })
+                .padding({ top: 6, bottom: 6 })
                 .onChange((val: string): void => { this.searchQuery = val; });
               if (this.searchQuery.length > 0) {
                 Stack({ alignContent: Alignment.Center }) {
@@ -482,6 +594,9 @@ export struct BotSpaceView {
                 }
                 .width(24)
                 .height(24)
+                .responseRegion({ x: -12, y: -12, width: 48, height: 48 })
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilityText(botV2Strings(this.lang).close)
                 .onClick((): void => { this.searchQuery = ''; });
               }
             }

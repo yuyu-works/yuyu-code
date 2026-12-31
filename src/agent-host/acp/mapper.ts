@@ -74,6 +74,7 @@ import {
   toolEffects,
   toolEntryId,
   withoutAhead,
+  withoutDuplicateMode,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -863,7 +864,7 @@ export function mapConfig(
       })),
     })
   }
-  return mapped
+  return withoutDuplicateMode(mapped)
 }
 
 /** Whether an ACP command carries skill metadata or matches a discovered skill name. */

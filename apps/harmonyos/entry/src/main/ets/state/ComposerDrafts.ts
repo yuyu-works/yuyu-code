@@ -1,9 +1,11 @@
 // What the composers hold and have not sent, by session: kept in memory while the app runs and
 // saved on the device until it is sent or emptied.
 
+import { attachmentFingerprintOf, pruneHostShareSends, readStepPickExtra, SHARE_DRAFT_PREFIX } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { ProviderProtocol, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
-import type { StepPick, WorkflowPace } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
+import { NEW_SESSION_DRAFT_PREFIX, newSessionDraftKey } from '../../../../../yuyu_kit/src/main/ets/model/NewSessionDraft';
+import type { StepPick } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import type { HeldMessage, SessionSwitchPick } from './DraftTypes';
 import { savedSend, sentMessage } from './PendingSend';
 import type { PendingSend } from './PendingSend';
@@ -15,6 +17,7 @@ export interface DraftWorktree {
   mode: 'local' | 'worktree';
   base: string;
   branch: string;
+  picked?: boolean;
 }
 
 /** What was chosen next to the text: where it goes and how it runs. */
@@ -32,13 +35,13 @@ export interface DraftOptions {
   /** Absent: not chosen. Null: the agent's own account. */
   provider?: SessionProviderView | null;
   worktree?: DraftWorktree;
+  taskWorktree?: DraftWorktree;
   model?: string;
   effort?: string;
   mode?: string;
-  /** Server and sign-in that chose the workflow, pace and step overrides. */
+  /** Server and sign-in that chose the workflow and step overrides. */
   workflowOwner?: string;
   workflowId?: string;
-  pace?: WorkflowPace;
   /** The workflow's steps that run with another agent than it says. */
   pins?: Record<string, StepPick>;
   /** Summarize the thread for the agent the session is switched to. */
@@ -71,9 +74,13 @@ export interface SessionDraft {
   text: string;
   held: HeldMessage[];
   attachments?: AttachmentRecord[];
+  /** Content fingerprints (name, type, SHA-256) for editor-added attachments, keyed by upload ID. */
+  attachmentDigests?: Record<string, string>;
   attachmentHost?: string;
   /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
   sharedFileIds?: string[];
+  /** The inbox entry can be retired before the draft deletion reaches disk. */
+  shareOwner?: string;
   /** Still in the draft, but the host no longer holds these attachments. */
   expiredFileIds?: string[];
   /** Unanswered starts for this inbox item, including destinations the user left. */
@@ -92,13 +99,16 @@ export interface DraftStorage {
   /** The saved draft, or '' without one. Throws if the record cannot be read. */
   read(id: string): string;
   /** Null removes the saved draft. */
-  write(id: string, encoded: string | null): Promise<void>;
+  write(id: string, encoded: string | null, interrupted?: boolean): Promise<void>;
   /** Retire this pairing before allowing its old records to be collected. */
   removePrefix(prefix: string): Promise<void>;
   /** Durable stores must isolate the old records before committing a local removal. */
   forgetPairing?(prefix: string, forget: () => Promise<boolean>): Promise<boolean>;
   /** Retry only the cleanup, without retiring the current pairing. */
   retryCleanup?(failed: (prefix: string) => void): void;
+  watchRemoval?(clear: ((scope: string, shareIds: string[]) => void) | null): void;
+  /** Lists stored draft keys matching a prefix (best-effort; used for share-draft cleanup). */
+  listPrefix?(prefix: string): string[];
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -227,6 +237,16 @@ function savedString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function savedWorktree(value: unknown): DraftWorktree | undefined {
+  if (isObject(value) && (value.mode === 'local' || value.mode === 'worktree') &&
+    typeof value.base === 'string' && typeof value.branch === 'string') {
+    const out: DraftWorktree = { mode: value.mode, base: value.base, branch: value.branch };
+    if (value.picked === true) out.picked = true;
+    return out;
+  }
+  return undefined;
+}
+
 // An option that cannot be read is left out: it must not take the text with it.
 function savedOptions(value: unknown): DraftOptions | undefined {
   if (!isObject(value)) return undefined;
@@ -241,7 +261,6 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     workflowOwner: savedString(value.workflowOwner),
     workflowId: savedString(value.workflowId),
   };
-  if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;
   if (value.automaticAgent === true) options.automaticAgent = true;
   if (value.noProject === true) options.noProject = true;
   if (value.summarize === true) options.summarize = true;
@@ -258,7 +277,14 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     for (const key of Object.keys(value.pins)) {
       const pin = value.pins[key];
       if (isObject(pin) && typeof pin.agentId === 'string') {
-        pins[key] = { agentId: pin.agentId, model: savedString(pin.model) ?? null, effort: savedString(pin.effort) ?? null };
+        const next: StepPick = {
+          agentId: pin.agentId,
+          model: savedString(pin.model) ?? null,
+          effort: savedString(pin.effort) ?? null,
+        };
+        const extra = readStepPickExtra(pin.extra as Object | null | undefined) ?? readStepPickExtra(pin as Object);
+        if (extra !== undefined) next.extra = extra;
+        pins[key] = next;
       }
     }
     options.pins = pins;
@@ -273,26 +299,117 @@ function savedOptions(value: unknown): DraftOptions | undefined {
       protocol: savedString(provider.protocol) as ProviderProtocol | undefined,
     };
   }
-  const worktree = value.worktree;
-  if (isObject(worktree) && (worktree.mode === 'local' || worktree.mode === 'worktree') &&
-    typeof worktree.base === 'string' && typeof worktree.branch === 'string') {
-    options.worktree = { mode: worktree.mode, base: worktree.base, branch: worktree.branch };
-  }
+  const worktree = savedWorktree(value.worktree);
+  if (worktree !== undefined) options.worktree = worktree;
+  const taskWorktree = savedWorktree(value.taskWorktree);
+  if (taskWorktree !== undefined) options.taskWorktree = taskWorktree;
   return options;
 }
 
 // Upload IDs change when returning to a computer. Original files keep their position in the share,
-// while files added in the editor are identified by the computer's own attachment ID.
-export function sharedMessage(text: string, ids: string[], originals: string[]): string {
+// while files added in the editor match by content fingerprint when available, falling back to upload ID.
+export function sharedMessage(
+  text: string,
+  ids: string[],
+  originals: string[],
+  digests?: Record<string, string>,
+): string {
   return JSON.stringify([text.trim(), ids.map((id: string): number | string => {
     const index = originals.indexOf(id);
-    return index >= 0 ? index : id;
+    if (index >= 0) return index;
+    const digest = digests?.[id];
+    return digest && digest.length > 0 ? digest : id;
   })]);
 }
 
+interface VoiceText {
+  owner: string;
+  text: string;
+}
+
+function savedAttachmentDigests(value: unknown, attachments?: AttachmentRecord[]): Record<string, string> | undefined {
+  if (!isObject(value) || !attachments || attachments.length === 0) return undefined;
+  const live = new Set(attachments.map((record: AttachmentRecord): string => record.id));
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    if (typeof entry === 'string' && entry.length > 0 && live.has(key)) {
+      out[key] = entry;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function collectAttachmentDigests(
+  attachments: ReadonlyArray<AttachmentRecord>,
+  primary?: Record<string, string>,
+  fallback?: Record<string, string>,
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const record of attachments) {
+    const fingerprint = attachmentFingerprintOf(record) ?? primary?.[record.id] ?? fallback?.[record.id];
+    if (fingerprint && fingerprint.length > 0) {
+      out[record.id] = fingerprint;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
 interface StoredDraft extends SessionDraft {
+  voiceTexts?: VoiceText[];
   shareUnconfirmed?: boolean;
   shareSend?: PendingSend;
+}
+
+/** A paired computer or a matching account name alone is never proof of ownership. */
+export function draftOwnerOnServer(owner: string | undefined, scope: string): boolean {
+  if (typeof owner !== 'string' || !owner.startsWith(NEW_SESSION_DRAFT_PREFIX)) return false;
+  try {
+    const pair = JSON.parse(owner.slice(NEW_SESSION_DRAFT_PREFIX.length)) as string[];
+    return Array.isArray(pair) && pair.length === 2 && pair[0] === scope && typeof pair[1] === 'string' &&
+      owner === newSessionDraftKey(scope, pair[1]);
+  } catch {
+    return false;
+  }
+}
+
+export function workflowNoteOnServer(id: string, scope: string): boolean {
+  const note = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)workflow\/[^/]+\/(\[.*\])$/.exec(id);
+  return note !== null && draftOwnerOnServer(NEW_SESSION_DRAFT_PREFIX + note[1], scope);
+}
+
+function draftOnServer(key: string, scope: string, shareIds: string[], firstOwner?: string): boolean {
+  const id = key.endsWith('.unreadable') ? key.slice(0, -'.unreadable'.length) : key;
+  if (draftOwnerOnServer(id, scope) || workflowNoteOnServer(id, scope)) return true;
+  if (id.startsWith('new-session:') && shareIds.includes(id.slice('new-session:'.length))) return true;
+  // An unclaimed Bot share keeps its owner in the key, even if its backup is unreadable.
+  const share = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)bot-share\/[^/]+\/(new-session@.*)$/.exec(id);
+  if (share) return draftOwnerOnServer(share[1], scope);
+  // Original and rotated pairing keys. Only the first Bot owner uses the unsuffixed form.
+  const bot = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)bot-chat\/[^/]+\/[^/]+(?:\/(new-session@.*))?$/.exec(id);
+  if (!bot) return false;
+  if (bot[1] && firstOwner !== undefined && firstOwner !== bot[1]) return false;
+  return draftOwnerOnServer(bot[1] ?? firstOwner, scope);
+}
+
+/** Return null only for an exclusively owned draft. Preserve unsent messages and unrelated fields. */
+export function withoutServerDraft(key: string, encoded: string, scope: string,
+  shareIds: string[] = []): string | null {
+  let draft: StoredDraft | undefined;
+  if (key.includes('/bot-chat/') || key.startsWith('new-session:share-') || encoded.includes('"voiceTexts"')) {
+    try { draft = JSON.parse(encoded) as StoredDraft; } catch { /* A scoped backup still has its own key. */ }
+  }
+  if (key.startsWith('new-session:share-') && draftOwnerOnServer(draft?.shareOwner, scope)) return null;
+  if (draftOnServer(key, scope, shareIds, draft?.firstOwner)) return null;
+  if (!draft || !Array.isArray(draft.voiceTexts)) return encoded;
+  const kept = draft.voiceTexts.filter((voice: VoiceText): boolean => !draftOwnerOnServer(voice?.owner, scope));
+  if (kept.length === draft.voiceTexts.length) return encoded;
+  draft.voiceTexts = kept;
+  return JSON.stringify(draft);
 }
 
 function savedShareSends(draft: StoredDraft): SharedSessionSend[] | undefined {
@@ -328,6 +445,9 @@ export function decodeDraft(encoded: string): SessionDraft {
 
 function decodeStoredDraft(value: StoredDraft): SessionDraft {
   if (!isObject(value) || typeof value.text !== 'string' || !Array.isArray(value.held) ||
+    (value.voiceTexts !== undefined && (!Array.isArray(value.voiceTexts) ||
+      value.voiceTexts.some((entry: VoiceText): boolean => !isObject(entry) ||
+        !savedString(entry.owner) || typeof entry.text !== 'string'))) ||
     !validRecords(value.attachments) ||
     (value.otherDrafts !== undefined && (!Array.isArray(value.otherDrafts) ||
       value.otherDrafts.some((other: SessionDraft): boolean => !isObject(other) ||
@@ -351,6 +471,7 @@ function decodeStoredDraft(value: StoredDraft): SessionDraft {
   const saved = (message: HeldMessage): HeldMessage => withSessionChanges(message, {
     refs: message.refs === undefined ? undefined : savedRefs(message.refs), send: savedSend(message.send) });
   return withSessionChanges(value as StoredDraft, {
+    attachmentDigests: savedAttachmentDigests(value.attachmentDigests, value.attachments),
     refs: savedRefs(value.refs),
     options: savedOptions(value.options),
     otherDrafts: value.otherDrafts?.map((other: SessionDraft): SessionDraft => decodeStoredDraft(other)),
@@ -397,10 +518,12 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
   // Choices made before the first read succeeded cannot authorize a different login
   // or a broader permission mode for the recovered message.
   const restoreAccount = !boxIsEmpty(saved) && !!saved.options?.hostId && !!saved.options.agentId;
+  const mergedAttachments = files.concat(original.filter((file: AttachmentRecord): boolean =>
+    !files.some((item: AttachmentRecord): boolean => item.id === file.id)));
   return withSessionChanges(saved, {
     text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
-    attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
-      !files.some((item: AttachmentRecord): boolean => item.id === file.id))),
+    attachments: mergedAttachments,
+    attachmentDigests: collectAttachmentDigests(mergedAttachments, edits.attachmentDigests, saved.attachmentDigests),
     attachmentHost: files.length ? edits.attachmentHost ?? saved.attachmentHost : saved.attachmentHost ?? edits.attachmentHost,
     refs: withRefs(edits.refs ?? [], saved.refs ?? []),
     held: saved.held.concat(edits.held),
@@ -430,6 +553,15 @@ export class ComposerDrafts {
   private readonly problem: (id: string, problem: DraftProblem) => void;
   private readonly delay: number;
   private readonly drafts: Map<string, SessionDraft> = new Map();
+  // Sessions and shares can have keys without an account. Only a draft with interrupted
+  // dictation needs separate text for each owner. Keep the same storage and pairing generation.
+  private readonly voices = new Map<string, Map<string, string>>();
+  private readonly voiceWrites = new Map<string, Promise<boolean>>();
+  // Only editors that started a recording need a stamp. Changing back to the same
+  // text must not make a suspended recording current again.
+  private readonly recordedEdits = new Map<string, number>();
+  private nextEdit: number = 0;
+  private voiceOwner: string = '';
   private readonly unread: Set<string> = new Set();
   private readonly automaticHosts: Set<string> = new Set();
   private readonly dirty: Set<string> = new Set();
@@ -459,6 +591,13 @@ export class ComposerDrafts {
     } catch {
       this.moveInvalid(id, encoded);
       return undefined;
+    }
+    const texts = (draft as StoredDraft).voiceTexts;
+    if (texts !== undefined) {
+      const owners = new Map<string, string>();
+      for (const entry of texts) owners.set(entry.owner, entry.text);
+      this.voices.set(id, owners);
+      draft = withSessionChanges<StoredDraft>(draft, { text: owners.get(this.voiceOwner) ?? '', voiceTexts: undefined });
     }
     draft = withUnanswered(id, draft);
     const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
@@ -509,6 +648,68 @@ export class ComposerDrafts {
   }
 
   isUnread(id: string): boolean { return this.unread.has(id); }
+
+  /** Rebind an open session before the next account can see the previous owner's dictation. */
+  selectVoiceOwner(owner: string): string | null {
+    if (owner === this.voiceOwner) return null;
+    let open: string | null = null;
+    this.voices.forEach((texts: Map<string, string>, id: string): void => {
+      const draft = this.drafts.get(id);
+      if (!draft) return;
+      this.rememberText(texts, draft.text);
+      this.drafts.set(id, withSessionChanges(draft, { text: texts.get(owner) ?? '' }));
+      if (id === this.openId) open = id;
+    });
+    this.voiceOwner = owner;
+    return open;
+  }
+
+  private rememberText(texts: Map<string, string>, text: string): void {
+    if (!this.voiceOwner) return;
+    if (text) texts.set(this.voiceOwner, text);
+    else texts.delete(this.voiceOwner);
+  }
+
+  voiceRevision(id: string): number {
+    const existing = this.recordedEdits.get(id);
+    if (existing !== undefined) return existing;
+    const revision = ++this.nextEdit;
+    this.recordedEdits.set(id, revision);
+    return revision;
+  }
+
+  private noteEdit(id: string, before: SessionDraft, next: SessionDraft): void {
+    if (before.text !== next.text || before.pending !== next.pending) this.recordedEdits.delete(id);
+  }
+
+  /** Never look up an editor by the new account. New sessions and Bot messages already have owner keys. */
+  async keepVoice(owner: string, id: string, before: string, text: string): Promise<boolean> {
+    const draft = this.drafts.get(id);
+    if (!draft || !owner || !id || this.removing(id) || this.unread.has(id) || this.moves.has(id) ||
+      draft.pending !== undefined) return false;
+    const bot = id.includes('/bot-chat/');
+    if (bot && draft.firstOwner !== owner && !id.endsWith('/' + owner)) return false;
+    const separate = !bot && owner !== id;
+    const share = id.startsWith('new-session:') && draft.sharedFileIds !== undefined;
+    if (separate && (this.voiceOwner !== owner || (!share && this.openId !== id))) return false;
+    // Two matching interruptions can be delivered in the same account change. The
+    // original write owns any failure notice, and must not be repeated.
+    if (draft.text === text && this.voiceWrites.has(id)) return true;
+    if (draft.text !== before) return false;
+    const texts = this.voices.get(id) ?? new Map<string, string>();
+    if (separate) this.voices.set(id, texts);
+    const edited = withSessionChanges(draft, { text });
+    this.drafts.set(id, edited);
+    const writing = this.save(id, true);
+    this.voiceWrites.set(id, writing);
+    const saved = await writing;
+    if (this.voiceWrites.get(id) === writing) this.voiceWrites.delete(id);
+    if (saved) return true;
+    // A delayed failure must not roll back newer edits or publish text into the new account.
+    if (this.drafts.get(id) === edited) this.drafts.set(id, draft);
+    if (separate && texts.get(owner) === text) texts.set(owner, before);
+    return false;
+  }
 
   /** Keep the old chat key for its owner. A second account can have its own draft on the same host. */
   firstDraftKey(id: string, owner: string): string {
@@ -572,7 +773,7 @@ export class ComposerDrafts {
 
   replace(id: string, draft: SessionDraft): void {
     if (this.removing(id)) return;
-    this.load(id);
+    this.noteEdit(id, this.load(id), draft);
     this.drafts.set(id, draft);
   }
 
@@ -638,7 +839,7 @@ export class ComposerDrafts {
   }
 
   /** Edit the original draft even after its page closes. Return true only for a visible text change. */
-  keepVoice(id: string, before: string, text: string, host?: string, caret: number = -1): boolean {
+  keepDraftVoice(id: string, before: string, text: string, host?: string, caret: number = -1): boolean {
     const draft = this.drafts.get(id);
     if (!draft || this.removing(id) || this.moves.has(id)) return false;
     // New-session drafts share a key across computers. A host switch can park the original
@@ -654,6 +855,10 @@ export class ComposerDrafts {
       return false;
     }
     if (draft.text !== before) return false;
+    // A regular session can share a key across accounts. Scope interrupted text
+    // before a foreground profile check has a chance to change its owner.
+    if (this.voiceOwner && id !== this.voiceOwner && !id.includes('/bot-chat/') && !draft.pending &&
+      !this.voices.has(id)) this.voices.set(id, new Map<string, string>());
     if (draft.pending) {
       const delivery = firstBotDelivery(id, draft);
       if (!delivery || !draft.pending.unsure) return false;
@@ -700,7 +905,13 @@ export class ComposerDrafts {
 
   change(id: string, changes: Partial<SessionDraft>): SessionDraft {
     if (this.removing(id)) return this.load(id);
-    let next = withSessionChanges(this.load(id), changes);
+    const previous = this.load(id);
+    let next = withSessionChanges(previous, changes);
+    if (changes.attachments !== undefined && changes.attachmentDigests === undefined) {
+      next = withSessionChanges(next, {
+        attachmentDigests: collectAttachmentDigests(changes.attachments, previous.attachmentDigests),
+      });
+    }
     if (next.pending && next.text.length === 0 && isFirstBotSend(id, next.pending)) {
       // The request still needs confirmation, but even an identical retyped message is a new draft.
       const pending = withSessionChanges(next.pending, { firstFollowUp: null });
@@ -708,6 +919,7 @@ export class ComposerDrafts {
     } else if (next.pending && boxIsEmpty(next)) {
       next = withSessionChanges(next, { pending: undefined });
     }
+    this.noteEdit(id, previous, next);
     this.drafts.set(id, next);
     if (this.unread.has(id) && Object.keys(changes).every((key: string): boolean => key === 'options')) return next;
     this.automaticHosts.delete(id);
@@ -755,13 +967,37 @@ export class ComposerDrafts {
   }
 
   private clear(id: string): void {
+    this.recordedEdits.delete(id);
     this.cancelTimer(id);
+    this.voices.delete(id);
     this.dirty.delete(id);
     this.unread.delete(id);
     this.automaticHosts.delete(id);
     this.moves.delete(id);
     if (this.openId === id) this.openId = null;
     this.drafts.set(id, { text: '', held: [] });
+  }
+
+  /** Retire cached editors and delayed saves before the storage queue purges a removed server. */
+  forgetCompany(scope: string, release: (id: string) => void, shareIds: string[] = []): void {
+    if (!/^inst_[0-9a-f]{24}$/.test(scope)) return;
+    this.drafts.forEach((draft: SessionDraft, id: string): void => {
+      if (draftOnServer(id, scope, shareIds, draft.firstOwner) ||
+        (id.startsWith('new-session:share-') && draftOwnerOnServer(draft.shareOwner, scope))) {
+        release(id);
+        this.clear(id);
+        this.deleting.delete(id);
+        return;
+      }
+      const texts = this.voices.get(id);
+      if (!texts) return;
+      for (const owner of texts.keys()) {
+        if (draftOwnerOnServer(owner, scope)) texts.delete(owner);
+      }
+      if (draftOwnerOnServer(this.voiceOwner, scope)) {
+        this.drafts.set(id, withSessionChanges(draft, { text: '' }));
+      }
+    });
   }
 
   /** The owner is gone or the user confirmed removal. Never restore the draft on this path. */
@@ -792,6 +1028,52 @@ export class ComposerDrafts {
     return true;
   }
 
+  /** Removes shareSends entries targeting a forgotten host across all share drafts, preserving other hosts. */
+  async forgetHostShareSends(hostId: string, current?: () => boolean): Promise<void> {
+    if (!hostId) return;
+    const keys = new Set<string>();
+    for (const key of this.drafts.keys()) {
+      if (key.startsWith(SHARE_DRAFT_PREFIX) && !key.endsWith('.unreadable')) keys.add(key);
+    }
+    try {
+      for (const key of this.storage.listPrefix?.(SHARE_DRAFT_PREFIX) ?? []) {
+        if (key.startsWith(SHARE_DRAFT_PREFIX) && !key.endsWith('.unreadable')) keys.add(key);
+      }
+    } catch {
+      // Storage listing failure must not abort host removal.
+    }
+    for (const key of keys) {
+      if (current && !current()) return;
+      if (this.removing(key) || this.moves.has(key)) continue;
+      try {
+        let draft: SessionDraft | undefined;
+        const loaded = this.drafts.has(key);
+        if (loaded) {
+          if (this.unread.has(key) && !this.retryRead(key)) continue;
+          draft = this.drafts.get(key);
+        } else {
+          const encoded = this.storage.read(key);
+          if (!encoded) continue;
+          draft = decodeDraft(encoded);
+        }
+        if (!draft || !draft.shareSends || draft.shareSends.length === 0) continue;
+        const nextSends = pruneHostShareSends(draft.shareSends, hostId);
+        if (nextSends.length === draft.shareSends.length) continue;
+        const next = withSessionChanges(draft, { shareSends: nextSends.length > 0 ? nextSends : undefined });
+        if (this.drafts.has(key)) {
+          this.drafts.set(key, next);
+          await this.save(key);
+        } else {
+          if (current && !current()) return;
+          const keep = draftHasContent(next) || isFirstBotSend(key, next.pending);
+          await this.storage.write(key, keep ? JSON.stringify(next) : null);
+        }
+      } catch {
+        // Failure on one share draft must not stop others or fail host removal.
+      }
+    }
+  }
+
   async discardPrefix(prefix: string): Promise<void> {
     this.clearPrefix(prefix);
     try {
@@ -801,7 +1083,14 @@ export class ComposerDrafts {
     }
   }
 
-  async save(id: string): Promise<boolean> {
+  async save(id: string, interrupted: boolean = false): Promise<boolean> {
+    // Closing the old editor can request another flush before keepVoice has rolled back.
+    // Never take a second snapshot of its tentative text.
+    const voice = this.voiceWrites.get(id);
+    if (voice) {
+      await voice;
+      if (!this.dirty.has(id) && !this.timers.has(id)) return true;
+    }
     this.cancelTimer(id);
     if (this.removing(id)) return false;
     this.dirty.add(id);
@@ -810,8 +1099,18 @@ export class ComposerDrafts {
       const move = this.moves.get(id);
       if (move !== undefined && (!await move || this.removing(id))) return false;
       const draft = this.load(id);
-      const keep = draftHasContent(draft) || isFirstBotSend(id, draft.pending);
-      await this.storage.write(id, keep ? JSON.stringify(draft) : null);
+      const texts = this.voices.get(id);
+      let stored: StoredDraft = draft;
+      if (texts) {
+        this.rememberText(texts, draft.text);
+        const voiceTexts: VoiceText[] = [];
+        texts.forEach((text: string, owner: string): void => { voiceTexts.push({ owner, text }); });
+        stored = withSessionChanges<StoredDraft>(draft, { text: '', voiceTexts });
+      }
+      const keep = draftHasContent(draft) || isFirstBotSend(id, draft.pending) || (texts?.size ?? 0) > 0;
+      const encoded = keep ? JSON.stringify(stored) : null;
+      if (interrupted) await this.storage.write(id, encoded, true);
+      else await this.storage.write(id, encoded);
       if (this.drafts.get(id) === draft) this.dirty.delete(id);
       return true;
     } catch {

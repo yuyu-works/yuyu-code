@@ -6217,6 +6217,9 @@ describe('DesktopLocalSyncAdapter settings whose parts have a key of their own',
     await take({ 'idleSessions.compact': true })
     expect(settings.get().idleSessions).toMatchObject({ outOfView: 15, compact: true })
     expect(unset().sort()).toEqual([
+      'idleSessions.compactLeadMinutes',
+      'idleSessions.compactMinPercent',
+      'idleSessions.compactShortCache',
       'idleSessions.inView',
       'idleSessions.limit',
       'idleSessions.release',
@@ -7565,6 +7568,9 @@ describe('DesktopLocalSyncAdapter restoreBackupState outcome propagation and ret
     expect((await managerB.sync()).status).toBe('ok')
     expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
     expect(memoriesB.get('global:retry')?.body).toBe('retry-v1')
+    // Local write guards must not become part of the next portable snapshot.
+    expect(memoriesB.get('global:ok')).toEqual(memOkV1)
+    expect(memoriesB.get('global:retry')).toEqual(memRetryV1)
 
     // Device A updates both memories to v2; Device B pulls and creates a v1 pre-sync backup.
     memoriesA.set('global:ok', structuredClone(memOkV2))

@@ -2,14 +2,15 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  archivedRoot, currentWorkflowStep, workflowLocaleName, workflowNoteSession, workflowSourceId, workflowStepDisplayName,
-  DockPlace, effectiveSessionPinScope,
+  archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, workflowLocaleName,
+  workflowNoteSession, workflowSourceId, workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
   RoundView,
   SessionSummary,
   StepPick,
   TaskDeliverable,
+  TaskExtendLimit,
   TaskKeptWorktree,
   TaskNeedSummary,
   TaskStepSummary,
@@ -70,6 +71,7 @@ import {
 } from '../yuyu/YuyuWorkflowSource';
 import type { WorkflowLack, WorkflowSource, WorkflowSourceAnswer } from '../yuyu/YuyuWorkflowSource';
 import { workflowPlace, workflowRingStates, workflowTabSpoken, workflowTabText } from '../yuyu/YuyuWorkflowWords';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 type TaskViewTab = 'flowchart' | 'timeline';
 
@@ -127,6 +129,7 @@ export struct TaskScreen {
   @State mending: boolean = false;
   @State actionBusy: boolean = false;
   @State draftRevision: number = 0;
+  private noteTouched: boolean = false;
   @State dockNeed: string = '';
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State showDocsSheet: boolean = false;
@@ -172,6 +175,11 @@ export struct TaskScreen {
 
   aboutToDisappear(): void {
     clearInterval(this.clock);
+    // A split-view overview can stay mounted behind this task while typing.
+    if (this.noteTouched) {
+      this.noteTouched = false;
+      this.store.workflowNoteRevision++;
+    }
     this.asking = '';
     if (this.lostTold) this.onLost(false);
     if (this.watched.length > 0) this.store.unwatchPanelGit(this.hostId, this.watched);
@@ -560,6 +568,7 @@ export struct TaskScreen {
   private editDraft(text: string): void {
     if (text === this.note().text()) return;
     this.note().write(text);
+    this.noteTouched = true;
     this.draftRevision++;
   }
 
@@ -749,6 +758,7 @@ export struct TaskScreen {
       }
       .id(TITLE)
       .layoutWeight(1)
+      .clip(true)
       .justifyContent(FlexAlign.Center);
       if (this.summary() !== undefined) {
         Column() {
@@ -776,7 +786,7 @@ export struct TaskScreen {
         WorkflowRing({
           states: this.ringStates(), ended: this.endedEarly(), box: 16, palette: this.palette,
           reduceMotion: this.store.reduceMotion,
-        });
+        }).flexShrink(0);
         Text(this.taskTitle())
           .fontSize(scaledFont(16, this.store.textSizeIndex))
           .maxFontScale(1.2)
@@ -785,8 +795,9 @@ export struct TaskScreen {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1);
-        YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
+        YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 }).flexShrink(0);
       }
+      .constraintSize({ maxWidth: '100%' })
       .justifyContent(FlexAlign.Center);
       Text(this.taskSubtitle())
         .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -794,7 +805,8 @@ export struct TaskScreen {
         .fontColor(this.palette.ink3)
         .fontFeature("'tnum' 1")
         .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis });
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: '100%' });
     }
     .constraintSize({ maxWidth: '100%', minHeight: BarSize.button })
     .justifyContent(FlexAlign.Center)
@@ -981,6 +993,12 @@ export struct TaskScreen {
     .onScrollStart((): void => { this.getUIContext().getFocusController().clearFocus(); });
   }
 
+  private stepNoteKeyFor(need: string): string {
+    const scope = this.store.overviewResolutionScope(this.hostId);
+    if (scope.length === 0 || need.length === 0) return '';
+    return stepNoteKey(this.hostId, scope, this.taskId, this.summary()?.createdAt, need);
+  }
+
   /** Over the page: what waits for the user, or a line to the step at work. */
   @Builder
   private Bottom() {
@@ -996,7 +1014,20 @@ export struct TaskScreen {
             palette: this.palette,
             lang: this.lang,
             isDark: this.isDark,
+            notesRevision: this.store.workflowNoteRevision,
             arrival: this.dockPlace.entry,
+            readDraft: (need: string): string => {
+              const key = this.stepNoteKeyFor(need);
+              return key.length > 0 ? (this.store.inboxNotes.get(key)?.text ?? '') : '';
+            },
+            onDraftChange: (need: string, text: string): void => {
+              saveStepNote(this.store.inboxNotes, this.stepNoteKeyFor(need), text);
+            },
+            onNoteGoes: (need: string, text: string): (() => void) => {
+              const key = this.stepNoteKeyFor(need);
+              return (): void => stepNoteSent(this.store.inboxNotes, key, text);
+            },
+            agentNameOf: (id: string): string => this.store.agentDisplayName(this.hostId, id),
             onReview: (roundId: string, approve: boolean, note?: string): Promise<boolean> => {
               return this.runAction(async (): Promise<void> => {
                 await this.store.reviewTaskRound(this.hostId, this.taskId, roundId, approve, note);
@@ -1007,9 +1038,14 @@ export struct TaskScreen {
                 await this.store.answerTaskStep(this.hostId, this.taskId, roundId, outcome, note);
               });
             },
-            onRetryStep: (stepId: string, note?: string): void => {
-              void this.runAction(async (): Promise<void> => {
+            onRetryStep: (stepId: string, note?: string): Promise<boolean> => {
+              return this.runAction(async (): Promise<void> => {
                 await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note);
+              });
+            },
+            onExtend: (by: TaskExtendLimit, note?: string): Promise<boolean> => {
+              return this.runAction(async (): Promise<void> => {
+                await this.store.extendTaskLimit(this.hostId, this.taskId, by, note);
               });
             },
             onPickAgent: (stepId: string): void => this.pickAgent(stepId),
@@ -1114,12 +1150,18 @@ export struct TaskScreen {
           onConfirm: (pick: StepPick | null, pinForEveryTask: boolean): void => {
             const targetStep = this.pickingStep;
             const wfId = this.summary()?.workflowId ?? '';
+            const ownTaskPin = targetStep !== undefined ? this.pickFor(targetStep.id) : undefined;
+            const wfPin = targetStep !== undefined && wfId.length > 0
+              ? this.store.workflowFor(this.hostId, wfId)?.pins[targetStep.id]
+              : undefined;
             this.pickingStep = undefined;
             if (targetStep === undefined) return;
+            const taskPick = phoneStepPick(pick, ownTaskPin, wfPin);
+            const workflowPick = pinForEveryTask && wfId.length > 0 ? phoneStepPick(pick, wfPin) : null;
             void this.runAction(async (): Promise<void> => {
-              await this.store.pinTaskStep(this.hostId, this.taskId, targetStep.id, pick);
+              await this.store.pinTaskStep(this.hostId, this.taskId, targetStep.id, taskPick);
               if (pinForEveryTask && wfId.length > 0) {
-                await this.store.pinWorkflowStep(this.hostId, wfId, targetStep.id, pick);
+                await this.store.pinWorkflowStep(this.hostId, wfId, targetStep.id, workflowPick);
               }
             });
           },
@@ -1277,7 +1319,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)
@@ -1286,7 +1330,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).save).fontSize(14).fontWeight(600).fontColor(this.palette.onFill);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.control)
@@ -1328,7 +1374,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)

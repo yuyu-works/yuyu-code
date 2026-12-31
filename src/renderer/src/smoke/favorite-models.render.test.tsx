@@ -9,7 +9,6 @@ import type { HostRequest } from '@renderer/lib/host'
 import type { HostInfo } from '@shared/remote/host-admin'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AGY_AUTO_COMPACT_SINCE } from '@shared/auto-compact'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { FavoriteModelsGroup } from '@renderer/features/settings/favorite-models'
 import * as sortable from '@renderer/features/sidebar/sortable-list'
@@ -212,11 +211,10 @@ describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () =>
 
     expect(request).not.toHaveBeenCalledWith('agents.autoCompact', expect.anything())
     expect(
-      screen.getAllByText((text) =>
-        text.includes(`${PRODUCT_NAME} sends /compact while a session is idle`),
+      screen.getAllByText(
+        /Automatically send \/compact after a turn once context reaches this share \(default 85%\)/i,
       ).length,
     ).toBeGreaterThan(0)
-    expect(screen.getAllByText(/separate from agy’s own compaction/i).length).toBeGreaterThan(0)
 
     const trigger = screen.getByRole('combobox', { name: 'Auto-compact: All models' })
     expect(trigger.textContent).toContain('85%')

@@ -2,6 +2,7 @@
 
 import { create } from 'zustand'
 import {
+  allowsPagePublishing,
   OFFICIAL_INSTANCE_ID,
   type EffectiveInstancePolicy,
   type FailedSignIn,
@@ -55,6 +56,11 @@ export const useInstancesStore = create<InstancesStore>()(() => ({
 let initialized = false
 
 export function applyInstancesSnapshot(snapshot: InstancesSnapshot): void {
+  // Both direct removal and removal with a choice of task copies publish this snapshot.
+  const before = useInstancesStore.getState().snapshot?.pendingServerCleanups ?? 0
+  if ((snapshot.pendingServerCleanups ?? 0) > before) {
+    showFailure('teamInstances.info.cleanupPending')
+  }
   useInstancesStore.setState((prev) => ({
     snapshot,
     loaded: true,
@@ -230,14 +236,18 @@ export async function signOutInstance(instanceId: string): Promise<void> {
   }
 }
 
-export async function removeSavedInstance(instanceId: string): Promise<boolean> {
+export async function removeSavedInstance(
+  instanceId: string,
+  myAccountId: string | null,
+): Promise<boolean> {
   const api = window.kettu?.instances
   if (!api) return false
   clearFailure()
   try {
-    const res = await api.removeInstance(instanceId)
+    const res = await api.removeInstance(instanceId, myAccountId)
     applyInstancesSnapshot(res.snapshot)
-    if (!res.ok) showFailure('teamInstances.info.removeFailed')
+    if (res.code === 'account-changed') showFailure('teamInstances.info.removeAccountChanged')
+    else if (!res.ok) showFailure('teamInstances.info.removeFailed')
     return res.ok
   } catch (error) {
     console.warn('Could not remove server', error)
@@ -271,4 +281,8 @@ export function useEffectiveInstancePolicy(): EffectiveInstancePolicy {
 
 export function useIsPrivateInstance(): boolean {
   return useInstancesStore((s) => !(s.snapshot?.effectivePolicy.allowPublicEgress ?? true))
+}
+
+export function usePagePublishing(): boolean {
+  return useInstancesStore((s) => allowsPagePublishing(s.snapshot))
 }

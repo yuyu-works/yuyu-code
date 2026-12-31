@@ -6,6 +6,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import java.util.concurrent.ConcurrentLinkedQueue
+import com.anzhiyu.yuyucode.kit.client.refreshLimits
+import com.anzhiyu.yuyucode.kit.client.syncUsage
+import com.anzhiyu.yuyucode.kit.model.listedAgents
+import com.anzhiyu.yuyucode.kit.model.needsPlanLogin
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -96,6 +103,9 @@ internal interface UsageHostApi {
 
 internal class HostClientUsageApi(
     private val client: HostClient,
+    private val model: String? = null,
+    private val project: String? = null,
+    private val window: DayRange? = null,
 ) : UsageHostApi {
     override suspend fun usageSummary(
         dayStarts: List<Double>,
@@ -103,13 +113,18 @@ internal class HostClientUsageApi(
         to: Double,
         scope: UsageScope,
         clock: ClockRequest?,
-    ): UsageSummary = client.usageSummary(
-        dayStarts = dayStarts,
-        from = from,
-        to = to,
-        scope = scope,
-        clock = clock,
-    )
+    ): UsageSummary {
+        if (window == null) return client.usageSummary(dayStarts, from, to, scope, clock, model, project)
+        // Keep the original day/hour indices when the quota begins partway through a period.
+        val start = max(from, window.from)
+        val end = min(to, window.to)
+        if (start >= end) return UsageSummary()
+        val first = (dayStarts.indexOfLast { it <= start }).coerceAtLeast(0)
+        val clipped = listOf(start) + dayStarts.filter { it > start && it < end } + end
+        val result = client.usageSummary(clipped, start, end, scope,
+            clock?.copy(from = start, to = end), model, project)
+        return result.copy(days = result.days.map { it.copy(day = it.day + first) })
+    }
 
     override suspend fun usageTotal(from: Double, to: Double): UsageTotal =
         client.usageTotal(from = from, to = to)
@@ -123,10 +138,10 @@ internal data class UsageHostTarget(
     val api: UsageHostApi,
 )
 
-internal fun HostModel.toUsageHostTarget(): UsageHostTarget = UsageHostTarget(
+internal fun HostModel.toUsageHostTarget(model: String? = null, project: String? = null, window: DayRange? = null): UsageHostTarget = UsageHostTarget(
     id = id,
     isOnline = isOnline,
-    api = HostClientUsageApi(client),
+    api = HostClientUsageApi(client, model, project, window),
 )
 
 /** Logical query identity for a committed [UsagePageSnapshot]. */
@@ -249,9 +264,18 @@ internal class UsageSessionCacheStore(
             .minOrNull()
     }
 
-    fun matchingPage(hostId: String, query: UsageLoadKey): SavedHostUsage? = synchronized(lock) {
-        byHostScopeRange[UsageCacheKey(hostId, query.scope, query.range)]
-            ?.takeIf { it.page.todayMs == query.todayMs }
+    fun matchingPage(
+        hostId: String,
+        query: UsageLoadKey,
+        offlineCalendar: UsageCalendar? = null,
+    ): SavedHostUsage? = synchronized(lock) {
+        byHostScopeRange[UsageCacheKey(hostId, query.scope, query.range)]?.takeIf { saved ->
+            // Fixed dates keep their own model and project breakdowns across midnight.
+            if (offlineCalendar != null && query.range is UsageRange.Custom) {
+                saved.page.calendar.zoneId == offlineCalendar.zoneId &&
+                    saved.page.range == offlineCalendar.range(query.range, query.todayMs, null)
+            } else saved.page.todayMs == query.todayMs
+        }
     }
 
     /**
@@ -426,11 +450,13 @@ internal class UsagePageCoordinator(
         generation++
         val next = Batch(key, online, key.range.takeIf { fallback }, agent)
         batch = next
+        val offlineCalendar = calendar.takeIf { online.isEmpty() && key.range is UsageRange.Custom }
         for (host in hosts) {
             val id = host.id
-            val exact = cache.matchingPage(id, key)
+            val exact = cache.matchingPage(id, key, offlineCalendar)
             val page = exact?.page ?: if (!host.isOnline) {
                 cache.offlinePageForMixedHost(id, key.range, usageScope, if (fallback) anchor ?: todayMs else todayMs)
+                    ?.takeIf { offlineCalendar == null || it.calendar.zoneId == offlineCalendar.zoneId }
             } else null
             if (page != null) {
                 next.pages[id] = page
@@ -472,6 +498,25 @@ internal class UsagePageCoordinator(
                 else -> Unit
             }
         }
+    }
+
+    suspend fun refreshUsage(hosts: List<HostModel>, pinned: String?, visible: Set<Pair<String, String>>) {
+        coroutineScope {
+            hosts.map { host -> async {
+                syncNow(host.id) { runSuspendCatching { host.client.syncUsage() } }
+            } }.awaitAll()
+        }
+        val jobs = hosts.flatMap { host ->
+            host.state.value.agents.listedAgents().filter { agent ->
+                (pinned == null || pinned == agent.id) && (agent.limits.isNotEmpty() ||
+                    agent.account?.kind == "account" || (subscriptionPlansEnabled &&
+                    (agent.subscription != null || agent.limitsError != null || agent.needsPlanLogin)))
+            }.map { host to it.id }
+        }
+        refreshVisibleFirst(jobs, { (host, id) -> (host.id to id) in visible }) { (host, id) ->
+            runSuspendCatching { host.client.refreshLimits(id) }
+        }
+        coroutineScope { hosts.map { host -> async { runSuspendCatching { host.refreshAll() } } }.awaitAll() }
     }
 
     /** A sync can broadcast usage.changed before the reply. Both signals need one read. */
@@ -845,5 +890,21 @@ internal class UsagePageCoordinator(
             page = finalPage,
             error = lastErr,
         )
+    }
+}
+
+// Bound the whole refresh, including pages spanning several computers.
+internal suspend fun <T : Any> refreshVisibleFirst(
+    jobs: List<T>, visible: (T) -> Boolean, read: suspend (T) -> Unit,
+) = coroutineScope {
+    val (first, rest) = jobs.partition(visible)
+    val queue = ConcurrentLinkedQueue(first + rest)
+    repeat(minOf(8, jobs.size)) {
+        launch {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                read(queue.poll() ?: break)
+            }
+        }
     }
 }

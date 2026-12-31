@@ -255,6 +255,26 @@ function createHarness(
 }
 
 describe('SessionManager decision waiting & queue settlement', () => {
+  it('checks the displayed revision and answer before changing a decision', async () => {
+    const { sessions } = createHarness({ decisionUndoGraceMs: 5000 })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    const { entryId } = sessions.decisionCreated(id, sampleDecisionRequest())!
+    const next = sampleDecisionRequest(false, 'Updated header')
+    next.options[1]!.then = 'Replace the footer as well'
+    sessions.decisionUpdated(id, entryId, next)
+    const pick = { sessionId: id, entryId, kind: 'pick' as const, optionId: 'compact' }
+    await expect(sessions.answerDecision({ ...pick, version: 1 })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    const { answeredAt } = await sessions.answerDecision({ ...pick, version: 2 })
+    const undo = (version: number, at: number) =>
+      sessions.undoDecision(id, entryId, undefined, undefined, { version, answeredAt: at })
+    await expect(undo(1, answeredAt)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(undo(2, answeredAt - 1)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(undo(2, answeredAt)).resolves.toEqual({ dispatched: false })
+  })
+
   it('withdraws non-blocking waiting decision cards when the user manually sends a message and keeps permissionCount zero across cold reload', async () => {
     const h = createHarness()
     await h.sessions.load()

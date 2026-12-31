@@ -1,12 +1,20 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PublishPlan } from '@shared/agent-host'
 import type { MarketPublishAsk } from '@shared/thread'
+import type { WireWorkflowEntry } from '@shared/workflow'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { endPublishFlow, openPublishReview } from '@renderer/features/marketplace/publish-flow'
+import {
+  endPublishFlow,
+  openPublishReview,
+  useSheetRequest,
+} from '@renderer/features/marketplace/publish-flow'
 import { PublishReviewPage } from '@renderer/features/marketplace/publish-review'
+import { YourListingsPage } from '@renderer/features/marketplace/your-listings'
 import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { publishedStore } from '@renderer/stores/market-published'
+import { useMarketplaceStore } from '@renderer/stores/marketplace'
+import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 afterEach(() => cleanup())
@@ -217,6 +225,83 @@ describe('The publish page names the kind', () => {
       expect(screen.queryByText('Plugin')).toBeNull()
     } finally {
       endPublishFlow(id)
+    }
+  })
+})
+
+describe('Publishing own workflows passes the workflow file itself', () => {
+  const wf = (id: string, name: string): WireWorkflowEntry => ({
+    id,
+    source: 'user',
+    workflow: null,
+    name,
+    problems: [],
+    approval: 'approved',
+    hash: '0'.repeat(64),
+    origin: null,
+    file: `/Users/me/.yuyu/workflows/${id}.yaml`,
+    addedAt: 1,
+    approvedAt: 1,
+    changedAt: null,
+    pins: {},
+    enabled: true,
+  })
+
+  it('lists every own workflow separately and opens review on the .yaml file path', async () => {
+    applyLanguage('en')
+    seedStores()
+    useMarketplaceStore.setState({ plugins: [] })
+    useSheetRequest.setState({ open: false, asked: 0, github: null, source: null })
+    useWorkflowsStore.setState({
+      byHost: {
+        '': {
+          entries: [
+            wf('alpha', 'Alpha Flow'),
+            { ...wf('alpha-dup', 'Alpha Duplicate'), file: '/Users/me/.yuyu/workflows/alpha.yaml' },
+            wf('beta', 'Beta Flow'),
+          ],
+          settings: null,
+          loaded: true,
+          loading: false,
+          error: null,
+        },
+      },
+    })
+    publishedStore(LOCAL_SCOPE.hostId, LOCAL_SCOPE.request).setState({
+      account: { name: 'Me', email: 'me@example.com' },
+      published: {
+        account: { name: 'Me', email: 'me@example.com' },
+        mine: {
+          publisher: { handle: 'me', since: '2026-12-01' },
+          listings: [],
+          storage: { bytes: 0, limit: 10_000 },
+        },
+        error: null,
+        drafts: [],
+        origins: {},
+      },
+    })
+
+    try {
+      render(<YourListingsPage />)
+      await settle()
+      expect(screen.getByText('Alpha Flow')).toBeTruthy()
+      expect(screen.queryByText('Alpha Duplicate')).toBeNull()
+      const betaTitle = screen.getByText('Beta Flow')
+      fireEvent.click(betaTitle)
+      await settle()
+      expect(useSheetRequest.getState().source).toEqual({
+        kind: 'folder',
+        path: '/Users/me/.yuyu/workflows/beta.yaml',
+        draftId: null,
+      })
+    } finally {
+      useSheetRequest.setState({ open: false, asked: 0, github: null, source: null })
+      useWorkflowsStore.setState({ byHost: {} })
+      publishedStore(LOCAL_SCOPE.hostId, LOCAL_SCOPE.request).setState({
+        account: undefined,
+        published: null,
+      })
     }
   })
 })

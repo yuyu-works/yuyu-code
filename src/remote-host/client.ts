@@ -45,7 +45,7 @@ import {
   type ReverseGrant,
   type ReverseHost,
 } from '@shared/remote/discovery'
-import type { AccountAttachResult } from '@shared/remote/host-admin'
+import { discoveryFailure, parseAccountAttachResult, welcomeIdentity } from './pairing'
 import {
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
@@ -75,7 +75,7 @@ import {
 } from '@shared/remote/paths'
 import {
   foldedHost,
-  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   mergeHostAliases,
   normalizeHostDisplayName,
   normalizeHostRelayRoute,
@@ -96,6 +96,7 @@ import {
   type HostStatus,
   type KnownHost,
   type SshAddress,
+  type SshConnectionFailure,
   type SshManageAction,
   type SshManageResult,
   type SshRoute,
@@ -149,7 +150,12 @@ import {
   type RelayRegion,
   type RelayRoutingMode,
 } from '@shared/remote/relay'
-import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote/relay-device'
+import {
+  relayGuard,
+  type RelayAttempt,
+  type RelayEndpoint,
+  type RelayPeer,
+} from '@shared/remote/relay-device'
 import {
   REGIONS_CHANNEL_FEATURE,
   SPONSORS_CHANNEL_FEATURE,
@@ -164,7 +170,6 @@ import {
   type RelayPreferSponsorMessage,
   type RelayPreference,
 } from '@shared/remote/relay-regions'
-import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
   ACCOUNT_ATTACH_FEATURE,
   BROWSER_FEATURE,
@@ -206,6 +211,7 @@ import { compareVersions } from '../agent-host/versions'
 import { updaterUserAgent } from '../main/update-sources'
 import { ClientForwards } from './client-forwards'
 import { MainPort } from './client-main-port'
+import { ClientRelayPaths, type OwnRelayUse } from './client-relay-paths'
 import {
   ClientDataLanePool,
   resolveDataLaneRelayPolicy,
@@ -226,7 +232,6 @@ import {
   pathKey,
   probe,
   relayCandidate,
-  RelayMissed,
   type Candidate,
   type Connect,
   type RelayRoute,
@@ -239,7 +244,14 @@ import { pinged, takePong } from '@shared/remote/connection-pings'
 import { desktopUploads, LinkRequests, type RequestWire } from './link-requests'
 import { PathLog, wayOf } from './path-log'
 import { probeSshRemoteBusy, SshIdleMonitor } from './ssh-idle'
-import { SSH_FAILURES, SshManaging, sshManageFailure } from './ssh-manage'
+import {
+  formatSshFailureLog,
+  SSH_FAILURES,
+  sshConnectionFailure,
+  SshManaging,
+  sshManageFailure,
+  sshSetupConnectionFailure,
+} from './ssh-manage'
 import { WSL_FAILURES, WslManaging, wslManageFailure, wslRunFailure } from './wsl-manage'
 import {
   INSTALL_TIMEOUT_MS,
@@ -470,8 +482,9 @@ export interface RelayClient {
    * while there is none, when it is not asked. Absent, every cloud relay gets `token`.
    */
   tokenFor?(url: string): string | null
+  peer?: RelayPeer
   /** A listed node has no token here, or did not take it: new ones are to be had. */
-  nodeRefused?(url: string): void
+  nodeRefused?(url: string, token?: string): void
   /** Opens a socket to a relay, through the pin of a region at an IP address. */
   openSocket(url: string, pin?: string): WebSocket
   /** The relay regions; without them, the relays of `GET /v1` in their order. */
@@ -497,7 +510,16 @@ export interface RelayClient {
 }
 
 /** 经 `GET /v1/hosts` 列出主机的中继端点；`own: true` 表示来自自建中继。 */
-type DiscoveredRelay = { url: string; pin?: string; own?: true }
+type DiscoveredRelay = { id?: string; url: string; pin?: string; own?: true }
+
+function cloudEndpoint(
+  region: Partial<RelayRegion> & { url: string },
+  token: string | null,
+): RelayEndpoint {
+  return { id: region.id, url: region.url, pin: region.pin, token, own: false }
+}
+type DiscoverySource = { url: string; pin: string | null; key: string; use: OwnRelayUse }
+type DiscoveryRequest = { target: DiscoveredRelay; bearer: string; use?: OwnRelayUse }
 
 /** A host of the account that may be paired with, and the relays that listed it. */
 type AccountHost = DiscoveredHost & { relays: DiscoveredRelay[] }
@@ -711,10 +733,7 @@ class HostSession {
     return this.over && this.reason === 'removed'
   }
 
-  /**
-   * Has `pings` time the path from the welcome on, or from now when that came before; `timed`
-   * hears of each answer.
-   */
+  /** Start timing at welcome or now, whichever is later, and call `timed` on each reply. */
   timePath(pings: PathPings, timed: () => void): void {
     this.pings = pings
     this.timed = timed
@@ -1132,8 +1151,9 @@ class HostLink {
   private readonly stoppingWslKeepalives = new Set<WslKeepalive>()
   /** Non-null when a local WSL 2 host is intentionally idle, manually disconnected, or tripped. */
   private wslPause: WslPauseReason | null = null
-  /** True when an SSH host configured for on_demand or manual mode is standing by. */
   private sshPaused = false
+  private sshExplicitWake = false
+  sshFailure: SshConnectionFailure | null = null
   /** True while an on_demand/manual SSH host retries within its resume window after an active drop. */
   private sshActiveReconnect = false
   private sshActiveReconnectUntil = 0
@@ -1257,11 +1277,14 @@ class HostLink {
     this.pauseSshIdle()
   }
 
-  private pauseSshIdle(): void {
+  private pauseSshIdle(sshFailure?: SshConnectionFailure): void {
     this.sshPaused = true
+    this.sshExplicitWake = false
     this.sshActiveReconnect = false
     this.sshIdle.onDisconnected(false)
-    this.set({ state: 'offline', sshPaused: 'idle' })
+    this.set(
+      sshFailure ? { state: 'offline', sshFailure } : { state: 'offline', sshPaused: 'idle' },
+    )
   }
 
   touchSshActivity(): void {
@@ -1432,12 +1455,17 @@ class HostLink {
       ...(this.connection.relay ? { relay: this.connection.relay } : {}),
       ...(this.connection.wslPaused ? { wslPaused: this.connection.wslPaused } : {}),
       ...(this.connection.sshPaused ? { sshPaused: this.connection.sshPaused } : {}),
+      ...(this.connection.sshFailure ? { sshFailure: this.connection.sshFailure } : {}),
       ...(this.connection.disconnected ? { disconnected: true } : {}),
     })
   }
 
   /** The user asked for the host again, which also ends their own disconnect or standby pause. */
   async reconnectByUser(): Promise<void> {
+    if (this.host?.ssh) {
+      this.sshExplicitWake = true
+      this.sshFailure = null
+    }
     if (this.paused || this.sshPaused) {
       this.paused = false
       this.sshPaused = false
@@ -1464,6 +1492,8 @@ class HostLink {
     }
     this.paused = true
     this.sshPaused = false
+    this.sshExplicitWake = false
+    this.sshFailure = null
     this.sshActiveReconnect = false
     this.sshIdle.onDisconnected(false)
     this.cancel()
@@ -1478,6 +1508,8 @@ class HostLink {
     if (this.closed || !this.host?.ssh) return
     if (startup === 'on_launch' && this.sshPaused) {
       this.sshPaused = false
+      this.sshExplicitWake = false
+      this.sshFailure = null
       this.sshActiveReconnect = false
       this.failures = 0
       this.set({ state: 'connecting' })
@@ -1892,14 +1924,18 @@ class HostLink {
       if (result.kind === 'open') result.channel.close()
       return
     }
-    this.trying = null
-    if (result.kind === 'aborted') return
+    if (result.kind === 'aborted') {
+      this.trying = null
+      return
+    }
     if (result.kind !== 'open') {
-      if (route && this.mayAskPort(forward!.problem())) return this.askPort(route)
+      if (route && forward) return this.failedSsh(route, forward, trying)
+      this.trying = null
       if (wslRoute && this.mayAskWslPort(wslForward!.problem())) return this.askWslPort(wslRoute)
       const problem = result.kind === 'unreachable' ? result.relay : undefined
       return this.failed(problem ?? (typeof relay === 'string' ? relay : undefined))
     }
+    this.trying = null
     if ('relay' in result.via) this.lastRelay = result.via.relay
     this.times.sample(pathKey(result.via), result.channel.handshakeMs)
     const session = this.newSession(
@@ -2717,28 +2753,51 @@ class HostLink {
     this.standby = this.setAside(result.channel, result.via)
   }
 
-  /**
-   * Whether to ask the daemon for its port: once between two connections, when ssh got through
-   * but the channel did not, as when the daemon started again on another port.
-   */
+  /** Only a refused or silent forward may mean the daemon moved to a different port. */
   private mayAskPort(problem: SshProblem | null): boolean {
-    return !this.askedPort && (problem === 'refused' || problem === null)
+    return problem === 'refused' || problem === null
   }
 
-  /** Runs the setup script for the port alone, and tries it at once when it changed. */
-  private async askPort(route: SshRoute): Promise<void> {
-    this.askedPort = true
-    const trying = (this.trying = new AbortController())
-    const setup = await this.client.sshSetup(route, null, trying.signal)
-    if (this.trying !== trying) return
-    this.trying = null
-    const info = setup?.report.host
-    const host = this.host
-    if (host?.ssh && info && info.publicKey === host.publicKey && info.port !== host.ssh.port) {
-      this.client.options.hosts.update(this.id, { ssh: { ...host.ssh, port: info.port } })
-      return this.connect()
+  /** Collect late diagnostics while checking the daemon's port once per connection. */
+  private async failedSsh(
+    route: SshRoute,
+    forward: SshForward,
+    trying: AbortController,
+  ): Promise<void> {
+    const settled = forward.settle(500, trying.signal)
+    let setupFailure: SshConnectionFailure | undefined
+    if (!this.askedPort && this.mayAskPort(forward.problem())) {
+      this.askedPort = true
+      // Late SSH errors take precedence over a pending probe and leave the next try eligible.
+      void settled.then(() => {
+        if (this.trying !== trying || this.mayAskPort(forward.problem())) return
+        this.askedPort = false
+        trying.abort()
+      })
+      const setup = await this.client.sshSetup(route, null, trying.signal)
+      if (this.closed || this.trying !== trying) return
+      setupFailure = sshSetupConnectionFailure(setup)
+      const info = setup?.report.host
+      const host = this.host
+      if (
+        host?.ssh &&
+        info &&
+        info.publicKey === host.publicKey &&
+        info.port !== host.ssh.port &&
+        !setupFailure &&
+        this.mayAskPort(forward.problem())
+      ) {
+        this.trying = null
+        this.client.options.hosts.update(this.id, { ssh: { ...host.ssh, port: info.port } })
+        return this.connect()
+      }
     }
-    this.failed()
+    await settled
+    if (this.closed || this.trying !== trying) return
+    this.trying = null
+    const problem = forward.problem()
+    const failure = sshConnectionFailure(problem, forward.detail())
+    this.failed(undefined, this.mayAskPort(problem) ? (setupFailure ?? failure) : failure)
   }
 
   private mayAskWslPort(problem: WslProblem | null): boolean {
@@ -2847,6 +2906,8 @@ class HostLink {
 
   private welcomed(session: HostSession, welcome: Welcome, askedResume: boolean): void {
     this.manualAttempt = null
+    this.sshExplicitWake = false
+    this.sshFailure = null
     const { hosts, now } = this.client.options
     const resumed = askedResume && this.resumeToken !== null && welcome.resumed !== undefined
     if (this.keptTimer) clearTimeout(this.keptTimer)
@@ -3303,6 +3364,9 @@ class HostLink {
       return this.set({ state: 'offline', wslPaused: this.wslPause })
     }
     if (this.sshManualOnly) {
+      if (!welcomed && !taking && this.sshExplicitWake) {
+        return this.failed(undefined, { problem: 'failed' })
+      }
       if (!hadActiveSshWork || (!welcomed && !taking)) return this.pauseSshIdle()
       const resumeMs = this.client.options.resumeMs ?? RESUME_MS
       this.sshActiveReconnect = true
@@ -3548,10 +3612,18 @@ class HostLink {
     }
   }
 
-  private failed(relay?: RelayProblem): void {
+  private failed(relay?: RelayProblem, sshFailure?: SshConnectionFailure): void {
     this.failures++
     this.expireKept()
     if (this.sshPaused) return
+    const failure = this.host?.ssh ? (sshFailure ?? { problem: 'failed' }) : undefined
+    if (failure) {
+      this.sshFailure = failure
+      this.client.options.log(
+        'warn',
+        formatSshFailureLog(this.host!.name, this.host!.ssh!.target, failure),
+      )
+    }
     // A host that needs an update keeps saying so, and waits the longest, between its tries.
     if (this.stoppedFor('update_host')) {
       if (!this.sshManualOnly) this.schedule(MAX_RETRY_MS)
@@ -3571,9 +3643,16 @@ class HostLink {
         this.schedule(this.client.retryDelay(this.failures))
         return
       }
+      if (this.sshExplicitWake && failure) return this.pauseSshIdle(failure)
       return this.pauseSshIdle()
     }
-    this.set(relay ? { state: 'offline', relay } : { state: 'offline' })
+    const explicitFailure = this.sshExplicitWake ? failure : undefined
+    this.sshExplicitWake = false
+    this.set({
+      state: 'offline',
+      ...(relay ? { relay } : {}),
+      ...(explicitFailure ? { sshFailure: explicitFailure } : {}),
+    })
     if (
       !this.host?.ssh &&
       !this.host?.wsl &&
@@ -3798,6 +3877,7 @@ class Pairing {
     if (result.kind === 'dropped') return this.finish('void')
     if (result.kind === 'unreachable') {
       const problem = result.relay ?? (typeof relay === 'string' ? relay : null)
+      if (problem === 'relay_not_allowed') return this.finish(problem)
       if (problem === 'wrong_account' || problem === 'signed_out') return this.finish(problem)
       return this.finish('unreachable')
     }
@@ -3864,8 +3944,7 @@ class Pairing {
     if (result.kind === 'dropped') return 'fallback'
     if (result.kind === 'unreachable') {
       const problem = result.relay ?? (typeof relay === 'string' ? relay : null)
-      if (problem === 'wrong_account' || problem === 'signed_out') this.finish(problem)
-      else this.finish('unreachable')
+      this.finish(problem && problem !== 'host_offline' ? problem : 'unreachable')
       return 'done'
     }
     const session = new HostSession(result.channel, result.via, options.log, options.keepalive)
@@ -4039,25 +4118,6 @@ class Pairing {
   }
 }
 
-/** Account client id and prior-name aliases derived from a host's welcome and previous record. */
-function welcomeIdentity(
-  welcome: Welcome,
-  previous?: Pick<KnownHost, 'name' | 'displayName' | 'account' | 'clientId' | 'aliases'> | null,
-): { account: string | null; clientId: string | undefined; aliases: string[] | undefined } {
-  const account = welcome.account ?? null
-  const sameAccount = account !== null && previous?.account === account
-  const clientId =
-    account === null
-      ? undefined
-      : (welcome.clientId ?? (sameAccount ? previous?.clientId : undefined))
-  const aliases = mergeHostAliases(welcome.host.name, previous?.aliases, [
-    welcome.host.systemName,
-    previous?.name,
-    welcome.host.name !== previous?.name ? previous?.displayName : undefined,
-  ])
-  return { account, clientId, aliases }
-}
-
 /**
  * Keeps a host that welcomed this computer after a pairing, as its link's connection; null when
  * it could not be kept. `paired`: the addresses and relay the pairing knew it by. When the key
@@ -4131,25 +4191,6 @@ async function keepHost(
   return { status: client.adopt(host, session), updated: updating }
 }
 
-/** Why pairing with a host of the account ended, from the host's closing reason. */
-function discoveryFailure(reason: ClosingReason | null): HostPairingFailure {
-  switch (reason) {
-    case 'rejected':
-    case 'busy':
-    case 'cooling_down':
-    case 'update_client':
-    case 'update_host':
-    case 'other_account':
-      return reason
-    case 'remote_off':
-    case 'stopping':
-    case 'unavailable':
-      return 'host_offline'
-    default:
-      return 'void'
-  }
-}
-
 /**
  * Pairing with a host of the same Kettu account that the relay lists: the IK handshake with the
  * discovery prologue to the listed key, the code both screens show, and then both the host's
@@ -4182,17 +4223,20 @@ class DiscoveryPairing {
     const listed = await this.client.accountHosts(ownKey)
     if (this.done) return
     if (listed.state !== 'ok') {
+      if (listed.state === 'signed_out' && this.client.discoveryBlocked(relayId))
+        return this.fail('relay_not_allowed')
       return this.fail(listed.state === 'signed_out' ? 'signed_out' : 'unreachable')
     }
     const found = listed.hosts.find((host) => host.relayId === relayId)
-    if (!found) return this.fail('host_offline')
+    if (!found)
+      return this.fail(this.client.discoveryBlocked(relayId) ? 'relay_not_allowed' : 'host_offline')
     const relayClient = options.relay
     if (!relayClient) return this.fail('unreachable')
     const token = relayClient.token()
     const hasOwn = found.relays.some((entry) => entry.own === true)
     if (!token && !hasOwn) return this.fail('signed_out')
     const endpoints = this.client.discoveryRelayEndpoints(found.relays, token)
-    if (endpoints.length === 0) return this.fail('unreachable')
+    if (endpoints.length === 0) return this.fail(hasOwn ? 'relay_not_allowed' : 'unreachable')
     const relay = this.client.relayVia(relayId, token, endpoints)
     const result = await dial({
       addresses: [],
@@ -4218,9 +4262,7 @@ class DiscoveryPairing {
     if (result.kind === 'dropped') return this.fail('host_offline')
     if (result.kind === 'unreachable') {
       const problem = result.relay
-      if (problem === 'wrong_account' || problem === 'signed_out' || problem === 'host_offline') {
-        return this.fail(problem)
-      }
+      if (problem && problem !== 'unreachable') return this.fail(problem)
       return this.fail('unreachable')
     }
     const exchange = await deviceDiscovery(result.channel, group ?? undefined)
@@ -5052,8 +5094,11 @@ export class HostClient {
   private readonly links = new Map<string, HostLink>()
   /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
   private readonly dataLanes: ClientDataLanePool
-  /** The open connections through cloud relays, by the relay each goes through. */
-  private readonly cloudPaths = new Map<{ close(): void }, string>()
+  private readonly relayPaths = new ClientRelayPaths(
+    this,
+    (url) => this.isOfficialRelayUrl(url),
+    (url) => this.isMainOfficialRelay(url),
+  )
   private readonly pairings = new Map<number, Pairing | SshAdding | WslAdding | DiscoveryPairing>()
   /** The hosts an action of their page runs on, which stopping the client aborts. */
   private readonly managing = new Map<string, AbortController>()
@@ -5164,14 +5209,26 @@ export class HostClient {
     this.options.changed()
   }
 
+  /** A change of policy keeps saved routes intact so that they can be used again later. */
+  setAllowedRelayOrigins(origins: string[] | undefined): void {
+    this.relayPaths.setAllowed(origins)
+    for (const link of this.links.values()) {
+      if (link.connection.state === 'offline' && link.connection.relay === 'relay_not_allowed') {
+        link.retry()
+      }
+    }
+    if (this.links.size) this.options.changed()
+  }
+
   /** Records or clears live own-relay/policy metadata pushed by `relay.own` for a host. */
   setOwnRelayState(hostId: string, state: LiveHostRelayState | null): void {
     const before = this.ownRelays.get(hostId) ?? null
     if (state) {
       this.ownRelays.set(hostId, state)
-      if (state.owns.length > 0) {
+      const allowed = state.owns.filter((own) => this.relayPaths.allows(own.url))
+      if (allowed.length > 0) {
         void this.options.relay?.regions?.measureOwnRelays?.(
-          state.owns.map((own) => ({
+          allowed.map((own) => ({
             id: own.id ?? 'own',
             url: own.url,
             ...(own.pin ? { pin: own.pin } : {}),
@@ -5239,6 +5296,7 @@ export class HostClient {
         }
       }
       for (const candidate of candidates) {
+        if (!this.relayPaths.allows(candidate.url)) continue
         const existing = byUrl.get(candidate.url)
         if (!existing || (!existing.pin && candidate.pin) || (!existing.name && candidate.name)) {
           byUrl.set(candidate.url, {
@@ -5266,6 +5324,16 @@ export class HostClient {
 
   /** Resolves all effective self-hosted relay endpoints for `relay` / `hostId` in priority order. */
   private ownRelaysFor(
+    relay: HostRelay,
+    hostId: string | undefined,
+    main: string,
+  ): OwnRelayEndpoint[] {
+    return this.advertisedOwnRelays(relay, hostId, main).filter((entry) =>
+      this.relayPaths.allows(entry.url),
+    )
+  }
+
+  private advertisedOwnRelays(
     relay: HostRelay,
     hostId: string | undefined,
     main: string,
@@ -5478,6 +5546,7 @@ export class HostClient {
     for (const entry of discovered) {
       if (seen.has(entry.url)) continue
       if (entry.own) {
+        if (!this.relayPaths.allows(entry.url)) continue
         seen.add(entry.url)
         endpoints.push({
           url: entry.url,
@@ -5491,11 +5560,11 @@ export class HostClient {
         const verified = activeByUrl.get(entry.url)
         if (verified?.pin === entry.pin) {
           seen.add(entry.url)
-          endpoints.push({ url: entry.url, pin: entry.pin, token })
+          endpoints.push({ id: entry.id, url: entry.url, pin: entry.pin, token })
         }
       } else if (allowedDomain.has(entry.url)) {
         seen.add(entry.url)
-        endpoints.push({ url: entry.url, token })
+        endpoints.push({ id: entry.id, url: entry.url, token })
       }
     }
     if (token && hasOfficial && !seen.has(client.main) && allowedDomain.has(client.main)) {
@@ -5867,9 +5936,7 @@ export class HostClient {
         if (!groupPermitted(region.url)) continue
         officialEndpoints.push({
           url: region.url,
-          endpoint: region.pin
-            ? { url: region.url, pin: region.pin, token, own: false }
-            : { url: region.url, token, own: false },
+          endpoint: cloudEndpoint(region, token),
           rtt: region.rtt,
           penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
           own: false,
@@ -5899,9 +5966,7 @@ export class HostClient {
           if (officialEndpoints.some((entry) => entry.url === region.url)) continue
           officialEndpoints.push({
             url: region.url,
-            endpoint: region.pin
-              ? { url: region.url, pin: region.pin, token, own: false }
-              : { url: region.url, token, own: false },
+            endpoint: cloudEndpoint(region, token),
             rtt: region.rtt,
             penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
             own: false,
@@ -5933,6 +5998,7 @@ export class HostClient {
       own: true,
     }))
     if (ownEntries.length === 0 && officialEndpoints.length === 0) {
+      if (this.advertisedOwnRelays(relay, hostId, client.main).length) return 'relay_not_allowed'
       return !token && hasOfficial ? 'signed_out' : null
     }
     const effective = this.resolveEffectivePolicy(relay, hostId)
@@ -6008,16 +6074,7 @@ export class HostClient {
         rtt: region.rtt,
         penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
         own: false,
-        route: this.relayVia(
-          relay.id,
-          token,
-          [
-            region.pin
-              ? { url: region.url, pin: region.pin, token, own: false }
-              : { url: region.url, token, own: false },
-          ],
-          drained,
-        ),
+        route: this.relayVia(relay.id, token, [cloudEndpoint(region, token)], drained),
       }))
     if (token && hasOfficial) {
       if (ranked.length === 0) {
@@ -6045,16 +6102,7 @@ export class HostClient {
             rtt: region.rtt,
             penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
             own: false,
-            route: this.relayVia(
-              relay.id,
-              token,
-              [
-                region.pin
-                  ? { url: region.url, pin: region.pin, token, own: false }
-                  : { url: region.url, token, own: false },
-              ],
-              drained,
-            ),
+            route: this.relayVia(relay.id, token, [cloudEndpoint(region, token)], drained),
           })
         }
       }
@@ -6236,100 +6284,7 @@ export class HostClient {
     onUnreachable?: (url: string) => void,
     dialOptions?: { mode?: RelayRoutingMode; isCoolingDown?: (url: string) => boolean },
   ): RelayRoute {
-    const client = this.options.relay!
-    const regions = client.regions
-    const isOwnEndpoint = (endpoint: RelayEndpoint): boolean =>
-      endpoint.own === true || (endpoint.token !== undefined ? endpoint.token : token) === null
-    const isOwnUrl = (url: string): boolean => {
-      const matched = relays.find((endpoint) => endpoint.url === url)
-      return matched ? isOwnEndpoint(matched) : this.ownRelayUrl(url)
-    }
-    // Enforce zero token leakage: sanitize every endpoint before dialing.
-    const safeRelays = (): RelayEndpoint[] =>
-      relays.flatMap((endpoint): RelayEndpoint[] => {
-        if (isOwnEndpoint(endpoint) || !this.isOfficialRelayUrl(endpoint.url)) {
-          return [{ ...endpoint, own: true, token: null }]
-        }
-        if (regions?.barred?.(endpoint.url)) return []
-        if (!client.tokenFor) return [{ ...endpoint, own: false }]
-        const given = client.tokenFor(endpoint.url)
-        // A node without a token of its own is not asked; the main relay's is not for it.
-        if (given === null) {
-          client.nodeRefused?.(endpoint.url)
-          return []
-        }
-        const node = !this.isMainOfficialRelay(endpoint.url)
-        const sponsor = this.isOrdinarySponsor(endpoint.url)
-        return [
-          {
-            ...endpoint,
-            own: false,
-            token: given,
-            ...(node ? { node } : {}),
-            ...(sponsor ? { sponsor } : {}),
-          },
-        ]
-      })
-    return async (signal) => {
-      let joined: { close(): void } | null = null
-      let unauthorized = false
-      const dial = () =>
-        dialRelay({
-          relays: safeRelays(),
-          id,
-          token,
-          openSocket: client.openSocket,
-          timeoutMs: this.timeoutMs,
-          ...(dialOptions?.mode ? { mode: dialOptions.mode } : {}),
-          ...(dialOptions?.isCoolingDown ? { isCoolingDown: dialOptions.isCoolingDown } : {}),
-          signal,
-          attempted: (url, outcome) => {
-            if (outcome === 'unreachable') onUnreachable?.(url)
-            if (!isOwnUrl(url)) regions?.dialed(url, outcome)
-          },
-          refused: (url) => {
-            if (isOwnUrl(url)) return
-            if (client.tokenFor && !this.isMainOfficialRelay(url)) client.nodeRefused?.(url)
-            else unauthorized = true
-          },
-          drained: (url) => {
-            if (!isOwnUrl(url)) regions?.drained(url)
-            drained(url, () => joined?.close())
-          },
-        })
-      let result = await dial()
-      // Use official nodes only was turned on meanwhile: the others are tried instead.
-      while (
-        result.kind === 'joined' &&
-        !isOwnUrl(result.relay) &&
-        regions?.barred?.(result.relay)
-      ) {
-        result.socket.close(1000)
-        result = await dial()
-      }
-      switch (result.kind) {
-        case 'joined': {
-          const transport = await webSocketTransport(result.socket, true)
-          joined = transport
-          const own = isOwnUrl(result.relay)
-          if (!own) {
-            regions?.track?.(result.relay, transport)
-            this.cloudPaths.set(transport, result.relay)
-            transport.onClose(() => this.cloudPaths.delete(transport))
-          }
-          return { transport, relay: result.relay, own }
-        }
-        case 'offline':
-          throw new RelayMissed('host_offline')
-        case 'forbidden':
-          throw new RelayMissed('wrong_account')
-        case 'aborted':
-          throw new Error('Dialing is over')
-        default:
-          if (unauthorized && token !== null) client.unauthorized?.(token)
-          throw new RelayMissed('unreachable')
-      }
-    }
+    return this.relayPaths.via(id, token, relays, drained, onUnreachable, dialOptions)
   }
 
   /** Whether a host's relay uses ONLY the owner's own relay(s) rather than cloud relays. */
@@ -6641,19 +6596,36 @@ export class HostClient {
     const client = this.options.relay
     const fetchJson = client?.fetchJson
     if (!client || !fetchJson) return { state: 'unavailable' }
-    const configuredOwns: { url: string; pin: string | null; key: string }[] = []
+    const configuredOwns: DiscoverySource[] = []
     const addConfiguredOwn = (
       entry: { url: string; pin: string | null; key: string } | null | undefined,
     ): void => {
       if (!entry || configuredOwns.some((existing) => existing.url === entry.url)) return
-      configuredOwns.push(entry)
+      const use = this.relayPaths.watch(entry.url)
+      if (!use.revoked) configuredOwns.push({ ...entry, use })
     }
     if (client.ownRelays) {
       for (const entry of client.ownRelays()) addConfiguredOwn(entry)
     } else {
       addConfiguredOwn(client.ownRelay?.())
     }
+    try {
+      return await this.queryHosts(ownKey, client, fetchJson, configuredOwns)
+    } finally {
+      for (const { use } of configuredOwns) this.relayPaths.release(use)
+    }
+  }
+
+  private async queryHosts(
+    ownKey: string | null,
+    client: RelayClient,
+    fetchJson: NonNullable<RelayClient['fetchJson']>,
+    configuredOwns: DiscoverySource[],
+  ): Promise<AccountHosts> {
     const hasOwn = configuredOwns.length > 0
+    const account = this.account()
+    const login = client.peer?.(client.main).login
+    const current = () => this.account() === account && login === client.peer?.(client.main).login
     const initialToken = client.token()
     if (!initialToken && !hasOwn) return { state: 'signed_out' }
 
@@ -6671,12 +6643,13 @@ export class HostClient {
         // The main relay alone is asked.
       }
       // Read the latest token so sign-out during info probe never reuses a stale credential.
-      officialToken = mainSupportsHosts ? client.token() : null
+      officialToken = mainSupportsHosts && current() ? client.token() : null
       if (officialToken) {
         const targetsByUrl = new Map<string, DiscoveredRelay>()
         for (const region of client.regions?.activeRegions?.() ?? []) {
           if (!targetsByUrl.has(region.url)) {
             targetsByUrl.set(region.url, {
+              id: region.id,
               url: region.url,
               ...(region.pin ? { pin: region.pin } : {}),
             })
@@ -6692,16 +6665,16 @@ export class HostClient {
     }
 
     // Strict key isolation: cloud targets get ONLY `officialToken`, and each own relay gets ONLY its own `key`.
-    const targets: { target: DiscoveredRelay; bearer: string }[] = officialTargets.flatMap(
-      (target) => {
-        const bearer = client.tokenFor ? client.tokenFor(target.url) : officialToken
-        return bearer ? [{ target, bearer }] : []
-      },
-    )
+    const targets: DiscoveryRequest[] = officialTargets.flatMap((target) => {
+      if (!relayGuard(target, client.peer)()) return []
+      const bearer = client.tokenFor ? client.tokenFor(target.url) : officialToken
+      return bearer ? [{ target, bearer }] : []
+    })
     for (const own of configuredOwns) {
       targets.push({
         target: { url: own.url, ...(own.pin ? { pin: own.pin } : {}), own: true },
         bearer: own.key,
+        use: own.use,
       })
     }
     if (targets.length === 0) {
@@ -6709,30 +6682,36 @@ export class HostClient {
     }
 
     const answers = await Promise.all(
-      targets.map(async ({ target, bearer }) => {
+      targets.map(async ({ target, bearer, use }) => {
+        // The main relay's region list may have arrived after the policy changed.
+        if (use?.revoked || !current()) return null
         try {
           const { status, body } = await fetchJson(
             `${target.url}${hostsPath()}`,
             bearer,
             target.pin,
           )
-          if (status === 401)
-            return target.own
-              ? ('own_unauthorized' as const)
-              : client.tokenFor && !this.isMainOfficialRelay(target.url)
-                ? null
-                : ('unauthorized' as const)
+          if (use?.revoked || !current()) return null
+          if (status === 401 && !target.own) {
+            if (client.tokenFor && !this.isMainOfficialRelay(target.url)) {
+              client.nodeRefused?.(target.url, bearer)
+            } else {
+              client.unauthorized?.(bearer)
+              return 'unauthorized' as const
+            }
+          }
           return status === 200 ? parseRelayHosts(body) : null
         } catch {
           return null
         }
       }),
     )
+    // Recheck permissions after all the other sources have settled.
+    for (const [i, { use }] of targets.entries()) {
+      if (use?.revoked || !current()) answers[i] = null
+    }
     if (!answers.some(Array.isArray)) {
-      if (officialToken && answers.includes('unauthorized')) {
-        client.unauthorized?.(officialToken)
-        if (!hasOwn) return { state: 'signed_out' }
-      }
+      if (!hasOwn && answers.includes('unauthorized')) return { state: 'signed_out' }
       return { state: 'unavailable' }
     }
     const pairedByKey = new Map<string, KnownHost>()
@@ -6972,8 +6951,9 @@ export class HostClient {
     const relay = this.options.relay
     if (!relay?.fetchJson) return false
     if (relay.token() !== null) return true
-    if (relay.ownRelays) return relay.ownRelays().length > 0
-    return relay.ownRelay?.() != null
+    if (relay.ownRelays) return relay.ownRelays().some(({ url }) => this.relayPaths.allows(url))
+    const own = relay.ownRelay?.()
+    return !!own && this.relayPaths.allows(own.url)
   }
 
   /** Whether any non-SSH, non-removed, non-folded paired host is currently offline. */
@@ -7033,10 +7013,25 @@ export class HostClient {
     this.maybeAutoHeal({ force: true })
   }
 
+  // An open pairing dialog can outlive the list it came from. Remember only the
+  // last own-only source for error reporting, never as a route to try.
+  private readonly discoveredViaOwn = new Map<string, string>()
+
+  discoveryBlocked(relayId: string): boolean {
+    const url = this.discoveredViaOwn.get(relayId)
+    return url !== undefined && !this.relayPaths.allows(url)
+  }
+
   /** The hosts of the account or own relay this computer may pair with. */
   async discover(ownKey: string | null): Promise<DiscoveredHosts> {
     const listed = await this.accountHosts(ownKey)
     if (listed.state !== 'ok') return listed
+    for (const { relayId, ownRelay } of listed.hosts) {
+      this.discoveredViaOwn.delete(relayId)
+      if (ownRelay) this.discoveredViaOwn.set(relayId, ownRelay)
+    }
+    while (this.discoveredViaOwn.size > 1024)
+      this.discoveredViaOwn.delete(this.discoveredViaOwn.keys().next().value!)
     return {
       state: 'ok',
       hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId, ownRelay }) => ({
@@ -7377,7 +7372,7 @@ export class HostClient {
     if (!host || !link) return false
     if (link.connection.state === 'online') return true
     if (link.connection.state === 'connecting') return link.waitUntilOnline()
-    if (!isHostOnDemandStandby({ ssh: host.ssh, wsl: host.wsl, connection: link.connection })) {
+    if (!isHostOnDemandWakeable({ ssh: host.ssh, wsl: host.wsl, connection: link.connection })) {
       return false
     }
     const waiting = link.waitUntilOnline()
@@ -7389,6 +7384,11 @@ export class HostClient {
   /** Tries a host not connected at once, as the user asked; settles once the try did. */
   reconnect(id: string): Promise<void> {
     return this.links.get(id)?.reconnectByUser() ?? Promise.resolve()
+  }
+
+  /** Underlying failure from the most recent SSH dial/probe for `id`, or null when healthy. */
+  sshFailureOf(id: string): SshConnectionFailure | null {
+    return this.links.get(id)?.sshFailure ?? null
   }
 
   /** Retries an offline non-paused host right away without waking disconnected or standby hosts. */
@@ -7825,7 +7825,7 @@ export class HostClient {
     }
     for (const link of this.links.values()) link.leaveVia(through)
     // Also what is joined but still in its handshake, and lanes that only end their last streams.
-    for (const [path, url] of [...this.cloudPaths]) if (match({ url })) path.close()
+    for (const [path, url] of [...this.relayPaths.cloud]) if (match({ url })) path.close()
   }
 
   /**
@@ -7907,6 +7907,7 @@ export class HostClient {
     } else if (token && hasOfficial) {
       const seen = new Set<string>()
       const addCloud = (region: {
+        id?: string
         url: string
         pin?: string
         rtt?: number | null
@@ -7935,9 +7936,7 @@ export class HostClient {
         seen.add(region.url)
         officialEndpoints.push({
           url: region.url,
-          endpoint: region.pin
-            ? { url: region.url, pin: region.pin, token, own: false }
-            : { url: region.url, token, own: false },
+          endpoint: cloudEndpoint(region, token),
           rtt: region.rtt ?? null,
           penaltyMs: client.regions?.regionPenalty?.(region.url) ?? 0,
           bulk: region.bulk === true || client.regions?.regionBulk?.(region.url) === true,
@@ -7991,6 +7990,7 @@ export class HostClient {
     }))
 
     if (ownEntries.length === 0 && officialEndpoints.length === 0) {
+      if (this.advertisedOwnRelays(relay, hostId, client.main).length) return 'relay_not_allowed'
       if (excludedBlockedRelay) return 'official_relay_restricted'
       if (!token && hasOfficial) return 'signed_out'
       if (!allowMainRelay && excludedMainRelay) return 'main_relay_restricted'
@@ -8390,6 +8390,8 @@ export class HostClient {
           return finishLane(relayResult.channel, relayResult.via)
         }
         const problem = relayResult.kind === 'unreachable' ? relayResult.relay : undefined
+        if (problem === 'relay_not_allowed')
+          throw new PortRequestError(portError('restricted', 'remote.relayNotAllowed'))
         if (problem === 'wrong_account')
           throw new PortRequestError({ code: 'forbidden', message: 'Relay refused the account' })
         if (p2pError) throw p2pError
@@ -8401,6 +8403,8 @@ export class HostClient {
         })
       }
 
+      if (rawRelay === 'relay_not_allowed')
+        throw new PortRequestError(portError('restricted', 'remote.relayNotAllowed'))
       if (p2pError) throw p2pError
       if (rawRelay === 'official_relay_restricted') {
         return tryP2pDataLane()
@@ -8485,6 +8489,8 @@ export class HostClient {
       }
       const missed = result.kind === 'unreachable' ? result.relay : undefined
       const problem = missed ?? (typeof rawRelay === 'string' ? rawRelay : undefined)
+      if (problem === 'relay_not_allowed')
+        throw new PortRequestError(portError('restricted', 'remote.relayNotAllowed'))
       throw new PortRequestError({
         code: problem === 'wrong_account' ? 'forbidden' : 'host_offline',
         message: problem
@@ -8537,23 +8543,6 @@ type DaemonAttachOutcome =
   | { kind: 'other_account'; accountId: string | null }
   | { kind: 'device_limit'; detail?: string }
   | { kind: 'stale' | 'failed' | 'request_revoked' | 'conflict' | 'unconfirmed' }
-
-/** 校验并解析 daemon 对 `account.attach` 的返回值。 */
-function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const { status, accountId, clientId } = value as Record<string, unknown>
-  if (
-    status !== 'attached' &&
-    status !== 'already_signed_in' &&
-    status !== 'other_account' &&
-    status !== 'unsupported'
-  ) {
-    return null
-  }
-  if (accountId !== null && !isAccountId(accountId)) return null
-  if (clientId !== null && !isClientId(clientId)) return null
-  return { status, accountId, clientId }
-}
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return waitHeadStart(ms, new Promise<void>(() => {}), signal)

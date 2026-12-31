@@ -607,6 +607,9 @@ export struct BotMemoryView {
           .borderRadius(17)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => { this.readingEntry = null; });
 
           Row({ space: 5 }) {
@@ -697,7 +700,7 @@ export struct BotMemoryView {
               .padding({ top: 16, bottom: 16 });
             } else if (this.readingEntry.body.trim().length > 0) {
               MarkdownText({
-                blocks: parseMarkdown(this.readingEntry.body),
+                blocks: parseMarkdown(this.readingEntry.body, { allowReplyCards: false }),
                 palette: this.palette,
                 language: this.lang,
                 textSizeIndex: this.store.textSizeIndex,
@@ -851,6 +854,9 @@ export struct BotMemoryView {
             .height(30)
             .borderRadius(15)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang).close)
             .onClick((): void => { if (!this.saving) this.editorOpen = false; });
           }
           .width('100%')
@@ -874,7 +880,7 @@ export struct BotMemoryView {
                       .width('100%');
                   }
                   MarkdownText({
-                    blocks: parseMarkdown(this.draftBody),
+                    blocks: parseMarkdown(this.draftBody, { allowReplyCards: false }),
                     palette: this.palette,
                     language: this.lang,
                     textSizeIndex: this.store.textSizeIndex,
@@ -1143,8 +1149,8 @@ export struct BotMemoryView {
                   .placeholderColor(this.palette.faint)
                   .backgroundColor(Color.Transparent)
                   .layoutWeight(1)
-                  .height(34)
-                  .padding(0)
+                  .constraintSize({ minHeight: 38 })
+                  .padding({ top: 6, bottom: 6 })
                   .onChange((val: string): void => this.handleSearchInput(val));
                 if (this.showsSemanticSearch()) {
                   MemorySemanticBadge({
@@ -1159,6 +1165,9 @@ export struct BotMemoryView {
                   }
                   .width(24)
                   .height(24)
+                  .responseRegion({ x: -12, y: -12, width: 48, height: 48 })
+                  .accessibilityRole(AccessibilityRoleType.BUTTON)
+                  .accessibilityText(botV2Strings(this.lang).close)
                   .onClick((): void => this.handleSearchInput(''));
                 }
               }

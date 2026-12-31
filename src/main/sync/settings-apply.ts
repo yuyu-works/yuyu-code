@@ -345,6 +345,7 @@ export function mergeValidatedClientPrefsPatch(
 }
 
 export interface ExtraSettingsPatchCallbacks {
+  expectedRunningSend?: unknown
   onSettingFailed: (key: string, reason: string) => void
   onMcpFailed?: (reason: string) => void
   onMarketplacePartFailed?: (
@@ -370,6 +371,18 @@ export function applyIsolatedSettingsPatch(
   const current = store.get()
 
   for (const [section, value] of Object.entries(patch)) {
+    // The user can change the send shortcut while other files in the batch are being saved.
+    if (
+      section === 'general' &&
+      isRecord(value) &&
+      callbacks.expectedRunningSend !== undefined &&
+      current.general.runningSend !== callbacks.expectedRunningSend
+    ) {
+      const general = { ...value }
+      delete general.runningSend
+      if (Object.keys(general).length) safePatch.general = general
+      continue
+    }
     if (section === 'mcp') {
       const checked = validateCandidate(current, { mcp: value })
       if (checked.ok) safePatch.mcp = checked.validated.mcp

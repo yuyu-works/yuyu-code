@@ -109,6 +109,29 @@ class TaskScreenStateTest {
     }
 
     @Test
+    fun `the open comment sheet follows eligible session changes until a manual selection`() {
+        val first = SessionSummary(id = "a", agentId = "agent", projectPath = "/repo", status = SessionStatus.READY)
+        val next = first.copy(id = "b")
+        val target = TaskCommentTarget(first.id)
+        assertEquals(first, target.resolve(listOf(first, next)))
+        assertEquals(next, target.resolve(listOf(next)))
+        assertTrue(target.canSend(next, listOf(first.copy(archivedAt = 1.0), next)))
+        assertFalse(target.canSend(first, listOf(next)))
+        target.sessionId = next.id
+        assertNull(target.resolve(listOf(first)))
+    }
+
+    @Test
+    fun `reopening comments refreshes a default until the user makes a choice`() {
+        val store = TaskScreenStateStore(FakeBackend())
+        assertEquals("a", store.commentTarget("host", "doc", "a").sessionId)
+        val reopened = store.commentTarget("host", "doc", "b")
+        assertEquals("b", reopened.sessionId)
+        reopened.sessionId = "b"
+        assertEquals("b", store.commentTarget("host", "doc", "c").sessionId)
+    }
+
+    @Test
     fun `comment destinations belong to a computer and document and leave with the pairing`() {
         val store = TaskScreenStateStore(FakeBackend())
         store.commentTarget("a", "doc", "first").sessionId = "other"
@@ -246,6 +269,99 @@ class TaskScreenStateTest {
         assertFalse("host-1/b" in backend.taskModes)
         assertTrue("host-2/a" in backend.taskModes)
         assertNotNull(store.stateFor(h2a))
+    }
+
+    @Test
+    fun `step drafts stay isolated across hosts, tasks, and steps and drop empty values`() {
+        val store = TaskScreenStateStore(FakeBackend())
+        val h1t1 = TaskRef("host-1", "task-1")
+        val h1t2 = TaskRef("host-1", "task-2")
+        val h2t1 = TaskRef("host-2", "task-1")
+        val review = "review/plan/r-1"
+        val person = "person/ship/r-2"
+
+        store.writeStepDraft(h1t1, review, TaskStepDraft(text = "Check section 2"))
+        store.writeStepDraft(h1t1, person, TaskStepDraft(text = "Ship it", outcome = "approve"))
+        store.writeStepDraft(h1t2, review, TaskStepDraft(text = "Different task"))
+        store.writeStepDraft(h2t1, review, TaskStepDraft(text = "Different host"))
+
+        assertEquals(TaskStepDraft(text = "Check section 2"), store.stepDraft(h1t1, review))
+        assertEquals(TaskStepDraft(text = "Ship it", outcome = "approve"), store.stepDraft(h1t1, person))
+        assertEquals(TaskStepDraft(text = "Different task"), store.stepDraft(h1t2, review))
+        assertEquals(TaskStepDraft(text = "Different host"), store.stepDraft(h2t1, review))
+        assertEquals(TaskStepDraft(), store.stepDraft(h2t1, person))
+
+        // Writing back an empty draft removes it and reads back as default empty.
+        store.writeStepDraft(h1t1, review, TaskStepDraft())
+        assertEquals(TaskStepDraft(), store.stepDraft(h1t1, review))
+        assertEquals(TaskStepDraft(text = "Ship it", outcome = "approve"), store.stepDraft(h1t1, person))
+    }
+
+    @Test
+    fun `stepDraftSent clears only an unchanged draft and preserves edits made in flight`() {
+        val store = TaskScreenStateStore(FakeBackend())
+        val ref = TaskRef("host-1", "task-1")
+        val review = "review/plan/r-1"
+        val person = "person/ship/r-2"
+
+        val sentReview = TaskStepDraft(text = "Please fix tests")
+        store.writeStepDraft(ref, review, sentReview)
+        store.stepDraftSent(ref, review, sentReview)
+        assertEquals(TaskStepDraft(), store.stepDraft(ref, review))
+
+        // Text edited while the answer was in flight stays.
+        val firstText = TaskStepDraft(text = "First note")
+        val editedText = TaskStepDraft(text = "Edited while sending")
+        store.writeStepDraft(ref, review, firstText)
+        store.writeStepDraft(ref, review, editedText)
+        store.stepDraftSent(ref, review, firstText)
+        assertEquals(editedText, store.stepDraft(ref, review))
+
+        // Chosen outcome changed while the answer was in flight stays.
+        val firstPick = TaskStepDraft(text = "Reason", outcome = "ship")
+        val secondPick = TaskStepDraft(text = "Reason", outcome = "hold")
+        store.writeStepDraft(ref, person, firstPick)
+        store.writeStepDraft(ref, person, secondPick)
+        store.stepDraftSent(ref, person, firstPick)
+        assertEquals(secondPick, store.stepDraft(ref, person))
+    }
+
+    @Test
+    fun `removeTask, reconcileHostTasks, clearInMemoryForHost, and removeHost clear only matching step drafts`() {
+        val store = TaskScreenStateStore(FakeBackend())
+        val h1a = TaskRef("host-1", "a")
+        val h1b = TaskRef("host-1", "b")
+        val h1c = TaskRef("host-1", "c")
+        val h2a = TaskRef("host-2", "a")
+        val step1 = "review/plan/r-1"
+        val step2 = "blocked/build"
+
+        store.writeStepDraft(h1a, step1, TaskStepDraft(text = "h1a-1"))
+        store.writeStepDraft(h1a, step2, TaskStepDraft(text = "h1a-2"))
+        store.writeStepDraft(h1b, step1, TaskStepDraft(text = "h1b-1"))
+        store.writeStepDraft(h1c, step1, TaskStepDraft(text = "h1c-1"))
+        store.writeStepDraft(h2a, step1, TaskStepDraft(text = "h2a-1"))
+
+        store.removeTask(h1a)
+        assertEquals(TaskStepDraft(), store.stepDraft(h1a, step1))
+        assertEquals(TaskStepDraft(), store.stepDraft(h1a, step2))
+        assertEquals(TaskStepDraft(text = "h1b-1"), store.stepDraft(h1b, step1))
+        assertEquals(TaskStepDraft(text = "h1c-1"), store.stepDraft(h1c, step1))
+        assertEquals(TaskStepDraft(text = "h2a-1"), store.stepDraft(h2a, step1))
+
+        store.reconcileHostTasks("host-1", mapOf("b" to buildTaskView(id = "b").summary))
+        assertEquals(TaskStepDraft(), store.stepDraft(h1c, step1))
+        assertEquals(TaskStepDraft(text = "h1b-1"), store.stepDraft(h1b, step1))
+        assertEquals(TaskStepDraft(text = "h2a-1"), store.stepDraft(h2a, step1))
+
+        store.clearInMemoryForHost("host-1")
+        assertEquals(TaskStepDraft(), store.stepDraft(h1b, step1))
+        assertEquals(TaskStepDraft(text = "h2a-1"), store.stepDraft(h2a, step1))
+
+        store.writeStepDraft(h1b, step1, TaskStepDraft(text = "h1b-again"))
+        store.removeHost("host-1")
+        assertEquals(TaskStepDraft(), store.stepDraft(h1b, step1))
+        assertEquals(TaskStepDraft(text = "h2a-1"), store.stepDraft(h2a, step1))
     }
 
     // ------------------------------------------------------------------------

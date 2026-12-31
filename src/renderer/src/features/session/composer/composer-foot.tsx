@@ -31,7 +31,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openUsage } from '@renderer/stores/view'
+import { openPlanQuota } from '@renderer/stores/usage'
 import type { SubagentNames } from '../subagent/model'
 import { SubagentRanText } from '../subagent/ran'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
@@ -353,7 +353,7 @@ function ThemedFoot({
             opens((trigger) => <CacheButton {...cacheOf(read, foot)} trigger={trigger} />),
           speed:
             read.speed && opens((trigger) => <SpeedButton {...speedOf(read)} trigger={trigger} />),
-          limits: openUsage,
+          limits: openPlanQuota,
         }}
         parts={{
           place: <SessionPlace sessionId={foot.sessionId} projectPath={foot.projectPath} />,

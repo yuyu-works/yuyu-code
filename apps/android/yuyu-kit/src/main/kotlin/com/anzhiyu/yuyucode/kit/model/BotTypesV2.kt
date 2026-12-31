@@ -524,6 +524,7 @@ data class BotChat(
     val level: BotGrantLevel? = null,
     val channel: BotChatChannel? = null,
     val unread: Boolean? = null,
+    val titleManuallySet: Boolean? = null,
 ) {
     /** Eligible to serve as the Bot's default conversation (unarchived and non-channel). */
     val isDefaultCandidate: Boolean
@@ -549,6 +550,46 @@ data class BotChatStart(
         if (effort != null) put("effort", effort)
         if (mode != null) put("mode", mode)
     }
+}
+
+/**
+ * Filters permission mode options for starting a workflow task: drops any non-boolean `mode`
+ * option unless the user explicitly picked its current value on this page AND that value is not
+ * broader than the computer's default mode in [givenConfig]. Leaves all other options untouched.
+ */
+fun workflowStartOptions(
+    options: Map<String, ConfigValue>,
+    picked: Map<String, ConfigValue>,
+    givenConfig: List<ConfigOption>,
+    agentId: String,
+    hostVersion: String? = null,
+    usedConfig: List<ConfigOption> = givenConfig,
+): Map<String, ConfigValue> {
+    val modeIds = LinkedHashSet<String>()
+    for (opt in usedConfig) {
+        if (opt.category == ConfigOption.Category.MODE && !opt.isBoolean) modeIds.add(opt.id)
+    }
+    for (opt in givenConfig) {
+        if (opt.category == ConfigOption.Category.MODE && !opt.isBoolean) modeIds.add(opt.id)
+    }
+    if (modeIds.isEmpty()) return options
+    val result = LinkedHashMap<String, ConfigValue>(options.size)
+    for ((id, value) in options) {
+        if (id !in modeIds) {
+            result[id] = value
+            continue
+        }
+        val pickedText = (picked[id] as? ConfigValue.Text)?.value
+        val sentText = (value as? ConfigValue.Text)?.value
+        if (pickedText == null || sentText == null || pickedText != sentText) continue
+        val givenText = givenConfig
+            .firstOrNull { it.id == id && it.category == ConfigOption.Category.MODE && !it.isBoolean }
+            ?.stringValue
+        if (BotPermissionMode.isNotBroader(agentId, sentText, givenText, hostVersion)) {
+            result[id] = value
+        }
+    }
+    return result
 }
 
 /** Native agent permission mode ceiling enforcement and default-mode selection for Bot chats. */
@@ -665,6 +706,13 @@ object BotPermissionMode {
             "plan" to 1,
             "full-access" to 4,
         ),
+        "droid" to mapOf(
+            "spec" to 1,
+            "normal" to 1,
+            "auto-low" to 2,
+            "auto-medium" to 2,
+            "auto-high" to 3,
+        ),
     )
 
     private val rankedModeOrder: Map<String, List<String>> = mapOf(
@@ -678,6 +726,7 @@ object BotPermissionMode {
         "grok" to listOf("default", "auto", "plan", "bypassPermissions"),
         "pi" to listOf("default", "accept-edits", "auto", "plan", "full-access"),
         "omp" to listOf("default", "auto", "plan", "full-access"),
+        "droid" to listOf("normal", "auto-low", "auto-medium", "spec", "auto-high"),
     )
 
     private val rankedFullAccessIds: Map<String, String> = mapOf(
@@ -720,6 +769,16 @@ object BotPermissionMode {
         "danger-full-access" to 4,
     )
 
+    private val harnessModeRulesSince: Map<String, String> = mapOf(
+        "droid" to "0.2.19",
+        "doubao" to "0.2.19",
+    )
+
+    private fun usesModeRules(harness: String, hostVersion: String?): Boolean {
+        val floor = harnessModeRulesSince[harness] ?: return true
+        return !isHostVersionKnownOlderThan(hostVersion, floor)
+    }
+
     private val scopeAskingModes: Map<String, Map<String, String>> = mapOf(
         "claude-code" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
         "codex" to mapOf("read" to "read-only", "edit" to "workspace-write", "commands" to "workspace-write"),
@@ -734,6 +793,8 @@ object BotPermissionMode {
         "opencode" to mapOf("read" to "plan", "edit" to "build", "commands" to "build"),
         "zcode" to mapOf("read" to "plan", "edit" to "edit", "commands" to "build"),
         "trae" to mapOf("read" to "plan", "edit" to "default", "commands" to "default"),
+        "doubao" to mapOf("read" to "plan", "edit" to "default", "commands" to "default"),
+        "gitlab-duo" to mapOf("read" to "plan", "edit" to "build", "commands" to "build"),
         "cline" to mapOf("read" to "plan"),
         "fake-agent" to mapOf("read" to "ask", "edit" to "ask", "commands" to "ask"),
     )
@@ -781,7 +842,7 @@ object BotPermissionMode {
         val ranks = rankedModes[harness] ?: return null
         var best: String? = null
         for (mode in ordered) {
-            if (mode == "plan") continue
+            if (mode == "plan" || (harness == "droid" && mode == "spec")) continue
             val rank = ranks[mode] ?: continue
             if (rank > ceiling) continue
             if (!allowFullAccess && rank == 4) continue
@@ -802,7 +863,7 @@ object BotPermissionMode {
     }
 
     /** Returns true when native permission [mode] is within [ceiling], matching `botModeAllowedByCeiling`. */
-    fun isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel): Boolean {
+    fun isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel, hostVersion: String? = null): Boolean {
         if (ceiling == BotGrantLevel.FULL) return true
         val harnessId = harness(agentId)
         if (harnessId == "kimi") {
@@ -810,8 +871,10 @@ object BotPermissionMode {
             return isSafeUnranked(mode)
         }
         if (isExactFullAccess(mode, agentId) || isUnrestrictedSandbox(mode)) return false
+        val unrankedAllowed = ceiling != BotGrantLevel.READ ||
+            mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
         val table = rankedModes[harnessId]
-        if (table != null) {
+        if (table != null && usesModeRules(harnessId, hostVersion)) {
             val maxRank = when (ceiling) {
                 BotGrantLevel.READ -> 1
                 BotGrantLevel.WRITE -> 2
@@ -821,21 +884,51 @@ object BotPermissionMode {
             val rank = table[mode]
             return if (rank != null) rank <= maxRank else ceiling != BotGrantLevel.READ
         }
-        if (ceiling == BotGrantLevel.READ) {
-            return mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
+        return unrankedAllowed
+    }
+
+    /**
+     * True when a manually picked permission mode [picked] is not broader than the computer's default
+     * [given] mode; ties or incomparable ranks return true, while full access (rank 4) over any
+     * non-rank-4 default (including unknown) returns false.
+     */
+    fun isNotBroader(
+        agentId: String,
+        picked: String,
+        given: String?,
+        hostVersion: String? = null,
+    ): Boolean {
+        if (given != null && picked == given) return true
+        val harnessId = harness(agentId)
+        val table = if (usesModeRules(harnessId, hostVersion)) rankedModes[harnessId] else null
+        fun rank(mode: String): Int? = when {
+            table != null -> table[mode] ?: if (isExactFullAccess(mode, agentId)) 4 else null
+            isUnrankedFullAccess(mode, agentId) -> 4
+            isSafeUnranked(mode) -> 1
+            else -> null
         }
-        return true
+        val pickedRank = rank(picked)
+        val givenRank = given?.let(::rank)
+        if (pickedRank == 4 && givenRank != 4) return false
+        if (pickedRank == null || givenRank == null) return true
+        return pickedRank <= givenRank
     }
 
     /**
      * Picks the host-consistent fallback native permission mode for an unstarted Bot chat at [level],
      * matching Step 3 of `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
      */
-    fun defaultMode(choices: List<ConfigOption.Choice>, level: BotGrantLevel, agentId: String = ""): String? {
+    fun defaultMode(
+        choices: List<ConfigOption.Choice>,
+        level: BotGrantLevel,
+        agentId: String = "",
+        hostVersion: String? = null,
+    ): String? {
         val harnessId = harness(agentId)
         if (harnessId == "kimi") return null
         val choiceSet = choices.mapTo(HashSet()) { it.value }
-        val ranked = harnessId in rankedModes
+        val usesRules = usesModeRules(harnessId, hostVersion)
+        val ranked = usesRules && harnessId in rankedModes
         val offersFullAccess = choices.any { isExactFullAccess(it.value, agentId) }
         fun firstMatching(predicate: (String) -> Boolean): String? =
             choices.firstOrNull { predicate(it.value) }?.value
@@ -872,7 +965,7 @@ object BotPermissionMode {
             return if (mapped != null && mapped in choiceSet) mapped else null
         }
 
-        val asking = scopeAskingModes[harnessId]?.get(scopeKey)
+        val asking = if (usesRules) scopeAskingModes[harnessId]?.get(scopeKey) else null
         if (asking != null && asking in choiceSet) return asking
 
         return when (level) {
@@ -911,9 +1004,10 @@ object BotPermissionMode {
         explicitMode: String?,
         agentStartMode: String?,
         fallbackValue: String?,
+        hostVersion: String? = null,
     ): String? {
         val harnessId = harness(agentId)
-        val ranked = harnessId in rankedModes
+        val ranked = usesModeRules(harnessId, hostVersion) && harnessId in rankedModes
         val outside = chat?.isOutsideGroup == true
         val ceiling = bot.chatCeiling(chat)
         val choiceSet = choices.mapTo(HashSet()) { it.value }
@@ -923,7 +1017,7 @@ object BotPermissionMode {
         val trimmedExplicit = explicitMode?.trim().orEmpty()
         if (trimmedExplicit.isNotEmpty()) {
             val normalized = if (ranked) normalizeModeAlias(harnessId, trimmedExplicit) else trimmedExplicit
-            if (normalized in choiceSet && (!outside || isAllowed(agentId, normalized, ceiling))) {
+            if (normalized in choiceSet && (!outside || isAllowed(agentId, normalized, ceiling, hostVersion))) {
                 return normalized
             }
         }
@@ -949,7 +1043,7 @@ object BotPermissionMode {
         }
 
         // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
-        return defaultMode(choices, bot.effectiveChatLevel(chat), agentId) ?: fallbackValue
+        return defaultMode(choices, bot.effectiveChatLevel(chat), agentId, hostVersion) ?: fallbackValue
     }
 
     /**
@@ -1386,9 +1480,12 @@ data class BotDelivery(
     val cleanedAt: Double? = null,
     val empty: Boolean? = null,
     val stoppedAt: Double? = null,
-    /** When the user moved on in chat, or its session went back to work, so the delivery stops waiting. */
+    /** When a stuck rule-based delivery is being triaged by the Bot's owning chat via its work report. */
+    val triaging: Boolean? = null,
+    /** The work was resumed. Transitional hosts also set this alongside passedInChat. */
     val passedAt: Double? = null,
     val reportedAt: Double = 0.0,
+    val passedInChat: Boolean? = null,
 ) {
     /** True once the `merge` step has completed, even if worktree cleanup is still deferred. */
     val isMerged: Boolean
@@ -1401,13 +1498,29 @@ data class BotDelivery(
     /** True when it records any delivery step: push, pull request, checks or merge. */
     val hasSteps: Boolean
         get() = steps.any { it.kind != BotDeliveryStepKind.CLEANUP }
-    /** Nothing is decided yet: the user has not gone on in chat, and it is not merged, discarded or cleaned up. */
-    private val isOpen: Boolean
-        get() = empty != true && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && passedAt == null && !isMerged
 
-    /** The user went on in chat, or its session is back at work, so nothing is answered on it any more. */
+    /** True once a pull request has already been opened (completed `pr` step or recorded PR number). */
+    val hasPr: Boolean
+        get() = steps.any { it.kind == BotDeliveryStepKind.PR && (it.state == BotDeliveryStepState.DONE || it.pr != null) }
+
+    /** A recorded PR can be closed. The host checks whether it can reuse one when asked to push. */
+    val canPushPr: Boolean
+        get() = waits || canActAfterChat
+
+    /** Only deliveries still seeking attention can add a reminder or show a hold control. */
+    private val isOpen: Boolean
+        get() = empty != true && choice != BotDeliveryChoice.DISCARD && cleanedAt == null &&
+            passedAt == null && passedInChat != true && triaging != true && !isMerged
+
+    /** The delivery is no longer waiting for the user. */
     val isPassed: Boolean
-        get() = passedAt != null && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && !isMerged
+        get() = (passedAt != null || passedInChat == true) && choice != BotDeliveryChoice.DISCARD &&
+            cleanedAt == null && !isMerged
+
+    /** A stopped turn can still have a step last reported as running. */
+    val canActAfterChat: Boolean
+        get() = isPassed && passedInChat == true && empty != true && triaging != true &&
+            (stoppedAt != null || steps.none { it.state == BotDeliveryStepState.RUNNING })
 
     /**
      * First non-cleanup step that failed, or (once `stoppedAt` is set) remains unfinished while

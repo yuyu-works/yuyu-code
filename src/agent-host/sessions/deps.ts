@@ -2,6 +2,7 @@
 
 import type { BotTargets } from '../bots/bot-targets'
 import type { HarnessId } from '@shared/agents'
+import type { PlanLimitNoticeLevel } from '@shared/plan-limits'
 import type { AttentionParts } from '@shared/attention-parts'
 import type { MessageTemplate, NotificationTemplates } from '@shared/message-templates'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
@@ -50,7 +51,12 @@ import type {
 } from '@shared/thread'
 import type { ProtocolBridgeSupervisor } from '../bridge'
 import type { AgentProviderManager } from '../providers/manager'
-import type { AgentInboxCardRef, AgentInboxKind } from '@shared/agent-inbox'
+import type {
+  AgentInboxCardRef,
+  AgentInboxFinished,
+  AgentInboxItem,
+  AgentInboxKind,
+} from '@shared/agent-inbox'
 import type { CreateAgentInboxItemInput, ResolveAgentInboxOptions } from '../inbox/store'
 import type { AgentOptionsStore } from '../agent-options'
 import type { Attachments } from '../attachments'
@@ -66,6 +72,7 @@ import type { CommandExpansion } from '../commands/service'
 import type { FoundRole } from '../roles/service'
 import type { applyTurnUndo } from '../turn-undo'
 import type { GitServiceApi } from '../git/api'
+import type { Exec } from '../git/exec'
 import type { SessionWatch } from '../plugin-runtime/session-watch'
 import type { ProjectHooksAnswers } from '../project-hooks'
 import type { ProjectMcpAnswers } from '../project-mcp'
@@ -261,8 +268,19 @@ export interface SessionEvents {
       soundScenario?: NotificationSoundScenario
       /** What the title and body are made of, for a device that writes them itself. */
       parts?: AttentionParts
+      /** Inbox summary item opened when clicking an auto-archive completion notification. */
+      inboxItemId?: string
     },
   ): void
+  /** Away-only plan-limit notification scoped to one session (wait, stop, or resume). */
+  planLimitNotice?(notice: {
+    sessionId: string
+    agentId: AgentId
+    level: PlanLimitNoticeLevel
+    key: string
+    title: string
+    body: string
+  }): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
   subagentEnded?(sessionId: string): void
   badge(count: number): void
@@ -292,6 +310,7 @@ export interface SessionMcp {
     suggests: ServiceSuggestMode,
     plan?: boolean,
     route?: OwnServerRoute,
+    version?: string | null,
   ): McpServer[]
   /** Whether this build has the bridge that takes an agent without MCP over HTTP there. */
   bridged?(): boolean
@@ -314,6 +333,7 @@ export interface SessionMcp {
     /** The servers of the session's folder the user let start, which Kettu runs as well. */
     project: readonly FolderServer[],
     aside: boolean,
+    version?: string | null,
     /** Called when selecting the library and keys, after local server discovery. */
     select?: () => void,
   ): McpServer[] | Promise<McpServer[]>
@@ -359,6 +379,8 @@ export interface SessionMcp {
     plan?: boolean,
     record?: SessionRecord,
     sessionId?: string,
+    version?: string | null,
+    hasOwnServer?: boolean,
   ): string
   /** Whether every built-in tool is off for the session, so nothing may point the agent to one. */
   builtinsOff?(sessionId: string): boolean
@@ -539,6 +561,8 @@ export interface SessionManagerDeps {
   platform: Platform
   /** Why no run may start now, as while a project's folder is changed; null when they may. */
   runsHeld?(): string | null
+  /** A folder change is still waiting for this existing run to finish its child reports. */
+  canFinishRoutine?(sessionId: string): boolean
   /** Running Kettu version, recorded on resume events so the thread shows what resumed it. */
   appVersion?: string
   /** Server-authoritative identity of this host, used for sub-session permission scope checks. */
@@ -786,8 +810,10 @@ export interface SessionManagerDeps {
     sessionId: string,
     options?: { chatId?: string },
   ): Promise<string | null>
-  /** The hidden block for a Bot's work session: how its change is checked and delivered. */
+  /** The hidden block for a Bot's worktree work session: how its change is checked and delivered. */
   botWorkContext?(botId: string, sessionId: string): Promise<string | null>
+  /** Explicit `ROLE.md` work/coding rules for a non-worktree Bot work session, if any. */
+  botWorkRulesContext?(botId: string, sessionId: string): Promise<string | null>
   /** 按候选 handle 解析普通会话当前可见的真实 Bot，用于注入隐藏的句中提及交接引导。 */
   botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
@@ -895,13 +921,31 @@ export interface SessionManagerDeps {
   }
   /** Non-blocking Agent inbox store hooks for auto reports, blob retention, and deletion cleanup. */
   agentInbox?: {
+    /** Overview also reports unattended runs that do not post to Inbox on their own. */
+    isUnattendedInboxSession?(record: SessionRecord): boolean
+    get?(id: string): AgentInboxItem | null
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
     postedAfter?(sessionId: string, since: number): AgentInboxCardRef[]
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
+    updateAutoArchiveSummaryMeta?(
+      id: string,
+      meta: { finished?: AgentInboxFinished; sessionArchived?: boolean },
+    ): void
+    setSessionArchived?(sessionIds: readonly string[], archived: boolean): void
+    resolveOpenFailuresForScope?(
+      scope: { routineId?: string; botId?: string; projectPath?: string },
+      options?: {
+        excludeSessionTurn?: { sessionId: string; turnId: string }
+        label?: string
+        outcome?: string
+      },
+    ): void
     removeForSessions(sessionIds: readonly string[]): void
   }
+  /** Whether the Inbox sender behind `record` is muted (suppresses unread dot). */
+  isSessionMuted?(record: Pick<SessionRecord, 'id' | 'routine' | 'task' | 'bot'>): boolean
   /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
   applyTurnUndo?: typeof applyTurnUndo
   /** Optional `realpath` override for tests without a live Windows mapped drive. */
@@ -910,6 +954,8 @@ export interface SessionManagerDeps {
   mappedDriveResolver?: MappedDriveResolver
   /** Optional check for whether a folder contains Claude Code instructions (`CLAUDE.md`). */
   hasClaudeInstructions?: (folder: string) => Promise<boolean>
+  /** Shared hardened git command executor used by turn undo to verify live Git status. */
+  gitExec?: Exec
   timings?: Partial<SessionTimings>
   now?: () => number
 }

@@ -53,6 +53,9 @@ public struct HostCache: Sendable {
   public private(set) var sessionsRevision: Int?
   /// True until a live `sessions.list` sync completes after startup, disconnect, or global resync.
   public private(set) var needsSessionsBaselineSync = true
+  // A clean resume also freezes the revision cursor, but only a reset invalidates the board.
+  private var requiresFullSessionList = false
+  public var boardListReady: Bool { loaded && !requiresFullSessionList }
   /// Monotonic counter invalidating superseded or interrupted `sessions.list` syncs.
   private var sessionsSyncEpoch = 0
   /// Active in-flight `sessions.list` sync epoch currently buffering concurrent session events.
@@ -270,7 +273,10 @@ public struct HostCache: Sendable {
     bufferedSessionEvents.removeAll()
     sinceAsked[.sessions] = nil
     needsSessionsBaselineSync = true
-    if resetRevision { sessionsRevision = nil }
+    if resetRevision {
+      sessionsRevision = nil
+      requiresFullSessionList = true
+    }
   }
 
   /// Starts a `sessions.list` sync, returning the `since` cursor and buffering concurrent list events.
@@ -280,15 +286,18 @@ public struct HostCache: Sendable {
     activeSessionsSyncEpoch = epoch
     // The connection can deliver events before the reload task starts.
     bufferedSessionEvents = sinceAsked.removeValue(forKey: .sessions)?.ordered ?? []
-    let since: Int? = supportsDelta ? (forceFull || !loaded ? 0 : (sessionsRevision ?? 0)) : nil
+    let since: Int? = supportsDelta ? (forceFull || !boardListReady ? 0 : (sessionsRevision ?? 0)) : nil
     return SessionsSyncToken(epoch: epoch, since: since)
   }
 
   /// Clears buffered concurrent events if an in-flight `sessions.list` sync fails or is cancelled.
-  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) {
-    guard activeSessionsSyncEpoch == token.epoch else { return }
+  /// Only a failure of the current read can leave a gap to retry.
+  @discardableResult
+  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) -> Bool {
+    guard activeSessionsSyncEpoch == token.epoch else { return false }
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
+    return true
   }
 
   /// Finishes a `sessions.list` sync, applying the response and replaying any newer live events that
@@ -300,6 +309,7 @@ public struct HostCache: Sendable {
     clearPrepared: Bool = true
   ) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
+    if sync.failure == nil && sync.delta?.full != false { requiresFullSessionList = false }
     let buffered = bufferedSessionEvents
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
@@ -342,6 +352,15 @@ public struct HostCache: Sendable {
   /// app, so that one of these is missing says nothing.
   public func deletedSessions(since before: [String: SessionSummary]) -> Set<String> {
     Set(before.values.filter { summaries[$0.id] == nil && $0.origin != .routine && $0.origin != .unknown }.map(\.id))
+  }
+
+  /// Step sessions removed from `summaries` since `before` because their workflow task was deleted.
+  public func deletedTaskStepSessions(since before: [String: SessionSummary]) -> Set<String> {
+    Set(
+      before.values.filter {
+        summaries[$0.id] == nil && $0.task != nil && $0.origin == .task
+      }.map(\.id)
+    )
   }
 
   /// The host drops a connection's prepared session with the connection.
@@ -509,6 +528,22 @@ public struct HostCache: Sendable {
   /// The tasks as the host just listed them, read apart from the other lists since an older host
   /// has none.
   public mutating func load(tasks: [TaskSummary]) {
+    load(tasks: tasks, keepingStepsOf: [], allowDropSteps: true)
+  }
+
+  /// The tasks that could be read, with what was known of the others.
+  public mutating func load(tasks items: HostItems<TaskSummary>) {
+    let known = tasks
+    load(
+      tasks: items.filled { known[$0] },
+      keepingStepsOf: Set(items.unread),
+      allowDropSteps: !items.hasUnidentifiedUnread
+    )
+  }
+
+  private mutating func load(
+    tasks: [TaskSummary], keepingStepsOf unreadTaskIds: Set<String>, allowDropSteps: Bool
+  ) {
     known.insert(.tasks)
     var next = Dictionary(
       tasks.filter { !isDeletingTask($0.id) }.map { ($0.id, $0) },
@@ -516,15 +551,11 @@ public struct HostCache: Sendable {
     )
     reapplyHoldingTasks(into: &next)
     self.tasks = next
-    let live = Set(self.tasks.keys)
-    dropSteps { !live.contains($0) }
+    if allowDropSteps {
+      let live = Set(self.tasks.keys).union(unreadTaskIds)
+      dropSteps { !live.contains($0) }
+    }
     listAnswered(.tasks)
-  }
-
-  /// The tasks that could be read, with what was known of the others.
-  public mutating func load(tasks items: HostItems<TaskSummary>) {
-    let known = tasks
-    load(tasks: items.filled { known[$0] })
   }
 
   /// How often the chats of a Bot were taken from what the host sent, to note before asking for
@@ -1145,19 +1176,21 @@ public struct HostCache: Sendable {
     return commitDeleteTask(id, at: at)
   }
 
-  /// 主机返回任务删除结果；若失败则恢复任务与其步骤会话。
-  public mutating func deleteTaskSettled(_ id: String, at: Double, deleted: Bool) {
-    guard let pending = pendingTaskDeletes[id], pending.at == at else { return }
+  /// 主机返回任务删除结果；若失败则恢复任务与其步骤会话，成功则返回随之删除的步骤会话 id。
+  @discardableResult
+  public mutating func deleteTaskSettled(_ id: String, at: Double, deleted: Bool) -> Set<String> {
+    guard let pending = pendingTaskDeletes[id], pending.at == at else { return [] }
     if deleted {
+      let stepIds = Set(pending.steps.keys)
       if pending.holding {
         pendingTaskDeletes[id]?.hostConfirmed = true
       } else {
         pendingTaskDeletes[id] = nil
       }
-      return
+      return stepIds
     }
     pendingTaskDeletes[id] = nil
-    guard !pending.holding else { return }
+    guard !pending.holding else { return [] }
     if tasks[id] == nil { tasks[id] = pending.task }
     var restored: Set<String> = []
     for (stepId, summary) in pending.steps where summaries[stepId] == nil {
@@ -1165,6 +1198,7 @@ public struct HostCache: Sendable {
       restored.insert(stepId)
     }
     if !restored.isEmpty { touched(restored) }
+    return []
   }
 
   /// 收集根会话及其所有后代会话 id（带访问集合避免异常数据形成环）。

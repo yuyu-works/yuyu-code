@@ -218,13 +218,10 @@ struct MarketPublishFlowSheet: View {
 
     // User or agent-created workflows on this computer.
     for entry in WorkflowLibrary.of(host).entries where entry.group == .yours {
-      if let file = entry.file {
-        let folder = (file as NSString).deletingLastPathComponent
-        if seenPaths.insert(folder).inserted {
-          result.append(
-            Candidate(
-              id: "wf:\(entry.id)", title: entry.shownName, kind: "workflow", path: folder, slug: entry.id))
-        }
+      if let file = entry.file, !file.isEmpty, seenPaths.insert(file).inserted {
+        result.append(
+          Candidate(
+            id: "wf:\(entry.id)", title: entry.shownName, kind: "workflow", path: file, slug: entry.id))
       }
     }
 
@@ -436,8 +433,16 @@ struct MarketPublishFlowSheet: View {
   }
 
   private func problemsOnlySection(_ problems: [MarketPublishEntry.Problem]) -> some View {
-    Section {
-      if problems.isEmpty {
+    let olderHostWorkflow = plan?.isOlderHostWorkflowFileRefusal(for: selectedPath) == true
+    return Section {
+      if olderHostWorkflow {
+        checkRow(
+          ok: false,
+          text: String(
+            localized:
+              "Update Yuyu Code on \(host.displayName) to publish a workflow file directly, or place it in a folder as workflow.yaml.",
+            table: "Yuyu"))
+      } else if problems.isEmpty {
         Text("No publishable SKILL.md, plugin.json, workflow.yaml, server.json, or theme.json was found in this folder.")
           .font(Typography.scaled(14, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink2)
@@ -446,13 +451,15 @@ struct MarketPublishFlowSheet: View {
           checkRow(ok: false, text: problem.path.map { "\($0): \(problem.message)" } ?? problem.message)
         }
       }
-      Button {
-        let fallbackFolder = String(
-          localized: "this folder", table: "Yuyu",
-          bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
-        openFixSession(problems: problems, name: (selectedPath as NSString?)?.lastPathComponent ?? fallbackFolder)
-      } label: {
-        Label("Fix in a session", image: .chat)
+      if !olderHostWorkflow {
+        Button {
+          let fallbackFolder = String(
+            localized: "this folder", table: "Yuyu",
+            bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+          openFixSession(problems: problems, name: (selectedPath as NSString?)?.lastPathComponent ?? fallbackFolder)
+        } label: {
+          Label("Fix in a session", image: .chat)
+        }
       }
     } header: {
       Text("Checks")

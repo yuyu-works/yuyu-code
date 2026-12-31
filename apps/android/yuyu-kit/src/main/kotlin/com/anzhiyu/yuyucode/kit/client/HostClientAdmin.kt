@@ -384,6 +384,13 @@ suspend fun HostClient.downloadUpdate(): HostUpdateStatus? {
     return runCatching { ModelJson.decodeFromJsonElement<HostUpdateStatus>(raw) }.getOrNull()
 }
 
+/** 仅预下载更新包、下载完成后不自动重启安装（需要主机 `host.info.remoteDownloadOnly == true`）。 */
+suspend fun HostClient.downloadUpdateOnly(): HostUpdateStatus? {
+    val raw = channel.request("updates.downloadOnly") ?: return null
+    if (raw is JsonNull) return null
+    return runCatching { ModelJson.decodeFromJsonElement<HostUpdateStatus>(raw) }.getOrNull()
+}
+
 /** 请求主机重启以安装已就绪的更新；新版主机同步返回最新更新状态，旧版主机返回 `null`。 */
 suspend fun HostClient.restartToUpdate(): HostUpdateStatus? {
     val raw = channel.request("updates.restart") ?: return null
@@ -875,6 +882,10 @@ suspend fun HostClient.setMemoryEnabled(enabled: Boolean) {
     send("memory.setEnabled", buildJsonObject { put("enabled", enabled) })
 }
 
+suspend fun HostClient.setBotMemoryEnabled(enabled: Boolean) {
+    send("memory.setBotEnabled", buildJsonObject { put("enabled", enabled) })
+}
+
 /** Updates default and per-layer memory provider routing (`memory.setProviders`). */
 suspend fun HostClient.setMemoryProviders(providers: MemoryProvidersConfig): MemoryProvidersConfig =
     call("memory.setProviders", providers.toJson())
@@ -913,12 +924,16 @@ suspend fun HostClient.usageSummary(
     to: Double,
     scope: UsageScope,
     clock: ClockRequest? = null,
+    model: String? = null,
+    project: String? = null,
 ): UsageSummary = call("usage.summary", buildJsonObject {
     put("dayStarts", JsonArray(dayStarts.map { JsonPrimitive(it) }))
     put("from", from)
     put("to", to)
     put("scope", scope.rawValue)
     if (clock != null) put("clock", ModelJson.encodeToJsonElement(clock))
+    model?.let { put("model", it) }
+    project?.let { put("project", it) }
 })
 
 suspend fun HostClient.usageTotal(from: Double, to: Double): UsageTotal =

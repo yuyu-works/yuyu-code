@@ -68,6 +68,7 @@ import {
   type LinuxSandboxProbeResult,
   type LinuxSandboxProcess,
 } from './linux-sandbox'
+import { LocalRunResult, redactSecrets, writeLocalResult } from './local-result'
 import { TeamPermissionGate } from './permission-gate'
 import { TEAM_PI_EXTENSION_FILENAME, writeTeamPiExtension } from './team-pi-extension'
 
@@ -148,6 +149,11 @@ interface LiveTeamRun {
   processesGone: boolean
   hold: TeamRunHold
   endWhenDone: boolean
+  result: LocalRunResult | null
+  /** A private, already redacted answer waiting for a local write. Never part of a snapshot. */
+  unsavedResult?: string
+  savingResult?: Promise<void>
+  removing?: boolean
   /** How the agent's last message failed, or null when it did not. */
   agentError: string | null
   preparingPromise: Promise<void> | null
@@ -210,16 +216,6 @@ export function probePiBinaryVersion(piBin: string): Promise<string | null> {
       },
     )
   })
-}
-
-function redactSecrets(text: string, secrets: readonly string[]): string {
-  let out = text
-  for (const secret of secrets) {
-    if (secret && secret.length >= 4) {
-      out = out.replaceAll(secret, '[REDACTED]')
-    }
-  }
-  return out
 }
 
 export class TeamIsolationExecutor {
@@ -573,6 +569,7 @@ export class TeamIsolationExecutor {
       processesGone: false,
       hold: 'none',
       endWhenDone: params.endWhenDone ?? false,
+      result: params.endWhenDone ? new LocalRunResult(redactedSecrets) : null,
       agentError: null,
       preparingPromise: null,
       stoppingPromise: null,
@@ -588,6 +585,7 @@ export class TeamIsolationExecutor {
       confirmationTimeoutMs: params.confirmationTimeoutMs,
       now: this.now,
       onConfirmationRequested: (request) => {
+        live.result?.asked(request)
         if (live.status === 'running') {
           live.status = 'awaiting_confirmation'
           live.updatedAt = this.now()
@@ -604,7 +602,9 @@ export class TeamIsolationExecutor {
         this.deps.onConfirmationSettled?.(runId, requestId, outcome)
       },
       onAudit: (entry) => {
-        live.audit.push({ at: this.now(), ...entry })
+        const event = { at: this.now(), ...entry }
+        live.audit.push(event)
+        live.result?.settled(event)
         live.updatedAt = this.now()
       },
     })
@@ -751,9 +751,12 @@ export class TeamIsolationExecutor {
         await live.bridge?.close().catch(() => {})
         live.gate.close('Sandbox process exited.')
         if (live.status === 'running' || live.status === 'awaiting_confirmation') {
+          // An adapter can finish without sending agent_settled first.
+          if (code === 0 && live.endWhenDone) return this.endDone(live, false)
           live.processesGone = (await sandbox.killTree()).verifiedDead
         }
         if (live.status === 'running' || live.status === 'awaiting_confirmation') {
+          live.result = null
           live.status = code === 0 ? 'completed' : 'failed'
           live.endedAt = this.now()
           live.updatedAt = live.endedAt
@@ -821,6 +824,7 @@ export class TeamIsolationExecutor {
       try {
         await prepare()
       } catch (error) {
+        live.result = null
         live.gate.close('Isolated run failed to start.')
         await live.bridge?.close().catch(() => {})
         if (live.egressDir) {
@@ -1026,6 +1030,28 @@ export class TeamIsolationExecutor {
     return live ? this.snapshotOf(live) : null
   }
 
+  async retryResultSave(runId: string): Promise<void> {
+    const live = this.runs.get(runId)
+    if (!live?.unsavedResult || live.revoked || live.removing || !live.worktreePreserved) return
+    if (live.savingResult) return live.savingResult
+    const contents = live.unsavedResult
+    // The atomic writer creates parent directories. Never restore a removed copy on retry.
+    live.savingResult = (async () => {
+      try {
+        if (!(await lstat(live.runDir)).isDirectory()) return
+        await writeLocalResult(live.runDir, contents)
+        delete live.unsavedResult
+        live.error = null
+        this.emitRunChanged(live)
+      } catch {
+        // Keep the same answer for the next retry without exposing any filesystem diagnostics.
+      } finally {
+        delete live.savingResult
+      }
+    })()
+    return live.savingResult
+  }
+
   listRuns(): TeamIsolatedRunSnapshot[] {
     return [...this.runs.values()].map((live) => this.snapshotOf(live))
   }
@@ -1104,26 +1130,34 @@ export class TeamIsolationExecutor {
     if (live && !live.processesGone) {
       throw new HostError('conflict', 'Stop the isolated run before cleaning up its worktree.')
     }
-    const runDir = live?.runDir ?? this.runDirOf(runId)
-    if (expectedDigest !== undefined) {
-      if (!this.deps.trash) return { removed: false, reason: 'trash_failed' }
-      const current = await this.inspectWorktree(runId).catch(() => null)
-      if (!current?.exists || current.contentDigest !== expectedDigest) return { removed: false }
-      // A writer that opened a file before the lock can still save after its last read.
-      // Move the original tree into the trash so those writes remain recoverable.
-      try {
-        await this.deps.trash([runDir])
-      } catch {
-        return { removed: false, reason: 'trash_failed' }
+    if (live?.removing) throw new HostError('conflict', 'The copy is being removed.')
+    if (live) live.removing = true
+    try {
+      if (live?.savingResult) await live.savingResult
+      const runDir = live?.runDir ?? this.runDirOf(runId)
+      if (expectedDigest !== undefined) {
+        if (!this.deps.trash) return { removed: false, reason: 'trash_failed' }
+        const current = await this.inspectWorktree(runId).catch(() => null)
+        if (!current?.exists || current.contentDigest !== expectedDigest) return { removed: false }
+        // A writer that opened a file before the lock can still save after its last read.
+        // Move the original tree into the trash so those writes remain recoverable.
+        try {
+          await this.deps.trash([runDir])
+        } catch {
+          return { removed: false, reason: 'trash_failed' }
+        }
+      } else {
+        await removeIsolatedDirectory(runDir)
       }
-    } else {
-      await removeIsolatedDirectory(runDir)
+      if (!live) return { removed: true }
+      delete live.unsavedResult
+      live.worktreePreserved = false
+      live.updatedAt = this.now()
+      this.emitRunChanged(live)
+      return { removed: true }
+    } finally {
+      if (live) delete live.removing
     }
-    if (!live) return { removed: true }
-    live.worktreePreserved = false
-    live.updatedAt = this.now()
-    this.emitRunChanged(live)
-    return { removed: true }
   }
 
   /** Makes what a run left read-only, once its member may no longer work on the task. */
@@ -1160,7 +1194,8 @@ export class TeamIsolationExecutor {
   }
 
   private handlePiEvent(live: LiveTeamRun, event: PiEvent): void {
-    if (event.type === 'message_end' && event.message.role === 'assistant') {
+    live.result?.observe(event)
+    if (event.type === 'message_end' && event.message?.role === 'assistant') {
       const { stopReason, errorMessage } = event.message
       live.agentError = stopReason === 'error' ? errorMessage || 'The model request failed.' : null
     } else if (event.type === 'agent_settled' && live.endWhenDone) {
@@ -1270,6 +1305,27 @@ export class TeamIsolationExecutor {
         await rm(live.egressDir, { recursive: true, force: true }).catch(() => {})
       }
 
+      // No writer remains. Finish the private copy before announcing completion or allowing
+      // cleanup. Even a full disk must not hold up stop confirmation or discard the workspace.
+      const { result, runDir, runId, gitConfigSha256 } = live
+      live.result = null
+      if (
+        result &&
+        verifiedDead &&
+        finalStatus === 'completed' &&
+        !live.revoked &&
+        gitConfigSha256
+      ) {
+        const scope = live.manifest.scope
+        try {
+          await result.save({ runDir, runId, gitConfigSha256, scope }, (contents) => {
+            live.unsavedResult = contents
+          })
+        } catch {
+          live.error = 'The local result could not be saved.'
+        }
+      }
+
       const endedAt = this.now()
       const effectiveFinal = live.revoked || isRevocation ? 'revoked' : finalStatus
       live.processesGone = verifiedDead
@@ -1324,6 +1380,7 @@ export class TeamIsolationExecutor {
       stopReason: live.stopReason,
       revocationReason: live.revocationReason,
       error: live.error,
+      ...(live.unsavedResult ? { resultSaveFailed: true } : {}),
     }
   }
 }

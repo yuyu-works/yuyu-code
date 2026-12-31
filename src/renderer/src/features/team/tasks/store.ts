@@ -10,15 +10,19 @@ import type { TeamToolConfirmationRequest } from '@shared/team-isolation'
 import {
   TEAM_TASK_STATUSES,
   type LocalRepoBindingRecord,
+  type TeamDetailSnapshot,
   type TeamProjectSummary,
   type TeamSummary,
+  type TeamTaskAttempt,
   type TeamTaskCommandInput,
+  type TeamTaskDeliveryDraft,
   type TeamTaskDetail,
   type TeamTaskErrorCode,
   type TeamTaskFailure,
   type TeamTaskInboxItem,
   type TeamTaskList,
   type TeamTaskListInput,
+  type TeamTaskLocalResult,
   type TeamTaskPermission,
   type TeamTaskPresence,
   type TeamTaskPriority,
@@ -36,11 +40,14 @@ import {
   isClosed,
   isMine,
   lastDecline,
+  mayGoOn,
+  taskProjects,
   turnOf,
   type ReadWith,
   type ResultCode,
   type TaskFilter,
 } from './model'
+import type { TaskTranslate } from './text'
 
 /** Neither data nor an error: not read yet. Data with an error: the last known, as reading failed. */
 export interface Reading<T> {
@@ -51,6 +58,7 @@ export interface Reading<T> {
 const UNREAD: Reading<never> = { data: null, error: null }
 
 export interface TaskDraft {
+  repositories?: import('@shared/teams').TeamTaskRepository[]
   title: string
   description: string
   acceptance: string
@@ -65,11 +73,45 @@ export interface TaskDraft {
 /** A result as it is being checked. What is switched off keeps its text and is not sent. */
 export interface ResultDraft extends ResultCode {
   summary: string
+  files?: string
   tests: string
   unfinished: string
   pullRequest: string
   /** What the member switched on or off themselves. */
-  on: Partial<Record<'tests' | 'unfinished' | 'branch' | 'pullRequest', boolean>>
+  on: Partial<Record<'files' | 'tests' | 'unfinished' | 'branch' | 'pullRequest', boolean>>
+}
+
+/** A late read may suggest text only where the member has not already made a choice. */
+export function offerRunDetails(
+  draft: ResultDraft,
+  local: TeamTaskLocalResult | null,
+  t: TaskTranslate,
+): ResultDraft {
+  if (!local) return draft
+  const next = { ...draft }
+  if (local.changedFiles?.length && draft.files === undefined) {
+    next.files = local.changedFiles.join('\n')
+  }
+  if (local.tests?.length && draft.on.tests === undefined && !draft.tests) {
+    next.tests = local.tests
+      .map(({ command, passed }) =>
+        t(passed ? 'deliver.testPassed' : 'deliver.testFailed', { command }),
+      )
+      .join('\n')
+    next.on = { ...draft.on, tests: false }
+  }
+  return next
+}
+
+/** The file list shares the summary field and its size and privacy checks. */
+export function selectedReport(draft: ResultDraft): TeamTaskDeliveryDraft {
+  const files = draft.on.files && draft.files?.trimEnd()
+  const summary = draft.summary.trimEnd()
+  return {
+    summary: files ? `${summary}\n\n${files}` : summary,
+    tests: (draft.on.tests !== false && draft.tests.trimEnd()) || null,
+    unfinished: (draft.on.unfinished !== false && draft.unfinished.trimEnd()) || null,
+  }
 }
 
 interface TaskStore {
@@ -82,6 +124,7 @@ interface TaskStore {
   /** The runs of this computer; null until read. */
   runs: TeamTaskRun[] | null
   inbox: TeamTaskInboxItem[]
+  pausedInboxes: string[]
   /** The projects' folders on this computer as they were last looked at. */
   folders: Record<string, LocalRepoBindingRecord>
   /** The project last looked at, by team. */
@@ -100,6 +143,7 @@ const NOTHING: TaskStore = {
   presence: {},
   runs: null,
   inbox: [],
+  pausedInboxes: [],
   folders: {},
   project: {},
   filter: 'all',
@@ -272,8 +316,7 @@ export async function readRuns(): Promise<void> {
 }
 
 /**
- * What each run asked about, by the question's ID. A run only keeps the questions that wait, and
- * its record names no command, so the words are kept here for as long as the window is open.
+ * A question this window saw in full. A reopened window can read the description from the run.
  */
 const questions = new Map<string, TeamToolConfirmationRequest>()
 
@@ -281,8 +324,104 @@ function noteQuestions({ run }: TeamTaskRun): void {
   for (const one of run?.pendingConfirmations ?? []) questions.set(one.requestId, one)
 }
 
-export function questionOf(requestId: string | undefined): TeamToolConfirmationRequest | null {
-  return (requestId && questions.get(requestId)) || null
+export function questionOf(
+  requestId: string | undefined,
+  runId?: string,
+): TeamToolConfirmationRequest | null {
+  const question = requestId && questions.get(requestId)
+  return question && (!runId || question.runId === runId) ? question : null
+}
+
+export const ANSWERED = {
+  tool_confirmation_allowed: { kind: 'ok', text: 'run.askedAllowed' },
+  tool_confirmation_rejected: { kind: 'bad', text: 'run.askedRefused' },
+  tool_confirmation_timeout: { kind: 'warn', text: 'run.askedTimeout' },
+} as const
+
+export function useLocalResult(
+  { myAccountId, connection }: TeamSummary,
+  { teamId, projectId, taskId }: TeamTaskSummary,
+  attempt: TeamTaskAttempt | null,
+) {
+  // A run event can belong to an earlier sign-in. Check the task and member independently.
+  const here =
+    connection !== 'signed-out' &&
+    attempt?.mode === 'agent' &&
+    attempt.place === 'this_computer' &&
+    attempt.by.isMe &&
+    attempt.by.accountId === myAccountId
+  const run = useTaskStore((state) =>
+    here
+      ? state.runs?.find(
+          (one) =>
+            one.teamId === teamId &&
+            one.projectId === projectId &&
+            one.taskId === taskId &&
+            one.attemptId === attempt.attemptId,
+        )
+      : null,
+  )
+  // When the window missed a question, read its saved description once, then read the final
+  // result separately. An ordinary progress update needs neither read.
+  const after =
+    run?.endedAt ??
+    run?.run?.audit.findLast(
+      ({ action, requestId }) =>
+        Object.hasOwn(ANSWERED, action) && !questionOf(requestId, run.attemptId),
+    )?.requestId
+  const attemptId =
+    run?.runId &&
+    after !== undefined &&
+    !mayGoOn(run) &&
+    run.run?.worktreePreserved !== false &&
+    typeof taskClient()?.localResult === 'function'
+      ? run.attemptId
+      : null
+  const [answer, setAnswer] = useState<{
+    key: string
+    result: TeamTaskResult<TeamTaskLocalResult | null>
+  } | null>(null)
+  // A host change refreshes the read, without repeating an earlier request to save.
+  const version = JSON.stringify([
+    myAccountId,
+    teamId,
+    projectId,
+    taskId,
+    attemptId,
+    after,
+    run?.run?.resultSaveFailed,
+  ])
+  const [retry, setRetry] = useState({ version: null as string | null, count: 0 })
+  const retrySave = attemptId !== null && retry.version === version
+  const key = version + retry.count
+  useEffect(() => {
+    if (!attemptId) return
+    let over = false
+    void ask((client) =>
+      client.localResult({
+        teamId,
+        projectId,
+        taskId,
+        attemptId,
+        myAccountId,
+        ...(retrySave ? { retrySave: true } : {}),
+      }),
+    ).then((result) => {
+      if (!over) setAnswer({ key, result })
+    })
+    return () => {
+      over = true
+    }
+  }, [teamId, projectId, taskId, attemptId, myAccountId, key, retrySave])
+
+  const result = answer?.key === key ? answer.result : null
+  return {
+    run,
+    steps: result?.ok ? result.data?.steps : undefined,
+    attemptNo: attemptId ? run?.attemptNo : undefined,
+    result,
+    again: () => setRetry(({ count }) => ({ version, count: count + 1 })),
+  }
 }
 
 /** Shows a run as it now stands. */
@@ -303,7 +442,10 @@ async function readInbox(teamId: string): Promise<void> {
   const result = await ask((client) => client.inbox())
   if (!result.ok || !isLatest()) return
   const { items, servers } = result.data
-  useTaskStore.setState({ inbox: items })
+  useTaskStore.setState({
+    inbox: items,
+    pausedInboxes: servers.filter((s) => s.updateRequired).map((s) => s.instanceId),
+  })
   // An alert does not tell a task that somebody declined from one that nobody has claimed yet.
   const { open } = useTaskStore.getState()
   const alerts = items.filter(
@@ -398,6 +540,17 @@ function watch(key: string, concerns: Watched['concerns'], readAgain: Watched['r
     one.pages -= 1
     if (one.pages === 0) watched.delete(key)
   }
+}
+
+export function watchPolicy(teamId: string, projectId: string, taskId: string, check: () => void) {
+  return watch(
+    'policy:' + taskId,
+    (change) =>
+      !!change.policyChanged && change.teamId === teamId && change.projectId === projectId,
+    (change) => {
+      if (change) check()
+    },
+  )
 }
 
 export function useOpenTasks(teamId: string, projectId: string | null): Reading<TeamTaskList> {
@@ -539,21 +692,55 @@ export function useLinkedFolder(
 }
 
 /** As the project's list shows them, or as the inbox has them until that list is read. */
-function waitingIn(s: TaskStore, { projectId, myRole }: TeamProjectSummary): number {
-  const list = s.open[projectId]?.data
-  if (list) {
-    const lead = myRole === 'lead'
-    return list.tasks.filter((task) => turnOf(task, lead, s.details[task.taskId]?.data)).length
-  }
+function waitingIn(s: TaskStore, { teamId, projectId, myRole }: TeamProjectSummary): Set<string> {
   const waiting = new Set<string>()
-  for (const { projectId: of, taskId, kind } of s.inbox) {
-    if (of !== projectId) continue
-    if (kind !== 'unclaimed_lead_alert' || lastDecline(s.details[taskId]?.data)) waiting.add(taskId)
+  const list = s.open[projectId]?.data
+  if (list?.teamId === teamId) {
+    const lead = myRole === 'lead'
+    for (const task of list.tasks) {
+      if (turnOf(task, lead, s.details[task.taskId]?.data)) waiting.add(task.taskId)
+    }
+    return waiting
   }
-  for (const { projectId: of, taskId, phase } of s.runs ?? []) {
-    if (of === projectId && phase === 'awaiting_confirmation') waiting.add(taskId)
+  for (const item of s.inbox) {
+    if (item.teamId !== teamId || item.projectId !== projectId) continue
+    if (isClosed(item)) continue
+    if (item.kind === 'unclaimed_lead_alert') {
+      if (myRole !== 'lead' || !lastDecline(s.details[item.taskId]?.data)) continue
+    }
+    waiting.add(item.taskId)
   }
-  return waiting.size
+  for (const run of s.runs ?? []) {
+    if (
+      run.teamId === teamId &&
+      run.projectId === projectId &&
+      run.phase === 'awaiting_confirmation'
+    ) {
+      waiting.add(run.taskId)
+    }
+  }
+  return waiting
+}
+
+/** The host inbox spans accounts. Keep only the current team's visible, still waiting tasks. */
+export function waitingTeamTasks(s: TaskStore, team: TeamDetailSnapshot): TeamTaskInboxItem[] {
+  const { teamId, instanceId } = team.summary
+  const projects = new Map<string, Set<string>>()
+  for (const project of taskProjects(team.projects)) {
+    if (project.teamId !== teamId || project.lockState.level !== 'none') continue
+    const list = s.open[project.projectId]?.data
+    if (list && ['unsupported', 'waiting_key', 'no_access', 'locked'].includes(list.access))
+      continue
+    projects.set(project.projectId, waitingIn(s, project))
+  }
+  const items = new Map<string, TeamTaskInboxItem>()
+  for (const item of s.inbox) {
+    if (item.instanceId !== instanceId || item.teamId !== teamId || isClosed(item)) continue
+    if (!projects.get(item.projectId)?.has(item.taskId)) continue
+    const previous = items.get(item.taskId)
+    if (!previous || item.updatedAt > previous.updatedAt) items.set(item.taskId, item)
+  }
+  return [...items.values()]
 }
 
 /** How many tasks wait for this member in each of these projects. Null reads nothing. */
@@ -584,7 +771,7 @@ export function useWaiting(
     return () => stops.forEach((stop) => stop())
   }, [teamId])
   return useTaskStore(
-    useShallow((s) => (teamId ? projects.map((project) => waitingIn(s, project)) : [])),
+    useShallow((s) => (teamId ? projects.map((project) => waitingIn(s, project).size) : [])),
   )
 }
 
@@ -627,7 +814,9 @@ async function once<T>(
   const requestId = requestIds.get(what) ?? randomId()
   requestIds.set(what, requestId)
   const result = await call(requestId)
-  if (result.ok || result.code !== 'unconfirmed') requestIds.delete(what)
+  if (requestIds.get(what) === requestId && (result.ok || result.code !== 'unconfirmed')) {
+    requestIds.delete(what)
+  }
   return result
 }
 
@@ -638,15 +827,20 @@ export async function command<C extends Command>(
   payload: Omit<Parameters<TeamTasksApi[C]>[0], keyof TeamTaskCommandInput>,
 ): Promise<TeamTaskResult<CommandData<C>>> {
   const { teamId, projectId, taskId, revision } = task
-  const what = JSON.stringify([taskId, revision, method, payload])
   const account = accountOf(teamId)
+  const what = JSON.stringify([account, taskId, revision, method, payload])
   const result = await once(what, (requestId) =>
     ask((client) => {
       const send = client[method] as (input: unknown) => Promise<TeamTaskResult<CommandData<C>>>
-      return send.call(client, { teamId, projectId, taskId, revision, requestId, ...payload })
+      return send.call(client, {
+        ...{ teamId, projectId, taskId, revision, requestId, ...payload },
+        myAccountId: account,
+      })
     }),
   )
-  if (accountOf(teamId) !== account) return result
+  // A late receipt belongs to the previous member. In particular, finishing a manual attempt
+  // must not start the next step of a delivery with the new member's account.
+  if (accountOf(teamId) !== account) return result.ok ? { ok: false, code: 'unconfirmed' } : result
   if (result.ok && 'task' in (result.data as object)) putTask(result.data as TeamTaskDetail)
   else void readTask(task)
   return result
@@ -656,10 +850,13 @@ export async function createTask(
   input: Omit<Parameters<TeamTasksApi['create']>[0], 'requestId'>,
 ): Promise<TeamTaskResult<TeamTaskDetail>> {
   const account = accountOf(input.teamId)
-  const result = await once(JSON.stringify(input), (requestId) =>
-    ask((client) => client.create({ ...input, requestId })),
+  const result = await once(JSON.stringify([account, input]), (requestId) =>
+    ask((client) => client.create({ ...input, requestId, myAccountId: account })),
   )
-  if (result.ok && accountOf(input.teamId) === account) putTask(result.data)
+  if (result.ok) {
+    if (accountOf(input.teamId) !== account) return { ok: false, code: 'unconfirmed' }
+    putTask(result.data)
+  }
   return result
 }
 
@@ -671,10 +868,17 @@ export function useSending() {
     async <T>(name: string, call: () => Promise<TeamTaskResult<T>>): Promise<TeamTaskResult<T>> => {
       setSending(name)
       setFailure(null)
-      const result = await call()
-      setSending(null)
-      if (!result.ok) setFailure(result)
-      return result
+      try {
+        const result = await call()
+        if (!result.ok) setFailure(result)
+        return result
+      } catch {
+        const interrupted = { ok: false, code: 'service' } as const
+        setFailure(interrupted)
+        return interrupted
+      } finally {
+        setSending(null)
+      }
     },
     [],
   )

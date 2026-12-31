@@ -2770,6 +2770,8 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     // First background retry at +1s still fails and schedules the next retry at +5s.
     vi.advanceTimersByTime(1_000)
     await firstBackgroundRetry.promise
+    // The live lock also owns a heartbeat timer. Wait for its release before counting retry timers.
+    await account['flushingPendingPersist']
     // Wait until the failed background flush releases the lock and schedules the +5s timer.
     while (vi.getTimerCount() === 0) {
       await readAccount(file, () => {})
@@ -2782,6 +2784,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     failWrites = false
     vi.advanceTimersByTime(5_000)
     await secondBackgroundWriteDone.promise
+    await account['flushingPendingPersist']
     expect(writeAttempts).toBe(5)
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -3696,5 +3699,128 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-b')
     // The token that refresh brought back is of an ended sign-in, so it is ended too.
     expect(revoked).toEqual(kind === 'successful' ? ['refresh-1', 'refresh-2'] : ['refresh-1'])
+  })
+
+  it('does not spend a token or replace an unreadable account file', async () => {
+    const fetchMock = vi.fn<AccountFetch>()
+    const account = await loadAccount(fetchMock)
+    await writeFile(file, '{')
+    expect(await account.currentToken()).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await readFile(file, 'utf8')).toBe('{')
+    expect(account.status().state).toBe('signed-in')
+  })
+
+  it('retains a rotation until the account file can be checked again', async () => {
+    const previous = await readFile(file, 'utf8')
+    const account = await loadAccount(
+      async () => {
+        await writeFile(file, '{')
+        return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+      },
+      { pendingPersistRetryDelaysMs: [] },
+    )
+    expect((await account.currentToken())?.token).toBe('access-2')
+    await account.reload()
+    expect(account.status().state).toBe('signed-in')
+    await account.flush()
+    expect(await readFile(file, 'utf8')).toBe('{')
+    await writeFile(file, previous)
+    await account.flush()
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
+  it('waits past 35s for a live cross-process refresh lock and reloads rotated credentials after release (#12287)', async () => {
+    const lockPath = `${file}.refresh.lock`
+    const otherPid = process.pid + 40_000
+    await mkdir(join(dir, 'remote'), { recursive: true })
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: otherPid,
+        owner: 'daemon-process',
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'utf8',
+    )
+
+    const tokensSent: string[] = []
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        const params = new URLSearchParams(String(init.body))
+        tokensSent.push(params.get('refresh_token') ?? '')
+        return json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 3600 })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const isPidRunning = vi.fn((pid: number) => pid === otherPid)
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => now),
+      now: () => now,
+      refreshLock: {
+        retryMs: 10,
+        isPidRunning,
+      },
+    })
+
+    const pending = account.currentToken()
+    await vi.waitFor(() => expect(isPidRunning).toHaveBeenCalledWith(otherPid))
+
+    // Past the old 35s timeout: desktop must still be waiting and must not spend refresh-1.
+    now += 45_000
+    isPidRunning.mockClear()
+    await vi.waitFor(() => expect(isPidRunning).toHaveBeenCalledWith(otherPid))
+    expect(tokensSent).toEqual([])
+
+    // The other process finishes rotating refresh-1 -> refresh-2 on disk and releases the lock.
+    await seedStored('refresh-2')
+    await rm(lockPath, { force: true })
+
+    const token = await pending
+    expect(token?.token).toBe('access-3')
+    expect(tokensSent).toEqual(['refresh-2'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+  })
+
+  it('fails closed without double-spending or signing out when a live cross-process lock times out (#12287)', async () => {
+    const lockPath = `${file}.refresh.lock`
+    const otherPid = process.pid + 40_001
+    await mkdir(join(dir, 'remote'), { recursive: true })
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: otherPid,
+        owner: 'slow-daemon',
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'utf8',
+    )
+
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      throw new Error('Refresh HTTP call must never run without acquiring the refresh lock')
+    })
+
+    const isPidRunning = vi.fn((pid: number) => pid === otherPid)
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => now),
+      now: () => now,
+      refreshLock: {
+        waitMs: 5_000,
+        retryMs: 10,
+        isPidRunning,
+      },
+    })
+
+    const pending = account.currentToken()
+    await vi.waitFor(() => expect(isPidRunning).toHaveBeenCalledWith(otherPid))
+    now += 6_000
+
+    expect(await pending).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
   })
 })

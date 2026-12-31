@@ -314,7 +314,11 @@ class LiveUpdatesController(
         // Fall back to Kettu's brand mark when redacted or when multiple heterogeneous harnesses
         // are active concurrently.
         val useBrandFallback = shouldUseBrandIconFallback(state)
-        val contentPi = buildTapPendingIntent(state.tapTarget)
+        val contentPi = buildTapPendingIntent(
+            state.tapTarget,
+            waiting = state.phase == LiveUpdatePhase.WAITING,
+            requestId = state.leadDenyRequestId,
+        )
         val accentColor = accentColorFor(state.phase, palette)
 
         val activeProgressSpec = if (state.isActive && resolveLiveActiveNotificationStyle(state) == LiveActiveNotificationStyle.PROGRESS) {
@@ -476,6 +480,8 @@ class LiveUpdatesController(
                     val openPi = buildTapPendingIntent(
                         LiveTapTarget.Session(spec.hostId, spec.sessionId),
                         OPEN_SESSION_ACTION_REQUEST_CODE,
+                        waiting = true,
+                        requestId = spec.requestId,
                     )
                     builder.addAction(
                         Notification.Action.Builder(null, YuyuStrings.t("Open"), openPi).build(),
@@ -551,12 +557,19 @@ class LiveUpdatesController(
     private fun buildTapPendingIntent(
         target: LiveTapTarget?,
         requestCode: Int = LIVE_PROMOTED_NOTIFICATION_ID,
+        waiting: Boolean = true,
+        requestId: String? = null,
     ): PendingIntent {
         val intent = when (target) {
-            is LiveTapTarget.Session -> YuyuNotificationManager.sessionIntent(context, target.hostId, target.sessionId)
+            is LiveTapTarget.Session -> if (waiting) {
+                YuyuNotificationManager.requestIntent(context, target.hostId, target.sessionId, requestId)
+            } else {
+                YuyuNotificationManager.sessionIntent(context, target.hostId, target.sessionId)
+            }
             LiveTapTarget.Overview -> Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_OPEN_OVERVIEW, true)
+                if (waiting) putExtra(EXTRA_OPEN_OVERVIEW, true)
+                else putExtra(AppShortcutsController.EXTRA_SHORTCUT_ID, "yuyu://overview")
             }
             null -> Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

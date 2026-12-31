@@ -43,15 +43,18 @@ const api: ScreenWindowApi = {
         ...handle,
         // An older computer sends its picture among its events, which only the main window gets.
         onMessage: (listener) =>
-          handle.onMessage((message) =>
-            listener(message.type === 'fallback-rpc' ? { type: 'error', error: NO_LANE } : message),
-          ),
+          handle.onMessage((message) => {
+            if (message.type === 'rd-consent') send('screen-window:needs-consent')
+            listener(message.type === 'fallback-rpc' ? { type: 'error', error: NO_LANE } : message)
+          }),
       }
     },
   },
   screen: {
     target: () => invoke('screen-window:target'),
     taken: () => send('screen-window:taken'),
+    failed: (error) => send('screen-window:failed', error),
+    saveLastFrame: (dataUrl) => send('screen-window:last-frame', dataUrl),
     giveBack: (handover) => send('screen-window:give-back', handover),
     onAskedBack: (listener) => subscribe('screen-window:asked-back')(() => listener()),
     close: () => send('screen-window:close-own'),

@@ -26,7 +26,7 @@ async function invited() {
   };
   flows.open(new TeamInviteFlow(flows, navigation, readTeamInvitation(world.invitations.make({ who: tang }).app)));
   await screen.shows('invite-preview');
-  return { ...team, app, flows, joined, place, screen };
+  return { ...team, app, flows, joined, navigation, place, screen };
 }
 
 /** Holds back what the server says to an invitation that is used, and tells when it was asked. */
@@ -48,6 +48,36 @@ class Other extends TeamFlow {
   step() { return teamStep({ id: 'other', title: 'Other' }); }
   act() {}
 }
+
+test('pasting just the last part of an invitation explains what is missing without contacting the server', async () => {
+  const { flows, navigation, screen, tang, world } = await invited();
+  const { code } = world.invitations.make({ who: tang });
+  const [token, , , hash] = code.split('.');
+  flows.close();
+  flows.open(new TeamInviteFlow(flows, navigation, null));
+  await screen.shows('invite-entry');
+  const calls = world.seen.length;
+  for (const part of [token, hash, `  #${token}\n`]) {
+    flows.press('preview-input', part);
+    assert.equal(screen.view.text, '这个链接不完整');
+  }
+  screen.language = 'en';
+  flows.update();
+  assert.equal(screen.view.text, 'This link is incomplete');
+  flows.press('preview-input', 'unrelated text');
+  assert.equal(screen.view.text, 'Paste the full invite link or code.');
+  assert.equal(world.seen.length, calls);
+});
+
+test('the invitation preview does not promise team tasks in either language', async () => {
+  const { flows, screen } = await invited();
+  assert.ok(screen.lines.includes('加入团队'));
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+  screen.language = 'en';
+  flows.update();
+  assert.ok(screen.lines.includes('Join team'));
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+});
 
 test('an invitation says what it is for, and the team opens once it is used', async () => {
   const { app, joined, screen, world } = await invited();
@@ -100,4 +130,23 @@ test('the team does not open for somebody else who has signed in since', async (
   flows.update();
   await calm();
   assert.deepEqual(joined, []);
+});
+
+test('a team invitation can lead to updates without retrying the claim', async () => {
+  const { flows, joined, screen, world } = await invited();
+  world.answer = async ({ path }) => path.endsWith('/claim') ?
+    { status: 426, body: '{"error":"client_upgrade_required"}' } : null;
+  let checked = 0;
+  flows.host.openUpdates = () => { checked++; };
+  screen.tap('加入团队');
+  await calm();
+  assert.ok(screen.lines.includes('这个团队用到了新版功能，更新鱼鱼 Code 后再打开'));
+  await screen.passes(10_000);
+  assert.deepEqual([joined, world.count('/claim'), world.alarms], [[], 1, []]);
+  screen.language = 'en';
+  flows.update();
+  assert.ok(screen.lines.includes('This team uses a newer feature. Update Yuyu Code to open it again.'));
+  screen.tap('Check for updates');
+  assert.equal(checked, 1);
+  assert.equal(screen.view, null);
 });

@@ -8,6 +8,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { known } from '@renderer/features/theme-components/data'
 import { ThemePart } from '@renderer/features/theme-components/theme-part'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -117,6 +118,7 @@ export function ProfilePart({
 }) {
   const { t } = useTranslation('bots')
   const { providers } = useHostModelProviders(hostId)
+  const line = useModelLine()
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId)[bot.agentId])
   return (
     <ThemePart
@@ -126,7 +128,7 @@ export function ProfilePart({
           name: bot.name,
           state: state === 'working_on' ? 'working' : state,
           status: t(WORD[state], { count: state === 'scheduled' ? scheduled : working }),
-          ...known({ role, model: formatBotModelDisplay(bot.model, providers, options) }),
+          ...known({ role, model: formatBotModelDisplay(bot.model, providers, options, line) }),
           agent: bot.agentId,
           agentName: agentName(bot.agentId, hostId),
           host: hostName,

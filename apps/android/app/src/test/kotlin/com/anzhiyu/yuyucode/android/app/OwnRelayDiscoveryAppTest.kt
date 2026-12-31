@@ -13,6 +13,10 @@ import com.anzhiyu.yuyucode.android.ui.hosts.describeOwnRelayDiscoveryInputError
 import com.anzhiyu.yuyucode.android.ui.hosts.describeOwnRelayHostsProblem
 import com.anzhiyu.yuyucode.android.ui.hosts.filterUndiscoveredOwnRelayHosts
 import com.anzhiyu.yuyucode.android.ui.hosts.formatOwnRelayDiscoverySummary
+import com.anzhiyu.yuyucode.android.ui.hosts.ownRelayDiscoveryKey
+import com.anzhiyu.yuyucode.kit.instance.InstanceMode
+import com.anzhiyu.yuyucode.kit.instance.InstancePolicyEvaluator
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.android.ui.hosts.resolveHostDiscoverableStatus
 import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.remote.AccountHost
@@ -185,6 +189,21 @@ class OwnRelayDiscoveryAppTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `discovery reloads for a changed company relay list but not for personal account changes`() {
+        val server = ServerInstance("company", "company", "https://company.example", InstanceMode.SELF_HOSTED, "Company")
+        val missing = InstancePolicyEvaluator.evaluate(server, "0.10.0", 1_750_000_000_000L)
+        val listed = missing.copy(hasServerRelayList = true, allowedRelayOrigins = setOf("https://nas.example.com"))
+        val current = ownRelayDiscoveryKey(server, "member", listed)
+        assertFalse(current == ownRelayDiscoveryKey(server, "member", listed.copy(allowedRelayOrigins = emptySet())))
+        assertFalse(current == ownRelayDiscoveryKey(server, "member", listed.copy(hasServerRelayList = false)))
+        assertFalse(current == ownRelayDiscoveryKey(server, "other", listed))
+        assertFalse(ownRelayDiscoveryKey(server, null, missing) == ownRelayDiscoveryKey(server, null, listed))
+        val personal = ServerInstance.official()
+        val standard = InstancePolicyEvaluator.evaluate(personal, "0.10.0", 1_750_000_000_000L)
+        assertEquals(ownRelayDiscoveryKey(personal, null, standard), ownRelayDiscoveryKey(personal, "user", standard))
     }
 
     @Test

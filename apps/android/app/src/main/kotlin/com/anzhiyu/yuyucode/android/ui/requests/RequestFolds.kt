@@ -36,12 +36,10 @@ internal class RequestFolds(
         get() = entries.isNotEmpty()
 
     val any: Boolean
-        get() = sectionsFolded || onScrollDown != null
+        get() = sectionsFolded
 
     fun scrollDown() {
-        val advance = onScrollDown ?: return
-        openedAtMs = clockMs()
-        advance()
+        onScrollDown?.invoke()
     }
 
     /** Monotonic counter incremented on every [openAll] call. */
@@ -68,8 +66,8 @@ internal class RequestFolds(
     }
 
     /**
-     * Guards an answer: when [allows] is true, expands folded sections or advances one unread
-     * page and returns `true` so the caller does not send the answer yet. Also ignores
+     * Guards an answer: when [allows] is true, expands folded sections and returns `true`
+     * so the caller does not send the answer yet. Scrolling has its own button. Also ignores
      * immediate follow-up allow taps within [openPauseMs] of [openAll] so a double-tap on
      * "Show all" cannot fire the allow button that replaces it. Rejections (`allows == false`)
      * always return `false`.
@@ -77,7 +75,7 @@ internal class RequestFolds(
     fun interceptAllow(allows: Boolean): Boolean {
         if (!allows) return false
         if (any) {
-            if (sectionsFolded) openAll() else scrollDown()
+            openAll()
             return true
         }
         val opened = openedAtMs

@@ -558,6 +558,58 @@ struct TeamRekeyingTests {
     #expect(await sync.team?.projects.allSatisfy { $0.pause == nil } == true)
   }
 
+  @Test func aManualKeyLimitOnlyStopsRetriesInTheSameProject() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    spoil(setting.first, setting)
+    spoil(setting.second, setting)
+    let sync = await setting.opened()
+    world.change { $0.once["/chain"] = .limited(3600) }
+    for _ in 0..<2 {
+      await #expect(throws: TeamObstacle.tooOften) { try await sync.replaceKey(of: setting.first, in: world.id) }
+      #expect(setting.tries == 1)
+    }
+    try await sync.replaceKey(of: setting.second, in: world.id)
+    #expect(setting.tries == 2 && world.now.elapsed < 3600)
+    #expect(setting.isOurs(world.said(setting.second), for: 0))
+  }
+
+  @Test(arguments: [true, false]) func aManualKeyLimitAllowsARequestedKey(inProject: Bool) async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let project = inProject ? setting.first : nil
+    spoil(project, setting)
+    let sync = await setting.opened()
+    world.change { $0.once["/chain"] = .limited(3600) }
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.replaceKey(of: project, in: world.id) }
+    #expect(setting.tries == 1)
+    world.change { $0.wait(for: "wrap_limit", in: project) }
+    try await sync.replaceKey(of: project, in: world.id)
+    #expect(setting.tries == 2 && world.now.elapsed < 3600)
+    #expect(setting.isOurs(world.said(project)) && world.now.renewals.isEmpty)
+  }
+
+  @Test(arguments: [true, false]) func aKeyLimitAllowsDeviceRevocation(withTask: Bool) async throws {
+    let setting = try Setting()
+    let world = setting.world
+    spoil(nil, setting)
+    let sync = await setting.opened()
+    if withTask { world.change { $0.wait(for: "wrap_limit") } }
+    world.change { $0.once["/chain"] = .limited(3600) }
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.replaceKey(in: world.id) }
+    // Another device supplies the key while the phone is still rate limited.
+    if withTask { world.renew() }
+    world.handOver(to: setting.phone.device)
+    try await sync.replaceKey(in: world.id)
+    #expect(setting.tries == 1)
+    #expect(await sync.team?.pause == nil)
+    let computer = setting.chen.device
+    try await sync.revoke([computer.name], in: world.id)
+    #expect(world.now.asked.count { $0 == "POST /\(world.id)/chain" } == 2)
+    #expect(world.now.elapsed < 3600)
+    #expect(world.said().ops.dropLast() == [.revokeDevice(device: setting.id(computer), reason: 1)])
+  }
+
   @Test func theServerSaysWhyItTakesNoKey() async throws {
     let setting = try Setting()
     let world = setting.world
@@ -570,6 +622,7 @@ struct TeamRekeyingTests {
     }
     world.change { $0.freeRenewals = 6 }
     await replace(.tooOften, tries: 1)
+    world.pass(60)
     world.change { ($0.freeRenewals, $0.renewals) = (0, []) }
     world.change { $0.wait(for: "something_new") }
     await replace(.updating, tries: 1)

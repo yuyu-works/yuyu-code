@@ -63,7 +63,15 @@ export interface McpImportChoice {
 
 export type McpCheck =
   | { state: 'checking' }
-  | { state: 'connected'; tools: number; startMs: number; initializeMs: number; toolsMs: number }
+  | {
+      state: 'connected'
+      tools: number
+      startMs: number
+      initializeMs: number
+      toolsMs: number
+      /** The last session failure when this independent check began. */
+      sessionErrorAt?: number
+    }
   | { state: 'needs-sign-in' }
   | { state: 'project-only' }
   | {

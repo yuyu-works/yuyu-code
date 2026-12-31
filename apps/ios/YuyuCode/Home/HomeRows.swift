@@ -11,6 +11,7 @@ struct HomeSessionRow<Label: View>: View {
   /// Sessions hang under it, so the menu offers to archive it alone.
   var hasKids = false
   var ownsButtons = false
+  var holdsButtons = false
   @ViewBuilder let label: () -> Label
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
@@ -22,6 +23,11 @@ struct HomeSessionRow<Label: View>: View {
     Group {
       if ownsButtons {
         label().homeCardPreview()
+      } else if holdsButtons {
+        label()
+          .contentShape(Rectangle())
+          .onTapGesture(perform: open)
+          .accessibilityAction(named: Text("Open"), open)
       } else {
         Button(action: open, label: label)
           .buttonStyle(RowPressStyle())

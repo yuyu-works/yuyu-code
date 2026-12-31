@@ -10,7 +10,9 @@ extension TeamSync {
   /// to be tried again every few seconds.
   public func revoke(_ devices: Set<TeamOwnDevice.ID>, in team: String) async throws(TeamObstacle) {
     try await tryInTurn(team) { () async throws(TeamObstacle) in
-      try await tryTwice { () async throws(TeamObstacle) in try await takeOut(devices, team) }
+      // A chain race may repeat the removal, but a single tap retries each parked slot only once.
+      var covered = Set<TeamDepartureSlot>()
+      try await tryTwice { () async throws(TeamObstacle) in try await takeOut(devices, team, covered: &covered) }
     }
   }
 
@@ -32,16 +34,32 @@ extension TeamSync {
     clock.cancel()
   }
 
-  private func takeOut(_ devices: Set<TeamOwnDevice.ID>, _ team: String) async throws(TeamObstacle) {
-    let api = account.api.forOneSync()
+  private func takeOut(
+    _ devices: Set<TeamOwnDevice.ID>, _ team: String, covered: inout Set<TeamDepartureSlot>
+  ) async throws(TeamObstacle) {
     let isThis = teams[team]?.device.map { devices.contains(TeamIDs.text($0.id)) } ?? false
-    if isThis, let held = teams[team], !held.saved.owed.isEmpty {
-      // Only a full look hands over what a device that was let in here still lacks.
-      held.readInFullAt = nil
-      await look(at: team, account.api.forOneSync())
-    }
+    let parked = isThis ? teams[team]?.saved.parkedDeliveries() ?? [] : []
+    let retrying = !parked.isEmpty || teams[team]?.saved.resumingDeparture(revoking: devices) == true
+    var api = account.api.forOneSync(waitForBudget: !retrying)
     let (held, record): (Held, TeamRecord)
-    do { (held, record) = try await current(team, api) } catch {
+    do {
+      var verified: (held: Held, record: TeamRecord)?
+      if isThis, let known = teams[team], !known.saved.owed.isEmpty {
+        if retrying {
+          let fresh = try await current(team, api)
+          let owes = try await needsDeliveryPass(fresh.held, fresh.record, besides: parked, excluding: devices)
+          if !owes {
+            verified = fresh
+          }
+        }
+        // Only ordinary debts require a full visit. Leave the minute available for parked slots.
+        if verified == nil {
+          known.readInFullAt = nil
+          await look(at: team, account.api.forOneSync(waitForBudget: !retrying))
+        }
+      }
+      if let verified { (held, record) = verified } else { (held, record) = try await current(team, api) }
+    } catch {
       // It went through the last time, and only the answer got lost.
       if isThis, teams[team]?.saved.detail.ending?.why == .revoked { return }
       throw error
@@ -51,7 +69,14 @@ extension TeamSync {
     }.map(\.key)
     guard !out.isEmpty else { return }
     guard let own = held.device else { return try await shutOut(out, held, api) }
-    if out.contains(own.id), let debt = debt(held, record, besides: out) { throw debt }
+    defer { if let batch = api.finalPass { requests.window.release(batch.id) } }
+    if out.contains(own.id) {
+      let slots = held.saved.parkedDeliveries()
+      if retrying || !slots.isEmpty {
+        api.finalPass = try await retryParked(slots, held: held, team: record, excluding: out, covered: &covered)
+      }
+      if let debt = debt(held, record, besides: out, covered: covered) { throw debt }
+    }
 
     let anchors: [TeamAnchor]
     do { anchors = try await api.anchors(of: out, in: team) } catch { throw TeamObstacle(error) }
@@ -64,13 +89,15 @@ extension TeamSync {
       draft = try record.draft(
         out.map { .revokeDevice(device: $0, reason: 1) }, rotates: true, by: own, at: time.date(), anchors: anchors)
     } catch { throw refused(error) }
-    do { try await api.append(draft, to: team) } catch { throw TeamObstacle(error) }
+    do { try await api.append(draft, to: team, for: .revokeDevice) } catch { throw TeamObstacle(error) }
     if out.contains(own.id) { leave(held, .revoked) } else { _ = try? await current(team, account.api.forOneSync()) }
   }
 
   /// What keeps this phone in the team for now: a device that it let in lacks keys that are here, and nobody else
   /// hands them over.
-  private func debt(_ held: Held, _ record: TeamRecord, besides out: [Data]) -> TeamObstacle? {
+  private func debt(
+    _ held: Held, _ record: TeamRecord, besides out: [Data], covered: Set<TeamDepartureSlot>
+  ) -> TeamObstacle? {
     for (id, owed) in held.saved.owed {
       guard let id = TeamIDs.bytes(id), !out.contains(id), let device = record.state.devices[id], !device.revoked
       else { continue }
@@ -79,7 +106,19 @@ extension TeamSync {
         let state = project.map { held.projects[$0]?.state } ?? record.state
         if let state, state.firstKey(for: device, team: record.state) == nil { continue }
         guard let newest = held.keys[project].keys.max(), newest >= state?.epoch ?? 0 else { continue }
-        return held.isPaused(project) ? .paused : .unreached
+        if held.isPaused(project) { return .paused }
+        // Only this departure may count an isolated full slot alongside actual receipts.
+        if let state, let first = state.firstKey(for: device, team: record.state), first <= state.epoch {
+          let receipts = owed.delivered?[project ?? ""] ?? []
+          let deviceID = TeamIDs.text(id)
+          if (first...state.epoch).allSatisfy({
+            receipts.contains(Int($0))
+              || covered.contains(TeamDepartureSlot(project: project, device: deviceID, epoch: $0))
+          }) {
+            continue
+          }
+        }
+        return .unreached
       }
     }
     return nil

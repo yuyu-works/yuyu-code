@@ -309,6 +309,25 @@ describe('HostedAccount refresh', () => {
     expect(shared.record).toBeUndefined()
   })
 
+  it('never reuses a second access token refused during a profile check', async () => {
+    const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
+    let count = 1
+    const { account } = tab(
+      shared,
+      api({
+        refresh: async () => tokens(++count),
+        me: async () => {
+          throw new AccountServiceError('invalid_token', 'refused', 401)
+        },
+      }),
+      '/',
+    )
+    await account.load()
+    await account.check()
+    expect(account.hasAccess('a3')).toBe(false)
+    expect(await account.accessToken()).toBe('a4')
+  })
+
   it('learns from a refused access token that the sign-in was ended, and why', async () => {
     const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
     let refreshed = 0

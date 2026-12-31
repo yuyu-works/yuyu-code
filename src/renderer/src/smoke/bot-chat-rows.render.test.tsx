@@ -1,8 +1,8 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, getByRole } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import type { BotChat, BotView } from '@shared/bots'
+import type { BotChat, BotRequest, BotView } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
@@ -67,6 +67,8 @@ async function mount() {
 
 const badge = (at: HTMLElement | null) => at?.querySelector('[data-subagent-badge]') ?? null
 const draftTag = (at: HTMLElement | null) => at?.querySelector('.kettu-draft-tag') ?? null
+const titles = (at: HTMLElement) =>
+  [...at.querySelectorAll('.kettu-bot-subchat')].map((row) => row.getAttribute('data-row-title'))
 const expand = (open: boolean) =>
   act(() => useViewStore.setState({ expandedBots: { [BOT_ID]: open } }))
 
@@ -89,6 +91,7 @@ afterEach(() => {
   cleanup()
   useViewStore.setState({ hidePausedBots: false })
   useBotChatListStore.setState({ all: {}, order: {} })
+  useBotsStore.setState({ requestsById: {} })
   for (const id of ['other', 'bot-main', `bot:${BOT_ID}:new`]) clearDraft(id)
 })
 
@@ -158,9 +161,172 @@ describe("a Bot's chat rows", () => {
     expect(toggle()).toBeNull()
   })
 
+  it('keep project work reachable under a Bot with one chat (#9679, #12797)', async () => {
+    patchBot({
+      chats: [{ ...chat('main', 'bot-main', 'main'), title: '' }],
+      showWorkInProjects: true,
+    })
+    const { container, row } = await mount()
+    const toggle = () => container.querySelector('.kettu-bot-row__expand')
+    expect(toggle()).toBeNull()
+
+    // yuyu: the project can be folded or truncated, so the Bot must still offer the work.
+    act(() =>
+      setWork('Fix project issue', {
+        status: 'running',
+        projectPath: '/Users/me/code/app',
+        bot: {
+          botId: BOT_ID,
+          role: 'work',
+          botName: 'Release Bot',
+          botHandle: 'release-bot',
+          visibility: 'project',
+        },
+      }),
+    )
+    await settle()
+    expect(toggle()?.textContent).toBe('1 task')
+    expect(titles(container)).toEqual(['Main chat', 'Fix project issue'])
+    const projectWork = row('Fix project issue')
+    if (!projectWork) throw new Error('Missing project work')
+    fireEvent.click(projectWork)
+    await settle()
+    expect(useViewStore.getState().main).toMatchObject({
+      kind: 'session',
+      sessionId: 'Fix project issue',
+    })
+    act(() => setSession('Fix project issue', { status: 'ready', directPermissionCount: 1 }))
+    expect(row('Fix project issue')).not.toBeNull()
+    act(() => setSession('Fix project issue', { directPermissionCount: 0 }))
+    expect(toggle()).toBeNull()
+
+    // Private or Bot-workspace work stays reachable under the Bot row, with the main chat first.
+    act(() => {
+      patchBot({ showWorkInProjects: false })
+      setWork('Fix the build', { status: 'running' })
+    })
+    // yuyu: the visible work count retains its unit, as in the released sidebar.
+    expect(toggle()?.querySelector('.kettu-bot-row__count')?.textContent).toBe('1')
+    expect(toggle()?.textContent).toBe('1 task')
+    expect(toggle()?.getAttribute('aria-label')).toContain('1 task')
+    expect(titles(container)).toEqual(['Main chat', 'Fix the build'])
+    expect(row('Main chat')?.querySelector('[role="img"][aria-label="Running"]')).toBeNull()
+    expect(row('Fix the build')?.querySelector('[role="img"][aria-label="Running"]')).not.toBeNull()
+    fireEvent.click(row('Fix the build')!)
+    await settle()
+    expect(useViewStore.getState().main).toMatchObject({
+      kind: 'session',
+      sessionId: 'Fix the build',
+    })
+
+    act(() => setWork('Fix the build', { status: 'ready' }))
+    await settle()
+    expect(toggle()).toBeNull()
+  })
+
+  it('keeps an automatic chat title also used by a routine or completed task', async () => {
+    useBotsStore.setState({
+      requestsById: {
+        old: {
+          id: 'old',
+          botId: BOT_ID,
+          title: 'main',
+          sessionId: 'closed-work',
+          source: { kind: 'main', sessionId: 'bot-main' },
+          status: 'delivered',
+          archivedAt: 100,
+        } as BotRequest,
+        scheduled: {
+          id: 'scheduled',
+          botId: BOT_ID,
+          title: 'main',
+          sessionId: 'scheduled-work',
+          targetHostId: null,
+          targetHostName: 'This Mac',
+          targetPlatform: 'darwin',
+          createdAt: 100,
+          updatedAt: 200,
+          source: { kind: 'routine' },
+          status: 'running',
+          archivedAt: null,
+        } as BotRequest,
+      },
+    })
+    setWork('scheduled-work', { status: 'running', title: 'Scheduled checks' })
+    const { row } = await mount()
+    expect(row('main')).not.toBeNull()
+    expect(row('Scheduled checks')).not.toBeNull()
+  })
+
+  it('keeps the main chat label and idle status distinct from dispatched work sessions (#12797)', async () => {
+    patchBot({
+      chats: [
+        { ...chat('main', 'bot-main', 'main'), title: 'Fix ios#1099+#1100' },
+        chat('second', 'other'),
+      ],
+    })
+    useBotsStore.setState((s) => ({
+      requestsById: {
+        ...s.requestsById,
+        'req-running': {
+          id: 'req-running',
+          botId: BOT_ID,
+          sessionId: 'Fix ios#1099+#1100',
+          title: 'Fix ios#1099+#1100',
+          status: 'running',
+          targetHostId: null,
+          targetHostName: 'This Mac',
+          targetPlatform: 'darwin',
+          source: { kind: 'main', sessionId: 'bot-main', hostId: null },
+          archivedAt: null,
+          createdAt: 100,
+          updatedAt: 200,
+        } as unknown as BotRequest,
+      },
+    }))
+    setWork('Fix ios#1099+#1100', { status: 'running' })
+    const { row } = await mount()
+
+    // Unrenamed main chat shows its role label rather than the dispatched task title, and stays idle.
+    const mainRow = row('Main chat')
+    expect(mainRow).not.toBeNull()
+    expect(row('Fix ios#1099+#1100')).not.toBeNull()
+    expect(mainRow?.querySelector('[role="img"][aria-label="Running"]')).toBeNull()
+    expect(
+      row('Fix ios#1099+#1100')?.querySelector('[role="img"][aria-label="Running"]'),
+    ).not.toBeNull()
+
+    // An escalated approval still surfaces the waiting dot on the owning chat row.
+    act(() =>
+      useBotsStore.setState((s) => ({
+        requestsById: {
+          ...s.requestsById,
+          'req-running': {
+            ...s.requestsById['req-running']!,
+            status: 'waiting_user',
+          },
+        },
+      })),
+    )
+    expect(row('Main chat')?.querySelector('[data-status="waiting"]')).not.toBeNull()
+
+    // A manual rename on the main chat is still honored.
+    act(() =>
+      patchBot({
+        chats: [
+          {
+            ...chat('main', 'bot-main', 'main'),
+            title: 'Triage desk',
+            titleManuallySet: true,
+          },
+          chat('second', 'other'),
+        ],
+      }),
+    )
+    expect(row('Triage desk')).not.toBeNull()
+  })
+
   const many = Array.from({ length: 9 }, (_, at) => ({ ...chat(`c${at}`, null), updatedAt: at }))
-  const titles = (at: HTMLElement) =>
-    [...at.querySelectorAll('.kettu-bot-subchat')].map((row) => row.getAttribute('data-row-title'))
 
   it('list every chat in place, which the Bot remembers until it is deleted (#10224)', async () => {
     patchBot({ chats: [chat('main', 'bot-main', 'main'), ...many] })
@@ -181,6 +347,55 @@ describe("a Bot's chat rows", () => {
     fireEvent.click(more())
     act(() => useBotsStore.getState().receiveRemoved(BOT_ID, null))
     expect(useBotChatListStore.getState().all).toEqual({})
+  })
+
+  it('lists running work before MoreChatsRow and puts the tree-line last flag on the final row (#11110)', async () => {
+    patchBot({ chats: [chat('main', 'bot-main', 'main'), ...many] })
+    setWork('Run nightly build', { status: 'running' })
+    const { container } = await mount()
+
+    const rowEntries = () =>
+      [...container.querySelectorAll<HTMLElement>('.kettu-bot-subchat-row')].map((rowEl) => {
+        const btn = rowEl.querySelector<HTMLElement>('.kettu-bot-subchat')
+        const line = rowEl.querySelector<HTMLElement>('.kettu-tree-line')
+        return {
+          title: btn?.getAttribute('data-row-title') ?? btn?.textContent ?? '',
+          more: btn?.classList.contains('kettu-bot-subchat--more') ?? false,
+          last: line?.hasAttribute('data-last') ?? false,
+        }
+      })
+
+    // With hidden chats ("4 more"): running work appears BEFORE "4 more", and only "4 more" is last.
+    const collapsed = rowEntries()
+    const workIdx = collapsed.findIndex((entry) => entry.title === 'Run nightly build')
+    const moreIdx = collapsed.findIndex((entry) => entry.more)
+    expect(workIdx).toBeGreaterThan(0)
+    expect(moreIdx).toBe(collapsed.length - 1)
+    expect(workIdx).toBeLessThan(moreIdx)
+    expect(collapsed[workIdx]!.last).toBe(false)
+    expect(collapsed[moreIdx]!.last).toBe(true)
+    expect(collapsed.filter((entry) => entry.last)).toHaveLength(1)
+
+    // After expanding ("Show less"): running work still appears BEFORE "Show less", and only "Show less" is last.
+    fireEvent.click(container.querySelector<HTMLElement>('.kettu-bot-subchat--more')!)
+    const expanded = rowEntries()
+    const expandedWorkIdx = expanded.findIndex((entry) => entry.title === 'Run nightly build')
+    const fewerIdx = expanded.findIndex((entry) => entry.more)
+    expect(fewerIdx).toBe(expanded.length - 1)
+    expect(expandedWorkIdx).toBeLessThan(fewerIdx)
+    expect(expanded[expandedWorkIdx]!.last).toBe(false)
+    expect(expanded[fewerIdx]!.last).toBe(true)
+    expect(expanded.filter((entry) => entry.last)).toHaveLength(1)
+
+    // Without a MoreChatsRow: the final work row owns the tree-line last flag.
+    act(() => {
+      patchBot({ chats: [chat('main', 'bot-main', 'main'), chat('second', 'other')] })
+      setWork('Second work item', { status: 'running' })
+    })
+    const noMore = rowEntries()
+    expect(noMore.some((entry) => entry.more)).toBe(false)
+    expect(noMore[noMore.length - 1]!.last).toBe(true)
+    expect(noMore.filter((entry) => entry.last)).toHaveLength(1)
   })
 
   it('keep the order they were moved into, the main chat first (#9962)', async () => {
@@ -254,5 +469,52 @@ describe("a Bot's chat rows", () => {
         .querySelector<HTMLElement>('.kettu-bot-row__item[aria-current="page"]')
         ?.querySelector('.kettu-bot-row__name')?.textContent,
     ).toBe('Paused Idle')
+  })
+
+  it('keeps @handle on line 1 across active and empty states and marks external Bots (#13042)', async () => {
+    patchBot({
+      name: 'Release Bot',
+      handle: 'release-bot',
+      description: '',
+      roleMarkdown: '',
+      chats: [chat('main', null, 'main')],
+    })
+    const { botRow } = await mount()
+    expect(botRow().title).toContain('@release-bot')
+    expect(getByRole(botRow().parentElement!, 'button', { name: /@release-bot/ })).toBe(botRow())
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.classList).toContain(
+      '@max-[17.5em]/kettu-bots:sr-only',
+    )
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@release-bot')
+    expect(botRow().querySelector('.kettu-bot-row__sub')?.textContent).toBe('Ready to chat')
+    expect(botRow().querySelector('.kettu-bot-row__agent')).not.toBeNull()
+    expect(botRow().querySelector('.kettu-bot-row__external')).toBeNull()
+
+    // Once a Bot has a reply summary, @handle still remains visible on line 1.
+    act(() => {
+      patchBot({ chats: [chat('main', 'bot-main', 'main')] })
+      setSession('bot-main', {
+        lastTurn: {
+          endedAt: 100,
+          summary: 'Published v0.1.111 Beta',
+        } as SessionSummary['lastTurn'],
+      })
+    })
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@release-bot')
+    expect(botRow().querySelector('.kettu-bot-row__sub')?.textContent).toBe(
+      'Published v0.1.111 Beta',
+    )
+
+    // External Bots show a subtle External badge instead of an internal Agent mark.
+    act(() => {
+      patchBot({
+        name: 'Muse',
+        handle: 'muse',
+        external: { provider: 'muse' },
+      })
+    })
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@muse')
+    expect(botRow().querySelector('.kettu-bot-row__agent')).toBeNull()
+    expect(botRow().querySelector('.kettu-bot-row__external')?.textContent).toBe('External')
   })
 })

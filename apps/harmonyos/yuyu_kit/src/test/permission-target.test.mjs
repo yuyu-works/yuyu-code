@@ -985,7 +985,7 @@ test('every screen that answers a permission request asks the shared rule first'
   const rules = {
     'components/ApprovalCard.ets': 'boxAllowStep(', 'components/RequestDock.ets': 'dockAllowStep(',
     'components/BotApprovalViews.ets': 'dockAllowStep(', 'components/BotThreadCardsV2.ets': 'boxAllowStep(',
-    'pages/OverviewDetailPage.ets': 'boxAllowStep(', 'pages/OverviewPage.ets': 'choosePermissions(',
+    'yuyu/parity/YuyuInboxDetailPage.ets': 'boxAllowStep(',
     'yuyu/parity/YuyuNeedActions.ets': 'resolveBatchPermissionTarget(',
     'components/SwarmLanesView.ets': 'textShownWhole(', 'components/SshSessionCards.ets': 'textAllowStep(',
     'pages/Index.ets': 'permissionNotice(',
@@ -1111,13 +1111,13 @@ test('botWorkEditMissing blocks bare Bot work file edits/moves and pathless dele
   assert.equal(botWorkEditMissing(regularReq), false);
   assert.equal(isBatchSafePermission(regularReq), true);
 
-  // Source guards: NotificationController, Index press recheck, BotWorkRequestCard, RequestDock, OverviewDetailPage all share botWorkEditMissing/permissionEditContentMissing
+  // Source guards: NotificationController, Index press recheck, BotWorkRequestCard, RequestDock, YuyuInboxDetailPage all share botWorkEditMissing/permissionEditContentMissing
   const root = new URL('../../../entry/src/main/ets/', import.meta.url);
   assert.match(readFileSync(new URL('state/NotificationController.ets', root), 'utf8'), /allowsOnce\s*=\s*notice\.allowOnce\s*&&\s*!botWorkEditMissing\(/);
   assert.match(readFileSync(new URL('pages/Index.ets', root), 'utf8'), /!botWorkEditMissing\(target\?\.request,\s*target\?\.kind === 'bot_work'\)/);
   assert.match(readFileSync(new URL('components/BotThreadCardsV2.ets', root), 'utf8'), /permissionEditContentMissing\(this\.entry\.permission\)/);
   assert.match(readFileSync(new URL('components/RequestDock.ets', root), 'utf8'), /if \(botWorkEditMissing\(req,\s*this\.isBotWork\)\) return 'elsewhere'/);
-  assert.match(readFileSync(new URL('pages/OverviewDetailPage.ets', root), 'utf8'), /botWorkEditMissing\(need\.request,\s*need\.kind === 'bot_work'\)/);
+  assert.match(readFileSync(new URL('yuyu/parity/YuyuInboxDetailPage.ets', root), 'utf8'), /botWorkEditMissing\(need\.request,\s*need\.kind === 'bot_work'\)/);
 });
 
 test('TargetSight tall cards (0.5x, 1x, 2x, 5x viewport) scale by min(cardHeight, viewportHeight), allow 5x card scrolled to middle, and reject folded or swapped requests', () => {
@@ -1485,4 +1485,20 @@ test('built-in display labels never widen one-line, dock, batch, or notice appro
   }
   assert.equal(checked, 216);
   assert.equal(stricterCount, 36);
+});
+
+test('overview approvals require intact details and individual review for mandatory prompts', () => {
+  for (const extra of [{ clippedDetails: ['content'] }, { clippedDetails: ['locations'] }, { mustAsk: true }]) {
+    const entry = entryOf({ rawInput: COMMAND }, { risk: 'safe', ...extra });
+    const request = openRequestFromEntry(entry);
+    const permission = entry.permission;
+    assert.deepEqual(permission.clippedDetails, extra.clippedDetails);
+    assert.equal(permission.mustAsk, extra.mustAsk);
+    assert.equal(isBatchSafePermission(request), false);
+    assert.equal(permissionFitsLine(permission), false);
+    assert.equal(boxAllowStep(permission, false, false), extra.mustAsk ? 'open' : 'never');
+    assert.equal(boxAllowStep(permission, true, true), extra.mustAsk ? 'now' : 'never');
+    assert.equal(dockAllowStep(permission, 'box', false, true), extra.mustAsk ? 'open' : 'never');
+    assert.equal(permissionNotice(permission, FOLDER, false).allowOnce, false);
+  }
 });

@@ -182,6 +182,27 @@ test('files of a newer app are left alone', async () => {
   assert.deepEqual(files.log, []);
 });
 
+test('a damaged farewell cannot erase the original device or its team', async () => {
+  const { files, safe, store, teamId, own } = await savedPhone();
+  const path = `${own}/farewell.json`;
+  safe.isLocked = true;
+  await assert.rejects(store.sayFarewell(teamId, { reason: 'revoked', name: 'Team', at: 42 }));
+  safe.isLocked = false;
+  const valid = files.all.get(path);
+  const record = JSON.parse(new TextDecoder().decode(valid));
+  for (const bad of ['{', 'null', '{}', JSON.stringify({ ...record, reason: 'new-status' }),
+    JSON.stringify({ ...record, at: null }), JSON.stringify({ ...record, format: 2 })]) {
+    files.all.set(path, new TextEncoder().encode(bad));
+    const before = structuredClone(files.all);
+    await assert.rejects(store.read(teamId), (error) => error instanceof TeamStoreError);
+    assert.deepEqual(files.all, before);
+    assert.equal(safe.keys.size, 1);
+  }
+  files.all.set(path, valid);
+  assert.equal((await store.read(teamId)).farewell.reason, 'revoked');
+  assert.equal(safe.keys.size, 0);
+});
+
 test('a farewell leaves only the reason, also when the app was closed in between', async () => {
   const { files, safe, store, teamId, own } = await savedPhone();
   const farewell = { reason: 'revoked', name: '支付组', at: 1_764_727_200 };
@@ -216,6 +237,24 @@ test('removing a server takes the teams of every account with it and no others',
   assert.ok([...files.all.keys()].every((path) => path.startsWith(kept.own)));
   assert.equal(safe.keys.size, 1);
   assert.equal((await kept.store.read(kept.teamId)).hasLostKeys, false);
+});
+
+test('a locked team key stays discoverable for retry while other accounts are cleared', async () => {
+  const { files, safe, store, teamId } = await savedPhone();
+  const locked = [...safe.keys.keys()][0];
+  const other = await savedPhone({ files, safe });
+  const forget = safe.forget.bind(safe);
+  safe.forget = async (name) => {
+    if (name === locked) throw new Error('locked');
+    await forget(name);
+  };
+  await assert.rejects(TeamStore.forgetServer(files, safe, SERVER));
+  assert.deepEqual(await store.teams(), [teamId]);
+  assert.deepEqual(await other.store.teams(), []);
+  assert.deepEqual([...safe.keys.keys()], [locked]);
+  safe.forget = forget;
+  await TeamStore.forgetServer(files, safe, SERVER);
+  assert.deepEqual([files.all.size, safe.keys.size], [0, 0]);
 });
 
 test('only an ID gets into a path', async () => {

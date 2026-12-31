@@ -35,8 +35,8 @@ function setup(t, options = {}) {
       return engine;
     }),
     canCapture: options.canCapture ?? (() => true),
-    interrupted: options.interrupted,
     draft: () => ({ ...draft }),
+    interrupted: options.interrupted,
     insert: (text, caret) => changes.push([draft.target, text, caret]),
     changed: () => {},
   });
@@ -129,6 +129,39 @@ test('cancel stops the engine immediately and old callbacks cannot finish a new 
   assert.equal(controller.phase, 'recording');
   engines[1].complete();
   assert.deepEqual(changes, []);
+});
+
+test('a company account change stops either engine and recovers only the original draft without sending', async t => {
+  const kept = [];
+  const { controller, engines, draft, calls, changes } = setup(t, {
+    interrupted: (original, text, owner) => kept.push([original.target, text, owner]),
+  });
+  const account = kit.newSessionDraftKey('inst_a', 'alice');
+  await controller.start({ ...draft });
+  engines[0].result('first');
+  engines[0].preview('partial');
+  draft.target = 'other';
+  controller.accountChanged(account);
+  engines[0].complete();
+  assert.deepEqual(kept, [['mac/session', 'afirstpartialb', account]]);
+  assert.deepEqual(calls, ['start', 'cancel', 'shutdown']);
+
+  await controller.start({ ...draft });
+  engines[1].result('interim', true);
+  engines[1].result('revised', true);
+  controller.finish(() => assert.fail('never send on interruption'));
+  controller.accountChanged(account);
+  engines[1].result('late', true);
+  engines[1].complete();
+  assert.deepEqual(kept[1], ['other', 'arevisedb', account]);
+  assert.deepEqual(changes, []);
+  assert.equal(controller.active, false);
+
+  await controller.start({ ...draft });
+  engines[2].result('cancelled');
+  controller.cancel();
+  controller.accountChanged(account);
+  assert.equal(kept.length, 2);
 });
 
 test('explicitly cancelling during finalization discards the result', async t => {
@@ -330,7 +363,9 @@ function recordingBar(t, options = {}) {
   const { VoiceRecordingBar } = load('components/VoiceRecordingBar.ets', {
     backSteps: options.backSteps ?? new BackSteps(),
     commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
-    VOLCENGINE_SELECTED: 'cloud', voiceVault: options.vault, VolcengineVoiceInput: options.cloudEngine,
+    VOLCENGINE_SELECTED: 'cloud', voiceVault: options.accountVault ?? { watchAccount: () => () => {}, suspend() {}, ...options.vault },
+    VolcengineVoiceInput: options.cloudEngine,
+    showAppToast: message => options.toast?.(message),
     supportsVoiceInput: () => options.supported ?? true, voiceText, voiceFailure, emptySecuritySnapshot: () => security,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
     AppStorage: { get: key => ({ foreground: true, inactive: false, security, cloud: options.cloud })[key] },
@@ -359,6 +394,130 @@ function recordingBar(t, options = {}) {
 }
 
 const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test('an account interruption before redraw saves the captured draft or warns when there is no safe destination', async t => {
+  const owner = kit.newSessionDraftKey('inst_a', 'alice');
+  for (const mode of ['saved', 'failed', 'desktop']) {
+    const saved = [];
+    const toasts = [];
+    let interrupt;
+    const vault = {
+      watchAccount: callback => {
+        interrupt = callback;
+        return () => { interrupt = undefined; };
+      },
+    };
+    const draft = () => ({ id: 'mac/session', target: 'mac/session', text: 'ab', caret: 1 });
+    const keepVoice = mode === 'desktop' ? undefined : async (...args) => {
+      saved.push(args);
+      return mode === 'saved';
+    };
+    const { bar, calls, changes, preview, complete } = recordingBar(t, {
+      vault, toast: message => toasts.push(message), props: { original: draft(), draft, keepAccountVoice: keepVoice },
+    });
+    await settled();
+    preview('voice');
+    interrupt(owner);
+    assert.equal(interrupt, undefined);
+    assert.equal(bar.phase, 'idle');
+    assert.ok(calls.includes('cancel'));
+    complete();
+    await settled();
+    assert.deepEqual(changes, []);
+    assert.deepEqual(saved, mode === 'desktop' ? [] : [[owner, 'mac/session', 'ab', 'avoiceb']]);
+    assert.deepEqual(toasts, mode === 'saved' ? [] : ['Voice input was interrupted, and the recognized text wasn’t kept.']);
+  }
+  assert.equal(voiceText('zh-CN').interrupted, '语音输入已中断，识别到的文字没有保留。');
+});
+
+function accountVoiceBar(t, scope, saves, toasts, fail = false) {
+  const vault = load('state/VoiceVault.ets', { ...kit }).voiceVault;
+  const account = (id, busy = false) => ({ status: 'signedIn', reading: { account: { id } }, busy });
+  vault.willBind(scope, account('alice'));
+  const draft = () => ({ id: 'mac/session', target: 'mac/session', text: 'ab', caret: 1 });
+  const keepVoice = async (...args) => { saves.push(args); return !fail; };
+  const recording = recordingBar(t, { accountVault: vault, toast: message => toasts.push(message),
+    props: { original: draft(), draft, keepAccountVoice: keepVoice },
+  });
+  return { ...recording, vault, change: (id, busy) => vault.willBind(scope, account(id, busy)) };
+}
+
+test('background before a company change keeps final and partial speech once, without finishing a send', async t => {
+  const scope = 'inst_' + 'a'.repeat(24);
+  for (const reason of ['background', 'inactive', 'locked', 'cancel', 'failed', 'change first']) {
+    const saved = [];
+    const toasts = [];
+    const { bar, calls, changes, clause, preview, complete, lock, change } = accountVoiceBar(t, scope, saved, toasts, reason === 'failed');
+    await settled();
+    clause('first');
+    preview('partial');
+    bar.controller.finish(() => assert.fail('an interruption must not send'));
+    if (reason === 'change first') change('bob');
+    if (reason === 'cancel') bar.cancel();
+    else if (reason === 'locked') lock();
+    else {
+      if (reason === 'inactive') bar.inactive = true;
+      else bar.foreground = false;
+      bar.visibilityChanged();
+    }
+    assert.equal(bar.phase, 'idle');
+    assert.equal(calls.filter(x => x === 'cancel').length, 1);
+    bar.aboutToDisappear();
+    complete();
+    if (reason !== 'change first') change('alice', true);
+    change('bob');
+    change('carol');
+    await settled();
+    assert.deepEqual(changes, []);
+    const expected = [kit.newSessionDraftKey(scope, 'alice'), 'mac/session', 'ab', 'afirstpartialb'];
+    assert.deepEqual(saved, reason === 'cancel' ? [] : [expected], reason);
+    assert.deepEqual(toasts, reason === 'failed' ? [voiceText('en').interrupted] : []);
+  }
+});
+
+test('a same-account foreground check drops only the interruption it started with', async t => {
+  const scope = 'inst_' + 'a'.repeat(24);
+  const saved = [];
+  const toasts = [];
+  const { bar, preview, vault, change } = accountVoiceBar(t, scope, saved, toasts);
+  const earlier = vault.afterForegroundCheck();
+  await settled();
+  preview('preview');
+  bar.foreground = false;
+  bar.visibilityChanged();
+  earlier();
+  const current = vault.afterForegroundCheck();
+  change('alice', true);
+  change('alice');
+  current();
+  change('bob');
+  await settled();
+  assert.deepEqual(saved, []);
+  assert.deepEqual(toasts, []);
+});
+
+test('personal dictation goes only to the original draft even if the profile changes on resume', async t => {
+  for (const background of [false, true]) {
+    const saved = [];
+    const toasts = [];
+    const { bar, changes, preview, change, complete } = accountVoiceBar(t, '', saved, toasts);
+    await settled();
+    preview('partial');
+    change('alice');
+    assert.equal(bar.phase, 'recording');
+    if (background) {
+      bar.foreground = false;
+      bar.visibilityChanged();
+      assert.deepEqual(saved, []);
+    }
+    change('bob');
+    complete();
+    await settled();
+    assert.deepEqual(saved, [[kit.newSessionDraftKey('official', 'alice'), 'mac/session', 'ab', 'apartialb']]);
+    assert.deepEqual(changes, []);
+    assert.deepEqual(toasts, []);
+  }
+});
 
 test('the desktop receives a preview before dismissal and can stop capture before redraw', async t => {
   const actions = [];
@@ -618,7 +777,7 @@ for (const [name, file, overlay] of [
       } else {
         const { BotChatSwitcherSheet } = load('components/BotAVComponents.ets', {
           Scrim, prioritizeBotChats, scaledFont: size => size,
-          allBotChats: () => [], defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
+          allBotChats: () => [], archivedChatCount: () => 0, defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
         });
         all(open(BotChatSwitcherSheet, { bot: {}, palette: {}, store: { isHostConnected: () => true } }), 'Stack');
       }
@@ -861,7 +1020,7 @@ test('docked Bot details allow starting and continuing dictation', async t => {
   await settled();
   assert.equal(second.bar.phase, 'recording');
   const { BotSpaceView } = load('components/BotSpaceView.ets', {
-    ...parts, emptyBotSpaceList: () => ({}), byteSizeText: () => '',
+    ...parts, botV2Strings: () => ({}), emptyBotSpaceList: () => ({}), byteSizeText: () => '',
   });
   const files = new BotSpaceView.struct();
   Object.assign(files, { build: files.PreviewOverlay, store: {}, palette: {}, previewEntry: { name: 'notes.md' } });
@@ -907,6 +1066,102 @@ test('recording shows elapsed time and the active engine in both languages', asy
   options.cloud = false;
   bar.seconds = 9;
   assert.equal(bar.status(), 'Volcengine · 0:09');
+});
+
+test('starting and cancelling a second recording cannot discard earlier interrupted speech', async t => {
+  for (const scope of ['', 'inst_' + 'a'.repeat(24)]) {
+    const saved = [];
+    const toasts = [];
+    const { bar, preview, vault, change } = accountVoiceBar(t, scope, saved, toasts);
+    await settled();
+    preview('first');
+    bar.foreground = false;
+    bar.visibilityChanged();
+    bar.aboutToDisappear();
+    const finish = vault.afterForegroundCheck();
+    change('alice', true);
+    const next = recordingBar(t, { accountVault: vault });
+    await settled();
+    next.bar.cancel();
+    change('bob');
+    finish();
+    await settled();
+    assert.deepEqual(saved, [[kit.newSessionDraftKey(scope || 'official', 'alice'), 'mac/session', 'ab', 'afirstb']]);
+    assert.deepEqual(toasts, []);
+  }
+});
+
+test('an offline interruption cannot restore words over a later edit, clear or send', async t => {
+  const { openApp } = await import('./app-store.mjs');
+  for (const scope of ['', 'inst_' + 'a'.repeat(24)]) {
+    for (const action of ['clear', 'replace', 'sent', 'same', 'cancel', 'repeated']) {
+      const { store } = openApp(new Map());
+      const vault = load('state/VoiceVault.ets', { ...kit }).voiceVault;
+      const state = id => ({ status: 'signedIn', reading: { account: { id } }, busy: false });
+      const owner = kit.newSessionDraftKey(scope || 'official', 'alice');
+      vault.willBind(scope, state('alice'));
+      const id = 'h1/s';
+      const cache = store.drafts;
+      cache.selectVoiceOwner(owner);
+      cache.open(id);
+      const messages = [];
+      const draft = () => ({ id, target: id, text: cache.load(id).text, caret: 0 });
+      const start = () => recordingBar(t, {
+        accountVault: vault, toast: message => messages.push(message),
+        props: { original: draft(), draft, keepAccountVoice: store.keepAccountVoice, voiceRevision: store.voiceRevision,
+          insert: text => cache.type(id, text), editor: { caretPosition() {} } },
+      });
+      const first = start();
+      await settled();
+      first.preview('late');
+      first.bar.foreground = false;
+      first.bar.visibilityChanged();
+      first.bar.aboutToDisappear();
+      const next = start();
+      await settled();
+      if (action === 'cancel') next.bar.cancel();
+      else if (action === 'repeated') {
+        next.preview('late');
+        next.bar.foreground = false;
+        next.bar.visibilityChanged();
+        next.bar.aboutToDisappear();
+      } else {
+        next.bar.controller.finish();
+        next.complete();
+        assert.equal(cache.load(id).text, 'late');
+        if (action === 'clear') cache.type(id, '');
+        if (action === 'replace') cache.type(id, 'changed');
+        if (action === 'sent') cache.replace(id, { text: '', held: [] });
+      }
+      await cache.save(id);
+      vault.willBind(scope, state('bob'));
+      cache.selectVoiceOwner(kit.newSessionDraftKey(scope || 'official', 'bob'));
+      await settled();
+      cache.selectVoiceOwner(owner);
+      assert.equal(cache.load(id).text, action === 'replace' ? 'changed' :
+        ['cancel', 'same', 'repeated'].includes(action) ? 'late' : '', action);
+      assert.deepEqual(messages, [], action);
+    }
+  }
+});
+
+test('a later profile check retires only the recordings awaiting its answer', () => {
+  const vault = load('state/VoiceVault.ets', { ...kit }).voiceVault;
+  const cached = { account: { id: 'alice' } };
+  const publish = (reading, busy) => vault.willBind('', { status: 'signedIn', reading, busy });
+  const saved = [];
+  publish(cached, false);
+  vault.suspend(() => saved.push('before'));
+  publish(cached, true);
+  publish(cached, false); // Offline.
+  publish(cached, true); // The settings page starts a fresh check.
+  vault.suspend(() => saved.push('during'));
+  // The foreground can join the settings check without starting another request.
+  const joined = vault.afterForegroundCheck();
+  publish({ account: { id: 'alice' } }, false);
+  joined();
+  publish({ account: { id: 'bob' } }, false);
+  assert.deepEqual(saved, ['during']);
 });
 
 for (const event of ['background', 'inactive', 'locked', 'disappear', 'disconnect', 'failure', 'empty', 'cancel']) {
@@ -1127,3 +1382,34 @@ for (const first of ['hidden', 'disappear', 'cancel', 'owner']) {
     assert.equal(kept.length, first === 'cancel' ? 0 : 1);
   });
 }
+
+test('background dictation stays with the original account across a refresh and restart', async t => {
+  const { store, disk } = openApp();
+  const vault = load('state/VoiceVault.ets', { ...kit }).voiceVault;
+  const id = 'h1/s';
+  const select = account => {
+    vault.willBind('', { status: 'signedIn', reading: { account: { id: account } }, busy: false });
+    store.drafts.selectVoiceOwner(vault.recordingOwner);
+  };
+  select('alice');
+  store.drafts.open(id);
+  store.setDraft(id, 'ab');
+  const draft = () => ({ id, target: id, text: store.draftText(id), caret: 1 });
+  const { bar, preview } = recordingBar(t, { accountVault: vault, props: {
+    original: draft(), draft, keepVoice: store.keepVoice, keepAccountVoice: store.keepAccountVoice,
+    voiceRevision: store.voiceRevision,
+  } });
+  await settled();
+  preview('speech');
+  bar.foreground = false;
+  bar.visibilityChanged();
+  await settled();
+  assert.equal(store.draftText(id), 'aspeechb');
+  select('bob');
+  assert.equal(store.draftText(id), '');
+  const cold = openApp(disk).store;
+  cold.drafts.selectVoiceOwner(vault.recordingOwner);
+  assert.equal(cold.draftText(id), '');
+  cold.drafts.selectVoiceOwner(kit.newSessionDraftKey('official', 'alice'));
+  assert.equal(cold.draftText(id), 'aspeechb');
+});

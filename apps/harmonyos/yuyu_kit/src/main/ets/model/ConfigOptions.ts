@@ -243,6 +243,44 @@ function cloneConfigWithValue(option: SessionConfig, value: string | boolean): S
   };
 }
 
+/**
+ * Returns these options as the composer and its model picker show them: any non-boolean `model`
+ * option with a host-queued `pending` target displays `pending.value` while keeping `pending`
+ * intact; every other option stays untouched. Returns `options` itself when nothing changes.
+ */
+export function showingPendingModel(options: SessionConfig[]): SessionConfig[] {
+  let changed = false;
+  for (let i = 0; i < options.length; i++) {
+    const option = options[i];
+    if (option.category === 'model' && !isBooleanOption(option) &&
+      option.pending !== undefined && option.pending.value.length > 0 &&
+      option.value !== option.pending.value) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return options;
+  return options.map((option: SessionConfig): SessionConfig => {
+    if (option.category !== 'model' || isBooleanOption(option) ||
+      option.pending === undefined || option.pending.value.length === 0 ||
+      option.value === option.pending.value) {
+      return option;
+    }
+    return {
+      id: option.id,
+      category: option.category,
+      name: option.name,
+      description: option.description,
+      type: option.type,
+      value: option.pending.value,
+      choices: option.choices,
+      idleOnly: option.idleOnly,
+      defaultValue: option.defaultValue,
+      pending: option.pending,
+    };
+  });
+}
+
 /** Applies an optimistic local pick: keeps host state when matching `pending`, otherwise overrides value and clears stale `pending`. */
 export function applyOptimisticConfigPick(option: SessionConfig, pick: string | boolean): SessionConfig {
   if (matchesPendingConfig(option, pick)) return option;

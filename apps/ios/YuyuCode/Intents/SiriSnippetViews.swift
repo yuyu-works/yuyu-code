@@ -241,7 +241,7 @@ private struct SiriLimitRow: View {
 
   var body: some View {
     let nowMs = now.timeIntervalSince1970 * 1000
-    let tight = account.allLimits.tightest(now: nowMs)
+    let tight = account.allLimits.leadTightest(now: nowMs)
     let percent = tight.map { $0.reached ? 100 : min(100, max(0, $0.percent)) } ?? 0
     let fillColor: Color =
       if let tight {

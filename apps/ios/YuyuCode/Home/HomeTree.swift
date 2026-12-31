@@ -94,7 +94,7 @@ enum HomeGroup {
   case needsYou, running, recent
 
   init(_ node: HomeNode) {
-    if node.needsYou {
+    if node.core.needsAttention {
       self = .needsYou
     } else if node.overviewRunning ?? (node.running || node.task?.status == .running) {
       self = .running

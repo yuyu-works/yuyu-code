@@ -12,6 +12,8 @@ final class WorktreeChoice {
 
   /// The projects whose next session starts in a new worktree, by `hostId\nprojectPath`.
   private var worktree: Set<String>
+  /// Explicit picks made on New session since the last send, by `hostId\nprojectPath`.
+  private var picked: [String: Bool] = [:]
   /// The base picked for each project's next worktree; none is its current branch.
   private var bases: [String: String] = [:]
   /// What the user wrote for the next worktree's `{slug}`; nil lets Kettu name it.
@@ -27,12 +29,34 @@ final class WorktreeChoice {
 
   private static func key(_ host: String, _ project: String) -> String { "\(host)\n\(project)" }
 
-  func inWorktree(host: String, project: String) -> Bool { worktree.contains(Self.key(host, project)) }
+  private func settings(host: HostModel, project: String) -> (project: String?, computer: String?) {
+    (
+      host.projects.first { $0.path == project }?.worktreeDefault,
+      host.hostSettings?.git.newSessionWorkspace
+    )
+  }
 
-  func choose(worktree on: Bool, host: String, project: String) {
-    let key = Self.key(host, project)
+  func inWorktree(host: HostModel, project: String) -> Bool {
+    let key = Self.key(host.id, project)
+    let (own, computer) = settings(host: host, project: project)
+    return NewSessionWorkspace.inWorktree(
+      picked: picked[key], project: own, computer: computer, remembered: worktree.contains(key))
+  }
+
+  func choose(worktree on: Bool, host: HostModel, project: String) {
+    let key = Self.key(host.id, project)
+    picked[key] = on
+    let (own, computer) = settings(host: host, project: project)
+    guard NewSessionWorkspace.keepsPick(project: own, computer: computer) else { return }
     if on { worktree.insert(key) } else { worktree.remove(key) }
     UserDefaults.standard.set(Array(worktree).sorted(), forKey: Self.key)
+  }
+
+  /// Clears the one-off pick for a project after a session starts, and its branch slug when a
+  /// worktree was opened.
+  func sent(host: String, project: String, worktree openedWorktree: Bool) {
+    picked.removeValue(forKey: Self.key(host, project))
+    if openedWorktree { slug = nil }
   }
 
   func base(host: String, project: String) -> String? { bases[Self.key(host, project)] }
@@ -74,17 +98,6 @@ final class WorktreeChoice {
     case .unread: templateError(host: host, project: project) == nil ? .reading : .failed
     case .named(let name): BranchName.isValid(name) ? nil : .invalid
     }
-  }
-
-  /// What New session asks for: nil to work in the project's folder. Before the project's status is
-  /// read, its checked-out commit, so a chosen worktree never quietly becomes the folder.
-  func request(host: String, project: String, current: String?) -> NewWorktree? {
-    guard inWorktree(host: host, project: project) else { return nil }
-    let from = base(host: host, project: project) ?? current ?? "HEAD"
-    if case .named(let name) = namedBranch(host: host, project: project) {
-      return NewWorktree(base: from, branch: name)
-    }
-    return NewWorktree(base: from, branch: nil)
   }
 
   enum NamedBranch: Equatable {

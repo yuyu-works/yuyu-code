@@ -24,7 +24,8 @@ import {
   resolveWorktreeGoneBarState,
 } from '@yuyu/kit';
 import { openApp } from './app-store.mjs';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as kit from '@yuyu/kit';
+import { all, controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import {
   isBackupAccountAvailable,
@@ -41,6 +42,8 @@ import {
   worktreeGoneCannotContinueText,
   worktreeGoneCanRetryText,
 } from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
+import * as sessionRecoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
+import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 const NOW = Date.UTC(2026, 11, 21, 10, 0, 0);
 const HOUR = 60 * 60_000;
@@ -1828,4 +1831,277 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
   assert.ok(legacyPausedQueueRetryBlockedText('zh-CN').includes('升级'));
   assert.ok(switchAgentLegacyQueueFootText('en').includes('paused queued messages'));
   assert.ok(switchAgentLegacyQueueFootText('zh-CN').includes('已暂停的排队消息'));
+});
+
+
+test('#2456: MCP notice cards decode mcpServer leniently and open the server on this session host', () => {
+  const wire = makeWire('host-studio', 'Studio');
+  const opened = openSessionFromWire(wire, {
+    summary: {
+      id: 's-mcp',
+      agentId: 'codex',
+      projectPath: '/repo',
+      status: 'running',
+      origin: 'user',
+      updatedAt: NOW,
+    },
+    session: {},
+    entries: [
+      {
+        id: 'n-held',
+        kind: 'notice',
+        createdAt: NOW - 9000,
+        severity: 'warning',
+        title: 'Context7 has 2 tools held',
+        description: 'Open Context7 in Marketplace to review changes.',
+        mcpServer: { id: 'io.github.upstash/context7', why: 'held' },
+      },
+      {
+        id: 'n-key',
+        kind: 'notice',
+        createdAt: NOW - 8000,
+        severity: 'warning',
+        title: 'Linear is not available in this session',
+        description: 'Fill in API key on the server page.',
+        mcpServer: { id: 'linear', why: 'key' },
+      },
+      {
+        id: 'n-sign-in',
+        kind: 'notice',
+        createdAt: NOW - 7000,
+        severity: 'warning',
+        title: 'GitHub is not available in this session',
+        description: 'Sign in on the server page.',
+        mcpServer: { id: 'github', why: 'sign-in' },
+      },
+      {
+        id: 'n-failed',
+        kind: 'notice',
+        createdAt: NOW - 6000,
+        severity: 'warning',
+        title: 'Sentry did not connect',
+        description: 'Open Sentry in Marketplace.',
+        mcpServer: { id: 'sentry', why: 'failed' },
+      },
+      {
+        id: 'n-unknown-why',
+        kind: 'notice',
+        createdAt: NOW - 5000,
+        severity: 'warning',
+        title: 'Future MCP reason',
+        mcpServer: { id: 'future-srv', why: 'rate-limited' },
+      },
+      {
+        id: 'n-missing-why',
+        kind: 'notice',
+        createdAt: NOW - 4500,
+        severity: 'warning',
+        title: 'Missing why',
+        mcpServer: { id: 'no-why-srv' },
+      },
+      {
+        id: 'n-bad-why',
+        kind: 'notice',
+        createdAt: NOW - 4200,
+        severity: 'warning',
+        title: 'Bad why type',
+        mcpServer: { id: 'bad-why-srv', why: 42 },
+      },
+      {
+        id: 'n-old-host',
+        kind: 'notice',
+        createdAt: NOW - 4000,
+        severity: 'warning',
+        title: 'Older computer notice without mcpServer',
+      },
+      {
+        id: 'n-empty-id',
+        kind: 'notice',
+        createdAt: NOW - 3000,
+        severity: 'warning',
+        title: 'Empty id',
+        mcpServer: { id: '   ', why: 'held' },
+      },
+      {
+        id: 'n-nonstring-id',
+        kind: 'notice',
+        createdAt: NOW - 2000,
+        severity: 'warning',
+        title: 'Non-string id',
+        mcpServer: { id: 123, why: 'key' },
+      },
+      {
+        id: 'n-bad-shape',
+        kind: 'notice',
+        createdAt: NOW - 1000,
+        severity: 'warning',
+        title: 'Bad mcpServer shape',
+        mcpServer: 'not-an-object',
+      },
+    ],
+  });
+
+  const byId = new Map(opened.thread.entries.map(e => [e.id, e]));
+  assert.equal(opened.thread.entries.length, 11);
+  assert.deepEqual(byId.get('n-held')?.mcpServer, { id: 'io.github.upstash/context7', why: 'held' });
+  assert.deepEqual(byId.get('n-key')?.mcpServer, { id: 'linear', why: 'key' });
+  assert.deepEqual(byId.get('n-sign-in')?.mcpServer, { id: 'github', why: 'sign-in' });
+  assert.deepEqual(byId.get('n-failed')?.mcpServer, { id: 'sentry', why: 'failed' });
+  assert.deepEqual(byId.get('n-unknown-why')?.mcpServer, { id: 'future-srv', why: 'other' });
+  assert.deepEqual(byId.get('n-missing-why')?.mcpServer, { id: 'no-why-srv', why: 'other' });
+  assert.deepEqual(byId.get('n-bad-why')?.mcpServer, { id: 'bad-why-srv', why: 'other' });
+  assert.equal(byId.get('n-old-host')?.mcpServer, undefined);
+  assert.equal(byId.get('n-empty-id')?.mcpServer, undefined);
+  assert.equal(byId.get('n-nonstring-id')?.mcpServer, undefined);
+  assert.equal(byId.get('n-bad-shape')?.mcpServer, undefined);
+
+  const stub = () => {};
+  const noticeMod = load('components/NoticeCard.ets', {
+    ...kit,
+    ...sessionRecoveryText,
+    ...serverCopy,
+    pasteboard: { MIMETYPE_TEXT_PLAIN: 'text/plain', createData: stub, getSystemPasteboard: () => ({ setData: async () => {} }) },
+    scaledFont: n => n,
+  });
+  const NoticeCard = noticeMod.NoticeCard;
+  const palette = {
+    dangerTint: '#1', warningTint: '#2', subtle: '#3', dangerBorder: '#4', line: '#5',
+    dangerStrong: '#6', warning: '#7', ink2: '#8', threadInk: '#9', ink: '#a', card: '#b',
+    primaryInk: '#c', primaryBg: '#d',
+  };
+
+  function renderNotice(entry, lang, extra = {}) {
+    const clicks = [];
+    const view = Object.assign(Object.create(NoticeCard.struct.prototype), {
+      entry,
+      actions: extra.actions,
+      actionBusy: false,
+      detailText: '',
+      showStartOver: false,
+      startOverBusy: false,
+      canSwitchAgent: false,
+      backupName: '',
+      palette,
+      lang,
+      textSizeIndex: 2,
+      isDark: false,
+      copied: false,
+      copiedTimer: -1,
+      onRetry: extra.onRetry ?? (() => {}),
+      onResume: () => {},
+      onSwitchAgent: () => {},
+      onRetryWithBackup: () => {},
+      onViewUsage: () => {},
+      onOpenMcpServer: extra.omitOpen ? undefined : (serverId => clicks.push(serverId)),
+    });
+    const buttons = controls(view);
+    const buttonSets = all(view, 'Button');
+    return { buttons, buttonSets, clicks };
+  }
+
+  const expectedLabels = [
+    ['n-held', 'io.github.upstash/context7', 'Review changes', '查看改动'],
+    ['n-key', 'linear', 'Fill in', '去填写'],
+    ['n-sign-in', 'github', 'Sign in', '去登录'],
+    ['n-failed', 'sentry', 'Open server', '打开服务器'],
+    ['n-unknown-why', 'future-srv', 'Open server', '打开服务器'],
+    ['n-missing-why', 'no-why-srv', 'Open server', '打开服务器'],
+    ['n-bad-why', 'bad-why-srv', 'Open server', '打开服务器'],
+  ];
+
+  for (const [entryId, serverId, enLabel, zhLabel] of expectedLabels) {
+    const entry = byId.get(entryId);
+    const en = renderNotice(entry, 'en');
+    assert.equal(en.buttons.length, 1, `${entryId} (en) should render 1 button`);
+    assert.equal(en.buttons[0].label, `mcp ${enLabel}`);
+    assert.ok((en.buttonSets[0]?.accessibilityText?.[0] ?? '').includes(enLabel));
+    en.buttons[0].press();
+    assert.deepEqual(en.clicks, [serverId]);
+
+    const zh = renderNotice(entry, 'zh-CN');
+    assert.equal(zh.buttons.length, 1, `${entryId} (zh) should render 1 button`);
+    assert.equal(zh.buttons[0].label, `mcp ${zhLabel}`);
+    assert.ok((zh.buttonSets[0]?.accessibilityText?.[0] ?? '').includes(zhLabel));
+  }
+
+  for (const entryId of ['n-old-host', 'n-empty-id', 'n-nonstring-id', 'n-bad-shape']) {
+    const rendered = renderNotice(byId.get(entryId), 'en');
+    assert.equal(rendered.buttons.length, 0, `${entryId} should not render a button`);
+  }
+
+  // Without an onOpenMcpServer callback (e.g. BotChatPage without Index callback), do not render a dead button.
+  assert.equal(renderNotice(byId.get('n-held'), 'en', { omitOpen: true }).buttons.length, 0);
+
+  // Existing recovery buttons stay intact alongside an MCP button.
+  let retried = 0;
+  const both = renderNotice(byId.get('n-failed'), 'en', {
+    actions: { primaryAction: 'retry', showUsageAction: false, showCopyDetails: true, allowAgentSwitch: false },
+    onRetry: () => { retried++; },
+  });
+  assert.deepEqual(both.buttons.map(b => b.label), ['refresh Retry', 'copy Copy details', 'mcp Open server']);
+  both.buttons[0].press();
+  both.buttons[2].press();
+  assert.equal(retried, 1);
+  assert.deepEqual(both.clicks, ['sentry']);
+
+  // ThreadEntryView passes the session's hostId and serverId through to onOpenMcpServer.
+  let capturedNoticeProps;
+  const threadViewMod = load('components/ThreadEntryView.ets', {
+    ...kit,
+    NoticeCard: props => { capturedNoticeProps = props; },
+    pasteboard: { MIMETYPE_TEXT_PLAIN: 'text/plain', createData: stub, getSystemPasteboard: () => ({ setData: async () => {} }) },
+    resolveProtectedPalette: p => p,
+    sessionStrings: () => ({ skip: 'Skip' }),
+    scaledFont: n => n,
+    evaluateAnswerOutcome: stub,
+    formatRequestAnswerError: stub,
+    ANSWER_WAIT_OPACITY: 0.5,
+  });
+  const openedTargets = [];
+  const rowView = Object.assign(Object.create(threadViewMod.ThreadEntryView.struct.prototype), {
+    row: { id: 'n-held', kind: 'notice', entries: [byId.get('n-held')] },
+    anchorId: 'a1',
+    searchTarget: false,
+    searchHit: null,
+    palette,
+    strings: { language: 'en', questionSubmitted: 'Submitted' },
+    textSizeIndex: 2,
+    isDark: false,
+    canEdit: false,
+    canFork: false,
+    online: true,
+    hostName: 'Studio',
+    agentName: 'Codex',
+    takeoverAgentName: '',
+    sessionId: 'host-studio/s-mcp',
+    hostId: 'host-studio',
+    isSubagentSession: false,
+    parentAgentName: '',
+    pickNames: [],
+    blobUrls: {},
+    blobsRevision: 0,
+    noticeActions: undefined,
+    noticeActionBusy: false,
+    noticeCanSwitchAgent: false,
+    noticeBackupName: '',
+    agentOptions: [],
+    providers: [],
+    hostAgents: [],
+    expanded: false,
+    canExpand: false,
+    userBubbleAvailableWidthVp: 0,
+    onEditFromHere: stub,
+    onForkFromEntry: stub,
+    onEnsureBlob: stub,
+    onRetryNotice: stub,
+    onResumeNotice: stub,
+    onSwitchAgentNotice: stub,
+    onRetryNoticeWithBackup: stub,
+    onViewUsageNotice: stub,
+    onOpenMcpServer: (hId, sId) => openedTargets.push([hId, sId]),
+  });
+  controls(rowView);
+  assert.equal(typeof capturedNoticeProps?.onOpenMcpServer, 'function');
+  capturedNoticeProps.onOpenMcpServer('io.github.upstash/context7');
+  assert.deepEqual(openedTargets, [['host-studio', 'io.github.upstash/context7']]);
 });

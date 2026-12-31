@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  allowsPagePublishing,
   evaluateEffectivePolicy,
+  OFFICIAL_INSTANCE_ID,
+  type InstanceAccountSession,
   type ManagedDevicePolicy,
   type SavedInstanceRecord,
 } from './index'
@@ -38,6 +41,74 @@ function makePrivateInstance(overrides: Partial<SavedInstanceRecord> = {}): Save
 }
 
 describe('evaluateEffectivePolicy', () => {
+  it('requires a current server relay list and only lets the device narrow it', () => {
+    const first = 'https://one.corp.example'
+    const second = 'https://two.corp.example'
+    const device: ManagedDevicePolicy = {
+      schemaVersion: 1,
+      policyVersion: 1,
+      allowedRelayOrigins: [second, 'https://three.corp.example'],
+    }
+    const evaluate = (
+      policy: SavedInstanceRecord['policy'],
+      managedPolicy: ManagedDevicePolicy | null = device,
+    ) =>
+      evaluateEffectivePolicy({
+        activeInstance: makePrivateInstance({ policy, lastPolicyVersion: 2 }),
+        managedPolicy,
+        clientVersion: '0.2.5',
+        now: 1000,
+      }).allowedRelayOrigins
+    const list = { policyVersion: 2, allowedRelayOrigins: [first, second] }
+    expect(evaluate(list, null)).toEqual([first, second])
+    expect(evaluate(list)).toEqual([second])
+    expect(evaluate(null)).toEqual([])
+    expect(evaluate({ policyVersion: 2 })).toEqual([])
+    expect(evaluate({ ...list, policyVersion: 1 })).toEqual([])
+    expect(evaluate({ ...list, allowedRelayOrigins: [] })).toEqual([])
+    expect(evaluate(list, { ...device, allowedRelayOrigins: [] })).toEqual([])
+    const expiresAt = new Date(1000).toISOString()
+    expect(evaluate({ ...list, expiresAt })).toEqual([])
+    expect(evaluate(list, { ...device, expiresAt })).toEqual([])
+  })
+
+  it('applies a sharing-only restriction to the signed-in company space alone', () => {
+    const effectivePolicy = evaluateEffectivePolicy({
+      activeInstance: makePrivateInstance({
+        egress: 'hosted',
+        mode: 'hosted',
+        policy: { policyVersion: 1, allowPublicSharing: false },
+        lastPolicyVersion: 1,
+      }),
+      managedPolicy: null,
+      clientVersion: '0.2.5',
+    })
+    expect(effectivePolicy.allowPublicEgress).toBe(true)
+    expect(effectivePolicy.allowPublicSharing).toBe(false)
+    const session: InstanceAccountSession = {
+      instanceId: INSTANCE_ID,
+      account: { id: 'user', instanceAdmin: false, name: null, email: null, avatar: null },
+      state: 'signed-in',
+      expiresAt: null,
+      failure: null,
+    }
+    const space = {
+      activeInstanceId: INSTANCE_ID,
+      accounts: { [INSTANCE_ID]: session },
+      effectivePolicy,
+    }
+    expect(allowsPagePublishing(null)).toBe(true)
+    expect(allowsPagePublishing({ ...space, activeInstanceId: OFFICIAL_INSTANCE_ID })).toBe(true)
+    expect(allowsPagePublishing(space)).toBe(false)
+    session.state = 'expired'
+    session.sessionEndsAt = 1234
+    expect(allowsPagePublishing(space)).toBe(false)
+    session.sessionEndsAt = null
+    expect(allowsPagePublishing(space)).toBe(true)
+    session.state = 'signed-out'
+    expect(allowsPagePublishing(space)).toBe(true)
+  })
+
   it('keeps personal and hosted defaults open when unmanaged and on official instance', () => {
     const res = evaluateEffectivePolicy({
       activeInstance: null,
@@ -49,6 +120,7 @@ describe('evaluateEffectivePolicy', () => {
     expect(res.allowPublicEgress).toBe(true)
     expect(res.allowPublicUpdates).toBe(true)
     expect(res.allowOfficialMarketplace).toBe(true)
+    expect(res).not.toHaveProperty('allowedRelayOrigins')
     expect(res.blockedReason).toBeNull()
   })
 

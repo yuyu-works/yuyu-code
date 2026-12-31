@@ -3,7 +3,14 @@
 // address; nothing here builds one.
 
 import { ACCESS_CODE, SHARE_ACCESS, type ShareAccess, type SharingFailure } from '@shared/sharing'
-import { SharingError, type PageFile, type Published, type SharingProvider } from './provider'
+import {
+  checkPublishing,
+  PublishingBlocked,
+  SharingError,
+  type PageFile,
+  type Published,
+  type SharingProvider,
+} from './provider'
 import { YUYU_PAGE, pageUrl } from './store'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
@@ -113,6 +120,7 @@ function accessOf(body: Record<string, unknown> | null): YuyuAccess {
 }
 
 export interface YuyuShareDeps {
+  allowPublishing?: () => boolean
   /** The sharing API's base, the account service's own: `<base>/api/v1/shares`. */
   base: string
   token: string
@@ -131,6 +139,7 @@ export class YuyuShare implements SharingProvider {
     code?: string,
     publishId?: string,
   ): Promise<Published> {
+    checkPublishing(this.deps.allowPublishing)
     const body = await this.request(`?access=${access}`, {
       method: 'POST',
       body: form(files),
@@ -177,6 +186,7 @@ export class YuyuShare implements SharingProvider {
   }
 
   async update(ref: string, files: readonly PageFile[]): Promise<void> {
+    checkPublishing(this.deps.allowPublishing)
     await this.request(`/${page(ref)}`, { method: 'PUT', body: form(files) })
   }
 
@@ -262,6 +272,7 @@ export class YuyuShare implements SharingProvider {
         signal: AbortSignal.timeout(timeout),
       })
     } catch (error) {
+      if (error instanceof PublishingBlocked) throw error
       throw lost(error, mayHaveArrived(error))
     }
     const text = await response.text().catch((error: unknown) => {

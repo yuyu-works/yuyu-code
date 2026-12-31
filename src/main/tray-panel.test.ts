@@ -225,6 +225,20 @@ describe('TrayPanel window creation and browser-window-created exclusion (#8302)
 
     mainWindow.webContents.send.mockClear()
     openIslandTarget({
+      kind: 'session',
+      hostKey: hostA,
+      sessionId: 'parent',
+      sideSessionId: 'side',
+    })
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:command', {
+      kind: 'open-session',
+      sessionId: 'parent',
+      sideSessionId: 'side',
+      hostId: hostA,
+    })
+
+    mainWindow.webContents.send.mockClear()
+    openIslandTarget({
       kind: 'overview-request',
       hostKey: hostA,
       sessionId: 'same-uuid',

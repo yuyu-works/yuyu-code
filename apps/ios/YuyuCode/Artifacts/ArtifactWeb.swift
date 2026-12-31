@@ -32,7 +32,10 @@ enum ArtifactWeb {
   private static var rules: Task<WKContentRuleList?, Never>?
 
   static func ruleList() async -> WKContentRuleList? {
-    if let rules { return await rules.value }
+    if let rules {
+      if let compiled = await rules.value { return compiled }
+      self.rules = nil
+    }
     let task = Task { () -> WKContentRuleList? in
       let escaped = Artifacts.cdns.map { "^" + NSRegularExpression.escapedPattern(for: $0 + "/") }
       let allowed = ["^\(scheme):", "^data:", "^blob:", "^about:"] + escaped
@@ -45,7 +48,9 @@ enum ArtifactWeb {
         forIdentifier: "artifact-cdns", encodedContentRuleList: json)
     }
     rules = task
-    return await task.value
+    let compiled = await task.value
+    if compiled == nil { rules = nil }
+    return compiled
   }
 
   /// The rule list for an artifact whose page read the project's files or asked an agent: only
@@ -53,7 +58,10 @@ enum ArtifactWeb {
   private static var ownRules: Task<WKContentRuleList?, Never>?
 
   static func ownRuleList() async -> WKContentRuleList? {
-    if let ownRules { return await ownRules.value }
+    if let ownRules {
+      if let compiled = await ownRules.value { return compiled }
+      self.ownRules = nil
+    }
     let task = Task { () -> WKContentRuleList? in
       let allowed = ["^\(scheme):", "^data:", "^blob:", "^about:"]
       let list: [[String: Any]] =
@@ -65,7 +73,9 @@ enum ArtifactWeb {
         forIdentifier: "artifact-own", encodedContentRuleList: json)
     }
     ownRules = task
-    return await task.value
+    let compiled = await task.value
+    if compiled == nil { ownRules = nil }
+    return compiled
   }
 
   /// The hosts' page runtime, which gives a page `kettu.use`; bundled with the app.
@@ -188,15 +198,18 @@ enum ArtifactWeb {
   /// A configuration for one artifact's web views; nil when the rule list cannot compile, since
   /// a page must never show without it.
   static func configuration(_ handler: ArtifactSchemeHandler) async -> WKWebViewConfiguration? {
-    guard let configuration = await walledConfiguration() else { return nil }
+    let strict = handler.isStrict
+    guard let configuration = await walledConfiguration(strict: strict) else { return nil }
     configuration.setURLSchemeHandler(handler, forURLScheme: scheme)
+    handler.attachController(configuration.userContentController, strictApplied: strict)
+    if !strict, handler.isStrict, !(await handler.enforceStrict(on: configuration)) { return nil }
     return configuration
   }
 
   /// What any page that is not the app's own runs in, an artifact's or a delivered file's; nil
   /// when the rule list cannot compile.
-  static func walledConfiguration() async -> WKWebViewConfiguration? {
-    guard let rules = await ruleList() else { return nil }
+  static func walledConfiguration(strict: Bool = false) async -> WKWebViewConfiguration? {
+    guard let rules = strict ? await ownRuleList() : await ruleList() else { return nil }
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.userContentController.add(rules)
@@ -265,8 +278,32 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   private var frame: Task<String, any Error>?
   /// The streams the pages hold open, by the name the computer's events give them.
   private var streams: [String: (load: Load, message: JSONValue)] = [:]
-  /// Whether a page read beyond the artifact, after which only its own origin loads.
-  private var reading = false
+  /// Exports and thumbnails receive just the client. Its cache belongs to one computer and
+  /// survives reconnects, so an export still uses that computer's instance after a switch.
+  private final class Owner {
+    let hostId: String
+    let instanceKey: String
+
+    init(hostId: String, instanceKey: String) {
+      self.hostId = hostId
+      self.instanceKey = instanceKey
+    }
+  }
+
+  private static let owners = NSMapTable<ArtifactCache, Owner>(
+    keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+
+  static func bind(host: HostModel) {
+    guard let instance = host.app?.activeInstance, owners.object(forKey: host.client.artifactCache) == nil else { return }
+    owners.setObject(
+      Owner(hostId: host.id, instanceKey: instance.storageScope.instanceKey), forKey: host.client.artifactCache)
+  }
+
+  private let taintScope: String
+  private weak var primaryController: WKUserContentController?
+  private let strictControllers = NSHashTable<WKUserContentController>.weakObjects()
+
+  var isStrict: Bool { ArtifactStrictStore.shared.isStrict(scope: taintScope, artifactId: artifactId) }
 
   private static let thumbnailPath = "/\(ArtifactPaths.reserved)/thumbnail"
 
@@ -289,6 +326,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     artifactId: String,
     sourceHostId: String? = nil,
     sessionId: String? = nil,
+    strict: Bool = false,
     supportsPersonalAgent: @escaping () -> Bool = { true }
   ) {
     self.client = client
@@ -296,6 +334,37 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     self.sourceHostId = sourceHostId
     self.sessionId = sessionId
     self.supportsPersonalAgent = supportsPersonalAgent
+    let owner = Self.owners.object(forKey: client.artifactCache)
+    taintScope = ArtifactStrictStore.scopeKey(
+      hostId: sourceHostId ?? owner?.hostId, diskFolderName: client.artifactCache.diskFolder?.lastPathComponent,
+      instanceKey: owner?.instanceKey ?? ServerInstance.officialId)
+    super.init()
+    if strict { markStrict() }
+  }
+
+  private func markStrict() {
+    ArtifactStrictStore.shared.markStrict(scope: taintScope, artifactId: artifactId)
+  }
+
+  func attachController(_ controller: WKUserContentController, strictApplied: Bool) {
+    primaryController = controller
+    if strictApplied { strictControllers.add(controller) }
+  }
+
+  /// Update the configuration of future pages as well as the one making the request.
+  func enforceStrict(on configuration: WKWebViewConfiguration) async -> Bool {
+    let controller = configuration.userContentController
+    if strictControllers.contains(controller), primaryController.map({ strictControllers.contains($0) }) ?? true {
+      return true
+    }
+    guard let rules = await ArtifactWeb.ownRuleList(), !Task.isCancelled else { return false }
+    markStrict()
+    for target in [controller, primaryController].compactMap({ $0 }) where !strictControllers.contains(target) {
+      target.removeAllContentRuleLists()
+      target.add(rules)
+      strictControllers.add(target)
+    }
+    return true
   }
 
   /// A version's entry page, or one page of a canvas: an older one's by its place on the entry,
@@ -316,6 +385,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   }
 
   func remember(_ content: ArtifactContent) {
+    if content.strict { markStrict() }
     let scope = effectiveScope
     if scope.hostId == nil && scope.sessionId == nil {
       client.artifactCache.remember(content, for: artifactId)
@@ -325,7 +395,10 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   /// A version as the host lists it, served from the shared per-host cache when available.
   func content(_ version: Int) async throws -> ArtifactContent {
     let scope = effectiveScope
-    return try await client.readArtifact(artifactId, version: version, hostId: scope.hostId, sessionId: scope.sessionId)
+    let content = try await client.readArtifact(
+      artifactId, version: version, hostId: scope.hostId, sessionId: scope.sessionId)
+    if content.strict { markStrict() }
+    return content
   }
 
   /// A file of a version, served from the shared per-host memory/disk cache with in-flight
@@ -349,9 +422,14 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       guard request.httpMethod == "POST" else { return respond(load, .missing) }
       return runtimeMessage(request, load: load, in: webView)
     }
-    load.work = Task {
+    load.work = Task { [weak webView] in
       guard load.active else { return }
       let result = (try? await answer(components)) ?? .missing
+      guard load.active, let webView else { return }
+      if isStrict, !(await enforceStrict(on: webView.configuration)) {
+        if load.active { respond(load, .missing) }
+        return
+      }
       guard load.active else { return }
       if exportVersion != nil { exportResponses += 1 }
       respond(load, result)
@@ -457,9 +535,15 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     load.work = Task { [weak webView] in
       guard load.active else { return }
       let cap = message["cap"]?.stringValue
-      if cap == "files" || cap == "sample" {
-        guard let webView else { return }
-        await readBeyond(webView)
+      if let cap, Artifacts.isStrictCapability(cap) {
+        guard let webView, await enforceStrict(on: webView.configuration) else {
+          guard load.active else { return }
+          return answer(
+            load,
+            kind == "use"
+              ? ArtifactRuntime.unavailable(message)
+              : ArtifactRuntime.error(message, code: "failed", "The page's sandbox could not be tightened."))
+        }
       }
       guard load.active else { return }
       if kind == "stream" { return await streamed(load, message) }
@@ -486,11 +570,13 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   /// A stream's answers, one JSON line each, until its last.
   private func streamed(_ load: Load, _ message: JSONValue) async {
     // Page message ids can repeat in sibling frames and after a reload.
-    let name = UUID().uuidString
+    let name = Artifacts.streamKey()
     guard let url = load.url,
       let response = HTTPURLResponse(
         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-        headerFields: Self.headers.merging(["Content-Type": "application/x-ndjson; charset=utf-8"]) { $1 }),
+        headerFields: Self.headers(strict: isStrict).merging(["Content-Type": "application/x-ndjson; charset=utf-8"]) {
+          $1
+        }),
       load.open(response)
     else { return }
     streams[name] = (load, message)
@@ -528,20 +614,12 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     open.load.write(data + Data("\n".utf8), last: last)
   }
 
-  /// From the first read beyond the artifact, its pages load only from their own origin.
-  private func readBeyond(_ webView: WKWebView) async {
-    guard !reading, let rules = await ArtifactWeb.ownRuleList(), !Task.isCancelled else { return }
-    reading = true
-    let controller = webView.configuration.userContentController
-    controller.removeAllContentRuleLists()
-    controller.add(rules)
-  }
-
   private func answer(_ load: Load, _ value: JSONValue, status: Int = 200) {
     guard let url = load.url,
       let response = HTTPURLResponse(
         url: url, statusCode: status, httpVersion: "HTTP/1.1",
-        headerFields: Self.headers.merging(["Content-Type": "application/json; charset=utf-8"]) { $1 })
+        headerFields: Self.headers(strict: isStrict).merging(["Content-Type": "application/json; charset=utf-8"]) { $1 }
+      )
     else { return }
     load.respond(response, data: (try? JSONEncoder().encode(value)) ?? Data())
   }
@@ -604,7 +682,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       marked = ArtifactSource.markSources(text, mark: mark)
     }
     var page = ArtifactWeb.withRuntime(
-      Artifacts.withHeadStart(marked, Self.headStart), path: served.path, mark: mark)
+      Artifacts.withLeadingHeadStart(marked, Self.headStart(strict: isStrict)), path: served.path, mark: mark)
     if let desktopWidth, served.page == nil || exportVersion != nil {
       // The last viewport a page declares wins, so this one after its own decides the width.
       page = Artifacts.withHeadEnd(page, "<meta name=\"viewport\" content=\"width=\(desktopWidth)\">")
@@ -638,7 +716,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       case .file(let data, let type): (200, data, type)
       case .missing: (404, Data(), "text/plain; charset=utf-8")
       }
-    var headers = Self.headers
+    var headers = Self.headers(strict: isStrict)
     headers["Content-Type"] = type
     guard let url = load.url,
       let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)
@@ -646,15 +724,20 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     load.respond(response, data: body)
   }
 
-  private static let headers = [
-    "Content-Security-Policy": Artifacts.contentSecurityPolicy, "Referrer-Policy": "no-referrer",
-    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
-  ]
+  static func headers(strict: Bool) -> [String: String] {
+    [
+      "Content-Security-Policy": Artifacts.contentSecurityPolicy(strict: strict), "Referrer-Policy": "no-referrer",
+      "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
+      "X-DNS-Prefetch-Control": "off",
+    ]
+  }
 
   /// The policy again in the page itself, and no DNS prefetching to carry data out in names. A
   /// delivered file's page, which has no response headers, takes its policy from this alone.
-  static var headStart: String {
-    "<meta http-equiv=\"Content-Security-Policy\" content=\"\(Artifacts.contentSecurityPolicy)\">"
+  static var headStart: String { headStart(strict: false) }
+
+  static func headStart(strict: Bool) -> String {
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"\(Artifacts.contentSecurityPolicy(strict: strict))\">"
       + "<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">"
   }
 

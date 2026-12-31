@@ -342,6 +342,7 @@ object BotV2Labels {
     fun deliveryHeadline(delivery: BotDelivery): String = when {
         delivery.empty == true -> YuyuStrings.t("No code changes")
         delivery.isPassed -> YuyuStrings.t("Continued in chat")
+        delivery.triaging == true -> YuyuStrings.t("Delivering…")
         delivery.isUnfinished -> YuyuStrings.t("Stopped with changes")
         delivery.awaitsChoice -> YuyuStrings.t("Ready to deliver")
         delivery.held == true -> YuyuStrings.t("Held")

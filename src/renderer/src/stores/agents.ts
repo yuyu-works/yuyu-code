@@ -908,6 +908,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   doubao: 'Doubao CLI',
   deveco: 'DevEco Code',
   openclaw: 'OpenClaw',
+  'gitlab-duo': 'GitLab Duo',
   plugin: 'Plugins',
   external: 'External account',
   'fake-agent': 'Fake agent',

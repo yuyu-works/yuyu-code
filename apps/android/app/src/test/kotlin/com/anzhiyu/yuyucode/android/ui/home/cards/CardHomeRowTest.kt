@@ -3,7 +3,14 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
+import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
+import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
+import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
+import com.anzhiyu.yuyucode.kit.model.BotChat
+import com.anzhiyu.yuyucode.kit.model.BotChatPage
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
@@ -83,6 +90,50 @@ class CardHomeRowTest {
             assertEquals("3 more running · 1 new", counts(false))
         } finally {
             YuyuStrings.currentLocale = locale
+        }
+    }
+
+    @Test fun botSectionUsesOpenChatTotalWithoutChangingHomeLimit() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Host", publicKey = ByteArray(32) { 2 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val chats = (42..91).map { i ->
+                BotChat(id = "o$i", sessionId = "s$i", title = "Chat $i", updatedAt = i.toDouble())
+            }
+            val paged = BotView(
+                id = "b",
+                name = "Paged",
+                defaultChatId = "o91",
+                chats = chats,
+                chatPage = BotChatPage(
+                    open = BotChatPage.Mark(total = 91, before = BotChatPage.Cursor(at = 42.0, id = "o42")),
+                    archived = BotChatPage.Mark(total = 25, before = BotChatPage.Cursor(at = 6.0, id = "a6")),
+                    removed = emptyList(),
+                ),
+            )
+            val state = host.state.value.copy(bots = listOf(paged))
+            val snapshot = HomeProjectsSnapshot.build(
+                listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val section = cardHomeRows(snapshot, listOf(HomeBotItem(host, state, paged)), emptyList()).bots.single()
+            assertEquals(91, section.count)
+            assertEquals(50, section.rows.size)
+            val list = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+            assertEquals(5, list.plan.full.size)
+
+            val legacy = paged.copy(chatPage = null)
+            val legacyState = host.state.value.copy(bots = listOf(legacy))
+            val legacySnapshot = HomeProjectsSnapshot.build(
+                listOf(host to legacyState), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
+                showEmpty = true, flatOrder = emptyList(),
+            )
+            val legacySection = cardHomeRows(legacySnapshot, listOf(HomeBotItem(host, legacyState, legacy)), emptyList()).bots.single()
+            assertEquals(50, legacySection.count)
+        } finally {
+            host.stop()
         }
     }
 }

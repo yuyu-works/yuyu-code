@@ -5,6 +5,7 @@ struct RoutineLevelSheet: View {
   private enum Choice: Equatable {
     case level(PermissionScope.Level)
     case full
+    case preset(String)
   }
 
   let store: RoutinesStore
@@ -22,7 +23,15 @@ struct RoutineLevelSheet: View {
     self.host = host
     self.routine = routine
     _failure = failure
-    _choice = State(initialValue: routine.hasBotFullAccess ? .full : .level(routine.scope.level))
+    let initial: Choice =
+      if let mode = routine.standalonePermissionMode {
+        .preset(mode)
+      } else if routine.hasBotFullAccess {
+        .full
+      } else {
+        .level(routine.scope.level)
+      }
+    _choice = State(initialValue: initial)
   }
 
   private var live: Bool { host.state.isConnected }
@@ -50,6 +59,10 @@ struct RoutineLevelSheet: View {
                 localized:
                   "Allow edits, commands and reads outside the project without asking where the Bot has Full access."))
           }
+          if let mode = routine.standalonePermissionMode {
+            divider
+            row(.preset(mode), title: RoutineFormat.permissionModeName(mode), detail: nil)
+          }
         }
         .hairlineCard(radius: 22)
         .disabled(!live || granting)
@@ -57,6 +70,9 @@ struct RoutineLevelSheet: View {
           Text("\(host.displayName) is offline.")
         } else if choice == .full {
           Text(verbatim: RoutineScopeRows.fullWarning).foregroundStyle(Palette.dangerStrong)
+        } else if choice == .preset("full-access") {
+          Text(verbatim: RoutineScopeRows.fullWarning).foregroundStyle(Palette.dangerStrong)
+          RoutineScopeNote(bot: false, fullAccess: true)
         } else {
           RoutineScopeNote(bot: displayedFullAccess != nil)
         }
@@ -89,7 +105,7 @@ struct RoutineLevelSheet: View {
     Rectangle().fill(Palette.line).frame(height: 0.5).padding(.leading, 16)
   }
 
-  private func row(_ option: Choice, title: String, detail: String) -> some View {
+  private func row(_ option: Choice, title: String, detail: String?) -> some View {
     let selected = choice == option
     return Button {
       choice = option
@@ -99,7 +115,7 @@ struct RoutineLevelSheet: View {
           Text(verbatim: title)
             .font(Typography.scaled(16, selected ? .semibold : .regular, relativeTo: .callout))
             .foregroundStyle(selected ? Palette.link : Palette.ink)
-          if selected { Text(verbatim: detail).fixedSize(horizontal: false, vertical: true) }
+          if selected, let detail { Text(verbatim: detail).fixedSize(horizontal: false, vertical: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         if selected { Image(icon: .check).font(Typography.icon(18)).foregroundStyle(Palette.link) }
@@ -117,6 +133,8 @@ struct RoutineLevelSheet: View {
   private func save() {
     guard live, !granting else { return }
     switch choice {
+    case .preset:
+      dismiss()
     case .full:
       if routine.hasBotFullAccess {
         dismiss()
@@ -131,7 +149,7 @@ struct RoutineLevelSheet: View {
         modified()
         return
       }
-      if current.scope.level != level || current.hasBotFullAccess {
+      if current.scope.level != level || current.hasBotFullAccess || current.standalonePermissionMode != nil {
         store.saveScope(host, current.id, edit)
       }
       dismiss()
@@ -174,13 +192,14 @@ struct RoutineLevelSheet: View {
 
 struct RoutineScopeNote: View {
   let bot: Bool
+  var fullAccess = false
 
   var body: some View {
     if bot {
       Text(
         "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."
       )
-    } else {
+    } else if !fullAccess {
       Text("For anything else, the run asks you first.", tableName: "Yuyu")
     }
     Text("A run stops at its time limit, including time spent waiting for approval.", tableName: "Yuyu")

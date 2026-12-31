@@ -1,5 +1,18 @@
 import Foundation
 
+/// A session may have finished by the time its stop reaches the host.
+public enum HarnessUpdateStops {
+  @MainActor public static func finish(
+    _ sessionIds: [String], isWaiting: @MainActor () -> Bool, cancel: @MainActor (String) async throws -> Void
+  ) async -> Bool {
+    for id in sessionIds {
+      guard !Task.isCancelled, isWaiting() else { return false }
+      try? await cancel(id)
+    }
+    return !Task.isCancelled && isWaiting()
+  }
+}
+
 // The harnesses on a host and what an agent's page changes: installing and removing what Kettu
 // installed, updates, API keys, OpenCode's providers and an added agent's color.
 

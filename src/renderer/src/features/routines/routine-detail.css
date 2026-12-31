@@ -425,6 +425,27 @@ button.k-ro__run {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.k-set__agent {
+  padding-block: var(--space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.k-set__agent,
+.k-set__agent .kmp-model-words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 var(--space-1);
+  min-width: 0;
+}
+.k-set__agent .kmp-prov {
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .k-set__line > b[data-danger],
 .k-set__line small[data-danger] {
   color: var(--danger);

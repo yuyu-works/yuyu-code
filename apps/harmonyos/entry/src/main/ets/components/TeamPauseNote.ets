@@ -22,6 +22,7 @@ export struct TeamPauseNote {
   @Prop teamId: string = '';
   /** The project, or '' for the team itself. */
   @Prop scope: string = '';
+  @Prop hosted: boolean = false;
   @Prop palette: ThemePalette;
   @Prop language: string = '';
   @Prop textSizeIndex: number = 2;
@@ -36,11 +37,15 @@ export struct TeamPauseNote {
 
   private card(): TeamPauseCard {
     const none: TeamPause = { reason: '', at: 0, isStillWrong: false };
-    return teamPauseCard(this.pause() ?? none, this.scope.length > 0, this.language);
+    return teamPauseCard(this.pause() ?? none, this.scope.length > 0, this.language, this.hosted);
   }
 
   private isStillWrong(): boolean {
     return this.pause()?.isStillWrong === true;
+  }
+
+  private showsCopy(): boolean {
+    return this.team()?.updateRequired === true || this.isStillWrong();
   }
 
   private isChecking(): boolean {
@@ -70,14 +75,14 @@ export struct TeamPauseNote {
       icon: 'alert',
       title: this.card().title,
       message: this.card().body,
-      action: this.isStillWrong() ? yuyuInstanceCopy(this.language).actionCopyDetails : this.checkText(),
-      actionIcon: this.isStillWrong() ? 'copy' : 'refresh',
-      second: this.isStillWrong() ? this.checkText() : '',
+      action: this.showsCopy() ? yuyuInstanceCopy(this.language).actionCopyDetails : this.checkText(),
+      actionIcon: this.showsCopy() ? 'copy' : 'refresh',
+      second: this.isStillWrong() && !this.team()?.updateRequired ? this.checkText() : '',
       isBusy: this.isChecking(),
       palette: this.palette,
       textSizeIndex: this.textSizeIndex,
       onAction: (): void => {
-        if (this.isStillWrong()) {
+        if (this.showsCopy()) {
           this.copy();
         } else {
           this.check();

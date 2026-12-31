@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { IdentityCipher } from '../remote-identity'
 import { SettingsStore } from '../settings'
 import { SshSecretsStore } from '../ssh-secrets'
 import { SshVault, sshVaultFile } from '../ssh-vault'
@@ -55,12 +56,12 @@ let root: string
 let vault: DomainVault
 let now: number
 
-async function createDevice(name: string) {
+async function createDevice(name: string, cipher: IdentityCipher | null = null) {
   const dir = path.join(root, name)
   await mkdir(dir, { recursive: true })
   const secrets = await SshSecretsStore.load({
     file: path.join(dir, 'ssh-secrets.json'),
-    cipher: null,
+    cipher,
     changed: () => {},
     log,
   })
@@ -288,13 +289,14 @@ describe('a synced SSH bookmark and its named credential', () => {
     return { privateKey, keyFilePath }
   }
 
-  async function withLocalBinding(authType: 'key_file' | 'ssh_agent') {
+  async function withLocalCredential(authType: 'key_file' | 'ssh_agent', bind = true) {
     const b = await createDevice('b')
     const local = await b.ssh.upsertCredential({
       name: 'Local credential',
       authType,
       ...(authType === 'key_file' ? { keyFilePath: (await localKeyFile(b)).keyFilePath } : {}),
     })
+    if (!bind) return { b, local }
     await b.ssh.upsertServer(
       { id: 'srv-shared', ...BOOKMARK, signIn: 'credential', credentialId: local.id },
       { preserveId: true },
@@ -349,7 +351,7 @@ describe('a synced SSH bookmark and its named credential', () => {
   }
 
   it('waits for the named managed credential and binds it on retry', async () => {
-    const { b } = await withLocalBinding('key_file')
+    const { b } = await withLocalCredential('key_file')
     const id = 'cred-managed-from-a'
     const early = await b.adapter.applyRemoteChanges({
       settings: {},
@@ -561,7 +563,7 @@ describe('a synced SSH bookmark and its named credential', () => {
   it.each(['waiting_credential', 'source_conflict'])(
     'skips writing and notifying again for an unchanged %s bookmark',
     async (issue) => {
-      const { b, local } = await withLocalBinding('ssh_agent')
+      const { b, local } = await withLocalCredential('ssh_agent')
       const id = issue === 'source_conflict' ? local.id : 'cred-delayed'
       const batch = { settings: {}, upserts: [bookmark(id)], deletes: [] }
       await b.adapter.applyRemoteChanges(batch)
@@ -579,7 +581,7 @@ describe('a synced SSH bookmark and its named credential', () => {
   it.each(['key_file', 'ssh_agent'] as const)(
     'keeps a local %s separate from a managed credential with the same ID',
     async (authType) => {
-      const { b, local } = await withLocalBinding(authType)
+      const { b, local } = await withLocalCredential(authType)
       const result = await b.adapter.applyRemoteChanges({
         settings: {},
         upserts: [managedKey(local.id), bookmark(local.id)],
@@ -610,10 +612,16 @@ describe('a synced SSH bookmark and its named credential', () => {
   )
 
   // yuyu: SSH secrets also arrive independently of credential metadata.
-  it.each(['upserts', 'deletes'] as const)(
-    'preserves local key file data on separate secret %s',
-    async (operation) => {
-      const { b, local } = await withLocalBinding('key_file')
+  const secretChanges = [
+    ['upserts', true],
+    ['deletes', true],
+    ['upserts', false],
+    ['deletes', false],
+  ] as const
+  it.each(secretChanges)(
+    'preserves local key file data on separate secret %s (bound %s)',
+    async (operation, bound) => {
+      const { b, local } = await withLocalCredential('key_file', bound)
       await b.secrets.set(local.id, { passphrase: 'synthetic-local' })
       const item = { domain: 'secrets' as const, itemId: `ssh-secret:${local.id}` }
       const value = {
@@ -634,6 +642,51 @@ describe('a synced SSH bookmark and its named credential', () => {
       expect(b.secrets.get(local.id)?.passphrase).toBe('synthetic-local')
     },
   )
+
+  it('keeps a restored SSH secret when its deletion follows a failed login deletion in the same batch', async () => {
+    const cipher: IdentityCipher = {
+      available: async () => true,
+      plainText: () => false,
+      encrypt: async (plain) => Buffer.from(plain),
+      decrypt: async (bytes) => ({ result: bytes.toString(), shouldReEncrypt: false }),
+    }
+    const b = await createDevice('b', cipher)
+    const { id } = await b.ssh.upsertCredential({
+      name: 'Deploy',
+      authType: 'managed_password',
+      password: 'synthetic',
+    })
+    await b.ssh.upsertServer({ ...BOOKMARK, signIn: 'credential', credentialId: id })
+    await b.secrets.set('unrelated', { password: 'other' })
+    const login = { domain: 'hosts-network' as const, itemId: `ssh-credential:${id}` }
+    const secret = { domain: 'secrets' as const, itemId: `ssh-secret:${id}` }
+    const other = { domain: 'secrets' as const, itemId: 'ssh-secret:unrelated' }
+    vi.spyOn(cipher, 'encrypt').mockRejectedValueOnce(new Error('Secret write failed'))
+    const result = await b.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes: [login, secret, other],
+    })
+    expect(b.secrets.has(id)).toBe(true)
+    expect(b.secrets.has('unrelated')).toBe(false)
+    expect(result.deletes).toContainEqual({ ...login, status: 'failed', reason: 'Error' })
+    expect(result.deletes).toContainEqual({ ...secret, status: 'failed', reason: 'Error' })
+    expect(result.deletes).toContainEqual({ ...other, status: 'applied' })
+
+    const retry = await createDevice('b', cipher)
+    expect(retry.server()?.credentialId).toBe(id)
+    expect(retry.secrets.get(id)?.password).toBe('synthetic')
+    const applied = await retry.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes: [login, secret],
+    })
+    expect(applied.deletes).toContainEqual({ ...login, status: 'applied' })
+    expect(applied.deletes).toContainEqual({ ...secret, status: 'applied' })
+    expect(retry.server()?.credentialId).toBeUndefined()
+    expect(retry.ssh.snapshot().credentials).toEqual([])
+    expect(retry.secrets.has(id)).toBe(false)
+  })
 
   it('holds secret changes for retry while the credential source cannot be read', async () => {
     const b = await createDevice('b')
@@ -658,7 +711,7 @@ describe('a synced SSH bookmark and its named credential', () => {
   })
 
   it('preserves a local choice when the bookmark names no managed credential', async () => {
-    const { b, local } = await withLocalBinding('ssh_agent')
+    const { b, local } = await withLocalCredential('ssh_agent')
     await b.adapter.applyRemoteChanges({ settings: {}, upserts: [bookmark()], deletes: [] })
     expect(b.server()?.credentialId).toBe(local.id)
     expect(b.server()?.syncCredentialIssue).toBeUndefined()

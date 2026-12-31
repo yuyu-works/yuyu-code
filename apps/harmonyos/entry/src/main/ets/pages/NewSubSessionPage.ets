@@ -2,7 +2,7 @@ import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import { isBooleanOption, picksFullAccess, startConfigOptions, startValues } from '@yuyu/kit';
-import type { BoundModelProvider, HostSummary, ModelWords, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
+import type { AttachmentRecord, BoundModelProvider, HostSummary, ModelWords, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
 import { AgentBubble } from '../components/AgentMark';
 import { formatClockTime } from '../components/HomeTreeRows';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -13,7 +13,8 @@ import type { AppStore } from '../state/AppStore';
 import { ATTACHMENT_COUNT, AttachmentDraft, attachmentsReady } from '../state/AttachmentDraft';
 import type { DraftTile } from '../state/AttachmentDraft';
 import type { AttachmentSource } from '../state/AttachmentPicker';
-import type { LiveAgent } from '../state/LiveSessions';
+import type { LiveAgent, LiveAgentStatus } from '../state/LiveSessions';
+import { mayHaveArrived } from '../state/PendingSend';
 import type { ThemePalette } from '../theme/Palette';
 import { sessionStrings } from '../theme/SessionStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -28,7 +29,9 @@ export struct NewSubSessionPage {
   @Prop isDark: boolean = false;
   @Prop topInset: number = 0;
   onBack: () => void = () => {};
-  onCreated: (id: string) => void = () => {};
+  onVisit?: () => number;
+  onCreated: (id: string, visit?: number) => void = () => {};
+  private visit?: number;
   @State private prompt: string = '';
   @State private selectedAgent: string = '';
   @State private picks: Map<string, string | boolean> = new Map();
@@ -39,6 +42,9 @@ export struct NewSubSessionPage {
   @State private failure: string = '';
   @State private card: ComposerCardKind = 'none';
   @State private geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
+  @State private optionsLoading: boolean = false;
+  @State private optionsFailed: boolean = false;
+  private optionsLoadSeq: number = 0;
   private draft?: AttachmentDraft;
   private visible: boolean = false;
 
@@ -147,23 +153,94 @@ export struct NewSubSessionPage {
     this.draftProvider = provider;
   }
 
-  aboutToAppear(): void {
-    this.visible = true;
-    this.draft = this.store.makeAttachmentDraft(this.hostId(), [], (): void => { this.items = this.draft?.items ?? []; });
-    void this.store.refreshHostAgents(this.hostId());
-    void this.store.refreshAgentOptions(this.hostId());
-    void this.store.refreshHostModelProviders(this.hostId());
+  private async loadAgentOptions(hostId: string): Promise<void> {
+    const seq = ++this.optionsLoadSeq;
+    this.optionsFailed = false;
+    if (this.store.agentOptionsByHost[hostId] === undefined && this.store.hostOnline(hostId)) {
+      this.optionsLoading = true;
+    }
+    let ok = false;
+    try {
+      ok = await this.store.refreshAgentOptions(hostId);
+    } finally {
+      if (this.optionsLoadSeq === seq) {
+        this.optionsLoading = false;
+        this.optionsFailed = !ok &&
+          this.store.agentOptionsByHost[hostId] === undefined &&
+          this.store.hostOnline(hostId);
+      }
+    }
   }
+
+  private subSessionModelOnline(): boolean {
+    return this.store.hostOnline(this.hostId());
+  }
+
+  private subSessionModelLoading(): boolean {
+    return this.optionsLoading && this.store.agentOptionsByHost[this.hostId()] === undefined;
+  }
+
+  private subSessionModelRefreshFailed(): boolean {
+    return this.optionsFailed &&
+      this.store.agentOptionsByHost[this.hostId()] === undefined &&
+      this.subSessionModelOnline();
+  }
+
+  aboutToAppear(): void {
+    this.visit = this.onVisit?.();
+    this.visible = true;
+    const hostId = this.hostId();
+    this.draft = this.store.makeAttachmentDraft(hostId, [], (): void => { this.items = this.draft?.items ?? []; });
+    void this.store.refreshHostAgents(hostId);
+    void this.loadAgentOptions(hostId);
+    void this.store.refreshHostModelProviders(hostId);
+  }
+
+  private keepRemoteAttachments: boolean = false;
 
   aboutToDisappear(): void {
     this.visible = false;
-    if (!this.starting) this.releaseAttachments();
+    if (!this.starting) {
+      if (this.keepRemoteAttachments) {
+        if (this.draft) this.draft.releaseTiles(this.draft.take());
+      } else {
+        this.releaseAttachments();
+      }
+    }
   }
 
   private releaseAttachments(): void {
     if (this.draft) {
       for (const item of this.draft.items) this.draft.remove(item.key);
     }
+  }
+
+  private subSessionStartAsked(agent: string, attachments: AttachmentRecord[]): string[] {
+    const attachmentIds: string[] = [];
+    for (let i = 0; i < attachments.length; i++) {
+      attachmentIds.push(attachments[i].id);
+    }
+    const pickEntries: string[] = [];
+    const pickKeys = Array.from(this.picks.keys()).sort();
+    for (let i = 0; i < pickKeys.length; i++) {
+      const k = pickKeys[i];
+      const v = this.picks.get(k);
+      if (v !== undefined) pickEntries.push(`${k}=${JSON.stringify(v)}`);
+    }
+    const pickedProvider = this.draftProvider;
+    const providerKey = this.draftProviderSet
+      ? (pickedProvider === null
+          ? 'official'
+          : JSON.stringify([pickedProvider.providerId, pickedProvider.model, pickedProvider.protocol ?? '']))
+      : '';
+    return [
+      this.parentId,
+      agent,
+      this.prompt.trim(),
+      JSON.stringify(attachmentIds),
+      JSON.stringify(pickEntries),
+      providerKey,
+    ];
   }
 
   private canStart(): boolean {
@@ -188,20 +265,52 @@ export struct NewSubSessionPage {
   }
 
   private async send(): Promise<void> {
-    if (!this.canStart() || !this.draft) return;
+    const draft = this.draft;
+    if (!this.canStart() || !draft) return;
     this.starting = true;
     this.failure = '';
     this.card = 'none';
+    const hostId = this.hostId();
+    const agent = this.agentId();
+    const options = startValues(this.config(), this.picks);
+    const attachments = draft.records();
+    const provider = this.providerArgForStart();
+    const prompt = this.prompt;
+    const created = this.onCreated;
+    const visit = this.visit;
     try {
-      const id = await this.store.createSubSession(this.parentId, this.agentId(), startValues(this.config(), this.picks),
-        this.prompt, this.draft.records(), this.providerArgForStart());
-      this.draft.releaseTiles(this.draft.take());
-      if (this.visible) this.onCreated(id);
+      const id = await this.store.sendOnce(
+        hostId,
+        'new-sub-session',
+        'sessions.create',
+        this.subSessionStartAsked(agent, attachments),
+        (requestId: string): Promise<string> => this.store.createSubSession(
+          this.parentId,
+          agent,
+          options,
+          prompt,
+          attachments,
+          provider,
+          requestId,
+        ),
+      );
+      this.keepRemoteAttachments = false;
+      draft.releaseTiles(draft.take());
+      // The original route can still be underneath another page.
+      created(id, visit);
     } catch (error) {
-      this.failure = (error as Error).message || this.strings.nsStartFailed;
+      const err = error instanceof Error ? error : new Error('Host request failed');
+      if (mayHaveArrived(err)) this.keepRemoteAttachments = true;
+      this.failure = this.store.sendFailureWords(hostId, err, this.strings.language) || this.strings.nsStartFailed;
     } finally {
       this.starting = false;
-      if (!this.visible) this.releaseAttachments();
+      if (!this.visible) {
+        if (this.keepRemoteAttachments) {
+          draft.releaseTiles(draft.take());
+        } else {
+          this.releaseAttachments();
+        }
+      }
     }
   }
 
@@ -293,7 +402,13 @@ export struct NewSubSessionPage {
           onText: (s: string): void => { this.prompt = s; },
           onRemoveAttachment: (key: string): void => { this.draft?.remove(key); },
           onCardToggle: (kind: ComposerCardKind): void => {
-            if (kind === 'model') this.getUIContext().getFocusController().clearFocus();
+            if (kind === 'model') {
+              this.getUIContext().getFocusController().clearFocus();
+              if (this.card !== 'model' && this.store.agentOptionsByHost[this.hostId()] === undefined &&
+                !this.optionsLoading && this.store.hostOnline(this.hostId())) {
+                void this.loadAgentOptions(this.hostId());
+              }
+            }
             this.card = this.card === kind ? 'none' : kind;
           },
           onGeometry: (g: ComposerGeometry): void => { this.geometry = g; },
@@ -309,6 +424,12 @@ export struct NewSubSessionPage {
         baseProvider: this.effectiveProvider(),
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
+        modelRefreshFailed: this.subSessionModelRefreshFailed(),
+        modelOnline: this.subSessionModelOnline(),
+        modelLoading: this.subSessionModelLoading(),
+        modelSignedOut: !this.isOfficialDisabled() && this.boundProviders().length === 0 &&
+          (this.store.allAgentsByHost[this.hostId()] ?? [])
+            .find((a: LiveAgentStatus): boolean => a.id === this.agentId())?.signIn === 'required',
         canAttach: this.canAttach(),
         palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex, isDark: this.isDark,
         onPickAttachment: (source: AttachmentSource): void => { void this.pickFiles(source); },

@@ -59,6 +59,8 @@ function editsFor(scope: string | null, inScope: () => boolean) {
 }
 
 const Edits = createContext<ReturnType<typeof editsFor> | null>(null)
+// Standalone quota cards can show account details without owning subscription writes.
+const readOnly = new SubscriptionWrites()
 
 export function SubscriptionEdits({
   children,
@@ -93,13 +95,12 @@ function UsageEdits({ children }: { children: ReactNode }) {
 
 export function useSubscriptionEdit(plan: AccountPlan | undefined) {
   const context = useContext(Edits)
-  if (!context) throw new Error('Missing subscription edit scope')
-  const { inScope, writes } = context
-  const anchor = plan?.target
+  const writes = context?.writes ?? readOnly
+  const anchor = context && plan ? plan.target : undefined
   const edit = useSyncExternalStore(writes.subscribe, () => writes.get(anchor))
 
   const apply = (change?: SubscriptionChange) => {
-    if (!SUBSCRIPTION_ACCOUNTS || !anchor || !plan?.subscription) return
+    if (!SUBSCRIPTION_ACCOUNTS || !context || !anchor || !plan?.subscription) return
     void writes.apply(
       anchor,
       targetsFor(anchor),
@@ -107,7 +108,7 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
         enabled: SUBSCRIPTION_ACCOUNTS,
         current: stillSignedIn,
         online: reachable,
-        inScope,
+        inScope: context.inScope,
         async read(target) {
           const agents = await hostAt(target.hostId, 'agents.list', undefined)
           if (
@@ -132,6 +133,7 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
   )
   const disconnected = failedHosts.filter((id) => !connected.includes(id))
   return {
+    editable: context !== null,
     failedHosts,
     connected,
     disconnected,

@@ -9,6 +9,108 @@ class SessionBoardWorkTest {
     )
     private val task = BackgroundTask("t", "shell", "Build")
 
+    private fun board(
+        online: Boolean = false,
+        connecting: Boolean = false,
+        awaitingRound: Boolean? = null,
+        restarting: Boolean = false,
+        closed: Boolean = false,
+        sessionsPending: Boolean = false,
+        matches: Boolean = true,
+        threadLive: Boolean = true,
+        tasks: List<BackgroundTask> = listOf(task),
+    ) = sessionBoardWork(
+        "p", emptyList(), tasks, online,
+        connecting = connecting, awaitingRound = awaitingRound, restarting = restarting, closed = closed,
+        sessionsPending = sessionsPending, sessionMatches = matches, threadLive = threadLive,
+    )
+
+    @Test
+    fun reconnectWaitsForFreshBoard() {
+        val states = listOf(
+            board(connecting = true),
+            board(awaitingRound = true),
+            board(online = true, sessionsPending = true),
+            board(online = true),
+        )
+        assertEquals(
+            listOf(BoardStatus.CONNECTING, BoardStatus.CONNECTING, BoardStatus.UPDATING, BoardStatus.LIVE),
+            states.map { it.status },
+        )
+        assertEquals(listOf(0, 0, 0, 1), states.map { it.runningCount })
+        assertEquals(listOf(1, 1, 1, 1), states.map { it.lastCount })
+    }
+
+    @Test
+    fun foregroundRoundAndAutomaticRetries() {
+        assertEquals(BoardStatus.LOST, board().status)
+        assertEquals(BoardStatus.LOST, board(awaitingRound = false).status)
+        assertEquals(BoardStatus.CONNECTING, board(awaitingRound = true).status)
+        assertEquals(BoardStatus.LOST, board(awaitingRound = true, closed = true).status)
+        assertEquals(BoardStatus.LOST, board(connecting = true, awaitingRound = false).status)
+        assertEquals(BoardStatus.CONNECTING, board(restarting = true, awaitingRound = false, closed = true).status)
+    }
+
+    @Test
+    fun everyStaleInputBlocksLiveActions() {
+        for (work in listOf(
+            board(online = true, matches = false),
+            board(online = true, sessionsPending = true),
+            board(online = true, threadLive = false),
+        )) {
+            assertEquals(BoardStatus.UPDATING, work.status)
+            assertEquals(false, work.live)
+            assertEquals(0, work.runningCount)
+        }
+    }
+
+    @Test
+    fun noWorkInAnyState() {
+        for (work in listOf(
+            board(tasks = emptyList()),
+            board(tasks = emptyList(), connecting = true),
+            board(tasks = emptyList(), online = true, threadLive = false),
+            board(tasks = emptyList(), online = true),
+        )) assertEquals(false, work.hasWork)
+    }
+
+    @Test
+    fun readsOnlyTheTrailingExitCode() {
+        fun code(summary: String?) = task.copy(status = BackgroundTask.Status.FAILED, summary = summary).reportedExitCode
+        assertEquals(1L, code("Background command \"x\" failed with exit code 1"))
+        assertEquals(0L, code("Background command \"x\" completed (exit code 0)"))
+        assertEquals(-1L, code("(exit code -1)"))
+        assertEquals(2L, code("Failed with exit code 2."))
+        assertEquals(0L, code("Completed (exit code 0)."))
+        assertEquals(1L, code("Background command \"check exit code 3 handling\" failed with exit code 1"))
+        assertEquals(null, code("Background command \"explain exit code 3\" was stopped"))
+        assertEquals(null, code("Check (exit code 3) was stopped"))
+        assertEquals(1L, code("Command exited with code 1."))
+        assertEquals(0L, code("Command exited with code 0."))
+        assertEquals(-1L, code("Command exited with code -1."))
+        assertEquals(null, code("Command was terminated by signal or canceled."))
+        assertEquals(null, code("Background command \"echo exited with code 3\" was stopped"))
+        assertEquals(null, code("Failed with exit code"))
+        assertEquals(null, code(""))
+        assertEquals(null, code(null))
+    }
+
+    @Test
+    fun showsHostReasonOnlyForUnrecognizedFailures() {
+        fun reason(status: BackgroundTask.Status, summary: String?) =
+            task.copy(status = status, summary = summary).hostFailureReason
+        val message = "The preview server could not start because the port is in use."
+        assertEquals(message, reason(BackgroundTask.Status.FAILED, message))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, "Background command failed with exit code 1"))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, "Command exited with code 1."))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, null))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, ""))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, "  \n"))
+        assertEquals(null, reason(BackgroundTask.Status.STOPPED, message))
+        assertEquals(null, reason(BackgroundTask.Status.COMPLETED, message))
+        assertEquals(null, reason(BackgroundTask.Status.RUNNING, message))
+    }
+
     @Test
     fun clearedHostReportOverridesStaleDescendants() {
         val rows = listOf(agent("a"), agent("b", "a").copy(status = SessionStatus.STARTING))

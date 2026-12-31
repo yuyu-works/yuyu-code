@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.ui.hosts.formatDefaultAgentSettingLabel
 import com.anzhiyu.yuyucode.android.ui.newsession.reconcileNewSessionAgent
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveCrossComputerSwitch
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
@@ -31,6 +32,8 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.AgentAccount
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.DefaultAgentSetting
+import com.anzhiyu.yuyucode.kit.model.resolveDefaultAgentSetting
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
@@ -61,6 +64,7 @@ class HostModelDefaultAgentSettingsTest {
         var afterList: () -> Unit = {}
         var readError: String? = null
         var pending: CompletableDeferred<Unit>? = null
+        var pendingWrite: CompletableDeferred<Unit>? = null
         var pendingAgents: CompletableDeferred<Unit>? = null
 
         suspend fun emitAgentStatus(status: AgentStatus) {
@@ -80,6 +84,7 @@ class HostModelDefaultAgentSettingsTest {
             "settings.update", "settings.removeAgent" -> {
                 writes += method to params
                 onWrite()
+                pendingWrite?.await()
                 if (method == "settings.removeAgent") JsonNull else YuyuJson.parseToJsonElement(settingsJson)
             }
             "sessions.prepare", "sessions.create" -> {
@@ -439,6 +444,29 @@ class HostModelDefaultAgentSettingsTest {
     }
 
     @Test
+    fun savingCompactThresholdKeepsNewerAccountSettings() = runBlocking {
+        val channel = SettingsHostChannel("""{"general":{"defaultAgent":"antigravity"}}""")
+        val host = HostModel(
+            knownHost = testKnownHost("Studio", 0x11), channel = channel,
+            deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        val gate = CompletableDeferred<Unit>()
+        try {
+            channel.pendingWrite = gate
+            val saving = async(Dispatchers.Unconfined) { host.saveAntigravityThreshold(null) }
+            assertEquals("settings.update", channel.writes.single().first)
+            channel.emitSettingsChanged("""{"general":{"defaultAgent":"codex"},"disabledAgents":["antigravity"]}""")
+            gate.complete(Unit)
+            saving.await()
+            assertEquals("codex", host.state.value.defaultAgentId)
+            assertEquals(setOf("antigravity"), host.state.value.disabledAgentIds)
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
     fun lateReadAndStaleConfirmationCannotChangeAccounts() = runBlocking {
         val a = readyAgent("a", "Same").copy(account = AgentAccount("account", "Work", id = "one"))
         val b = readyAgent("b", "Same")
@@ -582,5 +610,138 @@ class HostModelDefaultAgentSettingsTest {
         } finally {
             host.stop()
         }
+    }
+
+    @Test
+    fun `defaultAgentUnset switches cleanly between last and ask and stays compatible with older hosts`() = runBlocking {
+        val agents = listOf(
+            readyAgent("claude-code", "Claude Code"),
+            readyAgent("codex", "Codex"),
+        )
+        val modernChannel = SettingsHostChannel(
+            settingsJson = """{"general":{"defaultAgent":null,"defaultAgentUnset":"last"},"disabledAgents":[]}""",
+            agents = agents,
+        )
+        val modernHost = HostModel(
+            knownHost = testKnownHost("Modern", 0x31),
+            channel = modernChannel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            assertNull(modernHost.state.value.defaultAgentId)
+            assertEquals("last", modernHost.state.value.defaultAgentUnset)
+
+            // Picking "Ask each time" when host is in "last" sends both defaultAgent=null and defaultAgentUnset="ask".
+            modernChannel.onWrite = {
+                modernChannel.settingsJson = """{"general":{"defaultAgent":null,"defaultAgentUnset":"ask"},"disabledAgents":[]}"""
+            }
+            modernHost.changeAccount(AccountAction.Default, null) { true }
+            assertEquals(
+                YuyuJson.parseToJsonElement("""{"patch":{"general":{"defaultAgent":null,"defaultAgentUnset":"ask"}}}"""),
+                modernChannel.writes.last().second,
+            )
+            assertNull(modernHost.state.value.defaultAgentId)
+            assertEquals("ask", modernHost.state.value.defaultAgentUnset)
+
+            // Picking "Last used" sends defaultAgent=null and defaultAgentUnset="last" without re-reading agents.
+            var extraAgentReads = 0
+            modernChannel.afterList = { extraAgentReads += 1 }
+            modernChannel.onWrite = {
+                modernChannel.settingsJson = """{"general":{"defaultAgent":null,"defaultAgentUnset":"last"},"disabledAgents":[]}"""
+            }
+            modernHost.changeAccount(AccountAction.LastUsed, null) { true }
+            assertEquals(
+                YuyuJson.parseToJsonElement("""{"patch":{"general":{"defaultAgent":null,"defaultAgentUnset":"last"}}}"""),
+                modernChannel.writes.last().second,
+            )
+            assertEquals("last", modernHost.state.value.defaultAgentUnset)
+            assertEquals(0, extraAgentReads)
+
+            // Picking a specific agent leaves defaultAgentUnset out of the patch.
+            modernChannel.onWrite = {
+                modernChannel.settingsJson = """{"general":{"defaultAgent":"codex","defaultAgentUnset":"last"},"disabledAgents":[]}"""
+            }
+            modernHost.changeAccount(AccountAction.Default, agents[1]) { true }
+            assertEquals(
+                YuyuJson.parseToJsonElement("""{"patch":{"general":{"defaultAgent":"codex"}}}"""),
+                modernChannel.writes.last().second,
+            )
+            assertEquals("codex", modernHost.state.value.defaultAgentId)
+
+            // Host returning a mismatched defaultAgentUnset fails verification for both Ask and LastUsed.
+            modernChannel.onWrite = {
+                modernChannel.settingsJson = """{"general":{"defaultAgent":null,"defaultAgentUnset":"last"},"disabledAgents":[]}"""
+            }
+            assertTrue(runCatching { modernHost.changeAccount(AccountAction.Default, null) { true } }.isFailure)
+
+            modernChannel.onWrite = {
+                modernChannel.settingsJson = """{"general":{"defaultAgent":null,"defaultAgentUnset":"ask"},"disabledAgents":[]}"""
+            }
+            assertTrue(runCatching { modernHost.changeAccount(AccountAction.LastUsed, null) { true } }.isFailure)
+        } finally {
+            modernHost.stop()
+        }
+
+        // Older host that does not report defaultAgentUnset: Ask sends only defaultAgent=null; LastUsed is rejected before writing.
+        val legacyChannel = SettingsHostChannel(
+            settingsJson = """{"general":{"defaultAgent":"codex"},"disabledAgents":[]}""",
+            agents = agents,
+        )
+        val legacyHost = HostModel(
+            knownHost = testKnownHost("Legacy", 0x32),
+            channel = legacyChannel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            assertNull(legacyHost.state.value.defaultAgentUnset)
+            assertTrue(runCatching { legacyHost.changeAccount(AccountAction.LastUsed, null) { true } }.isFailure)
+            assertTrue(legacyChannel.writes.isEmpty())
+
+            legacyChannel.onWrite = {
+                legacyChannel.settingsJson = """{"general":{"defaultAgent":null},"disabledAgents":[]}"""
+            }
+            legacyHost.changeAccount(AccountAction.Default, null) { true }
+            assertEquals(
+                YuyuJson.parseToJsonElement("""{"patch":{"general":{"defaultAgent":null}}}"""),
+                legacyChannel.writes.single().second,
+            )
+            assertNull(legacyHost.state.value.defaultAgentId)
+            assertNull(legacyHost.state.value.defaultAgentUnset)
+        } finally {
+            legacyHost.stop()
+        }
+    }
+
+    @Test
+    fun `resolveDefaultAgentSetting preserves disabled and unlisted agents and distinguishes last from ask`() {
+        val active = readyAgent("claude-code", "Claude Code")
+        val disabled = readyAgent("codex", "Codex").copy(disabled = true)
+        val agents = listOf(active, disabled)
+
+        val activeSetting = resolveDefaultAgentSetting("claude-code", "last")
+        assertEquals(DefaultAgentSetting.Agent("claude-code"), activeSetting)
+        assertEquals("Claude Code", formatDefaultAgentSettingLabel(activeSetting, agents, "Last used", "Ask each time"))
+
+        val disabledSetting = resolveDefaultAgentSetting("codex", "last")
+        assertEquals(DefaultAgentSetting.Agent("codex"), disabledSetting)
+        assertEquals("Codex", formatDefaultAgentSettingLabel(disabledSetting, agents, "Last used", "Ask each time"))
+
+        val unlistedSetting = resolveDefaultAgentSetting("ghost~1", "ask")
+        assertEquals(DefaultAgentSetting.Agent("ghost~1"), unlistedSetting)
+        assertEquals("ghost~1", formatDefaultAgentSettingLabel(unlistedSetting, agents, "Last used", "Ask each time"))
+
+        val lastSetting = resolveDefaultAgentSetting(null, "last")
+        assertEquals(DefaultAgentSetting.LastUsed, lastSetting)
+        assertEquals("Last used", formatDefaultAgentSettingLabel(lastSetting, agents, "Last used", "Ask each time"))
+
+        val askSetting = resolveDefaultAgentSetting(null, "ask")
+        assertEquals(DefaultAgentSetting.Ask, askSetting)
+        assertEquals("Ask each time", formatDefaultAgentSettingLabel(askSetting, agents, "Last used", "Ask each time"))
+
+        val legacyAskSetting = resolveDefaultAgentSetting(null, null)
+        assertEquals(DefaultAgentSetting.Ask, legacyAskSetting)
+        assertEquals("Ask each time", formatDefaultAgentSettingLabel(legacyAskSetting, agents, "Last used", "Ask each time"))
     }
 }

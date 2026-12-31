@@ -390,8 +390,32 @@ test('a skill is there to read and to copy, also in its next version, until it i
   const page = at('resource', key);
   has(textOn(page), '结算口径说明 技能 · v1 · 项目专用', '版本说明 改了节假日 内容', '按自然日结算。\n节假日顺延。');
   press(page, '复制');
-  assert.deepEqual(pages.did, ['copy 按自然日结算。\n节假日顺延。 已复制']);
+  assert.deepEqual(pages.did, ['copy 按自然日结算。\n节假日顺延。']);
   assert.ok(all(page, 'Text').filter(({ copyOption }) => copyOption).length >= 2);
+  has(textOn(page), '已复制');
+  pages.pass(1999);
+  has(textOn(page), '已复制');
+  pages.pass(1);
+  hasNot(textOn(page), '已复制');
+  has(textOn(page), '复制');
+  for (const change of [
+    (_, content) => { content.resources.find((one) => one.key === key).isWithdrawn = true; },
+    (_, content) => { content.resources.find((one) => one.key === key).body = ''; },
+    ({ pauses }) => pauses.set('', { reason: 'invalid_object', at: app.now, isStillWrong: false }),
+    ({ pauses }) => pauses.set(settlement.project, { reason: 'invalid_object', at: app.now, isStillWrong: true }),
+  ]) {
+    hasNot(showWith(app, page, change), '复制');
+    page.copyText();
+    assert.equal(pages.did.length, 1);
+  }
+  look(pages, page);
+  const shared = app.team().content.resources.find((one) => one.projectId === '');
+  const fromProject = at('resource', shared.key);
+  fromProject.sourceProject = settlement.project;
+  has(textOn(fromProject), '复制');
+  hasNot(showWith(app, fromProject, ({ pauses }) => {
+    pauses.set(settlement.project, { reason: 'invalid_object', at: app.now, isStillWrong: true });
+  }), '复制');
   await world.write(settlement, { id: rules.id, kind: SKILL, name: '结算口径说明', body: '按工作日结算。' });
   await world.activate(settlement, []);
   await app.desk.refresh();

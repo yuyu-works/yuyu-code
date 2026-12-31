@@ -6,7 +6,7 @@
 // - Bottom Liquid Glass action bar: Cancel + "Export and delete" / "Delete <Bot>".
 
 import { common } from '@kit.AbilityKit';
-import { allBotChats } from '@yuyu/kit';
+import { botTotalChatCount } from '@yuyu/kit';
 import type { BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { formatBotCount } from '../state/BotCountText';
@@ -148,12 +148,12 @@ export struct BotDeleteSheet {
               .textOverflow({ overflow: TextOverflow.Ellipsis });
             Text(this.liveBot().handle.length > 0
               ? `@${this.liveBot().handle} · ${formatBotCount(
-                  allBotChats(this.liveBot()).length,
+                  botTotalChatCount(this.liveBot()),
                   botV2Strings(this.lang).botChatCount,
                   botV2Strings(this.lang).botChatsCount,
                 )}`
               : formatBotCount(
-                  allBotChats(this.liveBot()).length,
+                  botTotalChatCount(this.liveBot()),
                   botV2Strings(this.lang).botChatCount,
                   botV2Strings(this.lang).botChatsCount,
                 ))
@@ -173,6 +173,9 @@ export struct BotDeleteSheet {
           .height(30)
           .borderRadius(15)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => { if (!this.working) this.onDismiss(); });
         }
         .width('100%')

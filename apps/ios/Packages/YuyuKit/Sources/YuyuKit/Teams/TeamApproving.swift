@@ -132,7 +132,7 @@ extension TeamSync {
   public func readCheck(of request: String, in team: String) async {
     let api = account.api.forOneSync()
     await inTurn(team) {
-      guard !waitingForRestore(team) else { return }
+      guard !requiresUpdate(team), !waitingForRestore(team) else { return }
       guard !isOver, let held = teams[team], !held.isPaused(), held.checks[request]?.isOver == false else { return }
       do throws(TeamObstacle) {
         if try await compare(request, held, api) { return show(team, reach: .current) }
@@ -435,10 +435,13 @@ extension TeamSync {
   func current(
     _ team: String, _ api: TeamServer
   ) async throws(TeamObstacle) -> (held: Held, record: TeamRecord) {
+    guard !requiresUpdate(team) else { throw .updateRequired }
     let look = await visit(team, api, try await list(api), isBrief: true)
+    if requiresUpdate(team) { throw look.failed.contains(nil) ? .paused : .updateRequired }
     guard !isOver, let held = teams[team], held.saved.detail.ending == nil else { throw .gone }
     guard !held.isPaused() else { throw .paused }
     guard !held.saved.detail.isRestoring else { throw .restoring }
+    if !api.waitForBudget, look.isLimited { throw .tooOften }
     guard look.gaps.isEmpty, let record = held.record else { throw look.isSignedOut ? .signInNeeded : .unreached }
     return (held, record)
   }

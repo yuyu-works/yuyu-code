@@ -180,7 +180,10 @@ final class VideoModel {
   /// The whole file's bytes, once the first read says.
   private(set) var size: Int?
   @ObservationIgnored private let loader: VideoLoader
+  @ObservationIgnored private let audioLeaseID = UUID()
   @ObservationIgnored private var listening: [Task<Void, Never>] = []
+  @ObservationIgnored private var playerObservations: [NSKeyValueObservation] = []
+  @ObservationIgnored private var stopped = false
 
   init(item: MediaItem, client: HostClient, resumeAt: CMTime? = nil) {
     let source = item.source
@@ -221,6 +224,7 @@ final class VideoModel {
           case .learned(let media): self?.size = media.size
           case .failed(let kind, let message):
             self?.failure = Failure(kind: kind, message: message)
+            self?.syncAudioSession()
           }
         }
       })
@@ -229,20 +233,80 @@ final class VideoModel {
         for await status in playerItem.publisher(for: \.status).values where status == .failed {
           guard let self, self.failure == nil else { continue }
           self.failure = Failure(kind: nil, message: String(localized: "This video can't be played here."))
+          self.syncAudioSession()
         }
       })
+    listening.append(
+      Task { [weak self, playerItem] in
+        for await _ in NotificationCenter.default.notifications(
+          named: AVPlayerItem.didPlayToEndTimeNotification, object: playerItem
+        ) {
+          guard let self else { break }
+          self.syncAudioSession()
+        }
+      })
+    playerObservations = Self.observePlaybackState(player) { [weak self] in
+      self?.syncAudioSession()
+    }
   }
 
-  /// 仅暂停播放，不中断挂起中的资源请求；离开页面时由 `stop()` 统一停止并回收流。
+  deinit {
+    let leaseID = audioLeaseID
+    Task { @MainActor in
+      MediaAudioSessionCoordinator.shared.endPlayback(for: .video(leaseID))
+    }
+  }
+
+  /// Pauses playback without aborting pending range requests; `stop()` tears down streaming on leave.
   func pause() {
     player.pause()
+    MediaAudioSessionCoordinator.shared.endPlayback(for: .video(audioLeaseID))
   }
 
   func stop() {
+    stopped = true
+    playerObservations.forEach { $0.invalidate() }
+    playerObservations = []
     player.pause()
     loader.cancelAll()
     listening.forEach { $0.cancel() }
     listening = []
     player.replaceCurrentItem(with: nil)
+    MediaAudioSessionCoordinator.shared.endPlayback(for: .video(audioLeaseID))
+  }
+
+  private func syncAudioSession() {
+    guard !stopped, failure == nil else {
+      MediaAudioSessionCoordinator.shared.endPlayback(for: .video(audioLeaseID))
+      return
+    }
+    let active = player.timeControlStatus != .paused || player.rate > 0
+    if active {
+      let ready = MediaAudioSessionCoordinator.shared.beginPlayback(for: .video(audioLeaseID)) { [weak self] in
+        self?.pause()
+      }
+      if !ready { player.pause() }
+    } else {
+      MediaAudioSessionCoordinator.shared.endPlayback(for: .video(audioLeaseID))
+    }
+  }
+
+  /// Registers KVO observers off-actor so AVFoundation callbacks on main activate `.playback`
+  /// synchronously while background-queue callbacks hop safely to `@MainActor`.
+  private nonisolated static func observePlaybackState(
+    _ player: AVPlayer,
+    onChange: @escaping @MainActor @Sendable () -> Void
+  ) -> [NSKeyValueObservation] {
+    let dispatch: @Sendable () -> Void = {
+      if Thread.isMainThread {
+        MainActor.assumeIsolated { onChange() }
+      } else {
+        Task { @MainActor in onChange() }
+      }
+    }
+    return [
+      player.observe(\.timeControlStatus, options: [.new]) { _, _ in dispatch() },
+      player.observe(\.rate, options: [.new]) { _, _ in dispatch() },
+    ]
   }
 }

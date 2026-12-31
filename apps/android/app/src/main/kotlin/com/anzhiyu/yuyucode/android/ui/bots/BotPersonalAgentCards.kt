@@ -1822,7 +1822,7 @@ fun PersonalAgentDeliverablesCard(
         liveDelivery.steps.isNotEmpty() ||
             liveDelivery.checks.isNotEmpty() ||
             (liveDelivery.files ?: 0) > 0 ||
-            liveDelivery.waitsForUser
+            liveDelivery.waitsForUser || liveDelivery.canActAfterChat
         )
 
     val replyWords = remember(reply) { botReplyPlainText(reply?.text.orEmpty()).takeIf { it.isNotBlank() } }
@@ -2039,6 +2039,7 @@ fun PersonalAgentDeliverablesCard(
                                         BotDeliveryDetailBlock(
                                             delivery = liveDelivery,
                                             work = codeWork,
+                                            workActive = liveReq?.blocksDeliveryActions == true,
                                         )
                                     } else {
                                         Row(
@@ -2078,6 +2079,7 @@ fun PersonalAgentDeliverablesCard(
                     BotDeliveryDetailBlock(
                         delivery = liveDelivery,
                         work = entry.work(host),
+                        workActive = liveReq?.blocksDeliveryActions == true,
                     )
                 }
 

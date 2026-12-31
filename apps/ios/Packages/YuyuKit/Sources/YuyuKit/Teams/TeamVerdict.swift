@@ -41,8 +41,9 @@ extension TeamRecord {
     if method == 1 {
       return .scanned(by: TeamVerdict.Signer(device: TeamIDs.text(entry.commit.signer), keys: signer.keys))
     }
-    // Whoever sent the invite approved it, and the invite named an entry of this very record.
-    let isByInvite = method == 3 && invite?.anchor != nil
+    // A retry can retain the anchor for checking the record without proving the link in this request.
+    let isByInvite = method == 3
+    if isByInvite && (!request.isByInvite || invite?.anchor == nil) { return .refused(.invalidSignature) }
     if let check = request.check {
       guard check.device == TeamIDs.text(entry.commit.signer),
         TeamSuite.constantTimeEqual(check.keys.sign, signer.keys.sign)

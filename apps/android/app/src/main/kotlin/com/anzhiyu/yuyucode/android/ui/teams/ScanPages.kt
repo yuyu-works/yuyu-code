@@ -341,7 +341,7 @@ private fun ScannedPage(place: ErrandPlace, device: ScannedDevice, result: ScanR
             StepNotes(
                 place.blocker
                     ?: t("Set a screen lock first").takeIf { owner.lacksLock }
-                    ?: (result as? ScanResult.Stuck)?.takeUnless { it.isOpen }?.let { troubleText(it.trouble) }
+                    ?: (result as? ScanResult.Stuck)?.takeUnless { it.isOpen }?.let { troubleText(it.trouble, place.server.isOfficial) }
                     ?: place.noteOn(approving)
                     ?: place.noteOn(declining),
             )
@@ -388,7 +388,7 @@ internal fun OtherDevicePage(place: ErrandPlace, kind: TeamDeviceKind) {
         marks = YuyuIcon.Phone to kind.icon,
         title = YuyuTeamStrings.t("This device doesn’t match its request"),
         lead = YuyuTeamStrings.t(
-            "Not approved, and team actions are paused. Don’t try again. Send the details to your company’s IT.",
+            if (place.server.isOfficial) YuyuTeamStrings.hostedDiffers else "Not approved, and team actions are paused. Don’t try again. Send the details to your company’s IT.",
         ),
         primary = stop?.let {
             StepAction(YuyuTeamStrings.t("Copy details"), icon = YuyuIcon.Copy, run = detailsCopier(app, place.view, it))

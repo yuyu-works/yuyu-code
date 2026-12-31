@@ -198,7 +198,7 @@ enum TaskWords {
       switch why {
       case "disabled": String(localized: "\(host.agentName(agentId)) is turned off.")
       case "removed": String(localized: "\(host.agentName(agentId)) was removed.")
-      case "harness": String(localized: "\(host.agentName(agentId)) can't do steps; only Claude Code and Codex can.")
+      case "harness": String(localized: "\(host.agentName(agentId)) can't run workflow steps.")
       case "model": String(localized: "\(host.agentName(agentId)) no longer lists the model it was pinned with.")
       case "effort": String(localized: "\(host.agentName(agentId)) no longer offers the effort it was pinned with.")
       case "no_kettu":

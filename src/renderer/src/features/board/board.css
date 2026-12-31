@@ -1980,13 +1980,17 @@
 
 .kb-end__took {
   flex: none;
-  max-width: 45%;
+  max-width: 75%;
   overflow: hidden;
   font-size: var(--text-caption);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.kb-end__took[data-reason] {
+  max-width: 40%;
 }
 
 .kb-end-item .kb-detail {

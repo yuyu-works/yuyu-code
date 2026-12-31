@@ -100,7 +100,7 @@ public enum BareTex {
 
   private static let plainTextArgCommands: Set<String> = [
     "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
-    "hbox", "tag",
+    "hbox", "tag", "llap", "rlap",
   ]
 
   private static let structuralMathCommands: Set<String> = [
@@ -178,21 +178,21 @@ public enum BareTex {
     .subtracting(["mbox"])
     .union([
       "begin", "end", "middle", "big", "Big", "bigg", "Bigg", "bigm", "Bigm", "biggm", "Biggm",
-      "rm", "bf", "it", "sf", "tt", "cal", "scr", "frak", "Bbb", "bold",
+      "rm", "bf", "it", "sf", "tt", "cal", "frak", "Bbb", "bold",
       "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
       "scriptscriptstyle", "mod", "dotsb", "dotsc", "dotsi", "dotsm", "dotso",
-      "Uparrow", "Downarrow", "Updownarrow", "backslash", "slash",
+      "Uparrow", "Downarrow", "Updownarrow", "backslash",
       "lgroup", "rgroup", "lmoustache", "rmoustache", "ulcorner", "urcorner", "llcorner", "lrcorner",
-      "arrowvert", "Arrowvert", "bracevert", "imath", "jmath", "complement", "square", "blacksquare",
+      "imath", "jmath", "complement", "square", "blacksquare",
       "prec", "succ", "preceq", "succeq", "sqsubset", "sqsupset", "sqsubseteq", "sqsupseteq",
       "nparallel", "dashv", "vDash", "Vdash", "nvdash", "nvDash", "bowtie", "Join", "smile", "frown",
       "hookrightarrow", "hookleftarrow", "rightharpoonup", "rightharpoondown", "leftharpoonup", "leftharpoondown",
       "rightleftharpoons", "leftrightharpoons", "xrightarrow", "xleftarrow", "xleftrightarrow",
-      "genfrac", "atop", "over", "above", "brace", "brack", "iiiint", "idotsint", "oiiint", "intop", "smallint",
+      "genfrac", "atop", "over", "above", "brace", "brack", "oiiint", "intop", "smallint",
       "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow", "mathring",
       "hline", "hdashline", "cr", "newline", "kern", "mkern", "mskip", "smash", "mathclap",
       "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
-      "strut", "mathstrut", "vcenter", "raisebox", "rule", "colorbox", "fcolorbox", "negmedspace", "negthickspace",
+      "mathstrut", "vcenter", "raisebox", "rule", "colorbox", "fcolorbox", "negmedspace", "negthickspace",
       "lbrace", "rbrace", "lbrack", "rbrack",
       "colon", "leqslant", "geqslant", "nless", "lesssim", "gtrsim", "nsubseteq", "nmid",
       "xhookrightarrow", "xRightarrow", "xmapsto", "leadsto", "twoheadrightarrow",
@@ -208,8 +208,10 @@ public enum BareTex {
   private static let oneArgCommands: Set<String> = [
     "sqrt", "hat", "widehat", "tilde", "widetilde", "bar", "overline", "underline",
     "vec", "overrightarrow", "overleftarrow", "dot", "ddot", "dddot",
-    "overbrace", "underbrace", "boxed", "cancel", "bcancel", "xcancel", "substack",
-    "phantom", "vphantom", "hphantom",
+    "overbrace", "underbrace", "overbracket", "underbracket", "widecheck", "sout",
+    "boxed", "cancel", "bcancel", "xcancel", "substack",
+    "phantom", "vphantom", "hphantom", "smash", "mathclap", "mathllap",
+    "xrightarrow", "xleftarrow", "xleftrightarrow", "xhookrightarrow", "xRightarrow", "xmapsto",
     "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
     "bold", "Bbb", "frak", "boldsymbol", "bm", "operatorname",
   ]
@@ -231,11 +233,10 @@ public enum BareTex {
     "acute", "grave", "breve", "check", "mathring",
     "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow",
     "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
-    "smash", "mathclap", "llap", "rlap", "mathllap", "sout", "overbracket", "underbracket", "widecheck", "varlimsup",
+    "varlimsup",
     "vcenter", "colorbox", "fcolorbox", "raisebox", "rule",
     "hspace", "kern", "mkern", "mskip", "genfrac",
-    "xrightarrow", "xleftarrow", "xleftrightarrow", "xhookrightarrow", "xRightarrow", "xmapsto",
-    "rm", "bf", "it", "sf", "tt", "cal", "scr",
+    "rm", "bf", "it", "sf", "tt", "cal",
     "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
     "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
     "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
@@ -254,7 +255,7 @@ public enum BareTex {
     "lvert", "rvert", "lVert", "rVert", "vert", "Vert",
     "uparrow", "downarrow", "updownarrow", "Uparrow", "Downarrow", "Updownarrow",
     "backslash", "lgroup", "rgroup", "lmoustache", "rmoustache",
-    "ulcorner", "urcorner", "llcorner", "lrcorner", "arrowvert", "Arrowvert", "bracevert",
+    "ulcorner", "urcorner", "llcorner", "lrcorner",
   ]
 
   fileprivate enum HtmlBlockKind: Equatable, Sendable {
@@ -433,6 +434,27 @@ public enum BareTex {
         continue
       }
       if ch == "#" || ch == "&" { return true }
+      i += 1
+    }
+    return false
+  }
+
+  private static func hasDisallowedTextLapContent(_ scalars: [Unicode.Scalar], start: Int, end: Int) -> Bool {
+    var i = start
+    while i < end {
+      let ch = scalars[i]
+      if ch == "\\" {
+        guard i + 1 < end else { return true }
+        let next = scalars[i + 1]
+        if next == "\\" || isAsciiLetter(next) { return true }
+        i += 2
+        continue
+      }
+      if ch == "%" {
+        i = skipPercentComment(scalars, start: i, end: end)
+        continue
+      }
+      if ch == "#" || ch == "&" || ch == "$" || ch == "^" || ch == "_" { return true }
       i += 1
     }
     return false
@@ -647,7 +669,7 @@ public enum BareTex {
   }
 
   private static func isAllowedBareScriptEscape(_ ch: Unicode.Scalar) -> Bool {
-    ch == " " || ch == "{" || ch == "}" || ch == "&" || ch == "%" || ch == "#" || ch == "_" || ch == "|"
+    ch == " " || ch == "{" || ch == "}" || ch == "&" || ch == "%" || ch == "#" || ch == "_" || ch == "|" || ch == "$"
   }
 
   /// Synchronous structural validator for bare display TeX when KaTeX is not run inline:
@@ -674,7 +696,6 @@ public enum BareTex {
         continue
       }
       if ch == "%" {
-        scriptStack[topIdx].primeRun = false
         i = skipPercentComment(scalars, start: i, end: scalars.count)
         continue
       }
@@ -699,6 +720,7 @@ public enum BareTex {
         continue
       }
       if ch == "]" && optArgEnds.last == i {
+        if scriptStack[topIdx].pendingScriptArgs > 0 { return false }
         optArgEnds.removeLast()
         finishAtom(&scriptStack[topIdx])
         i += 1
@@ -824,11 +846,22 @@ public enum BareTex {
             let closeArg = skipBalancedBraces(scalars, start: scan)
             if closeArg == -1 { return false }
             if hasUnescapedHash(scalars, start: scan + 1, end: closeArg - 1) { return false }
+            if (cmd == "llap" || cmd == "rlap")
+              && hasDisallowedTextLapContent(scalars, start: scan + 1, end: closeArg - 1)
+            {
+              return false
+            }
             i = closeArg
             finishAtom(&scriptStack[topIdx])
             continue
           }
           if scan >= scalars.count || scalars[scan] == "#" { return false }
+          if cmd == "llap" || cmd == "rlap" {
+            let next = scalars[scan]
+            if next == "\\" || next == "$" || next == "^" || next == "_" || next == "&" || next == "}" {
+              return false
+            }
+          }
           let argEnd = readTexArgEnd(scalars, start: scan)
           if argEnd == -1 { return false }
           i = argEnd
@@ -881,7 +914,7 @@ public enum BareTex {
           }
           if cmd == "operatorname" && i < scalars.count && scalars[i] == "*" { i += 1 }
           var scan = i
-          if cmd == "sqrt" {
+          if optBracketArgCommands.contains(cmd) {
             let optStart = skipWsAndComments(scalars, start: scan)
             if optStart < scalars.count && scalars[optStart] == "[" {
               scan = skipOptionalBracketArg(scalars, start: optStart)
@@ -898,14 +931,6 @@ public enum BareTex {
           continue
         }
         if wasScriptArg && nonBareScriptCommands.contains(cmd) { return false }
-        if optBracketArgCommands.contains(cmd) {
-          let optStart = skipWsAndComments(scalars, start: i)
-          if optStart < scalars.count && scalars[optStart] == "[" {
-            let optEnd = skipOptionalBracketArg(scalars, start: optStart)
-            if optEnd == -1 { return false }
-            optArgEnds.append(optEnd - 1)
-          }
-        }
         finishAtom(&scriptStack[topIdx])
         continue
       }

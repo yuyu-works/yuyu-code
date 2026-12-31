@@ -18,7 +18,7 @@ import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/thread'
-import { listInstalled, type InstalledAdapter } from './adapter-install'
+import { AUTOHAND_NPM, listInstalled, type InstalledAdapter } from './adapter-install'
 import { AMP } from './agents/amp'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { AUGGIE } from './agents/auggie'
@@ -45,6 +45,7 @@ import { DROID } from './agents/droid'
 import { fakeAgent } from './agents/fake-agent'
 import { FAST_AGENT } from './agents/fast-agent'
 import { GEMINI } from './agents/gemini'
+import { GITLAB_DUO } from './agents/gitlab-duo'
 import { GLM } from './agents/glm'
 import { GOOSE } from './agents/goose'
 import { GROK } from './agents/grok'
@@ -467,6 +468,7 @@ export {
   ZCODE,
   KIRO,
   TRAE,
+  GITLAB_DUO,
 }
 
 /** The catalog; the fake agent exists only when main passes its path. */
@@ -532,7 +534,8 @@ export function buildCatalog(
     TRAE,
     supportsDoubao(platform, arch)
       ? { ...DOUBAO, installs: { npm: '@bytedance/doubao-cli', needsInstallScript: true } }
-      : DOUBAO,
+      : { ...DOUBAO, installs: undefined },
+    GITLAB_DUO,
   ]
   if (fakeAgentPath) {
     // Dev/test override: back listed built-in harnesses with the fake agent while keeping each
@@ -770,6 +773,7 @@ export function binaryProgramOf(def: AgentDefinition, detection: Detection | nul
   if (def.launch.kind !== 'binary' || detection.state !== 'available' || !detection.spec) {
     return null
   }
+  if (detection.adapter) return null // The legacy Autohand adapter runs on Node.
   return detection.spec.program ?? detection.spec.command
 }
 
@@ -921,7 +925,8 @@ function routedDetection(
   ctx: Pick<DetectContext, 'nodeRuntime' | 'sessionRouterPath'>,
   display: CommandWords,
   env: Record<string, string>,
-): Detection {
+  version?: string,
+): Extract<Detection, { state: 'available' }> {
   const runtime = ctx.nodeRuntime
   const flag = sessionFlagArgs(launch.sessionFlag)
   const valueFlags = (launch.sessionArgs ?? []).map((name) => `${SESSION_ARG}${name}`)
@@ -941,6 +946,7 @@ function routedDetection(
       shell: false,
       display: { ...display, env },
       program,
+      ...(version ? { version } : {}),
     },
     adapter: null,
   }
@@ -1383,7 +1389,6 @@ function chosenDesktopApp(def: AgentDefinition, chosen: string): Unavailable {
   }
 }
 
-/** No version of the harness fits this computer. */
 /** Whether the harness has a program for this computer, so Kettu may offer to install it. */
 export function hasBuild(
   def: Pick<AgentDefinition, 'builds'>,
@@ -1714,16 +1719,12 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           runner || def.terminalLogins
             ? { command, args, env: runEnv }
             : { ...display, env: runEnv }
-        if (launch.perSession && ctx.sessionRouterPath) {
-          return {
-            ...routedDetection(command, { ...launch, args }, ctx, cliDisplay, runEnv),
-            cli: installed,
-            ...(result.found.customLauncher ? { cliCustomLauncher: true as const } : {}),
-            ...launcherOf(result.found),
-          }
-        }
+        const detected =
+          launch.perSession && ctx.sessionRouterPath
+            ? routedDetection(command, { ...launch, args }, ctx, cliDisplay, runEnv)
+            : binaryDetection(command, args, ctx.platform, cliDisplay, runEnv)
         return {
-          ...binaryDetection(command, args, ctx.platform, cliDisplay, runEnv),
+          ...detected,
           cli: installed,
           ...(result.found.customLauncher ? { cliCustomLauncher: true as const } : {}),
           ...launcherOf(result.found),
@@ -1885,15 +1886,26 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           try {
             const command = programPath(installed.dir, installed.cmd, ctx.platform)
             if (!(await ctx.isExecutable(command))) continue
-            const display = { command, args: installed.args, env }
-            const { version, dir } = installed
-            return {
-              ...binaryDetection(command, installed.args, ctx.platform, display, env, version),
-              release: { version, dir },
-            }
+            const { version, dir, args } = installed
+            const display = { command, args, env }
+            const detected =
+              launch.perSession && ctx.sessionRouterPath
+                ? routedDetection(command, { ...launch, args }, ctx, display, env, version)
+                : binaryDetection(command, args, ctx.platform, display, env, version)
+            return { ...detected, release: { version, dir } }
           } catch {
             // A record whose command leaves the install folder is no install.
           }
+        }
+      }
+      // PATH and the Registry archive win. An existing npm adapter still runs on its old Node floor.
+      if (def.id === 'autohand') {
+        const launch = { kind: 'package', package: AUTOHAND_NPM } as const
+        const versions = { wanted: '0.2.1', ran: choice?.ran, failed: choice?.failed }
+        const { atPin } = await packageInstalls(def, launch, versions, ctx)
+        if (atPin.length) {
+          const legacy = { ...def, launch, requiresNode: '>=18.17' }
+          return detectInstall(legacy, { ...ctx, versions, installed: async () => atPin })
         }
       }
       if (!hasBuild(def, ctx.platform)) return noVersion(def)

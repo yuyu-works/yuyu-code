@@ -296,8 +296,16 @@ fun FleetUpdateSheetContent(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Strategy selector while updates are ready to start.
-            if (summary.overallPhase == FleetOverallPhase.Available && summary.primaryHosts.isNotEmpty()) {
+            // Strategy selector while updates are ready to start (stay visible if Download only skips all hosts).
+            val showStrategySelector = summary.primaryHosts.isNotEmpty() && (
+                summary.overallPhase == FleetOverallPhase.Available ||
+                    (fleetState.strategy == FleetUpdateStrategy.DownloadOnly &&
+                        summary.overallPhase == FleetOverallPhase.Idle &&
+                        summary.primaryHosts.any {
+                            it.phase == FleetHostPhase.Available || it.phase == FleetHostPhase.Ready
+                        })
+            )
+            if (showStrategySelector) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = YuyuStrings.t("When a computer has running sessions"),
@@ -525,6 +533,13 @@ private fun FleetHostRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (item.downloadOnlyUnsupported) {
+                    Text(
+                        text = YuyuStrings.t("Doesn't support download only"),
+                        style = YuyuType.facts,
+                        color = colors.ink3,
+                    )
+                }
             }
 
             FleetHostTrailingStatus(
@@ -765,7 +780,9 @@ private fun FleetHostTrailingStatus(
     val colors = Palette.colors
     when (val phase = item.phase) {
         FleetHostPhase.Available -> {
-            if (item.busySessions > 0) {
+            if (item.downloadOnlyUnsupported) {
+                Unit
+            } else if (item.busySessions > 0) {
                 YuyuTag(
                     text = YuyuStrings.tf("^[%lld running](inflect: true)", item.busySessions),
                     color = colors.warning,
@@ -843,12 +860,14 @@ private fun FleetHostTrailingStatus(
         }
 
         FleetHostPhase.Failed -> {
-            YuyuButton(
-                text = YuyuStrings.t("Retry"),
-                onClick = onUpdateOne,
-                style = YuyuButtonStyle.Primary,
-                compact = true,
-            )
+            if (!item.downloadOnlyUnsupported) {
+                YuyuButton(
+                    text = YuyuStrings.t("Retry"),
+                    onClick = onUpdateOne,
+                    style = YuyuButtonStyle.Primary,
+                    compact = true,
+                )
+            }
         }
 
         FleetHostPhase.Checking -> {
@@ -1143,9 +1162,11 @@ private fun FleetBottomActionBar(
             )
         }
 
-        summary.overallPhase == FleetOverallPhase.Attention && summary.failedCount > 0 -> {
+        summary.overallPhase == FleetOverallPhase.Attention &&
+            summary.primaryHosts.any { it.phase == FleetHostPhase.Failed && it.canTrigger } -> {
+            val retryableFailed = summary.primaryHosts.count { it.phase == FleetHostPhase.Failed && it.canTrigger }
             YuyuButton(
-                text = YuyuStrings.tf("Retry failed (%lld)", summary.failedCount),
+                text = YuyuStrings.tf("Retry failed (%lld)", retryableFailed),
                 onClick = onRetryFailed,
                 style = YuyuButtonStyle.Primary,
                 modifier = Modifier.fillMaxWidth(),

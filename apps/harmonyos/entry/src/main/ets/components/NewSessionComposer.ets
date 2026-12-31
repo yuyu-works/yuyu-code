@@ -5,8 +5,9 @@
 // computer and project menus in cards right at their buttons, as on iOS.
 
 import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
-import type { KeepVoice, VoiceDraft } from '../state/VoiceInputController';
-import { LengthMetrics } from '@kit.ArkUI';
+import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
+import type { KeepAccountVoice, KeepVoice, VoiceDraft } from '../state/VoiceInputController';
 import { modelRefreshFailedText, noSentMessagesText, sentMessagesText, workflowAttachmentHint } from '../yuyu/YuyuSessionText';
 import type { SentText } from '../state/ComposerInput';
 import { camera } from '@kit.CameraKit';
@@ -46,6 +47,7 @@ import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { workflowCopy } from '../theme/WorkflowStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { HostIcon } from './HostIcon';
@@ -57,16 +59,31 @@ import { DashedFolder, ModelNameLine, OnlineMark, TrayItem } from './ComposerPar
 import { ProjectIconMark } from './ProjectIconMark';
 import { isFullAccessMode, ModeMenuCard, modeIconOf } from './ModeMenuCard';
 import { ModelMenuCard } from './ModelMenuCard';
+import {
+  modelMenuNoModelsText,
+  modelMenuOfflineText,
+  modelMenuSignedOutText,
+} from '../yuyu/YuyuModelMenuText';
 import type { MenuStrings } from './ModelMenuCard';
 import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
 import { CarriedDocuments } from './CarriedDocuments';
 import { attachmentsReady } from '../state/AttachmentDraft';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import { BackStep } from './BackStep';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 /** The icons of the tray's row and the gaps around them. */
 const TRAY_MARKS = 99;
+const CONTROLS_ROW_PADDING_VP: number = 16;
+const CONTROLS_ROW_GAP_VP: number = 4;
+const ATTACH_BUTTON_VP: number = 34;
+const MODE_CHIP_CHROME_VP: number = 30;
+const WORKFLOW_BUTTON_VP: number = 30;
+const MODEL_SLOT_MIN_VP: number = 86;
+const VOICE_BUTTON_VP: number = 34;
+const SEND_BUTTON_VP: number = 34;
+const MODE_LABEL_MAX_VP: number = 180;
 
 export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands' | 'history';
 
@@ -102,9 +119,13 @@ struct SendFace {
 @Component
 export struct NewSessionComposer {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
+  @StorageProp(VOLCENGINE_SELECTED) voiceCloud: boolean = false;
   @State private voice: VoiceDraft | null = null;
+  @State private controlsWide: number = 0;
   /** What the tray's row has between its paddings. */
   @State private trayWide: number = 0;
+  @State private modelSlotWide: number = 0;
   editor: TextAreaController = new TextAreaController();
   @Prop text: string = '';
   currentHost: () => string = (): string => this.host?.id ?? '';
@@ -120,6 +141,8 @@ export struct NewSessionComposer {
   @Prop draftHost: string = '';
   @Prop draftOwner: string = '';
   keepVoice?: KeepVoice;
+  keepAccountVoice?: KeepAccountVoice;
+  voiceRevision?: (id: string) => number;
   @Prop readUnsupported: boolean = false;
   readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
@@ -331,6 +354,7 @@ export struct NewSessionComposer {
             original: this.voice, target: this.host?.id ?? '',
             palette: this.palette, language: this.strings.language, editor: this.editor,
             draft: (): VoiceDraft => this.voiceDraft(),
+            keepAccountVoice: this.keepAccountVoice, voiceRevision: this.voiceRevision,
             keepVoice: this.keepVoice, connected: this.host !== undefined,
             insert: (text: string, caret: number): void => {
               this.caret = caret;
@@ -356,22 +380,29 @@ export struct NewSessionComposer {
                 .constraintSize({ maxWidth: 130 });
               YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.control });
             }
-            .height(30)
-            .padding({ left: 9, right: 8 })
+            .constraintSize({ minHeight: 30 })
+            .padding({ left: 9, right: 8, top: 4, bottom: 4 })
             .borderRadius(15)
             .backgroundColor(this.palette.controlTint)
             .alignItems(VerticalAlign.Center)
+            .responseRegion(minTouchRegion(30))
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => this.onTapWorkflow());
           } else {
             this.ModeChip();
             if (this.hasWorkflows) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'flowchart', iconSize: 15, tint: this.palette.threadMuted });
+                YuyuIcon({ icon: 'flowchart', iconSize: 15, tint: this.palette.threadMuted })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(30)
               .height(30)
               .borderRadius(15)
               .backgroundColor(this.palette.subtle)
+              .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(workflowCopy(this.strings.language).workflowsTitle)
               .onClick((): void => this.onTapWorkflow());
             }
           }
@@ -381,7 +412,10 @@ export struct NewSessionComposer {
             }
           }
           .layoutWeight(1)
-          .justifyContent(FlexAlign.End);
+          .justifyContent(FlexAlign.End)
+          .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+            if (typeof next.width === 'number' && next.width > 0) this.modelSlotWide = next.width;
+          });
           if (!this.starting && this.parent === undefined) {
             VoiceButton({
               palette: this.palette, language: this.strings.language,
@@ -409,6 +443,9 @@ export struct NewSessionComposer {
         .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 8 })
+        .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+          if (typeof next.width === 'number' && next.width > 0) this.controlsWide = next.width;
+        })
         .onAreaChange((_old: Area, next: Area): void => {
           this.controlsY = Number(next.globalPosition.y);
           this.measure();
@@ -594,8 +631,38 @@ export struct NewSessionComposer {
     .justifyContent(FlexAlign.Center)
     .borderRadius(10)
     .backgroundColor(this.openCard === 'commands' ? this.palette.subtle : Color.Transparent)
+    .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(() => this.onCardToggle('commands'))
     .accessibilityText(sessionStrings(this.strings.language).addAttachment);
+  }
+
+  private showsVoiceButton(): boolean {
+    return !this.starting && this.parent === undefined && (this.voiceCloud || supportsVoiceInput() === true);
+  }
+
+  private estimatedRowWidth(): number {
+    const width = this.windowWidthVp > 0 ? this.windowWidthVp : 390;
+    return Math.min(width, 760) - 16 - (this.parent !== undefined ? 16 : 0);
+  }
+
+  /** Remaining controls-row width for the mode label after reserving model and trailing buttons. */
+  private modeTextMaxWidth(): number {
+    const rowWide = this.controlsWide > 0 ? this.controlsWide
+      : (this.trayWide > 0 ? this.trayWide + 36 : this.estimatedRowWidth());
+    let reserved = CONTROLS_ROW_PADDING_VP + MODE_CHIP_CHROME_VP +
+      (this.agentId.length > 0 ? MODEL_SLOT_MIN_VP : 0) + SEND_BUTTON_VP + CONTROLS_ROW_GAP_VP * 2;
+    if (!this.workflowMode) reserved += ATTACH_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    if (this.hasWorkflows) reserved += WORKFLOW_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    if (this.showsVoiceButton()) reserved += VOICE_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    return Math.max(0, Math.min(MODE_LABEL_MAX_VP, rowWide - reserved));
+  }
+
+  /** Full mode button label for screen readers even when the visible text ellipsizes. */
+  private modeChipSpoken(): string {
+    const title = this.strings.nsPermissionMode;
+    const label = this.modeChipLabel();
+    return label.length > 0 ? `${title}: ${label}` : title;
   }
 
   @Builder
@@ -607,7 +674,8 @@ export struct NewSessionComposer {
           iconSize: 18,
           tint: isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.agentId)
             ? this.palette.dangerStrong : this.palette.ink,
-        });
+        })
+          .accessibilityLevel('no-hide-descendants');
         Text(this.modeChipLabel())
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
@@ -615,14 +683,17 @@ export struct NewSessionComposer {
             ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 90 });
+          .constraintSize({ maxWidth: this.modeTextMaxWidth() });
       }
       .constraintSize({ minHeight: 34 })
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
+      .responseRegion(minTouchRegion(34))
+      .accessibilityGroup(true)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick(() => this.onCardToggle('mode'))
-      .accessibilityText(this.strings.nsPermissionMode);
+      .accessibilityText(this.modeChipSpoken());
     }
   }
 
@@ -645,10 +716,15 @@ export struct NewSessionComposer {
     return wordedText(message, this.modeChipName(), this.strings.language);
   }
 
+  private modelLineMaxWidth(): number {
+    if (this.modelSlotWide <= 0) return 220;
+    return Math.max(40, this.modelSlotWide - 46 - (this.speedBadge() !== null ? 58 : 0));
+  }
+
   @Builder
   private ModelChip() {
     if (this.agentId.length > 0) {
-      Flex({ alignItems: ItemAlign.Center, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(4) } }) {
+      Row({ space: 4 }) {
         OnlineMark({
           agentId: this.agentId,
           agentName: this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.name ?? this.agentId,
@@ -656,30 +732,31 @@ export struct NewSessionComposer {
           online: this.host !== undefined,
           isDark: this.isDark,
           cardColor: this.palette.card,
-        }).flexShrink(0);
+        });
         ModelNameLine({
           words: this.modelChipWords(),
           note: this.shownEffort(),
           nameWeight: FontWeight.Medium,
           nameColor: this.noModelSources() ? this.palette.warning : this.palette.ink,
           originColor: this.palette.threadMuted,
-        }).flexShrink(1);
+        }).constraintSize({ maxWidth: this.modelLineMaxWidth() });
         if (this.speedBadge() !== null) {
           Row({ space: 2.5 }) {
             YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
             Text(this.speedLabel())
               .fontSize(11)
+              .maxFontScale(1)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control);
           }
-          .padding({ left: 5, right: 5 })
-          .height(18)
+          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .constraintSize({ minHeight: 18 })
           .borderRadius(5)
           .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
         }
-        YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
+        YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint });
       }
-      .width('auto').height(34)
+      .constraintSize({ minHeight: 34, maxWidth: '100%' })
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .clip(true)
@@ -755,6 +832,8 @@ export struct ComposerMenuLayer {
   @Prop agents: LiveAgent[] = [];
   @Prop agentId: string = '';
   @Prop config: SessionConfig[] = [];
+  @Prop running: boolean = false;
+  @Prop liveModelValue: string = '';
   @Prop boundProviders: BoundModelProvider[] = [];
   @Prop hostProviders: HostModelProvider[] = [];
   @Prop activeProvider: SessionProviderView | null = null;
@@ -762,6 +841,10 @@ export struct ComposerMenuLayer {
   @Prop officialDisabled: boolean = false;
   @Prop hasTurns: boolean = false;
   @Prop modelRefreshFailed: boolean = false;
+  @Prop modelLoadError: string = '';
+  @Prop modelOnline: boolean = true;
+  @Prop modelLoading: boolean = false;
+  @Prop modelSignedOut: boolean = false;
   @Prop historyRows: SentText[] = [];
   @Prop hasOlder: boolean = false;
   @Prop loadingOlder: boolean = false;
@@ -773,6 +856,7 @@ export struct ComposerMenuLayer {
   @Prop commands: SessionCommand[] = [];
   @Prop canAttach: boolean = false;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop hostVersion: string = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
   onModeFooterAction: () => void = () => {};
@@ -794,6 +878,10 @@ export struct ComposerMenuLayer {
 
   private modeOption(): SessionConfig | undefined {
     return this.config.find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
+  }
+
+  private modeOptionHeld(): boolean {
+    return this.running && this.modeOption()?.idleOnly === true;
   }
 
   /** Room above the card's bottom edge before the page's top bar. */
@@ -870,8 +958,11 @@ export struct ComposerMenuLayer {
             textSizeIndex: this.textSizeIndex,
             cardMaxHeight: this.menuRoom(this.modeBottomMargin()) - 12,
             heading: this.strings.nsPermissionMode,
+            locked: this.modeOptionHeld(),
+            lockedNote: this.modeOptionHeld() ? sessionStrings(this.strings.language).betweenTurns : '',
             botAgentId: this.agentId,
             botChatCeiling: this.botChatCeiling,
+            hostVersion: this.hostVersion.length > 0 ? this.hostVersion : (this.host?.version ?? ''),
             footerNote: this.modeFooterNote,
             footerActionTitle: this.modeFooterActionTitle,
             onFooterAction: (): void => {
@@ -906,11 +997,19 @@ export struct ComposerMenuLayer {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
         ModelMenuCard({
-          refreshError: this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : '',
+          refreshError: this.modelLoadError.length > 0
+            ? this.modelLoadError
+            : (this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : ''),
           options: this.config,
+          running: this.running,
+          liveModelValue: this.liveModelValue,
           agents: this.agents,
           agentId: this.agentId,
           hostName: this.host?.name ?? '',
+          hostVersion: this.host?.version ?? '',
+          online: this.modelOnline && (this.host === undefined || this.host.connection !== 'offline'),
+          loading: this.modelLoading,
+          signedOut: this.modelSignedOut,
           boundProviders: this.boundProviders,
           hostProviders: this.hostProviders,
           activeProvider: this.activeProvider,
@@ -1161,6 +1260,13 @@ export struct ComposerMenuLayer {
       providerAuthError: ps.providersStatusAuthError,
       switchNextTurn: ps.providersSwitchNextTurn,
       switchHandoff: ps.providersSwitchHandoff,
+      noModelsAgentManaged: modelMenuNoModelsText(this.strings.language, 'agent_managed'),
+      noModelsUpdateHost: modelMenuNoModelsText(this.strings.language, 'update_host'),
+      loadingModels: sessionStrings(this.strings.language).loading,
+      offlineNotice: modelMenuOfflineText(this.strings.language),
+      signedOutModels: modelMenuSignedOutText(this.strings.language),
+      betweenTurns: sessionStrings(this.strings.language).betweenTurns,
+      clear: this.strings.storageClear,
     };
   }
 

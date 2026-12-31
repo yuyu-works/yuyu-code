@@ -78,7 +78,9 @@ export interface IdleReportHost {
     text: string,
     from: FromSession,
     isStillValid: () => boolean,
+    releaseOwed?: () => void,
   ): Promise<boolean>
+  onReportDropped?(starterId: string): void
   saveRecord(sessionId: string, writeNow?: boolean): void
   logWarn(message: string): void
 }
@@ -298,8 +300,18 @@ export class IdleReportController {
 
     queueMicrotask(() => {
       if (!isStillValid() || this.host.stopped()) {
-        for (const { settle } of planned) settle()
-        for (const { settle } of deferredOwed) settle()
+        const droppedStarters = new Set<string>()
+        for (const { starterId, settle } of planned) {
+          settle()
+          droppedStarters.add(starterId)
+        }
+        for (const { item, settle } of deferredOwed) {
+          settle()
+          droppedStarters.add(item.starterId)
+        }
+        if (!this.host.stopped()) {
+          for (const starterId of droppedStarters) this.host.onReportDropped?.(starterId)
+        }
         return
       }
       const currentLive = this.host.getLive(live.id)
@@ -483,6 +495,33 @@ export class IdleReportController {
     }
   }
 
+  /** Capture who was owed a report before stop clears prompts, turns and persisted reports. */
+  collectForStop(records: readonly SessionRecord[]): {
+    starterIds: Set<string>
+    droppedReports: Set<string>
+  } {
+    const starterIds = new Set<string>()
+    const droppedReports = new Set<string>()
+    for (const record of records) {
+      if (record.startedBy) starterIds.add(record.startedBy)
+      const live = this.host.getLive(record.id)
+      const child = live?.record ?? this.host.getRecord(record.id)
+      for (const report of child?.pendingIdleReports ?? []) droppedReports.add(report.starterId)
+      this.clearForStop(record.id)
+      // A child waiting for sign-in owes a report before it has a turn or a queued prompt.
+      if (live?.first) {
+        const caller = this.host.reportableCallerOf(live, live.first.entryId)
+        if (caller) droppedReports.add(caller.starterId)
+      }
+      if (!live?.turn) continue
+      for (const target of this.turnReportTargets(live, live.turn)) {
+        starterIds.add(target.starterId)
+        droppedReports.add(target.starterId)
+      }
+    }
+    return { starterIds, droppedReports }
+  }
+
   /** Clears pending idle reports when a session is stopped via `stop_session`. */
   clearForStop(sessionId: string, callerSessionId?: string): void {
     this.cancelWaitingReport(sessionId)
@@ -573,7 +612,7 @@ export class IdleReportController {
     settle: () => void,
   ): void {
     void this.host
-      .deliverReport(starterId, text, from, isStillValid)
+      .deliverReport(starterId, text, from, isStillValid, settle)
       .catch((error: unknown) => {
         this.host.logWarn(`Could not report to session ${starterId}: ${(error as Error).message}`)
       })

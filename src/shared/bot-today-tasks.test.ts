@@ -520,4 +520,40 @@ describe('resolveBotNotDoneTasks', () => {
     const notDoneAfter = resolveBotNotDoneTasks({ bot, requests: [], now: atMidnight })
     expect(notDoneAfter).toHaveLength(0)
   })
+
+  it('excludes dismissed failed handoffs today and the next day while keeping undismissed failures', () => {
+    const todayNoon = new Date(2026, 11, 25, 12, 0, 0).getTime()
+    const nextDay = nextLocalMidnight(todayNoon) + 60_000
+    const dismissed = makeHandoff({
+      id: 'ho-dismissed',
+      status: 'failed',
+      createdAt: todayNoon - 120_000,
+      endedAt: todayNoon - 60_000,
+      dismissedAt: todayNoon - 30_000,
+    })
+    const activeFail = makeHandoff({
+      id: 'ho-still-failed',
+      status: 'failed',
+      createdAt: todayNoon - 100_000,
+      endedAt: todayNoon - 50_000,
+    })
+    const bot = makeBot({ handoffs: [dismissed, activeFail] })
+
+    const todayNotDone = resolveBotNotDoneTasks({ bot, requests: [], now: todayNoon })
+    expect(todayNotDone.map((item) => item.key)).toEqual(['handoff:ho-still-failed'])
+
+    const onlyDismissed = resolveBotNotDoneTasks({
+      bot: makeBot({ handoffs: [dismissed] }),
+      requests: [],
+      now: todayNoon,
+    })
+    expect(onlyDismissed).toEqual([])
+    expect(
+      resolveBotNotDoneTasks({
+        bot: makeBot({ handoffs: [dismissed] }),
+        requests: [],
+        now: nextDay,
+      }),
+    ).toEqual([])
+  })
 })

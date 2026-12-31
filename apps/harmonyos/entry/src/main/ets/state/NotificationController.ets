@@ -21,6 +21,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   buildNotificationDeepLinkUri,
   buildPersonalAgentNotificationSpec,
+  hostMessageText,
+  parseHostMessage,
   isQuietTurnNotice,
   parseHostSoundScenario,
   botWorkEditMissing,
@@ -37,6 +39,7 @@ import {
   notificationToneFile,
   parseNotificationSounds,
   unifiedWaitingCount,
+  workflowEndedText,
 } from '@yuyu/kit';
 import type {
   NotificationActionKind,
@@ -45,6 +48,7 @@ import type {
   NotificationSoundPlan,
   NotificationSoundScenario,
   PairingQueueNotificationSummary,
+  PlanNoticeFormat,
   PrimaryDeliverable,
   TurnNoticeKind,
 } from '@yuyu/kit';
@@ -57,6 +61,8 @@ import type { PublishedNotice } from './PublishedNotices';
 import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
+import { routineCopy } from '../theme/RoutineStrings';
+import { usageLimitsDurationName, usageLimitsResetTime } from './UsageLimitsFormat';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import {
   activeSubscriptionKeys, DisplayedSubscriptions, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts, SubscriptionRemovals,
@@ -92,6 +98,7 @@ const SUMMARY_NOTIFICATION_ID: number = 900001;
 const PAIRING_NOTIFICATION_ID: number = 900002;
 const DYNAMIC_ID_MIN: number = 100000;
 const DYNAMIC_ID_SPAN: number = 700000;
+const EXPIRY_ID_OFFSET: number = 1000000;
 const BUNDLE_NAME: string = 'com.anzhiyu.yuyucode.harmonyos';
 const ABILITY_NAME: string = 'EntryAbility';
 /** What a button carries besides the page it opens. */
@@ -100,6 +107,24 @@ const PARAM_ACTION: string = 'kettuNotifAction';
 const PARAM_OPTION: string = 'kettuOptionIndex';
 const LOG_DOMAIN: number = 0x0000;
 const LOG_TAG: string = 'YuyuNotifs';
+
+interface AgentAlert {
+  kind: 'routine-paused' | 'plan-limit';
+  agentId: string;
+  key?: string;
+  sessionId?: string;
+  title?: string;
+  body?: string;
+  titleTemplate?: Object;
+  bodyTemplate?: Object;
+}
+
+const PLAN_FORMAT: PlanNoticeFormat = {
+  window: (id: string, label: string, language: string): string | undefined =>
+    hostMessageText({ key: 'planWindow.' + id, params: {} }, language) ??
+      usageLimitsDurationName(id, label, language) ?? (label || undefined),
+  time: (at: number, language: string): string => usageLimitsResetTime(at, Date.now(), language),
+};
 
 export interface LocalNotificationPrefs extends NotificationApprovalPolicy {
   requests: boolean;
@@ -123,6 +148,8 @@ export interface TurnEventNoticeInput {
   botHomeHostId?: string | null;
   hostName: string;
   sessionId: string;
+  /** The workflow that ended, instead of a session's turn. */
+  taskId?: string;
   sessionTitle: string;
   agentName?: string;
   summaryText: string;
@@ -184,7 +211,8 @@ export function stableNotificationId(key: string): number {
     hash = Math.imul(hash, 16777619);
   }
   const positive = hash >>> 0;
-  return DYNAMIC_ID_MIN + (positive % DYNAMIC_ID_SPAN);
+  const id = DYNAMIC_ID_MIN + (positive % DYNAMIC_ID_SPAN);
+  return key.startsWith('subscription/') ? EXPIRY_ID_OFFSET + id : id;
 }
 
 class NotificationController implements SubscriptionDelivery {
@@ -195,10 +223,13 @@ class NotificationController implements SubscriptionDelivery {
   private expiryEvents?: SubscriptionReceipts;
   private expiryInbox?: SubscriptionInbox;
   private expiryRemovals?: SubscriptionRemovals;
+  private expiryWrites: Map<string, number> = new Map();
+  private unreadRemovals: Map<string, number> = new Map();
   private retryExpiryRead?: () => void;
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
   private shownExpiry: DisplayedSubscriptions = new DisplayedSubscriptions('');
   private expirySync: Promise<void> = Promise.resolve();
+  private agentAlertSync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
   private approvalReadFailed: boolean = false;
@@ -211,6 +242,7 @@ class NotificationController implements SubscriptionDelivery {
   private waitingSync: Promise<void> = Promise.resolve();
   private rev: number = 0;
   private publishedWaitingIds: Map<string, number> = new Map();
+  private publishedDigests: Map<string, string> = new Map();
   /** The same across restarts, so that what an earlier run left in the shade can be taken away. */
   private notices: PublishedNotices = new PublishedNotices((text: string): void => this.writePref(KEY_PUBLISHED, text));
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
@@ -402,6 +434,7 @@ class NotificationController implements SubscriptionDelivery {
     language: AppLanguage,
     activeSessionId: string | null = null,
     known: (notice: PublishedNotice) => boolean = (): boolean => false,
+    contentOf: (item: NeedItem) => string = (): string => '',
   ): Promise<void> {
     const totalWaiting = unifiedWaitingCount(items.length, pendingPairingCount);
     if (totalWaiting !== this.activeWaitingCount) {
@@ -419,19 +452,21 @@ class NotificationController implements SubscriptionDelivery {
       activeKeys.add(items[i].id);
     }
     const leftBehind = this.notices.gone(activeKeys, known);
+    // Capture the posting account and both pairings before a queued publication can change owners.
+    const content = items.map(contentOf);
 
     // A new account can arrive while the system is still accepting the previous notification.
     // Reconcile in order so the next pass can withdraw every completed publication.
     const revision = ++this.waitingRevision;
     const sync = this.waitingSync.then((): Promise<void> =>
-      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind));
+      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind, content));
     this.waitingSync = sync.catch((): void => {});
     await sync;
   }
 
   private async reconcileWaiting(revision: number, items: NeedItem[], totalWaiting: number,
     isForeground: boolean, language: AppLanguage, activeSessionId: string | null,
-    activeKeys: Set<string>, leftBehind: PublishedNotice[]): Promise<void> {
+    activeKeys: Set<string>, leftBehind: PublishedNotice[], content: string[]): Promise<void> {
     if (revision !== this.waitingRevision) return;
     await this.syncBadgeNumber(totalWaiting);
 
@@ -450,6 +485,7 @@ class NotificationController implements SubscriptionDelivery {
       const notifId = existingEntries[i][1];
       if (!activeKeys.has(key)) {
         this.publishedWaitingIds.delete(key);
+        this.publishedDigests.delete(key);
         this.notices.remove(key);
         this.untrackSessionNotification(key);
         await this.cancelById(notifId);
@@ -468,14 +504,14 @@ class NotificationController implements SubscriptionDelivery {
         if (revision !== this.waitingRevision) return;
         const item = items[i];
         const alreadyPublished = this.publishedWaitingIds.has(item.id);
-        if (alreadyPublished && !languageChanged) {
-          continue;
-        }
+        const digest = await NoticeSubjects.digest(content[i]);
+        if (revision !== this.waitingRevision) return;
+        if (alreadyPublished && !languageChanged && this.publishedDigests.get(item.id) === digest) continue;
         // Skip local alert while the user is actively viewing this exact session in the foreground.
         if (isForeground && activeSessionId !== null && item.sessionId === activeSessionId) {
           continue;
         }
-        await this.publishWaitingItem(item, language, copy, alreadyPublished);
+        await this.publishWaitingItem(item, language, copy, digest, alreadyPublished);
       }
     }
     if (revision !== this.waitingRevision) return;
@@ -511,7 +547,8 @@ class NotificationController implements SubscriptionDelivery {
       input.supportsPersonalAgent === true && input.requestId !== undefined;
     const notifId = stableNotificationId(isPersonalAgentCompletion
       ? `bot-done:${input.botHomeHostId ?? input.hostId}:${input.requestId}:${input.isError ? 'err' : 'done'}`
-      : `turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
+      : input.taskId !== undefined ? `turn:${input.hostId}:task:${input.taskId}:done`
+        : `turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
     const quiet = !isPersonalAgentCompletion && input.notice !== undefined && isQuietTurnNotice(input.notice);
     if (quiet && !(await this.isShown(notifId))) return;
     if (!isPersonalAgentCompletion && input.notice === 'resumed') {
@@ -579,8 +616,9 @@ class NotificationController implements SubscriptionDelivery {
         : input.hostName;
       const prefix = input.isError
         ? copy.notifError
-        : waitsOnTasks ? repliedText(input.backgroundTasks, language)
-          : (input.isRoutine === true ? copy.notifRoutineFinished : copy.notifTurnFinished);
+        : input.taskId !== undefined ? workflowEndedText(language)
+          : waitsOnTasks ? repliedText(input.backgroundTasks, language)
+            : (input.isRoutine === true ? copy.notifRoutineFinished : copy.notifTurnFinished);
       meta = input.agentName !== undefined && input.agentName.length > 0
         ? `${prefix} · ${input.hostName} · ${input.agentName}`
         : `${prefix} · ${input.hostName}`;
@@ -588,26 +626,30 @@ class NotificationController implements SubscriptionDelivery {
         ? `${prefix} · ${input.summaryText}` : input.summaryText;
       body = this.prefs.showDetails
         ? (summary.length > 0 ? summary : meta)
-        : (waitsOnTasks ? prefix : copy.notifHiddenBody);
+        : prefix;
 
-      const openLink: NotificationDeepLinkParams = input.isRoutine === true
-        ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId }
-        : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId };
+      const openLink: NotificationDeepLinkParams = input.taskId !== undefined
+        ? { kind: 'task', hostId: input.hostId, taskId: input.taskId }
+        : input.isRoutine === true
+          ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId }
+          : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId };
       tapAgent = await this.createWantAgent(openLink, notifId);
       if (tapAgent !== undefined) {
         buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
       }
       // Turn Mute uses the persisted NoticeSubjects token path (`takePress` -> `handleNoticePress`).
-      const notice = this.subjects.keep({
-        id: notifId, sessionId: input.sessionId, requestId: '', entryId: '', actions: ['mute'],
-      });
-      const muteAgent = await this.createWantAgent({
-        kind: 'session',
-        hostId: input.hostId,
-        sessionId: input.sessionId,
-      }, notifId + 1, { notice, action: 'mute' });
-      if (muteAgent !== undefined) {
-        buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+      if (input.taskId === undefined) {
+        const notice = this.subjects.keep({
+          id: notifId, sessionId: input.sessionId, requestId: '', entryId: '', actions: ['mute'],
+        });
+        const muteAgent = await this.createWantAgent({
+          kind: 'session',
+          hostId: input.hostId,
+          sessionId: input.sessionId,
+        }, notifId + 1, { notice, action: 'mute' });
+        if (muteAgent !== undefined) {
+          buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+        }
       }
     }
 
@@ -739,31 +781,32 @@ class NotificationController implements SubscriptionDelivery {
       this.forgetSubscriptions(undefined, hosts);
     } else {
       const receipts = this.readStoredText(KEY_EXPIRY);
-      if (receipts === undefined) {
+      const displayed = this.readStoredText(KEY_SHOWN_EXPIRY) ?? this.readStoredText(KEY_SHOWN_EXPIRY);
+      if (receipts === undefined || displayed === undefined || !this.removedSubscriptions()) {
         // Never clear a removal or start a fresh receipt book on a failed read.
         this.retryExpiryRead = (): void => this.selectSubscriptionOwner(owner, hosts);
         return;
       }
       saved = receipts;
-      this.shownExpiry = new DisplayedSubscriptions(this.readText(KEY_SHOWN_EXPIRY));
+      this.shownExpiry = new DisplayedSubscriptions(displayed);
       // Earlier clients saved a login but no notification ids. Never infer members from receipts.
       if (!this.shownExpiry.owner && /^[a-f0-9]{32}\n/.test(saved)) {
         this.shownExpiry.owner = saved.slice(0, 32);
         this.shownExpiry.legacy = true;
-        this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+        void this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
       }
       if (this.shownExpiry.owner && this.shownExpiry.owner !== fingerprint) this.retireDisplayedSubscriptions(hosts);
     }
     this.expiryEvents = new SubscriptionReceipts(fingerprint, saved);
     const current = this.expiryEvents.encode();
-    if (current !== saved) this.writeText(KEY_EXPIRY, current);
+    if (current !== saved) void this.saveExpiryState(KEY_EXPIRY, current);
     this.finishRemovedSubscriptions();
   }
 
   observeSubscriptions(keys?: Set<string>): void {
     this.flushSubscriptionRemovals();
     if (!this.expiryInbox?.readingOwner) this.retryExpiryRead?.();
-    if (this.expiryEvents?.observe(keys)) this.writeText(KEY_EXPIRY, this.expiryEvents.encode());
+    if (this.expiryEvents?.observe(keys)) void this.saveExpiryState(KEY_EXPIRY, this.expiryEvents.encode());
   }
 
   private subscriptionReceipts(): SubscriptionReceipts {
@@ -782,42 +825,86 @@ class NotificationController implements SubscriptionDelivery {
     }
   }
 
+  // Legacy alerts shared ids with turns and requests. Preserve their buttons and tap tokens.
+  private async cancelExpiry(id: number): Promise<boolean> {
+    if (id < EXPIRY_ID_OFFSET) {
+      try {
+        const shown = await notificationManager.getActiveNotifications();
+        const request = shown.find((item: notificationManager.NotificationRequest): boolean => item.id === id);
+        if (!request || request.groupName !== GROUP_EVENTS || request.actionButtons?.length ||
+          this.subjects.hasId(id)) return true;
+      } catch {
+        return false;
+      }
+    }
+    return this.cancelById(id);
+  }
+
+  private async retireLegacyExpiry(id: number): Promise<boolean> {
+    const old = id - EXPIRY_ID_OFFSET;
+    if (!this.shownExpiry.members.has(old)) return true;
+    if (!await this.cancelExpiry(old)) return false;
+    this.shownExpiry.members.delete(old);
+    void this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+    return true;
+  }
+
   private retireDisplayedSubscriptions(hosts: string[] = []): void {
     // Look up ids after any in-flight publish, before the new login can post to the same id.
     this.expirySync = this.expirySync.then(async (): Promise<void> => {
       const ids = new Set<number>(Array.from(this.shownExpiry.members.keys()));
-      for (const host of hosts) ids.add(stableNotificationId('subscription/' + host));
+      for (const host of hosts) {
+        const id = stableNotificationId('subscription/' + host);
+        ids.add(id);
+        if (this.shownExpiry.legacy) ids.add(id - EXPIRY_ID_OFFSET);
+      }
       for (const id of ids) {
-        if (await this.cancelById(id)) this.shownExpiry.members.delete(id);
+        if (await this.cancelExpiry(id)) this.shownExpiry.members.delete(id);
         else if (!this.shownExpiry.members.has(id)) this.shownExpiry.members.set(id, []);
       }
       if (!this.shownExpiry.members.size) this.shownExpiry = new DisplayedSubscriptions('');
-      this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+      void this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
     });
   }
 
-  private removedSubscriptions(): SubscriptionRemovals {
-    if (!this.expiryRemovals) this.expiryRemovals = new SubscriptionRemovals(this.readText(KEY_REMOVED_EXPIRY));
-    return this.expiryRemovals;
+  private removedSubscriptions(): SubscriptionRemovals | undefined {
+    if (!this.expiryRemovals) {
+      const saved = this.readStoredText(KEY_REMOVED_EXPIRY) ?? this.readStoredText(KEY_REMOVED_EXPIRY);
+      if (saved === undefined) return undefined;
+      this.expiryRemovals = new SubscriptionRemovals(saved);
+    }
+    const removed = this.expiryRemovals;
+    this.unreadRemovals.forEach((id: number, sender: string): void => {
+      removed.pending.set(sender, id);
+      removed.dirty = true;
+    });
+    this.unreadRemovals.clear();
+    return removed;
   }
 
-  // A queued preference write is not enough to retire a removal after a process restart.
+  // A late failed flush must not retry an old login, removal or replacement over a newer write.
   private async saveExpiryState(key: string, text: string): Promise<boolean> {
-    if (!this.prefsStore || this.savingApproval) {
-      this.writeText(key, text);
-      return false;
+    const revision = (this.expiryWrites.get(key) ?? 0) + 1;
+    this.expiryWrites.set(key, revision);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (this.expiryWrites.get(key) !== revision || !this.prefsStore) return false;
+      if (this.savingApproval) {
+        this.deferredPrefs.set(key, text);
+        return false;
+      }
+      try {
+        this.prefsStore.putSync(key, text);
+        await this.prefsStore.flush();
+        return true;
+      } catch {
+        // Retry once while this is still the latest value.
+      }
     }
-    try {
-      this.prefsStore.putSync(key, text);
-      await this.prefsStore.flush();
-      return true;
-    } catch {
-      return false;
-    }
+    return false;
   }
 
   flushSubscriptionRemovals(): void {
-    const removed = this.expiryRemovals;
+    const removed = this.unreadRemovals.size ? this.removedSubscriptions() : this.expiryRemovals;
     if (!removed?.dirty) return;
     const text = removed.encode();
     void this.saveExpiryState(KEY_REMOVED_EXPIRY, text).then((saved: boolean): void => {
@@ -826,15 +913,17 @@ class NotificationController implements SubscriptionDelivery {
   }
 
   subscriptionPaired(hostId: string): void {
+    // Until the owner is known the old receipts still need to be removed on restore.
+    if (!this.expiryEvents || this.expiryInbox?.readingOwner) return;
     const removed = this.removedSubscriptions();
-    if (removed.pending.delete(this.subscriptionFingerprint(hostId))) removed.dirty = true;
+    if (removed?.pending.delete(this.subscriptionFingerprint(hostId))) removed.dirty = true;
     this.flushSubscriptionRemovals();
   }
 
   private finishRemovedSubscriptions(): void {
     const removed = this.removedSubscriptions();
     const receipts = this.expiryEvents;
-    if (!receipts || !removed.pending.size) return;
+    if (!receipts || !removed?.pending.size) return;
     const batch = new Map<string, number>();
     removed.pending.forEach((id: number, sender: string): void => {
       if (removed.clearing.has(sender)) return;
@@ -847,8 +936,9 @@ class NotificationController implements SubscriptionDelivery {
     this.expirySync = this.expirySync.then(async (): Promise<void> => {
       const cancelled = new Set<number>();
       for (const id of batch.values()) {
-        if (!await this.cancelById(id)) continue;
-        cancelled.add(id);
+        const retired = await this.retireLegacyExpiry(id);
+        if (!await this.cancelExpiry(id)) continue;
+        if (retired) cancelled.add(id);
         this.shownExpiry.members.delete(id);
       }
       const complete = await saved && await this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
@@ -865,9 +955,7 @@ class NotificationController implements SubscriptionDelivery {
       if (hostId === undefined || pending.link.hostId === hostId) this.pendingExpiry.delete(pending);
     }
     if (hostId !== undefined) {
-      const removed = this.removedSubscriptions();
-      removed.pending.set(this.subscriptionFingerprint(hostId), stableNotificationId('subscription/' + hostId));
-      removed.dirty = true;
+      this.unreadRemovals.set(this.subscriptionFingerprint(hostId), stableNotificationId('subscription/' + hostId));
       this.flushSubscriptionRemovals();
       if (!this.expiryInbox?.readingOwner) this.finishRemovedSubscriptions();
       return;
@@ -875,7 +963,7 @@ class NotificationController implements SubscriptionDelivery {
     this.retryExpiryRead = undefined;
     this.retireDisplayedSubscriptions(hosts);
     this.subscriptionReceipts().forget();
-    this.writeText(KEY_EXPIRY, '');
+    void this.saveExpiryState(KEY_EXPIRY, '');
   }
 
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
@@ -895,15 +983,20 @@ class NotificationController implements SubscriptionDelivery {
         // Check after an in-flight publish. A smaller set may be entirely deduplicated,
         // leaving no replacement for a notification that still lists a renewed account.
         this.expirySync = this.expirySync.then(async (): Promise<void> => {
-          const shown = this.shownExpiry.members.get(id);
+          const latest = this.shownExpiry.members.get(id);
+          const legacy = this.shownExpiry.members.get(id - EXPIRY_ID_OFFSET);
+          const shown = latest ?? legacy;
           const current = new Set<string>();
           if (shown) {
             for (const key of active) current.add(this.subscriptionFingerprint(key));
           }
           if (active.size === 0 || shown?.some((key: string): boolean => !current.has(key))) {
+            await this.retireLegacyExpiry(id);
             if (await this.cancelById(id) && this.shownExpiry.members.delete(id)) {
-              this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+              void this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
             }
+          } else if (latest && legacy) {
+            await this.retireLegacyExpiry(id);
           }
         });
         if (active.size === 0) return false;
@@ -921,6 +1014,17 @@ class NotificationController implements SubscriptionDelivery {
     }
     const scenario = parseHostSoundScenario(eventType, raw);
     if (scenario === null) return false;
+    // These alerts have their own switches. The turn scenario selects only the tone.
+    const alert = raw as AgentAlert | undefined;
+    if (eventType === 'host:attention' && (alert?.kind === 'plan-limit' || alert?.kind === 'routine-paused')) {
+      if (!source?.hostId || !this.enabled || !canIUse('SystemCapability.Notification.Notification') ||
+        typeof alert.agentId !== 'string' || !alert.agentId.trim()) return false;
+      if (alert.kind === 'plan-limit' ? source.choices?.planLimits !== true : source.choices?.routines !== true) return false;
+      // Publish in arrival order so a slow WantAgent cannot replace a newer notice. The notification plays its own tone.
+      this.agentAlertSync = this.agentAlertSync.then(() => this.publishAgentAlert(alert, source, scenario))
+        .catch((): void => { hilog.warn(LOG_DOMAIN, LOG_TAG, 'Could not publish an agent notification'); });
+      return true;
+    }
     if (scenario === 'approval' && !this.prefs.requests) return false;
     if (scenario === 'error' && !this.prefs.errors) return false;
     if ((scenario === 'turnEnded' || scenario === 'subtask' || scenario === 'bot') && !this.prefs.turnEnded) {
@@ -928,6 +1032,33 @@ class NotificationController implements SubscriptionDelivery {
     }
     this.playSound(scenario);
     return true;
+  }
+
+  private async publishAgentAlert(alert: AgentAlert, source: SubscriptionNoticeSource,
+    scenario: NotificationSoundScenario): Promise<void> {
+    const hostId = source.hostId;
+    const plan = alert.kind === 'plan-limit';
+    const key = plan && typeof alert.key === 'string' && alert.key.trim() ? alert.key.trim() : alert.agentId;
+    const id = stableNotificationId(`${alert.kind}:${hostId}:${key}`);
+    const sessionId = typeof alert.sessionId === 'string' ? alert.sessionId.trim() : '';
+    const link: NotificationDeepLinkParams = !plan ? { kind: 'routine', hostId } :
+      sessionId && !sessionId.includes('/') ? { kind: 'session', hostId, sessionId } : { kind: 'usage', hostId };
+    const language: AppLanguage = source.language === 'zh-CN' ? 'zh-CN' : 'en';
+    const details = this.prefs.showDetails && source.choices?.details !== false;
+    const heading = plan ? systemTabletStrings(language).notifPlanLimit : routineCopy(language).pausedUsageNote;
+    const title = details ? hostMessageText(parseHostMessage(alert.titleTemplate), language, PLAN_FORMAT) ??
+      (typeof alert.title === 'string' ? alert.title : '') : '';
+    const body = details ? hostMessageText(parseHostMessage(alert.bodyTemplate), language, PLAN_FORMAT) ??
+      (typeof alert.body === 'string' ? alert.body : '') : '';
+    const request: notificationManager.NotificationRequest = {
+      id, notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+      groupName: GROUP_EVENTS, tapDismissed: true, wantAgent: await this.createWantAgent(link, id),
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: title || source.hostName || heading, text: body || heading, additionalText: title ? source.hostName : '' },
+      },
+    };
+    await this.publishWithSound(request, scenario, false);
   }
 
   // Only live alerts from a connected computer. Let the notification deliver the tone once.
@@ -957,11 +1088,13 @@ class NotificationController implements SubscriptionDelivery {
         this.shownExpiry.owner = receipts.owner;
         this.shownExpiry.members.set(id, notice.keys.map((key: string): string => this.subscriptionFingerprint(key)));
       }
-      if (sent || this.shownExpiry.members.has(id)) this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+      if (sent || this.shownExpiry.members.has(id)) void this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
       if (!this.pendingExpiry.delete(notice) || !sent) return;
       this.subscriptionPaired(notice.link.hostId);
       receipts.remember(notice.keys, this.subscriptionFingerprint(notice.link.hostId));
-      this.writeText(KEY_EXPIRY, receipts.encode());
+      void this.saveExpiryState(KEY_EXPIRY, receipts.encode());
+      // Keep the old alert visible if the system refuses the replacement.
+      await this.retireLegacyExpiry(id);
     });
   }
 
@@ -1025,6 +1158,7 @@ class NotificationController implements SubscriptionDelivery {
       const id = this.publishedWaitingIds.get(list[i]);
       if (id !== undefined) {
         this.publishedWaitingIds.delete(list[i]);
+        this.publishedDigests.delete(list[i]);
         this.notices.remove(list[i]);
         await this.cancelById(id);
       }
@@ -1054,7 +1188,7 @@ class NotificationController implements SubscriptionDelivery {
       action,
       sessionId: subject.sessionId,
       requestId: subject.requestId,
-      entryId: subject.entryId,
+      entryId: subject.entryId, itemId: subject.itemId, digest: subject.digest,
       replyText: typedReply(params, NOTIFICATION_INLINE_REPLY_KEY),
       optionIndex,
       optionLabel,
@@ -1063,6 +1197,7 @@ class NotificationController implements SubscriptionDelivery {
 
   async cancelAll(): Promise<void> {
     this.publishedWaitingIds.clear();
+    this.publishedDigests.clear();
     this.notices.clear();
     this.publishedSessionKeys.clear();
     this.subjects.clear();
@@ -1087,6 +1222,7 @@ class NotificationController implements SubscriptionDelivery {
     item: NeedItem,
     language: AppLanguage,
     copy: SystemTabletStrings,
+    digest: string,
     silent: boolean = false,
   ): Promise<void> {
     const revision = this.waitingRevision;
@@ -1097,7 +1233,8 @@ class NotificationController implements SubscriptionDelivery {
     const question = openReq?.entry?.question;
     const isPermission = openReq?.kind === 'permission' && permission !== undefined;
     const isQuestion = openReq?.kind === 'questions' && question !== undefined;
-    const isSecretQuestion = isQuestion && question !== undefined && question.secret === true;
+    const isSecretQuestion = isQuestion && question !== undefined &&
+      (question.secret === true || question.prompts?.some(prompt => prompt.secret === true) === true);
 
     const showDetails = this.prefs.showDetails;
     const title = showDetails ? item.title : item.hostName;
@@ -1132,22 +1269,25 @@ class NotificationController implements SubscriptionDelivery {
       }
     }
 
-    const tapParams = this.deepLinkForNeedItem(item);
+    // Before requests arrive, a session id can also match an unrelated report in the inbox.
+    const summary = !item.request && item.hostId.length > 0 && item.id === item.sessionId &&
+      item.id.startsWith(item.hostId + '/') && item.id.length > item.hostId.length + 1;
+    const tapParams: NotificationDeepLinkParams = summary
+      ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId }
+      : { kind: 'overview', inbox: true, hostId: item.hostId, itemId: item.id,
+          sessionId: item.sessionId, entryId: openReq?.entryId };
     const tapAgent = await this.createWantAgent(tapParams, notifId);
     if (revision !== this.waitingRevision) return;
     const actionButtons: notificationManager.NotificationActionButton[] = [];
-    const sessionPage: NotificationDeepLinkParams = item.sessionId !== undefined && item.sessionId.length > 0
-      ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId, entryId: openReq?.entryId }
-      : tapParams;
     const subject = (
       requestId: string,
       actions: NotificationActionKind[],
       options?: string[],
     ): NoticeSubject => ({
-      id: notifId, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
+      id: notifId, itemId: item.id, digest, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
     });
 
-    if (isPermission && permission !== undefined) {
+    if (digest && isPermission && permission !== undefined) {
       const isDestructive = permissionRiskOf(permission) === 'destructive';
       // Destructive commands, redacted notifications, auth-before-allow, requests asking for extra access,
       // missing/truncated/multi-step commands, or requests without a one-time allow option omit Allow once.
@@ -1162,14 +1302,14 @@ class NotificationController implements SubscriptionDelivery {
         : '';
       // System order per g13-system & harmonyos#64: Deny FIRST, then Allow once.
       if (canDenyFromShade) {
-        const denyAgent = await this.createWantAgent(sessionPage, notifId + 1, { notice, action: 'deny' });
+        const denyAgent = await this.createWantAgent(tapParams, notifId + 1, { notice, action: 'deny' });
         if (denyAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionDeny, wantAgent: denyAgent });
         }
       }
 
       if (canAllowFromShade) {
-        const allowAgent = await this.createWantAgent(sessionPage, notifId + 2, { notice, action: 'allow' });
+        const allowAgent = await this.createWantAgent(tapParams, notifId + 2, { notice, action: 'allow' });
         if (allowAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionAllowOnce, wantAgent: allowAgent });
         }
@@ -1177,9 +1317,8 @@ class NotificationController implements SubscriptionDelivery {
         actionButtons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
       }
     } else if (isQuestion && question !== undefined) {
-      const canInlineReply = showDetails &&
-        !isSecretQuestion &&
-        !question.multiSelect &&
+      const canInlineReply = digest.length > 0 && showDetails && !question.submitted && !question.questionEnd &&
+        !isSecretQuestion && !question.multiSelect && !question.prompts?.[0]?.multiSelect &&
         (question.prompts === undefined || question.prompts.length <= 1);
       if (canInlineReply) {
         // Offer up to 2 short option buttons alongside Reply when concise choices exist.
@@ -1195,7 +1334,7 @@ class NotificationController implements SubscriptionDelivery {
           ['reply'],
           offeredOptions.some((label: string): boolean => label.length > 0) ? offeredOptions : undefined,
         ));
-        const replyAgent = await this.createWantAgent(sessionPage, notifId + 3, { notice, action: 'reply' });
+        const replyAgent = await this.createWantAgent(tapParams, notifId + 3, { notice, action: 'reply' });
         if (replyAgent !== undefined) {
           const userInput: notificationManager.NotificationUserInput = {
             inputKey: NOTIFICATION_INLINE_REPLY_KEY,
@@ -1209,7 +1348,7 @@ class NotificationController implements SubscriptionDelivery {
         for (let c = 0; c < offeredOptions.length && actionButtons.length < 3; c++) {
           const choiceLabel = offeredOptions[c];
           if (choiceLabel.length === 0) continue;
-          const choiceAgent = await this.createWantAgent(sessionPage, notifId + 4 + c, {
+          const choiceAgent = await this.createWantAgent(tapParams, notifId + 4 + c, {
             notice, action: 'reply', optionIndex: c,
           });
           if (choiceAgent !== undefined) {
@@ -1265,6 +1404,7 @@ class NotificationController implements SubscriptionDelivery {
     const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
       this.publishedWaitingIds.set(item.id, notifId);
+      this.publishedDigests.set(item.id, digest);
       const hostIds: string[] = [item.hostId];
       if (item.botHomeHostId !== undefined && item.botHomeHostId !== item.hostId) hostIds.push(item.botHomeHostId);
       this.notices.add({ key: item.id, id: notifId, hostIds, sessionId: item.sessionId ?? '' });
@@ -1299,7 +1439,7 @@ class NotificationController implements SubscriptionDelivery {
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
     const revision = this.waitingRevision;
-    const overviewAgent = await this.createWantAgent({ kind: 'overview' }, SUMMARY_NOTIFICATION_ID);
+    const overviewAgent = await this.createWantAgent({ kind: 'overview', inbox: true }, SUMMARY_NOTIFICATION_ID);
     if (revision !== this.waitingRevision) return;
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (overviewAgent !== undefined) {
@@ -1329,36 +1469,6 @@ class NotificationController implements SubscriptionDelivery {
     if (ok) {
       this.summaryPublished = true;
     }
-  }
-
-  private deepLinkForNeedItem(item: NeedItem): NotificationDeepLinkParams {
-    if (item.kind === 'task' && item.task !== undefined) {
-      return { kind: 'task', hostId: item.hostId, taskId: item.task.id };
-    }
-    if (item.kind === 'routine_run') {
-      return {
-        kind: 'routine',
-        hostId: item.hostId,
-        routineId: item.routine?.id,
-        sessionId: item.sessionId,
-      };
-    }
-    if (item.kind === 'bot_work' && item.sessionId === undefined && item.botId !== undefined) {
-      return {
-        kind: 'bot',
-        hostId: item.botHomeHostId ?? item.hostId,
-        botId: item.botId,
-      };
-    }
-    if (item.sessionId !== undefined && item.sessionId.length > 0) {
-      return {
-        kind: 'session',
-        hostId: item.hostId,
-        sessionId: item.sessionId,
-        entryId: item.request?.entryId,
-      };
-    }
-    return { kind: 'overview' };
   }
 
   private async createWantAgent(
@@ -1563,8 +1673,9 @@ class NotificationController implements SubscriptionDelivery {
 
   private readStoredText(key: string): string | undefined {
     try {
-      const val = this.prefsStore?.getSync(key, '');
-      return typeof val === 'string' ? val : undefined;
+      if (!this.prefsStore) return undefined;
+      const val = this.prefsStore.getSync(key, '');
+      return typeof val === 'string' ? val : '';
     } catch {
       return undefined;
     }
@@ -1604,7 +1715,11 @@ class NotificationController implements SubscriptionDelivery {
   }
 
   private writePref(key: string, value: boolean | string): void {
-    if (key !== KEY_REMOVED_EXPIRY) this.flushSubscriptionRemovals();
+    if (typeof value === 'string' && (key === KEY_EXPIRY || key === KEY_SHOWN_EXPIRY || key === KEY_REMOVED_EXPIRY)) {
+      void this.saveExpiryState(key, value);
+      return;
+    }
+    this.flushSubscriptionRemovals();
     if (this.savingApproval) {
       this.deferredPrefs.set(key, value);
       return;

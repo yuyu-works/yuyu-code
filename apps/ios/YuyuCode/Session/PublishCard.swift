@@ -503,8 +503,7 @@ private struct PublishListing: View {
   }
 }
 
-/// The agents an install works with: a plugin's harness, the agents that do a workflow's steps,
-/// else every agent Kettu runs.
+/// The agents an install works with: a plugin's harness, else every agent Kettu runs.
 private struct WorksWith: View {
   let item: MarketPublishEntry.Item
 
@@ -516,13 +515,11 @@ private struct WorksWith: View {
   }
 
   private var marks: [String] {
-    if item.kind == "workflow" { return ["claude-code", "codex"] }
     if item.kind == "plugin", let harness = item.harness { return [harness] }
     return ["claude-code", "codex", "opencode", "pi"]
   }
 
   private var words: String {
-    if item.kind == "workflow" { return String(localized: "Claude Code and Codex") }
     if item.kind == "plugin", let harness = item.harness { return harness == "codex" ? "Codex" : "Claude Code" }
     return String(localized: "Every agent")
   }

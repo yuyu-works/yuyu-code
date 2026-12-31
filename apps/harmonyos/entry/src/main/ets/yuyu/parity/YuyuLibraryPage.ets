@@ -1,6 +1,6 @@
 import { image } from '@kit.ImageKit';
 import { formatTerminalNameList, marketplaceAttentionReason, workflowStepAt } from '@yuyu/kit';
-import type { ArtifactSummary, MarketplaceInstalledItem, TaskViewSummary } from '@yuyu/kit';
+import type { ArtifactSummary, MarketplaceInstalledItem, Routine, TaskViewSummary } from '@yuyu/kit';
 import { cachedArtifactPreview } from '../../components/ArtifactPreview';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
@@ -19,7 +19,12 @@ import { providersThemesStrings } from '../../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { usageFilterStrings } from '../../theme/UsageFilterStrings';
-import { blockedReasonText, formatRelativeTimestamp } from '../../theme/WorkflowStrings';
+import { formatRelativeTimestamp } from '../../theme/WorkflowStrings';
+import {
+  taskBlockedReasonText,
+  taskPausedLibraryLine,
+  taskStuckReasonText,
+} from '../YuyuTaskStopText';
 import { partsWords } from '../YuyuParityText';
 import { currentRetryStep, libraryModel } from './YuyuLibraryModel';
 import type { LibraryArea, LibraryDisplay, LibraryGroup, LibraryInstalledGroup, LibraryItem, LibraryNotice,
@@ -51,6 +56,8 @@ export struct YuyuLibraryPage {
   onRetry: (hostId?: string, area?: LibraryArea) => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
   onOpenArtifacts: (destination: ArtifactDestination, hostId?: string, project?: string) => void = () => {};
+  onOpenRoutines: () => void = () => {};
+  onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onOpenTasks: () => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onTaskActions: (hostId: string, taskId: string) => void = () => {};
@@ -201,8 +208,21 @@ export struct YuyuLibraryPage {
       const number = Math.max(0, line.task.steps.findIndex(s => s.id === stop?.stepId)) + 1;
       return w.limit.replace('{at}', String(number)).split('{agent}').join(agent);
     }
-    if (reason) return blockedReasonText(reason, this.strings.language);
+    if (reason) {
+      return taskBlockedReasonText(
+        reason,
+        this.strings.language,
+        (id: string): string => this.store.agentDisplayName(line.task.hostId, id),
+        false,
+        this.now,
+      );
+    }
+    const stepName = line.step || stop?.stepId || line.workflow;
+    if (stop?.kind === 'circuit_breaker') return taskPausedLibraryLine(stepName, this.strings.language);
     if (stop?.kind === 'end_merge') return project.branchDidntMerge;
+    if (stop?.stuckReason === 'paths_outside') {
+      return taskStuckReasonText('paths_outside', stepName, this.strings.language, project.stepStuck);
+    }
     let title = project.stepStuck;
     switch (stop?.stuckReason) {
       case 'start_failed': title = project.stepCantStart; break;
@@ -213,7 +233,7 @@ export struct YuyuLibraryPage {
       case 'session_gone': title = w.gone; break;
       case 'merge_failed': title = w.mergeFailed; break;
     }
-    return title.split('{step}').join(line.step || stop?.stepId || line.workflow);
+    return title.split('{step}').join(stepName);
   }
 
   private taskNote(line: LibraryTask): string {
@@ -502,6 +522,37 @@ export struct YuyuLibraryPage {
     }.width('100%');
   }
 
+  private routines(): Routine[] {
+    const scope = this.page.scope;
+    return (this.store.routines ?? []).filter((r: Routine): boolean =>
+      this.store.hosts.some(h => h.id === r.hostId) && (!scope.hostId || r.hostId === scope.hostId) &&
+      (scope.project === undefined || scope.project === r.projectPath))
+      .sort((a: Routine, b: Routine): number => b.updatedAt - a.updatedAt).slice(0, 3);
+  }
+
+  @Builder
+  private Routines() {
+    Column({ space: 6 }) {
+      Row() {
+        Text(this.strings.tabRoutines)
+          .fontSize(this.font(TypeSize.title)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
+        this.Link(marketplaceStrings(this.strings.language).seeAll, this.onOpenRoutines);
+      }.width('100%').constraintSize({ minHeight: BarSize.button });
+      ForEach(this.routines(), (r: Routine) => {
+        Row({ space: 10 }) {
+          YuyuIcon({ icon: 'routines', iconSize: HomeSize.mark, tint: this.palette.ink2 }).accessibilityLevel('no');
+          Column({ space: 2 }) {
+            Text(r.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
+            Text(this.store.hosts.find(h => h.id === r.hostId)?.name ?? '').fontSize(this.font(TypeSize.detail))
+              .fontColor(this.palette.ink2);
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+          YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 }).accessibilityLevel('no');
+        }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpenRoutine(r.hostId, r.id));
+      }, (r: Routine): string => JSON.stringify([r.hostId, r.id, r.name]));
+    }.width('100%').padding(14).borderRadius(DrawerSize.groupRadius).backgroundColor(this.palette.card);
+  }
+
   @Builder
   private Tasks() {
     Row() {
@@ -710,6 +761,7 @@ export struct YuyuLibraryPage {
         if (this.page.tasks.state !== 'hidden') {
           this.Tasks();
         }
+        this.Routines();
         if (this.canBrowse()) {
           this.Marketplace();
         }
@@ -724,11 +776,11 @@ export struct YuyuLibraryPage {
         Scroll() {
           Column({ space: 8 }) {
             ForEach([this.strings.language], (lang: string) => { this.Content(); }, (lang: string) => lang);
-          }.width('100%').padding({ bottom: 24 }).alignItems(HorizontalAlign.Start);
-        }.width('100%').layoutWeight(1).align(Alignment.Top);
+          }.width('100%').padding({ bottom: 24 + this.bottomInset }).alignItems(HorizontalAlign.Start);
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off);
       }
       .width('100%').height('100%').constraintSize({ maxWidth: this.allTasks ? 700 : 760 })
-      .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset, bottom: this.bottomInset })
+      .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset })
       .accessibilityLevel(this.menu ? 'no-hide-descendants' : 'auto');
       if (!this.allTasks) {
         PopMenu({ bottomInset: this.bottomInset, open: this.menu, anchor: this.anchor, entries: (): PopEntry[] => this.filters(),

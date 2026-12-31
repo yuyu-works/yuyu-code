@@ -107,6 +107,13 @@ export function nonNegInt(o: Fields, key: string): number {
   return value
 }
 
+export function optionalCardVersion(o: Fields): { version?: number } {
+  if (o.version === undefined) return {}
+  const version = nonNegInt(o, 'version')
+  if (!version) throw invalidParams('version must be positive')
+  return { version }
+}
+
 export function nullableNumber(o: Fields, key: string): number | null {
   const value = o[key]
   if (value === null || value === undefined) return null

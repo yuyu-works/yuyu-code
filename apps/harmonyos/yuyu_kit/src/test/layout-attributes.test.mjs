@@ -77,37 +77,37 @@ test('the title of a Bot\'s chat gives way to what stands beside it', () => {
   assert.deepEqual(row.set.find(([name]) => name === 'width'), ['width', "'100%'"]);
 });
 
-test('a short Overview starts at the top', () => {
-  const page = readFileSync(new URL('pages/OverviewPage.ets', ets), 'utf8');
-  // A Scroll centers what is shorter than itself unless told otherwise.
-  const lists = [...components(page, 'Scroll')].filter(({ inside }) => inside.includes('this.TierSectionHeader('));
+test('a short Inbox starts at the top', () => {
+  const page = readFileSync(new URL('yuyu/parity/YuyuNeedPage.ets', ets), 'utf8');
+  const lists = [...components(page, 'Scroll')].filter(({ inside }) => inside.includes('this.title()'));
   assert.equal(lists.length, 1);
   assert.deepEqual(lists[0].set.find(([name]) => name === 'align'), ['align', 'Alignment.Top']);
 });
 
+test('the Overview and Inbox segments share the width and can grow for large text', () => {
+  const page = readFileSync(new URL('yuyu/parity/YuyuOverviewShell.ets', ets), 'utf8');
+  assert.match(page, /this\.Segment\(false\)/);
+  assert.match(page, /this\.Segment\(true\)/);
+  assert.match(page, /private inboxLabel\(\): string \{\s*const title = this\.strings\.ovModeInbox;/);
+  assert.match(page, /return title \+ [^;]*words\.waiting : words\.unread/);
+  const labels = [...components(page, 'Text')].filter(({ args }) => args === 'inbox ? this.inboxLabel() : this.strings.navOverview');
+  assert.equal(labels.length, 1);
+  const settings = new Map(labels[0].set);
+  assert.equal(settings.get('layoutWeight'), '1');
+  assert.match(settings.get('constraintSize'), /minHeight:\s*BarSize\.button/);
+  assert.equal(settings.has('height'), false);
+  assert.equal(settings.has('maxLines'), false);
+  assert.equal(settings.get('accessibilitySelected'), 'this.inbox === inbox');
+});
 
-test('Overview top tabs shrink and ellipsize labels while keeping the badge whole and heights equal', () => {
-  const page = readFileSync(new URL('pages/OverviewPage.ets', ets), 'utf8');
-  const rows = [...components(page, 'Row')].filter(
-    ({ inside }) => inside.includes('Text(label)') && inside.includes('this.waitingCount()'),
-  );
-  assert.equal(rows.length, 1);
-  const segRow = rows[0];
-  assert.deepEqual(segRow.set.find(([name]) => name === 'layoutWeight'), ['layoutWeight', '1']);
-  assert.deepEqual(segRow.set.find(([name]) => name === 'height'), ['height', '32']);
-  const padding = segRow.set.find(([name]) => name === 'padding')?.[1] ?? '';
-  assert.match(padding, /\bleft:\s*\d+/);
-  assert.match(padding, /\bright:\s*\d+/);
-
-  const texts = [...components(segRow.inside, 'Text')];
-  assert.equal(texts.length, 2);
-  const [labelText, badgeText] = texts;
-  assert.deepEqual(labelText.set.find(([name]) => name === 'maxLines'), ['maxLines', '1']);
-  assert.match(labelText.set.find(([name]) => name === 'textOverflow')?.[1] ?? '', /TextOverflow\.Ellipsis/);
-  assert.deepEqual(labelText.set.find(([name]) => name === 'flexShrink'), ['flexShrink', '1']);
-
-  assert.deepEqual(badgeText.set.find(([name]) => name === 'maxLines'), ['maxLines', '1']);
-  assert.deepEqual(badgeText.set.find(([name]) => name === 'flexShrink'), ['flexShrink', '0']);
+test('the inbox source action can wrap beside the pager at large text sizes', () => {
+  const page = readFileSync(new URL('yuyu/parity/YuyuInboxDetailPage.ets', ets), 'utf8');
+  const label = [...components(page, 'Text')].find(({ args }) => args.includes('this.openSourceLabel('));
+  const settings = new Map(label.set);
+  assert.equal(settings.has('maxLines'), false);
+  assert.equal(settings.has('textOverflow'), false);
+  const header = [...components(page, 'Flex')].find(({ inside }) => inside.includes('this.SourceActions()'));
+  assert.match(header.args, /wrap:\s*FlexWrap.Wrap/);
 });
 
 test('sheets beside an active composer stop voice capture before opening', () => {
@@ -146,6 +146,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
     ...load('theme/HostAdminStrings.ets'),
     ...load('theme/ProvidersThemesStrings.ets'),
     ...load('theme/RelayComboStrings.ets'),
+    projectStrings: () => ({ customizeIcon: 'Customize icon' }),
   };
   const { HostViewPage } = load('pages/HostViewPage.ets', parts);
 

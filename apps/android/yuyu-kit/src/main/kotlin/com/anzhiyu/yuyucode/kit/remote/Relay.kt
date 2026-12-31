@@ -276,11 +276,15 @@ object Relay {
     }
 
     /** The node a `kr2.` token names, the only one that takes it; null when it is no such token. */
-    fun nodeOfToken(token: String): String? {
+    fun nodeOfToken(token: String): String? = nodeOfToken(token, ordinary = false)
+
+    internal fun nodeOfToken(token: String, ordinary: Boolean): String? {
         val parts = token.removePrefix("kr2.").split('.')
         if (!token.startsWith("kr2.") || parts.size != 2 || parts[1].isEmpty()) return null
         val payload = Base64Url.decode(parts[0]) ?: return null
-        return runCatching { jsonParser.parseToJsonElement(payload.toString(Charsets.UTF_8)) }.getOrNull().str("n")
+        val claims = runCatching { jsonParser.parseToJsonElement(payload.toString(Charsets.UTF_8)) }.getOrNull()
+        if (ordinary && claims is JsonObject && "rd" in claims) return null
+        return claims.str("n")
     }
 
     /**

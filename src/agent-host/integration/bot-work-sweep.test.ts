@@ -1029,6 +1029,52 @@ describe('work merged into another branch than the project sits on', () => {
     await kept(7)
   })
 
+  it('keeps unrelated inspections when cleaning a branch rewrites the repository config', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const first = await workSentHere(h, project)
+    const other = await workSentHere(h, project)
+    await commitWork(first.work)
+    await commitWork(other.work, { file: 'other.txt' })
+    git(first.work.folder, 'branch', '--set-upstream-to', 'origin/' + first.work.branch)
+    await h.sessions.reportRemoteBotDelivery(first.work.sessionId, reportOf(toMergeInto('dev')))
+    expect(await other.clean()).toEqual({ result: 'kept' })
+    project.mergeInto('dev', first.work.branch)
+    h.pass(15 * MINUTE)
+    expect(await first.clean()).toEqual({ result: 'removed' })
+    const inspect = vi.spyOn(h.worktrees, 'inspect')
+    expect(await other.clean()).toEqual({ result: 'kept' })
+    expect(await other.clean()).toEqual({ result: 'kept' })
+    expect(inspect).not.toHaveBeenCalled()
+    expect(other.fetched).toHaveLength(1)
+  })
+
+  it('reuses the inspection beside inactive children but never beside held or shared work', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    const trees = h.sessions.worktrees
+    const [owner] = trees.worktreeUsers(work.folder)
+    const child = { ...owner!, id: 'child', parentId: work.sessionId, origin: 'subagent' as const }
+    const archived = { ...owner!, id: 'archived', archivedAt: h.now() }
+    const users = vi.spyOn(trees, 'worktreeUsers').mockReturnValue([owner!, child, archived])
+    const inspect = vi.spyOn(h.worktrees, 'inspect')
+    const check = async (calls: number) => {
+      h.pass(15 * MINUTE)
+      expect(await clean()).toEqual({ result: 'kept' })
+      expect(inspect).toHaveBeenCalledTimes(calls)
+    }
+    await check(1)
+    await check(1)
+    child.lastTurn = { reason: 'limit', endedAt: h.now(), continuesAt: h.now() + HOUR }
+    await check(2)
+    await check(3)
+    users.mockReturnValue([owner!, { ...archived, archivedAt: undefined }])
+    await check(4)
+    await check(5)
+  })
+
   it('checks again on a new turn even when the checkout stays put', async () => {
     const project = await makeProject()
     const h = await startHost(project)

@@ -9,7 +9,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import com.anzhiyu.yuyucode.android.app.AgentInboxStore
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -154,22 +153,12 @@ internal suspend fun sendOverviewUndoHoldOff(
  * confirmation or error feedback through [onShowFeedback].
  */
 internal suspend fun undoOverviewInboxDecision(
-    agentInbox: AgentInboxStore,
-    host: HostModel,
-    itemId: String,
-    onShowFeedback: (String) -> Unit,
-): Result<AgentInboxItem> = undoOverviewInboxDecision(
-    reopen = { agentInbox.reopen(host, itemId) },
-    onShowFeedback = onShowFeedback,
-)
-
-internal suspend fun undoOverviewInboxDecision(
     reopen: suspend () -> Result<AgentInboxItem>,
     onShowFeedback: (String) -> Unit,
 ): Result<AgentInboxItem> {
     val result = reopen()
     result.onSuccess {
-        onShowFeedback(YuyuStrings.t("Reopened in Needs review"))
+        onShowFeedback(YuyuStrings.t("Reopened in inbox"))
     }.onFailure { err ->
         onShowFeedback(err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"))
     }
@@ -184,7 +173,7 @@ internal suspend fun undoOverviewInboxDecision(
 internal fun launchOverviewInboxDecision(
     launchAction: (suspend () -> Unit) -> Job,
     perform: suspend () -> Result<AgentInboxItem>,
-    reopen: suspend () -> Result<AgentInboxItem>,
+    reopen: suspend (AgentInboxItem) -> Result<AgentInboxItem>,
     successMessage: String,
     shouldAutoBack: Boolean,
     isStageStillActive: () -> Boolean,
@@ -199,7 +188,7 @@ internal fun launchOverviewInboxDecision(
     if (stillActive) {
         onSettled()
     }
-    res.onSuccess {
+    res.onSuccess { receipt ->
         if (stillActive) {
             onSuccessLocalCleanup()
             if (shouldAutoBack) {
@@ -208,7 +197,7 @@ internal fun launchOverviewInboxDecision(
         }
         onShowToast(successMessage, YuyuStrings.t("Undo")) {
             undoOverviewInboxDecision(
-                reopen = reopen,
+                reopen = { reopen(receipt) },
                 onShowFeedback = { msg -> onShowToast(msg, null, null) },
             )
         }

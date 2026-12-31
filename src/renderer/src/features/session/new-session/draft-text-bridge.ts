@@ -1,8 +1,31 @@
-import type { BoxText } from '../composer/use-prompt-box'
+// Whether New session's composer holds something to send, followed without re-rendering the page.
+
+import { useSyncExternalStore } from 'react'
+import { useDraftArtifactAttachments } from '@renderer/features/session/composer/artifact-attachments'
+import { useDraftBrowserAnnotations } from '@renderer/features/session/composer/browser-annotations'
+import {
+  hasMessage,
+  readDraft,
+  readDraftArtifacts,
+  readDraftAttachments,
+  readDraftBrowserAnnotations,
+} from '@renderer/features/session/composer/drafts'
+import type { BoxText } from '@renderer/features/session/composer/use-prompt-box'
+import { draftAttachments, selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
+
+function draftHoldsMessage(key: string): boolean {
+  const live = draftAttachments(key)
+  return hasMessage(
+    readDraft(key),
+    live.length > 0 ? live : readDraftAttachments(key),
+    readDraftArtifacts(key),
+    readDraftBrowserAnnotations(key),
+  )
+}
 
 /**
  * Bridges live `BoxText` updates from `DraftComposer` to sibling/child `holdsMessage` consumers
- * (`StartList`, `StarLine`) in the same synchronous commit without re-rendering `NewSessionView`.
+ * (`StartList`, `StarLine`, `StartGlow`) in the same synchronous commit without re-rendering `NewSessionView`.
  */
 export class DraftTextBridge {
   private draftKey: string | null = null
@@ -34,4 +57,16 @@ export class DraftTextBridge {
   private emit(): void {
     for (const listener of this.listeners) listener()
   }
+}
+
+export function useDraftHoldsMessage(bridge: DraftTextBridge, draftKey: string): boolean {
+  const attachments = useAttachmentsStore(selectDraft(draftKey))
+  const artifacts = useDraftArtifactAttachments(draftKey)
+  const browserAnnotations = useDraftBrowserAnnotations(draftKey)
+  const read = () => {
+    const live = bridge.liveText(draftKey)
+    if (live === null) return draftHoldsMessage(draftKey)
+    return hasMessage(live, attachments, artifacts, browserAnnotations)
+  }
+  return useSyncExternalStore(bridge.subscribe, read, read)
 }

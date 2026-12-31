@@ -1,5 +1,6 @@
 // The signed record can still show a member whose grant has ended. Ask for the active grants
 // before showing what a departure would do, and again before sending the confirmed request.
+import { sep } from 'node:path'
 import type {
   EmptyProjects,
   LeaveMembershipInput,
@@ -7,11 +8,15 @@ import type {
   TeamActionResult,
   TeamDetailSnapshot,
 } from '@shared/teams'
-import { isServerRefusal, mapHttpError } from './failures'
+import { instanceDataDir } from '../instances/storage'
+import { currentSync } from './sync-scope'
+import { isServerRefusal, mapHttpError, type TeamFailure } from './failures'
 import { TeamHttpClient } from './http'
+import { restoreProbe } from './update-required'
 import { parseUuidField } from './ipc-validate'
 import type { LocalTeam, TeamAccountContext, TeamManagerOptions } from './manager'
 import {
+  clearProjectDrafts,
   emptyTeamState,
   KeyringUnavailableError,
   readTeamSecrets,
@@ -99,8 +104,8 @@ async function checkProjects(
 }
 
 /** With no team left to report restore mode, an empty create request probes it without creating. */
-export async function isRestoring(http: TeamHttpClient): Promise<boolean | null> {
-  const res = await http.tryToWrite()
+export async function isRestoring(http: TeamHttpClient, teamId: string): Promise<boolean | null> {
+  const res = await restoreProbe.run(teamId, () => http.tryToWrite())
   if (res.ok || !res.fromServer) return null
   if (res.errorCode === 'restore_replay_mode') return true
   return res.status === 400 ? false : null
@@ -121,7 +126,8 @@ async function membership(
   if (!team) {
     if (projectId !== null) return 'unknown'
     const chain = await http.getTeamChain(teamId, 0)
-    if (chain.ok || !isServerRefusal(chain) || (await isRestoring(http)) !== false) return 'unknown'
+    if (chain.ok || !isServerRefusal(chain) || (await isRestoring(http, teamId)) !== false)
+      return 'unknown'
     return 'absent'
   }
   if (projectId === null) return 'present'
@@ -146,9 +152,12 @@ export class DepartureCleanup {
     account: TeamAccountContext,
     http: TeamHttpClient,
     input: LeaveMembershipInput,
+    beforeLeave: () => Promise<TeamFailure | undefined>,
   ): Promise<TeamActionResult<EmptyProjects>> {
     const checked = await checkLeave(http, input)
     if (!checked.ok || input.confirmedEmptyProjects === null) return checked
+    const blocked = await beforeLeave()
+    if (blocked) return blocked
     const { teamId, projectId, myAccountId } = input
     const path = [this.options.userDataPath, account.storageKey, account.accountId, teamId] as const
     const state = await this.readState(account, teamId)
@@ -174,6 +183,13 @@ export class DepartureCleanup {
       await writeTeamState(...path, state)
     }
     return left.ok ? { ok: false, code: 'service' } : mapHttpError(left)
+  }
+
+  forgetInstance(storageKey: string): void {
+    const prefix = instanceDataDir(this.options.userDataPath, storageKey) + sep
+    for (const dir of this.pending.keys()) {
+      if (dir.startsWith(prefix)) this.pending.delete(dir)
+    }
   }
 
   pendingFor(account: TeamAccountContext): string[] {
@@ -252,7 +268,7 @@ export class DepartureCleanup {
     if (projectId === undefined) return state
     const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
     const status = await membership(http, teamId, projectId)
-    if (status === 'unknown') return state
+    if (status === 'unknown' || !currentSync()) return state
     const path = [this.options.userDataPath, storageKey, accountId, teamId] as const
     const held = state.unconfirmedProjectLeaves
     if (status === 'absent') {
@@ -285,6 +301,7 @@ export class DepartureCleanup {
     let pending = this.pending.get(dir)
     if (!pending) {
       const state = await readTeamState(...path)
+      if (!currentSync()) throw new Error('The team account changed during sync')
       pending = this.pending.get(dir)
       if (!pending) {
         if (state.clearingProject === undefined) {
@@ -336,6 +353,7 @@ export class DepartureCleanup {
         dropProjectAccess(secrets, projectId)
         await writeTeamSecrets(...path, cipher, secrets)
       }
+      await clearProjectDrafts(...path, projectId)
       delete state.clearingProject
       await writeTeamState(...path, state)
       this.pending.delete(dir)
@@ -349,6 +367,7 @@ export class DepartureCleanup {
 
 function dropProjectAccess(secrets: StoredTeamSecrets, projectId: string): void {
   delete secrets.projectKeys[projectId]
+  delete secrets.projectBackfills?.[projectId]
   for (const [id, invite] of Object.entries(secrets.inviteSecrets)) {
     if (invite.projectId === projectId) delete secrets.inviteSecrets[id]
   }

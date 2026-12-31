@@ -11,6 +11,11 @@ struct RemoteDesktopVoice: View {
   @State private var voice = VoiceInputController()
   @State private var heard = ""
   @State private var confirming = false
+  @State private var previewOwner: PairingAccount?
+
+  private var ownsPreview: Bool {
+    previewOwner?.isCurrent == true && previewOwner === app.account.pairingAccount
+  }
 
   var body: some View {
     ZStack {
@@ -30,14 +35,14 @@ struct RemoteDesktopVoice: View {
             listen()
           },
           onConfirmSend: {
+            guard ownsPreview else { return abandon() }
             let text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, stream.canControl else { return }
             stream.sendLiteralText(text)
             close()
           },
           onFallbackToSystem: {
-            confirming = false
-            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+            listen(engine: .system)
           }
         )
         .frame(maxWidth: 480)
@@ -51,40 +56,58 @@ struct RemoteDesktopVoice: View {
     .onAppear {
       voice.onAutoFinish = { text in
         confirm(text)
-        isOpen = true
+        if confirming { isOpen = true }
       }
     }
     .onDisappear {
       voice.onAutoFinish = nil
-      voice.cancel()
+      if confirming && !ownsPreview { abandon() } else { voice.leavePage() }
     }
     .onChange(of: isOpen) { _, open in
-      if open, !confirming { listen() } else if !open { close() }
+      if open, !confirming { listen() } else if !open { abandon() }
     }
     .onChange(of: voice.phase) { _, phase in
       if phase == .idle, voice.pendingAppleServerConsent == nil, !confirming { isOpen = false }
     }
-    .onChange(of: voice.pendingAppleServerConsent) { old, next in
-      if old != nil, next == nil, voice.phase == .idle { isOpen = false }
+    .onChange(of: voice.pendingAppleServerConsent != nil) { _, pending in
+      if !pending, voice.phase == .idle { isOpen = false }
     }
+    .onChange(of: ObjectIdentifier(app.account)) { _, _ in abandon() }
+    .onChange(of: app.account.account?.profile.id) { _, _ in abandon() }
     .onChange(of: stream.canControl) { _, canControl in
-      if !canControl, scenePhase == .active { close() }
+      if !canControl, scenePhase == .active { abandon() }
     }
   }
 
-  private func listen() {
+  private func listen(engine: VoiceInputEngine? = nil) {
+    previewOwner = app.account.pairingAccount
     heard = ""
     confirming = false
-    voice.start(appLanguage: app.language, isSample: app.isSample)
+    voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample)
   }
 
   private func confirm(_ text: String) {
     heard = text
     confirming = true
+    if !ownsPreview { abandon() }
+  }
+
+  private func abandon() {
+    // A desktop preview has no local draft. Never forward it to another sign-in.
+    if app.teamInstancesEnabled && confirming && !ownsPreview && !heard.isEmpty {
+      VoiceInputController.reportInterruptedText(in: app)
+    }
+    voice.leavePage()
+    reset()
   }
 
   private func close() {
     voice.cancel()
+    reset()
+  }
+
+  private func reset() {
+    previewOwner = nil
     heard = ""
     confirming = false
     isOpen = false

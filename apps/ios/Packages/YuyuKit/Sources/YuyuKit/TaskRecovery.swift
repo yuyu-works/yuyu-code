@@ -16,9 +16,9 @@ extension TaskNeed {
     // A computer that says which limit paused the task has the request to extend it.
     case .paused(_, let limit?):
       return limit.kind == .rounds ? .extendRounds(5) : .extendMinutes(30)
-    // Check the desktop release paired with this client, not an upstream version.
+    // `tasks.extendSendBackLimit` shipped in desktop 0.2.14.
     case .stuck(_, _, let reason, _):
-      guard YuyuHostVersion.knownSince(hostVersion, YuyuHostVersion.SINCE_KETTU_0_1_109) else { return nil }
+      guard YuyuHostVersion.knownSince(hostVersion, "0.2.14") else { return nil }
       return reason == .sendBackLimit ? .allowSendBack : nil
     default:
       return nil

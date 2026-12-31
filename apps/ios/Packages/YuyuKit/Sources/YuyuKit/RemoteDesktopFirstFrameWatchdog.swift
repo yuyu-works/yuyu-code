@@ -31,6 +31,36 @@ public struct RemoteDesktopWatchdogClock: Sendable {
   }()
 }
 
+/// Host state and rendered frames can arrive before the legacy selection RPC returns.
+/// Only a picture unlocks input. A new selection invalidates any unfinished decodes.
+public struct RemoteDesktopDisplaySwitch: Sendable {
+  public private(set) var generation = 0
+  public private(set) var awaitingFrame = false
+  private var confirmed = false
+
+  public init() {}
+
+  public mutating func begin() {
+    generation &+= 1
+    awaitingFrame = true
+    confirmed = false
+  }
+
+  public func acceptsReply(_ token: Int) -> Bool {
+    token == generation && awaitingFrame && !confirmed
+  }
+
+  public func needsPicture(hasStreamPicture: Bool) -> Bool { awaitingFrame || !hasStreamPicture }
+
+  public mutating func hostConfirmed() { confirmed = true }
+  public mutating func rendered() { awaitingFrame = false }
+
+  public mutating func reset() {
+    generation &+= 1
+    awaitingFrame = false
+  }
+}
+
 /// Pure, clock-agnostic state machine for the Remote Desktop first-frame watchdog.
 ///
 /// Matches the cross-platform schedule (`1.5 s` and `4.0 s` on-time keyframe recovery nudges,

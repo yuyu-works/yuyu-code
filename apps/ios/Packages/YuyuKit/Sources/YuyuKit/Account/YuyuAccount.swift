@@ -41,6 +41,7 @@ public final class AccountStore: Sendable {
   private let store: any SecretStore
   private let voiceStore: (any SecretStore)?
   private let defaults: @Sendable () -> UserDefaults
+  fileprivate let relayUptime: RelayUptime.Read
   /// What owns the item of a company server, so that a renewal never brings back what was removed. Nil for the
   /// official service.
   let session: CompanySession?
@@ -73,8 +74,10 @@ public final class AccountStore: Sendable {
     voiceStore: (any SecretStore)? = nil,
     defaults: @escaping @Sendable () -> UserDefaults = { .standard },
     scope: InstanceStorageScope?,
-    session: CompanySession?
+    session: CompanySession?,
+    relayUptime: @escaping RelayUptime.Read = RelayUptime.read
   ) {
+    self.relayUptime = relayUptime
     self.store = store
     self.voiceStore = voiceStore
     self.defaults = defaults
@@ -114,6 +117,22 @@ public final class AccountStore: Sendable {
 
   func write(_ stored: Stored) throws {
     try store.write(try JSONEncoder().encode(stored), account: item)
+  }
+
+  fileprivate var relayVault: RelayCredentials.Vault {
+    .init(secrets: store, item: item + ".relay-v1", defaults: defaults)
+  }
+
+  fileprivate func owner(
+    _ record: Stored?, instance: ServerInstance, generation: UUID, policy: @escaping @Sendable () -> InstancePolicy
+  ) -> PairingAccount {
+    let id = record?.account.profile.id
+    guard instance.isOfficial, session == nil, let id, let refresh = record?.refreshToken,
+      !refresh.isEmpty, record?.origin == nil || record?.origin == instance.origin,
+      record?.instanceId == instance.instanceId
+    else { return PairingAccount(id, companyPolicy: instance.isPrivate ? policy : nil) }
+    let binding = RelayCredentials.Binding(instance: instance, account: id, refresh: refresh)
+    return PairingAccount(id, grants: rotation.grants(for: generation, store: self, binding: binding))
   }
 
   /// Removes this instance's sign-in from the Keychain.
@@ -210,22 +229,48 @@ public enum DaemonRenewal: Sendable {
 /// same account id must not revive an outstanding pairing.
 public final class PairingAccount: Sendable {
   let id: String?
+  private let companyPolicy: (@Sendable () -> InstancePolicy)?
+  private struct Observer: Sendable {
+    let cloudVoice: Bool
+    let notify: @Sendable () -> Void
+  }
+
   private struct State {
     var current = true
-    var ended: [UUID: @Sendable () -> Void] = [:]
+    var cloudVoiceEnded = false
+    var ended: [UUID: Observer] = [:]
   }
 
   private let state = Mutex(State())
 
-  fileprivate init(_ id: String?) { self.id = id }
+  let grants: RelayCredentials
+
+  public func clearRelayCredentials() { grants.clear() }
+
+  fileprivate init(
+    _ id: String?, companyPolicy: (@Sendable () -> InstancePolicy)? = nil,
+    grants: RelayCredentials = RelayCredentials()
+  ) {
+    self.id = id
+    // A personal sign-in or an account-free session keeps its own speech settings.
+    self.companyPolicy = id == nil ? nil : companyPolicy
+    self.grants = grants
+  }
 
   public var isCurrent: Bool { state.withLock { $0.current } }
 
+  public var allowsCloudVoice: Bool {
+    state.withLock { $0.current && !$0.cloudVoiceEnded } && companyPolicy?().allowsPublicLinks != false
+  }
+
   /// A sign-out starts before the network revoke completes. Stop account-bound activity then.
-  public func observeEnd(_ id: UUID, _ handler: @escaping @Sendable () -> Void) -> Bool {
-    state.withLock {
-      guard $0.current else { return false }
-      $0.ended[id] = handler
+  public func observeEnd(
+    _ id: UUID, cloudVoice: Bool = false, _ handler: @escaping @Sendable () -> Void
+  ) -> Bool {
+    if cloudVoice && companyPolicy?().allowsPublicLinks == false { return false }
+    return state.withLock {
+      guard $0.current, !cloudVoice || !$0.cloudVoiceEnded else { return false }
+      $0.ended[id] = Observer(cloudVoice: cloudVoice, notify: handler)
       return true
     }
   }
@@ -234,13 +279,20 @@ public final class PairingAccount: Sendable {
     state.withLock { $0.ended[id] = nil }
   }
 
-  fileprivate func invalidate() {
+  /// Leaving the personal service keeps its sign-in, but its speech streams must end at the switch.
+  public func endCloudVoice() {
+    invalidate(cloudVoiceOnly: true)
+  }
+
+  fileprivate func invalidate(cloudVoiceOnly: Bool = false) {
     let observers = state.withLock { state in
-      state.current = false
-      defer { state.ended.removeAll() }
-      return Array(state.ended.values)
+      if !cloudVoiceOnly { state.current = false }
+      state.cloudVoiceEnded = true
+      let ended = state.ended.filter { !cloudVoiceOnly || $0.value.cloudVoice }
+      for id in ended.keys { state.ended[id] = nil }
+      return Array(ended.values)
     }
-    for handler in observers { handler() }
+    for observer in observers { observer.notify() }
   }
 
   /// Serialize just the local write with sign-out. Never wait for a network reply here.
@@ -276,6 +328,8 @@ struct DaemonApproval: Sendable {
 /// service. The access token is kept only in memory. A company sign-in that its server renews is
 /// `CompanySession`'s, and this follows what becomes of it.
 public actor YuyuAccount {
+  public typealias DiscoveryHandler = @MainActor @Sendable (InstanceDiscovery) throws -> Void
+
   /// Opens the website's sign-in at a URL and returns the URL it hands back with the app's scheme;
   /// throws `SignInCancelled` when the user closed it.
   public typealias WebSignIn = @Sendable (URL) async throws -> URL
@@ -286,6 +340,12 @@ public actor YuyuAccount {
 
   private nonisolated let pairing: Mutex<PairingAccount>
   public nonisolated var pairingAccount: PairingAccount { pairing.withLock { $0 } }
+
+  /// The live sign-in, including changes not yet delivered to status subscribers.
+  public nonisolated var currentAccountId: String? {
+    let owner = pairingAccount
+    return owner.isCurrent ? owner.id : nil
+  }
 
   private let service: AccountService
   private let store: AccountStore
@@ -302,6 +362,7 @@ public actor YuyuAccount {
   /// Changes with each try to sign in and when one is given up, so what the browser hands back late is dropped.
   private var attempt = 0
   private let session: CompanySession?
+  private let removalsAtStart: Int
   /// The company sign-in this follows, while there is one that is renewed.
   private var renewing: UUID?
   /// The Keychain did not say at launch whether there is a sign-in, which is not the same as none.
@@ -317,7 +378,7 @@ public actor YuyuAccount {
   private var renewalWatchers: [UUID: AsyncStream<SignInRenewal>.Continuation] = [:]
   private var syncedMetadataGeneration: Int?
   private var metadataSyncUnsupportedGeneration: Int?
-  private var watchers: [UUID: AsyncStream<AccountStatus>.Continuation] = [:]
+  private var watchers: [(id: UUID, continuation: AsyncStream<AccountStatus>.Continuation)] = []
   private let now: @Sendable () -> Date
 
   /// The sign-in went while a request was out, as by Sign out.
@@ -349,10 +410,12 @@ public actor YuyuAccount {
     self.pause = pause
     self.log = log ?? { Logger.account.warning("\($0, privacy: .public)") }
     session = store.session
-    self.policy =
+    removalsAtStart = store.session?.removals ?? 0
+    let effectivePolicy: @Sendable () -> InstancePolicy =
       policy ?? {
         InstancePolicy.evaluate(instance: service.instance, appVersion: client.version ?? "1.0.0", at: now())
       }
+    self.policy = effectivePolicy
     self.language = language
     self.now = now
     do {
@@ -373,7 +436,8 @@ public actor YuyuAccount {
     }
     status = stored.map { .signedIn($0.account) } ?? .signedOut
     launchStatus = status
-    pairing = Mutex(PairingAccount(status.account?.profile.id))
+    pairing = Mutex(
+      store.owner(stored, instance: service.instance, generation: storedGeneration, policy: effectivePolicy))
     session?.observe(observer) { [weak self] in Task { await self?.follow() } }
   }
 
@@ -396,11 +460,11 @@ public actor YuyuAccount {
   }
 
   private func watch(_ id: UUID, _ continuation: AsyncStream<AccountStatus>.Continuation) {
-    watchers[id] = continuation
+    watchers.append((id, continuation))
     continuation.yield(status)
   }
 
-  private func unwatch(_ id: UUID) { watchers[id] = nil }
+  private func unwatch(_ id: UUID) { watchers.removeAll { $0.id == id } }
 
   /// A page of the website in the app's language, as `/account/` or `/account/devices/`.
   public nonisolated func page(_ path: String) -> URL { service.page(path, language: language()) }
@@ -413,7 +477,11 @@ public actor YuyuAccount {
   /// without a failure. A company sign-in that is renewed can be replaced while it is good, as just before its
   /// end; it goes on until the new one is there, and `status` stays as it is if that never comes. What the page
   /// hands back counts only when the server that the sign-in began at is the one that answered.
-  public func signIn(with web: WebSignIn) async -> AccountStatus {
+  public func signIn(
+    applyingDiscovery: (@MainActor @Sendable (InstanceDiscovery) throws -> Void)? = nil,
+    prepareDiscovery: (@MainActor @Sendable () -> DiscoveryHandler)? = nil,
+    with web: WebSignIn
+  ) async -> AccountStatus {
     if readStored() { return status }
     let replaces = renewing != nil
     if !replaces { guard case .signedOut = status else { return status } }
@@ -439,12 +507,17 @@ public actor YuyuAccount {
       do {
         // Asked each time, since it can change. No answer is not a no: a sign-in for some minutes would take the place
         // of one that goes on for days.
+        let install = await prepareDiscovery?() ?? applyingDiscovery
+        guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         let server = try await service.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP)
         guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         guard server.instanceId == service.instance.instanceId?.lowercased() else {
           throw AccountServiceError(
             code: "instance_mismatch", message: "Another server is at \(service.instance.origin) now.", status: 200)
         }
+        // Reconnecting saved computers can begin as soon as the sign-in is published.
+        try await install?(server)
+        guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         // Without a safe place for it there is no key, and the server gives access for a few minutes only.
         if server.renewsSignIns, session?.canKeep() == true { key = SessionKey() }
       } catch {
@@ -568,6 +641,7 @@ public actor YuyuAccount {
       return await endAtService { [session, service] in try await session?.giveBack(using: service) }
     }
     pairingAccount.invalidate()
+    pairingAccount.grants.clear(ending: true)
     if renewing != nil {
       // A renewal under way ends by itself what it still gets.
       forget(nil)
@@ -624,6 +698,8 @@ public actor YuyuAccount {
   /// Takes the sign-in off this device before anything else can happen, as when the app leaves its server for good.
   /// `signOut` then ends it at the service.
   public nonisolated func forgetCredentials() {
+    pairingAccount.invalidate()
+    if let session { return session.discard(removals: removalsAtStart) }
     do { try store.remove() } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
@@ -655,6 +731,11 @@ public actor YuyuAccount {
         reading = try await service.me(token, language: language())
       }
       guard checking == generation, var kept = stored else { return status }
+      if service.instance.isOfficial, kept.account.profile.id != reading.account.profile.id {
+        // A profile refresh cannot transfer this sign-in or its relay grants to another account.
+        forget(.invalid)
+        return status
+      }
       if kept.account != reading.account {
         kept.account = reading.account
         stored = kept
@@ -664,6 +745,8 @@ public actor YuyuAccount {
             try session?.update(reading.account, of: renewing)
           } else if service.instance.isOfficial {
             try store.rotation.updateProfile(reading.account, store: store, generation: storedGeneration)
+          } else if let session {
+            try session.update(kept, removals: removalsAtStart)
           } else {
             try store.write(kept)
           }
@@ -1079,9 +1162,9 @@ public actor YuyuAccount {
       kept.accessExpiresAt = nil
     }
     if let session {
-      renewing = try session.adopt(kept, renewable)
+      renewing = try session.adopt(kept, renewable, removals: removalsAtStart)
     } else {
-      storedGeneration = try store.rotation.replace { try store.write(kept) }
+      storedGeneration = try store.rotation.replace(store) { try store.write(kept) }
     }
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
@@ -1131,6 +1214,8 @@ public actor YuyuAccount {
         session?.discard(renewed)
       } else if service.instance.isOfficial {
         token = try store.rotation.remove(store, generation: storedGeneration) ?? token
+      } else if let session {
+        session.discard(removals: removalsAtStart)
       } else {
         try store.remove()
       }
@@ -1285,13 +1370,14 @@ public actor YuyuAccount {
     }
     if newGeneration || next != status {
       if newGeneration || next.account?.profile.id != status.account?.profile.id {
+        let owner = store.owner(stored, instance: service.instance, generation: storedGeneration, policy: policy)
         pairing.withLock { current in
           current.invalidate()
-          current = PairingAccount(next.account?.profile.id)
+          current = owner
         }
       }
       status = next
-      for watcher in watchers.values { watcher.yield(next) }
+      for watcher in watchers { watcher.continuation.yield(next) }
     }
     return status
   }
@@ -1344,6 +1430,7 @@ private final class AccountRefresh: Sendable {
 
   private struct State {
     var generation = UUID()
+    weak var grants: RelayCredentials?
     var flight: Task<TokenSet, any Error>?
     // Keep an unsaved replacement only in this process. After a restart the service
     // decides whether the saved token can still be exchanged.
@@ -1356,6 +1443,7 @@ private final class AccountRefresh: Sendable {
       updated.refreshToken = latest
       do {
         try store.write(updated)
+        grants?.rotate(to: latest)
         pending = nil
       } catch {
         pending = (saved, latest)
@@ -1367,9 +1455,31 @@ private final class AccountRefresh: Sendable {
   private let state = Mutex(State())
   var generation: UUID { state.withLock { $0.generation } }
 
-  func replace(_ write: () throws -> Void) throws -> UUID {
+  func grants(for generation: UUID, store: AccountStore, binding: RelayCredentials.Binding) -> RelayCredentials {
+    state.withLock { state in
+      guard state.generation == generation else { return RelayCredentials() }
+      if let grants = state.grants {
+        if grants.matches(binding) { return grants }
+        // Another reader may have rotated the sign-in between the launch read and this lock.
+        guard let latest = try? store.read(), let refresh = latest.refreshToken,
+          latest.account.profile.id == binding.account
+        else { return RelayCredentials() }
+        var current = binding
+        current.login = Data(SHA256.hash(data: Data(refresh.utf8)))
+        if grants.matches(current) { return grants }
+        guard current == binding else { return RelayCredentials() }
+        grants.clear(ending: true)
+      }
+      let grants = RelayCredentials(vault: store.relayVault, binding: binding, uptime: store.relayUptime)
+      state.grants = grants
+      return grants
+    }
+  }
+
+  func replace(_ store: AccountStore, _ write: () throws -> Void) throws -> UUID {
     try state.withLock { state in
       try write()
+      if let grants = state.grants { grants.clear(ending: true) } else { store.relayVault.remove() }
       state = State()
       return state.generation
     }
@@ -1394,6 +1504,11 @@ private final class AccountRefresh: Sendable {
     try state.withLock { state in
       guard generation == nil || generation == state.generation else { return nil }
       let token = state.pending?.latest ?? (try? store.read())?.refreshToken
+      if let grants = state.grants {
+        grants.clear(ending: true)
+      } else if store.session == nil {
+        store.relayVault.remove()
+      }
       try store.deleteItem()
       state = State()
       return token

@@ -39,15 +39,22 @@ export class WorkflowNote {
     this.changed = changed;
   }
 
-  text(): string { return this.drafts.load(this.id).text; }
+  private retired: boolean = false;
+
+  retire(): void {
+    this.retired = true;
+    this.asked++;
+  }
+
+  text(): string { return this.retired ? '' : this.drafts.load(this.id).text; }
 
   isSending(): boolean { return this.sending; }
 
   /** The send that may have arrived: its answer is on its way or never came. */
-  unanswered(): PendingSend | undefined { return this.drafts.load(this.id).pending; }
+  unanswered(): PendingSend | undefined { return this.retired ? undefined : this.drafts.load(this.id).pending; }
 
   write(text: string): void {
-    if (text === this.text()) return;
+    if (this.retired || text === this.text()) return;
     // With nothing left to send there is nothing to ask about either.
     this.drafts.change(this.id, text.trim().length > 0 ? { text } : { text, pending: undefined });
   }
@@ -70,11 +77,14 @@ export class WorkflowNote {
         this.finish(before);
         return before.scope;
       }
+      if (this.retired) return undefined;
       const scope = await find();
+      if (this.retired) return undefined;
       const send = nextSend(before, scope, message, '', this.newId);
       // On the disk before it goes, for an app that is closed before the answer comes.
       this.drafts.change(this.id, { pending: withSessionChanges(send, { unsure: true }) });
       await this.drafts.save(this.id);
+      if (this.retired) return undefined;
       try {
         await run(words, send.requestId);
       } catch (error) {
@@ -114,6 +124,7 @@ export class WorkflowNote {
 
   /** The computer has it, so it goes, unless something else is written by now. */
   private finish(send: PendingSend): void {
+    if (this.retired) return;
     const draft = this.drafts.load(this.id);
     if (draft.pending?.requestId !== send.requestId) return;
     this.drafts.change(this.id, boxIsUnedited(draft) ? { text: '', pending: undefined } : { pending: undefined });

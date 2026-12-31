@@ -2,16 +2,16 @@ import SwiftUI
 import YuyuKit
 
 /// The four tabs, on iPhone and at the foot of the list on iPad: Home, Library, Routines and
-/// Computers. You is pushed from the account's picture and Usage from the ring on Home's bar.
+/// Computers. You is pushed from the account's picture and Usage from the button on Home's bar.
 enum AppSection: Hashable, CaseIterable {
-  case home, library, routines, computers
+  case home, inbox, library, computers
 
-  /// 与 YuyuKit 纯逻辑导航规划器对应的 Tab 枚举。
+  /// Maps to YuyuKit's pure external navigation tab enum.
   var externalTab: ExternalNavTab {
     switch self {
     case .home: .home
+    case .inbox: .inbox
     case .library: .library
-    case .routines: .routines
     case .computers: .computers
     }
   }
@@ -19,8 +19,8 @@ enum AppSection: Hashable, CaseIterable {
   init(_ externalTab: ExternalNavTab) {
     switch externalTab {
     case .home: self = .home
+    case .inbox: self = .inbox
     case .library: self = .library
-    case .routines: self = .routines
     case .computers: self = .computers
     }
   }
@@ -59,6 +59,8 @@ enum AppRoute: Hashable {
   case overview
   /// Pushed reading & answering detail page for an Inbox item.
   case inboxDetail(InboxDetailRoute)
+  /// Pushed Overview detail page for a workflow task, session, or routine.
+  case overviewDetail(OverviewDetailRoute)
   case newSession(NewSessionTarget)
   /// A notice opens its own event even when another report sorts first.
   case phoneReport(noticeID: String?)
@@ -109,6 +111,8 @@ enum AppRoute: Hashable {
   case noProject(hostId: String)
   /// Every artifact, from the Library.
   case artifacts
+  /// Recently deleted artifacts, optionally narrowed to a host or project scope.
+  case recentlyDeletedArtifacts(hostId: String?, scope: ArtifactsView.Scope?)
   /// Every workflow task, from the Library.
   case workflowTasks
   case routines(hostId: String?)
@@ -119,7 +123,7 @@ enum AppRoute: Hashable {
   /// New routine, on a computer or with an example filled in.
   case newRoutine(hostId: String?, example: RoutineExample?)
   /// Usage of every computer, or of one and an agent's account on it.
-  case usage(hostId: String?, agent: String? = nil)
+  case usage(hostId: String?, agent: String? = nil, request: UsageRequest? = nil)
   /// One computer's Marketplace, or every computer's without one.
   case marketplace(hostId: String?, tab: MarketTab, link: MarketplaceLink? = nil)
   /// A plugin's single home page in a host's Marketplace.
@@ -178,8 +182,19 @@ enum AppRoute: Hashable {
     case .task(let ref): .task(hostId: ref.hostId, taskId: ref.taskId)
     case .bot(let ref): .bot(hostId: ref.hostId, botId: ref.botId)
     case .botChat(let route): .botChat(hostId: route.hostId, botId: route.botId, chatId: route.chatId)
+    case .routines(let hostId): .routines(hostId: hostId)
     case .routine(let hostId, let routineId): .routine(hostId: hostId, routineId: routineId)
     case .routineRun(let ref): .routineRun(hostId: ref.hostId, sessionId: ref.sessionId)
+    default: .other
+    }
+  }
+
+  /// Maps this route to YuyuKit's Artifact -> Session navigation planner route.
+  var artifactNavigationRoute: ArtifactNavigationRoute {
+    switch self {
+    case .session(let ref): .session(hostId: ref.hostId, sessionId: ref.sessionId)
+    case .bot(let ref): .bot(hostId: ref.hostId, botId: ref.botId)
+    case .botChat(let route): .botChat(hostId: route.hostId, botId: route.botId, chatId: route.chatId)
     default: .other
     }
   }
@@ -196,7 +211,7 @@ struct MainView: View {
 
   private var showCrashNotice: Bool {
     guard !app.isSample, !app.lock.locked, scenePhase == .active, app.toast == nil,
-      !app.requests.sheet, !app.pickingComputer, app.pairingRequests.front == nil,
+      !app.requestSheet, !app.overviewStore.reviewQueueSheet, !app.pickingComputer, app.pairingRequests.front == nil,
       app.pairing == nil, app.remoteDesktop == nil, app.teams.flow == nil, app.newSession == nil,
       !app.needsLocalNetworkNote, !app.pairingLinks.needsDeviceReview
     else { return false }
@@ -210,7 +225,8 @@ struct MainView: View {
 
   var body: some View {
     @Bindable var app = app
-    @Bindable var requests = app.requests
+    @Bindable var overviewStore = app.overviewStore
+    let connectedHostIds = Set(app.hosts.filter { $0.state.isConnected }.map(\.id))
     Group {
       if let team = app.teams.shown {
         TeamMain(team: team)
@@ -247,13 +263,15 @@ struct MainView: View {
     .environment(bars)
     .popHost()
     .coversVoiceInput(
-      requests.sheet || app.pickingComputer || app.pinning != nil || app.pairingRequests.front != nil
+      app.requestSheet || overviewStore.reviewQueueSheet || app.pickingComputer || app.pinning != nil
+        || app.pairingRequests.front != nil
         || app.pairing != nil || app.teams.flow != nil || app.remoteDesktop != nil
         || app.pairingLinks.needsDeviceReview
         || app.hosts.contains { $0.actionError != nil }
     )
-    .drawer(isPresented: $requests.sheet) { NeedDrawer() }
+    .drawer(isPresented: $app.requestSheet) { NeedDrawer() }
     .drawer(isPresented: $app.pickingComputer) { ComputerDrawer() }
+    .drawer(isPresented: $overviewStore.reviewQueueSheet) { OverviewWaitingReviewDrawer() }
     .drawer(item: $app.pinning) { PinPlaceDrawer(target: $0) }
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
@@ -281,6 +299,33 @@ struct MainView: View {
       }
     }
     .onChange(of: sharedKey, initial: true) { openShared() }
+    .onChange(of: connectedHostIds) { oldIds, newIds in
+      let dropped = oldIds.subtracting(newIds)
+      for hostId in dropped {
+        app.overviewStore.handleHostDisconnected(hostId: hostId)
+      }
+    }
+    .alert(
+      "Could not send",
+      isPresented: Binding(
+        get: { app.isActiveNavigationWindow && !app.overviewStore.sendFailureAlert.isEmpty },
+        set: { if !$0 { app.overviewStore.clearSendFailureAlert() } }
+      )
+    ) {
+      Button("OK", role: .cancel) {
+        app.overviewStore.clearSendFailureAlert()
+      }
+    } message: {
+      let lines = app.overviewStore.sendFailureAlert.map { failure in
+        let reason = failure.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return reason.isEmpty
+          ? "\(failure.title) (\(failure.actionLabel))"
+          : "\(failure.title) (\(failure.actionLabel)): \(reason)"
+      }.joined(separator: "\n")
+      Text(
+        "These items were returned to Needs you:\n\(lines)"
+      )
+    }
     .alert(
       "Something went wrong",
       isPresented: Binding(
@@ -474,8 +519,11 @@ struct RouteView: View {
         TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId, toReview: toReview)
       }
     case .search: SearchView()
-    case .overview: NeedPage()
+    case .overview:
+      OverviewTabRootView()
+        .safeAreaInset(edge: .bottom) { OverviewBottomAccessoryButton().padding(.horizontal, 16) }
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
+    case .overviewDetail(let route): OverviewDetailPage(route: route)
     case .newSession(let target): NewSessionView(target: target).progressViewStyle(.dots)
     case .phoneReport(let noticeID):
       PhoneReportPage(noticeID: noticeID, notes: app.account.reportNotes)
@@ -528,6 +576,8 @@ struct RouteView: View {
     case .noProject(let hostId):
       if let host = app.host(hostId) { NoProjectPage(host: host) }
     case .artifacts: ArtifactsView()
+    case .recentlyDeletedArtifacts(let hostId, let scope):
+      RecentlyDeletedView(hostId: hostId, scope: scope)
     case .workflowTasks: WorkflowTasksPage()
     case .routines(let hostId):
       if RoutineCards.isOn { RoutineCardList(hostId: hostId) } else { RoutinesView(hostId: hostId) }
@@ -542,7 +592,8 @@ struct RouteView: View {
           RoutinePage(host: host, routineId: routineId)
         }
       }
-    case .usage(let hostId, let agent): UsageView(hostId: hostId, agent: agent)
+    case .usage(let hostId, let agent, let request):
+      UsageView(hostId: hostId, agent: agent, initial: request?.part).id(request?.id)
     case .marketplace(let hostId, let tab, let link): MarketplaceView(hostId: hostId, tab: tab, link: link)
     case .plugin(let hostId, let pluginId):
       if let host = app.host(hostId) { PluginRouteView(host: host, pluginId: pluginId) }

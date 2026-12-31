@@ -13,7 +13,7 @@ import {
 import { codexProviderLevels, hasListedLevels } from '@shared/codex-modes'
 import { hasOwnLevels } from '@shared/provider-start-levels'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
-import { supportedRememberedEffort } from '@shared/effort'
+import { effortRank, supportedRememberedEffort } from '@shared/effort'
 import { template } from '@shared/message-templates'
 import type { ProviderModel } from '@shared/providers'
 import type { ConfigOption, SessionProviderView, SessionView, ThreadEntry } from '@shared/thread'
@@ -254,12 +254,18 @@ export class ProviderEfforts {
           v
         const from = nameOf(currentValue)
         const restore = { from: nameOf(wanted) }
+        const fromRank = effortRank(currentValue)
+        const toRank = effortRank(nextValue)
+        const strictlyLower = fromRank >= 0 && toRank >= 0 && toRank < fromRank
         loweredNotice = {
           kind: 'notice',
           severity: 'warning',
           ...(nextValue === null
             ? titled('notice.effortLowered.titleCleared', { from })
-            : titled('notice.effortLowered.title', { from, to: nameOf(nextValue) })),
+            : titled(
+                strictlyLower ? 'notice.effortLowered.title' : 'notice.effortLowered.titleChanged',
+                { from, to: nameOf(nextValue) },
+              )),
           description: t('notice.effortLowered.description', restore),
           descriptionTemplate: template('notice.effortLowered.description', restore),
         }

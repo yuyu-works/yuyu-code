@@ -270,6 +270,118 @@ public struct ChangedFile: Codable, Hashable, Sendable, Identifiable {
   public func acceptsDiff(from generation: UInt64, current: UInt64, files: [ChangedFile]) -> Bool {
     generation == current && files.contains(self)
   }
+
+  /// Also distinguishes retries of the same file within one generation so a late response cannot
+  /// overwrite a newer read.
+  public func acceptsDiff(
+    from generation: UInt64,
+    current: UInt64,
+    attempt: UInt64,
+    currentAttempt: UInt64?,
+    files: [ChangedFile]
+  ) -> Bool {
+    attempt == currentAttempt && acceptsDiff(from: generation, current: current, files: files)
+  }
+}
+
+/// Coarse load state of a commit file list or single-file diff, used to decide whether opening
+/// or reconnecting should start a new read.
+public enum DiffLoadState: Equatable, Sendable {
+  case idle
+  case loading
+  case ready
+  case terminal
+  case failed
+
+  /// Whether opening or stepping back to a file should start reading its diff.
+  public var shouldLoadOnOpen: Bool {
+    switch self {
+    case .idle, .failed: true
+    case .loading, .ready, .terminal: false
+    }
+  }
+
+  /// Whether reconnecting to the host should retry a failed file read without reloading ready ones.
+  public func shouldRetryOnConnect(connected: Bool) -> Bool {
+    connected && self == .failed
+  }
+
+  /// Whether a commit-list task keyed by connection state should read now: initial idle read,
+  /// takeover of an in-flight read cancelled when connection state changes, or retry after failure
+  /// once connected.
+  public func shouldLoadCommit(connected: Bool) -> Bool {
+    switch self {
+    case .idle, .loading: true
+    case .failed: connected
+    case .ready, .terminal: false
+    }
+  }
+
+  /// Whether a commit-list response from `attempt` may still update state.
+  public static func acceptsCommit(attempt: UInt64, currentAttempt: UInt64, loaded: Bool) -> Bool {
+    attempt == currentAttempt && !loaded
+  }
+}
+
+/// Tracks one commit's file-list load across reconnects and manual retries, so a newer task can
+/// take over a cancelled in-flight read while late results or cancellations from earlier attempts
+/// are ignored.
+public struct CommitLoadTracker: Equatable, Sendable {
+  public private(set) var attempt: UInt64 = 0
+  public private(set) var loading = false
+  public private(set) var loaded = false
+  public private(set) var failure: String?
+
+  public init() {}
+
+  public var state: DiffLoadState {
+    if loaded { return .ready }
+    if loading { return .loading }
+    if failure != nil { return .failed }
+    return .idle
+  }
+
+  /// Marks the commit as already loaded (for example, when files are supplied directly).
+  public mutating func markLoaded() {
+    loading = false
+    loaded = true
+    failure = nil
+  }
+
+  /// Starts a commit load if allowed for the current state, returning the attempt token, or `nil`
+  /// when the load should be skipped.
+  public mutating func begin(connected: Bool, force: Bool = false) -> UInt64? {
+    guard !loaded else { return nil }
+    guard force || state.shouldLoadCommit(connected: connected) else { return nil }
+    attempt &+= 1
+    loading = true
+    failure = nil
+    return attempt
+  }
+
+  /// Records a successful commit load from `token`; returns false if superseded or already loaded.
+  @discardableResult
+  public mutating func finishSuccess(attempt token: UInt64) -> Bool {
+    guard DiffLoadState.acceptsCommit(attempt: token, currentAttempt: attempt, loaded: loaded) else {
+      return false
+    }
+    loading = false
+    loaded = true
+    failure = nil
+    return true
+  }
+
+  /// Records a failed or cancelled commit load from `token`. `words` is `nil` for cancellation.
+  /// Returns true if this attempt was still current.
+  @discardableResult
+  public mutating func finishFailure(attempt token: UInt64, words: String?) -> Bool {
+    guard DiffLoadState.acceptsCommit(attempt: token, currentAttempt: attempt, loaded: loaded) else {
+      return false
+    }
+    loading = false
+    if let words { failure = words }
+    return true
+  }
 }
 
 /// Identifies the visible diff even when a refresh keeps the same path.
@@ -375,9 +487,359 @@ extension GitStatus {
   /// A path the repository names, relative to the project instead; nil when it is outside it.
   public func projectRelative(_ path: String) -> String? {
     guard let root = repo?.root else { return nil }
-    if root == projectPath { return path }
-    let full = root + "/" + path
-    let prefix = projectPath + "/"
+    return Self.projectRelative(
+      path,
+      root: Self.normalizeFolderPath(root),
+      project: Self.normalizeFolderPath(projectPath)
+    )
+  }
+
+  static func normalizeFolderPath(_ raw: String) -> String {
+    var path = raw.replacingOccurrences(of: "\\", with: "/")
+    while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+    return path
+  }
+
+  static func projectRelative(_ path: String, root: String, project: String) -> String? {
+    if root == project { return path }
+    let full = root == "/" ? "/" + path : root + "/" + path
+    let prefix = project == "/" ? "/" : project + "/"
     return full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : nil
+  }
+}
+
+/// Repo-relative path and optional rename source path for inline file diff previews (`git.fileDiff`).
+public struct FilePreviewDiffTarget: Equatable, Sendable {
+  public let path: String
+  public let oldPath: String?
+
+  public init(path: String, oldPath: String?) {
+    self.path = path
+    self.oldPath = oldPath
+  }
+
+  public static func resolve(
+    projectRelativePath: String,
+    status: GitStatus?,
+    changes: [ChangedFile]
+  ) -> FilePreviewDiffTarget {
+    resolve(
+      projectRelativePath: projectRelativePath,
+      repoRoot: status?.repo?.root,
+      projectPath: status?.projectPath,
+      changes: changes
+    )
+  }
+
+  public static func resolve(
+    projectRelativePath: String,
+    repoRoot: String?,
+    projectPath: String?,
+    changes: [ChangedFile]
+  ) -> FilePreviewDiffTarget {
+    let normalized = String(projectRelativePath.drop(while: { $0 == "/" }))
+    let cleanRoot = repoRoot.map(GitStatus.normalizeFolderPath)
+    let cleanProject = projectPath.map(GitStatus.normalizeFolderPath)
+    let match = changes.first { file in
+      if let cleanRoot, let cleanProject {
+        return GitStatus.projectRelative(file.path, root: cleanRoot, project: cleanProject) == normalized
+      }
+      return file.path == normalized
+    }
+    if let match {
+      return FilePreviewDiffTarget(path: match.path, oldPath: match.oldPath)
+    }
+    if let cleanRoot, let cleanProject, cleanRoot != cleanProject {
+      let prefix = cleanRoot == "/" ? "/" : cleanRoot + "/"
+      if cleanProject.hasPrefix(prefix) {
+        let sub = String(cleanProject.dropFirst(prefix.count))
+        return FilePreviewDiffTarget(path: "\(sub)/\(normalized)", oldPath: nil)
+      }
+    }
+    return FilePreviewDiffTarget(path: normalized, oldPath: nil)
+  }
+
+  /// Returns `true` when an initial `git.fileDiff(path, oldPath: nil)` response lacks a previous
+  /// side (renamed file, missing repo-root path in a subdirectory project, or newly added file)
+  /// and warrants resolving the repo-relative path / rename `oldPath` via `git.status` + `git.changes`.
+  public static func needsFallback(for diff: FileDiff?) -> Bool {
+    guard let diff, !diff.binary else { return false }
+    if diff.oldText != nil { return false }
+    if diff.tooLarge {
+      if let patch = diff.patch, !patch.isEmpty { return false }
+      return diff.tooLargeReason != .diffTooLarge && diff.tooLargeReason != .longLines
+    }
+    return true
+  }
+
+  /// Loads an inline preview diff with a single `git.fileDiff` round-trip on the common path.
+  /// Uses `knownChange` directly when already supplied (e.g. from the Files tab); otherwise sends
+  /// `fileDiff(path, oldPath: nil)` first and queries `git.status` / `git.changes` only when the
+  /// initial response lacks an old side, retrying `fileDiff` only if the resolved target differs.
+  public static func loadDiff(
+    isolation: isolated (any Actor)? = #isolation,
+    projectRelativePath: String,
+    knownChange: ChangedFile? = nil,
+    fetchDiff: (FilePreviewDiffTarget) async -> FileDiff?,
+    fetchStatus: () async -> GitStatus?,
+    fetchChanges: () async -> [ChangedFile]
+  ) async -> FileDiff? {
+    guard !Task.isCancelled else { return nil }
+    if let knownChange {
+      let diff = await fetchDiff(FilePreviewDiffTarget(path: knownChange.path, oldPath: knownChange.oldPath))
+      return Task.isCancelled ? nil : diff
+    }
+    let initialTarget = FilePreviewDiffTarget(
+      path: String(projectRelativePath.drop(while: { $0 == "/" })),
+      oldPath: nil
+    )
+    let initial = await fetchDiff(initialTarget)
+    guard !Task.isCancelled else { return nil }
+    guard needsFallback(for: initial) else { return initial }
+    let status = await fetchStatus()
+    guard !Task.isCancelled else { return nil }
+    if status != nil && status?.repo == nil { return initial }
+    let changes = await fetchChanges()
+    guard !Task.isCancelled else { return nil }
+    let resolvedTarget = resolve(projectRelativePath: projectRelativePath, status: status, changes: changes)
+    guard resolvedTarget != initialTarget else { return initial }
+    let retried = await fetchDiff(resolvedTarget)
+    guard !Task.isCancelled else { return nil }
+    return retried ?? initial
+  }
+}
+
+/// Coordinates two-phase file preview rendering: body content (syntax highlighting and Markdown
+/// parsing) computes once and publishes immediately, then inline git diff markers load
+/// asynchronously and fill in `changes`. A monotonic generation token and active-task cancellation
+/// ensure target switches, back navigation, and overlapping reloads (such as a save followed
+/// immediately by an external update) never write stale results.
+@MainActor
+public final class FilePreviewRenderCoordinator {
+  public struct Token: Equatable, Sendable {
+    let generation: UInt64
+    public let path: String
+  }
+
+  private var generation: UInt64 = 0
+  private var activePath: String?
+  private var activeRenderTask: Task<Void, Never>?
+  private var activeDiffTask: Task<Void, Never>?
+  private var appliedDiffText: String?
+  private var pendingExternalReloadPath: String?
+
+  public init() {}
+
+  nonisolated deinit {}
+
+  /// Cancels in-flight rendering/diff work and invalidates all earlier tokens.
+  public func cancel() {
+    generation &+= 1
+    activePath = nil
+    activeRenderTask?.cancel()
+    activeRenderTask = nil
+    activeDiffTask?.cancel()
+    activeDiffTask = nil
+    pendingExternalReloadPath = nil
+  }
+
+  /// Resets state for opening or reloading a target path, clearing cached diff-text ownership.
+  /// Preserves a queued external reload for the same path (such as retrying after a failed load)
+  /// and clears it when switching paths.
+  public func reset(path: String?) {
+    let keepPending = path != nil && path == pendingExternalReloadPath
+    cancel()
+    activePath = path
+    appliedDiffText = nil
+    if keepPending {
+      pendingExternalReloadPath = path
+    }
+  }
+
+  /// Begins a new render generation for `path`, cancelling any previous render or diff task.
+  public func begin(path: String) -> Token {
+    generation &+= 1
+    activePath = path
+    activeRenderTask?.cancel()
+    activeRenderTask = nil
+    activeDiffTask?.cancel()
+    activeDiffTask = nil
+    if pendingExternalReloadPath != path {
+      pendingExternalReloadPath = nil
+    }
+    return Token(generation: generation, path: path)
+  }
+
+  public func isCurrent(_ token: Token) -> Bool {
+    token.generation == generation && activePath == token.path
+  }
+
+  /// Records a matching external update for `path`. Returns `true` when the preview can reload
+  /// immediately; otherwise coalesces a single follow-up reload for `path` to run once the active
+  /// load publishes its body.
+  public func recordExternalChange(for path: String, canReloadNow: Bool) -> Bool {
+    if canReloadNow {
+      if pendingExternalReloadPath == path {
+        pendingExternalReloadPath = nil
+      }
+      return true
+    }
+    pendingExternalReloadPath = path
+    return false
+  }
+
+  /// Consumes and clears any queued external reload for `path`.
+  public func consumePendingExternalReload(for path: String) -> Bool {
+    guard pendingExternalReloadPath == path else { return false }
+    pendingExternalReloadPath = nil
+    return true
+  }
+
+  /// Returns `true` when existing inline diff markers still belong to `text` and can be kept
+  /// while a silent reload refreshes the diff; otherwise clears ownership so stale markers are not
+  /// drawn on modified lines.
+  public func shouldKeepInlineDiff(for text: String) -> Bool {
+    if appliedDiffText == text { return true }
+    appliedDiffText = nil
+    return false
+  }
+
+  /// Runs a two-phase render: `renderBody` computes the body once off the main actor and
+  /// `applyBody` publishes it immediately, then drains any queued external reload before launching
+  /// `loadChanges` asynchronously in a cancellable task and calling `applyChanges` only if the
+  /// token is still current.
+  @discardableResult
+  public func render<Body: Sendable, Changes: Sendable>(
+    path: String,
+    text: String,
+    resetChanges: Bool = false,
+    renderBody: @escaping @Sendable () async -> Body,
+    applyBody: @MainActor (Body, _ keepExistingChanges: Bool) -> Void,
+    loadChanges: (@Sendable (Body) async -> Changes)?,
+    applyChanges: @escaping @MainActor (Body, Changes) -> Void,
+    canRunPendingExternalReload: (@MainActor () -> Bool)? = nil,
+    runPendingExternalReload: (@MainActor (Token) async -> Task<Void, Never>?)? = nil
+  ) async -> Task<Void, Never>? {
+    let token = begin(path: path)
+    if resetChanges {
+      appliedDiffText = nil
+    }
+    return await execute(
+      token: token,
+      text: text,
+      renderBody: renderBody,
+      applyBody: applyBody,
+      loadChanges: loadChanges,
+      applyChanges: applyChanges,
+      canRunPendingExternalReload: canRunPendingExternalReload,
+      runPendingExternalReload: runPendingExternalReload
+    )
+  }
+
+  /// Synchronously reserves a new generation token and runs a two-phase render in a managed task
+  /// (for non-async callers such as editor save callbacks).
+  @discardableResult
+  public func startRender<Body: Sendable, Changes: Sendable>(
+    path: String,
+    text: String,
+    resetChanges: Bool = false,
+    renderBody: @escaping @Sendable () async -> Body,
+    applyBody: @escaping @MainActor (Body, _ keepExistingChanges: Bool) -> Void,
+    loadChanges: (@Sendable (Body) async -> Changes)?,
+    applyChanges: @escaping @MainActor (Body, Changes) -> Void
+  ) -> Task<Void, Never> {
+    let token = begin(path: path)
+    if resetChanges {
+      appliedDiffText = nil
+    }
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      let diffTask = await self.execute(
+        token: token,
+        text: text,
+        renderBody: renderBody,
+        applyBody: applyBody,
+        loadChanges: loadChanges,
+        applyChanges: applyChanges
+      )
+      if let diffTask {
+        await withTaskCancellationHandler {
+          await diffTask.value
+        } onCancel: {
+          diffTask.cancel()
+        }
+      }
+    }
+    if isCurrent(token) {
+      activeRenderTask = task
+    } else {
+      task.cancel()
+    }
+    return task
+  }
+
+  private func execute<Body: Sendable, Changes: Sendable>(
+    token: Token,
+    text: String,
+    renderBody: @escaping @Sendable () async -> Body,
+    applyBody: @MainActor (Body, _ keepExistingChanges: Bool) -> Void,
+    loadChanges: (@Sendable (Body) async -> Changes)?,
+    applyChanges: @escaping @MainActor (Body, Changes) -> Void,
+    canRunPendingExternalReload: (@MainActor () -> Bool)? = nil,
+    runPendingExternalReload: (@MainActor (Token) async -> Task<Void, Never>?)? = nil
+  ) async -> Task<Void, Never>? {
+    let bodyTask = Task.detached(priority: .userInitiated) {
+      await renderBody()
+    }
+    let body = await withTaskCancellationHandler {
+      await bodyTask.value
+    } onCancel: {
+      bodyTask.cancel()
+    }
+    guard !Task.isCancelled, isCurrent(token) else { return nil }
+
+    let keepExistingChanges = shouldKeepInlineDiff(for: text)
+    applyBody(body, keepExistingChanges)
+    guard !Task.isCancelled, isCurrent(token) else { return nil }
+
+    if let runPendingExternalReload,
+      canRunPendingExternalReload?() ?? true,
+      consumePendingExternalReload(for: token.path)
+    {
+      let followUpDiffTask = await runPendingExternalReload(token)
+      guard !Task.isCancelled else {
+        followUpDiffTask?.cancel()
+        return nil
+      }
+      if !isCurrent(token) {
+        return followUpDiffTask
+      }
+    }
+
+    guard let loadChanges else {
+      appliedDiffText = text
+      return nil
+    }
+
+    let diffTask = Task { @MainActor [weak self] in
+      let computeTask = Task.detached(priority: .userInitiated) {
+        await loadChanges(body)
+      }
+      let changes = await withTaskCancellationHandler {
+        await computeTask.value
+      } onCancel: {
+        computeTask.cancel()
+      }
+      guard let self, !Task.isCancelled, self.isCurrent(token) else { return }
+      self.appliedDiffText = text
+      applyChanges(body, changes)
+    }
+    if isCurrent(token) {
+      activeDiffTask = diffTask
+    } else {
+      diffTask.cancel()
+      return nil
+    }
+    return diffTask
   }
 }

@@ -7,7 +7,7 @@ import { parseBotHostTargets } from '../main/ets/state/BotProtocol.ts';
 import { setImmediate } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { botCreationRefused } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 const palette = {
@@ -1651,4 +1651,151 @@ test('a late SSH list cannot confirm a grant after the draft changes', async () 
   assert.deepEqual(creates, []);
   assert.deepEqual(page.grants, [sshExec]);
   assert.equal(page.canCreate(), true);
+});
+
+
+test('#2433: Chinese-only Bot name derives valid bot handle, deduplicates -2/-3 on same host, and preserves manual handle', async () => {
+  const { NewBotPage } = loadNewBotPage();
+  const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+  const created = [];
+  const store = makeStore(
+    [
+      { id: 'host-a', name: 'Mac A', online: true },
+      { id: 'host-b', name: 'Mac B', online: true },
+    ],
+    {
+      'host-a': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-b': [{ id: 'claude-code', name: 'Claude Code' }],
+    },
+  );
+  store.bots = [];
+  store.createBot = async (hostId, draft) => {
+    assert.match(draft.handle, BOT_HANDLE_RE, `handle "${draft.handle}" must match host BOT_HANDLE_RE`);
+    created.push({ hostId, draft });
+    store.bots = store.bots.concat([{ id: `b-${created.length}`, hostId, name: draft.name, handle: draft.handle }]);
+    return { id: `b-${created.length}` };
+  };
+
+  // 1. First Chinese-only Bot "小助手" -> handle "bot" and creates successfully.
+  const first = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: null,
+    palette,
+    strings: { language: 'zh-CN' },
+  });
+  first.startBlank();
+  const [nameInput1] = all(first, 'TextInput');
+  nameInput1.onChange[0]('小助手');
+  assert.equal(first.handle, 'bot');
+  assert.equal(first.canCreate(), true);
+  await first.submitCreate();
+  assert.equal(created.length, 1);
+  assert.equal(created[0].draft.name, '小助手');
+  assert.equal(created[0].draft.handle, 'bot');
+
+  // 2. Second Bot with same Chinese name "小助手" on host-a -> auto-deduplicates to "bot-2".
+  const second = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: null,
+    palette,
+    strings: { language: 'zh-CN' },
+  });
+  second.startBlank();
+  all(second, 'TextInput')[0].onChange[0]('小助手');
+  assert.equal(second.handle, 'bot-2');
+  assert.equal(second.canCreate(), true);
+  await second.submitCreate();
+  assert.equal(created.length, 2);
+  assert.equal(created[1].draft.handle, 'bot-2');
+
+  // 3. Third Bot with same Chinese name "小助手" on host-a -> "bot-3", while host-b still gets "bot".
+  const third = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: null,
+    palette,
+    strings: { language: 'zh-CN' },
+  });
+  third.startBlank();
+  all(third, 'TextInput')[0].onChange[0]('小助手');
+  assert.equal(third.handle, 'bot-3');
+  third.selectHomeHost({ id: 'host-b', name: 'Mac B' });
+  assert.equal(third.handle, 'bot');
+
+  // 4. Manual handle is preserved as typed, and invalid leading dash/underscore handle blocks create.
+  const [, handleInput] = all(third, 'TextInput');
+  handleInput.onChange[0]('-bad-handle');
+  assert.equal(third.canCreate(), false);
+  handleInput.onChange[0]('my_helper');
+  assert.equal(third.handle, 'my_helper');
+  assert.equal(third.canCreate(), true);
+  await third.submitCreate();
+  assert.equal(created.length, 3);
+  assert.equal(created[2].hostId, 'host-b');
+  assert.equal(created[2].draft.handle, 'my_helper');
+});
+
+test('#2433: programmatic TextInput handle onChange echo does not lock handle as manually edited', () => {
+  const { NewBotPage } = loadNewBotPage();
+  const store = makeStore(
+    [
+      { id: 'host-a', name: 'Mac A', online: true },
+      { id: 'host-b', name: 'Mac B', online: true },
+    ],
+    {
+      'host-a': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-b': [{ id: 'claude-code', name: 'Claude Code' }],
+    },
+  );
+  store.bots = [{ id: 'existing-1', hostId: 'host-b', name: 'Reviewer', handle: 'reviewer' }];
+
+  const page = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: null,
+    palette,
+    strings: { language: 'zh-CN' },
+  });
+  page.startBlank();
+
+  // Type "reviewer" letter by letter; after every programmatic handle update,
+  // emulate HarmonyOS TextInput firing onChange with the updated handle text.
+  const target = 'reviewer';
+  for (let i = 1; i <= target.length; i++) {
+    const [nameInput] = all(page, 'TextInput');
+    const prevHandle = page.handle;
+    nameInput.onChange[0](target.slice(0, i));
+    assert.equal(page.handle, target.slice(0, i));
+    if (page.handle !== prevHandle) {
+      const [, handleInput] = all(page, 'TextInput');
+      handleInput.onChange[0](page.handle);
+    }
+  }
+  assert.equal(page.handle, 'reviewer');
+  assert.equal(page.handleEditedManually, false);
+
+  // Switching host and store refresh still auto-deduplicate after programmatic echoes.
+  page.selectHomeHost({ id: 'host-b', name: 'Mac B' });
+  assert.equal(page.handle, 'reviewer-2');
+  all(page, 'TextInput')[1].onChange[0](page.handle);
+  assert.equal(page.handleEditedManually, false);
+
+  store.bots = store.bots.concat([{ id: 'existing-2', hostId: 'host-b', name: 'Reviewer 2', handle: 'reviewer-2' }]);
+  page.onStoreChanged();
+  assert.equal(page.handle, 'reviewer-3');
+  all(page, 'TextInput')[1].onChange[0](page.handle);
+  assert.equal(page.handleEditedManually, false);
+
+  // Once the user actually edits the handle, later name changes leave it untouched.
+  all(page, 'TextInput')[1].onChange[0]('custom_reviewer');
+  all(page, 'TextInput')[1].onChange[0](page.handle);
+  assert.equal(page.handle, 'custom_reviewer');
+  assert.equal(page.handleEditedManually, true);
+
+  all(page, 'TextInput')[0].onChange[0]('Totally Different Name');
+  assert.equal(page.handle, 'custom_reviewer');
+  all(page, 'TextInput')[0].onChange[0]('小助手');
+  assert.equal(page.handle, 'custom_reviewer');
 });

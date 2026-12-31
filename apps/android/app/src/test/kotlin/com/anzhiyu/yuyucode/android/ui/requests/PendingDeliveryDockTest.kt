@@ -11,16 +11,20 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.app.waitingRequests
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_MS
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 
@@ -62,6 +66,27 @@ class PendingDeliveryDockTest {
             ),
         ),
     )
+
+    @Test
+    fun `an older card does not ask again during rework or after a chat report`() {
+        val card = delivery("one")
+        val entries = listOf(ThreadEntry.BotDelivery(card.entry))
+        val live = BotRequest(
+            id = card.entry.requestId,
+            botId = card.entry.botId,
+            status = BotRequestStatus.Delivered,
+            delivery = card.entry.delivery,
+        )
+        assertEquals(listOf(card), waitingRequests(entries, listOf(live)))
+        // yuyu: A live delivery can arrive before the work status reaches Delivered.
+        val running = live.copy(status = BotRequestStatus.Running)
+        assertEquals(listOf(card), waitingRequests(entries, listOf(running)))
+        assertTrue(waitingRequests(entries, listOf(running.copy(delivery = null))).isEmpty())
+        assertTrue(waitingRequests(entries, listOf(running.copy(delivery = card.entry.delivery.copy(triaging = true)))).isEmpty())
+        assertTrue(waitingRequests(entries, listOf(running.copy(delivery = card.entry.delivery.copy(passedAt = 1.0)))).isEmpty())
+        val quiet = live.copy(delivery = card.entry.delivery.copy(passedInChat = true))
+        assertTrue(waitingRequests(entries, listOf(quiet)).isEmpty())
+    }
 
     private fun permission(id: String): ThreadRequest.Permission {
         val perm = PendingPermission(

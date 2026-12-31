@@ -75,3 +75,30 @@ describe('resolveHarnessCapabilities for ZCode MCP', () => {
     })
   })
 })
+
+it('shows only the capabilities reported by the connected Profer build', () => {
+  const resources = (runtime?: Parameters<typeof resolveHarnessCapabilities>[1]) =>
+    Object.fromEntries(
+      resolveHarnessCapabilities('profer', runtime)
+        .filter(({ id }) => ['mcp', 'additionalDirectories', 'imageInput'].includes(id))
+        .map(({ id, status }) => [id, status]),
+    )
+  const old = {
+    mcp: 'unavailable',
+    additionalDirectories: 'unavailable',
+    imageInput: 'unavailable',
+  }
+  expect(resources()).toEqual(old)
+  expect(resources({ mcpHttp: false, prompt: { image: false } })).toEqual(old)
+  expect(
+    resources({ mcpHttp: true, additionalDirectories: true, prompt: { image: true } }),
+  ).toEqual({
+    mcp: 'supported',
+    additionalDirectories: 'supported',
+    imageInput: 'supported',
+  })
+  expect(resources({ additionalDirectories: true })).toEqual({
+    ...old,
+    additionalDirectories: 'supported',
+  })
+})

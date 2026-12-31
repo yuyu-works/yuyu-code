@@ -50,6 +50,9 @@ import {
   yuyuPluginNativeHeading,
   yuyuPluginNativeNote,
 } from '../yuyu/YuyuMarketText';
+import { HostSwitch } from '../components/HostSwitch';
+import { toastFailure } from '../components/ToastOverlay';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { BackArrow } from '../components/BackStep';
 
 function setDraftMap(src: Record<string, string>, key: string, val: string): Record<string, string> {
@@ -447,6 +450,20 @@ export struct MarketplacePluginPage {
     }
   }
 
+  private async writeSecret(pluginId: string, key: string, value: string | null): Promise<void> {
+    if (value === '') return;
+    try {
+      await this.store.setHostPluginSecret(this.hostId, pluginId, key, value);
+      if (value !== null && this.secretDrafts[key]?.trim() === value) {
+        this.secretDrafts = setDraftMap(this.secretDrafts, key, '');
+      }
+      this.store.showToast(hostAdminStrings(this.strings.language).done);
+    } catch (err) {
+      const reason = rpcFailureWords(err, this.strings.language);
+      this.store.showToast(value === null ? reason : reason.split(value).join('••••'), '', undefined, 'alert');
+    }
+  }
+
   @Builder
   private SettingControl(p: InstalledYuyuPlugin, setting: PluginSetting) {
     Column({ space: 6 }) {
@@ -466,14 +483,16 @@ export struct MarketplacePluginPage {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1);
 
-          Toggle({
-            type: ToggleType.Switch,
-            isOn: p.values[setting.key]?.boolValue ?? setting.defaultBool ?? false,
-          })
-            .selectedColor(this.palette.switchOn)
-            .onChange((isOn: boolean): void => {
-              void this.store.setHostPluginSetting(this.hostId, p.id, setting.key, isOn);
-            });
+          HostSwitch({
+            on: p.values[setting.key]?.boolValue ?? setting.defaultBool ?? false,
+            palette: this.palette,
+            language: this.strings.language,
+            current: (): boolean =>
+              this.currentPlugin()?.values[setting.key]?.boolValue ?? setting.defaultBool ?? false,
+            change: async (isOn: boolean): Promise<void> => {
+              await this.store.setHostPluginSetting(this.hostId, p.id, setting.key, isOn);
+            },
+          });
         }
         .width('100%');
       } else if (setting.type === 'select' && setting.options !== undefined) {
@@ -498,9 +517,9 @@ export struct MarketplacePluginPage {
                   ? this.palette.onFill : this.palette.ink2)
                 .backgroundColor((p.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
                   ? this.palette.control : this.palette.subtle)
-                .onClick((): void => {
-                  void this.store.setHostPluginSetting(this.hostId, p.id, setting.key, opt.value);
-                });
+                .onClick((): void => toastFailure(
+                  this.store.setHostPluginSetting(this.hostId, p.id, setting.key, opt.value),
+                  this.strings.language));
             }, (opt: PluginSettingOption): string => opt.value);
           }
         }
@@ -518,6 +537,13 @@ export struct MarketplacePluginPage {
             Text(hostAdminStrings(this.strings.language).pluginsSecretSet)
               .fontSize(scaledFont(11.5, this.textSizeIndex))
               .fontColor(this.palette.success);
+            Button(hostAdminStrings(this.strings.language).agentClearApiKey)
+              .height(34)
+              .padding({ left: 12, right: 12 })
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontColor(this.palette.danger)
+              .backgroundColor(this.palette.dangerTint)
+              .onClick((): void => { void this.writeSecret(p.id, setting.key, null); });
           }
         }
         .width('100%');
@@ -551,12 +577,7 @@ export struct MarketplacePluginPage {
             .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
-              const v = (this.secretDrafts[setting.key] ?? '').trim();
-              void this.store.setHostPluginSecret(this.hostId, p.id, setting.key, v.length > 0 ? v : null)
-                .then((): void => {
-                  this.secretDrafts = setDraftMap(this.secretDrafts, setting.key, '');
-                  this.store.showToast(hostAdminStrings(this.strings.language).done);
-                });
+              void this.writeSecret(p.id, setting.key, (this.secretDrafts[setting.key] ?? '').trim());
             });
         }
         .width('100%');
@@ -595,10 +616,9 @@ export struct MarketplacePluginPage {
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               const v = (this.textDrafts[setting.key] ?? p.values[setting.key]?.textValue ?? '').trim();
-              void this.store.setHostPluginSetting(this.hostId, p.id, setting.key, v)
-                .then((): void => {
-                  this.store.showToast(hostAdminStrings(this.strings.language).done);
-                });
+              toastFailure(this.store.setHostPluginSetting(this.hostId, p.id, setting.key, v).then((): void => {
+                this.store.showToast(hostAdminStrings(this.strings.language).done);
+              }), this.strings.language);
             });
         }
         .width('100%');

@@ -1,6 +1,7 @@
 // Full-page team invitation flow (Section 7 / Frame 4):
 // Paste link -> 3-step guide (Check server -> Sign in -> Review invite) -> Preview & Join/Decline.
 
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CheckmarkCircle02Icon, Tick02Icon, UserGroupIcon } from '@hugeicons/core-free-icons'
@@ -101,6 +102,7 @@ type InviteFlowState =
       kind: 'error'
       code: InviteActionErrorCode
       teamErrorCode?: TeamErrorCode
+      retryAfterMs?: number
       origin?: string
       instanceId?: string
       minimumClientVersion?: string | null
@@ -195,8 +197,6 @@ export default function InvitePage(props: InvitePageProps) {
 }
 
 function InviteFlow({ initialLink }: InvitePageProps) {
-  const { t, i18n } = useTeamText()
-  const { t: tw } = useTeamWorkspaceText()
   const { t: ts } = useTranslation('settings')
   const [link, setLink] = useState(initialLink ?? '')
   const [explicitServerId, setExplicitServerId] = useState<string>('')
@@ -213,6 +213,14 @@ function InviteFlow({ initialLink }: InvitePageProps) {
   const awaitingSignInIdRef = useRef<string | null>(null)
   // A code names no server, so it goes to the one the page shows and to no other.
   const codeServerId = explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID
+
+  const hosted =
+    !TEAM_INSTANCES ||
+    (preview?.instanceId ??
+      ('instanceId' in flow ? flow.instanceId : undefined) ??
+      codeServerId) === OFFICIAL_INSTANCE_ID
+  const { t, i18n } = useTeamText(hosted)
+  const { t: tw } = useTeamWorkspaceText(hosted)
 
   const leave = useCallback(() => {
     if (useViewStore.getState().history.back.length > 0) {
@@ -252,8 +260,20 @@ function InviteFlow({ initialLink }: InvitePageProps) {
         setFlow({ kind: 'error', code: 'invalid-link' })
         return
       }
+      if (!TEAM_INSTANCES) {
+        const signedIn = useAccountStore.getState().status
+        if (signedIn?.state !== 'signed-in') {
+          setFlow(OFFICIAL_SIGN_IN)
+          return
+        }
+        const official = URL.parse(signedIn.manageUrl)?.origin
+        if (web && official && web.origin !== official) {
+          setFlow({ kind: 'error', code: 'needs-server' })
+          return
+        }
+      }
       const teamsApi = window.kettu?.teams
-      const instancesApi = window.kettu?.instances
+      const instancesApi = window.kettu?.instances ?? window.kettu?.hostedInvites
       // Signing in and joining stay with this server, whatever becomes the current one meanwhile.
       if (isBare) setExplicitServerId(codeServerId)
       setFlow({ kind: 'loading' })
@@ -288,6 +308,10 @@ function InviteFlow({ initialLink }: InvitePageProps) {
             })
             return
           }
+          if (!TEAM_INSTANCES && !chainRes.ok && chainRes.code === 'needs_server') {
+            setFlow({ kind: 'error', code: native ? 'needs-server' : 'network' })
+            return
+          }
           // Only fall through to instancesApi.previewInvite for HTTPS server/sign-in onboarding.
           const needsOnboarding =
             web &&
@@ -310,13 +334,14 @@ function InviteFlow({ initialLink }: InvitePageProps) {
               kind: 'error',
               code: mapped.code,
               teamErrorCode: mapped.teamErrorCode,
+              retryAfterMs: chainRes.ok ? undefined : chainRes.retryAfterMs,
               origin: server?.origin,
               instanceId: server?.id,
             })
             return
           }
         }
-        if (!instancesApi || !web) {
+        if (!instancesApi?.previewInvite || (!web && !(native && isWeb && !TEAM_INSTANCES))) {
           setFlow({ kind: 'error', code: 'invalid-link' })
           return
         }
@@ -326,7 +351,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
           setFlow({ kind: 'preview', preview: result.preview, chainVerified: false })
           return
         }
-        if (result.code === 'needs-server' && result.origin) {
+        if (TEAM_INSTANCES && result.code === 'needs-server' && result.origin) {
           setFlow({ kind: 'needs-server', origin: result.origin })
           return
         }
@@ -355,11 +380,12 @@ function InviteFlow({ initialLink }: InvitePageProps) {
 
   useEffect(() => {
     // A code waits for the user to see which server it goes to.
+    if (!TEAM_INSTANCES && !officialStatus) return
     if (initialLink && !isBare4PartCode(initialLink) && !autoPreviewedRef.current) {
       autoPreviewedRef.current = true
       void loadPreview(initialLink)
     }
-  }, [initialLink, loadPreview])
+  }, [initialLink, loadPreview, officialStatus])
 
   // Auto-resume invite preview once sign-in finishes for the target server.
   const signInId = flow.kind === 'needs-sign-in' ? flow.instanceId : null
@@ -406,7 +432,8 @@ function InviteFlow({ initialLink }: InvitePageProps) {
   }
 
   const handleClaim = async (alarmId?: string) => {
-    if (flow.kind !== 'preview' || isWeb) return
+    if (flow.kind !== 'preview' || isWeb || submitting) return
+    const page = useViewStore.getState().main
     const teamsApi = window.kettu?.teams
     const instancesApi = window.kettu?.instances
     setSubmitting('claim')
@@ -416,13 +443,21 @@ function InviteFlow({ initialLink }: InvitePageProps) {
         const joined = await teamsApi.joinAndEnrollFromInvite(link.trim(), chosenInstance, alarmId)
         if (joined.ok && joined.data) {
           await syncAllTeams()
+          if (page !== useViewStore.getState().main) return
           await selectActiveTeam(joined.data.teamId)
-          openTeamDevices(joined.data.teamId)
+          if (page === useViewStore.getState().main) openTeamDevices(joined.data.teamId)
           return
         }
         if (!joined.ok && joined.code === 'scope_locked') {
-          applyTeamsSnapshot(await teamsApi.snapshot())
-          return
+          const current = await teamsApi.snapshot()
+          applyTeamsSnapshot(current)
+          // Only an alarm offers a confirmation on the preview itself.
+          const summary = current.byTeamId[flow.preview.teamId]?.summary
+          if (
+            summary?.instanceId === flow.preview.instanceId &&
+            summary.lockState.level === 'alarm'
+          )
+            return
         }
         // Never fall back to legacy claimInvite when chain verification or enrollment failed.
         const mapped = mapTeamErrorToInviteError(joined.ok ? 'service' : joined.code)
@@ -430,6 +465,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
           kind: 'error',
           code: mapped.code,
           teamErrorCode: mapped.teamErrorCode,
+          retryAfterMs: joined.ok ? undefined : joined.retryAfterMs,
           origin: flow.preview.origin,
           instanceId: flow.preview.instanceId,
         })
@@ -463,7 +499,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
 
   const handleDecline = async () => {
     if (flow.kind !== 'preview') return
-    const api = window.kettu?.instances
+    const api = window.kettu?.instances ?? window.kettu?.hostedInvites
     if (!api) return
     setSubmitting('decline')
     try {
@@ -622,7 +658,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
               {tw('teamWorkspace.inviteExtra.webJoinBlocked')}
             </span>
           ) : (
-            <div className="k-ov-dock__spacer" />
+            <div className="flex-1" />
           )}
           <span className="yy-team-dock-actions">
             <Button
@@ -671,6 +707,24 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     const server =
       snapshot?.instances.find((item) => item.id === err.instanceId)?.name ??
       (err.origin ? (URL.parse(err.origin)?.host ?? err.origin) : '')
+    if (!TEAM_INSTANCES && (err.code === 'needs-server' || err.code === 'certificate-changed')) {
+      return {
+        title: t('teamInstances.invite.unsupportedTitle'),
+        body: t('teamInstances.invite.unsupportedBody'),
+        primary: pasteAgain,
+      }
+    }
+    if (err.teamErrorCode === 'client_upgrade_required' || err.code === 'client_upgrade_required') {
+      return {
+        title: t('teamInstances.home.upgradeTitle'),
+        body: tw('teamWorkspace.errors.client_upgrade_required'),
+        primary: (
+          <Button size="md" onClick={() => openSettings('about')}>
+            {t('teamInstances.common.checkForUpdates')}
+          </Button>
+        ),
+      }
+    }
     if (err.teamErrorCode === 'anchor_mismatch') {
       return {
         title: tw('teamWorkspace.inviteExtra.errAnchorMismatchTitle'),
@@ -714,7 +768,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     if (err.teamErrorCode && err.code === 'service') {
       return {
         title: t('teamInstances.invite.errServiceTitle'),
-        body: formatTeamError(tw, err.teamErrorCode),
+        body: formatTeamError(tw, { code: err.teamErrorCode, retryAfterMs: err.retryAfterMs }),
         primary: (
           <Button size="md" onClick={() => void loadPreview()}>
             {t('teamInstances.common.retry')}
@@ -933,7 +987,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
               </Button>
             </div>
           </div>
-          {!isWeb && isBare4PartCode(link) && (
+          {TEAM_INSTANCES && !isWeb && isBare4PartCode(link) && (
             <TeamLine title={tw('teamWorkspace.inviteExtra.serverSelectLabel')}>
               {(snapshot?.instances.length ?? 0) > 0 ? (
                 <SettingSelect
@@ -1117,7 +1171,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
                 </span>
               </TeamLine>
             )}
-            {flow.preview.recovery !== null && (
+            {!hosted && flow.preview.recovery !== null && (
               <TeamLine
                 title={t('teamInstances.invite.recoveryLabel')}
                 note={

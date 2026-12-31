@@ -23,7 +23,7 @@ import {
   isTruncatedRawInput,
   permissionRiskOf,
   reconcileWaitingEntries,
-} from '@renderer/features/overview/inbox-model'
+} from '@renderer/features/inbox/requests-model'
 import {
   hasMarkedHidden,
   hasMarkedHiddenLines,
@@ -33,7 +33,7 @@ import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
   refreshSessionRequests,
   useInboxRequestsStore,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
 import {
   answeredBy,
   labelText,
@@ -162,6 +162,7 @@ function extractEntryApproval(
       sessionId: binding.sessionId,
       entryId: entry.id,
       requestId: entry.permission.requestId,
+      version: entry.permission.version,
       title,
       // A command's label is a verb and the command, whatever the agent calls it.
       ...swarmApprovalWords(entry, label.kind === 'command' ? (label.target ?? '') : title),
@@ -194,6 +195,7 @@ function extractEntryApproval(
       sessionId: binding.sessionId,
       entryId: entry.id,
       requestId: entry.permission.requestId,
+      version: entry.permission.version,
       title,
       ...swarmApprovalWords(entry, title),
       requestedAt,
@@ -451,7 +453,11 @@ export async function answerSwarmApproval(
     return
   }
   try {
-    await respondToPermission(approval.sessionId, approval.requestId, optionId)
+    await respondToPermission(
+      approval.sessionId,
+      { requestId: approval.requestId, version: approval.version },
+      optionId,
+    )
     refreshSessionRequests(approval.sessionId)
   } catch (caught: unknown) {
     if (answeredBy(caught) !== undefined) {

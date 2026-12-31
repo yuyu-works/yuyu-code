@@ -10,7 +10,9 @@ function threads(count: number): DatabaseSync {
   const db = new DatabaseSync(':memory:')
   db.exec(schemaAt(SCHEMA_VERSION))
   const thread = db.prepare("INSERT INTO threads VALUES (?, 'codex', '', '{}', 1, 1)")
-  const entry = db.prepare("INSERT INTO entries VALUES (?, 0, 0, 'u1', 'user', ?)")
+  const entry = db.prepare(
+    "INSERT INTO entries (session_id, pos, turn, entry_id, kind, json) VALUES (?, 0, 0, 'u1', 'user', ?)",
+  )
   for (let n = 0; n < count; n++) {
     thread.run(`s${n}`)
     entry.run(`s${n}`, JSON.stringify({ uri: `file:///data/attachments/sent/${hashOf(n)}.pdf` }))

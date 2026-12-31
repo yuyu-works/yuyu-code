@@ -383,8 +383,8 @@ test('SshExecCard pending_exec and pending_rollout branches never read raw this.
 });
 
 
-test('OverviewDetailPage reading and approval bodies use approvalPalette() rather than raw this.palette', () => {
-  const src = readEts('pages/OverviewDetailPage.ets');
+test('YuyuInboxDetailPage reading and approval bodies use approvalPalette() rather than raw this.palette', () => {
+  const src = readEts('yuyu/parity/YuyuInboxDetailPage.ets');
   const builders = [
     'private StageHeader(',
     'private LastAgentMessage(',
@@ -396,12 +396,12 @@ test('OverviewDetailPage reading and approval bodies use approvalPalette() rathe
   ];
   for (const sig of builders) {
     const idx = src.indexOf(sig);
-    assert.ok(idx >= 0, `expected ${sig} in OverviewDetailPage.ets`);
+    assert.ok(idx >= 0, `expected ${sig} in YuyuInboxDetailPage.ets`);
     const block = extractBraceBlock(src, idx);
     assert.doesNotMatch(
       block,
       /\bthis\.palette\b/,
-      `OverviewDetailPage ${sig} must use this.approvalPalette(), not raw this.palette`,
+      `YuyuInboxDetailPage ${sig} must use this.approvalPalette(), not raw this.palette`,
     );
     assert.match(block, /this\.approvalPalette\(\)/, `${sig} should reference approvalPalette()`);
   }

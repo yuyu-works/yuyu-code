@@ -11,7 +11,7 @@ import {
 } from '@yuyu/kit';
 import { CompanyServerHome } from '../components/CompanyServerHome';
 import {
-  TeamFullNote, TeamGroupTitle, TeamNote, TeamRow, TeamSideNote, TeamSkeletonRow,
+  TeamFullNote, TeamGroupTitle, TeamNote, TeamRow, TeamSideNote, TeamSkeletonRow, TeamUpdateNote,
 } from '../components/TeamParts';
 import { copyTeamPause, TeamPauseNote } from '../components/TeamPauseNote';
 import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from '../state/AccountState';
@@ -89,7 +89,7 @@ export struct TeamHomePage {
   }
 
   private words(): YuyuTeamCopy {
-    return yuyuTeamCopy(this.lang());
+    return yuyuTeamCopy(this.lang(), this.server().isHosted);
   }
 
   private serverWords(): YuyuInstanceCopy {
@@ -155,7 +155,7 @@ export struct TeamHomePage {
   /** Whether nothing is here yet, and what there is may come any moment. */
   private isLoading(): boolean {
     const team = this.team();
-    return team !== null && team.content === null && team.approval !== 'unknown' && !team.pauses.has('') &&
+    return team !== null && !team.updateRequired && team.content === null && team.approval !== 'unknown' && !team.pauses.has('') &&
       (team.connection === 'waiting' || team.connection === 'online');
   }
 
@@ -165,17 +165,17 @@ export struct TeamHomePage {
 
   private sentence(): string {
     const team = this.team();
-    return team === null ? '' : teamSentence(team, this.server(), this.now, this.lang());
+    return team === null || team.updateRequired ? '' : teamSentence(team, this.server(), this.now, this.lang());
   }
 
   private cards(): TeamCard[] {
     const team = this.team();
-    return team === null ? [] : teamCards(team, this.lang()).filter((card: TeamCard): boolean => card.kind !== 'approve');
+    return team === null ? [] : teamCards(team, this.lang(), this.server().isHosted).filter((card: TeamCard): boolean => card.kind !== 'approve');
   }
 
   private joinCards(): TeamJoinCard[] {
     const team = this.team();
-    if (team === null) return [];
+    if (team === null || team.updateRequired) return [];
     const card = teamJoinCard(team, this.me(), this.server(),
       team.isRestoring || team.pauses.has(''), this.now, this.lang());
     return card === null ? [] : [card];
@@ -188,7 +188,7 @@ export struct TeamHomePage {
 
   private projects(): TeamProjectRow[] {
     const team = this.team();
-    return team === null ? [] : teamProjectRows(team, this.me(), this.lang());
+    return team === null ? [] : teamProjectRows(team, this.me(), this.lang(), this.server().isHosted);
   }
 
   private lines(): TeamLine[] {
@@ -313,7 +313,7 @@ export struct TeamHomePage {
   /** Whether the server has no such team, and is not being restored, which may bring it back. */
   private isGoneFromServer(): boolean {
     const team = this.team();
-    return team !== null && !team.isRestoring && team.pauses.get('')?.reason === 'team_missing';
+    return team !== null && !team.updateRequired && !team.isRestoring && team.pauses.get('')?.reason === 'team_missing';
   }
 
   private cardIcon(card: TeamCard): string {
@@ -339,7 +339,15 @@ export struct TeamHomePage {
       }
       .padding({ left: 16, right: 16, top: 6 });
     }
-    if (this.team()?.departure?.projectId) {
+    if (this.team()?.updateRequired) {
+      ListItem() {
+        TeamUpdateNote({
+          language: this.lang(), palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+          onOpenUpdates: (): void => this.onOpenUpdates(),
+        });
+      }
+      .padding({ left: 16, right: 16, top: 12 });
+    } else if (this.team()?.departure?.projectId) {
       ListItem() {
         TeamNote({
           tone: 'warning',
@@ -355,7 +363,7 @@ export struct TeamHomePage {
       }
       .padding({ left: 16, right: 16, top: 12 });
     }
-    if (this.asksToSignIn()) {
+    if (!this.team()?.updateRequired && this.asksToSignIn()) {
       ListItem() {
         TeamNote({
           tone: 'warning',
@@ -370,7 +378,7 @@ export struct TeamHomePage {
       }
       .padding({ left: 16, right: 16, top: 12 });
     }
-    if (this.isUnreadable()) {
+    if (!this.team()?.updateRequired && this.isUnreadable()) {
       ListItem() {
         TeamNote({
           tone: 'warning',
@@ -389,6 +397,7 @@ export struct TeamHomePage {
     if (this.team()?.pauses.has('') === true) {
       ListItem() {
         TeamPauseNote({
+          hosted: this.server().isHosted,
           teamId: this.team()?.teamId ?? '',
           scope: '',
           palette: this.palette,
@@ -651,7 +660,7 @@ export struct TeamHomePage {
 
   build() {
     Column() {
-      if (this.team()?.departure?.projectId === null) {
+      if (this.team()?.departure?.projectId === null && !this.team()?.updateRequired) {
         TeamFullNote({
           icon: 'lock',
           title: teamLeaveAction(false, this.lang()),

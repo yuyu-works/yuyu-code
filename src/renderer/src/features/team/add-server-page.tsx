@@ -273,6 +273,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     if (!canTrust || !probe?.normalizedOrigin || !discovery) return
     const api = window.kettu?.instances
     if (!api) return
+    const page = useViewStore.getState().main
     setSaving(true)
     setSaveError(null)
     try {
@@ -286,10 +287,15 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
       if (!result.ok) {
         // A check holds for ten minutes. Do it again, so that trying again can work.
         if (result.code === 'not-probed') await runProbe(probe.normalizedOrigin, true)
-        setSaveError(t('teamInstances.addServer.errTrustFailed'))
+        setSaveError(
+          result.code === 'cleanup-pending'
+            ? t('teamInstances.info.cleanupPending')
+            : t('teamInstances.addServer.errTrustFailed'),
+        )
         return
       }
       applyInstancesSnapshot(result.snapshot)
+      if (page !== useViewStore.getState().main) return
       // Trusting a new certificate is all that a sign-in the app keeps going was waiting for.
       const needsSignIn = !isKeptSignIn(result.snapshot.accounts[result.instance.id])
       if (returnToInvite) {

@@ -15,6 +15,7 @@ const DIR_MODE = 0o700
 const SAFE_HOST_PATTERN_RE = /^[^\s\0\r\n#]+$/
 const SAFE_ALGO_RE = /^[A-Za-z0-9._@+-]{1,128}$/
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
+const BRACKETED_HOST_PORT_RE = /^\[([^\s\]]+)\]:(\d+)$/
 
 /** Kettu-owned OpenSSH known_hosts file inside app data (0600). */
 export function sshKnownHostsFile(dataPath: string): string {
@@ -44,6 +45,43 @@ export function formatKnownHostsHostPattern(
   const bareHost =
     cleanHost.startsWith('[') && cleanHost.endsWith(']') ? cleanHost.slice(1, -1) : cleanHost
   return port === 22 ? bareHost : `[${bareHost}]:${port}`
+}
+
+/**
+ * Returns OpenSSH's portless fallback host token (`hostname` without `[...]:port`) for non-22
+ * ports when `hostKeyAlias` is unset, or `undefined` when no fallback applies.
+ */
+export function fallbackKnownHostsHostPattern(
+  hostname: string,
+  port: number,
+  hostKeyAlias?: string,
+): string | undefined {
+  if (hostKeyAlias?.trim() || port === 0 || port === 22) return undefined
+  const cleanHost = hostname.trim().toLowerCase()
+  const bareHost =
+    cleanHost.startsWith('[') && cleanHost.endsWith(']') ? cleanHost.slice(1, -1) : cleanHost
+  return bareHost || undefined
+}
+
+function defaultFallbackHostPattern(hostPattern: string): string | undefined {
+  const match = BRACKETED_HOST_PORT_RE.exec(hostPattern.trim().toLowerCase())
+  if (!match) return undefined
+  const bareHost = match[1]!
+  const port = Number(match[2]!)
+  return port === 0 || port === 22 ? undefined : bareHost
+}
+
+function resolveFallbackHostPattern(
+  hostPattern: string,
+  fallbackHostPattern?: string | null,
+): string | undefined {
+  if (fallbackHostPattern === null) return undefined
+  const candidate =
+    fallbackHostPattern !== undefined
+      ? fallbackHostPattern.trim().toLowerCase()
+      : defaultFallbackHostPattern(hostPattern)
+  if (!candidate || candidate === hostPattern.trim().toLowerCase()) return undefined
+  return candidate
 }
 
 /** Shortens a path under `home` to `~/...` for display in UI hints. */
@@ -222,6 +260,8 @@ export interface KnownHostsSummary {
   userMatches: KnownHostEntry[]
   kettuMatches: KnownHostEntry[]
   revokedMatches: KnownHostEntry[]
+  /** Configured OpenSSH file locations for probe diagnostics only. A CA is never a trusted host key. */
+  caSources: string[]
 }
 
 /** Collects all known_hosts entries matching `hostPattern` across user, global, and Kettu files. */
@@ -234,6 +274,7 @@ export async function findKnownHostEntries(options: {
   const userMatches: KnownHostEntry[] = []
   const kettuMatches: KnownHostEntry[] = []
   const revokedMatches: KnownHostEntry[] = []
+  const caSources: string[] = []
   const seenFiles = new Set<string>()
 
   const scan = async (filePath: string, target: KnownHostEntry[]): Promise<void> => {
@@ -242,9 +283,10 @@ export async function findKnownHostEntries(options: {
     seenFiles.add(key)
     const entries = parseKnownHostsText(await readKnownHostsFile(filePath), filePath)
     for (const entry of entries) {
-      if (entry.marker === '@cert-authority') continue
       if (!matchKnownHostsPattern(entry.hostPatterns, options.hostPattern)) continue
-      if (entry.marker === '@revoked') {
+      if (entry.marker === '@cert-authority') {
+        if (target === userMatches) caSources.push(`${filePath}:${entry.lineNumber}`)
+      } else if (entry.marker === '@revoked') {
         revokedMatches.push(entry)
       } else {
         target.push(entry)
@@ -256,23 +298,15 @@ export async function findKnownHostEntries(options: {
   for (const file of options.globalFiles ?? []) await scan(file, userMatches)
   await scan(options.kettuFile, kettuMatches)
 
-  return { userMatches, kettuMatches, revokedMatches }
+  return { userMatches, kettuMatches, revokedMatches, caSources }
 }
 
-/**
- * Evaluates trust for `hostPattern` across user known_hosts files and Kettu's own file.
- * When `receivedKey` is given, verifies whether it matches, conflicts with, or is absent from
- * known_hosts. Without `receivedKey`, reports the primary existing trusted entry if any.
- */
-export async function evaluateKnownHostsTrust(options: {
-  hostPattern: string
-  userFiles: readonly string[]
-  globalFiles?: readonly string[]
-  kettuFile: string
-  receivedKey?: { algorithm: string; fingerprint: string; publicKeyBase64?: string }
-}): Promise<KnownHostsDecision> {
-  const { userMatches, kettuMatches, revokedMatches } = await findKnownHostEntries(options)
-  const received = options.receivedKey
+function evaluateKnownHostsSummary(
+  summary: KnownHostsSummary,
+  received?: { algorithm: string; fingerprint: string; publicKeyBase64?: string },
+  extraRevokedFingerprints?: ReadonlySet<string>,
+): KnownHostsDecision {
+  const { userMatches, kettuMatches, revokedMatches } = summary
 
   if (received) {
     const revoked = revokedMatches.find((e) => e.fingerprint === received.fingerprint)
@@ -317,13 +351,20 @@ export async function evaluateKnownHostsTrust(options: {
     return { status: 'unknown' }
   }
 
+  const revokedFps = new Set([
+    ...revokedMatches.map((e) => e.fingerprint),
+    ...(extraRevokedFingerprints ?? []),
+  ])
+  const validUser = userMatches.filter((e) => !revokedFps.has(e.fingerprint))
+  const validKettu = kettuMatches.filter((e) => !revokedFps.has(e.fingerprint))
+
   // No received key: report Kettu's override if it supersedes a conflicting user entry,
   // otherwise prefer user's known_hosts so UI displays ~/.ssh/known_hosts when user trusted it.
-  if (kettuMatches.length > 0 && userMatches.length > 0) {
-    const kettuFps = new Set(kettuMatches.map((e) => e.fingerprint))
-    const userSharesKey = userMatches.some((e) => kettuFps.has(e.fingerprint))
+  if (validKettu.length > 0 && validUser.length > 0) {
+    const kettuFps = new Set(validKettu.map((e) => e.fingerprint))
+    const userSharesKey = validUser.some((e) => kettuFps.has(e.fingerprint))
     if (!userSharesKey) {
-      const first = kettuMatches[0]!
+      const first = validKettu[0]!
       return {
         status: 'trusted',
         trustSource: 'kettu_known_hosts',
@@ -334,8 +375,8 @@ export async function evaluateKnownHostsTrust(options: {
       }
     }
   }
-  if (userMatches.length > 0) {
-    const first = userMatches[0]!
+  if (validUser.length > 0) {
+    const first = validUser[0]!
     return {
       status: 'trusted',
       trustSource: 'user_known_hosts',
@@ -345,8 +386,8 @@ export async function evaluateKnownHostsTrust(options: {
       publicKeyBase64: first.publicKeyBase64,
     }
   }
-  if (kettuMatches.length > 0) {
-    const first = kettuMatches[0]!
+  if (validKettu.length > 0) {
+    const first = validKettu[0]!
     return {
       status: 'trusted',
       trustSource: 'kettu_known_hosts',
@@ -357,6 +398,43 @@ export async function evaluateKnownHostsTrust(options: {
     }
   }
   return { status: 'unknown' }
+}
+
+/**
+ * Evaluates trust for `hostPattern` across user known_hosts files and Kettu's own file.
+ * When `receivedKey` is given, verifies whether it matches, conflicts with, or is absent from
+ * known_hosts. Without `receivedKey`, reports the primary existing trusted entry if any.
+ * Matches OpenSSH's non-22-port fallback: when `[hostname]:port` has no entry and fallback is not
+ * disabled (i.e. `HostKeyAlias` is unset), checks bare `hostname`.
+ */
+export async function evaluateKnownHostsTrust(options: {
+  hostPattern: string
+  fallbackHostPattern?: string | null
+  userFiles: readonly string[]
+  globalFiles?: readonly string[]
+  kettuFile: string
+  receivedKey?: { algorithm: string; fingerprint: string; publicKeyBase64?: string }
+}): Promise<KnownHostsDecision> {
+  const primary = await findKnownHostEntries(options)
+  const primaryDecision = evaluateKnownHostsSummary(primary, options.receivedKey)
+  if (primaryDecision.status !== 'unknown') return primaryDecision
+
+  const fallbackHost = resolveFallbackHostPattern(options.hostPattern, options.fallbackHostPattern)
+  if (!fallbackHost) return primaryDecision
+
+  const fallback = await findKnownHostEntries({ ...options, hostPattern: fallbackHost })
+  const primaryRevokedFps = new Set(primary.revokedMatches.map((e) => e.fingerprint))
+  const fallbackDecision = evaluateKnownHostsSummary(
+    fallback,
+    options.receivedKey,
+    primaryRevokedFps,
+  )
+  // Match OpenSSH check_host_key (ROQUIET): a mismatching bare-host key on a non-22 port does not
+  // flag the port as changed; only an exact match trusts it (and a matching @revoked still rejects).
+  if (options.receivedKey && fallbackDecision.status === 'changed') {
+    return { status: 'unknown' }
+  }
+  return fallbackDecision
 }
 
 /**
@@ -441,9 +519,11 @@ export async function buildEffectiveKnownHostsFiles(options: {
 }): Promise<{
   userKnownHostsFiles: string[]
   overriddenUserConflict: boolean
+  caSources?: string[]
   cleanup?: () => Promise<void>
 }> {
-  const { userMatches, kettuMatches } = await findKnownHostEntries(options)
+  const { userMatches, kettuMatches, revokedMatches, caSources } =
+    await findKnownHostEntries(options)
   const kettuFingerprints = new Set(kettuMatches.map((e) => e.fingerprint))
   const hasUserConflictWithKettu =
     kettuMatches.length > 0 && userMatches.some((u) => !kettuFingerprints.has(u.fingerprint))
@@ -452,6 +532,9 @@ export async function buildEffectiveKnownHostsFiles(options: {
     return {
       userKnownHostsFiles: [...options.userFiles, options.kettuFile],
       overriddenUserConflict: false,
+      ...(!userMatches.length && !kettuMatches.length && !revokedMatches.length && caSources.length
+        ? { caSources }
+        : {}),
     }
   }
 

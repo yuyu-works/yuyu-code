@@ -15,6 +15,7 @@ import type { ViewerTrace } from '../remote-desktop/ViewerTrace';
 import type { DataLaneOptions, DataLaneRoute } from '../remote-desktop/ClientDataLane';
 import type { DesktopControlLink, DesktopEvent } from '../remote-desktop/RemoteDesktopClient';
 import { CancelController } from '../transport/Transport';
+import { dialOwnRelay } from '../transport/OwnRelayAccess';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
@@ -45,6 +46,8 @@ export type HostSignal = 'connecting' | 'connected' | 'reconnecting' | 'offline'
 
 export interface HostLinkCallbacks {
   onState(signal: HostSignal, reason?: string): void;
+  /** The signal may stay unchanged across a failed dial and its automatic retries. */
+  onRoundMissed?(): void;
   onConnected(host: PairedHost, resumed: boolean, deviceId: string): void;
   onReceive(raw: string): void;
   /** An answer that comes in parts starts here, in line with the events around it; `onReceive` has it once it is whole. */
@@ -247,6 +250,7 @@ export class HostLink {
   private localDisconnect: HostConnection | null = null;
   private relaySince: number | undefined;
   private controlGeneration: number = 0;
+  private welcomedGeneration: number = 0;
   signal: HostSignal = 'connecting';
   private signalReason: string | undefined;
 
@@ -309,6 +313,10 @@ export class HostLink {
 
   get connectionGeneration(): number {
     return this.controlGeneration;
+  }
+
+  get welcomeGeneration(): number {
+    return this.welcomedGeneration;
   }
 
   get isOwnRelay(): boolean {
@@ -402,7 +410,7 @@ export class HostLink {
           return Promise.reject(new Error('Desktop relay unavailable'));
         }
         candidate = target;
-        return this.dialer.dialRelay(origin, id, null, undefined, pin, opts);
+        return dialOwnRelay(this.options.ownRelayAccess, this.dialer, origin, id, undefined, pin, opts);
       },
     };
     const options: DataLaneOptions = {
@@ -530,7 +538,7 @@ export class HostLink {
           return Promise.reject(new Error('Desktop relay unavailable'));
         }
         binding.owner = target;
-        return this.dialer.dialRelay(origin, id, null, undefined, pin, opts);
+        return dialOwnRelay(this.options.ownRelayAccess, this.dialer, origin, id, undefined, pin, opts);
       },
     };
     const options: DataLaneOptions = {
@@ -608,6 +616,7 @@ export class HostLink {
     const relay = host.relay;
     if (!relay || (!relay.own && !relay.owns)) return [];
     const owners = hostOwnRelays(relay, RELAY_URL).filter(ep =>
+      this.options.ownRelayAccess?.allows(ep.url) !== false &&
       (relay.own?.url === ep.url || relay.owns?.some(item => item.url === ep.url)) &&
       !this.options.rdAccess?.isSponsorOrigin(ep.url) && (this.options.getRelayPin?.(ep.url) ?? null) === null);
     const ranked = this.options.resolveRelayTargets?.(relay, {
@@ -910,14 +919,16 @@ export class HostLink {
     this.retry();
   }
 
-  /** Whether `link` goes through a sponsor node while the user has them turned off. */
+  /** Includes owner routes withdrawn by the company and sponsor nodes disabled by the user. */
   private isBarred(link: HostConnection): boolean {
+    if (!link.relayCurrent) return true;
     return link.origin !== undefined && !link.isOwnRelay && link.pathKey.startsWith('relay ') &&
       this.options.isRelayBarred?.(link.origin) === true;
   }
 
   /** The relays this device may take changed; `picked` when somebody chose one of them here. */
   relayChanged(picked: boolean = false): void {
+    this.options.ownRelayAccess?.refresh();
     this.trial?.abort();
     if (picked) this.asked = true;
     this.checkDesktopRelay();
@@ -1051,7 +1062,9 @@ export class HostLink {
     if (routePref.startsWith('prefer:own:')) {
       const targetOrigin = routePref.slice('prefer:own:'.length);
       const matched = owns.find((ep: OwnRelayEndpoint): boolean => ep.url === targetOrigin);
-      if (matched === undefined || this.times.isCoolingDown(`relay ${matched.url}`)) {
+      // A host may still advertise a withdrawn choice. It cannot displace an allowed standby.
+      if (matched === undefined || this.options.ownRelayAccess?.allows(matched.url) === false ||
+        this.times.isCoolingDown(`relay ${matched.url}`)) {
         return null;
       }
       return matched.url;
@@ -1127,7 +1140,7 @@ export class HostLink {
     const owns = hostOwnRelays(relay, RELAY_URL);
     for (let i = 0; i < owns.length; i++) {
       if (owns[i].url === origin) {
-        return true;
+        return this.options.ownRelayAccess?.allows(origin) !== false;
       }
     }
     if (isOwnRelay(relay, RELAY_URL) || this.options.isRelayBarred?.(origin) === true) {
@@ -1277,6 +1290,10 @@ export class HostLink {
       resume: this.resume, nextUploadStream: this.nextUploadStream, cellularOnly: this.cellularOnly,
       holdMessages: true, attemptTimeoutMs,
     }).then((next: PairedHost): void => {
+      if (!link.relayCurrent) {
+        link.disconnect(new Error('Relay is no longer allowed'));
+        return;
+      }
       if (this.connection === link) this.connected(link, next);
     }).catch((error: Error): void => link.disconnect(error));
   }
@@ -1435,6 +1452,7 @@ export class HostLink {
       this.resume = link.resumeCursor;
       if (read !== undefined) this.carryDesktop(link);
       this.controlGeneration++;
+      this.welcomedGeneration++;
       this.setSignal('connected');
       this.callbacks.onConnected(next, read !== undefined, link.deviceId);
       this.desktopListeners.forEach(listener => listener(false));
@@ -1559,7 +1577,7 @@ export class HostLink {
         detach = cut?.onCancel((): void => { candidate.disconnect(); resolve(false); });
       });
       const prepared = await Promise.race([open(candidate), stopped]);
-      if (prepared && !cut?.aborted && candidate.failure === null) {
+      if (prepared && !cut?.aborted && candidate.failure === null && candidate.relayCurrent) {
         if (!beside) this.times.sample(candidate.pathKey, candidate.roundTrip);
         return candidate;
       }
@@ -1952,7 +1970,8 @@ export class HostLink {
   /** Requests and the old receive cursor stay frozen until a welcome decides ownership. */
   private async move(from: HostConnection, target: HostConnection, promote: boolean): Promise<boolean> {
     const resume = from.resumeCursor;
-    if (this.connection !== from || this.moving || resume === undefined) {
+    if (this.connection !== from || this.moving || resume === undefined || !target.relayCurrent) {
+      if (target === this.standby) this.standby = null;
       this.candidates.delete(target);
       target.disconnect();
       return false;
@@ -1973,10 +1992,11 @@ export class HostLink {
       });
       if (generation !== this.pathGeneration || this.connection !== from) return false;
       if (target.failure !== null) throw target.failure;
+      if (!target.relayCurrent) throw new Error('Relay is no longer allowed');
       this.candidates.delete(target);
       this.moving = false;
       from.finishDownloads();
-      if (keep && from.failure === null && target.resumedRequest !== undefined) {
+      if (keep && from.failure === null && from.relayCurrent && target.resumedRequest !== undefined) {
         this.standby?.disconnect();
         this.standby = from;
         from.keepAsStandby();
@@ -1994,6 +2014,7 @@ export class HostLink {
           const reclaimed = await from.promote(resume, from.nextUploadStream);
           if (generation !== this.pathGeneration || this.connection !== from) return false;
           if (from.failure !== null) throw from.failure;
+          if (!from.relayCurrent) throw new Error('Relay is no longer allowed');
           this.moving = false;
           this.connected(from, reclaimed);
         } catch {
@@ -2430,7 +2451,7 @@ export class HostLink {
       this.recordPathFailure(link.pathKey, link.origin, link.answeredAt, unexpected);
     }
     const standby = this.standby;
-    if (this.welcomed && standby?.isStandby && link.resumeCursor !== undefined &&
+    if (this.welcomed && standby?.isStandby && standby.relayCurrent && link.resumeCursor !== undefined &&
       !(error instanceof HostClosedError)) {
       this.standby = null;
       void this.move(link, standby, true);
@@ -2484,6 +2505,7 @@ export class HostLink {
       } else {
         this.reconnectReason = lookup;
       }
+      this.callbacks.onRoundMissed?.();
       const delay = Math.min(30000, 1000 * 2 ** Math.min(this.failures++, 5));
       if (this.foreground) {
         this.retryTimer = setTimeout((): void => this.dial(), delay);

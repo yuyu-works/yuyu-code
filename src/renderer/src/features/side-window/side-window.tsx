@@ -57,11 +57,9 @@ import { sideAsked, useSideWindow, useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   asksHere,
-  deleteSide,
   heldPassage,
   hideSide,
   keepSide,
-  nameSide,
   newSide,
   openApart,
   openSide,
@@ -71,6 +69,7 @@ import {
   sumUpSide,
 } from './side-actions'
 import { SideChatContext } from './side-context'
+import { deleteSide, nameSide } from './side-history'
 import { EDGES, useSideFrame } from './use-side-frame'
 import { useAskedSides } from './use-sides'
 import './side-window.css'
@@ -84,8 +83,9 @@ const LegacySideChat = lazyPart(() => import('./legacy-side'))
 export default function SideWindow({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation(['session', 'common'])
   const shown = useSideWindow(sessionId, (window) => window.shown)
+  const openingFresh = useSideWindow(sessionId, (window) => window.openingFresh)
   const side = useSessionsStore((s) => {
-    const summary = shown === null ? undefined : s.byId[shown]
+    const summary = openingFresh || shown === null ? undefined : s.byId[shown]
     return summary?.side ? summary : undefined
   })
   const setup = useSideWindow(sessionId, (window) => window.setup)
@@ -97,7 +97,7 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
     [side?.id, sessionId], // eslint-disable-line react-hooks/exhaustive-deps -- its id is all it takes.
   )
   const pane = useSidePane(side)
-  const earlier = asksHere(setup) && shown === sessionId
+  const earlier = !openingFresh && asksHere(setup) && shown === sessionId
   const readable = side !== undefined && (asksHere(setup) || sideAsked(side) || setup === null)
   return (
     <section
@@ -117,7 +117,7 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
           if (!(event.target as Element).closest('button, input')) onReset()
         }}
       >
-        <SideHead sessionId={sessionId} side={side} />
+        <SideHead sessionId={sessionId} side={side} earlier={earlier} />
       </div>
       {setup && setup.way !== 'old' && setup.way !== 'separate' && !earlier && (
         <EarlierDraft sessionId={sessionId} />
@@ -139,7 +139,7 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
             />
           </SideChatContext>
         </PaneContext>
-      ) : setup && !asksHere(setup) ? (
+      ) : !openingFresh && setup && !asksHere(setup) ? (
         <CannotAsk sessionId={sessionId} />
       ) : (
         <div className="ks-side__note">
@@ -302,7 +302,15 @@ function Tool({
 }
 
 /** The title bar: which side chat it is and the others, and what can be done with it. */
-function SideHead({ sessionId, side }: { sessionId: string; side: SessionSummary | undefined }) {
+function SideHead({
+  sessionId,
+  side,
+  earlier,
+}: {
+  sessionId: string
+  side: SessionSummary | undefined
+  earlier: boolean
+}) {
   const { t } = useTranslation(['session', 'common', 'sidebar'])
   const shortcut = useFormattedShortcut('sideChat')
   const sides = useAskedSides(sessionId)
@@ -312,7 +320,6 @@ function SideHead({ sessionId, side }: { sessionId: string; side: SessionSummary
   const old = useThreadsStore(
     (s) => (s.replicas[sessionId]?.state?.session.sideChat?.entries.length ?? 0) > 0,
   )
-  const earlier = useSideWindow(sessionId, (window) => window.shown === sessionId)
   const queued = useThreadsStore(
     (s) => (s.replicas[sessionId]?.state?.session.sideChat?.queue?.length ?? 0) > 0,
   )

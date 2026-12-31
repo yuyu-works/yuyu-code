@@ -39,12 +39,15 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.SessionUiState
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
+import com.anzhiyu.yuyucode.kit.model.BoardStatus
 import com.anzhiyu.yuyucode.kit.model.SessionBoardWork
 import com.anzhiyu.yuyucode.kit.model.sessionBoardWork
 import kotlin.math.cos
@@ -59,14 +62,35 @@ internal fun rememberBoardWork(
     val current = state.ref == ref && host.id == ref.hostId && lists.id == ref.hostId &&
         !lists.isSessionArchived(ref.sessionId)
     val view = state.sessionView?.takeIf { current && it.id == ref.sessionId }
-    val live = view != null && host.isOnline && !host.sessionsPending && state.isThreadLive
+    val visual = lists.effectiveLinkVisual()
+    val online = host.isOnline && visual == HostLinkVisual.Online
+    val pending = lists.sessionListPending || host.sessionsPending
+    val restarting = lists.isActivelyRestartingForUpdate()
+    val closed = lists.closingReason != null
     val sessions = if (current) lists.sessions else emptyList()
     val swarm = view?.swarm
-    return remember(ref, sessions, view?.background, swarm?.members, live) {
+    return remember(
+        ref, sessions, view?.background, swarm?.members, online, visual, lists.boardRoundPending,
+        restarting, closed, pending, view != null, state.isThreadLive,
+    ) {
         sessionBoardWork(
-            ref.sessionId, sessions, view?.background.orEmpty(), live,
+            ref.sessionId, sessions, view?.background.orEmpty(), online,
             hasSwarm = swarm != null, swarmMembers = swarm?.members.orEmpty(),
+            connecting = visual == HostLinkVisual.Connecting || visual == HostLinkVisual.Reconnecting,
+            awaitingRound = lists.boardRoundPending, restarting = restarting, closed = closed,
+            sessionsPending = pending, sessionMatches = view != null, threadLive = state.isThreadLive,
         )
+    }
+}
+
+internal fun SessionBoardWork.statusLabel(onBoard: Boolean = false): String = when (status) {
+    BoardStatus.LIVE -> YuyuStrings.t("running")
+    BoardStatus.UPDATING -> YuyuStrings.t("Updating…")
+    BoardStatus.CONNECTING -> if (onBoard) YuyuStrings.t("Connecting…") else YuyuStrings.t("Connecting")
+    BoardStatus.LOST -> if (onBoard) {
+        if (YuyuStrings.isChinese()) "重新连接后会自动刷新看板" else "Reconnect to update the board"
+    } else {
+        if (YuyuStrings.isChinese()) "连接中断" else "Disconnected"
     }
 }
 
@@ -77,10 +101,10 @@ internal fun SessionBoardWork.lastLabel(): String {
 }
 
 private fun taskLabel(tasks: Int, zh: Boolean) =
-    if (zh) "$tasks 个后台任务" else if (tasks == 1) "1 background task" else "$tasks background tasks"
+    if (zh) "$tasks 个后台任务" else CountForms.english("%lld background {task|tasks}", tasks)
 
 private fun agentLabel(agents: Int, zh: Boolean) =
-    if (zh) "$agents 个子智能体" else if (agents == 1) "1 sub-agent" else "$agents sub-agents"
+    if (zh) "$agents 个子智能体" else CountForms.english("%lld {sub-agent|sub-agents}", agents)
 
 internal fun SessionBoardWork.unlistedLabel(): String? {
     val zh = YuyuStrings.isChinese()
@@ -104,10 +128,10 @@ internal fun BoardWorkButton(work: SessionBoardWork, compact: Boolean, open: () 
     val zh = YuyuStrings.isChinese()
     val taskText = taskLabel(tasks, zh)
     val agentText = agentLabel(agents, zh)
-    val offline = if (zh) "连接中断" else "Disconnected"
+    val status = work.statusLabel()
     val running = YuyuStrings.t("running")
     val label = listOfNotNull(
-        YuyuStrings.t("Board"), if (work.live) running else "$offline, ${work.lastLabel()}",
+        YuyuStrings.t("Board"), if (work.live) running else "$status, ${work.lastLabel()}",
         taskText.takeIf { work.live && tasks > 0 }, agentText.takeIf { work.live && agents > 0 },
     ).joinToString(", ")
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -137,7 +161,7 @@ internal fun BoardWorkButton(work: SessionBoardWork, compact: Boolean, open: () 
                 horizontalArrangement = Arrangement.spacedBy(if (tiny) 3.dp else if (short) 6.dp else 8.dp),
             ) {
                 if (!work.live) {
-                    if (!short) Text(offline, color = colors.ink3, style = style)
+                    if (!short) Text(status, color = colors.ink3, style = style)
                     Text(work.lastLabel(), color = colors.ink, style = style)
                 } else {
                     if (!tiny) RunningWave()

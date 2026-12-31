@@ -115,6 +115,8 @@ export interface OwnRelayReport {
   url: string
   /** Whether this saved self-hosted relay is enabled in the host chain (defaults to true). */
   enabled?: boolean
+  /** The company disallows this relay, regardless of its saved switch. */
+  blockedByPolicy?: true
   /** Its certificate is trusted by its pin alone, which browsers cannot check. */
   pinned: boolean
   /** The relay program's version, null until it says. */
@@ -210,6 +212,14 @@ export function relayReport(options: {
   }
 }
 
+/** Saved relays that can contribute to the connection status, including older hosts' single relay. */
+export function enabledOwnReports(relay: RelayReport | undefined): OwnRelayReport[] {
+  if (relay?.ownRelays?.length) {
+    return relay.ownRelays.filter((entry) => entry.enabled !== false && !entry.blockedByPolicy)
+  }
+  return relay?.own && !relay.own.blockedByPolicy ? [relay.own] : []
+}
+
 /** The relay as one state: connected once any relay (cloud or own) is, else how the rest are doing. */
 export type RelaySummary = 'off' | 'signed_out' | 'connected' | 'connecting' | 'conflict' | 'failed'
 
@@ -219,12 +229,7 @@ export function relaySummary(relay: RelayReport | undefined): RelaySummary | nul
   if (relay.state === 'on') {
     for (const { connection } of relay.relays) states.push(connection.state)
   }
-  const ownList =
-    relay.ownRelays && relay.ownRelays.length > 0
-      ? relay.ownRelays.filter((own) => own.enabled !== false)
-      : relay.own
-        ? [relay.own]
-        : []
+  const ownList = enabledOwnReports(relay)
   for (const own of ownList) {
     if (own.connection) states.push(own.connection.state)
   }

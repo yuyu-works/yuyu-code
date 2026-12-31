@@ -714,6 +714,67 @@ describe('routine-new-draft copy (duplicate) mode', () => {
     }
   })
 
+  it('preserves inheritBotAgent, reportPolicy, and schedule timeZone on same-host copy and drops botFullAccess', () => {
+    const copyA = makeDuplicate(HOST_A, {
+      inheritBotAgent: true,
+      reportPolicy: 'on_error',
+      botFullAccess: true,
+      permissionMode: undefined,
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 3, 5], time: '09:30', timeZone: 'Asia/Tokyo' },
+      },
+    })
+    const onA = resolveInitialNewRoutineForm({
+      fixedHost: HOST_A,
+      savedDraft: null,
+      copy: copyA,
+      resolveDefaultAgent,
+      resolveInitialValues,
+      checkAgentAvailability,
+    })
+    expect(onA.form.botId).toBe(BOT_A)
+    expect(onA.form.inheritBotAgent).toBe(true)
+    expect(onA.form.reportPolicy).toBe('on_error')
+    expect(onA.form.permissionMode).toBeNull()
+    expect(onA.form.botFullAccess).toBe(false)
+    expect(onA.form.schedule).toEqual({
+      kind: 'weekly',
+      days: [1, 3, 5],
+      time: '09:30',
+      timeZone: 'Asia/Tokyo',
+    })
+
+    const onB = resolveInitialNewRoutineForm({
+      fixedHost: HOST_B,
+      savedDraft: null,
+      copy: copyA,
+      resolveDefaultAgent,
+      resolveInitialValues,
+      checkAgentAvailability,
+    })
+    expect(onB.form.botId).toBeNull()
+    expect(onB.form.inheritBotAgent).toBeUndefined()
+    expect(onB.form.reportPolicy).toBeUndefined()
+
+    const standaloneCopy = makeDuplicate(HOST_A, {
+      botId: undefined,
+      botFullAccess: true,
+      permissionMode: 'full-access',
+    })
+    const standalone = resolveInitialNewRoutineForm({
+      fixedHost: HOST_A,
+      savedDraft: null,
+      copy: standaloneCopy,
+      resolveDefaultAgent,
+      resolveInitialValues,
+      checkAgentAvailability,
+    })
+    expect(standalone.form.botId).toBeNull()
+    expect(standalone.form.permissionMode).toBe('full-access')
+    expect(standalone.form.botFullAccess).toBe(false)
+  })
+
   it('strips Host A project/agent/options/readRoots/botId when duplicating onto Host B', () => {
     const copyA = makeDuplicate(HOST_A)
     const resolved = resolveInitialNewRoutineForm({

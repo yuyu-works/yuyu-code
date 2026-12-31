@@ -22,6 +22,7 @@ import {
   groupDoneBotRequestsByDay,
   interruptedRoutineId,
   isBotRequestInterrupted,
+  isBotRequestTerminal,
   parseMarkdown,
 } from '@yuyu/kit';
 import type {
@@ -438,6 +439,9 @@ export struct BotTaskDetailSheet {
           .height(30)
           .borderRadius(15)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -529,6 +533,7 @@ export struct BotTaskDetailSheet {
             if (this.liveReq().delivery !== undefined) {
               BotDeliveryDetailBlock({
                 delivery: this.liveReq().delivery!,
+                workActive: !isBotRequestTerminal(this.liveReq().status),
                 branch: this.liveReq().branch ?? '',
                 busy: this.isBusy(),
                 spinnerAction: this.spinningDeliveryAction(),
@@ -846,6 +851,9 @@ export struct BotMoveRequestSheet {
           .height(30)
           .borderRadius(15)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -1045,6 +1053,9 @@ struct BotNotDoneSheet {
           .height(30)
           .borderRadius(15)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -1206,6 +1217,9 @@ struct BotDoneIssuesSheet {
           .height(30)
           .borderRadius(15)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')

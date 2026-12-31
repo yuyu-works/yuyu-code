@@ -38,7 +38,7 @@ import type { HostSettingsPart } from '@shared/remote/host-admin'
 import {
   canWaitForHostPort,
   hostDisplayName,
-  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   type HostStatus,
 } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -98,7 +98,7 @@ function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
     name: hostDisplayName(host),
     platform: host.platform,
     online,
-    ...(!online && isHostOnDemandStandby(host) ? { onDemand: true as const } : {}),
+    ...(!online && isHostOnDemandWakeable(host) ? { onDemand: true as const } : {}),
     self: false,
     projects: [],
     agents: [],
@@ -257,6 +257,8 @@ export async function handleHostBridgeCall(params: {
   targetSnapshot?: TargetSnapshot
   call: HostBridgeCall
   hosts: readonly HostStatus[]
+  /** A wake can change both the advertised features and which hosts are still visible. */
+  currentHost?: (hostId: string) => HostStatus | undefined
   knownHosts?: readonly HostStatus[] | null
   openHostIds: ReadonlySet<string>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -298,23 +300,31 @@ export async function handleHostBridgeCall(params: {
     })
     return { ok: true, data: targets }
   }
+  const afterWake = (before: HostStatus): HostStatus | undefined => {
+    if (!params.currentHost) return before
+    const current = params.currentHost(before.id)
+    return current?.id === before.id ? pairedHosts([current])[0] : undefined
+  }
   if (call.kind === 'wake_host') {
-    const known = pairedHosts(hosts).find((host) => host.id === call.hostId)
+    let known = pairedHosts(hosts).find((host) => host.id === call.hostId)
     if (!known) {
       return { ok: false, code: 'not_found', message: `Unknown host "${call.hostId}".` }
     }
     let online = openHostIds.has(known.id)
-    if (!online && ensureHostOnline && canWaitForHostPort(known)) {
+    if (!online && ensureHostOnline && canWaitForHostPort(known, true)) {
       online = await ensureHostOnline(known.id)
+      if (online) known = afterWake(known)
     }
-    if (!online) {
-      return { ok: false, code: 'offline', message: `Host "${hostDisplayName(known)}" is offline.` }
+    if (!online || !known) {
+      const label = known ? hostDisplayName(known) : call.hostId
+      return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
     }
     const [refreshed] = await listBridgeTargets({
       hosts: [known],
       openHostIds: new Set([known.id]),
       callHost,
       perHostTimeoutMs,
+      detail: call.detail,
     })
     return { ok: true, data: refreshed ?? bareTarget(known, true) }
   }
@@ -352,19 +362,21 @@ export async function handleHostBridgeCall(params: {
       }
     }
   }
+  let wokenHost: HostStatus | undefined
   if (!openHostIds.has(call.hostId)) {
     const known = hosts.find((host) => host.id === call.hostId)
-    let woke = false
+    const dispatch = call.kind === 'create_session' || call.kind === 'send_session'
     if (
       known &&
       !known.removed &&
       !(call.kind === 'inspect_session' && call.silent) &&
       ensureHostOnline &&
-      canWaitForHostPort(known)
+      canWaitForHostPort(known, dispatch) &&
+      (await ensureHostOnline(call.hostId))
     ) {
-      woke = await ensureHostOnline(call.hostId)
+      wokenHost = call.kind === 'list_sessions' ? afterWake(known) : known
     }
-    if (!woke) {
+    if (!wokenHost) {
       const label = known ? hostDisplayName(known) : call.hostId
       return {
         ok: false,
@@ -422,7 +434,7 @@ export async function handleHostBridgeCall(params: {
       case 'list_sessions': {
         const { hostId, page } = call
         const project = call.projectPath ? { projectPath: call.projectPath } : {}
-        const host = hosts.find((item) => item.id === hostId)
+        const host = wokenHost ?? hosts.find((item) => item.id === hostId)
         if (!page || !remoteHostSupportsArchivedSessionsLazy(host)) {
           const list = await callHost(hostId, 'sessions.list', project)
           return { ok: true, data: Array.isArray(list) ? list : [] }

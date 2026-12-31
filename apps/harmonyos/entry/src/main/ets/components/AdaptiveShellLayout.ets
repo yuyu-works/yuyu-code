@@ -19,6 +19,7 @@ import {
   WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -252,6 +253,7 @@ export struct TabletSidebarToggleButton {
     }
     .width(36)
     .height(36)
+    .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
     .borderRadius(18)
     .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
     .shadow({ radius: 8, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
@@ -309,6 +311,7 @@ export struct TabletWorkbenchToggleButton {
     }
     .width(36)
     .height(36)
+    .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
     .borderRadius(18)
     .clip(false)
     .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
@@ -918,12 +921,19 @@ export struct KeyboardShortcutsSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+            Stack({ alignContent: Alignment.Center }) {
+              YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(this.palette.subtle);
           }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor(this.palette.subtle)
+          .width(48)
+          .height(48)
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(stringsFor(this.lang).nsClose)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')

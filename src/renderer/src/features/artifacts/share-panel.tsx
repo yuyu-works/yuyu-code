@@ -69,14 +69,30 @@ export function SharePanel({ share, onSettings }: { share: Share; onSettings: ()
   useKeepFocus(root, share)
   useEscape(share)
 
-  if (!share.loaded) {
+  const canStop = (page !== null && canManage) || (pending !== null && !pending.otherAccount)
+  if (!share.loaded || share.limited) {
     return (
       <div className="k-share-panel" ref={root}>
         <h2 className="k-share-head">{t('share.button')}</h2>
-        <p className="k-share-line k-share-wait">
-          <Spinner className="size-3.5" />
-          {t('share.loading')}
-        </p>
+        {share.statusRead === 'failed' ? (
+          <div className="k-share-notice" data-tone="warn" role="alert">
+            <p>{t('share.failures.network')}</p>
+            <Button variant="outline" size="sm" onClick={share.retryStatus}>
+              {t('share.tryAgain')}
+            </Button>
+          </div>
+        ) : share.limited && share.statusRead === 'ready' ? (
+          <p className="k-share-line">{t('share.failures.sharing_disabled')}</p>
+        ) : (
+          <p className="k-share-line k-share-wait">
+            <Spinner className="size-3.5" />
+            {t('share.loading')}
+          </p>
+        )}
+        {share.failure &&
+          share.failure.failed !== 'unsaved' &&
+          share.failure.doing.kind === 'stop' && <Notice share={share} onSettings={onSettings} />}
+        {canStop && <Foot share={share} />}
       </div>
     )
   }
@@ -154,7 +170,7 @@ export function SharePanel({ share, onSettings }: { share: Share; onSettings: ()
       </Part>
       <Notice share={share} onSettings={onSettings} />
       <Act share={share} onSettings={onSettings} />
-      <Part open={(page !== null && canManage) || (pending !== null && !pending.otherAccount)}>
+      <Part open={canStop}>
         <Foot share={share} />
       </Part>
     </div>

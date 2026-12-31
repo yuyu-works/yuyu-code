@@ -26,9 +26,24 @@ export const useTeamsStore = create<TeamsStore>()(() => ({
   switchEpoch: 0,
 }))
 
-let initialized = false
+let unsubscribe: (() => void) | undefined
+let generation = 0
+let hostedAccount: string | undefined
+
+export function resetTeams(id?: string): void {
+  generation++
+  hostedAccount = id
+  unsubscribe?.()
+  unsubscribe = undefined
+  useTeamsStore.setState(useTeamsStore.getInitialState())
+}
 
 export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
+  if (
+    generation &&
+    (!hostedAccount || snapshot.teams.some((team) => team.myAccountId !== hostedAccount))
+  )
+    return
   useTeamsStore.setState((prev) => ({
     snapshot,
     loaded: true,
@@ -47,9 +62,10 @@ export async function initTeams(): Promise<void> {
     useTeamsStore.setState({ loaded: true })
     return
   }
-  if (!initialized) {
-    initialized = true
-    api.onChanged((snapshot) => {
+  const started = generation
+  if (!unsubscribe) {
+    const off = api.onChanged((snapshot) => {
+      if (started !== generation) return
       applyTeamsSnapshot(snapshot)
     })
     const refresh = () => {
@@ -59,52 +75,60 @@ export async function initTeams(): Promise<void> {
     }
     window.addEventListener('online', refresh)
     window.addEventListener('offline', refresh)
+    unsubscribe = () => {
+      off()
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('offline', refresh)
+    }
   }
   try {
     const snap = await api.snapshot()
-    applyTeamsSnapshot(snap)
+    if (started === generation) applyTeamsSnapshot(snap)
   } catch (error) {
+    if (started !== generation) return
     console.warn('Could not read teams snapshot', error)
     useTeamsStore.setState({ loaded: true })
   }
 }
 
 export async function syncAllTeams(): Promise<TeamsSnapshot | null> {
+  const started = generation
   const api = window.kettu?.teams
   if (!api) return null
   useTeamsStore.setState({ syncing: true, error: null })
   try {
     const snap = await api.syncAll()
-    applyTeamsSnapshot(snap)
+    if (started === generation) applyTeamsSnapshot(snap)
     return snap
   } catch (error) {
     const msg = errorMessage(error)
-    useTeamsStore.setState({ error: msg })
+    if (started === generation) useTeamsStore.setState({ error: msg })
     return null
   } finally {
-    useTeamsStore.setState({ syncing: false })
+    if (started === generation) useTeamsStore.setState({ syncing: false })
   }
 }
 
 export async function syncSingleTeam(instanceId: string, teamId: string): Promise<boolean> {
+  const started = generation
   const api = window.kettu?.teams
   if (!api) return false
   useTeamsStore.setState({ syncing: true, error: null })
   try {
     await retryInstanceAccess(instanceId)
     const res = await api.syncTeam(instanceId, teamId)
-    if (!res.ok) {
-      useTeamsStore.setState({ error: res.message ?? res.code })
+    if (!res.ok && res.code !== 'client_upgrade_required') {
+      if (started === generation) useTeamsStore.setState({ error: res.message ?? res.code })
       return false
     }
     const snap = await api.snapshot()
-    applyTeamsSnapshot(snap)
-    return true
+    if (started === generation) applyTeamsSnapshot(snap)
+    return res.ok
   } catch (error) {
-    useTeamsStore.setState({ error: errorMessage(error) })
+    if (started === generation) useTeamsStore.setState({ error: errorMessage(error) })
     return false
   } finally {
-    useTeamsStore.setState({ syncing: false })
+    if (started === generation) useTeamsStore.setState({ syncing: false })
   }
 }
 
@@ -113,9 +137,9 @@ export async function syncSingleTeam(instanceId: string, teamId: string): Promis
  * nothing tells when they are done. Null asks nothing.
  */
 export function useTeamPolling(summary: TeamSummary | undefined, ms: number | null): void {
-  const { instanceId, teamId } = summary ?? {}
+  const { instanceId, teamId, updateRequired } = summary ?? {}
   useEffect(() => {
-    if (ms === null || !instanceId || !teamId) return
+    if (ms === null || !instanceId || !teamId || updateRequired) return
     let timer: number | undefined
     let over = false
     const next = () => {
@@ -130,15 +154,16 @@ export function useTeamPolling(summary: TeamSummary | undefined, ms: number | nu
       over = true
       window.clearTimeout(timer)
     }
-  }, [instanceId, teamId, ms])
+  }, [instanceId, teamId, ms, updateRequired])
 }
 
 export async function selectActiveTeam(teamId: string | null): Promise<TeamsSnapshot | null> {
+  const started = generation
   const api = window.kettu?.teams
   if (!api) return null
   try {
     const snap = await api.setActiveTeam(teamId)
-    applyTeamsSnapshot(snap)
+    if (started === generation) applyTeamsSnapshot(snap)
     return snap
   } catch (error) {
     console.warn('Could not switch active team', error)
@@ -178,7 +203,7 @@ export function useTeamsForInstance(instanceId: string | null | undefined): Team
 /** Whether the list of the account's teams on a server came; undefined until it was asked for. */
 export function useTeamListState(
   instanceId: string | null | undefined,
-): 'read' | 'failed' | undefined {
+): TeamsSnapshot['teamLists'][string] | undefined {
   return useTeamsStore((s) => (instanceId ? s.snapshot?.teamLists[instanceId] : undefined))
 }
 

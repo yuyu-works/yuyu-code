@@ -99,4 +99,45 @@ class ServerKeyFormTest {
             assertTrue(form.drafts["Authorization"] == "sample")
         }
     }
+
+    @Test
+    fun `saving another key omits a field typed and then erased`() = runTest {
+        val server = opened.copy(spec = McpSpec(Json.parseToJsonElement(
+            """{"type":"http","url":"https://old.example","headers":[
+                {"input":true,"secret":true,"name":"Authorization"},
+                {"input":true,"secret":true,"name":"X-Key"}]}""",
+        )))
+        val form = ServerKeyForm(server, "old")
+        form.drafts["Authorization"] = "temporary"
+        form.drafts["Authorization"] = ""
+        form.drafts["X-Key"] = "  replacement  "
+        assertTrue(form.canSave)
+        val sent = mutableListOf<Map<String, String?>>()
+        form.save(
+            send = { values, _ ->
+                sent.add(values)
+                emptyMap()
+            },
+            refresh = { error("Unexpected refresh") },
+        )
+        assertEquals(listOf(mapOf("X-Key" to "replacement")), sent)
+    }
+
+    @Test
+    fun `empty and whitespace drafts disable save and send nothing`() = runTest {
+        val form = ServerKeyForm(opened, "old")
+        var sends = 0
+        for (blank in listOf("", "  \t ")) {
+            form.drafts["Authorization"] = blank
+            assertFalse(form.canSave)
+            assertNull(form.save(
+                send = { _, _ ->
+                    sends++
+                    emptyMap()
+                },
+                refresh = { error("Unexpected refresh") },
+            ))
+        }
+        assertEquals(0, sends)
+    }
 }

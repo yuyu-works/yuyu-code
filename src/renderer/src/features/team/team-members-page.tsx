@@ -15,7 +15,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type {
   TeamEnrollmentRequestView,
-  TeamErrorCode,
+  TeamActionResult,
   TeamInviteRecord,
   TeamPostRemovalChecklist,
 } from '@shared/teams'
@@ -42,7 +42,7 @@ import {
   personName,
   timeLeftText,
 } from './team-status-format'
-import { isTeamAway, needsTeamDevice, sasGroupsComplete } from './team-ui-model'
+import { isTeamAway, needsTeamDevice, sasGroupsComplete, showRestoreMember } from './team-ui-model'
 import {
   Button,
   GroupNote,
@@ -67,15 +67,15 @@ export interface TeamMembersPageProps {
 }
 
 export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
-  const { t } = useTeamWorkspaceText()
   const loaded = useTeamsStore((s) => s.loaded)
   const syncing = useTeamsStore((s) => s.syncing)
   const detail = useTeamDetail(teamId)
+  const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
   const [inviteTargetAccountId, setInviteTargetAccountId] = useState('')
   const [inviteProjectId, setInviteProjectId] = useState('')
-  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** What is left to do on the new device after an approval by safety code. */
   const [approved, setApproved] = useState<string | null>(null)
@@ -120,7 +120,15 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
 
   const away = isTeamAway(detail.summary)
   // A paused team refuses all that signs for it. Taking an invite back does not.
-  const blocked = away || detail.summary.lockState.level !== 'none'
+  const blocked = busy || away || detail.summary.lockState.level !== 'none'
+  // A partial read can be showing the previous membership list.
+  const restoreBlocked =
+    blocked ||
+    detail.summary.connection !== 'online' ||
+    detail.summary.rekeyPending ||
+    detail.summary.restoreReplayMode ||
+    detail.summary.missingInRestore ||
+    detail.summary.deviceNotAllowed
   const isOwner = detail.summary.myRole === 'owner'
   const canManage = isOwner || detail.summary.myRole === 'admin'
   const canEscalate = canManage && isApproved
@@ -129,6 +137,19 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const clearNotices = () => {
     setError(null)
     setApproved(null)
+  }
+
+  const runAction = async (action: () => Promise<void>) => {
+    if (busy) return
+    setBusy(true)
+    clearNotices()
+    try {
+      await action()
+    } catch {
+      setError(formatTeamError(t, 'service'))
+    } finally {
+      setBusy(false)
+    }
   }
 
   const copyText = async (key: string, text: string) => {
@@ -140,8 +161,11 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     }
   }
 
-  const approvalError = (req: TeamEnrollmentRequestView, code: TeamErrorCode) => {
-    if (code !== 'member_has_device') return formatTeamError(t, code)
+  const approvalError = (
+    req: TeamEnrollmentRequestView,
+    failure: Extract<TeamActionResult, { ok: false }>,
+  ) => {
+    if (failure.code !== 'member_has_device') return formatTeamError(t, failure)
     const name = personName(
       t,
       detail,
@@ -168,14 +192,10 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const handleStartSas = async (req: TeamEnrollmentRequestView) => {
     const api = window.kettu?.teams
     if (!api) return
-    setBusyKey(`sas-start:${req.requestId}`)
-    clearNotices()
-    try {
+    await runAction(async () => {
       const res = await api.startSasChallenge(teamId, req.requestId)
-      if (!res.ok) setError(approvalError(req, res.code))
-    } finally {
-      setBusyKey(null)
-    }
+      if (!res.ok) setError(approvalError(req, res))
+    })
   }
 
   const handleApproveRequest = async (
@@ -192,9 +212,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       req.accountName,
       'teamWorkspace.common.personNew',
     )
-    setBusyKey(`approve:${req.requestId}`)
-    clearNotices()
-    try {
+    await runAction(async () => {
       const groups = sasInputs[req.requestId] ?? ['', '', '']
       const res = await api.approveDeviceRequest({
         teamId,
@@ -221,7 +239,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       if (!other) {
         setError(
           res.code !== 'sas_mismatch'
-            ? approvalError(req, res.code)
+            ? approvalError(req, res)
             : method === 'own-sas'
               ? t('teamWorkspace.members.sasMismatchOwn')
               : t('teamWorkspace.members.sasMismatch', { name }),
@@ -238,9 +256,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           fingerprint: other.fingerprint.split(' ').slice(0, 2).join(' '),
         }),
       )
-    } finally {
-      setBusyKey(null)
-    }
+    })
   }
 
   const handleCreateInvite = async () => {
@@ -254,49 +270,56 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       setError(t('teamWorkspace.members.inviteEmailInvalid'))
       return
     }
-    setBusyKey('invite-create')
-    clearNotices()
-    try {
+    await runAction(async () => {
       const res = await api.createInvite({
         teamId,
         ...(targetId ? { targetAccountId: targetId } : {}),
         ...(inviteProjectId ? { projectId: inviteProjectId } : {}),
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
       } else {
         setInviteTargetAccountId('')
         setInviteProjectId('')
       }
-    } finally {
-      setBusyKey(null)
-    }
+    })
   }
 
   const handleRevokeInvite = async (inviteId: string) => {
     const api = window.kettu?.teams
     if (!api) return
-    setBusyKey(`invite-revoke:${inviteId}`)
-    clearNotices()
-    try {
+    await runAction(async () => {
       const res = await api.revokeInvite(teamId, inviteId)
-      if (!res.ok) setError(formatTeamError(t, res.code))
-    } finally {
-      setBusyKey(null)
-    }
+      if (!res.ok) setError(formatTeamError(t, res))
+    })
   }
 
   const handleChangeRole = async (accountId: string, newRole: 'admin' | 'member') => {
     const api = window.kettu?.teams
     if (!api || !canEscalate) return
-    setBusyKey(`role:${accountId}`)
-    clearNotices()
-    try {
+    await runAction(async () => {
       const res = await api.changeMemberRole(teamId, accountId, newRole)
-      if (!res.ok) setError(formatTeamError(t, res.code))
-    } finally {
-      setBusyKey(null)
-    }
+      if (!res.ok) setError(formatTeamError(t, res))
+    })
+  }
+
+  const askToRestore = (accountId: string, name: string) => {
+    const restore = window.kettu?.teams?.restoreMember
+    if (!restore || busy) return
+    // Bind the confirmation to the membership on screen even if the account changes meanwhile.
+    const { instanceId, myAccountId } = detail.summary
+    confirm({
+      title: t('teamWorkspace.members.restoreTitle', { name }),
+      body: t('teamWorkspace.members.restoreNote'),
+      action: t('teamWorkspace.members.restore'),
+      destructive: false,
+      run: async () => {
+        await runAction(async () => {
+          const res = await restore({ teamId, instanceId, myAccountId, accountId })
+          if (!res.ok) setError(formatTeamError(t, res))
+        })
+      },
+    })
   }
 
   const handleRemoveOrSuspend = async (
@@ -307,9 +330,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   ) => {
     const api = window.kettu?.teams
     if (!api) return
-    setBusyKey(`${action}:${accountId}`)
-    clearNotices()
-    try {
+    await runAction(async () => {
       const res = await api.removeOrSuspendMember({ teamId, accountId, action, force })
       if (!res.ok) {
         if (res.code === 'last_lead') {
@@ -320,21 +341,22 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
             projectCount: res.projectIds?.length ?? 1,
           })
         } else {
-          setError(formatTeamError(t, res.code))
+          setError(formatTeamError(t, res))
         }
         return
       }
       setLastLeadPrompt(null)
       if (res.data) setActiveChecklist(res.data)
-    } finally {
-      setBusyKey(null)
-    }
+    })
   }
 
   const handleToggleChecklist = async (memberAccountId: string, itemId: string) => {
     const api = window.kettu?.teams
     if (!api) return
-    await api.togglePostRemovalExternalItem(teamId, memberAccountId, itemId)
+    await runAction(async () => {
+      const res = await api.togglePostRemovalExternalItem(teamId, memberAccountId, itemId)
+      if (!res.ok) setError(formatTeamError(t, res))
+    })
   }
 
   const latestChecklist =
@@ -501,7 +523,12 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     : t('teamWorkspace.members.forceRemove')}
                 </Button>
               )}
-              <Button size="sm" variant="secondary" onClick={() => setLastLeadPrompt(null)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => setLastLeadPrompt(null)}
+              >
                 {t('teamWorkspace.common.cancel')}
               </Button>
             </div>
@@ -554,6 +581,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                       <label className="inline-flex cursor-pointer items-center gap-2">
                         <input
                           type="checkbox"
+                          disabled={busy}
                           checked={item.markedDone}
                           onChange={() =>
                             void handleToggleChecklist(latestChecklist.memberAccountId, item.id)
@@ -638,7 +666,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     {canApproveThis && byLink && (
                       <Button
                         size="sm"
-                        disabled={blocked || busyKey === `approve:${req.requestId}`}
+                        disabled={blocked}
                         onClick={() => void handleApproveRequest(req, 'invite-link')}
                       >
                         {t('teamWorkspace.members.approveLinkBtn')}
@@ -648,7 +676,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={blocked || busyKey === `sas-start:${req.requestId}`}
+                        disabled={blocked}
                         onClick={() => void handleStartSas(req)}
                       >
                         {t('teamWorkspace.members.startSasCheck')}
@@ -681,9 +709,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         />
                         <Button
                           size="sm"
-                          disabled={
-                            blocked || !qrVal.trim() || busyKey === `approve:${req.requestId}`
-                          }
+                          disabled={blocked || !qrVal.trim()}
                           onClick={() => void handleApproveRequest(req, 'own-qr')}
                         >
                           {t('teamWorkspace.members.approveOwnQrBtn')}
@@ -728,7 +754,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         ))}
                         <Button
                           size="sm"
-                          disabled={blocked || !sasReady || busyKey === `approve:${req.requestId}`}
+                          disabled={blocked || !sasReady}
                           onClick={() =>
                             void handleApproveRequest(
                               req,
@@ -786,7 +812,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 <TeamQuiet text={t('teamWorkspace.members.inviteCreateHint')}>
                   <Button
                     size="sm"
-                    disabled={blocked || busyKey === 'invite-create'}
+                    disabled={blocked}
                     icon={<TeamIcon icon={Link01Icon} size={14} />}
                     onClick={() => void handleCreateInvite()}
                   >
@@ -865,7 +891,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={away || busyKey === `invite-revoke:${inv.inviteId}`}
+                          disabled={away || busy}
                           onClick={() => void handleRevokeInvite(inv.inviteId)}
                         >
                           {t('teamWorkspace.members.inviteWithdraw')}
@@ -888,6 +914,13 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           detail.members.map((member) => {
             const labelName = personName(t, detail, member.accountId)
             const isSelf = member.accountId === detail.summary.myAccountId
+            const canChangeRole =
+              canEscalate && member.status !== 'suspended' && member.role !== 'owner' && !isSelf
+            const showRestore =
+              !isWebShrinkOnly &&
+              Boolean(window.kettu?.teams?.restoreMember) &&
+              showRestoreMember(detail.summary, member)
+            const disabledAccount = member.accountStatus === 'disabled'
             // On a computer this takes the team's keys. The web asks the server instead.
             const canShrinkMember =
               canManage &&
@@ -901,11 +934,21 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 key={member.accountId}
                 mark={<TeamFace name={labelName} />}
                 name={labelName}
+                lines={
+                  member.restorePending
+                    ? t('teamWorkspace.members.restorePending')
+                    : showRestore &&
+                      t(
+                        disabledAccount
+                          ? 'teamWorkspace.members.restoreDisabled'
+                          : 'teamWorkspace.members.restoreNote',
+                      )
+                }
                 badge={
                   <span className="inline-flex items-center gap-1.5">
                     {isSelf && <Pill>{t('teamWorkspace.common.you')}</Pill>}
                     <Pill tone="neutral">{roleLabel(member.role)}</Pill>
-                    {memberStatusPill(member.status)}
+                    {!member.restorePending && memberStatusPill(member.status)}
                   </span>
                 }
               >
@@ -914,14 +957,14 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     <LeaveMembership
                       key={`${detail.summary.instanceId}/${teamId}`}
                       detail={detail}
-                      disabled={away || busyKey !== null}
+                      disabled={away || busy}
                     />
                   )}
-                  {canEscalate && member.role !== 'owner' && !isSelf && (
+                  {canChangeRole && (
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={blocked || busyKey === `role:${member.accountId}`}
+                      disabled={blocked}
                       onClick={() =>
                         void handleChangeRole(
                           member.accountId,
@@ -934,11 +977,21 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         : t('teamWorkspace.members.makeAdmin')}
                     </Button>
                   )}
+                  {showRestore && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={disabledAccount || restoreBlocked}
+                      onClick={() => askToRestore(member.accountId, labelName)}
+                    >
+                      {t('teamWorkspace.members.restore')}
+                    </Button>
+                  )}
                   {canShrinkMember && member.status !== 'suspended' && (
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={blocked || busyKey === `suspend:${member.accountId}`}
+                      disabled={blocked}
                       onClick={() => askToRemove(member.accountId, labelName, 'suspend')}
                     >
                       {t('teamWorkspace.members.suspend')}
@@ -948,7 +1001,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={blocked || busyKey === `remove:${member.accountId}`}
+                      disabled={blocked}
                       onClick={() => askToRemove(member.accountId, labelName, 'remove')}
                     >
                       {t('teamWorkspace.members.remove')}

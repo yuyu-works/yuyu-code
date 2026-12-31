@@ -37,8 +37,10 @@ import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.account.RelayInvalidations
 import com.anzhiyu.yuyucode.kit.instance.InstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.ByteArrayOutputStream
@@ -66,6 +68,7 @@ class AndroidSecureStore(
     private val vaultName: String = VAULT_NAME,
     /** Whether a write may clear a vault whose key is broken for good. Otherwise the write fails. */
     private val startsAnewWhenBroken: Boolean = true,
+    private val retryTransientRead: Boolean = true,
 ) {
     private val prefs = context.getSharedPreferences(vaultName, Context.MODE_PRIVATE)
     private val lock = Any()
@@ -80,14 +83,16 @@ class AndroidSecureStore(
         check(alias != DEFAULT_ALIAS && vaultName != VAULT_NAME) {
             "Refusing to destroy the default official keystore vault"
         }
-        runCatching { prefs.edit().clear().commit() }
-        runCatching { context.deleteSharedPreferences(vaultName) }
-        runCatching {
+        val cleared = runCatching { prefs.edit().clear().commit() }.getOrDefault(false)
+        val deleted = runCatching { context.deleteSharedPreferences(vaultName) }.getOrDefault(false)
+        val keyRemoved = runCatching {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             if (ks.containsAlias(alias)) {
                 ks.deleteEntry(alias)
             }
-        }
+            !ks.containsAlias(alias)
+        }.getOrDefault(false)
+        cleared && deleted && keyRemoved
     }
 
     /**
@@ -231,6 +236,7 @@ class AndroidSecureStore(
                 if (isPermanentKeyCorruption(e)) {
                     throw IllegalStateException("Master key permanently corrupted for key: $key", e)
                 }
+                if (!retryTransientRead) break
                 if (attempt == 0) {
                     try {
                         Thread.sleep(30L)
@@ -270,6 +276,7 @@ open class AndroidInstanceSecretStoreFactory(
 ) : InstanceSecretStoreFactory {
     private val lock = Any()
     private val vaults = HashMap<String, AndroidSecureStore>()
+    private val relayVaultName = "yuyu_relay_vault_v1"
 
     fun androidStoreFor(layout: InstanceStorageLayout): AndroidSecureStore = synchronized(lock) {
         vaults.getOrPut(layout.secureVaultName) {
@@ -277,6 +284,10 @@ open class AndroidInstanceSecretStoreFactory(
                 context = context,
                 alias = layout.keystoreAlias,
                 vaultName = layout.secureVaultName,
+                // A locked relay key can reject a renewal write while the previous grant is still good.
+                startsAnewWhenBroken = layout.secureVaultName != relayVaultName,
+                // Relay reads have a separate five-second retry window across dials.
+                retryTransientRead = layout.secureVaultName != relayVaultName,
             )
         }
     }
@@ -297,6 +308,57 @@ open class AndroidInstanceSecretStoreFactory(
 
     /** The store of [secretStoreFor], where deleting throws when the entry could not be removed. */
     open fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = checkedStoreOver(androidStoreFor(layout))
+
+    private val relayLock = Any()
+    private var relayScope = 0L
+
+    /** A separate key and vault for the official relay, independent of sign-in and team keys. */
+    fun relayStoreFor(layout: InstanceStorageLayout): SecretStore? {
+        if (layout.instanceKey != ServerInstance.OFFICIAL_KEY) return null
+        // The previous scope can finish signing out after the official server is selected again.
+        val generation = synchronized(relayLock) { ++relayScope }
+        val store = try {
+            checkedStoreFor(
+                layout.copy(
+                    keystoreAlias = "com.anzhiyu.yuyucode.android.relay_key.v1",
+                    secureVaultName = relayVaultName,
+                ),
+            )
+        } catch (_: Exception) {
+            return null
+        }
+        return object : SecretStore, RelayInvalidations {
+            private val markers by lazy { context.getSharedPreferences("yuyu_relay_invalidations_v1", Context.MODE_PRIVATE) }
+
+            override fun readInvalidation(): String? = synchronized(relayLock) {
+                if (generation == relayScope) markers.getString("invalid", null) else null
+            }
+
+            override fun writeInvalidation(value: String?): Unit = synchronized(relayLock) {
+                if (generation == relayScope) check(markers.edit().putString("invalid", value).commit())
+            }
+
+            override fun read(account: String): ByteArray? {
+                if (!synchronized(relayLock) { generation == relayScope }) return null
+                // A locked keystore must not prevent recording a refusal or starting a new scope.
+                val bytes = store.read(account)
+                return synchronized(relayLock) { if (generation == relayScope) bytes else null }
+            }
+
+            override fun write(secret: ByteArray, account: String): Unit = synchronized(relayLock) {
+                if (generation == relayScope) store.write(secret, account)
+            }
+
+            override fun delete(account: String): Unit = synchronized(relayLock) {
+                if (generation == relayScope) store.delete(account)
+            }
+
+            override fun add(secret: ByteArray, account: String) = synchronized(relayLock) {
+                check(generation == relayScope)
+                store.add(secret, account)
+            }
+        }
+    }
 
     /** Where the keys to a server's teams are. Deleting throws when the entry could not be removed. */
     open fun teamStoreFor(layout: InstanceStorageLayout): SecretStore = checkedStoreOver(teamVaultFor(layout))
@@ -324,7 +386,9 @@ open class AndroidInstanceSecretStoreFactory(
                 vaults -= setOf(layout.secureVaultName, layout.teamVaultName)
             }
         }
-        destroyed.forEach { it.destroyIsolatedVault() }
+        // Attempt both vaults even when only one can be cleared on this pass.
+        val results = destroyed.map { it.destroyIsolatedVault() }
+        check(results.all { it }) { "Company vault cleanup is pending" }
     }
 }
 

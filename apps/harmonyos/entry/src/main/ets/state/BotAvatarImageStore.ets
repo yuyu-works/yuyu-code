@@ -181,6 +181,11 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
     return this.diskQueue;
   }
 
+  /** An atomic rename for the previous server can still be running after the switch. */
+  pendingDiskWrites(): Promise<void> {
+    return this.diskQueue;
+  }
+
   setFetcher(fetcher: BotAvatarFetcher): void {
     this.fetcher = fetcher;
   }

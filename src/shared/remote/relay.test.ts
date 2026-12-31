@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { NodeBindings, ordinaryNodes } from './relay-nodes'
+import { RelayRefusals } from './relay-refusals'
+import { FakeSocket } from './fake-relay'
+import { dialRelay } from './relay-device'
 import { parseKnownHost } from './hosts'
 import { parseWelcome } from './protocol'
 import vectors from './relay-vectors.json'
@@ -37,6 +41,142 @@ import {
 const bytes = (text: string): Uint8Array => decodeRelayBytes(text)!
 
 describe('the relay protocol', () => {
+  it('retains only live ordinary grants for unchanged nodes on an empty response', () => {
+    const a = { token: 'a', expiresAt: 1000, validUntil: 5000 }
+    const b = { token: 'b', expiresAt: 1000 }
+    const nodes = { a, b }
+    const region = { id: 'a', url: 'https://node.test', pin: 'first' }
+    const bindings = new NodeBindings()
+    bindings.update(nodes, [region])
+    const retained = ordinaryNodes(nodes, {}, 2000, 2000)
+    expect(Object.keys(retained)).toEqual(['a'])
+    const grant = retained.a!
+    expect(grant.validUntil).toBe(5000)
+    expect(bindings.accept(region, grant)).toBe(true)
+    expect(bindings.accept({ ...region, pin: 'other' }, grant)).toBe(false)
+    expect(bindings.accept({ ...region, id: 'other' }, grant)).toBe(false)
+    bindings.update({}, [])
+    expect(bindings.accept(region, grant)).toBe(false)
+    expect(ordinaryNodes(nodes, { b }, 0, 0)).toEqual({ b })
+    expect(ordinaryNodes(nodes, {}, 5000, 5000)).toEqual({})
+  })
+
+  it('remembers multiple refused grants independently until expiry or sign-out', () => {
+    let tick = 0
+    const refused = new RelayRefusals(() => tick)
+    refused.add('hk', 'a')
+    expect(refused.rejected('hk', 'b')).toBe(false)
+    refused.add('hk', 'c')
+    expect(refused.rejected('hk', 'a')).toBe(true)
+    expect(refused.rejected('hk', 'c')).toBe(true)
+    expect(refused.rejected('other', 'a')).toBe(false)
+    tick += 86_400_000
+    expect(refused.rejected('hk', 'a')).toBe(false)
+    refused.add('hk', 'b')
+    refused.clear()
+    expect(refused.rejected('hk', 'b')).toBe(false)
+  })
+
+  it.each(['id', 'pin', 'login', 'added pin'])(
+    'abandons the previous endpoint before sending after a change of %s',
+    async (change) => {
+      const url = 'https://relay.example.com'
+      const socket = new FakeSocket(url)
+      const peer = { id: 'node', pin: change === 'added pin' ? undefined : 'old', login: 1 }
+      const dial = dialRelay({
+        id: vectors.key.id,
+        relays: [{ url, id: peer.id, pin: peer.pin }],
+        token: 'previous',
+        peer: () => peer,
+        tokenFor: () => 'fresh',
+        openSocket: () => socket as unknown as WebSocket,
+        timeoutMs: 1000,
+      })
+      if (change === 'id') peer.id = 'replacement'
+      else if (change === 'login') peer.login++
+      else peer.pin = 'new'
+      socket.opened()
+      await dial
+      expect(socket.sent).toEqual([])
+    },
+  )
+
+  it('does not report an authorization that failed to write', async () => {
+    const socket = new FakeSocket('https://relay.example.com')
+    const refused: string[] = []
+    socket.send = () => {
+      throw new Error('closed')
+    }
+    const result = dialRelay({
+      id: vectors.key.id,
+      relays: [socket.url],
+      token: 'a',
+      tokenFor: () => 'a',
+      openSocket: () => socket as unknown as WebSocket,
+      refused: (url) => refused.push(url),
+      timeoutMs: 1000,
+    })
+    socket.opened()
+    socket.closed(4401)
+    await result
+    expect(refused).toEqual([])
+  })
+
+  it.each(['rotated', null])(
+    'rechecks the credential when the socket opens (%s)',
+    async (fresh) => {
+      const url = 'https://node.relay.example.com'
+      const socket = new FakeSocket(url)
+      const refused: (string | undefined)[] = []
+      const attempts: string[] = []
+      let current: string | null = 'previous'
+      const dial = dialRelay({
+        id: vectors.key.id,
+        relays: [{ url, node: true, token: current }],
+        token: 'main',
+        tokenFor: () => current,
+        openSocket: () => socket as unknown as WebSocket,
+        refused: (_, token) => refused.push(token),
+        attempted: (_, outcome) => attempts.push(outcome),
+        timeoutMs: 1000,
+      })
+      current = fresh
+      socket.opened()
+      current = 'later'
+      if (socket.sent.length) socket.closed(4401)
+      await dial
+      expect(socket.sent.map((value) => JSON.parse(String(value)).token)).toEqual(
+        fresh ? [fresh] : [],
+      )
+      expect(refused).toEqual(fresh ? [fresh] : [])
+      expect(attempts).toEqual(fresh ? ['answered'] : [])
+    },
+  )
+
+  it.each([4403, 4404])(
+    'distinguishes device and host revocation after joining (%i)',
+    async (code) => {
+      const url = 'https://relay.example.com'
+      const socket = new FakeSocket(url)
+      const refused: (string | undefined)[] = []
+      const dial = dialRelay({
+        id: vectors.key.id,
+        relays: [{ url }],
+        token: 'device',
+        tokenFor: () => 'device',
+        openSocket: () => socket as unknown as WebSocket,
+        refused: (_, token) => refused.push(token),
+        timeoutMs: 1000,
+      })
+      socket.opened()
+      socket.receive(JSON.stringify({ type: 'joined' }))
+      expect((await dial).kind).toBe('joined')
+      socket.closed(code)
+      await Promise.resolve()
+      expect(refused).toEqual(code === 4403 ? ['device'] : [])
+    },
+  )
+
   it("derives a host's id from its Ed25519 key", async () => {
     const key = await importRelayKey(bytes(vectors.key.seed))
     expect(encodeRelayBytes(key.publicKey)).toBe(vectors.key.publicKey)

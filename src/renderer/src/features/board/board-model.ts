@@ -8,6 +8,13 @@ import { ansiRuns } from '@renderer/features/session/entries/shell'
 import type { SubagentDigest, SubagentStep } from '@renderer/features/session/subagent/progress'
 import { listedSubagents } from '@renderer/features/sidebar/subagents'
 import { childSummaries } from '@renderer/stores/sessions'
+import {
+  mergeThreadArtifacts,
+  type EarlierArtifact,
+  type EarlierHistory,
+} from '@renderer/stores/thread-earlier'
+import type { Replica } from '@renderer/stores/threads'
+import { exitCodeFromSummary, hostFailureReason } from './command-runs-model'
 
 export interface BoardActivity {
   /** Background tasks, sub-agents and child sessions at work. */
@@ -121,11 +128,15 @@ export function lastLine(output: string): string | null {
 }
 
 /** How an ended task finished in a few words: the exit code its agent reported, else why it failed. */
-export function endedNote(task: BackgroundTaskView, t: TFunction<'board'>): string | null {
+export function endedNote(
+  task: Pick<BackgroundTaskView, 'status' | 'summary'>,
+  t: TFunction<'board'>,
+): string | null {
   if (task.status === 'running') return null
-  const code = /\(exit code (-?\d+)\)/.exec(task.summary ?? '')?.[1]
-  if (code !== undefined) return t('detail.exit', { code })
-  return task.status === 'failed' ? task.summary : null
+  if (task.status === 'stopped') return t('status.stopped')
+  const code = exitCodeFromSummary(task.summary)
+  if (code !== null) return t('detail.exit', { code })
+  return task.status === 'failed' ? (hostFailureReason(task) ?? t('status.failed')) : null
 }
 
 function stepText(
@@ -153,29 +164,51 @@ export interface BoardArtifact {
   artifactId: string
 }
 
-// Read once per order: an entry's kind, action and artifact never change after it is added.
-const written = new WeakMap<readonly string[], BoardArtifact[]>()
+interface ArtifactIndex {
+  byEntry: Map<string, EarlierArtifact>
+  written: WeakMap<readonly string[], BoardArtifact[]>
+}
+
+// The same loaded order can be paired with a different set of earlier writes.
+// Keep the previous entries indexed for title and version lookups during streaming.
+const NO_EARLIER: readonly EarlierArtifact[] = []
+const indexes = new WeakMap<readonly EarlierArtifact[], ArtifactIndex>()
+
+function artifactIndex(earlier?: EarlierHistory): ArtifactIndex {
+  const entries = earlier?.artifacts ?? NO_EARLIER
+  let index = indexes.get(entries)
+  if (!index) {
+    index = {
+      byEntry: new Map(entries.map((entry) => [entry.entryId, entry])),
+      written: new WeakMap(),
+    }
+    indexes.set(entries, index)
+  }
+  return index
+}
+
+/** A loaded entry can receive further writes without changing the thread's order. */
+export function artifactDetails(
+  replica: Replica | undefined,
+  entryId: string,
+): Pick<EarlierArtifact, 'title' | 'version'> | undefined {
+  const entry = replica?.state?.byId[entryId]
+  return entry?.kind === 'artifact' ? entry : artifactIndex(replica?.earlier).byEntry.get(entryId)
+}
 
 /** The artifacts the thread wrote and did not delete, the latest written first. */
-export function threadArtifacts({
-  order,
-  byId,
-}: Pick<ThreadState, 'order' | 'byId'>): BoardArtifact[] {
-  const cached = written.get(order)
+export function threadArtifacts(
+  state: Pick<ThreadState, 'order' | 'byId'>,
+  replica?: Pick<Replica, 'earlier' | 'older' | 'gap'>,
+): BoardArtifact[] {
+  const { written } = artifactIndex(replica?.earlier)
+  const cached = written.get(state.order)
   if (cached) return cached
-  const last = new Map<string, { entryId: string; deleted: boolean }>()
-  for (const id of order) {
-    const entry = byId[id]
-    if (entry?.kind !== 'artifact') continue
-    // Deleting first moves the artifact to the end of the map's order.
-    last.delete(entry.artifactId)
-    last.set(entry.artifactId, { entryId: entry.id, deleted: entry.action === 'delete' })
-  }
-  const artifacts = [...last]
-    .filter(([, entry]) => !entry.deleted)
-    .map(([artifactId, entry]) => ({ entryId: entry.entryId, artifactId }))
+  const artifacts = mergeThreadArtifacts(replica, state)
+    .filter((entry) => !entry.deleted)
+    .map(({ entryId, artifactId }) => ({ entryId, artifactId }))
     .reverse()
-  written.set(order, artifacts)
+  written.set(state.order, artifacts)
   return artifacts
 }
 

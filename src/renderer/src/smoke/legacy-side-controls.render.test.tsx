@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { RunningSend } from '@shared/settings'
 import type { AgentId, ConfigOption, SideChatView } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
@@ -67,7 +68,7 @@ async function mount({
   bot?: boolean
   canSteer?: boolean
   sendKey?: 'enter' | 'mod-enter'
-  runningSend?: 'queue' | 'steer'
+  runningSend?: RunningSend
   receipt?: Promise<void>
 } = {}) {
   seedStores()
@@ -151,6 +152,25 @@ it('falls back to queue for an answer that cannot be steered', async () => {
   fireEvent.keyDown(input, { key: 'Enter' })
   await settle()
   expect(ask.mock.calls).toMatchObject([[{ mode: 'queue' }]])
+})
+
+it('falls back to steer for quick replies from both the side input and /btw', async () => {
+  const { input, ask } = await mount({ runningSend: 'quickReply' })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await settle()
+  fireEvent.change(input, { target: { value: 'Later' } })
+  fireEvent.keyDown(input, { key: 'Enter', ...mod })
+  await settle()
+  act(() => {
+    writeDraft('pinned', '/btw Explain')
+    openSide('pinned', { command: '/btw Explain', question: 'Explain' })
+  })
+  await settle()
+  expect(ask.mock.calls).toMatchObject([
+    [{ question: 'More context', mode: 'steer' }],
+    [{ question: 'Later', mode: 'queue' }],
+    [{ question: 'Explain', mode: 'steer' }],
+  ])
 })
 
 it('keeps a refused steer ready for immediate retry with the same shortcut', async () => {

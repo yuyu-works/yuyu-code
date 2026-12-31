@@ -20,6 +20,14 @@ export function requestTimes(request: TimedRequest): RequestTimes | undefined {
   return request[times]
 }
 
+export function isNewRunnerResume(request: BotRequest, resumedAt: number | undefined): boolean {
+  return (
+    request.targetHostId !== null &&
+    resumedAt !== undefined &&
+    resumedAt > (request.remoteResumedAt ?? 0)
+  )
+}
+
 // Older ledgers have no turn boundary. The runner can announce a new resume while
 // still showing the previous result, so keep the marker across reads and restarts.
 export function noteRunnerResume(
@@ -27,8 +35,7 @@ export function noteRunnerResume(
   resumedAt: number | undefined,
   waiting: boolean,
 ): void {
-  if (request.targetHostId === null || resumedAt === undefined) return
-  if (resumedAt <= (request.remoteResumedAt ?? 0)) return
+  if (!isNewRunnerResume(request, resumedAt)) return
   const timing = request[times]
   if (waiting && (!timing || (!timing.wait && timing.resumedAfterWait !== undefined))) {
     request[times] = { resumedAfterWait: resumedAt }

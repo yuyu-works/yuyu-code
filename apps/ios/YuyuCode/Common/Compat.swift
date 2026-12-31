@@ -39,7 +39,12 @@ extension View {
   /// A page's title with the line under it, if it has one. Both lie on `ground`, the page's own color:
   /// no bar stands behind them, and the page scrolls under them. The system keeps the plain title for
   /// the back button's menu.
-  func yuyuNavigationTitle(_ title: Text, subtitle: Text?, ground: Color = Palette.app) -> some View {
+  func yuyuNavigationTitle(
+    _ title: Text,
+    subtitle: Text?,
+    ground: Color = Palette.app,
+    subtitleTruncation: Text.TruncationMode = .middle
+  ) -> some View {
     modifier(
       PageTitle(title: title, ground: ground, hasSubtitle: subtitle != nil) {
         if let subtitle {
@@ -47,15 +52,20 @@ extension View {
             .font(Typography.scaled(12.5, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
             .lineLimit(1)
-            .truncationMode(.middle)
+            .truncationMode(subtitleTruncation)
         }
       })
   }
 
   /// A page's title with a line of text under it, which an empty string leaves out.
-  func yuyuNavigationTitle(_ title: Text, subtitle: String?, ground: Color = Palette.app) -> some View {
+  func yuyuNavigationTitle(
+    _ title: Text,
+    subtitle: String?,
+    ground: Color = Palette.app,
+    subtitleTruncation: Text.TruncationMode = .middle
+  ) -> some View {
     let line = subtitle.flatMap { $0.isEmpty ? nil : Text(verbatim: $0) }
-    return yuyuNavigationTitle(title, subtitle: line, ground: ground)
+    return yuyuNavigationTitle(title, subtitle: line, ground: ground, subtitleTruncation: subtitleTruncation)
   }
 
   /// A page's title with a line of its own under it, such as a computer's mark and name.
@@ -72,6 +82,17 @@ extension View {
   func yuyuScrollEdgeSoftTop() -> some View {
     if #available(iOS 26.0, *) {
       scrollEdgeEffectStyle(.soft, for: .top)
+    } else {
+      self
+    }
+  }
+
+  /// Applies the system soft scroll-edge blur at the bottom on iOS 26+ so scrolled list text fades
+  /// cleanly behind floating bottom accessories and the Liquid Glass tab bar.
+  @ViewBuilder
+  func yuyuScrollEdgeSoftBottom() -> some View {
+    if #available(iOS 26.0, *) {
+      scrollEdgeEffectStyle(.soft, for: .bottom)
     } else {
       self
     }

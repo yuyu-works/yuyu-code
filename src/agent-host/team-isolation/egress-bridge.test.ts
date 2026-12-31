@@ -425,6 +425,19 @@ describe('team egress bridge', () => {
     }
   })
 
+  it('uses the intranet CIDR rule across the local-use NAT64 prefix', () => {
+    const allows = (ip: string, allowedCidrs?: string[]) =>
+      isAllowedResolvedEgressIp(ip, { explicitLiteralIp: null, allowedCidrs })
+    for (const ip of ['64:ff9b:1::', '64:ff9b:1:42::1', '64:ff9b:1:ffff:ffff:ffff:ffff:ffff']) {
+      expect(allows(ip)).toBe(false)
+      expect(allows(ip, [])).toBe(false)
+      expect(allows(ip, ['64:ff9b:2::/48'])).toBe(false)
+      expect(allows(ip, ['64:ff9b:1::/48'])).toBe(true)
+    }
+    expect(allows('64:ff9b:0:ffff:ffff:ffff:ffff:ffff')).toBe(true)
+    expect(allows('64:ff9b:2::')).toBe(true)
+  })
+
   it('judges NAT64 and 6to4 addresses by the IPv4 address inside as well', () => {
     const allows = (ip: string, allowedCidrs?: string[], literal = '') =>
       isAllowedResolvedEgressIp(ip, { explicitLiteralIp: parseCanonicalIp(literal), allowedCidrs })

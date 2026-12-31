@@ -39,6 +39,9 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
     /** Nobody is signed in, or the server no longer takes the sign-in. */
     class SignInNeeded : TeamCallException("The team service wants a new sign-in")
 
+    /** The service answered, but the request needs a newer app. */
+    class UpdateRequired : TeamCallException("The team service requires an update")
+
     /** The team service itself said no, for the reason [code] names. */
     class Refused(
         val status: Int,
@@ -130,11 +133,24 @@ internal data class TeamPlace(val team: String, val project: String? = null) {
 
 internal data class TeamRow(val id: String, val name: String, val role: String, val isRestoring: Boolean)
 
-internal data class MemberRow(val accountId: String, val name: String?, val isSuspended: Boolean, val isRemoved: Boolean)
+internal data class MemberRow(
+    val accountId: String,
+    val name: String?,
+    val isSuspended: Boolean,
+    val isRemoved: Boolean,
+    val active: Boolean,
+)
 
 internal data class ProjectRow(val id: String, val code: String, val role: String)
 
-internal data class DeviceRow(val deviceId: String, val name: String?, val model: String?)
+internal data class DeviceRow(
+    val deviceId: String,
+    val name: String?,
+    val model: String?,
+    val account: String?,
+    val kind: Long?,
+    val revoked: Boolean,
+)
 
 internal class CommitRow(val seq: Long, val record: SignedRecord, val receipt: ByteArray)
 
@@ -240,7 +256,7 @@ internal class CheckRow(
 /** All there is about one request to be let in. */
 internal class DeviceRequestAnswer(
     val record: SignedRecord,
-    /** One of [PENDING], [APPROVED], [DECLINED] and [WITHDRAWN]. Any other means that it is over. */
+    /** Only a known status can settle an application or its withdrawal. */
     val status: String,
     val expiresAtMs: Long,
     val revealed: ByteArray?,
@@ -258,20 +274,43 @@ internal class DeviceRequestAnswer(
         const val APPROVED = "approved"
         const val DECLINED = "declined"
         const val WITHDRAWN = "withdrawn"
+        const val EXPIRED = "expired"
+        val statuses = setOf(PENDING, APPROVED, DECLINED, WITHDRAWN, EXPIRED)
     }
 }
 
-/** All reads count against the login's limit. Neither leave request is queued or replayed. */
+/** Reads and writes share the login's limit. Sensitive writes must be prepared again after a wait. */
 internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMillis) {
     private val recent = ArrayDeque<Long>()
-    private var retryAt = 0L
+    private val retryAt = mutableMapOf<String, Long>()
+
+    // A directory can outlive a login. Share its rate limits, but not its update notices.
+    // The empty scope is the team list. Invitations without a team ID use their existing digest.
+    private val updates = mutableSetOf<String>()
+    private var updateLogin: YuyuAccount.Session? = null
+
+    fun updateRequired(scope: String, login: YuyuAccount.Session?) = synchronized(recent) {
+        updateLogin === login && ("" in updates || scope in updates)
+    }
+
+    fun requireUpdate(scope: String, login: YuyuAccount.Session?, signIn: TeamSignIn): Nothing {
+        synchronized(recent) {
+            // A late response cannot replace the current login's decision.
+            if (login === signIn.session && login?.isCurrent != false) {
+                if (updateLogin !== login) updates.clear()
+                updateLogin = login
+                updates.add(scope)
+            }
+        }
+        throw TeamCallException.UpdateRequired()
+    }
 
     fun record() = synchronized(recent) {
         if (recent.size == REQUESTS_PER_MINUTE) recent.removeFirst()
         recent.addLast(nowMs())
     }
 
-    fun retryAfter(header: String?, fallbackMs: Long?) = synchronized(recent) {
+    fun retryAfter(operation: String, header: String?, fallbackMs: Long?): Long? = synchronized(recent) {
         val now = nowMs()
         val seconds = header?.toLongOrNull()
         val until = when {
@@ -281,12 +320,22 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
             }.getOrNull()
             else -> null
         }
-        retryAt = maxOf(retryAt, until ?: (now + (fallbackMs ?: 60_000L)))
+        val deadline = until ?: fallbackMs?.let { now + it } ?: return@synchronized null
+        retryAt.entries.removeAll { it.value <= now }
+        if (deadline > now) retryAt[operation] = maxOf(retryAt[operation] ?: 0L, deadline)
+        (deadline - now).coerceAtLeast(0L)
     }
 
-    fun beforeLeave() = synchronized(recent) {
+    fun checkLimit(operation: String) = synchronized(recent) {
+        val remaining = (retryAt[operation] ?: return@synchronized) - nowMs()
+        if (remaining > 0) throw TeamCallException.Refused(429, "rate_limited", remaining)
+        retryAt.remove(operation)
+        Unit
+    }
+
+    fun beforeWrite(requests: Int = 1) = synchronized(recent) {
         val now = nowMs()
-        if (now < retryAt || recent.size == REQUESTS_PER_MINUTE && now - recent.first() < 60_000L) {
+        if (recent.count { now - it < 60_000L } + requests > REQUESTS_PER_MINUTE) {
             throw TeamCallException.Spent()
         }
     }
@@ -308,14 +357,28 @@ internal class TeamApi(
     /** How many requests may still go out. Null for as many as it takes. */
     private val left: AtomicInteger? = null,
     private val window: TeamRequestWindow = TeamRequestWindow(),
+    private val departureLogin: YuyuAccount.Session? = null,
 ) {
     private val base = origin.trimEnd('/') + "/api/v1"
+
+    val currentLogin get() = signIn.session
+    val requestsLeft: Int? get() = left?.get()
+
+    fun updateRequired(team: String = "") = window.updateRequired(team, currentLogin)
+
+    fun beforeDelivery(login: YuyuAccount.Session, requests: Int = 1) {
+        window.beforeWrite(requests)
+        if (!isCurrent(login)) throw TeamCallException.Spent()
+    }
 
     /**
      * The same service for one reading of all teams. It stops short of the 120 requests that a sign-in has in a
      * minute for all parts of the app, and ends with [TeamCallException.Spent] from there on.
      */
     fun forOneReading() = TeamApi(origin, fetcher, signIn, AtomicInteger(ONE_READING), window)
+
+    /** Include every page of the departure checks in the remaining login budget. */
+    fun forDeparture(login: YuyuAccount.Session) = TeamApi(origin, fetcher, signIn, window = window, departureLogin = login)
 
     /** The teams this account is an active member of. */
     suspend fun teams(): List<TeamRow> = get("/teams") { answer ->
@@ -356,6 +419,7 @@ internal class TeamApi(
                 name = row.name("displayName"),
                 isSuspended = status == "suspended" || row.textOrNull("accountStatus") == "disabled",
                 isRemoved = status == "removed",
+                active = status == "active" && (row["accountStatus"] == null || row.textOrNull("accountStatus") == "active"),
             )
         }
     }
@@ -426,14 +490,25 @@ internal class TeamApi(
         read: (JsonObject) -> T,
     ): T {
         checkLogin(login)
-        window.beforeLeave()
+        if (updateRequired(team)) throw TeamCallException.UpdateRequired()
+        window.beforeWrite()
+        val operation = "${TeamPlace(team).path}/leave"
+        try {
+            window.checkLimit(operation)
+        } catch (_: TeamCallException.Refused) {
+            throw TeamCallException.Spent()
+        }
         val access = signIn.token() ?: throw noToken()
         currentCoroutineContext().ensureActive()
         checkLogin(login)
         val response = send("${TeamPlace(team).path}/leave/$action", "POST", body(), emptyMap(), access)
-        val answer = response.answer()
+        val answer = response.answer(team, login)
         // Do not include arbitrary response text (including an echoed scope token) in exceptions or logs.
         val code = answer?.textOrNull("error")
+        if (response.statusCode == 409 && code == LEAVE_SCOPE_UNAVAILABLE) {
+            if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
+            throw TeamCallException.Refused(409, LEAVE_SCOPE_UNAVAILABLE)
+        }
         if (response.statusCode == 409 && code == "last_lead") {
             if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
             val listed = (answer["projectIds"] as? JsonArray).orEmpty()
@@ -450,20 +525,24 @@ internal class TeamApi(
                 if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
                 throw TeamCallException.SignInNeeded()
             }
+            // A gateway can return a well-formed error. Only a known refusal settles a pending exit.
             403 -> throw TeamTroubleException(
-                if (code == TeamCallException.REAUTH_REQUIRED) TeamTrouble.SIGN_IN_AGAIN else TeamTrouble.NOT_ALLOWED,
+                when (code) {
+                    TeamCallException.REAUTH_REQUIRED -> TeamTrouble.SIGN_IN_AGAIN
+                    "forbidden", TeamCallException.DEVICE_NOT_ALLOWED -> TeamTrouble.NOT_ALLOWED
+                    else -> throw TeamCallException.Unreachable(403)
+                },
             )
             409 -> throw TeamTroubleException(
                 when (code) {
                     "leave_scope_changed" -> TeamTrouble.CHANGED
-                    "leave_scope_unavailable" -> TeamTrouble.STOPPED
                     "team_owner" -> TeamTrouble.TEAM_OWNER
                     TeamCallException.RESTORING -> TeamTrouble.RESTORING
-                    else -> TeamTrouble.FAILED
+                    else -> throw TeamCallException.Unreachable(409)
                 },
             )
             429 -> {
-                window.retryAfter(response.retryAfterHeader, retryAfterMs(response, answer))
+                window.retryAfter(operation, response.retryAfterHeader, retryAfterMs(response, answer) ?: 60_000L)
                 throw TeamCallException.Spent()
             }
             else -> throw TeamCallException.Unreachable(response.statusCode)
@@ -478,7 +557,14 @@ internal class TeamApi(
 
     suspend fun devices(team: String): List<DeviceRow> = get("${TeamPlace(team).path}/devices") { answer ->
         answer.rows("devices").map { row ->
-            DeviceRow(deviceId = row.id("deviceId"), name = row.name("deviceName"), model = row.name("deviceModel"))
+            DeviceRow(
+                deviceId = row.id("deviceId"),
+                name = row.name("deviceName"),
+                model = row.name("deviceModel"),
+                account = row.textOrNull("accountId"),
+                kind = (row["kind"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull,
+                revoked = listOf("revokedSeq", "revokedAt").any { row[it] != null && row[it] !is JsonNull },
+            )
         }
     }
 
@@ -517,7 +603,7 @@ internal class TeamApi(
     suspend fun request(team: String, id: String): DeviceRequestAnswer = get(requestPath(team, id)) { answer ->
         DeviceRequestAnswer(
             record = SignedRecord(answer.bytes("body"), answer.bytes("signature", 64)),
-            status = answer.text("status"),
+            status = answer.text("status").takeIf { it in DeviceRequestAnswer.statuses } ?: throw NotTheServiceException(),
             expiresAtMs = answer.time("expiresAt"),
             revealed = answer["revealedNonce"]?.takeUnless { it is JsonNull }?.let { answer.bytes("revealedNonce", 16) },
             checks = answer.rows("challenges").map { row ->
@@ -551,7 +637,11 @@ internal class TeamApi(
     // For who was invited. The token is as good as the invitation, so it goes to the server it is for and nowhere else.
 
     /** What the invitation with [token] is to, which leaves it as it is. */
-    suspend fun invitation(token: String): InviteDetails = call("$INVITES/preview", "POST", tokenBody(token)) { answer ->
+    // The preview has no team ID yet. Isolate it without keeping the invitation itself.
+    private fun inviteScope(token: String) =
+        TeamBytes.encode(java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray()))
+
+    suspend fun invitation(token: String): InviteDetails = call("$INVITES/preview", "POST", tokenBody(token), scope = inviteScope(token)) { answer ->
         InviteDetails(
             instance = answer.text("instanceId"),
             team = answer.id("teamId"),
@@ -565,16 +655,16 @@ internal class TeamApi(
     }
 
     /** The records of the team that the invitation with [token] is to, as [chain] gives them to its members. */
-    suspend fun invitedChain(token: String, from: Long): ChainPage {
+    suspend fun invitedChain(token: String, from: Long, team: String = inviteScope(token)): ChainPage {
         val body = buildJsonObject {
             put("token", JsonPrimitive(token))
             put("fromSeq", JsonPrimitive(from))
         }
-        return call("$INVITES/chain", "POST", body) { it.chainPage() }
+        return call("$INVITES/chain", "POST", body, scope = team) { it.chainPage() }
     }
 
     /** Takes up the invitation with [token], which works once. */
-    suspend fun claim(token: String): ClaimAnswer = call("$INVITES/claim", "POST", tokenBody(token)) { answer ->
+    suspend fun claim(token: String, team: String = inviteScope(token)): ClaimAnswer = call("$INVITES/claim", "POST", tokenBody(token), scope = team) { answer ->
         val isIn = when (answer.text("status")) {
             "active" -> true
             "pending" -> false
@@ -584,7 +674,8 @@ internal class TeamApi(
     }
 
     /** Turns down the invitation with [token], which nobody can take up after that. */
-    suspend fun declineInvite(token: String) = call("$INVITES/decline", "POST", tokenBody(token)) { }
+    suspend fun declineInvite(token: String, team: String = inviteScope(token)) =
+        call("$INVITES/decline", "POST", tokenBody(token), scope = team) { }
 
     private fun tokenBody(token: String) = buildJsonObject { put("token", JsonPrimitive(token)) }
 
@@ -653,12 +744,15 @@ internal class TeamApi(
     }
 
     /** Hands over keys that [sender] has. The service leaves out what is there already. */
-    suspend fun handOver(place: TeamPlace, sender: String, keys: List<SealedKey>) {
+    suspend fun handOver(place: TeamPlace, sender: String, keys: List<SealedKey>, login: YuyuAccount.Session? = null) {
         val body = buildJsonObject {
             put("senderDeviceId", JsonPrimitive(sender))
             put("envelopes", keys.asJson())
         }
-        call("${place.path}/envelopes", "POST", body) { }
+        call("${place.path}/envelopes", "POST", body, login = login) {
+            // A repeated submission can store zero items. An unreadable receipt cannot settle a batch.
+            if (it.number("stored") > keys.size) throw NotTheServiceException()
+        }
     }
 
     /** What waits for a record with a new key, the oldest first. */
@@ -687,13 +781,22 @@ internal class TeamApi(
         ProjectAnchor(TeamIds.bytes(row.id("projectId")), ChainHead(row.number("seq"), row.bytes("hash", 32)))
     }
 
-    /** Files a record that takes somebody or some device out, or that only changes the key. */
-    suspend fun append(place: TeamPlace, written: WrittenRecord) {
+    enum class ChainAction { ROTATE, COMPLETE_TASKS, REVOKE_DEVICE }
+
+    /** The service counts standalone rotations per project, independently of tasks and revocations. */
+    suspend fun append(
+        place: TeamPlace,
+        written: WrittenRecord,
+        action: ChainAction,
+        login: YuyuAccount.Session = currentLogin ?: throw TeamCallException.SignInNeeded(),
+    ) {
         val body = buildJsonObject {
             put("commit", written.record.asJson())
             put("envelopes", written.sealed().asJson())
         }
-        call("${place.path}/chain", "POST", body) { }
+        val scope = if (action == ChainAction.ROTATE) "rotate:${place.project.orEmpty()}" else action.name
+        // The cooldown belongs to the action. Both attempts still spend the same login's budget.
+        call("${place.path}/chain", "POST", body, login = login, scope = scope) { }
     }
 
     /**
@@ -752,7 +855,8 @@ internal class TeamApi(
     /** The keys sealed to [device], from generation [from] on. */
     suspend fun envelopes(place: TeamPlace, device: String, from: Long): EnvelopePage {
         require(TeamIds.isCanonical(device)) { "Not an id of the team service" }
-        return get("${place.path}/devices/$device/envelopes/from/$from") { answer ->
+        val path = "${place.path}/devices/$device/envelopes/from/$from"
+        return call(path, "GET", null, scope = place.project.orEmpty()) { answer ->
             EnvelopePage(
                 envelopes = answer.rows("envelopes").map { row -> EnvelopeRow(row.number("epoch"), row.bytes("envelope")) },
                 nextEpoch = answer["nextEpoch"]?.takeUnless { it is JsonNull }?.let { answer.number("nextEpoch") },
@@ -802,20 +906,47 @@ internal class TeamApi(
 
     private suspend fun <T> get(path: String, read: (JsonObject) -> T): T = call(path, "GET", null, read = read)
 
+    // The caller supplies a project scope only for operations limited by project.
+    private fun operationOf(path: String, method: String, scope: String): String {
+        val parts = path.split('/')
+        val route = parts.mapIndexed { index, part ->
+            if (index > 2 && (TeamIds.isCanonical(part) || part.toLongOrNull() != null)) "_" else part
+        }
+        return "$scope $method ${route.joinToString("/")}"
+    }
+
     private suspend fun <T> call(
         path: String,
         method: String,
         body: JsonObject?,
         headers: Map<String, String> = emptyMap(),
+        login: YuyuAccount.Session? = departureLogin,
+        scope: String = "",
         read: (JsonObject) -> T,
     ): T {
+        // Project and rotation scopes only limit retries. An upgrade covers their entire team.
+        val team = if (path.startsWith("/teams/")) path.removePrefix("/teams/").substringBefore('/') else scope
+        val owner = currentLogin
+        if (window.updateRequired(team, owner)) throw TeamCallException.UpdateRequired()
+        val operation = operationOf(path, method, scope)
+        window.checkLimit(operation)
         val token = signIn.token() ?: throw noToken()
+        if (login != null) beforeDelivery(login)
         var response = send(path, method, body, headers, token)
         if (response.statusCode == 401) {
             val renewed = signIn.token(refused = token) ?: throw noToken()
+            window.checkLimit(operation)
+            if (login != null) beforeDelivery(login)
             response = send(path, method, body, headers, renewed)
         }
-        val answer = response.answer()
+        // A gateway can throttle a request without returning a service error or even a body.
+        if (response.statusCode == 429) {
+            val header = response.retryAfterHeader
+            // Older services may supply the delay only in the response body.
+            val fallback = if (header == null) retryAfterMs(response, response.answer(team, owner)) else null
+            throw TeamCallException.Refused(429, "rate_limited", window.retryAfter(operation, header, fallback))
+        }
+        val answer = response.answer(team, owner)
         if (response.statusCode in 200..299) return readAnswer(response, answer, read)
         val code = answer?.textOrNull("error")?.takeIf { ERROR_CODE.matches(it) }
         throw when {
@@ -826,8 +957,13 @@ internal class TeamApi(
         }
     }
 
-    private fun AccountHttpResponse.answer(): JsonObject? = try {
-        Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject
+    private fun AccountHttpResponse.answer(scope: String, owner: YuyuAccount.Session?): JsonObject? = try {
+        val parsed = Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject
+        // A gateway's 426 alone is not a team service decision.
+        if (statusCode == 426 && parsed?.textOrNull("error") == "client_upgrade_required") {
+            window.requireUpdate(scope, owner, signIn)
+        }
+        parsed
     } catch (_: IllegalArgumentException) {
         null
     }

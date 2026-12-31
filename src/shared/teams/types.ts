@@ -24,6 +24,7 @@ export type MyTeamDeviceStatus =
   | 'browser'
 
 export type TeamErrorCode =
+  | 'client_upgrade_required'
   | 'keyring_unavailable'
   | 'desktop_only'
   | 'offline_only'
@@ -42,9 +43,14 @@ export type TeamErrorCode =
   | 'rolled_back_changed'
   /** The server went back to an older version of this list and refuses any that follows. */
   | 'list_rolled_back'
+  | 'list_original_needed'
+  | 'list_withdrawals_incomplete'
   | 'last_lead'
   | 'team_owner'
   | 'last_member'
+  | 'recovery_unknown'
+  | 'recovery_expired'
+  | 'recovery_missing_keys'
   | 'invalid_code'
   | 'wrong_device_code'
   | 'project_changed'
@@ -59,6 +65,7 @@ export type TeamErrorCode =
   | 'preview_mismatch'
   | 'scope_locked'
   | 'device_limit'
+  | 'rate_limited'
   | 'too_many_requests'
   | 'owner_device'
   | 'last_device'
@@ -77,7 +84,12 @@ export type TeamActionResult<T = void> =
   | {
       ok: false
       code: TeamErrorCode
+      /** Ownership limit, when the server reports it on team creation. */
+      limit?: number
+      retryAfterMs?: number
       message?: string
+      /** Local owner recovery only. Keep the displayed replacement while the write is uncertain. */
+      recoveryDraft?: 'discard' | 'pending'
       projectIds?: string[]
       /** With `wrong_device_code`: the request the code belongs to. */
       requestId?: string
@@ -99,6 +111,14 @@ export interface TeamRolledBackItem {
   known: number
   /** The newest version on the server, 0 when it has none. */
   found: number
+}
+
+/** A list accepted at an older version on this device and still awaiting publication. */
+export interface TeamRestoredList {
+  projectId: string | null
+  kind: 'activations' | 'withdrawals'
+  /** The version on the signed chain, not the one the backup happened to keep. */
+  publishedVersion?: number
 }
 
 export interface TeamScopeLockState {
@@ -140,13 +160,19 @@ export interface TeamSummary {
   recoveryMode: TeamRecoveryMode
   companyRecoveryFingerprint: string | null
   memberCount: number
+  /** True only for a member list read from this server in the current pass. */
+  membersCurrent?: boolean
   projectCount: number
   myDeviceId: string | null
   myDeviceFingerprint: string | null
   myDeviceStatus: MyTeamDeviceStatus
   chainSeq: number
   keyEpoch: number
+  missingPreJoinKeys?: boolean
   rekeyPending: boolean
+  /** This computer still has to verify its own recovery commit. */
+  pendingRecovery?: true
+  pendingRecoveryId?: string
   rekeyPendingSince: number | null
   restoreReplayMode: boolean
   /** The restored server does not have this account in the team, and nobody can say yet for good. */
@@ -156,6 +182,8 @@ export interface TeamSummary {
   deviceResetNotices: TeamDeviceResetNotice[]
   method4Confirmation: Method4PreviewConfirmation | null
   connection: TeamConnection
+  /** Only while the running version cannot use this team. */
+  updateRequired?: true
   /** The server has shut this computer out of the team until it is enrolled again. */
   deviceNotAllowed?: boolean
   /** When the server last answered, in ms; null when it never has on this computer. */
@@ -173,6 +201,10 @@ export interface TeamMemberRecord {
   displayName: string | null
   role: TeamRole
   status: TeamMemberStatus
+  /** Older company servers omit the account's status. */
+  accountStatus?: 'active' | 'disabled'
+  /** The server accepted the restoration but this computer still has the previous member list. */
+  restorePending?: true
   deviceCount: number
   projectIds: string[]
   joinedAt: number | null
@@ -337,7 +369,10 @@ export interface TeamProjectSummary {
   projectRecoveryCustodianName: string | null
   chainSeq: number
   keyEpoch: number
+  missingPreJoinKeys?: boolean
   rekeyPending: boolean
+  /** The team has resumed writes but this project still needs its records compared. */
+  restorePending?: boolean
   recovering: boolean
   writesPaused: boolean
   markedPublicationsCount: number
@@ -408,6 +443,7 @@ export interface TeamDetailSnapshot {
   rekeyTasks: TeamRekeyTaskView[]
   projects: TeamProjectSummary[]
   resources: DecryptedResourceVersion[]
+  restoredLists?: TeamRestoredList[]
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice?: {
     fromOwnerName: string | null
@@ -424,7 +460,9 @@ export interface TeamsSnapshot {
    * Whether each server's list of the account's teams came when last asked for. Without `read` a
    * server that has no team in `teams` may still have one.
    */
-  teamLists: Record<string, 'read' | 'failed'>
+  teamLists: Record<string, 'read' | 'failed' | 'update-required'>
+  /** Servers that asked the current account to update before creating a team. */
+  creationUpdates?: string[]
   teams: TeamSummary[]
   byTeamId: Record<string, TeamDetailSnapshot>
 }
@@ -471,6 +509,12 @@ export interface CreateTeamInput {
   confirmedGroups: Array<{ index: number; value: string }>
 }
 
+export interface CreateTeamResult {
+  teamId: string
+  /** An earlier, different submission succeeded. Let the owner check which code to keep. */
+  previous?: { name: string; usedCurrentCode: boolean }
+}
+
 export interface CreateInviteInput {
   teamId: string
   targetAccountId?: string | null
@@ -485,6 +529,13 @@ export interface CreateProjectInput {
   enableProjectRecovery: boolean
   recoveryDraftToken?: string
   confirmedGroups?: Array<{ index: number; value: string }>
+}
+
+export interface UpdateProjectMetadataInput {
+  teamId: string
+  projectId: string
+  name: string
+  description?: string
 }
 
 export interface PublishResourceInput {
@@ -552,6 +603,13 @@ export interface MembershipScope {
   projectId: string | null
 }
 
+/** Only the team and the suspended member go to the server. */
+export interface RestoreMemberInput extends Omit<MembershipScope, 'projectId'> {
+  accountId: string
+}
+
+export type RestoreMemberResult = TeamActionResult<void | { refreshPending: true }>
+
 export interface LeaveMembershipInput extends MembershipScope {
   /** Null asks what would be left empty. An array confirms exactly those projects. */
   confirmedEmptyProjects: string[] | null
@@ -562,6 +620,30 @@ export type EmptyProjects = Array<{ id: string; code: string }>
 /** Only a confirmed departure can have local cleanup outstanding. */
 export type LeaveMembershipResult = TeamActionResult<EmptyProjects> & { cleanupPending?: true }
 
+/** Unsubmitted desktop text only. Recovery, invitation and sign-in fields have no place here. */
+export interface TeamFormFields {
+  name: string
+  description?: string
+  kind?: TeamResourceKind
+  summary?: string
+  body?: string
+}
+
+export interface TeamFormScope {
+  instanceId: string
+  myAccountId: string
+  form: 'team' | 'project' | 'resource'
+  teamId?: string
+  projectId?: string
+  resourceId?: string
+}
+
+export interface TeamFormRequest extends TeamFormScope {
+  /** Omitted to read. A discard compares against the submitted values before removing them. */
+  values?: TeamFormFields
+  discard?: boolean
+}
+
 /** Preload & web API for team workspaces, device enrollment, keys, recovery, binding, and resources. */
 export interface TeamsApi {
   snapshot(): Promise<TeamsSnapshot>
@@ -570,7 +652,8 @@ export interface TeamsApi {
   setActiveTeam(teamId: string | null): Promise<TeamsSnapshot>
   prepareRecoveryCode(kind: 3 | 4): Promise<TeamActionResult<PreparedRecoveryCode>>
   cancelRecoveryDraft(draftToken: string): Promise<void>
-  createTeam(input: CreateTeamInput): Promise<TeamActionResult<{ teamId: string }>>
+  formDraft?(input: TeamFormRequest): Promise<TeamFormFields | null>
+  createTeam(input: CreateTeamInput): Promise<TeamActionResult<CreateTeamResult>>
   createInvite(input: CreateInviteInput): Promise<TeamActionResult<TeamInviteRecord>>
   revokeInvite(teamId: string, inviteId: string): Promise<TeamActionResult<void>>
   previewInviteWithChain(
@@ -623,6 +706,8 @@ export interface TeamsApi {
     accountId: string,
     newRole: Exclude<TeamRole, 'owner'>,
   ): Promise<TeamActionResult<void>>
+  /** Available on desktop builds that can restore a suspended team member. */
+  restoreMember?(input: RestoreMemberInput): Promise<RestoreMemberResult>
   removeOrSuspendMember(params: {
     teamId: string
     accountId: string
@@ -637,12 +722,16 @@ export interface TeamsApi {
   /** `last` says that the user knows that no approved device is left after this one. */
   revokeDevice(teamId: string, deviceId: string, last?: boolean): Promise<TeamActionResult<void>>
   rotateScopeKeys(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
-  recoverTeamWithCode(params: {
-    teamId: string
-    recoveryCode: string
-    newRecoveryDraftToken: string
-    confirmedGroups: Array<{ index: number; value: string }>
-  }): Promise<TeamActionResult<void>>
+  recoverTeamWithCode(
+    params:
+      | { teamId: string; retryPending: string }
+      | {
+          teamId: string
+          recoveryCode: string
+          newRecoveryDraftToken: string
+          confirmedGroups: Array<{ index: number; value: string }>
+        },
+  ): Promise<TeamActionResult<void>>
   rotateTeamRecoveryCode(params: {
     teamId: string
     recoveryDraftToken: string
@@ -670,6 +759,8 @@ export interface TeamsApi {
   /** Available in the desktop app only. */
   leave?(input: LeaveMembershipInput): Promise<LeaveMembershipResult>
   createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
+  /** Only the desktop app can publish project details. */
+  updateProjectMetadata?(input: UpdateProjectMetadataInput): Promise<TeamActionResult<void>>
   setProjectMemberRole(params: {
     teamId: string
     projectId: string
@@ -713,6 +804,17 @@ export interface TeamsApi {
     }>
   }): Promise<TeamActionResult<void>>
   withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>>
+  republishRestoredList?(
+    teamId: string,
+    projectId: string | null,
+    kind: TeamRestoredList['kind'],
+  ): Promise<TeamActionResult<void>>
+  rebuildRestoredList?(
+    teamId: string,
+    projectId: string | null,
+    kind: TeamRestoredList['kind'],
+    publishedVersion: number,
+  ): Promise<TeamActionResult<void>>
   resyncScope(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
   /** `shown`: what the user was told went back, which is all that this goes on with. */
   acceptRolledBack(teamId: string, shown: TeamRolledBackItem[]): Promise<TeamActionResult<void>>

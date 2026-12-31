@@ -3,7 +3,7 @@
 // notifications and the web client's both follow it.
 
 import { permissionBody } from './yuyu/tool-labels'
-import type { HostToMain } from './host-control'
+import type { HostActivitySnapshot, HostToMain, MainToRemoteHost } from './host-control'
 import type { AppCommand } from './ipc'
 import { isNotificationSoundScenario, type NotificationSoundScenario } from './notification-sounds'
 import type { PlanLimitNoticeLevel } from './plan-limits'
@@ -15,7 +15,13 @@ import { cutText } from './whole-text'
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
 export type NotificationToggleKey = Exclude<
   keyof SettingsFile['notifications'],
-  'soundTiming' | 'sounds' | 'toastDuration' | 'islandStyle' | 'islandAllow' | 'pluginKinds'
+  | 'soundTiming'
+  | 'sounds'
+  | 'toastDuration'
+  | 'islandStyle'
+  | 'islandAllow'
+  | 'islandDisplay'
+  | 'pluginKinds'
 >
 
 /** The Settings > Notifications switch for each kind. */
@@ -42,6 +48,8 @@ export type SessionAttentionCommand =
   | {
       kind: 'open-session'
       sessionId: string
+      /** Side chat to open beside `sessionId` when the notification originated from a side chat. */
+      sideSessionId?: string
       entryId?: string
       hostId?: string
       fromDeepLink?: boolean
@@ -61,6 +69,12 @@ export type SessionAttentionCommand =
       hostId?: string
       entryId: string
       enlarge?: boolean
+    }
+  | {
+      kind: 'open-inbox-item'
+      itemId: string
+      sessionId?: string
+      hostId?: string
     }
 
 /** The well-formed reminder of an attention message, or null. */
@@ -101,10 +115,12 @@ function openSessionCommand(
   sessionId: string,
   hostId?: string | null,
   reminderId?: string,
+  sideSessionId?: string,
 ): Extract<AppCommand, { kind: 'open-session' }> {
   return {
     kind: 'open-session',
     sessionId,
+    ...(sideSessionId ? { sideSessionId } : {}),
     ...(hostId ? { hostId } : {}),
     ...(reminderId ? { reminderId } : {}),
   }
@@ -177,10 +193,28 @@ export function attentionTarget(
       command: openSessionCommand(message.sessionId, hostId, reminder.id),
     }
   }
+  if (
+    message.kind === 'turn-ended' &&
+    'inboxItemId' in message &&
+    isId(message.inboxItemId) &&
+    isId(message.sessionId)
+  ) {
+    return {
+      key: scopeAttentionKey(message.sessionId, hostId),
+      command: {
+        kind: 'open-inbox-item',
+        itemId: message.inboxItemId,
+        sessionId: message.sessionId,
+        ...(hostId ? { hostId } : {}),
+      },
+    }
+  }
+  const sideSessionId =
+    'sideSessionId' in message && isId(message.sideSessionId) ? message.sideSessionId : undefined
   return 'sessionId' in message && isId(message.sessionId)
     ? {
-        key: scopeAttentionKey(message.sessionId, hostId),
-        command: openSessionCommand(message.sessionId, hostId),
+        key: scopeAttentionKey(sideSessionId ?? message.sessionId, hostId),
+        command: openSessionCommand(message.sessionId, hostId, undefined, sideSessionId),
       }
     : null
 }
@@ -190,9 +224,12 @@ type AttentionMessage = Extract<HostToMain, { type: 'host:attention' }>
 /**
  * What devices are pushed for an attention message: sessions, routines and plan-limit alerts go
  * straight through (plan-limit is filtered per device by its `planLimits` switch); a workflow
- * task goes as its step's session, which is what devices open, and not at all when no step has one.
+ * task goes as its step's session, which is what older devices open, with the task named in
+ * `ofTask`, and not at all when no step has one.
  */
-export function pushedAttention(message: AttentionMessage): AttentionMessage | null {
+export function pushedAttention(
+  message: AttentionMessage,
+): (AttentionMessage & { ofTask?: string }) | null {
   if (message.kind === 'plan-limit') return message
   if (!('taskId' in message)) return message
   if (message.sessionId === undefined) return null
@@ -200,11 +237,46 @@ export function pushedAttention(message: AttentionMessage): AttentionMessage | n
     type: 'host:attention',
     kind: message.kind === 'task-needs-you' ? 'permission' : 'turn-ended',
     sessionId: message.sessionId,
+    ofTask: message.taskId,
     title: message.title,
     body: message.body,
     ...(message.titleTemplate ? { titleTemplate: message.titleTemplate } : {}),
     ...(message.bodyTemplate ? { bodyTemplate: message.bodyTemplate } : {}),
     ...(message.front ? { front: message.front } : {}),
+  }
+}
+
+type RemoteAttention = Extract<MainToRemoteHost, { type: 'remote-host:attention' }>
+
+/** Keep only task waits that could not reach a starting remote host. A snapshot alone never
+ * starts a notice: it could be an old wait that the device already heard about. */
+export class DeviceNotices {
+  private readonly pending = new Map<string, RemoteAttention>()
+
+  constructor(private readonly post: (notice: RemoteAttention) => boolean) {}
+
+  send(message: AttentionMessage): void {
+    if ('taskId' in message) this.pending.delete(message.taskId)
+    const attention = pushedAttention(message)
+    if (!attention) return
+    const notice: RemoteAttention = { type: 'remote-host:attention', attention }
+    if (!this.post(notice) && message.kind === 'task-needs-you') {
+      this.pending.set(message.taskId, notice)
+    }
+  }
+
+  update(activity: HostActivitySnapshot): void {
+    const tasks = activity.follow?.tasks
+    if (!tasks) return
+    for (const id of this.pending.keys()) if (!tasks[id]?.told) this.pending.delete(id)
+  }
+
+  flush(): void {
+    for (const [id, notice] of this.pending) if (this.post(notice)) this.pending.delete(id)
+  }
+
+  clear(): void {
+    this.pending.clear()
   }
 }
 
@@ -215,9 +287,11 @@ export function pushedAttention(message: AttentionMessage): AttentionMessage | n
 export type AttentionNotice =
   | {
       sessionId: string
+      sideSessionId?: string
       hostId?: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       reminder?: AttentionReminder
+      inboxItemId?: string
       title: string
       body: string
     }
@@ -239,17 +313,26 @@ export function isTaskAttentionNotice(
 
 /** Stable deduplication key for an in-window attention notice, matching `attentionTarget().key`. */
 export function attentionNoticeKey(notice: AttentionNotice): string {
-  const base = isTaskAttentionNotice(notice) ? `task:${notice.taskId}` : notice.sessionId
+  const base = isTaskAttentionNotice(notice)
+    ? `task:${notice.taskId}`
+    : (notice.sideSessionId ?? notice.sessionId)
   return scopeAttentionKey(base, notice.hostId)
 }
 
 /** Navigation command triggered when clicking an in-window attention toast action. */
 export function attentionNoticeCommand(
   notice: AttentionNotice,
-): Extract<AppCommand, { kind: 'open-session' | 'open-task' }> {
-  return isTaskAttentionNotice(notice)
-    ? { kind: 'open-task', taskId: notice.taskId }
-    : openSessionCommand(notice.sessionId, notice.hostId)
+): Extract<AppCommand, { kind: 'open-session' | 'open-task' | 'open-inbox-item' }> {
+  if (isTaskAttentionNotice(notice)) return { kind: 'open-task', taskId: notice.taskId }
+  if (notice.inboxItemId) {
+    return {
+      kind: 'open-inbox-item',
+      itemId: notice.inboxItemId,
+      sessionId: notice.sessionId,
+      ...(notice.hostId ? { hostId: notice.hostId } : {}),
+    }
+  }
+  return openSessionCommand(notice.sessionId, notice.hostId, undefined, notice.sideSessionId)
 }
 
 /**
@@ -264,20 +347,29 @@ export function attentionNotice(
   if (!attentionTarget(message, hostId)) return null
   const reminder = attentionReminder(message)
   const hostField = hostId ? { hostId } : {}
+  const sideSessionId =
+    'sideSessionId' in message && isId(message.sideSessionId) ? message.sideSessionId : undefined
   switch (message.kind) {
     case 'permission':
     case 'turn-ended':
     case 'error':
-    case 'routine-ended':
+    case 'routine-ended': {
+      const inboxItemId =
+        message.kind === 'turn-ended' && 'inboxItemId' in message && isId(message.inboxItemId)
+          ? message.inboxItemId
+          : undefined
       return isId(message.sessionId)
         ? {
             sessionId: message.sessionId,
+            ...(sideSessionId ? { sideSessionId } : {}),
             ...hostField,
             kind: message.kind,
             ...(reminder ? { reminder } : {}),
+            ...(inboxItemId ? { inboxItemId } : {}),
             ...attentionText({ ...message, title }),
           }
         : null
+    }
     case 'task-needs-you':
     case 'task-ended':
       return isId(message.taskId)

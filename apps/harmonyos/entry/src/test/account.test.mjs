@@ -167,7 +167,7 @@ function platformSetup(options = {}) {
   const source = readFileSync(new URL('../main/ets/state/AccountState.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '').replace(/^export /gm, '');
   const factory = new Function(...Object.keys(bindings), stripTypeScriptTypes(source) +
-    '\nreturn { accountSession, initializeAccount, signInAccount, refreshAccount, confirmAccountSignOut, openAccountDevices, openAccountManage, accountMessage, SIGN_OUT_CANCEL_COLOR, SIGN_OUT_CONFIRM_COLOR };');
+    '\nreturn { accountSession, initializeAccount, signInAccount, refreshAccount, confirmAccountSignOut, openAccountDevices, openAccountTeams, openAccountManage, accountMessage, SIGN_OUT_CANCEL_COLOR, SIGN_OUT_CONFIRM_COLOR };');
   f.platform = factory(...Object.values(bindings));
   f.session = f.platform.accountSession;
   return f;
@@ -951,11 +951,15 @@ test('platform sign-out asks once, uses valid button colors, honors cancellation
   const browser = { openLink: async (url) => opened.push(url) };
   await f.platform.openAccountDevices(browser, true);
   await f.platform.openAccountDevices(browser, false);
+  await f.platform.openAccountTeams(browser, true);
+  await f.platform.openAccountTeams(browser, false);
   await f.platform.openAccountManage(browser, true);
   await f.platform.openAccountManage(browser, false);
   assert.deepEqual(opened, [
     ACCOUNT_ORIGIN + '/account/devices/',
     ACCOUNT_ORIGIN + '/en/account/devices/',
+    ACCOUNT_ORIGIN + '/account/teams/',
+    ACCOUNT_ORIGIN + '/en/account/teams/',
     ACCOUNT_ORIGIN + '/account/',
     ACCOUNT_ORIGIN + '/en/account/',
   ]);
@@ -1591,21 +1595,25 @@ test('a repeated access credential cannot go back to a main relay that refused i
   assert.ok(again === null && next === null, 'main received refused access again');
 });
 
-async function withRelay() {
+async function withRelay(extended = false) {
   const f = setup();
   await f.login();
   const saved = {
     value: null,
+    marker: null,
+    readInvalidation(binding) { return this.markedBinding === binding ? this.marker : null; },
+    writeInvalidation(binding, marker) { this.markedBinding = binding; this.marker = marker; },
     read(binding) {
-      if (binding !== this.binding) throw new Error('wrong login');
+      if (binding !== this.binding) throw new AccountError('relay_binding');
       return this.value;
     },
     write(binding, value) { this.binding = binding; this.value = value; },
     remove() { this.value = null; },
   };
   f.session.relayVault = saved;
-  f.reopen = () => {
+  f.reopen = (uptime = null) => {
     const session = f.newSession();
+    if (uptime) session.renewal = { uptime };
     session.relayVault = saved;
     assert.ok(session.initialize() && session.state.status === 'signedIn', 'cache failure affected sign-in');
     return session;
@@ -1616,12 +1624,374 @@ async function withRelay() {
     token: 'kr1.scoped', expiresAt, relayGroups: ['official', 'community'],
     nodeTokens: { east: { token: node('east'), expiresAt }, west: { token: node('west'), expiresAt } },
   };
+  if (extended) {
+    response.validUntil = f.now + 4 * 3600000;
+    response.nodeTokens.east.validUntil = f.now + 12 * 3600000;
+  }
   f.respond = () => ({ status: 200, body: JSON.stringify(response) });
   await f.session.relayToken();
   assert.ok(saved.value, 'no separate relay record');
   f.respond = null;
   return { f, saved, response };
 }
+
+test('a slow restore never blocks the first dial and cannot replace the new grant or a new login', async () => {
+  for (const action of ['newer', 'reject', 'leave']) {
+    const { f, saved, response } = await withRelay(true);
+    const pending = gate();
+    const before = saved.value;
+    let reads = 0;
+    saved.readAsync = () => { reads++; return pending.promise; };
+    const session = f.reopen();
+    assert.equal(session.hasRelayToken, false);
+    assert.equal(reads, 1);
+    if (action === 'newer') {
+      f.respond = req => ({ status: 200, body: JSON.stringify(req.path === '/api/oauth/token' ?
+        tokenBody : { ...response, token: 'kr1.new' }) });
+      assert.equal(await session.mainRelayCredential('', true), 'kr1.new');
+    } else if (action === 'reject') session.refuseRelayCredential(response.token);
+    else await session.signOut();
+    pending.resolve(before);
+    await tick();
+    assert.equal(session.usableRelayToken?.token, action === 'newer' ? 'kr1.new' : undefined);
+  }
+});
+
+test('a failed refusal write is remembered across restart, scoped to the login and repaired on unlock', async () => {
+  for (const what of ['main', 'east', 'disable']) {
+    const { f, saved, response } = await withRelay(true);
+    const before = saved.value;
+    const { write, remove } = saved;
+    saved.write = saved.remove = () => { throw new AccountError('storage'); };
+    if (what === 'east') f.session.dropNodeToken('east', f.session.nodeCredential('east'));
+    else if (what === 'main') f.session.refuseRelayCredential(response.token);
+    else f.session.discardRelayToken();
+    assert.equal(saved.value, before);
+    assert.ok(saved.marker && !/kr[12]\.|refresh|access/.test(saved.marker));
+    assert.equal(saved.readInvalidation('other login'), null);
+    const locked = f.reopen();
+    assert.equal(locked.usableRelayToken?.token, what === 'east' ? response.token : undefined);
+    assert.equal(locked.nodeToken('east'), what === 'main' ? response.nodeTokens.east.token : null);
+    saved.remove = remove;
+    saved.write = write;
+    const next = f.reopen();
+    assert.equal(next.nodeToken('east'), what === 'main' ? response.nodeTokens.east.token : null);
+    assert.equal(next.usableRelayToken?.token, what === 'east' ? response.token : undefined);
+    assert.equal(saved.marker, null);
+    assert.ok(!saved.value || !saved.value.includes(what === 'main' ? response.token : response.nodeTokens.east.token));
+  }
+});
+
+test('a repeated exchange cannot race a pending restore past the ordinary invalidation marker', async () => {
+  for (const rejectMain of [false, true]) {
+    const { f, saved, response } = await withRelay(true);
+    const pending = gate();
+    const before = saved.value;
+    const write = saved.write;
+    saved.write = () => { throw new AccountError('storage'); };
+    if (rejectMain) f.session.refuseRelayCredential(response.token);
+    else f.session.dropNodeToken('east', f.session.nodeCredential('east'));
+    saved.write = write;
+    saved.readAsync = () => pending.promise;
+    const session = f.reopen();
+    f.respond = req => ({ status: 200, body: JSON.stringify(req.path === '/api/oauth/token' ? tokenBody : response) });
+    await session.renewRelayToken();
+    assert.equal(session.usableRelayToken?.token, rejectMain ? undefined : response.token);
+    assert.equal(session.nodeToken('east'), null);
+    pending.resolve(before);
+    await tick();
+    assert.equal(session.usableRelayToken?.token, rejectMain ? undefined : response.token);
+    assert.equal(session.nodeToken('east'), rejectMain ? response.nodeTokens.east.token : null);
+  }
+});
+
+test('a late refusal still invalidates the older on-disk value when the replacement write failed', async () => {
+  for (const main of [true, false]) {
+    const { f, saved, response } = await withRelay(true);
+    const previous = f.session.nodeCredential('east');
+    const write = saved.write;
+    saved.write = () => { throw new AccountError('storage'); };
+    const next = { ...response, token: 'kr1.replacement', nodeTokens: {
+      east: { ...response.nodeTokens.east, token: previous.token + '2' },
+    } };
+    f.respond = () => ({ status: 200, body: JSON.stringify(next) });
+    await f.session.renewRelayToken();
+    if (main) f.session.refuseRelayCredential(response.token);
+    else f.session.dropNodeToken('east', previous);
+    assert.equal(f.session.usableRelayToken?.token, next.token);
+    assert.equal(f.session.nodeToken('east'), next.nodeTokens.east.token);
+    saved.write = write;
+    const active = f.reopen();
+    assert.equal(active.usableRelayToken?.token, main ? undefined : response.token);
+    assert.equal(active.nodeToken('east'), main ? previous.token : null);
+  }
+});
+
+test('refusing a replacement which never reached disk leaves the earlier independent credential', async () => {
+  const { f, saved, response } = await withRelay(false);
+  const write = saved.write;
+  saved.write = () => { throw new AccountError('storage'); };
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...response, token: 'kr1.replacement' }) });
+  await f.session.renewRelayToken();
+  f.session.refuseRelayCredential('kr1.replacement');
+  saved.write = write;
+  assert.equal(f.reopen().usableRelayToken?.token, response.token);
+});
+
+test('refusing the last grant while locked also blocks that exact value from an early exchange', async () => {
+  const { f, saved, response } = await withRelay(false);
+  const pending = gate();
+  saved.write = saved.remove = () => { throw new AccountError('storage'); };
+  f.session.refuseRelayCredential(response.token);
+  saved.readAsync = () => pending.promise;
+  const again = f.reopen();
+  f.respond = req => ({ status: 200, body: JSON.stringify(req.path === '/api/oauth/token' ? tokenBody : response) });
+  assert.equal(await again.relayToken(), null);
+  pending.resolve(saved.value);
+  await tick();
+  assert.equal(again.usableRelayToken, null);
+});
+
+test('a locked relay record can be read and rebound after ordinary access rotation', async () => {
+  const { f, saved, response } = await withRelay(true);
+  const read = saved.read;
+  saved.read = () => { throw new AccountError('storage'); };
+  const active = f.reopen();
+  f.respond = req => req.path === '/api/oauth/token'
+    ? { status: 200, body: JSON.stringify({ ...tokenBody, refresh_token: 'rotated' }) }
+    : { status: 503, body: '{}' };
+  assert.equal(await active.relayToken(), null);
+  f.now += 5000;
+  saved.read = read;
+  assert.equal(active.usableRelayToken?.token, response.token);
+  assert.equal(f.reopen().usableRelayToken?.token, response.token);
+});
+
+test('a refresh while locked survives process death before the device unlocks', async () => {
+  const { f, saved, response } = await withRelay(true);
+  const read = saved.read;
+  const original = JSON.parse(f.vault.value).refreshToken;
+  saved.read = () => { throw new AccountError('storage'); };
+  const active = f.reopen();
+  f.respond = req => req.path === '/api/oauth/token'
+    ? { status: 200, body: JSON.stringify({ ...tokenBody, refresh_token: 'rotated-while-locked' }) }
+    : { status: 503, body: '{}' };
+  assert.equal(await active.relayToken(), null);
+  assert.equal(JSON.parse(f.vault.value).refreshToken, 'rotated-while-locked');
+  assert.ok(!f.vault.value.includes(JSON.stringify(original)));
+  saved.read = read;
+  const again = f.reopen();
+  assert.equal(again.usableRelayToken?.token, response.token);
+  assert.equal(again.nodeToken('east'), response.nodeTokens.east.token);
+  f.vault.value = JSON.stringify({ ...JSON.parse(f.vault.value), refreshToken: 'different-login' });
+  assert.equal(f.reopen().usableRelayToken, null);
+});
+
+test('a temporary vault failure retries after five seconds without deleting the sealed record', async () => {
+  const { f, saved, response } = await withRelay(true);
+  const read = saved.read;
+  let calls = 0;
+  saved.read = function (binding) {
+    if (++calls === 1) throw new AccountError('storage');
+    return read.call(this, binding);
+  };
+  const before = saved.value;
+  const session = f.reopen();
+  assert.equal(saved.value, before);
+  f.respond = () => ({ status: 503, body: '{}' });
+  f.now += 4999;
+  assert.equal(await session.relayToken(), null);
+  assert.equal(calls, 1);
+  f.now++;
+  assert.equal(await session.mainRelayCredential('', true), response.token);
+  assert.equal(calls, 2);
+  assert.equal(session.nodeToken('east'), response.nodeTokens.east.token);
+});
+
+test('a cold offline start restores ordinary grants up to their individual deadlines', async () => {
+  const { f, saved, response } = await withRelay(true);
+  f.now = response.expiresAt;
+  f.respond = () => ({ status: 503, body: '{}' });
+  const restored = f.reopen();
+  assert.equal(await restored.mainRelayCredential('', true), response.token);
+  await tick();
+  assert.equal(restored.nodeToken('west'), null);
+  assert.equal(restored.nodeToken('east'), response.nodeTokens.east.token);
+  f.now = response.validUntil;
+  const nodeOnly = f.reopen();
+  assert.equal(nodeOnly.usableRelayToken, null);
+  assert.equal(nodeOnly.nodeToken('east'), response.nodeTokens.east.token);
+  assert.equal(nodeOnly.hasRelayToken, true);
+  f.now = response.nodeTokens.east.validUntil;
+  assert.equal(nodeOnly.nodeToken('east'), null);
+  assert.equal(nodeOnly.hasRelayToken, false);
+  assert.equal(saved.value, null);
+});
+
+test('a late refusal belongs to the credential actually sent, not its replacement', async () => {
+  const { f, response } = await withRelay(true);
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...response, token: 'kr1.next' }) });
+  await f.session.renewRelayToken();
+  f.session.refuseRelayCredential(response.token);
+  assert.equal(f.session.isRelayCredentialRefused(response.token), true);
+  assert.equal(f.session.isRelayCredentialRefused('kr1.next'), false);
+  assert.equal(f.session.usableRelayToken?.token, 'kr1.next');
+  f.respond = () => ({ status: 200, body: JSON.stringify(response) });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.usableRelayToken?.token, 'kr1.next');
+});
+
+test('a main or node refusal supersedes a pending relay renewal and survives reopening', async () => {
+  for (const node of [true, false]) {
+    const { f, saved, response } = await withRelay(true);
+    const hold = gate();
+    f.respond = () => hold.promise;
+    const renewing = f.session.renewRelayToken();
+    await tick();
+    if (node) f.session.dropNodeToken('east', f.session.nodeCredential('east'));
+    else f.session.refuseRelayCredential(response.token);
+    const kept = saved.value;
+    hold.resolve({ status: 200, body: JSON.stringify({ ...response, token: 'kr1.too-late' }) });
+    await renewing;
+    assert.equal(saved.value, kept);
+    const again = f.reopen();
+    assert.equal(again.nodeToken('east'), node ? null : response.nodeTokens.east.token);
+    assert.equal(again.usableRelayToken?.token, node ? response.token : undefined);
+    if (!node) {
+      assert.ok(!saved.value.includes(response.token));
+      again.dropNodeToken('east', again.nodeCredential('east'));
+      assert.equal(saved.value, null);
+    }
+    if (node) assert.equal(again.nodeToken('west'), response.nodeTokens.west.token);
+  }
+});
+
+test('a wall clock jump cannot erase a refusal while a replaced credential is in flight', async () => {
+  const { f, response } = await withRelay(true);
+  const elapsed = f.now;
+  f.session.renewal = { uptime: () => elapsed };
+  f.session.refuseRelayCredential(response.token);
+  f.now += 5 * 3600000;
+  f.respond = req => ({ status: 200, body: JSON.stringify(req.path === '/api/oauth/token'
+    ? tokenBody : { ...response, expiresAt: f.now + 3600000, validUntil: f.now + 7200000 }) });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.usableRelayToken, null);
+  assert.ok(f.session.isRelayCredentialRefused(response.token));
+});
+
+test('ordinary grants match the signed-in account while sponsor nodes keep their pseudonyms', async () => {
+  const { f, response, saved } = await withRelay(true);
+  const grant = (prefix, claims) => prefix + '.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.sig';
+  const node = id => ({ ...response.nodeTokens.east, token: grant('kr2', { n: id, a: 'some-other-id' }) });
+  const first = { ...response, token: grant('kr1', { a: reading.account.id }),
+    nodeTokens: { east: node('east'), 's-test': node('s-test') } };
+  f.respond = () => ({ status: 200, body: JSON.stringify(first) });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.nodeToken('east'), null);
+  assert.equal(f.session.nodeToken('s-test'), first.nodeTokens['s-test'].token);
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...first, token: grant('kr1', { a: 'another' }) }) });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.usableRelayToken?.token, first.token);
+  const raw = JSON.parse(saved.value);
+  raw.nodeTokens.east = node('east');
+  saved.value = JSON.stringify(raw);
+  const session = f.reopen();
+  assert.equal(session.nodeToken('east'), null);
+  assert.equal(session.nodeToken('s-test'), first.nodeTokens['s-test'].token);
+});
+
+test('only a completely empty node table preserves previous grants, with the original deadlines', async () => {
+  for (const table of ['empty', 'missing', 'partial', 'malformed', 'refused']) {
+    const { f, response } = await withRelay(true);
+    const now = f.now;
+    if (table === 'refused') f.session.dropNodeToken('east', f.session.nodeCredential('east'));
+    f.now += 60000;
+    const nodes = table === 'missing' ? undefined : table === 'partial' ? { west: response.nodeTokens.west }
+      : table === 'malformed' ? { bad: response.nodeTokens.west } : {};
+    f.respond = () => ({ status: 200, body: JSON.stringify({ ...response, token: 'kr1.next', nodeTokens: nodes }) });
+    await f.session.renewRelayToken();
+    const expected = table === 'empty' || table === 'missing' ? response.nodeTokens.east.token : null;
+    assert.equal(f.session.nodeToken('east'), expected);
+    const restored = f.reopen();
+    assert.equal(restored.nodeToken('east'), expected);
+    assert.equal(restored.nodeToken('west'), table === 'malformed' ? null : response.nodeTokens.west.token);
+    f.now = now + 12 * 3600000;
+    assert.equal(restored.nodeToken('east'), null);
+  }
+});
+
+test('the account Date and elapsed time govern renewal and each independent deadline after restart', async () => {
+  const hour = 3600000;
+  const server = 1700000000000;
+  for (const skew of [2 * hour, -2 * hour, 180000, -180000]) {
+    const { f, saved, response } = await withRelay(true);
+    f.now = server + skew;
+    let up = 600000;
+    f.session.renewal = { uptime: () => up };
+    const first = { ...response, token: 'kr1.clock', expiresAt: server + hour, validUntil: server + 6 * hour,
+      nodeTokens: { east: { ...response.nodeTokens.east, expiresAt: server + hour, validUntil: server + 2 * hour } } };
+    f.respond = req => ({ status: 200, headers: { date: new Date(server).toUTCString() },
+      body: JSON.stringify(req.path === '/api/oauth/token' ? tokenBody : first) });
+    await f.session.renewRelayToken();
+    assert.deepEqual(JSON.parse(saved.value).receipt, { wall: f.now, uptime: up, server });
+    let attempts = 0;
+    f.respond = () => { attempts++; return { status: 503, body: '{}' }; };
+    const session = f.reopen(() => up);
+    f.now += 4 * hour;
+    up += 50 * 60000 - 1;
+    assert.equal((await session.relayToken())?.token, first.token);
+    assert.equal(attempts, 0);
+    up++;
+    assert.equal((await session.relayToken())?.token, first.token);
+    await tick();
+    assert.equal(attempts, 1);
+    assert.equal(session.nodeToken('east'), first.nodeTokens.east.token);
+    up += 3 * hour;
+    const afterSleep = f.reopen(() => up);
+    assert.equal(afterSleep.nodeToken('east'), null);
+    assert.equal(afterSleep.usableRelayToken?.token, first.token);
+    up += 3 * hour;
+    assert.equal(afterSleep.hasRelayToken, false);
+  }
+});
+
+test('a shorter uptime restarts the clock from nonnegative wall elapsed time and prompts one renewal', async () => {
+  for (const delta of [3600000, -7200000]) {
+    const { f, response } = await withRelay(true);
+    let up = 50;
+    f.now += delta;
+    let attempts = 0;
+    f.respond = () => { attempts++; return { status: 503, body: '{}' }; };
+    const active = f.reopen(() => up);
+    assert.equal(active.usableRelayToken?.token, response.token);
+    await tick();
+    assert.equal(attempts, 1);
+    up += 4 * 3600000 - Math.max(0, delta) - 1;
+    assert.equal(active.usableRelayToken?.token, response.token);
+    up++;
+    assert.equal(active.usableRelayToken, null);
+    assert.equal(active.nodeToken('east'), response.nodeTokens.east.token);
+  }
+});
+
+test('clock adjustments never discard a relay grant and sleep counts toward its deadline', async () => {
+  for (const shift of [-60000, -3 * 3600000, 3 * 3600000]) {
+    const { f, saved } = await withRelay(true);
+    const uptime = f.now;
+    f.now += shift;
+    const before = saved.value;
+    assert.ok(f.reopen(() => uptime).usableRelayToken);
+    assert.equal(saved.value, before);
+  }
+  const { f, saved } = await withRelay(true);
+  let uptime = f.now;
+  const active = f.reopen(() => uptime);
+  assert.ok(active.nodeToken('east'));
+  uptime += 13 * 3600000;
+  assert.equal(active.nodeToken('east'), null);
+  assert.equal(active.usableRelayToken, null);
+  assert.equal(saved.value, null);
+});
 
 test('relay storage keeps groups and node grants across access rotation without copying login secrets', async () => {
   const { f, saved, response } = await withRelay();

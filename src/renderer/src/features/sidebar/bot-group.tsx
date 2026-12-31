@@ -39,7 +39,6 @@ import {
   resolveBotRowRunningHeader,
 } from '@shared/bot-sidebar-state'
 import {
-  BOT_WORKING_STATUSES,
   botChats,
   botDefaultChat,
   botRequestChatSession,
@@ -51,7 +50,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
-import { canStartChat, externalPlace } from '@shared/external-bots'
+import { canStartChat, EXTERNAL_NAMES, externalPlace } from '@shared/external-bots'
 import { botChatDraftId } from '@shared/sidebar-drafts'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { sortPinnedEntries } from '@shared/sidebar-pin-model'
@@ -117,7 +116,12 @@ import {
   waitsForNewChat,
 } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
-import { botWorkTrees, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
+import {
+  botWorkTrees,
+  sessionTitle,
+  useSessionsStore,
+  type SessionNode,
+} from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   botsGroupKey,
@@ -142,6 +146,7 @@ import {
   useHiddenPausedHoldsCurrent,
   useHostBots,
   useInGroupOrder,
+  useNewBotTarget,
 } from './bot-group-hooks'
 import { BotFoldAvatars, BotHeadMenuItems, BotHeadMoreButton } from './bot-head'
 import { BotSubChatRow } from './bot-chat-row'
@@ -150,7 +155,7 @@ import { BotWorkRows } from './bot-work-rows'
 import { DraftTag } from './draft-tag'
 import { SidebarBotList, type RenderBotRow } from './sidebar-bot-list'
 import { RemoteHostPill } from './host-pill'
-import { NewBotHostPickerButton } from './new-bot-button'
+import { NewBotHostPickerButton, NewBotSlot } from './new-bot-button'
 import { resolveRemoteHostPill } from './host-pill-model'
 
 const DeleteBotDialog = lazyPart(() =>
@@ -332,9 +337,11 @@ export const BotsGroup = memo(function BotsGroup({
   const listed = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
   const entries = useInGroupOrder(listed, hosts, false)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
-  if (!loaded || (entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup)) {
-    return null
-  }
+  const canCreate = useNewBotTarget(hosts).kind !== 'none'
+  const empty = entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup
+  if (!loaded || (empty && !canCreate)) return null
+  // The empty section's slot is its New Bot, so the heading leaves its own out while it shows.
+  const slotShown = empty && open
   const label = t('sidebar.section')
 
   return (
@@ -348,7 +355,7 @@ export const BotsGroup = memo(function BotsGroup({
         importHost={away ? undefined : hostId}
         hosts={hosts}
         addControl={
-          !away ? (
+          !away && !slotShown ? (
             <button
               type="button"
               tabIndex={-1}
@@ -363,7 +370,7 @@ export const BotsGroup = memo(function BotsGroup({
         }
       />
       <SidebarFold open={open}>
-        <BotList hostId={hostId} away={away} />
+        {empty ? <NewBotSlot hosts={hosts} /> : <BotList hostId={hostId} away={away} />}
       </SidebarFold>
     </section>
   )
@@ -409,9 +416,11 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   const open = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
   const importHost = useBotImportHost(hosts)
   const [addOpen, setAddOpen] = useState(false)
-  if (!loaded || (entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup)) {
-    return null
-  }
+  const canCreate = useNewBotTarget(hosts).kind !== 'none'
+  const empty = entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup
+  if (!loaded || (empty && !canCreate)) return null
+  // The empty section's slot is its New Bot, so the heading leaves its own out while it shows.
+  const slotShown = empty && open
   const label = t('sidebar.section')
 
   return (
@@ -427,15 +436,17 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
         hosts={hosts}
         merged
         addControl={
-          <NewBotHostPickerButton
-            hosts={hosts}
-            buttonClassName="ui-as-chat-row__tool"
-            onOpenChange={setAddOpen}
-          />
+          slotShown ? undefined : (
+            <NewBotHostPickerButton
+              hosts={hosts}
+              buttonClassName="ui-as-chat-row__tool"
+              onOpenChange={setAddOpen}
+            />
+          )
         }
       />
       <SidebarFold open={open}>
-        <GlobalBotList hosts={hosts} away={away} />
+        {empty ? <NewBotSlot hosts={hosts} /> : <GlobalBotList hosts={hosts} away={away} />}
       </SidebarFold>
     </section>
   )
@@ -873,7 +884,8 @@ export const BotRow = memo(function BotRow({
   const newChatLabel = t('bots:sidebar.newChatIn', { name: bot.name })
   const chatCount = botChatCount(bot, 'open')
   const openWork = useOpenWork(tree, requests, away)
-  const expandable = openChats.length > 1 || openWork.length > 0
+  const hasMultipleChats = openChats.length > 1
+  const expandable = hasMultipleChats || openWork.length > 0
   const showSubchats = expandable && expanded
   // With one chat the pill counts the work, the only reason the row opens then.
   const [toggleLabel, countLabel] =
@@ -886,6 +898,7 @@ export const BotRow = memo(function BotRow({
           t('bots:sidebar.toggleWork', { name: bot.name, count: openWork.length }),
           t('bots:sidebar.workCount', { count: openWork.length }),
         ]
+  const countParts = /^(\d+)(.*)$/.exec(countLabel)
   const orderedChats = useMemo(
     () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries, chatOrder) : []),
     [showSubchats, bot, openChats, chatSummaries, chatOrder],
@@ -1006,6 +1019,7 @@ export const BotRow = memo(function BotRow({
         away={away}
         expandable={expandable}
         expanded={expanded}
+        showsWorkOnly={!hasMultipleChats}
         onRequestDelete={() => setDeleteOpen(true)}
       />
     ) : null
@@ -1035,6 +1049,7 @@ export const BotRow = memo(function BotRow({
       onOpenNeedsYou={!away ? openNeedsYou : undefined}
     />
   )
+  const rowName = bot.handle ? `${bot.name} @${bot.handle}` : bot.name
   const rowButton = (
     <button
       ref={handleRef}
@@ -1042,7 +1057,7 @@ export const BotRow = memo(function BotRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       tabIndex={-1}
-      title={statusNote ? `${bot.name} · ${statusNote}` : bot.name}
+      title={statusNote ? `${rowName} · ${statusNote}` : rowName}
       data-bot-row=""
       aria-current={current ? 'page' : undefined}
       data-viewing-work={(standsForWork && !holdsWork) || undefined}
@@ -1070,9 +1085,21 @@ export const BotRow = memo(function BotRow({
       <span className="kettu-bot-row__text">
         <span className="kettu-bot-row__head" data-personal={isPersonal || undefined}>
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          {bot.handle && (
+            <span
+              className="kettu-bot-row__handle min-w-0 max-w-max flex-1 truncate text-caption font-normal text-(--faint) @max-[17.5em]/kettu-bots:sr-only"
+              title={`@${bot.handle}`}
+            >
+              @{bot.handle}
+            </span>
+          )}
           {isPersonal && <span className="sr-only">{t('yuyu:personalAgent.badge')}</span>}
           <RowHostName hostId={home} />
-          {!bot.external && (
+          {bot.external ? (
+            <span className="kettu-bot-row__external" title={EXTERNAL_NAMES[bot.external.provider]}>
+              {t('bots:sidebar.externalBadge')}
+            </span>
+          ) : (
             <span className="kettu-bot-row__agent" title={modelShort}>
               <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
             </span>
@@ -1220,7 +1247,14 @@ export const BotRow = memo(function BotRow({
             }}
             className="kettu-bot-row__expand"
           >
-            <span>{countLabel}</span>
+            {countParts ? (
+              <span>
+                <span className="kettu-bot-row__count">{countParts[1]}</span>
+                <span className="@max-[17.5em]/kettu-bots:hidden">{countParts[2]}</span>
+              </span>
+            ) : (
+              <span>{countLabel}</span>
+            )}
             <Glyph icon={ArrowRight01Icon} size={11} />
           </button>
         )}
@@ -1440,8 +1474,6 @@ function BotRowSub({
   }
 
   let content: ReactNode
-  // The ready hint after the handle drops as a whole when line 2 is too narrow for it.
-  let fit = false
   switch (line.kind) {
     case 'needs':
       content = (
@@ -1563,24 +1595,14 @@ function BotRowSub({
           content = <span className="kettu-bot-row__summary">{t('sidebar.line.private')}</span>
           break
         case 'empty':
-          fit = true
-          content = (
-            <>
-              <span className="kettu-bot-row__summary">@{idleSummary.handle}</span>
-              <span className="kettu-bot-row__summary">{t('sidebar.line.readyHint')}</span>
-            </>
-          )
+          content = <span className="kettu-bot-row__summary">{t('sidebar.line.readyHint')}</span>
           break
       }
       break
   }
 
   return (
-    <span
-      className="kettu-bot-row__sub"
-      data-unread={unread ? '' : undefined}
-      data-fit={fit ? '' : undefined}
-    >
+    <span className="kettu-bot-row__sub" data-unread={unread ? '' : undefined}>
       {content}
     </span>
   )
@@ -1619,7 +1641,7 @@ function BotSubChats({
   channels: readonly BotChannelView[]
   viewing: boolean
   unreadChatIds: ReadonlySet<string>
-  /** The Bot's work sessions under way, listed below its chats. */
+  /** The Bot's unlisted work sessions under way, listed below its chats. */
   work: readonly BotOpenWork[]
 }) {
   const { t } = useTranslation('bots')
@@ -1634,7 +1656,8 @@ function BotSubChats({
   const defaultChat = botDefaultChat(bot)
   const hiddenCount = Math.max(ordered.length, botChatCount(bot, 'open')) - visible.length
   const foldable = allShown && visible.length > MAX_EXPANDED_CHATS
-  const closed = hiddenCount === 0 && !foldable && work.length === 0
+  const hasMoreRow = hiddenCount > 0 || foldable
+  const closed = !hasMoreRow && work.length === 0
 
   // Asks again as its host comes back, or after a list that left the older chats out.
   const wanted = allShown && visible.length > 0 && hiddenCount > 0 && !away
@@ -1717,20 +1740,18 @@ function BotSubChats({
     [bot.id, setDefaultChat, t, titleOf],
   )
 
-  // 预计算每个对话关联的运行中/待审批工作请求，便于子对话行显示精准状态标。
-  const chatReqState = useMemo(() => {
+  // Escalated approvals and pending channel replies still surface on their owning chat row, while
+  // running `bot_work` sessions show on their own rows rather than lighting up an idle chat row.
+  const chatWaitingIds = useMemo(() => {
     const waiting = new Set<string>()
-    const working = new Set<string>()
     for (const reply of bot.channelReplies ?? []) waiting.add(reply.chatId)
     for (const req of requests) {
-      if (req.archivedAt !== null || req.supersededBy) continue
-      const sid = botRequestChatSession(bot, req)
+      if (req.supersededBy || !isBotRequestAwaitingApproval(req)) continue
+      const sid = req.escalatedSessionId ?? botRequestChatSession(bot, req)
       const matched = openChats.find((c) => c.sessionId !== null && c.sessionId === sid)
-      if (!matched) continue
-      if (isBotRequestAwaitingApproval(req)) waiting.add(matched.id)
-      else if (BOT_WORKING_STATUSES.has(req.status)) working.add(matched.id)
+      if (matched) waiting.add(matched.id)
     }
-    return { waiting, working }
+    return waiting
   }, [bot, openChats, requests])
 
   const renderChat = (
@@ -1740,13 +1761,22 @@ function BotSubChats({
   ) => {
     const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined
     const isDefault = defaultChat?.id === chat.id
-    // The main chat goes by its role unless it was given a name.
-    const title = isDefault ? chat.title || t('chats.main') : titleOf(chat)
+    // Older hosts sometimes copied a dispatched task's title onto its originating chat.
+    const taskTitle =
+      isDefault &&
+      !chat.titleManuallySet &&
+      work.some(
+        ({ request, summary }) =>
+          request?.source.kind === 'main' &&
+          request.source.sessionId === chat.sessionId &&
+          sessionTitle(summary) === chat.title,
+      )
+    const title = isDefault && (!chat.title || taskTitle) ? t('chats.main') : titleOf(chat)
     const selected = viewing && activeChatId === chat.id
     const isWaiting =
       (summary?.permissionCount ?? 0) > 0 ||
       summary?.folderAsk !== undefined ||
-      chatReqState.waiting.has(chat.id)
+      chatWaitingIds.has(chat.id)
     const isPending =
       Boolean(pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) || (isDefault && pendingMain)
     const at = Math.max(chat.updatedAt, summary?.lastTurn?.endedAt ?? summary?.updatedAt ?? 0)
@@ -1771,7 +1801,7 @@ function BotSubChats({
         external={externalPlace(bot, chat)}
         selected={selected}
         isWaiting={isWaiting}
-        isWorking={isPending || chatReqState.working.has(chat.id)}
+        isWorking={isPending}
         isUnread={!selected && unreadChatIds.has(chat.id)}
         at={at}
         channelView={channelView}
@@ -1813,21 +1843,24 @@ function BotSubChats({
             ))}
           </SortableList>
         )}
+        {work.length > 0 && (
+          <BotWorkRows
+            bot={bot}
+            work={work}
+            treeLeft={CHATS_TREE_LEFT}
+            hasFollowingRow={hasMoreRow}
+          />
+        )}
         {hiddenCount > 0 && (
-          <MoreChatsRow
-            last={!foldable && work.length === 0}
-            disabled={away && allShown}
-            onClick={showMore}
-          >
+          <MoreChatsRow last={!foldable} disabled={away && allShown} onClick={showMore}>
             {t('sidebar.moreChats', { count: hiddenCount })}
           </MoreChatsRow>
         )}
         {foldable && (
-          <MoreChatsRow last={work.length === 0} onClick={() => showAllBotChats(bot.id, false)}>
+          <MoreChatsRow last onClick={() => showAllBotChats(bot.id, false)}>
             {t('sidebar.fewerChats')}
           </MoreChatsRow>
         )}
-        {work.length > 0 && <BotWorkRows bot={bot} work={work} treeLeft={CHATS_TREE_LEFT} />}
       </div>
 
       {(renameTarget !== null || deleteTarget !== null) && (

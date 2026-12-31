@@ -532,6 +532,7 @@ export struct ContextSheet {
         .width(32)
         .height(32)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
         .accessibilityText(this.strings.back)
         .onClick(() => { this.selectedList = null; });
         Text(this.selectedList ? contextCategoryLabel(this.selectedList.name, this.strings.language) : '')
@@ -548,6 +549,7 @@ export struct ContextSheet {
         .width(32)
         .height(32)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
         .accessibilityText(this.t('Close', '关闭'))
         .onClick(() => this.onClose());
       }
@@ -655,6 +657,7 @@ export struct ContextSheet {
           .width(32)
           .height(32)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
           .accessibilityText(this.t('Close', '关闭'))
           .onClick(() => this.onClose());
         }

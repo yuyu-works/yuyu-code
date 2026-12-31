@@ -1,5 +1,5 @@
 import type {
-  ArtifactSummary, BotSettingsTab, MarketplaceInstalledItem, OverviewTab, RecordedSpan, RoutineExample,
+  ArchivedBotFilter, ArtifactSummary, BotSettingsTab, MarketplaceInstalledItem, RecordedSpan, RoutineExample,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { SearchHit } from '../../state/LiveSessions';
 import type { UsageLimitsCard } from '../../state/UsageLimitsModel';
@@ -8,16 +8,26 @@ import type { ComputerDestination, ComputersDestination } from './YuyuComputersM
 import type { HomeTab } from './YuyuHomeModel';
 import type { YouDestination } from './YuyuYouModel';
 
+export interface DockTab {
+  index: number;
+  icon: string;
+  label: string;
+}
+
 export type ShellSetting = YouDestination | 'certVerify' | 'hostNotifications' | 'themeLibrary' | 'notificationSounds' | 'licenses';
 
 // Data for one entry on the existing stack. The same library, routines and computers pages
 // can also stand at a tab root, where they have no entry on that stack.
 export interface ParityRoute {
-  kind: 'search' | 'usage' | 'you' | 'youDetail' | 'need' | 'library' | 'tasks' | 'artifacts' |
+  kind: 'search' | 'usage' | 'you' | 'youDetail' | 'overview' | 'need' | 'library' | 'tasks' | 'artifacts' |
     'routines' | 'botChats' | 'botAbout' | 'botRoutines' | 'computers' | 'addComputer';
   hostId?: string;
+  targetId?: string;
+  entryId?: string;
+  visit?: number;
   agentId?: string;
   usageAgentId?: string;
+  openQuota?: boolean;
   providerCardId?: string;
   botId?: string;
   chatTab?: HomeTab;
@@ -38,7 +48,7 @@ export class ShellNav {
   openSession: (hostId: string, fullId: string, entryId?: string) => void = () => {};
   openRoutineSession: (hostId: string, fullId: string) => void = () => {};
   openProject: (hostId: string, path: string) => void = () => {};
-  openArchived: (hostId: string, path: string) => void = () => {};
+  openArchived: (hostId: string, path: string, bot?: ArchivedBotFilter) => void = () => {};
   openArtifact: (artifact: ArtifactSummary, sheet?: string) => void = () => {};
   openTask: (hostId: string, taskId: string, actions?: boolean) => void = () => {};
   openMarket: (hostId: string, space: 'installed' | 'discover', item?: MarketplaceInstalledItem,
@@ -54,10 +64,9 @@ export class ShellNav {
   openBotSettings: (hostId: string, botId: string, tab: BotSettingsTab, row: BotAboutRow) => void = () => {};
   openPausedCalls: (hostId: string, botId: string) => void = () => {};
 
-  openOverviewDetail: (hostId: string, reviewKey: string) => void = () => {};
+  openLink: (url: string, hostId: string) => void = () => {};
   openTaskDocument: (host: string, task: string, artifact: string, version: number, title: string, round: string) => void = () => {};
   openArtifactLink: (url: string, host: string) => void = () => {};
-  openOverviewTools: (target: OverviewTab | 'sources' | 'runs') => void = () => {};
   openWaitingDevice: (teamId: string, requestId: string) => void = () => {};
   openTeamMembers: (teamId: string) => void = () => {};
   openTeam: (serverId: string, teamId: string) => boolean = () => false;

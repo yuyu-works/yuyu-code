@@ -474,6 +474,8 @@ data class Project(
     val sessionOrder: List<String>? = null,
     /** The project folder, discovered repositories, and added folders; null on older hosts or before scan. */
     val repositories: List<ProjectRepository>? = null,
+    /** Where its new sessions work, `"local"` or `"worktree"`; null follows the computer's setting. */
+    val worktreeDefault: String? = null,
 ) {
     val id: String get() = path
 
@@ -518,6 +520,7 @@ private object ProjectSerializer : KSerializer<Project> {
             value.sessionSort?.let { put("sessionSort", it.rawValue) }
             value.sessionOrder?.let { put("sessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
             value.repositories?.let { put("repositories", ModelJson.encodeToJsonElement(it)) }
+            value.worktreeDefault?.let { put("worktreeDefault", it) }
         }
         jsonEncoder.encodeJsonElement(obj)
     }
@@ -561,6 +564,7 @@ private object ProjectSerializer : KSerializer<Project> {
             sessionSort = sessionSort,
             sessionOrder = sessionOrder,
             repositories = repositories,
+            worktreeDefault = obj.str("worktreeDefault"),
         )
     }
 }
@@ -1115,6 +1119,9 @@ object SessionInterruptedSerializer : KSerializer<SessionInterrupted?> {
     }
 }
 
+@Serializable
+data class SessionAutoArchived(val at: Double, val inboxItemId: String? = null)
+
 /** 会话列表中的单条会话摘要。 */
 @Serializable
 data class SessionSummary(
@@ -1184,6 +1191,7 @@ data class SessionSummary(
     @Serializable(with = StillRunningSerializer::class)
     val stillRunning: StillRunning? = null,
     val activity: SessionActivity? = null,
+    val autoArchived: SessionAutoArchived? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
@@ -1233,6 +1241,9 @@ fun sessionTitle(summary: SessionSummary?, session: SessionView?): String? =
 
 /** Agent 套餐限额窗口。 */
 @Serializable
+data class PlanAmount(val used: Double, val total: Double, val unit: String)
+
+@Serializable
 data class PlanLimit(
     val window: String,
     val label: String,
@@ -1244,6 +1255,7 @@ data class PlanLimit(
     val models: List<String>? = null,
     /** True while extra usage lets turns through past the window's quota, so it holds nothing back. */
     val extraUsage: Boolean? = null,
+    val amount: PlanAmount? = null,
 ) {
     @Serializable(with = PlanLimitStateSerializer::class)
     enum class State(val rawValue: String) {
@@ -1417,7 +1429,15 @@ data class AgentStatus(
      */
     val subscription: Subscription? = null,
     val limitsError: String? = null,
+    val limitsErrorAction: LimitsErrorAction? = null,
 ) {
+    @Serializable
+    data class LimitsErrorAction(
+        val kind: String = "",
+        val url: String? = null,
+        val learnMoreUrl: String? = null,
+    )
+
     val shownDetail: String? get() = detailTemplate?.text ?: detail
 
     @Serializable
@@ -2051,6 +2071,40 @@ fun List<ConfigOption>.modelConfigSelects(): List<ConfigOption> =
 /** Returns the primary speed control option, preferring a multi-tier selector over a fast toggle. */
 fun List<ConfigOption>.speedOption(): ConfigOption? =
     firstOrNull { it.isSpeedSelect } ?: firstOrNull { it.isFast }
+
+/**
+ * Returns these options as the composer and its model picker show them: any non-boolean `model`
+ * option with a host-queued [ConfigOption.pending] target displays `pending.value` while keeping
+ * `pending` intact; every other option stays untouched. Returns `this` unchanged when nothing
+ * changes.
+ */
+fun List<ConfigOption>.showingPendingModel(): List<ConfigOption> {
+    var changed = false
+    for (option in this) {
+        val pendingValue = option.pending?.value
+        if (option.category == ConfigOption.Category.MODEL &&
+            !option.isBoolean &&
+            !pendingValue.isNullOrEmpty() &&
+            option.stringValue != pendingValue
+        ) {
+            changed = true
+            break
+        }
+    }
+    if (!changed) return this
+    return map { option ->
+        val pendingValue = option.pending?.value
+        if (option.category == ConfigOption.Category.MODEL &&
+            !option.isBoolean &&
+            !pendingValue.isNullOrEmpty() &&
+            option.stringValue != pendingValue
+        ) {
+            option.copy(value = ConfigValue.Text(pendingValue))
+        } else {
+            option
+        }
+    }
+}
 
 /**
  * Returns the active non-standard speed tier across these options, preferring a multi-tier
@@ -3121,6 +3175,7 @@ data class SubagentInfo(
 data class SessionError(
     val message: String,
     val detail: String? = null,
+    val canStartOver: Boolean? = null,
 )
 
 /** Agent 在轮次旁运行的后台命令或监控任务。 */

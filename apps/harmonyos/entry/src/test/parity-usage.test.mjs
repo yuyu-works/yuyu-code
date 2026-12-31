@@ -1,20 +1,19 @@
+import { usagePage } from './usage-page-fixture.mjs';
+import { ProviderBoard } from '../main/ets/yuyu/parity/ProviderBoard.ts';
+import * as names from '../main/ets/yuyu/parity/UsageNames.ts';
+import * as quota from '../main/ets/yuyu/parity/QuotaBoard.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { UsageFeed, effectiveUsageRange } from '../main/ets/state/UsageFeed.ts';
+import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import * as limits from '../main/ets/state/UsageLimitsModel.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
-import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
-import * as format from '../main/ets/state/UsageLimitsFormat.ts';
-import * as subscription from '../main/ets/state/UsageSubscriptions.ts';
-import * as subscriptionText from '../main/ets/state/UsageSubscriptionText.ts';
 import * as types from '../main/ets/state/UsageTypes.ts';
 import * as stats from '../main/ets/components/UsageStats.ts';
 import * as numbers from '../main/ets/components/UsageFormat.ts';
-import * as filters from '../main/ets/components/UsageFilterState.ts';
 import { usageExport } from '../main/ets/components/UsageExport.ts';
 
 const a = { id: 'a', name: 'Studio', online: true };
@@ -124,25 +123,6 @@ test('custom order keeps hidden positions, uses opaque keys and does not change 
   assert.equal(cards[0].hostId, 'a');
 });
 
-function usagePage(overrides = {}) {
-  const parts = {
-    ...kit, ...model, ...words, ...limits, ...format, ...subscription, ...subscriptionText,
-    ...types, ...stats, ...numbers, ...filters, effectiveUsageRange, usageExport, partsWords,
-    ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
-    ...load('theme/Strings.ets'), ...load('theme/ProjectStrings.ets'), ...load('theme/UsageFilterStrings.ets'),
-    i18n: { System: { is24HourClock: () => true } },
-    scaledFont: (n, index) => n * (1 + index / 10), MONO_FONT_FAMILY: 'mono',
-    PersistentStorage: { persistProp() {} }, Scroller: class { scrollEdge() {} },
-    setInterval: () => 0, clearInterval() {}, $r: () => 0,
-  };
-  parts.usageChartColors = load('components/UsageCharts.ets', parts).usageChartColors;
-  parts.PopEntry = load('components/PopMenu.ets', parts).PopEntry;
-  for (const name of ['UsageSubscriptionRow', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
-    Object.assign(parts, load('components/' + name + '.ets', parts));
-  }
-  return load('yuyu/parity/YuyuUsagePage.ets', { ...parts, ...overrides }).YuyuUsagePage;
-}
-
 function storeFor(hosts, usage) {
   const limitHosts = hosts.map((host, index) => computer(host, 'same@example.invalid', 20 + index));
   return {
@@ -153,10 +133,56 @@ function storeFor(hosts, usage) {
 }
 
 function press(page, label) {
-  const result = controls(page).find(button => button.label.includes(label));
+  const result = controls(page).find(button => button.label.includes(label) &&
+    (!button.label.includes('Plan quota') || label === 'Plan quota'));
   assert.ok(result, label + ' in ' + textOn(page));
   result.press();
 }
+
+test('opening statistics for one agent starts on its dashboard without changing the global computer', async () => {
+  const usage = await reading([a]);
+  const store = storeFor([a, b], usage);
+  const focus = { account: 'work', places: [{ hostId: 'a', agentId: 'codex' }], window: null };
+  const page = open(usagePage(), { store, initialHostId: 'a', focus, palette: {} });
+  assert.match(textOn(page), /Trend.*Breakdown/s);
+  assert.equal(page.stats, true);
+  assert.equal(page.agent, ''); // The account can include more than one profile.
+  assert.equal(store.selectedHostId, 'unchanged');
+});
+
+test('DevEco token and credit cards show the login label and open the exact local agent', async () => {
+  const usage = await reading([a]);
+  for (const credits of [false, true]) {
+    const data = input([a], usage, 'ready');
+    data.limitHosts = [{ id: a.id, name: a.name, connected: true, agents: [{
+      id: 'deveco~work', name: 'DevEco Code', account: { kind: 'external', label: 'HUAWEI ID' },
+      limits: credits ? [] : [plan], balances: credits ? [{ label: 'Balance', amount: 80, currency: 'credits' }] : [],
+    }] }];
+    data.limits = limits.usageLimitsCards(data.limitHosts);
+    const opened = [];
+    const page = open(usagePage(), { openQuota: true, store: storeFor([a], usage), input: data, initialHostId: a.id,
+      palette: {}, onOpenCard: card => opened.push([card.hostId, card.agentId, card.plan, card.tier]) });
+    assert.match(textOn(page), /HUAWEI ID/);
+    press(page, 'HUAWEI ID');
+    assert.deepEqual(opened, []);
+    assert.equal(page.quota.items.get(page.drawerKey).card.agentId, 'deveco~work');
+    assert.match(textOn(page), /Account settings/);
+  }
+});
+
+test('the quota tile isolates the reading even if the same figure occurs in the account name', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const store = storeFor([a], await reading([a]));
+  const page = open(usagePage(), { store, palette: {} });
+  page.board.fullest.title = 'Studio 20%';
+  for (const language of ['en', 'zh-CN']) {
+    page.language = language;
+    const parts = page.tileParts(false);
+    assert.equal(parts.join(''), page.quotaLine());
+    assert.ok(parts[0].startsWith('Studio 20%'));
+    assert.equal(parts[1], '20%');
+  }
+});
 
 test('the quota tile dates the newest reading and tracks its computer even outside the filter', async t => {
   const at = new Date(2026, 11, 29, 14, 30).getTime();
@@ -241,9 +267,11 @@ test('a quota card offers sign-in and verification for the affected places only'
   data.limitHosts[1].agents[0].planAccess = 'verify';
   data.limits = limits.usageLimitsCards(data.limitHosts);
   const opened = [];
-  const page = open(usagePage(), { store: storeFor([a, b], data.usage), input: data, palette: {},
+  const page = open(usagePage(), { openQuota: true, store: storeFor([a, b], data.usage), input: data, palette: {},
     onOpenAgent: link => opened.push(link.hostId) });
+  press(page, 'Codex');
   press(page, 'Sign in');
+  press(page, 'Codex');
   press(page, 'Open agent');
   assert.deepEqual(opened, ['a', 'b']);
 });
@@ -280,6 +308,9 @@ test('large usage text gets full-width notes and legends while figures stay on o
     }
     assert.equal(style('Breakdown').layoutWeight?.[0], step === 6 ? undefined : 1);
     for (const label of ['228.8K', '65%']) {
+      assert.equal(style(label).fontFamily?.[0], 'Outfit-SemiBold, sans-serif');
+      assert.equal(style(label).fontWeight[0], 600);
+      assert.equal(style(label).letterSpacing[0], -0.015 * style(label).fontSize[0]);
       assert.equal(style(label).maxLines[0], 1);
       assert.equal(style(label).flexShrink[0], 0);
     }
@@ -300,8 +331,8 @@ test('empty and populated pages build in both languages, including the largest s
       const page = open(Page, { ...props, store, onSelectHost: id => selected.push(id) });
       const content = textOn(page);
       assert.ok(content.includes(w.quota));
-      assert.match(content, /Studio · Laptop/);
-      assert.equal(content.split('Studio · Laptop').length, 2);
+      assert.match(content, /Codex/);
+      assert.doesNotMatch(content, /Studio · Laptop/);
       press(page, w.stats);
       const chart = textOn(page);
       assert.match(chart, language === 'en' ? /Trend.*Breakdown/s : /趋势.*明细/s);
@@ -330,9 +361,11 @@ test('provider, window, records and export callbacks use the displayed account a
     onOpenCard: card => calls.push(card), onFocusChange: focus => calls.push(focus),
     onExport: file => calls.push(file), onOpenRecords: (id, action) => calls.push([id, action]) });
   assert.match(textOn(page), /Pool/);
-  press(page, 'Studio · Laptop');
-  assert.equal(calls.pop(), store.usageLimits.cards[0]);
-  controls(page).find(button => button.label === 'Usage statistics').press();
+  press(page, 'Codex');
+  assert.equal(calls.length, 0);
+  assert.equal(page.drawerKey, store.usageLimits.cards[0].key);
+  assert.match(textOn(page), /Studio.*Laptop/);
+  press(page, 'View usage for this account');
   page.focus = calls.pop();
   assert.equal(page.focus.places.length, 2);
   assert.match(textOn(page), /Plan window/);
@@ -353,13 +386,14 @@ test('provider, window, records and export callbacks use the displayed account a
 test('a new reading replaces the tap target and a pending account never implies an empty list', async () => {
   const store = storeFor([a], await reading([a]));
   let opened;
-  const page = open(usagePage(), { store, palette: {}, onOpenCard: card => { opened = card; } });
+  const page = open(usagePage(), { openQuota: true, store, palette: {}, onOpenCard: card => { opened = card; } });
   textOn(page);
   const next = computer(a, 'same@example.invalid', 72);
   next.agents[0].name = 'Updated agent';
   store.usageLimits = limits.usageLimitsCards([next]);
-  press(page, 'Updated agent Studio');
-  assert.equal(opened.limits[0].usedPercent, 72);
+  press(page, 'Updated agent');
+  assert.equal(opened, undefined);
+  assert.equal(page.quota.items.get(page.drawerKey).card.limits[0].usedPercent, 72);
   store.usageLimits = { cards: [], unreported: [] };
   store.usageLimitsPhase = 'reading';
   assert.doesNotMatch(textOn(page), /No plan accounts|Updated agent/);
@@ -390,9 +424,12 @@ test('a plan window shows its own total and only the part of today inside it', a
       const today = board.page.range.from >= midnight ? 607 : 7;
       assert.equal(board.today, today);
       const page = open(usagePage(), { store: storeFor([a], usage), focus, palette: {}, language: 'zh-CN' });
-      assert.match(textOn(page), /本窗口 · 607/);
-      assert.match(textOn(page), new RegExp('今天 · ' + today + '(?![0-9])'));
-      assert.doesNotMatch(textOn(page), /30 天 · 607/);
+      // The page fixture separates adjacent spans with a space.
+      const text = textOn(page).replace(/ +/g, ' ');
+      assert.match(text, /本窗口 · 607/);
+      assert.match(text, new RegExp('今天 · ' + today + '(?![0-9])'));
+      assert.doesNotMatch(text, /30 天 · 607/);
+      assert.deepEqual(page.tileParts(true), ['今天 · ', String(today), ' Token']);
     } finally {
       feed.close();
     }
@@ -476,4 +513,285 @@ test('a failed statistics page offers an inline retry for the displayed computer
   store.usageLimitsBusy = true;
   retry.press();
   assert.deepEqual(ids, ['b']);
+});
+
+
+test('quota shortcuts bring an open dashboard back to the quota list', async () => {
+  const page = open(usagePage(), { store: storeFor([a], await reading([a])), palette: {} });
+  page.changePart(true);
+  page.quotaVisit = 2;
+  page.revisitQuota();
+  assert.equal(page.stats, false);
+});
+
+test('hidden account names stay out of exported files', async () => {
+  const page = (await reading([a])).page;
+  const labels = new Map([['codex', 'Agent 2']]);
+  for (const format of ['csv', 'json']) {
+    assert.doesNotMatch(usageExport(page, 'tokens', 'codex', labels, format, now, true).text, /codex/);
+  }
+});
+
+test('local aliases keep numbers when accounts move or disappear and store no labels', () => {
+  const rows = ['a', 'b', 'c'].map(id => ({ group: 'Codex', digest: id.repeat(64) }));
+  const book = new names.UsageNumbers('');
+  assert.deepEqual([...book.labels(rows.slice(0, 1)).values()], ['Codex']);
+  assert.deepEqual([...book.labels(rows.slice(0, 2)).values()], ['Codex 1', 'Codex 2']);
+  const next = new names.UsageNumbers(book.save());
+  assert.deepEqual([...next.labels([rows[1], rows[2]]).values()], ['Codex 2', 'Codex 3']);
+  assert.deepEqual([...next.labels(rows.reverse()).values()], ['Codex 3', 'Codex 2', 'Codex 1']);
+});
+
+test('account labels stay separate across computers and ambiguous upgrades', () => {
+  const book = new names.UsageNumbers('');
+  const previous = 'a'.repeat(64);
+  book.labels([{ group: 'Codex', digest: previous }]);
+  const labels = book.labels(['b', 'c'].map(id => ({ group: 'Codex', previous, digest: id.repeat(64) })));
+  assert.deepEqual([...labels.values()], ['Codex 2', 'Codex 3']);
+  const cards = ['west', 'east'].map(hostId => ({ key: hostId, places: [{ hostId, agentId: 'codex' }] }));
+  names.publishUsageNames(new Map([['west', 'Codex 2'], ['east', 'Codex 3']]), cards);
+  assert.equal(names.usageLogAlias('west', 'codex'), 'Codex 2');
+  assert.equal(names.usageLogAlias('east', 'codex'), 'Codex 3');
+  names.publishUsageNames(new Map());
+  assert.equal(names.usageLogAlias('west', 'codex'), 'Codex');
+});
+
+function fakeAccounts(n) {
+  return Array.from({ length: n }, (_, i) => {
+    const host = computer(a, 'fixture' + i + '@example.invalid', i % 101);
+    const c = limits.usageLimitsCards([host]).cards[0];
+    const id = i % 3 === 0 ? 'claude-code' : 'codex';
+    return { ...c, name: 'Fixture ' + i, key: 'fixture-' + i, agentId: id + '~' + i,
+      places: c.places.map(p => ({ ...p, agentId: id + '~' + i, agentName: 'Fixture ' + i, harnessName: id })) };
+  });
+}
+
+for (const n of [1, 2, 3, 15, 16, 17, 100, 1000]) {
+  test('quota layout, privacy and incremental replacement with ' + n + ' accounts', async () => {
+    const store = storeFor([a], await reading([a]));
+    const cards = fakeAccounts(n);
+    store.usageLimits.cards = cards;
+    const page = open(usagePage(), { store, openQuota: true, palette: {}, language: 'zh-CN', widthVp: 360 });
+    assert.equal(page.columns(), n < 4 || n > 16 ? 1 : 2);
+    assert.equal(page.quota.items.size, n);
+    if (n >= 17) {
+      const content = textOn(page);
+      assert.match(content, new RegExp('搜 ' + n + ' 个账号'));
+      assert.doesNotMatch(content, /个能用|用得少/);
+      if (n === 100) assert.match(content, /全部\s*要处理\s*\d+/);
+      assert.equal(page.quota.cells.length, n);
+      assert.equal(new Set(page.quota.cells.map(c => c.id)).size, n);
+      assert.ok(page.quota.height - (page.quota.bandHeight + 5) * page.quota.bands.length <= 212);
+      assert.ok(page.rows.totalCount() < 30);
+      page.query = 'Fixture ' + (n - 1);
+      page.applyFilter();
+      assert.equal(page.rows.totalCount(), 1);
+    } else {
+      assert.match(textOn(page), /Fixture 0/);
+      page.toggleNames();
+      assert.doesNotMatch(textOn(page), /Fixture|@example.invalid/);
+    }
+    const first = new quota.QuotaBoard(cards, now);
+    const changed = cards.map((card, i) => i === 0 ? { ...card, loginRequired: true } : card);
+    const next = new quota.QuotaBoard(changed, now + 1, 'en', false, undefined, first);
+    assert.notEqual(next.items.get(cards[0].key), first.items.get(cards[0].key));
+    assert.ok(next.items.get(cards[0].key).blocked);
+    assert.equal(next.counts[1], 1);
+    if (n > 1) assert.equal(next.items.get(cards[1].key), first.items.get(cards[1].key));
+  });
+}
+
+test('quota status picks and recovery bars partition accounts without moving dates into usage totals', () => {
+  const cards = fakeAccounts(1000);
+  const board = new quota.QuotaBoard(cards, now);
+  assert.equal(board.rows('early', '', '', -1).length, board.counts[3]);
+  assert.equal(board.resets.reduce((n, x) => n + x, 0), board.counts[2]);
+  for (const [i, count] of board.resets.entries()) assert.equal(board.rows('used', '', '', i).length, count);
+  for (const [i, count] of board.dates.entries()) assert.equal(board.rows('date', '', '', i).length, count);
+});
+
+test('API-only, mixed and unavailable balances use provider bindings, not agent cost estimates', async () => {
+  const store = storeFor([a], await reading([a]));
+  const plan = store.usageLimits;
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  const provider = (id, total, currency = 'CNY', error) => ({ id, enabled: true, name: id,
+    balanceReader: 'deepseek', balance: { total, currency, error } });
+  store.hostProvidersByHost = { a: [
+    provider('Alpha', 20), provider('Beta', 12, 'USD'), { ...provider('Local', 999), isLocal: true },
+    { ...provider('Gamma', 0), balanceReader: undefined },
+  ] };
+  store.agentProvidersByHost = { a: { codex: { bindings: [{ providerId: 'Alpha' }] } } };
+  const page = open(usagePage(), { store, openQuota: true, palette: {} });
+  assert.match(textOn(page), /Balance.*¥20.00 \+ \$12.00.*Alpha.*Beta.*Balance unavailable.*Gamma/);
+  assert.doesNotMatch(textOn(page), /Local|No plan accounts/);
+  assert.deepEqual(page.providers.cards[0].agents, ['codex']);
+  assert.match(textOn(page), /1 agent(?!s)/);
+  store.hostProvidersByHost.a = [provider('Fail', 7, 'CNY', 'offline'), provider('Out', 0),
+    provider('Key', null, 'USD', 'API (HTTP 401)')];
+  page.update();
+  assert.equal(page.attention, 2);
+  assert.match(textOn(page), /Out.*Top up.*Key.*Replace key.*Fail.*Retry/);
+  store.usageLimits = plan;
+  page.update();
+  assert.equal(page.attention, 0);
+  assert.match(textOn(page), /Plan quota.*Model providers.*Out/);
+  store.usageLimits = { cards: [], unreported: [] };
+  store.hostProvidersByHost.a = [{ ...provider('Meter', 0), balanceReader: undefined }];
+  page.update();
+  assert.match(textOn(page), /Pay as you go.*Meter/);
+  page.providers = new ProviderBoard();
+  store.hostProvidersByHost.a = [];
+  page.update();
+  assert.equal(page.second(), 'Plan quota');
+});
+
+test('quota details and the map follow the later recovery when both windows are exhausted', () => {
+  const card = fakeAccounts(1)[0];
+  const week = { ...plan, window: 'seven_day', label: '7d', usedPercent: 100, resetsAt: now + 86400000 };
+  card.limits = [{ ...plan, usedPercent: 100 }, week];
+  const item = new quota.QuotaBoard([card], now).items.get(card.key);
+  assert.equal(item.focus, '7d Used up');
+  assert.equal(item.primary.at, week.resetsAt);
+  assert.match(item.note, /^Back in /);
+});
+
+test('an earlier runout takes precedence over a fuller short window in both display modes', () => {
+  const card = fakeAccounts(1)[0];
+  const week = { ...plan, window: 'seven_day', label: '7d', usedPercent: 74, resetsAt: now + 4 * 86400000 };
+  card.limits = [{ ...plan, usedPercent: 80, resetsAt: now + 1800000 }, week];
+  for (const left of [false, true]) {
+    const item = new quota.QuotaBoard([card], now, 'en', left).items.get(card.key);
+    assert.equal(item.primary?.percent, left ? 26 : 74);
+    assert.equal(item.primary.at, week.resetsAt);
+    assert.match(item.note, /^Runs out in /);
+  }
+});
+
+test('used-up filters group only populated recovery slots for risk and reset sorting', () => {
+  const cards = fakeAccounts(17);
+  for (const [i, hours] of [2, 1, 2, 96].entries()) {
+    cards[i].limits = [{ ...plan, usedPercent: 100, resetsAt: now + hours * 3600000 }];
+  }
+  const board = new quota.QuotaBoard(cards, now);
+  for (const sort of ['risk', 'reset', 'expiry', 'name', 'custom']) {
+    const rows = board.rows('used', '', '', -1, board.list(sort, new Map(), ''), sort);
+    assert.equal(rows.filter(row => row.kind === 'account').length, 4);
+    const groups = rows.filter(row => row.kind === 'recovery');
+    assert.deepEqual(groups.map(row => [row.slot, row.count]),
+      ['risk', 'reset'].includes(sort) ? [[0, 1], [1, 2], [5, 1]] : []);
+  }
+});
+
+test('hidden quota cards omit the sign-in label from the list and drawer', () => {
+  const card = { ...fakeAccounts(1)[0], tier: null, plan: null, signInLabel: 'private@example.invalid' };
+  const aliases = new Map([[card.key, 'Agent 1']]);
+  const item = new quota.QuotaBoard([card], now, 'en', false, aliases).items.get(card.key);
+  assert.doesNotMatch(item.subtitle, /private/);
+  assert.equal(item.tier, '');
+});
+
+test('narrow quota cards fit short window and login labels beside the ring', async () => {
+  const store = storeFor([a], await reading([a]));
+  const cards = fakeAccounts(4);
+  cards[0].loginRequired = true;
+  cards[1].limits = [{ ...plan, usedPercent: 100, observedAt: Date.now(), resetsAt: Date.now() + 3600000 }];
+  store.usageLimits.cards = cards;
+  const page = open(usagePage(), { store, language: 'zh-CN', openQuota: true, widthVp: 360, palette: {} });
+  const labels = textNodes(page);
+  for (const label of ['登录过期了', '5 小时']) {
+    const attrs = labels.find(node => node.text === label)?.set;
+    assert.ok(attrs, label);
+    assert.equal(attrs.maxLines?.[0], 1, label);
+    assert.ok(attrs.minFontSize[0] < attrs.maxFontSize[0]);
+  }
+  assert.match(textOn(page), /已用完/);
+});
+
+test('the quota tile groups each nonzero reason with its count', async () => {
+  const store = storeFor([a], await reading([a]));
+  const cards = fakeAccounts(4);
+  cards[0].loginRequired = true;
+  cards[1].subscription = { renews: false, stoppedAt: now };
+  store.usageLimits.cards = cards;
+  const page = open(usagePage(), { store, openQuota: true, palette: {}, language: 'zh-CN' });
+  assert.deepEqual(page.quota.reasons, ['已停 1', '要登录 1']);
+  const text = textOn(page);
+  assert.match(text, /已停 1\s*·\s*要登录 1/);
+  const parts = textNodes(page).map(node => node.text).filter(label => /已停 1|要登录 1/.test(label));
+  assert.deepEqual(parts, ['已停 1\u00a0·', '要登录 1']);
+  assert.doesNotMatch(text, /快到期/);
+  const day = new Date(now + 86400000).toISOString().slice(0, 10);
+  cards[2].subscription = { renews: false, date: { day, source: 'exact', checkedAt: now } };
+  cards[3].loginRequired = true;
+  const board = new quota.QuotaBoard(cards, now, 'zh-CN');
+  assert.deepEqual(board.reasons, ['已停 1', '要登录 2', '快到期 1']);
+  assert.deepEqual(new quota.QuotaBoard(cards, now, 'zh-CN', false, undefined, board).reasons, board.reasons);
+  assert.deepEqual(new quota.QuotaBoard(fakeAccounts(2), now).reasons, []);
+});
+
+test('the original tiles and dashboard share quota attention with the list', async () => {
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits.cards = fakeAccounts(15);
+  store.usageLimits.cards[0].loginRequired = true;
+  const page = open(usagePage(), { store, openQuota: true, palette: {} });
+  assert.equal(page.quota.counts[1], 1);
+  assert.deepEqual(page.tileParts(false), ['', '1', ' account needs attention']);
+  assert.match(textOn(page).replace(/ +/g, ' '), /Usage statistics.*Plan quota.*1 account needs attention.*15 accounts.*Most at risk/);
+  const snapshot = page.quota;
+  press(page, 'Usage statistics');
+  assert.match(textOn(page), /Trend.*Breakdown/s);
+  assert.equal(page.quota, snapshot);
+  press(page, 'Plan quota');
+  assert.equal(page.quota, snapshot);
+});
+
+test('the balance tile keeps readable totals when a different provider needs attention', async () => {
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  store.hostProvidersByHost = { a: [0, 20, 12].map((total, i) => ({
+    enabled: true, id: 'p' + i, name: 'Vendor ' + i, balanceReader: 'custom',
+    balance: { total, currency: i === 2 ? 'USD' : 'CNY' },
+  })) };
+  const page = open(usagePage(), { store, openQuota: true, palette: {} });
+  const text = textOn(page);
+  assert.match(text, /Balance.*¥20.00 \+ \$12.00.*3 model providers · 1 needs attention.*Vendor 0/);
+  assert.equal(text.split('¥20.00 + $12.00').length, 2);
+  const nodes = textNodes(page);
+  for (const value of ['¥20.00 + $12.00', '¥20.00', '$12.00']) {
+    assert.equal(nodes.find(node => node.text === value)?.set.fontFamily?.[0], 'Outfit-SemiBold, sans-serif');
+  }
+  assert.equal(nodes.find(node => node.text === 'Vendor 0').set.fontFamily, undefined);
+});
+
+test('a late matching usage snapshot restores quota and subsequent range changes reuse it', async () => {
+  const current = input([a], await reading([a]), 'ready');
+  current.limits.cards = fakeAccounts(17);
+  const data = { ...current, usage: null };
+  const page = open(usagePage(), { store: storeFor([a], current.usage), palette: {}, readInput: () => data });
+  assert.equal(page.board.accounts.length, 0);
+  data.usage = current.usage;
+  page.update();
+  assert.ok(page.board.accounts.length);
+  const accounts = page.board.accounts;
+  const quota = page.quota;
+  data.usage = { ...current.usage, range: { kind: 'days', days: 7 } };
+  page.update();
+  assert.equal(page.board.accounts, accounts);
+  assert.equal(page.quota, quota);
+});
+
+test('the original dashboard uses masked labels only when names are hidden', async () => {
+  let shown;
+  const page = open(usagePage({ UsageDashboard: props => { shown = props; } }), {
+    store: storeFor([a], await reading([a])), palette: {},
+  });
+  page.changePart(true);
+  textOn(page);
+  assert.deepEqual(shown.agentNames ?? {}, {});
+  page.toggleNames();
+  textOn(page);
+  assert.equal(shown.agentNames?.codex, page.board.names.get('codex'));
+  assert.ok(shown.agentNames?.codex);
 });

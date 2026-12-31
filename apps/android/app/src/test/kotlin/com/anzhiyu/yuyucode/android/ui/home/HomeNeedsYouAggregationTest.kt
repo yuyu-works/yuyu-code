@@ -256,7 +256,9 @@ class HomeNeedsYouAggregationTest {
                     bots = listOf(bot, bot),
                 ),
             ),
-            summaryResolver = { _, sid -> if (sid == "s-bot-ops-main") "Confirm deployment target?" else null },
+            summaryResolver = { _, sid ->
+                if (sid == "s-bot-ops-main") HomeRequestPreview("first", "Confirm deployment target?") else null
+            },
         )
 
         assertEquals(1, result.size)
@@ -264,6 +266,7 @@ class HomeNeedsYouAggregationTest {
         assertEquals("home_needs_bot_host-1_bot-ops", item.key)
         assertEquals("Ops Assistant", item.title)
         assertEquals("Confirm deployment target?", item.summary)
+        assertEquals(AppRoute.OverviewDetail("host-1", "request:first", "s-bot-ops-main"), item.inboxDetail())
         assertEquals(12_000.0, item.timestampMs, 0.001)
         assertEquals(
             AppRoute.BotChat(hostId = "host-1", botId = "bot-ops", chatId = "chat-ops-main"),
@@ -625,6 +628,15 @@ class HomeNeedsYouAggregationTest {
     }
 
     @Test
+    fun `a waiting session without a loaded request still opens by session`() {
+        val session = regularSession("only", "Legacy question", 9_500.0)
+        val item = HomeNeedsYouAggregator.aggregate(
+            listOf(HomeNeedsYouHostData("host-1", "Studio", sessions = listOf(session))),
+        ).single()
+        assertEquals(AppRoute.OverviewDetail("host-1", "session:only"), item.inboxDetail())
+    }
+
+    @Test
     fun `a work that waits for more than its chat shows says what is left`() {
         val result = botAtWork(
             mapOf(
@@ -634,5 +646,9 @@ class HomeNeedsYouAggregationTest {
         )
         assertEquals(2, result.size)
         assertEquals("npm publish", result.single { it.destination != chat }.summary)
+        assertEquals(
+            AppRoute.OverviewDetail("host-1", "request:p2", "s-work"),
+            result.single { it.destination != chat }.inboxDetail(),
+        )
     }
 }

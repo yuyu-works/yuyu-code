@@ -16,7 +16,18 @@ import {
   transportHintFromVia,
   viewerNotActive,
 } from './host-requests'
-import { DesktopPermissions } from './permission-service'
+import {
+  agentFailure,
+  agentSessionKey,
+  agentStoppedFailure,
+  EMPTY_U8,
+  nextAgentTurn,
+  SILENT_LOG,
+  sleep,
+  type AgentTurn,
+} from './host-helpers'
+import type { RemoteDesktopHostServiceDeps } from './host-system'
+import { HostPermissions } from './permission-service'
 import { ComputerLiveAccess } from './computer-live-access'
 import { desktopReason } from '@shared/message-templates'
 import { randomUUID } from 'node:crypto'
@@ -28,7 +39,6 @@ import {
 } from '@shared/computer-screen'
 import type {
   ComputerAct,
-  ComputerHold,
   ComputerScreenToolName,
   ComputerUseSettings,
   RemoteComputerCallResult,
@@ -80,15 +90,13 @@ import {
   type RemoteDesktopNoticeCode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
-  type RemoteDesktopPointerEvent,
-  type RemoteDesktopPermissionKind,
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
 import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
 import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
-import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { typedText } from '@shared/remote-desktop-clipboard'
 import { systemClock } from '../../remote-host/rd-media/line'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
@@ -120,7 +128,7 @@ import {
 import type { PrivacyPass } from './privacy-cover'
 import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
-import { agentFailure, agentStoppedFailure } from './host-errors'
+import { AgentPicture } from './agent-picture'
 import type { ClientPortEntry, ViewerRecord } from './host-viewer'
 
 /** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
@@ -143,75 +151,13 @@ export interface RemoteDesktopCaller {
   }
 }
 
-export interface RemoteDesktopHostServiceDeps {
-  /** False on headless Linux daemons; true on macOS/Windows desktop hosts. */
-  supported: boolean
-  platform?: NodeJS.Platform
-  /** Reads the live `settings.remoteDesktop` slice. */
-  getSettings(): RemoteDesktopSettings
-  /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
-  getComputerUseEnabled?: () => boolean
-  hasAccessibility?(): boolean
-  hasScreenRecording?(): boolean | Promise<boolean>
-  guidePermission?(
-    first: RemoteDesktopPermissionKind,
-    request: (kind: RemoteDesktopPermissionKind, active?: () => boolean) => Promise<void>,
-    enabled: () => boolean,
-  ): Promise<void>
-  revokeComputerLive?(reason: ComputerLiveReason): void
-  /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
-  getAllowRemoteAgentAutomation?: () => boolean
-  /** Display name of this host for clear cross-host setup/error guidance. */
-  getHostName?: () => string
-  /** Where the program is that captures the screen and sends input; null in a build without it. */
-  program: string | null
-  /** Current Computer Use hold, if an agent turn is actively holding the desktop. */
-  getComputerHold?: () => ComputerHold | null
-  /** Pauses / takes over an active Computer Use session when a human remote controller acts. */
-  pauseComputerUse?: (sessionId: string) => void | Promise<void>
-  /** The cover can outlast the indicator and still needs the stop shortcut. */
-  onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null, covered: boolean) => void
-  /** Notified right before a remote pointer event is injected into this computer. */
-  onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
-  /** This computer's clipboard, where it can be shared. */
-  clipboard?: RemoteDesktopOwnClipboard
-  /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
-  lockScreen?: ScreenLocker
-  /** Whether the OS session is locked now; null when that cannot be told. */
-  isScreenLocked?: () => Promise<boolean | null>
-  /** Injectable macOS display wake callback used when 0 active displays are reported. */
-  wakeDisplay?: DisplayWaker
-  /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
-  inspectDisplayState?: DisplayStateInspector
-  /** Session-scoped assertion preventing idle display sleep while viewers are actively streaming. */
-  displaySleepBlocker?: DisplaySleepBlocker
-  cleanPrivacyPictures?(): Promise<void>
-  onPrivacyInput?(): void
-  onPrivacyApplied?(): void
-  /** Retry intervals (ms) between `rd.probe` polls after waking a sleeping macOS display. */
-  wakeRetryDelaysMs?: readonly number[]
-  /** Injectable plugin bridge (defaults to `LocalRemoteDesktopPluginBridge`). */
-  bridge?: RemoteDesktopPluginBridge
-  /** Optional override for `caller.kind = 'agent'` on-demand frame capture timeout (tests). */
-  agentFrameTimeoutMs?: number
-  /** Optional override for `caller.kind = 'agent'` idle auto-release timeout (tests). */
-  agentIdleReleaseMs?: number
-  socketDir?: string
-  log?: NativePluginLogger
-}
-
+export type { RemoteDesktopHostServiceDeps } from './host-system'
 export type { RemoteDesktopLanePortMessage } from './lane-port'
 
 interface VideoAckMetrics {
   recvAtUs?: number
   bytes?: number
   decodeMs?: number
-}
-
-interface AgentFrameWaiter {
-  resolve(packet: RemoteDesktopVideoPacket): void
-  reject(error: Error): void
-  timer: ReturnType<typeof setTimeout>
 }
 
 interface AgentVisionSession {
@@ -227,7 +173,7 @@ interface AgentVisionSession {
   lastAct: ComputerAct | null
   actSeq: number
   idleTimer: ReturnType<typeof setTimeout> | null
-  readonly frameWaiters: Set<AgentFrameWaiter>
+  readonly picture: AgentPicture
 }
 
 type AgentOpenOutcome =
@@ -241,7 +187,6 @@ interface InFlightAgentOpen {
   aborted: 'stopped' | 'released' | 'disconnected' | 'disabled' | null
   promise: Promise<AgentOpenOutcome>
 }
-const DEFAULT_AGENT_FRAME_TIMEOUT_MS = 8_000
 const DEFAULT_AGENT_IDLE_RELEASE_MS = 2 * 60_000
 const MAX_AGENT_SNAPSHOT_BYTES = 3_145_728
 const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500, 600, 700]
@@ -269,30 +214,11 @@ interface MacDisplayWakeResult {
   displayState: MacDisplayPowerState
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
-}
-
-function agentSessionKey(deviceId: string, sourceSessionId: string): string {
-  return `${deviceId}:${sourceSessionId}`
-}
-
 function agentWindowBusy(): RemoteComputerCallResult {
   return agentFailure('busy', 'The user holds a window on this computer. Wait for hand-back.')
 }
 
-const EMPTY_U8 = new Uint8Array(0)
-
 const NO_PROGRAM_MESSAGE = `This build of ${PRODUCT_NAME} cannot share this computer’s screen`
-
-const SILENT_LOG: NativePluginLogger = {
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-}
 
 /** Most viewers the owner's decisions are kept for; the oldest go first. */
 const MAX_OWNER_DECISIONS = 128
@@ -319,6 +245,8 @@ export class RemoteDesktopHostService {
   private readonly agentByViewerId = new Map<string, AgentVisionSession>()
   private readonly agentOpenInFlight = new Map<string, InFlightAgentOpen>()
   private readonly stoppedAgentKeys = new Set<string>()
+  /** A release invalidates pending calls even on older peers that omit the turn ID. */
+  private readonly agentTurns = new Map<string, AgentTurn>()
   private readonly agentControls: SurfaceControls
 
   private activeControllerId: string | null = null
@@ -338,12 +266,13 @@ export class RemoteDesktopHostService {
   })
   private pluginState: RemoteDesktopPluginState
   private hasProbedState: boolean
+  private permissionPanelOpen = false
   private initialProbeInFlight: Promise<boolean> | null = null
   private displayWakeInFlight: Promise<MacDisplayWakeResult> | null = null
   private noActiveDisplayTimer: ReturnType<typeof setTimeout> | null = null
   private displaySleepBlockerId: number | null = null
   private probeEpoch = 0
-  private readonly permissions: DesktopPermissions
+  private readonly permissions: HostPermissions
   private openingViewers = 0
   private readonly liveAccess = new ComputerLiveAccess()
   private lastIndicatorJson: string | null = null
@@ -405,7 +334,7 @@ export class RemoteDesktopHostService {
       async () => {
         const { program, supported } = this.deps
         if (!privacyEnabled || !supported || !program || !this.isTurnedOn() || this.disposed) return
-        await this.permissions.start(program)
+        await this.permissions.connect(() => this.permissions.start(program))
         if (!this.disposed) return this.bridge.cover
         return undefined
       },
@@ -427,7 +356,7 @@ export class RemoteDesktopHostService {
       },
     )
 
-    this.permissions = new DesktopPermissions(deps, {
+    this.permissions = new HostPermissions(deps, {
       platform: this.platform,
       bridge: this.bridge,
       enabled: () => !this.disposed && this.isTurnedOn(),
@@ -435,6 +364,7 @@ export class RemoteDesktopHostService {
       busy: () => this.viewers.size > 0 || this.openingViewers > 0 || this.privacy.cover.busy,
       state: () => this.pluginState,
       update: (state, probed) => {
+        if (this.bridge.runState.state === 'failed') return
         this.pluginState = state
         for (const viewer of this.viewers.values()) {
           this.setViewerDisplay(viewer, viewer.displayIndex, state.displays)
@@ -449,6 +379,8 @@ export class RemoteDesktopHostService {
     this.pluginState = this.bridge.state
     this.hasProbedState = this.pluginState.version !== null
     this.unsubBridgeState = this.bridge.onStateChange((state) => {
+      // An idle shutdown empties the bridge, but the last permission probe is still valid.
+      if (this.permissions.idleStopInFlight && state.version === null) return
       this.pluginState = state
       for (const viewer of this.viewers.values()) {
         this.setViewerDisplay(viewer, viewer.displayIndex, state.displays)
@@ -460,11 +392,15 @@ export class RemoteDesktopHostService {
       this.broadcastStatus()
     })
     this.unsubBridgeRunState = this.bridge.onRunStateChange((runState) => {
+      if (runState.state === 'off' && this.permissions.idleStopInFlight) return
       if (runState.state === 'failed' || runState.state === 'off') {
         this.invalidatePluginState()
         if (this.viewers.size > 0) {
           void this.disconnectAll('plugin_stopped')
-        } else if (this.windowGates.size > 0) {
+        } else if (
+          this.windowGates.size > 0 &&
+          (runState.state === 'failed' || !this.permissions.stoppingForGrant)
+        ) {
           this.revokeComputerLive('remote_disabled')
         }
       }
@@ -488,7 +424,7 @@ export class RemoteDesktopHostService {
     // Turned on again meanwhile.
     if (this.isTurnedOn()) return
     await this.bridge.stop()
-    this.hasProbedState = this.bridge.state.version !== null
+    if (!this.isTurnedOn()) this.invalidatePluginState()
     this.broadcastStatus()
   }
 
@@ -746,20 +682,33 @@ export class RemoteDesktopHostService {
     const hostLabel = this.deps.getHostName?.().trim() || 'this computer'
     const isCrossHost = deviceId !== 'local'
     const key = agentSessionKey(deviceId, caller.sourceSessionId)
-
-    if (this.stoppedAgentKeys.has(key)) {
-      return agentStoppedFailure()
+    const turnId = caller.turnId?.trim() || undefined
+    const previous = this.agentTurns.get(key)
+    const turn = nextAgentTurn(previous, turnId)
+    if (!turn || (this.stoppedAgentKeys.has(key) && (!turnId || turn === previous))) {
+      return agentStoppedFailure(isCrossHost ? hostLabel : undefined)
     }
+    const sessionEnded = () =>
+      agentFailure(
+        'unavailable',
+        `Remote Desktop session on “${hostLabel}” ended.`,
+        null,
+        'session_state',
+      )
     if (this.deps.getComputerUseEnabled?.() === false) {
       return agentFailure(
         'unavailable',
         `Computer use is turned off on “${hostLabel}”. Turn on Computer use on “${hostLabel}” in Settings › Permissions › Computer use first.`,
+        null,
+        'host_disabled',
       )
     }
     if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
       return agentFailure(
         'unavailable',
-        `Remote Agent automation is turned off on “${hostLabel}”. Turn on “Allow paired computers’ Agents to automate this computer” locally on “${hostLabel}” in Settings › Permissions › Computer use or Remote Desktop.`,
+        `Pairing permission limit: Remote Agent automation is turned off on “${hostLabel}”. Turn on “Allow paired computers’ Agents to automate this computer” locally on “${hostLabel}” in Settings › Permissions › Computer use or Remote Desktop.`,
+        null,
+        'pairing_permission',
       )
     }
 
@@ -790,13 +739,27 @@ export class RemoteDesktopHostService {
     }
 
     if (this.userHoldsWindow()) return agentWindowBusy()
+    // A missed release must not let the next turn reuse a viewer with pending input or frames.
+    if (turn !== previous && (previous || this.stoppedAgentKeys.has(key))) {
+      this.handleAgentControl(deviceId, caller.sourceSessionId, 'release')
+    }
+    this.agentTurns.set(key, turn)
+    const turnChanged = () => this.agentTurns.get(key) !== turn
+    const disconnectsBefore = this.ownerDisconnects
+    const beforeOpen = () => {
+      // Until the viewer starts opening, disconnectAll cannot find this call.
+      if (!turnChanged() && this.ownerDisconnects !== disconnectsBefore) {
+        this.handleAgentControl(deviceId, caller.sourceSessionId, 'stop')
+      }
+      return this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+    }
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
     let pluginState: RemoteDesktopPluginState
     try {
       pluginState = await this.permissions.start(program)
       this.pluginState = pluginState
     } catch (error) {
-      const disallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      const disallowed = beforeOpen()
       if (disallowed) return disallowed
       return agentFailure(
         'failed',
@@ -806,8 +769,9 @@ export class RemoteDesktopHostService {
       )
     }
 
-    const postStartDisallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+    const postStartDisallowed = beforeOpen()
     if (postStartDisallowed) return postStartDisallowed
+    if (turnChanged()) return sessionEnded()
 
     const perms = this.effectivePermissions()
     if (this.platform === 'darwin' && (!perms.screenRecording || !perms.accessibility)) {
@@ -817,6 +781,8 @@ export class RemoteDesktopHostService {
       return agentFailure(
         'unavailable',
         `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
+        null,
+        'os_permission',
       )
     }
 
@@ -832,8 +798,9 @@ export class RemoteDesktopHostService {
       const needsFreshProbe =
         wasAlreadyRunning && (!existingViewer || existingViewer.closing || existingViewer.paused)
       const wake = await this.ensureMacDisplaysAwake({ forceProbe: needsFreshProbe })
-      const postWakeDisallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      const postWakeDisallowed = beforeOpen()
       if (postWakeDisallowed) return postWakeDisallowed
+      if (turnChanged()) return sessionEnded()
       const freshPerms = this.effectivePermissions()
       if (!freshPerms.screenRecording || !freshPerms.accessibility) {
         const missing: string[] = []
@@ -842,6 +809,8 @@ export class RemoteDesktopHostService {
         return agentFailure(
           'unavailable',
           `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
+          null,
+          'os_permission',
         )
       }
       if (wake.displays.length === 0) {
@@ -855,6 +824,13 @@ export class RemoteDesktopHostService {
     }
 
     if (this.userHoldsWindow()) return agentWindowBusy()
+    // A helper with no display list can still take a selection by index.
+    const missingDisplay = (index: number | undefined) => {
+      const { displays } = this.pluginState
+      return index !== undefined && displays.length > 0 && !displays.some((d) => d.index === index)
+    }
+    const unavailable = () => agentFailure('unavailable', 'The requested display is unavailable.')
+    if (missingDisplay(parsed.displayIndex)) return unavailable()
     const resolved = await this.ensureAgentVisionSession(
       key,
       deviceId,
@@ -865,17 +841,40 @@ export class RemoteDesktopHostService {
     if (!resolved.ok) return resolved.failure
     const { session, viewer } = resolved
 
-    if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
-      return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
-    }
+    const sessionChanged = () =>
+      turnChanged() || viewer.closing || this.viewers.get(viewer.viewerId) !== viewer
+    if (sessionChanged()) return sessionEnded()
 
     this.touchAgentIdleTimer(session)
     if (this.userHoldsWindow()) return agentWindowBusy()
 
+    const { picture } = session
+    if (picture.selecting) return agentFailure('busy', 'A display switch is in progress.')
+    // Opening the viewer may have supplied a different list or moved the active display.
+    if (missingDisplay(parsed.displayIndex ?? viewer.displayIndex)) return unavailable()
     if (parsed.displayIndex !== undefined && parsed.displayIndex !== viewer.displayIndex) {
-      await this.handleSelectDisplay(viewer, parsed.displayIndex).catch(() => {})
+      const { displayIndex, displayId, width, height } = viewer
+      picture.selecting = true
+      const selection = this.handleSelectDisplay(viewer, parsed.displayIndex)
+      const revision = picture.revision
+      try {
+        await selection
+      } catch {
+        // A newer display report takes precedence over rollback of this write.
+        if (revision === picture.revision) {
+          Object.assign(viewer, { displayIndex, displayId, width, height })
+        }
+        return agentFailure('failed', 'Could not switch displays.')
+      } finally {
+        picture.selecting = false
+      }
+      if (sessionChanged()) return sessionEnded()
       if (this.userHoldsWindow()) return agentWindowBusy()
+      if (revision !== picture.revision || viewer.displayIndex !== parsed.displayIndex) {
+        return agentFailure('failed', 'The display changed.')
+      }
     }
+    const revision = picture.revision
 
     if (parsed.tool === 'computer_screen_act' && parsed.action === 'ask_user') {
       session.lastAction = 'act'
@@ -883,9 +882,7 @@ export class RemoteDesktopHostService {
       await this.demoteAgentViewerToView(viewer)
       const preAskDisallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
       if (preAskDisallowed) return preAskDisallowed
-      if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
-        return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
-      }
+      if (sessionChanged()) return sessionEnded()
       try {
         const outcome = await this.agentControls.ask(
           key,
@@ -898,21 +895,32 @@ export class RemoteDesktopHostService {
         )
         if (this.stoppedAgentKeys.has(key)) return agentStoppedFailure()
         if (this.deps.getComputerUseEnabled?.() === false) {
-          return agentFailure('unavailable', `Computer use was turned off on “${hostLabel}”.`)
+          return agentFailure(
+            'unavailable',
+            `Computer use was turned off on “${hostLabel}”.`,
+            null,
+            'host_disabled',
+          )
         }
         if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
           return agentFailure(
             'unavailable',
             `Remote Agent automation was turned off on “${hostLabel}”.`,
+            null,
+            'pairing_permission',
           )
         }
         if (!this.deps.getSettings().enabled) {
-          return agentFailure('unavailable', `Remote Desktop was turned off on “${hostLabel}”.`)
+          return agentFailure(
+            'unavailable',
+            `Remote Desktop was turned off on “${hostLabel}”.`,
+            null,
+            'host_disabled',
+          )
         }
-        if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
-          return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
-        }
+        if (sessionChanged()) return sessionEnded()
         await this.reacquireAgentControlIfFree(viewer)
+        if (sessionChanged()) return sessionEnded()
         return {
           content: [
             {
@@ -943,10 +951,7 @@ export class RemoteDesktopHostService {
           if (error.reason === 'stopped' || this.stoppedAgentKeys.has(key)) {
             return agentStoppedFailure()
           }
-          return (
-            this.checkAgentCallAllowed(key, isCrossHost, hostLabel) ??
-            agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
-          )
+          return this.checkAgentCallAllowed(key, isCrossHost, hostLabel) ?? sessionEnded()
         }
         return agentFailure('failed', error instanceof Error ? error.message : String(error))
       }
@@ -975,10 +980,7 @@ export class RemoteDesktopHostService {
         if (error.reason === 'stopped' || this.stoppedAgentKeys.has(key)) {
           return agentStoppedFailure()
         }
-        return (
-          this.checkAgentCallAllowed(key, isCrossHost, hostLabel) ??
-          agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
-        )
+        return this.checkAgentCallAllowed(key, isCrossHost, hostLabel) ?? sessionEnded()
       }
       return agentFailure('failed', error instanceof Error ? error.message : String(error))
     }
@@ -986,25 +988,38 @@ export class RemoteDesktopHostService {
     try {
       if (this.stoppedAgentKeys.has(key)) return agentStoppedFailure()
       if (this.deps.getComputerUseEnabled?.() === false) {
-        return agentFailure('unavailable', `Computer use was turned off on “${hostLabel}”.`)
+        return agentFailure(
+          'unavailable',
+          `Computer use was turned off on “${hostLabel}”.`,
+          null,
+          'host_disabled',
+        )
       }
       if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
         return agentFailure(
           'unavailable',
           `Remote Agent automation was turned off on “${hostLabel}”.`,
+          null,
+          'pairing_permission',
         )
       }
       if (!this.deps.getSettings().enabled) {
-        return agentFailure('unavailable', `Remote Desktop was turned off on “${hostLabel}”.`)
+        return agentFailure(
+          'unavailable',
+          `Remote Desktop was turned off on “${hostLabel}”.`,
+          null,
+          'host_disabled',
+        )
       }
-      if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
-        return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
-      }
+      if (sessionChanged()) return sessionEnded()
 
+      picture.check(revision)
       if (parsed.tool === 'computer_screen_snapshot') {
         session.lastAction = 'read'
         const frame = await this.captureAgentJpegFrame(session, viewer)
+        if (sessionChanged()) return sessionEnded()
         if (!frame || this.userHoldsWindow()) return agentWindowBusy()
+        picture.presented(viewer, frame, revision)
         const displays = this.pluginState.displays.map((d) => ({
           index: d.index,
           name: d.name,
@@ -1034,6 +1049,7 @@ export class RemoteDesktopHostService {
 
       // An action needs active single-controller ownership.
       await this.reacquireAgentControlIfFree(viewer)
+      if (sessionChanged()) return sessionEnded()
       if (this.userHoldsWindow()) return agentWindowBusy()
       if (viewer.mode !== 'control') {
         const active = this.activeControllerInfo()
@@ -1044,6 +1060,8 @@ export class RemoteDesktopHostService {
         )
       }
 
+      picture.check(revision)
+      if (parsed.actPoint) picture.checkCoordinates(viewer, parsed.displayIndex)
       session.lastAction = 'act'
       session.lastAct = {
         seq: ++session.actSeq,
@@ -1056,6 +1074,8 @@ export class RemoteDesktopHostService {
           return agentFailure('busy', 'Desktop control changed.')
         this.announcePointerInput(viewer, event)
         await this.sendPluginControl(viewer, { type: 'input', event })
+        if (sessionChanged()) return sessionEnded()
+        picture.check(revision)
       }
 
       const content: RemoteComputerCallResult['content'] = [
@@ -1071,7 +1091,9 @@ export class RemoteDesktopHostService {
       }
       if (parsed.includeScreenshot) {
         const frame = await this.captureAgentJpegFrame(session, viewer)
+        if (sessionChanged()) return sessionEnded()
         if (!frame || this.userHoldsWindow()) return agentWindowBusy()
+        picture.presented(viewer, frame, revision)
         content.push({
           type: 'image',
           data: Buffer.from(frame.payload).toString('base64'),
@@ -1115,7 +1137,11 @@ export class RemoteDesktopHostService {
     const viewer = session ? this.viewers.get(session.viewerId) : undefined
 
     if (action === 'release') {
-      this.stoppedAgentKeys.delete(key)
+      const stopped = this.stoppedAgentKeys.delete(key)
+      const turn = this.agentTurns.get(key)
+      // Invalidate pending calls, but a late call from the stopped turn stays stopped.
+      if (turn?.id) this.agentTurns.set(key, { ...turn, stopped: stopped || !!turn.stopped })
+      else this.agentTurns.delete(key)
       this.agentControls.forget(key)
       const inFlight = this.agentOpenInFlight.get(key)
       if (inFlight) {
@@ -1198,6 +1224,13 @@ export class RemoteDesktopHostService {
     }
     for (const target of targets.values()) {
       this.handleAgentControl(target.deviceId, target.sourceSessionId, 'release')
+    }
+    const prefix = `${deviceId}:`
+    for (const key of [...this.stoppedAgentKeys]) {
+      if (key.startsWith(prefix)) this.stoppedAgentKeys.delete(key)
+    }
+    for (const key of [...this.agentTurns.keys()]) {
+      if (key.startsWith(prefix)) this.agentTurns.delete(key)
     }
   }
 
@@ -1531,7 +1564,9 @@ export class RemoteDesktopHostService {
       }
 
       case 'remoteDesktop.probePermissions':
-        return this.permissions.connect(() => this.permissions.probe())
+        return this.permissions
+          .connect(() => this.permissions.probe())
+          .finally(() => void this.stopBridgeIfIdle())
 
       case 'remoteDesktop.requestPermission': {
         const record = asRecord(params)
@@ -1541,10 +1576,9 @@ export class RemoteDesktopHostService {
             message: '"permission" must be "screenRecording" or "accessibility"',
           })
         }
-        return this.permissions.handleRequestPermission(
-          this.requireProgram('unsupported'),
-          record.permission,
-        )
+        return this.permissions
+          .handleRequestPermission(this.requireProgram('unsupported'), record.permission)
+          .finally(() => void this.stopBridgeIfIdle())
       }
 
       case 'remoteDesktop.privacyInfo':
@@ -2829,6 +2863,7 @@ export class RemoteDesktopHostService {
       removed ||
       (known && viewer.displayId !== undefined && viewer.displayId !== id)
     ) {
+      this.agentByViewerId.get(viewer.viewerId)?.picture.changed()
       this.invalidateCachedConfig(viewer)
       if (viewer.mode === 'control') void this.releaseViewerInputs(viewer, true)
     }
@@ -3274,6 +3309,29 @@ export class RemoteDesktopHostService {
     return viewer
   }
 
+  /** Keep observing a live helper while the Mac permission guide reports its readiness. */
+  setPermissionPanelOpen(open: boolean): void {
+    this.permissionPanelOpen = open
+    if (!open) void this.stopBridgeIfIdle()
+  }
+
+  private async stopBridgeIfIdle(): Promise<void> {
+    if (
+      this.disposed ||
+      this.permissionPanelOpen ||
+      !this.isTurnedOn() ||
+      this.viewers.size ||
+      this.openingViewers ||
+      this.windowGates.size ||
+      this.agentSessions.size ||
+      this.agentOpenInFlight.size ||
+      this.displayWakeInFlight ||
+      this.privacy.cover.busy
+    )
+      return
+    await this.permissions.stopIfIdle(this.bridge)
+  }
+
   private async ensureInitialStatusProbed(): Promise<boolean> {
     if (this.disposed || !this.deps.supported || this.hasProbedState) return false
     const { program } = this.deps
@@ -3285,30 +3343,32 @@ export class RemoteDesktopHostService {
 
     const epoch = this.probeEpoch
     const beforeJson = JSON.stringify(this.pluginState)
-    const run = this.permissions.connect(async (): Promise<boolean> => {
-      try {
-        const startedState = await this.permissions.start(program)
-        if (this.disposed || this.probeEpoch !== epoch) return false
-        if (startedState.version === null) {
-          const probedState = await this.bridge.probe()
+    const run = this.permissions
+      .connect(async (): Promise<boolean> => {
+        try {
+          const startedState = await this.permissions.start(program)
           if (this.disposed || this.probeEpoch !== epoch) return false
-          this.pluginState = probedState
+          if (startedState.version === null) {
+            const probedState = await this.bridge.probe()
+            if (this.disposed || this.probeEpoch !== epoch) return false
+            this.pluginState = probedState
+          }
+          this.hasProbedState = true
+          return JSON.stringify(this.pluginState) !== beforeJson
+        } catch (error) {
+          this.log.warn(
+            `Failed to probe initial Remote Desktop status: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+          return false
+        } finally {
+          if (this.probeEpoch === epoch) {
+            this.initialProbeInFlight = null
+          }
         }
-        this.hasProbedState = true
-        return JSON.stringify(this.pluginState) !== beforeJson
-      } catch (error) {
-        this.log.warn(
-          `Failed to probe initial Remote Desktop status: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        )
-        return false
-      } finally {
-        if (this.probeEpoch === epoch) {
-          this.initialProbeInFlight = null
-        }
-      }
-    })
+      })
+      .finally(() => this.stopBridgeIfIdle())
 
     this.initialProbeInFlight = run
     return run
@@ -3372,12 +3432,16 @@ export class RemoteDesktopHostService {
       return agentFailure(
         'unavailable',
         `Computer use is turned off on “${hostLabel}”. Turn on Computer use on “${hostLabel}” in Settings › Permissions › Computer use first.`,
+        null,
+        'host_disabled',
       )
     }
     if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
       return agentFailure(
         'unavailable',
         `Remote Agent automation is turned off on “${hostLabel}”. Turn on “Allow paired computers’ Agents to automate this computer” locally on “${hostLabel}” in Settings › Permissions › Computer use or Remote Desktop.`,
+        null,
+        'pairing_permission',
       )
     }
     try {
@@ -3527,7 +3591,12 @@ export class RemoteDesktopHostService {
         inFlight.aborted === 'disconnected' ||
         inFlight.aborted === 'disabled'
       ) {
-        return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
+        return agentFailure(
+          'unavailable',
+          `Remote Desktop session on “${hostLabel}” ended.`,
+          null,
+          'session_state',
+        )
       }
       return null
     }
@@ -3638,6 +3707,8 @@ export class RemoteDesktopHostService {
         failure: agentFailure(
           'unavailable',
           `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
+          null,
+          'os_permission',
         ),
       }
     }
@@ -3702,7 +3773,7 @@ export class RemoteDesktopHostService {
       lastAct: null,
       actSeq: 0,
       idleTimer: null,
-      frameWaiters: new Set(),
+      picture: new AgentPicture(),
     }
 
     this.viewers.set(viewerId, viewer)
@@ -3759,7 +3830,12 @@ export class RemoteDesktopHostService {
         ok: false,
         failure:
           postStartAborted ??
-          agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`),
+          agentFailure(
+            'unavailable',
+            `Remote Desktop session on “${hostLabel}” ended.`,
+            null,
+            'session_state',
+          ),
       }
     }
 
@@ -3778,13 +3854,7 @@ export class RemoteDesktopHostService {
   ): void {
     if (packet.kind !== 'jpeg') return
     this.handleAck(viewer, packet.seq, { bytes: packet.payload.byteLength })
-    if (session.frameWaiters.size === 0) return
-    const waiters = [...session.frameWaiters]
-    session.frameWaiters.clear()
-    for (const waiter of waiters) {
-      clearTimeout(waiter.timer)
-      waiter.resolve(packet)
-    }
+    if (packet.displayIndex === viewer.displayIndex) session.picture.receive(packet)
   }
 
   private async captureAgentJpegFrame(
@@ -3792,20 +3862,7 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
   ): Promise<RemoteDesktopVideoPacket | null> {
     if (this.userHoldsWindow()) return null
-    const timeoutMs = this.deps.agentFrameTimeoutMs ?? DEFAULT_AGENT_FRAME_TIMEOUT_MS
-    let waiter!: AgentFrameWaiter
-    const framePromise = new Promise<RemoteDesktopVideoPacket>((resolve, reject) => {
-      waiter = {
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          session.frameWaiters.delete(waiter)
-          reject(new Error('Timed out waiting for a Remote Desktop frame'))
-        }, timeoutMs),
-      }
-      session.frameWaiters.add(waiter)
-    })
-    void framePromise.catch(() => {})
+    const waiter = session.picture.wait(this.deps.agentFrameTimeoutMs)
 
     viewer.paused = false
     this.syncDisplaySleepBlocker()
@@ -3813,19 +3870,14 @@ export class RemoteDesktopHostService {
       await this.sendPluginControl(viewer, { type: 'video.pause', paused: false })
       if (this.userHoldsWindow()) return null
       await this.sendPluginControl(viewer, { type: 'video.requestKeyframe' })
-      const packet = await framePromise
-      if (packet instanceof Error) throw packet
+      const packet = await waiter.frame
       if (packet.payload.byteLength > MAX_AGENT_SNAPSHOT_BYTES) {
         throw new Error('Captured screenshot exceeded the 3 MiB limit')
       }
-      viewer.width = packet.width
-      viewer.height = packet.height
-      viewer.displayIndex = packet.displayIndex
       return packet
     } finally {
-      clearTimeout(waiter.timer)
-      session.frameWaiters.delete(waiter)
-      if (session.frameWaiters.size === 0 && !viewer.paused) {
+      waiter.cancel()
+      if (!session.picture.waiting && !viewer.paused) {
         viewer.paused = true
         this.syncDisplaySleepBlocker()
         if (!viewer.closing) {
@@ -3896,11 +3948,7 @@ export class RemoteDesktopHostService {
       clearTimeout(session.idleTimer)
       session.idleTimer = null
     }
-    for (const waiter of [...session.frameWaiters]) {
-      clearTimeout(waiter.timer)
-      waiter.reject(new Error(reason))
-    }
-    session.frameWaiters.clear()
+    session.picture.reject(reason)
     if (this.agentSessions.get(session.key) === session) {
       this.agentSessions.delete(session.key)
     }
@@ -4350,14 +4398,7 @@ export class RemoteDesktopHostService {
   }
 
   private rejectAgentFrameWaiters(viewerId: string, message: string): void {
-    const agentSession = this.agentByViewerId.get(viewerId)
-    if (!agentSession || agentSession.frameWaiters.size === 0) return
-    const waiters = [...agentSession.frameWaiters]
-    agentSession.frameWaiters.clear()
-    for (const waiter of waiters) {
-      clearTimeout(waiter.timer)
-      waiter.reject(new Error(message))
-    }
+    this.agentByViewerId.get(viewerId)?.picture.reject(message)
   }
 
   private sendDataLaneControl(

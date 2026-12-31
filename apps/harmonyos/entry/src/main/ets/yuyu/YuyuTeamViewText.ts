@@ -1,5 +1,6 @@
 // What pages say about teams: the words, and which of them go with the state a team is in.
 
+import { OFFICIAL_INSTANCE_ID } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   SavedInstanceRecord, TeamContent, TeamContentNotice, TeamDeskState, TeamDeviceEntry, TeamHandledDevice, TeamPause,
   TeamPerson, TeamProject, TeamProjectPerson, TeamResource, TeamServerTeams, TeamSnapshot, TeamWaitingDevice,
@@ -89,6 +90,7 @@ export interface YuyuTeamCopy {
   keyFromOthers: string;
   keyBrokenTitle: string;
   keyBrokenBody: string;
+  updateRequired: string;
   updateTitle: string;
   updateBody: string;
   updateLateTitle: string;
@@ -247,6 +249,7 @@ const ZH: YuyuTeamCopy = {
   keyFromOthers: '项目里任何一位同事的设备在线，就会自动交过来。',
   keyBrokenTitle: '收到的密钥打不开',
   keyBrokenBody: '更新一次团队密钥就能恢复，不影响同事手上的事。',
+  updateRequired: '这个团队用到了新版功能，更新鱼鱼 Code 后再打开',
   updateTitle: '等待安全更新',
   updateBody: '现在能看，暂时不能改。通常几分钟就好。',
   updateLateTitle: '安全更新等了 1 小时还没做完',
@@ -405,6 +408,7 @@ const EN: YuyuTeamCopy = {
   keyFromOthers: 'It arrives once any teammate on this project is online.',
   keyBrokenTitle: 'The key we received doesn’t work',
   keyBrokenBody: 'Updating the team’s keys fixes it, and nobody’s work is interrupted.',
+  updateRequired: 'This team uses a newer feature. Update Yuyu Code to open it again.',
   updateTitle: 'Waiting for a security update',
   updateBody: 'You can read, but not change anything yet. It usually takes a few minutes.',
   updateLateTitle: 'The security update has been waiting for an hour',
@@ -484,7 +488,28 @@ export function isChinese(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
-export function yuyuTeamCopy(language: string): YuyuTeamCopy {
+const HOSTED_ZH: YuyuTeamCopy = {
+  ...ZH,
+  someone: '鱼鱼 Code 账号',
+  stillWrongBody: '请暂停批准设备，把详情发给团队所有者。还不行请用「报告问题」告诉我们。',
+  stoppedBody: '服务器的记录和本机核对过的不一致。请联系团队所有者，还不行请用「报告问题」告诉我们。',
+  restoringTitle: '团队正在恢复',
+  recoveredTitle: '团队所有者已变更',
+  recoveredBody: '所有者从{from}换成了{to}。如果你不知道这次变更，请联系团队所有者，还不行请用「报告问题」告诉我们。',
+};
+
+const HOSTED_EN: YuyuTeamCopy = {
+  ...EN,
+  someone: 'Yuyu Code account',
+  stillWrongBody: 'Don’t approve devices for now. Send the details to the team owner. If that doesn’t help, use “Report a problem”.',
+  stoppedBody: 'The server record differs from the one this phone checked. Contact the team owner. If that doesn’t help, use “Report a problem”.',
+  restoringTitle: 'The team is being restored',
+  recoveredTitle: 'Team ownership changed',
+  recoveredBody: 'The owner changed from {from} to {to}. If you didn’t expect this change, contact the team owner. If that doesn’t help, use “Report a problem”.',
+};
+
+export function yuyuTeamCopy(language: string, hosted: boolean = false): YuyuTeamCopy {
+  if (hosted) return isChinese(language) ? HOSTED_ZH : HOSTED_EN;
   return isChinese(language) ? ZH : EN;
 }
 
@@ -580,6 +605,7 @@ export function teamStanding(team: TeamSnapshot, server: TeamServerLook): TeamSt
 /** The second line of a team in the switcher. */
 export function teamRowLine(team: TeamSnapshot, server: TeamServerLook, language: string): string {
   const words = yuyuTeamCopy(language);
+  if (team.updateRequired && team.farewell === null && !team.pauses.has('')) return words.updateRequired;
   const { serverStatusOffline, serverStatusSignInExpired } = yuyuInstanceCopy(language);
   const { content } = team;
   const state = ((): string => {
@@ -684,13 +710,13 @@ export function teamSentence(team: TeamSnapshot, server: TeamServerLook, now: nu
 }
 
 /** The name of somebody in a list of people. An ID is never shown. */
-export function teamPersonName(content: TeamContent, accountId: string, language: string): string {
-  return content.names[accountId] ?? yuyuTeamCopy(language).someone;
+export function teamPersonName(content: TeamContent, accountId: string, language: string, hosted: boolean = false): string {
+  return content.names[accountId] ?? yuyuTeamCopy(language, hosted).someone;
 }
 
 /** Somebody who did something in the team: by name, or by what the record says they are. */
-export function teamActorName(content: TeamContent, accountId: string, language: string): string {
-  const words = yuyuTeamCopy(language);
+export function teamActorName(content: TeamContent, accountId: string, language: string, hosted: boolean = false): string {
+  const words = yuyuTeamCopy(language, hosted);
   const role = content.people.find((one: TeamPerson): boolean => one.accountId === accountId)?.role;
   return content.names[accountId] ??
     (role === 'owner' ? words.teamOwner : role === 'admin' ? words.anAdmin : words.someone);
@@ -738,7 +764,7 @@ export function teamAskedText(
 
 /** The devices that wait for whoever holds this phone. One that is not approved itself can approve none. */
 export function teamWaitingRows(team: TeamSnapshot, me: string, now: number, language: string): TeamWaitingRow[] {
-  if (team.approval !== 'approved' || team.content === null) {
+  if (team.updateRequired || team.approval !== 'approved' || team.content === null) {
     return [];
   }
   return team.content.waiting.map((device: TeamWaitingDevice): TeamWaitingRow => {
@@ -762,6 +788,7 @@ export interface TeamProjectRow {
 
 /** Whether what is missing of a project, or of what the whole team shares with null, is on its way. */
 export function isTeamStillComing(team: TeamSnapshot, project: TeamProject | null): boolean {
+  if (team.updateRequired) return false;
   const { connection, pauses } = team;
   const part = project ?? team.content;
   if (part === null || pauses.has('') || (project !== null && pauses.has(project.id))) {
@@ -773,18 +800,18 @@ export function isTeamStillComing(team: TeamSnapshot, project: TeamProject | nul
     part.keyState === 'open' && part.isPartial && isWaiting;
 }
 
-function leadText(project: TeamProject, content: TeamContent, me: string, language: string): string {
-  const words = yuyuTeamCopy(language);
+function leadText(project: TeamProject, content: TeamContent, me: string, language: string, hosted: boolean = false): string {
+  const words = yuyuTeamCopy(language, hosted);
   const leads = project.people.filter(({ isLead }: TeamProjectPerson): boolean => isLead);
   if (leads.length === 0) {
     return '';
   }
   return leads.some(({ accountId }: TeamProjectPerson): boolean => accountId === me) ? words.youLead :
-    formatInstanceTemplate(words.ledBy, 'person', teamActorName(content, leads[0].accountId, language));
+    formatInstanceTemplate(words.ledBy, 'person', teamActorName(content, leads[0].accountId, language, hosted));
 }
 
-function projectDetail(team: TeamSnapshot, project: TeamProject, me: string, language: string): string {
-  const words = yuyuTeamCopy(language);
+function projectDetail(team: TeamSnapshot, project: TeamProject, me: string, language: string, hosted: boolean = false): string {
+  const words = yuyuTeamCopy(language, hosted);
   const { keyState } = project;
   if (keyState === 'broken') {
     return words.keyBrokenTitle;
@@ -800,13 +827,13 @@ function projectDetail(team: TeamSnapshot, project: TeamProject, me: string, lan
     return team.connection === 'offline' ? serverStatusOffline :
       team.connection === 'signed-out' ? serverStatusSignInExpired : '';
   }
-  const lead = leadText(project, team.content as TeamContent, me, language);
+  const lead = leadText(project, team.content as TeamContent, me, language, hosted);
   const people = teamCount(project.people.length, 'people', language);
   return lead.length > 0 ? `${lead} · ${people}` : people;
 }
 
 /** The projects by name. Those whose names wait for a key share the last row. */
-export function teamProjectRows(team: TeamSnapshot, me: string, language: string): TeamProjectRow[] {
+export function teamProjectRows(team: TeamSnapshot, me: string, language: string, hosted: boolean = false): TeamProjectRow[] {
   const { content, approval, pauses } = team;
   if (content === null || approval !== 'approved') {
     return [];
@@ -815,13 +842,13 @@ export function teamProjectRows(team: TeamSnapshot, me: string, language: string
     name.length === 0 && keyState === 'waiting' && !pauses.has(id);
   const rows = content.projects.filter((project: TeamProject): boolean => !isNameless(project))
     .map((project: TeamProject): TeamProjectRow => ({
-      id: project.id, title: teamProjectName(project, language), detail: projectDetail(team, project, me, language),
+      id: project.id, title: teamProjectName(project, language), detail: projectDetail(team, project, me, language, hosted),
       isLocked: false, isLoading: project.keyState === 'unknown' && isTeamStillComing(team, project),
     }));
   const nameless = content.projects.filter(isNameless);
   if (nameless.length > 0) {
     rows.push({
-      id: nameless[0].id, title: yuyuTeamCopy(language).waitingForKey,
+      id: nameless[0].id, title: yuyuTeamCopy(language, hosted).waitingForKey,
       detail: teamCount(nameless.length, 'projects', language), isLocked: true, isLoading: false,
     });
   }
@@ -834,9 +861,9 @@ export function teamProjectName({ name }: TeamProject, language: string): string
 
 /** The line under a project's name on its own page. */
 export function teamProjectSubtitle(
-  team: TeamSnapshot, project: TeamProject, me: string, language: string,
+  team: TeamSnapshot, project: TeamProject, me: string, language: string, hosted: boolean = false,
 ): string {
-  const lead = leadText(project, team.content as TeamContent, me, language);
+  const lead = leadText(project, team.content as TeamContent, me, language, hosted);
   const title = teamTitle(team, language);
   return lead.length > 0 ? `${title} · ${lead}` : title;
 }
@@ -990,31 +1017,31 @@ export function isTeamStopped(team: TeamSnapshot): boolean {
 }
 
 /** Says that a team or one project is paused. */
-export function teamPauseCard({ isStillWrong }: TeamPause, isOfProject: boolean, language: string): TeamPauseCard {
-  const words = yuyuTeamCopy(language);
+export function teamPauseCard({ isStillWrong }: TeamPause, isOfProject: boolean, language: string, hosted: boolean = false): TeamPauseCard {
+  const words = yuyuTeamCopy(language, hosted);
   return isStillWrong ? { title: words.stillWrongTitle, body: words.stillWrongBody } :
     isOfProject ? { title: words.projectPausedTitle, body: words.projectPausedBody } :
       { title: words.pausedTitle, body: words.pausedBody };
 }
 
-export function teamNoticeCard(notice: TeamContentNotice, content: TeamContent, language: string): TeamCard {
-  const words = yuyuTeamCopy(language);
-  const person = teamPersonName(content, notice.accountId, language);
+export function teamNoticeCard(notice: TeamContentNotice, content: TeamContent, language: string, hosted: boolean = false): TeamCard {
+  const words = yuyuTeamCopy(language, hosted);
+  const person = teamPersonName(content, notice.accountId, language, hosted);
   if (notice.kind === 'devices-replaced') {
     return {
       kind: 'notice', title: formatInstanceTemplate(words.replacedTitle, 'person', person), body: words.replacedBody,
       noticeId: notice.id,
     };
   }
-  const from = formatInstanceTemplate(words.recoveredBody, 'from', teamPersonName(content, notice.fromId, language));
+  const from = formatInstanceTemplate(words.recoveredBody, 'from', teamPersonName(content, notice.fromId, language, hosted));
   return {
     kind: 'notice', title: words.recoveredTitle, body: formatInstanceTemplate(from, 'to', person), noticeId: notice.id,
   };
 }
 
 /** The other cards on top of a team's page, the most important one first. */
-export function teamCards(team: TeamSnapshot, language: string): TeamCard[] {
-  const words = yuyuTeamCopy(language);
+export function teamCards(team: TeamSnapshot, language: string, hosted: boolean = false): TeamCard[] {
+  const words = yuyuTeamCopy(language, hosted);
   const { content, approval } = team;
   const cards: TeamCard[] = [];
   if (team.isRestoring) {
@@ -1023,7 +1050,7 @@ export function teamCards(team: TeamSnapshot, language: string): TeamCard[] {
   if (content !== null) {
     content.notices.filter(({ isNew }: TeamContentNotice): boolean => isNew)
       .forEach((notice: TeamContentNotice): void => {
-        cards.push(teamNoticeCard(notice, content, language));
+        cards.push(teamNoticeCard(notice, content, language, hosted));
       });
   }
   if (approval === 'lost') {
@@ -1050,13 +1077,13 @@ export interface TeamPersonRow {
   badge: string;
 }
 
-export function teamPersonRows(content: TeamContent, me: string, language: string): TeamPersonRow[] {
-  const words = yuyuTeamCopy(language);
+export function teamPersonRows(content: TeamContent, me: string, language: string, hosted: boolean = false): TeamPersonRow[] {
+  const words = yuyuTeamCopy(language, hosted);
   return content.people.map(({ accountId, role, status, devices }: TeamPerson): TeamPersonRow => {
     const detail = status === 'suspended' ? words.suspended : status === 'waiting' ? words.needsCheck :
       teamCount(devices, 'devices', language);
     return {
-      accountId, name: teamPersonName(content, accountId, language),
+      accountId, name: teamPersonName(content, accountId, language, hosted),
       detail: accountId === me ? `${words.you} · ${detail}` : detail,
       badge: role === 'owner' ? words.owner : role === 'admin' ? words.admin : '',
     };
@@ -1064,11 +1091,11 @@ export function teamPersonRows(content: TeamContent, me: string, language: strin
 }
 
 export function teamProjectPersonRows(
-  project: TeamProject, content: TeamContent, me: string, language: string,
+  project: TeamProject, content: TeamContent, me: string, language: string, hosted: boolean = false,
 ): TeamPersonRow[] {
-  const words = yuyuTeamCopy(language);
+  const words = yuyuTeamCopy(language, hosted);
   return project.people.map(({ accountId, isLead }: TeamProjectPerson): TeamPersonRow => ({
-    accountId, name: teamPersonName(content, accountId, language), detail: accountId === me ? words.you : '',
+    accountId, name: teamPersonName(content, accountId, language, hosted), detail: accountId === me ? words.you : '',
     badge: isLead ? words.lead : '',
   }));
 }
@@ -1135,12 +1162,12 @@ export interface TeamDeviceRow {
 }
 
 /** The approved devices of whoever holds this phone, with this phone first when it is one of them. */
-export function teamDeviceRows(team: TeamSnapshot, me: string, now: number, language: string): TeamDeviceRow[] {
+export function teamDeviceRows(team: TeamSnapshot, me: string, now: number, language: string, hosted: boolean = false): TeamDeviceRow[] {
   const { content, deviceId } = team;
   if (content === null) {
     return [];
   }
-  const words = yuyuTeamCopy(language);
+  const words = yuyuTeamCopy(language, hosted);
   const isThis = ({ id }: TeamDeviceEntry): boolean => id === deviceId;
   const devices = [...content.devices.filter(isThis), ...content.devices.filter((one) => !isThis(one))];
   return devices.map((device: TeamDeviceEntry): TeamDeviceRow => {
@@ -1151,7 +1178,7 @@ export function teamDeviceRows(team: TeamSnapshot, me: string, now: number, lang
       title: isThis(device) ? words.thisPhone : device.kind === 'phone' ? words.phone : words.computer,
       detail: isThis(device) || model.length === 0 ? approved : `${model} · ${approved}`,
       approver: device.approvedBy.length === 0 ? '' : formatInstanceTemplate(words.approvedBy, 'person',
-        device.approvedBy === me ? words.you.toLowerCase() : teamActorName(content, device.approvedBy, language)),
+        device.approvedBy === me ? words.you.toLowerCase() : teamActorName(content, device.approvedBy, language, hosted)),
     };
   });
 }
@@ -1186,8 +1213,8 @@ export interface TeamOverviewRow {
 export function teamOverviewRows(state: TeamDeskState | null, language: string): TeamOverviewRow[] {
   const words = yuyuTeamCopy(language);
   const rows: TeamOverviewRow[] = [];
-  const isUsable = ({ farewell, approval, pauses }: TeamSnapshot): boolean =>
-    farewell === null && approval === 'approved' && !pauses.has('');
+  const isUsable = ({ farewell, approval, pauses, updateRequired }: TeamSnapshot): boolean =>
+    !updateRequired && farewell === null && approval === 'approved' && !pauses.has('');
   for (const { isInUse, accountId, teams } of state?.servers ?? []) {
     for (const team of isInUse ? teams.filter(isUsable) : []) {
       for (const device of team.content?.waiting ?? []) {
@@ -1221,7 +1248,7 @@ export interface TeamHandledRow {
 export function teamHandledRows(state: TeamDeskState | null, language: string): TeamHandledRow[] {
   const words = yuyuTeamCopy(language);
   const rows: TeamHandledRow[] = [];
-  for (const { isInUse, accountId, teams } of state?.servers ?? []) {
+  for (const { serverId, isInUse, accountId, teams } of state?.servers ?? []) {
     for (const team of isInUse ? teams : []) {
       const { approval, content } = team;
       if (approval !== 'approved' || content === null) {
@@ -1232,7 +1259,7 @@ export function teamHandledRows(state: TeamDeskState | null, language: string): 
         const { by } = device;
         const wasFaster = by.length > 0 && by !== accountId;
         const title = wasFaster ?
-          formatInstanceTemplate(words.overviewWasFaster, 'person', teamActorName(content, by, language)) :
+          formatInstanceTemplate(words.overviewWasFaster, 'person', teamActorName(content, by, language, serverId === OFFICIAL_INSTANCE_ID)) :
           formatInstanceTemplate(device.isApproved ? words.overviewApproved : words.overviewRefused, 'device',
             teamDeviceText(device, accountId, false, language));
         rows.push({

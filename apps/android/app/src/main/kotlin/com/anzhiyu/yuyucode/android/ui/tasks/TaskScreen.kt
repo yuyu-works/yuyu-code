@@ -158,8 +158,11 @@ import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.client.updateTask
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.CommentThread
+import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostEventMessage
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
@@ -180,6 +183,7 @@ import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.latestRound
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.phoneStepPick
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import kotlin.math.max
 import kotlin.math.min
@@ -335,13 +339,15 @@ fun TaskScreen(
         }
     }
 
-    fun review(round: String, approve: Boolean, note: String) {
-        val request = suspend { host.client.reviewRound(taskRef.taskId, round, approve, note.trim().ifEmpty { null }) }
+    fun review(round: String, approve: Boolean, note: String, sent: () -> Unit) {
+        val request = suspend {
+            host.client.reviewRound(taskRef.taskId, round, approve, note.trim().ifEmpty { null }).also { sent() }
+        }
         if (approve) allow(YuyuStrings.t("Approved"), request) else perform(YuyuStrings.t("Sent back"), request = request)
     }
 
-    fun answer(round: String, outcome: String, note: String) = allow(YuyuStrings.t("Submitted")) {
-        host.client.answerStep(taskRef.taskId, round, outcome, note.trim().ifEmpty { null })
+    fun answer(round: String, outcome: String, note: String, sent: () -> Unit) = allow(YuyuStrings.t("Submitted")) {
+        host.client.answerStep(taskRef.taskId, round, outcome, note.trim().ifEmpty { null }).also { sent() }
     }
 
     val listed = state.tasks.firstOrNull { it.id == taskRef.taskId }
@@ -457,7 +463,7 @@ fun TaskScreen(
             unsupportedMethods = state.unsupportedTaskMethods,
         )
     }
-    val onExtendCircuitBreakerAction: (Int?, Int?, Boolean, String) -> Unit = { addRounds, addDurationMinutes, unlimited, note ->
+    val onExtendCircuitBreakerAction: (Int?, Int?, Boolean, String, () -> Unit) -> Unit = { addRounds, addDurationMinutes, unlimited, note, sent ->
         if (shown != null && canExtendCircuitBreaker) {
             allow(YuyuStrings.t("Continuing workflow")) {
                 val expected = activeTaskNeeds(shown).filterIsInstance<TaskNeed.CircuitBreaker>().singleOrNull()
@@ -475,7 +481,7 @@ fun TaskScreen(
                         addDurationMinutes = addDurationMinutes,
                         unlimited = if (unlimited) true else null,
                         note = note.trim().ifEmpty { null },
-                    )
+                    ).also { sent() }
                 } catch (e: HostRpcException) {
                     if (e.isMethodUnavailable) {
                         host.markTaskMethodUnsupported(WorkflowHostCapabilities.METHOD_EXTEND_CIRCUIT_BREAKER)
@@ -720,7 +726,7 @@ fun TaskScreen(
                         ) {
                             if (shown != null && needs.isNotEmpty() && (docked || !chart)) {
                                 TaskReviewDock(
-                                    view = shown, host = host, agents = state.agents, localeKey = workflowLocale,
+                                    view = shown, host = host, drafts = store, agents = state.agents, localeKey = workflowLocale,
                                     busy = busy || !online, shownKey = dockNeedKey, onShownKeyChange = { dockNeedKey = it },
                                     onFold = if (chart) ({ docked = false }) else null,
                                     onOpenDocument = ::openRound, onOpenSession = ::openSession, onPickStep = { picking = it },
@@ -728,9 +734,9 @@ fun TaskScreen(
                                     canExtendCircuitBreaker = canExtendCircuitBreaker,
                                     onExtendCircuitBreaker = onExtendCircuitBreakerAction,
                                     onReviewRound = ::review, onAnswerStep = ::answer,
-                                    onRetryStep = { id, note ->
+                                    onRetryStep = { id, note, sent ->
                                         perform(YuyuStrings.t("Retrying step")) {
-                                            host.client.retryStep(task.id, id, note.trim().ifEmpty { null })
+                                            host.client.retryStep(task.id, id, note.trim().ifEmpty { null }).also { sent() }
                                         }
                                     },
                                 )
@@ -777,8 +783,13 @@ fun TaskScreen(
                 hostUi = state,
                 onSelect = { pick ->
                     picking = null
-                    perform(YuyuStrings.t(if (pick == null) "Set to Auto" else "Step updated")) {
-                        host.client.pinStep(task.id, pickedStep.id, pick)
+                    val workflowPin = host.marketplaceState.state.value.workflowList
+                        .firstOrNull { it.id == shown.summary.workflowId }
+                        ?.pins
+                        ?.get(pickedStep.id)
+                    val sent = phoneStepPick(pick, own = shown.pins[pickedStep.id], workflow = workflowPin)
+                    perform(YuyuStrings.t(if (sent == null) "Set to Auto" else "Step updated")) {
+                        host.client.pinStep(task.id, pickedStep.id, sent)
                     }
                 },
             )
@@ -927,7 +938,6 @@ fun TaskDocumentScreen(
     var comments by remember(taskRef, roundId) { mutableStateOf<List<CommentThread>>(emptyList()) }
     var loading by remember(taskRef, roundId) { mutableStateOf(true) }
     var errorText by remember(taskRef, roundId) { mutableStateOf<String?>(null) }
-    var reviewNote by remember { mutableStateOf("") }
     var showReviewNote by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
@@ -983,7 +993,8 @@ fun TaskDocumentScreen(
     val currentView = taskView
     val currentRound = currentView?.rounds?.firstOrNull { it.id == roundId }
     val currentDoc = currentRound?.document
-    val isReviewing = currentView?.needs?.any { it is TaskNeed.Review && it.roundId == roundId } == true
+    val reviewNeed = currentView?.needs?.firstOrNull { it is TaskNeed.Review && it.roundId == roundId }
+    val isReviewing = reviewNeed != null
     val openThreads = remember(comments) { comments.filter { !it.isResolved } }
     val stepTitle = currentView?.let { v ->
         currentRound?.let { r -> v.workflow.stepName(r.stepId, localeKey) }
@@ -1182,7 +1193,11 @@ fun TaskDocumentScreen(
                 }
 
                 // Bottom review bar (`TaskReviewBar` in iOS `TaskDocumentScreen.swift`)
-                if (isReviewing) {
+                if (reviewNeed != null) {
+                    val reviewNeedKey = remember(reviewNeed) { taskNeedKey(reviewNeed) }
+                    val reviewDraft = app.taskScreenState.stepDraft(taskRef, reviewNeedKey)
+                    val reviewNote = reviewDraft.text
+                    val noteVisible = showReviewNote || reviewNote.isNotEmpty()
                     val reviewPause = remember(taskRef, roundId) { AnswerPause() }
                     reviewPause.show(
                         item = AnswerableItem(id = roundId, group = taskRef.taskId, mayFollowAnswer = false),
@@ -1230,7 +1245,7 @@ fun TaskDocumentScreen(
                             } else {
                                 Spacer(Modifier.weight(1f))
                             }
-                            if (!showReviewNote) {
+                            if (!noteVisible) {
                                 Text(
                                     text = YuyuStrings.t("Add a note"),
                                     style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
@@ -1243,7 +1258,7 @@ fun TaskDocumentScreen(
                             }
                         }
 
-                        if (showReviewNote) {
+                        if (noteVisible) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1260,7 +1275,14 @@ fun TaskDocumentScreen(
                                 }
                                 BasicTextField(
                                     value = reviewNote,
-                                    onValueChange = { reviewNote = it },
+                                    onValueChange = {
+                                        showReviewNote = true
+                                        app.taskScreenState.writeStepDraft(
+                                            taskRef,
+                                            reviewNeedKey,
+                                            app.taskScreenState.stepDraft(taskRef, reviewNeedKey).copy(text = it),
+                                        )
+                                    },
                                     textStyle = YuyuType.body.copy(color = colors.ink),
                                     cursorBrush = SolidColor(colors.control),
                                     minLines = 1,
@@ -1283,6 +1305,7 @@ fun TaskDocumentScreen(
                                 style = YuyuButtonStyle.Subtle,
                                 enabled = !submitting,
                                 onClick = {
+                                    val sending = app.taskScreenState.stepDraft(taskRef, reviewNeedKey)
                                     submitting = true
                                     scope.launch {
                                         runCatching {
@@ -1290,8 +1313,9 @@ fun TaskDocumentScreen(
                                                 taskId = taskRef.taskId,
                                                 roundId = roundId,
                                                 approve = false,
-                                                note = reviewNote.trim().ifEmpty { null },
+                                                note = sending.text.trim().ifEmpty { null },
                                             )
+                                            app.taskScreenState.stepDraftSent(taskRef, reviewNeedKey, sending)
                                             host.refreshAll()
                                             app.showToast(YuyuStrings.t("Sent back"))
                                             onBack()
@@ -1309,6 +1333,7 @@ fun TaskDocumentScreen(
                                 enabled = !submitting,
                                 maxLines = 1,
                                 onClick = {
+                                    val sending = app.taskScreenState.stepDraft(taskRef, reviewNeedKey)
                                     submitting = true
                                     scope.launch {
                                         if (!host.answers.verifyAllow(allows = true)) {
@@ -1320,8 +1345,9 @@ fun TaskDocumentScreen(
                                                 taskId = taskRef.taskId,
                                                 roundId = roundId,
                                                 approve = true,
-                                                note = reviewNote.trim().ifEmpty { null },
+                                                note = sending.text.trim().ifEmpty { null },
                                             )
+                                            app.taskScreenState.stepDraftSent(taskRef, reviewNeedKey, sending)
                                             host.refreshAll()
                                             app.showToast(YuyuStrings.t("Approved"))
                                             onBack()
@@ -1409,6 +1435,37 @@ fun TaskDocumentScreen(
     }
 }
 
+/**
+ * Keeps the current effort when picking another model of the same agent and the target model
+ * still offers that effort choice; clears it otherwise or when switching agents.
+ */
+internal fun keptEffortForStepPick(
+    currentPin: StepPick?,
+    agentId: String,
+    model: String?,
+    agentOptions: List<AgentOptions>,
+): String? {
+    if (currentPin == null || currentPin.agentId != agentId) return null
+    val effort = currentPin.effort ?: return null
+    val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return null
+    val targetModel = model ?: entry.config
+        .firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+        ?.stringValue
+    val option = entry.effortOption(targetModel) ?: return null
+    return effort.takeIf { option.takes(ConfigValue.Text(it)) }
+}
+
+internal fun buildTaskStepPick(
+    agentId: String,
+    model: String?,
+    currentPin: StepPick?,
+    agentOptions: List<AgentOptions>,
+): StepPick = StepPick(
+    agentId = agentId,
+    model = model,
+    effort = keptEffortForStepPick(currentPin, agentId, model, agentOptions),
+)
+
 /** 步骤指派底部面板：选择 Auto 或指派特定 Agent（含可选模型）。 */
 @Composable
 private fun StepPickSheet(
@@ -1487,7 +1544,7 @@ private fun StepPickSheet(
                         .fillMaxWidth()
                         .clickable {
                             if (modelChoices.isEmpty()) {
-                                onSelect(StepPick(agentId = agent.id))
+                                onSelect(buildTaskStepPick(agent.id, null, currentPin, hostUi.agentOptions))
                             } else {
                                 expandedAgentId = if (expandedAgentId == agent.id) null else agent.id
                             }
@@ -1523,7 +1580,7 @@ private fun StepPickSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelect(StepPick(agentId = agent.id, model = null, effort = null)) }
+                            .clickable { onSelect(buildTaskStepPick(agent.id, null, currentPin, hostUi.agentOptions)) }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1541,7 +1598,7 @@ private fun StepPickSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelect(StepPick(agentId = agent.id, model = choice.value, effort = null)) }
+                                .clickable { onSelect(buildTaskStepPick(agent.id, choice.value, currentPin, hostUi.agentOptions)) }
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

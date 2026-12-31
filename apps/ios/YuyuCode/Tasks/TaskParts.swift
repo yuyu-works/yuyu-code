@@ -36,13 +36,6 @@ struct TaskChip: View {
   }
 }
 
-/// Only Claude Code and Codex agents do a workflow's steps.
-enum StepAgents {
-  static let harnesses: Set<String> = ["claude-code", "codex"]
-
-  static func canDoSteps(_ agentId: String) -> Bool { harnesses.contains(AgentMark.harness(agentId)) }
-}
-
 extension AgentOptions {
   /// The agent's model choice.
   var modelOption: ConfigOption? {

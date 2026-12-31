@@ -1,6 +1,6 @@
 // Reads the file of hand-offs entry by entry, so one that is damaged never costs the others.
 
-import type { BotHandoffView } from '@shared/bots'
+import type { BotHandoffView, BotRequest } from '@shared/bots'
 import { fullAccessHolds, isTurnOrigin, leastTrusted, type TurnOrigin } from '../turn-origin'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
 import type { HandoffDeletion } from './records/calls'
@@ -43,6 +43,40 @@ export function handoffRequestIds(
 ): string[] {
   const { requestId, requestIds } = handoff
   return requestId && !requestIds.includes(requestId) ? [requestId, ...requestIds] : requestIds
+}
+
+/** What names the work done for a hand-off, in flight or ended. */
+export type HandoffWorkIds = Pick<BotHandoffRecord, 'id' | 'requestId' | 'requestIds'>
+
+/** Include work linked by its source and descendants recorded before their parents. */
+export function resolveHandoffRequests(
+  handoff: HandoffWorkIds,
+  requests: ReadonlyMap<string, BotRequest>,
+): BotRequest[] {
+  const linked: BotRequest[] = []
+  const seen = new Set<string>()
+  const add = (req: BotRequest | undefined): void => {
+    if (!req || seen.has(req.id)) return
+    seen.add(req.id)
+    linked.push(req)
+  }
+  if (handoff.requestId) add(requests.get(handoff.requestId))
+  for (const id of handoff.requestIds) add(requests.get(id))
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const req of requests.values()) {
+      if (seen.has(req.id)) continue
+      if (
+        (req.parentRequestId && seen.has(req.parentRequestId)) ||
+        (req.source.kind === 'handoff' && req.source.handoffId === handoff.id)
+      ) {
+        add(req)
+        grew = true
+      }
+    }
+  }
+  return linked
 }
 
 /** Only immutable identifiers, never the prompt, result or permissions of the work. */

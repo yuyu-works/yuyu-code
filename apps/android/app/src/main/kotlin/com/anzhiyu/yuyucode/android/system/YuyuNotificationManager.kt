@@ -14,6 +14,7 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -33,13 +34,26 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.work
+import com.anzhiyu.yuyucode.kit.push.AgentAttention
 import com.anzhiyu.yuyucode.kit.push.HostAttention
+import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.concurrent.ConcurrentHashMap
 import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+
+// Android reuses PendingIntents without comparing extras. Keep a visible button bound to
+// its original request even if another notification takes the same slot before delivery.
+internal fun Intent.identifyWaitingRequest(
+    hostId: String,
+    sessionId: String,
+    requestId: String?,
+    optionId: String? = null,
+) {
+    addCategory(listOf(hostId, sessionId, requestId, optionId).joinToString("/", "request/") { Uri.encode(it.orEmpty()) })
+}
 
 /** Resolved body text and permission actions for a standard approval notification. */
 internal data class ApprovalNotificationContent(
@@ -259,6 +273,13 @@ class YuyuNotificationManager(
                 putExtra(EXTRA_SESSION_ID, sessionId)
             }
 
+        fun requestIntent(context: Context, hostId: String, sessionId: String, requestId: String?): Intent =
+            sessionIntent(context, hostId, sessionId).apply {
+                identifyWaitingRequest(hostId, sessionId, requestId)
+                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+                if (requestId != null) putExtra(EXTRA_REQUEST_ID, requestId)
+            }
+
         /** Opens a Personal Agent delivery card (or directly its primary artifact when requested). */
         fun botDeliveryIntent(
             context: Context,
@@ -361,6 +382,7 @@ class YuyuNotificationManager(
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    internal val tasks = TaskNotifications(context, this)
     private val shown = ConcurrentHashMap<String, Shown>()
     private var waitingSince = 0L
 
@@ -381,6 +403,7 @@ class YuyuNotificationManager(
                 onCancelLiveUpdates?.invoke()
                 YuyuKeepAliveService.stop(context)
                 shown.clear()
+                tasks.clear()
                 NotificationManagerCompat.from(context).cancelAll()
             }
         }
@@ -462,6 +485,24 @@ class YuyuNotificationManager(
         YuyuKeepAliveService.ensureChannel(context)
         AppUpdateDownloadService.ensureChannel(context)
     }
+
+    private fun attentionChannel(scenario: YuyuNotificationSoundScenario) =
+        resolveChannelForScenario(
+            defaultChannelId = CHANNEL_ATTENTION,
+            channelTitle = YuyuStrings.t("Needs your answer"),
+            channelDescription = YuyuStrings.t("Permission approvals, questions, and plan reviews"),
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            scenario = scenario,
+        )
+
+    private fun updatesChannel(scenario: YuyuNotificationSoundScenario) =
+        resolveChannelForScenario(
+            defaultChannelId = CHANNEL_UPDATES,
+            channelTitle = YuyuStrings.t("Session updates"),
+            channelDescription = YuyuStrings.t("Finished turns and errors"),
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            scenario = scenario,
+        )
 
     /**
      * Resolves the notification channel ID for [scenario], creating a themed sound channel when
@@ -711,20 +752,14 @@ class YuyuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
+        val contentPi = openAppPendingIntent(context, notifId, requestIntent(context, hostId, sessionId, resolvedDenyId))
 
         val waiting = YuyuStrings.t("Waiting for your answer")
         val title = if (showsDetails) sessionTitle.ifBlank { hostName } else hostName
         val body = content.body
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
 
-        val attentionChannelId = resolveChannelForScenario(
-            defaultChannelId = CHANNEL_ATTENTION,
-            channelTitle = YuyuStrings.t("Needs your answer"),
-            channelDescription = YuyuStrings.t("Permission approvals, questions, and plan reviews"),
-            importance = NotificationManager.IMPORTANCE_HIGH,
-            scenario = soundScenario,
-        )
+        val attentionChannelId = attentionChannel(soundScenario)
         val alertConfig = resolveNotificationAlertConfig(silent)
         val builder = NotificationCompat.Builder(context, attentionChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
@@ -901,11 +936,11 @@ class YuyuNotificationManager(
     }
 
     /** An answer from a notification that did not get through: it opens the request and offers no answers. */
-    fun showAnswerNotSent(hostId: String, sessionId: String, text: String) {
+    fun showAnswerNotSent(hostId: String, sessionId: String, text: String, requestId: String? = null) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
+        val contentPi = openAppPendingIntent(context, notifId, requestIntent(context, hostId, sessionId, requestId))
         val display = resolveAnswerNoticeDisplay(
             title = YuyuStrings.t("Your answer wasn't sent"),
             detailBody = text,
@@ -922,6 +957,7 @@ class YuyuNotificationManager(
             .setVisibility(display.visibility)
             .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi))
             .build()
+        if (requestId != null) notification.extras.putString(EXTRA_REQUEST_ID, requestId)
         runCatching { NotificationManagerCompat.from(context).notify("answer:$hostId:$sessionId", notifId, notification) }
     }
 
@@ -1024,13 +1060,7 @@ class YuyuNotificationManager(
         val finalTitle = if (showsDetails) title.ifBlank { hostName } else hostName
         val finalBody = if (showsDetails) BackgroundWords.notification(backgroundTasks, body) else activity
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
-        val updatesChannelId = resolveChannelForScenario(
-            defaultChannelId = CHANNEL_UPDATES,
-            channelTitle = YuyuStrings.t("Session updates"),
-            channelDescription = YuyuStrings.t("Finished turns and errors"),
-            importance = NotificationManager.IMPORTANCE_DEFAULT,
-            scenario = soundScenario,
-        )
+        val updatesChannelId = updatesChannel(soundScenario)
         val alertConfig = resolveNotificationAlertConfig(silent)
         val notif = NotificationCompat.Builder(context, updatesChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
@@ -1125,13 +1155,7 @@ class YuyuNotificationManager(
         val finalTitle = if (showsDetails) resolvedTitle else hostName
         val finalBody = if (showsDetails) resolvedBody else activity
         val subText = if (showsDetails) buildHeaderSubText(botName ?: agentName, hostName) else null
-        val updatesChannelId = resolveChannelForScenario(
-            defaultChannelId = CHANNEL_UPDATES,
-            channelTitle = YuyuStrings.t("Session updates"),
-            channelDescription = YuyuStrings.t("Finished turns and errors"),
-            importance = NotificationManager.IMPORTANCE_DEFAULT,
-            scenario = soundScenario,
-        )
+        val updatesChannelId = updatesChannel(soundScenario)
         val builder = NotificationCompat.Builder(context, updatesChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(finalTitle)
@@ -1221,13 +1245,7 @@ class YuyuNotificationManager(
                     summaryId,
                     sessionIntent(context, hostId, latestChild.sessionId),
                 )
-                val updatesChannelId = resolveChannelForScenario(
-                    defaultChannelId = CHANNEL_UPDATES,
-                    channelTitle = YuyuStrings.t("Session updates"),
-                    channelDescription = YuyuStrings.t("Finished turns and errors"),
-                    importance = NotificationManager.IMPORTANCE_DEFAULT,
-                    scenario = YuyuNotificationSoundScenario.BOT,
-                )
+                val updatesChannelId = updatesChannel(YuyuNotificationSoundScenario.BOT)
                 val title = if (showsDetails) plan.summaryTitle else plan.redactedTitle
                 val body = if (showsDetails) plan.summaryBody else plan.redactedBody
                 val style: NotificationCompat.Style = if (showsDetails && plan.summaryLines.isNotEmpty()) {
@@ -1308,12 +1326,17 @@ class YuyuNotificationManager(
         val current = shown[entryKey]
         val id = notificationId(hostId, sessionId)
         val manager = NotificationManagerCompat.from(context)
+        // A second tap may have posted a failure while the first answer was still in flight.
+        val answerTag = "answer:$hostId:$sessionId"
+        val postedNotices = runCatching { manager.activeNotifications }.getOrNull().orEmpty()
+        val failure = postedNotices.firstOrNull { it.id == id && it.tag == answerTag }
+        if (failure?.notification?.extras?.getString(EXTRA_REQUEST_ID) == requestId) manager.cancel(answerTag, id)
         if (current != null) {
             if (current.requestId != requestId || !shown.remove(entryKey, current)) return
         } else {
             // On cold start, use the identity saved on the posted notification.
             val matches = runCatching {
-                manager.activeNotifications.any { posted ->
+                postedNotices.any { posted ->
                     posted.id == id && posted.tag == null && posted.notification.extras.run {
                         getString(EXTRA_HOST_ID) == hostId && getString(EXTRA_SESSION_ID) == sessionId &&
                             getString(EXTRA_REQUEST_ID) == requestId
@@ -1350,6 +1373,90 @@ class YuyuNotificationManager(
                 }
             }
         }
+    }
+
+    internal fun showAgentNotification(
+        hostId: String,
+        hostName: String,
+        attention: AgentAttention,
+        choices: NotificationChoices,
+    ) {
+        when (attention) {
+            is AgentAttention.PlanLimit -> {
+                if (choices.planLimits != true) return
+                postTaggedNotification(
+                    tag = "limit:$hostId:${attention.key}",
+                    hostName = hostName,
+                    title = attention.title,
+                    body = attention.body,
+                    details = choices.details,
+                    kind = if (attention.level == "reached") HostAttention.Kind.ERROR else HostAttention.Kind.TURN_ENDED,
+                ) {
+                    val sessionId = attention.sessionId
+                    if (sessionId != null) {
+                        // One window can switch between usage and different affected sessions.
+                        addCategory("limit-session/${Uri.encode(sessionId)}")
+                        putExtra(EXTRA_HOST_ID, hostId)
+                        putExtra(EXTRA_SESSION_ID, sessionId)
+                        putExtra(MainActivity.EXTRA_OPEN_LIMIT_SESSION, true)
+                    } else {
+                        putExtra(MainActivity.EXTRA_OPEN_USAGE_HOST_ID, hostId)
+                        putExtra(MainActivity.EXTRA_USAGE_QUOTA, true)
+                    }
+                }
+            }
+            is AgentAttention.RoutinePaused -> {
+                if (!choices.routines) return
+                postTaggedNotification(
+                    tag = "routine-paused:$hostId:${attention.agentId}",
+                    hostName = hostName,
+                    title = attention.title,
+                    body = attention.body,
+                    details = choices.details,
+                    kind = HostAttention.Kind.ERROR,
+                ) {
+                    putExtra(MainActivity.EXTRA_OPEN_ROUTINES_HOST_ID, hostId)
+                }
+            }
+        }
+    }
+
+    /** The tag also identifies the tap because Android ignores extras when matching intents. */
+    internal fun postTaggedNotification(
+        tag: String,
+        hostName: String,
+        title: String,
+        body: String,
+        details: Boolean,
+        kind: HostAttention.Kind,
+        extras: Bundle? = null,
+        target: Intent.() -> Unit,
+    ): Boolean {
+        if (!enabled || !hasPermission()) return false
+        ensureChannels()
+        val scenario = ThemeSoundManager.scenarioFor(kind)
+        val channel = if (kind == HostAttention.Kind.PERMISSION) attentionChannel(scenario) else updatesChannel(scenario)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = tag
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            target()
+        }
+        val tap = openAppPendingIntent(context, 0, intent)
+        val activity = YuyuStrings.t("Activity on your computer")
+        val visible = details && showLockScreenDetails
+        val text = if (visible) body else activity
+        val notification = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(if (visible) title.ifBlank { hostName } else hostName)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(channel, hostName, activity, tap))
+            .build()
+        if (extras != null) notification.extras.putAll(extras)
+        return runCatching { NotificationManagerCompat.from(context).notify(tag, 0, notification) }.isSuccess
     }
 
     /** A tagged notification cannot replace or withdraw a session's untagged notification. */
@@ -1458,16 +1565,17 @@ class YuyuNotificationManager(
         ensureChannels()
         // The timer counts from when requests started waiting, not from each update.
         if (waitingSince == 0L) waitingSince = System.currentTimeMillis()
-        val openIntent = if (waitingCount > 1) {
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
-            }
+        val cached = if (latestHostId != null && latestSessionId != null) {
+            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
+        } else {
+            null
+        }
+        val openIntent = if (waitingCount == 1 && latestHostId != null && latestSessionId != null) {
+            requestIntent(context, latestHostId, latestSessionId, cached?.requestId)
         } else {
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                if (latestHostId != null) putExtra(EXTRA_HOST_ID, latestHostId)
-                if (latestSessionId != null) putExtra(EXTRA_SESSION_ID, latestSessionId)
+                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
             }
         }
         val pi = openAppPendingIntent(context, LIVE_NOTIFICATION_ID, openIntent)
@@ -1478,11 +1586,6 @@ class YuyuNotificationManager(
         )
         val tapToAnswer = YuyuStrings.t("Tap to answer in Kettu")
         val showsDetails = details && showLockScreenDetails
-        val cached = if (latestHostId != null && latestSessionId != null) {
-            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
-        } else {
-            null
-        }
         val detailSummary = cached?.summary?.takeIf { it.isNotBlank() } ?: latestSummary?.takeIf { it.isNotBlank() }
         val body = if (showsDetails && detailSummary != null) {
             listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, visibleRequestLine(detailSummary))
@@ -1780,14 +1883,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 context.startActivity(
                     InternalIntentAuth.sign(
                         context,
-                        YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        YuyuNotificationManager.requestIntent(context, hostId, sessionId, requestId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     ),
                 )
                 return
             }
             NotificationActionDisposition.NOTIFY_OPEN_IN_APP -> {
                 val notifier = app?.notifications ?: YuyuNotificationManager(appContext)
-                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action))
+                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action), requestId)
                 return
             }
             NotificationActionDisposition.SEND -> Unit
@@ -1817,7 +1920,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (shouldBlockExternalAllow(allow, AppLockController.requiresUnlockToAllowExternally(appContext))) {
             val notifier = (appContext as? YuyuApplication)?.appModel?.notifications
                 ?: YuyuNotificationManager(appContext)
-            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."))
+            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."), requestId)
             return
         }
         // Android 12 and later unlock the phone before an allow is sent; earlier versions open the session.
@@ -1827,7 +1930,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             context.startActivity(
                 InternalIntentAuth.sign(
                     context,
-                    YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    YuyuNotificationManager.requestIntent(context, hostId, sessionId, requestId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 ),
             )
             return

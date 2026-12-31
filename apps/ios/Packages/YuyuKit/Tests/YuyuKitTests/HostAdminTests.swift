@@ -107,6 +107,18 @@ private let settings: JSONValue = [
     ]
     #expect(channel.requests.map(\.method) == ["settings.update"])
     #expect(channel.requests.first?.params == expected)
+
+    let offPatch = HostSettingsPatch().proxy(.off)
+    #expect(offPatch.json == ["proxy": ["mode": "off"]])
+
+    let plainCustomPatch = HostSettingsPatch().proxy(.custom(url: "http://proxy:8080", noProxy: "localhost"))
+    #expect(plainCustomPatch.json == ["proxy": ["mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost"]])
+
+    let browserCustomPatch = HostSettingsPatch().proxy(
+      .custom(url: "http://proxy:8080", noProxy: "localhost", applyToBrowser: true))
+    #expect(
+      browserCustomPatch.json
+        == ["proxy": ["mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost", "applyToBrowser": true]])
   }
 
   @Test func namesThePairingAndTheDeviceAsTheHostChecksThem() async throws {
@@ -216,9 +228,13 @@ private let settings: JSONValue = [
     for id in ["qoder", "qoder-cn~work"] {
       entry.agentId = id
       #expect(host.startModeChoices(entry).map(\.value) == ["default", "auto", "yolo"])
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.17").isEmpty)
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.18").map(\.value) == ["default", "auto", "yolo"])
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.19").map(\.value) == ["default", "auto", "yolo"])
     }
     entry.agentId = "codex"
     #expect(host.startModeChoices(entry).count == 4)
+    #expect(host.startModeChoices(entry, hostVersion: "0.2.17").count == 4)
     entry.agentId = "pi"
     #expect(host.startModeChoices(entry).isEmpty)
     entry.agentId = "qoder"
@@ -244,6 +260,57 @@ private let settings: JSONValue = [
     let withWebOff = try JSONValue.object(["enabled": true, "port": 51760, "addresses": [], "web": false])
       .decode(as: HostSettings.Remote.Direct.self)
     #expect(withWebOff.web == false && !withWebOff.webEnabled)
+
+    let offProxy = try JSONValue.object(["mode": "off"]).decode(as: HostSettings.Proxy.self)
+    #expect(offProxy == .off)
+    #expect(try JSONValue(encoding: offProxy) == ["mode": "off"])
+
+    let browserProxy = try JSONValue.object([
+      "mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost", "applyToBrowser": true,
+    ]).decode(as: HostSettings.Proxy.self)
+    #expect(browserProxy == .custom(url: "http://proxy:8080", noProxy: "localhost", applyToBrowser: true))
+    #expect(
+      try JSONValue(encoding: browserProxy)
+        == ["mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost", "applyToBrowser": true])
+
+    let omittedBrowserProxy = try JSONValue.object([
+      "mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost",
+    ]).decode(as: HostSettings.Proxy.self)
+    #expect(omittedBrowserProxy == .custom(url: "http://proxy:8080", noProxy: "localhost", applyToBrowser: false))
+    #expect(
+      try JSONValue(encoding: omittedBrowserProxy)
+        == ["mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost"])
+
+    let badBrowserFlagProxy = try JSONValue.object([
+      "mode": "custom", "url": "http://proxy:8080", "noProxy": "", "applyToBrowser": "true",
+    ]).decode(as: HostSettings.Proxy.self)
+    #expect(badBrowserFlagProxy == .custom(url: "http://proxy:8080", noProxy: "", applyToBrowser: false))
+
+    let unknownModeProxy = try JSONValue.object(["mode": "future"]).decode(as: HostSettings.Proxy.self)
+    #expect(unknownModeProxy == .environment)
+  }
+
+  @Test func channelSummaryTracksOnlyReportedChannels() {
+    let summary = HostSettings.Updates.channelSummary
+    #expect(summary(["stable", "beta"]) == .mixed)
+    #expect(summary(["beta", "stable"]) == .mixed)
+    #expect(summary(["stable", nil]) == .stable)
+    #expect(summary(["beta"]) == .beta)
+    #expect(summary(["stable", "stable"]) == .stable)
+    #expect(summary(["beta", nil, "beta"]) == .beta)
+    #expect(summary([nil, nil]) == nil)
+    #expect(summary([]) == nil)
+  }
+
+  @Test func automaticUpdateSwitchLeavesMatchingComputersAlone() {
+    #expect(HostSettings.Updates.automaticMode(from: "download", enabling: true) == nil)
+    #expect(HostSettings.Updates.automaticMode(from: "download", enabling: false) == "notify")
+    #expect(HostSettings.Updates.automaticMode(from: "restart", enabling: true) == nil)
+    #expect(HostSettings.Updates.automaticMode(from: "restart", enabling: false) == "notify")
+    #expect(HostSettings.Updates.automaticMode(from: "notify", enabling: true) == "download")
+    #expect(HostSettings.Updates.automaticMode(from: "notify", enabling: false) == nil)
+    #expect(HostSettings.Updates.automaticMode(from: "off", enabling: true) == "download")
+    #expect(HostSettings.Updates.automaticMode(from: "off", enabling: false) == nil)
   }
 
   @Test func readsRemoteAccessWithItsRoutes() throws {
@@ -1250,6 +1317,123 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(!a.sameRegistration(as: other))
   }
 
+  @Test func defaultAgentUnsetSwitchesBetweenLastAndAskAndPreservesDisabledAgents() async throws {
+    let lastGeneralJSON: JSONValue = [
+      "sessionTitles": true, "defaultAgent": nil, "defaultAgentUnset": "last",
+    ]
+    let askGeneralJSON: JSONValue = [
+      "sessionTitles": true, "defaultAgent": nil, "defaultAgentUnset": "ask",
+    ]
+    let legacyGeneralJSON: JSONValue = [
+      "sessionTitles": true, "defaultAgent": nil,
+    ]
+    let pinnedGeneralJSON: JSONValue = [
+      "sessionTitles": true, "defaultAgent": "codex", "defaultAgentUnset": "last",
+    ]
+
+    let lastGeneral = try lastGeneralJSON.decode(as: HostSettings.General.self)
+    #expect(lastGeneral.defaultAgent == nil)
+    #expect(lastGeneral.defaultAgentUnset == "last")
+    #expect(lastGeneral.supportsLastUsedDefaultAgent)
+    #expect(lastGeneral.defaultAgentSetting == .lastUsed)
+
+    let encodedLast = try JSONEncoder().encode(lastGeneral)
+    let decodedLast = try JSONDecoder().decode(HostSettings.General.self, from: encodedLast)
+    #expect(decodedLast == lastGeneral)
+
+    let askGeneral = try askGeneralJSON.decode(as: HostSettings.General.self)
+    #expect(askGeneral.defaultAgentUnset == "ask")
+    #expect(askGeneral.supportsLastUsedDefaultAgent)
+    #expect(askGeneral.defaultAgentSetting == .ask)
+
+    let legacyGeneral = try legacyGeneralJSON.decode(as: HostSettings.General.self)
+    #expect(legacyGeneral.defaultAgentUnset == nil)
+    #expect(!legacyGeneral.supportsLastUsedDefaultAgent)
+    #expect(legacyGeneral.defaultAgentSetting == .ask)
+
+    // Unreadable or unknown defaultAgentUnset values decode as absent without failing settings decode.
+    for rawBad in [JSONValue.int(1), .bool(true), .string(""), .string("other"), .array([]), .null] {
+      let badJSON: JSONValue = ["sessionTitles": true, "defaultAgent": nil, "defaultAgentUnset": rawBad]
+      let decoded = try badJSON.decode(as: HostSettings.General.self)
+      #expect(decoded.defaultAgentUnset == nil)
+      #expect(!decoded.supportsLastUsedDefaultAgent)
+      #expect(decoded.defaultAgentSetting == .ask)
+    }
+
+    // A pinned default agent stays .agent(id) even if disabled or unlisted, while sessionDefault filters it out.
+    let pinnedGeneral = try pinnedGeneralJSON.decode(as: HostSettings.General.self)
+    #expect(pinnedGeneral.defaultAgentSetting == .agent("codex"))
+    #expect(pinnedGeneral.supportsLastUsedDefaultAgent)
+    var disabledSettings = try settings.decode(as: HostSettings.self)
+    disabledSettings.general = pinnedGeneral
+    disabledSettings.disabledAgents = ["codex"]
+    let codex = try account("codex")
+    #expect(disabledSettings.sessionDefault(in: [codex]) == nil)
+    #expect(disabledSettings.general.defaultAgentSetting == .agent("codex"))
+    var unlistedGeneral = pinnedGeneral
+    unlistedGeneral.defaultAgent = "ghost~1"
+    #expect(unlistedGeneral.defaultAgentSetting == .agent("ghost~1"))
+
+    var hostInLast = try settings.decode(as: HostSettings.self)
+    hostInLast.general = lastGeneral
+    var hostInAsk = hostInLast
+    hostInAsk.general = askGeneral
+    var hostPinned = hostInLast
+    hostPinned.general = pinnedGeneral
+    var legacyHost = hostInLast
+    legacyHost.general = legacyGeneral
+
+    // Switching from "last" to "Ask each time" sends defaultAgent=nil and defaultAgentUnset="ask".
+    let askChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostInAsk)])
+    let askReply = try await HostClient(channel: askChannel).changeAccount(.use(nil), from: hostInLast)
+    #expect(askChannel.requests.last?.params == [
+      "patch": ["general": ["defaultAgent": nil, "defaultAgentUnset": "ask"]],
+    ])
+    #expect(askReply.general.defaultAgent == nil)
+    #expect(askReply.general.defaultAgentUnset == "ask")
+
+    // Switching from "ask" to "Last used" sends defaultAgent=nil and defaultAgentUnset="last".
+    let lastChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostInLast)])
+    let lastReply = try await HostClient(channel: lastChannel).changeAccount(.useLast, from: hostInAsk)
+    #expect(lastChannel.requests.last?.params == [
+      "patch": ["general": ["defaultAgent": nil, "defaultAgentUnset": "last"]],
+    ])
+    #expect(lastReply.general.defaultAgent == nil)
+    #expect(lastReply.general.defaultAgentUnset == "last")
+
+    // Pinning a specific agent leaves defaultAgentUnset out of the patch.
+    let pinChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostPinned)])
+    _ = try await HostClient(channel: pinChannel).changeAccount(.use("codex"), from: hostInLast)
+    #expect(pinChannel.requests.last?.params == [
+      "patch": ["general": ["defaultAgent": "codex"]],
+    ])
+
+    // Reply mismatches fail verification for both .use(nil) and .useLast.
+    let stuckLastChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostInLast)])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await HostClient(channel: stuckLastChannel).changeAccount(.use(nil), from: hostInLast)
+    }
+    let stuckAskChannel = RecordingChannel(["settings.update": try JSONValue(encoding: hostInAsk)])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await HostClient(channel: stuckAskChannel).changeAccount(.useLast, from: hostInAsk)
+    }
+
+    // Older host without defaultAgentUnset: .use(nil) sends only defaultAgent=nil; .useLast refuses without sending.
+    let legacyAskChannel = RecordingChannel(["settings.update": try JSONValue(encoding: legacyHost)])
+    _ = try await HostClient(channel: legacyAskChannel).changeAccount(.use(nil), from: legacyHost)
+    #expect(legacyAskChannel.requests.last?.params == [
+      "patch": ["general": ["defaultAgent": nil]],
+    ])
+    let legacyLastChannel = RecordingChannel()
+    do {
+      _ = try await HostClient(channel: legacyLastChannel).changeAccount(.useLast, from: legacyHost)
+      Issue.record("Expected unknown_method when host does not report defaultAgentUnset")
+    } catch let error as HostRequestError {
+      #expect(error.code == "unknown_method")
+    }
+    #expect(legacyLastChannel.requests.isEmpty)
+  }
+
   @Test func unavailableDefaultsAndLateSettings() throws {
     let a = try account("a")
     var b = try account("b")
@@ -1437,5 +1621,61 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     b.account?.id = "new-login"
     let saved = NewSessionChoice(id: selected.id, accountID: selected.accountID)
     #expect(NewSessionAccount(agents: [a, b], settings: nil, last: nil, explicit: saved) == nil)
+  }
+}
+
+@Suite struct KettuToolsSettingsTests {
+  @Test func updatesOneAgentInKettuToolsOffList() throws {
+    // Turn on one agent.
+    #expect(HostSettings.kettuServerOff(["codex", "opencode"], setting: "codex", on: true) == ["opencode"])
+    // Turn off one agent.
+    #expect(HostSettings.kettuServerOff(["opencode"], setting: "codex", on: false) == ["opencode", "codex"])
+    // Turning off an already-off agent does not duplicate it.
+    #expect(HostSettings.kettuServerOff(["codex"], setting: "codex", on: false) == ["codex"])
+    // Turning on an already-on agent leaves the list unchanged.
+    #expect(HostSettings.kettuServerOff(["opencode"], setting: "codex", on: true) == ["opencode"])
+    // Entries for uninstalled agents stay intact when toggling installed ones.
+    let kept = HostSettings.kettuServerOff(["uninstalled-agent", "codex"], setting: "codex", on: true)
+    #expect(kept == ["uninstalled-agent"])
+    #expect(
+      HostSettings.kettuServerOff(kept, setting: "claude-code", on: false) == ["uninstalled-agent", "claude-code"])
+
+    // Through HostSettings and HostSettingsPatch.
+    var raw = settings
+    guard case .object(var obj) = raw else {
+      Issue.record("Expected settings object")
+      return
+    }
+    obj["mcp"] = ["kettu": ["off": ["uninstalled-agent", "codex"]]]
+    raw = .object(obj)
+    let decoded = try raw.decode(as: HostSettings.self)
+    let nextOff = decoded.kettuServerOff(setting: "codex", on: true)
+    #expect(nextOff == ["uninstalled-agent"])
+    #expect(HostSettingsPatch().kettuServerOff(nextOff).json == ["mcp": ["kettu": ["off": ["uninstalled-agent"]]]])
+  }
+
+  @Test func summarizesKettuToolsAcrossSetUpAgents() throws {
+    func settingsWithOff(_ off: [String]) throws -> HostSettings {
+      guard case .object(var obj) = settings else {
+        throw HostRequestError(code: "test", message: "invalid fixture")
+      }
+      obj["mcp"] = ["kettu": ["off": .array(off.map(JSONValue.string))]]
+      return try JSONValue.object(obj).decode(as: HostSettings.self)
+    }
+
+    let setUp = ["claude-code", "codex", "claude-code~work"]
+    // All on (including when only uninstalled agents are off).
+    #expect(try settingsWithOff([]).kettuToolsSummary(for: setUp) == .allOn)
+    #expect(try settingsWithOff(["uninstalled-agent"]).kettuToolsSummary(for: setUp) == .allOn)
+    // All off (including when extra uninstalled agents are also off).
+    #expect(try settingsWithOff(setUp).kettuToolsSummary(for: setUp) == .allOff)
+    #expect(try settingsWithOff(setUp + ["uninstalled-agent"]).kettuToolsSummary(for: setUp) == .allOff)
+    // Some on: counts only set-up agents.
+    #expect(
+      try settingsWithOff(["codex", "uninstalled-agent"]).kettuToolsSummary(for: setUp)
+        == .partial(on: 2, total: 3))
+    // No set-up agents.
+    #expect(try settingsWithOff([]).kettuToolsSummary(for: []) == .noAgents)
+    #expect(try settingsWithOff(["uninstalled-agent"]).kettuToolsSummary(for: []) == .noAgents)
   }
 }

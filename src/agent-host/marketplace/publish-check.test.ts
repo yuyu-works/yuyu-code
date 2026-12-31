@@ -7,6 +7,7 @@ import { crc32, deflateRawSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LISTING_LINE_CHARS, PUBLISH_LIMITS } from '@shared/market-publish'
+import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { THEME_PACKAGE_MAX_BYTES, THEME_PACKAGE_MAX_FILES } from '@shared/themes'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
@@ -557,6 +558,104 @@ steps:
       expect(check.problems).toEqual([])
       expect(check.kind).toBe('workflow')
       expect(check.minKettuVersion).toBe(SINCE_KETTU_0_1_109)
+    })
+
+    it('checks a standalone .yaml or .yml workflow file without reading siblings', async () => {
+      const selected = WORKFLOW.replace('Release notes', 'Ship checklist')
+      const siblingDefault = WORKFLOW.replace('Release notes', 'Decoy default')
+      const otherOne = WORKFLOW.replace('Release notes', 'Other one')
+      const otherTwo = WORKFLOW.replace('Release notes', 'Other two')
+      const wfDir = await put(
+        {
+          'ship-checklist.yaml': selected,
+          'other-one.yaml': otherOne,
+          'other-two.yml': otherTwo,
+          'workflow.yaml': siblingDefault,
+          'approved/ship-checklist.yaml': siblingDefault,
+          'pending/ship-checklist.yaml': siblingDefault,
+        },
+        path.join(root, 'workflows'),
+      )
+
+      const yamlCheck = await checkFolder(path.join(wfDir, 'ship-checklist.yaml'), APP)
+      expect(yamlCheck.problems).toEqual([])
+      expect(yamlCheck).toMatchObject({
+        kind: 'workflow',
+        manifest: 'workflow.yaml',
+        slug: 'ship-checklist',
+        name: 'Ship checklist',
+        description: 'Draft the release notes from what merged, then let you review them.',
+        version: null,
+      })
+      expect(yamlCheck.files.map((file) => file.path)).toEqual(['workflow.yaml'])
+      expect(yamlCheck.files[0]!.data.toString('utf8')).toBe(selected)
+
+      const ymlCheck = await checkFolder(path.join(wfDir, 'other-two.yml'), APP)
+      expect(ymlCheck.problems).toEqual([])
+      expect(ymlCheck).toMatchObject({
+        kind: 'workflow',
+        manifest: 'workflow.yaml',
+        slug: 'other-two',
+        name: 'Other two',
+      })
+      expect(ymlCheck.files.map((file) => file.path)).toEqual(['workflow.yaml'])
+      expect(ymlCheck.files[0]!.data.toString('utf8')).toBe(otherTwo)
+    })
+
+    it('enforces the same rules on a standalone .yaml workflow as a folder workflow.yaml', async () => {
+      const wfDir = path.join(root, 'standalone-rules')
+      const token = ['ghp', '1234567890abcdef1234567890abcdef123456'].join('_')
+      await put(
+        {
+          'bad.yaml': WORKFLOW.replace('to: draft', 'to: missing').replace(
+            'format: 1',
+            'format: 3',
+          ),
+          'no-desc.yaml': WORKFLOW.replace(/^description: .*\n/m, ''),
+          'latin1.yaml': Buffer.from(WORKFLOW.replace('notes', 'notés'), 'latin1'),
+          'secret.yaml': WORKFLOW.replace('List what merged.', `Use ${token}.`),
+          'over-wf.yaml': `${WORKFLOW}# ${'a'.repeat(WORKFLOW_FILE_BYTES)}\n`,
+          'over-limit.yaml': Buffer.alloc(PUBLISH_LIMITS.bytes + 1, 0x20),
+        },
+        wfDir,
+      )
+
+      const bad = await checkFolder(path.join(wfDir, 'bad.yaml'), APP)
+      expect(bad.kind).toBe('workflow')
+      expect(bad.slug).toBeNull()
+      expect(bad.problems.length).toBeGreaterThan(1)
+      expect(bad.problems.every((p) => p.path === 'workflow.yaml')).toBe(true)
+
+      const noDesc = await checkFolder(path.join(wfDir, 'no-desc.yaml'), APP)
+      expect(noDesc.problems).toEqual([
+        { path: 'workflow.yaml', message: 'It has no description.', check: 'manifest' },
+      ])
+
+      const latin1 = await checkFolder(path.join(wfDir, 'latin1.yaml'), APP)
+      expect(latin1.problems).toEqual([
+        { path: 'workflow.yaml', message: 'It is not UTF-8 text.', check: 'manifest' },
+      ])
+
+      const secret = await checkFolder(path.join(wfDir, 'secret.yaml'), APP)
+      expect(secret.problems).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: 'workflow.yaml', check: 'secrets' }),
+        ]),
+      )
+
+      const overWf = await checkFolder(path.join(wfDir, 'over-wf.yaml'), APP)
+      expect(overWf.kind).toBe('workflow')
+      expect(
+        overWf.problems.some((p) => p.path === 'workflow.yaml' && p.check === 'manifest'),
+      ).toBe(true)
+
+      const overLimit = await checkFolder(path.join(wfDir, 'over-limit.yaml'), APP)
+      expect(overLimit.problems.some((p) => p.check === 'limits')).toBe(true)
+
+      const linked = path.join(wfDir, 'linked.yaml')
+      await symlink(path.join(wfDir, 'bad.yaml'), linked)
+      const linkCheck = await checkFolder(linked, APP)
+      expect(linkCheck.problems.some((p) => p.check === 'paths')).toBe(true)
     })
   })
 

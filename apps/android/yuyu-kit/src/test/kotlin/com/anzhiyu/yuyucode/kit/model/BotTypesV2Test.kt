@@ -350,6 +350,26 @@ class BotTypesV2Test {
         assertEquals(true, failedStep.stuck?.failed)
         assertEquals(BotDeliveryStepKind.CI, failedStep.stuck?.step?.kind)
 
+        // While the Bot's owning chat is triaging a stuck delivery, it must not wait for the user.
+        val triagingPr = BotDelivery(
+            summary = "CI failed on PR",
+            rule = "Open PR and merge when CI passes",
+            steps = listOf(
+                BotDeliveryStep(kind = BotDeliveryStepKind.PUSH, state = BotDeliveryStepState.DONE),
+                BotDeliveryStep(kind = BotDeliveryStepKind.PR, state = BotDeliveryStepState.DONE, pr = 13067),
+                BotDeliveryStep(kind = BotDeliveryStepKind.CI, state = BotDeliveryStepState.FAILED),
+                BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.TODO, into = "dev"),
+            ),
+            stoppedAt = 1000.0,
+            triaging = true,
+            reportedAt = 900.0,
+        )
+        assertTrue(triagingPr.hasPr)
+        assertFalse(triagingPr.isUnfinished)
+        assertFalse(triagingPr.waits)
+        assertFalse(triagingPr.isPendingDecision)
+        assertFalse(triagingPr.canHold)
+
         // Live botRequests overlay resolves stale entry snapshots so resolved deliveries clear from pending dock.
         val staleEntry = ThreadEntry.BotDelivery(
             BotDeliveryEntry(
@@ -365,6 +385,76 @@ class BotTypesV2Test {
         assertNull(staleEntry.toPendingRequest { reqId -> if (reqId == "req-live") mergedKept else null })
     }
 
+    @Test
+    fun `a recorded PR does not decide how to recover a delivery`() {
+        val failed = BotDelivery(
+            summary = "Merge failed",
+            choice = BotDeliveryChoice.MERGE,
+            steps = listOf(
+                BotDeliveryStep(kind = BotDeliveryStepKind.PUSH, state = BotDeliveryStepState.DONE),
+                BotDeliveryStep(kind = BotDeliveryStepKind.PR, state = BotDeliveryStepState.DONE, pr = 42),
+                BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.FAILED),
+            ),
+        )
+        assertTrue(failed.hasPr)
+        assertTrue(failed.canPushPr)
+        // yuyu: the host reuses an open PR or replaces a closed one, even for an automatic delivery.
+        assertTrue(failed.copy(choice = null).canPushPr)
+        assertTrue(failed.copy(held = true).canPushPr)
+        val running = BotDeliveryStep(kind = BotDeliveryStepKind.CI, state = BotDeliveryStepState.RUNNING)
+        val ciFailed = failed.copy(
+            choice = null,
+            steps = failed.steps.dropLast(1) + running.copy(state = BotDeliveryStepState.FAILED),
+        )
+        assertTrue(ciFailed.hasPr && ciFailed.waits && ciFailed.canPushPr)
+        assertTrue(ciFailed.copy(choice = BotDeliveryChoice.PUSH_PR).canPushPr)
+        assertTrue(ciFailed.copy(steps = listOf(failed.steps[1].copy(state = BotDeliveryStepState.FAILED))).canPushPr)
+        assertFalse(ciFailed.copy(steps = ciFailed.steps.dropLast(1)).canPushPr)
+        for (state in listOf(BotDeliveryStepState.DONE, BotDeliveryStepState.RUNNING, BotDeliveryStepState.TODO)) {
+            val steps = failed.steps.dropLast(1) + failed.steps.last().copy(state = state)
+            assertFalse(failed.copy(steps = steps).canPushPr)
+        }
+        assertFalse(failed.copy(triaging = true).canPushPr)
+        assertFalse(failed.copy(passedAt = 950.0).canPushPr)
+        assertFalse(failed.copy(cleanedAt = 950.0).canPushPr)
+        assertFalse(failed.copy(choice = BotDeliveryChoice.DISCARD).canPushPr)
+
+        for (passedAt in listOf(null, 950.0)) {
+            val quiet = ciFailed.copy(passedAt = passedAt, passedInChat = true)
+            assertTrue(quiet.isPassed && quiet.canActAfterChat && quiet.canPushPr)
+            assertFalse(quiet.waits || quiet.isPendingDecision || quiet.canHold)
+            val inFlight = quiet.copy(steps = quiet.steps.dropLast(1) + running)
+            assertFalse(inFlight.canPushPr)
+            val stopped = inFlight.copy(stoppedAt = 960.0)
+            assertTrue(stopped.canPushPr)
+            assertFalse(stopped.waits || stopped.isPendingDecision || stopped.canHold)
+            val reworked = stopped.copy(passedInChat = null, passedAt = 970.0)
+            assertFalse(reworked.canPushPr || reworked.waits)
+        }
+    }
+
+    @Test
+    fun `a chat-only report can be retried without putting a stale delivery back in the dock`() {
+        val raw = parseObj(
+            """{"kind":"bot_delivery","id":"bd","botId":"b","requestId":"r",
+                "delivery":{"summary":"Checking","passedInChat":true,"stoppedAt":960,"reportedAt":900,
+                "steps":[{"kind":"pr","state":"done","pr":42},{"kind":"ci","state":"running"}]}}""",
+        )
+        val card = ThreadEntry.fromJson(raw) as ThreadEntry.BotDelivery
+        val quiet = card.entry.delivery
+        assertNull(quiet.passedAt)
+        assertTrue(quiet.isPassed && quiet.canActAfterChat && quiet.canPushPr)
+        assertNull(card.toPendingRequest())
+        val stale = ThreadEntry.BotDelivery(card.entry.copy(delivery = quiet.copy(passedInChat = null)))
+        assertNotNull(stale.toPendingRequest())
+        assertNull(stale.toPendingRequest { quiet })
+        assertFalse(quiet.copy(stoppedAt = null).canPushPr)
+        assertTrue(quiet.copy(steps = emptyList()).canPushPr)
+        val request = BotRequest(id = "r", botId = "b", status = BotRequestStatus.Delivered, delivery = quiet)
+        assertFalse(isPendingBotWorktreeDelivery(request))
+        assertFalse(request.awaitsDeliveryAction)
+    }
+
     /** The cases every phone shares. The HarmonyOS kit's tests check them against the computer's rule. */
     @Test
     fun `waits for the user on the deliveries the computer counts`() {
@@ -374,6 +464,21 @@ class BotTypesV2Test {
             val name = case.str("name")
             val waits = case.bool("waits")!!
             val delivery = YuyuJson.decodeFromJsonElement(BotDelivery.serializer(), case.obj("delivery")!!)
+            val afterChat = case.bool("canActAfterChat") == true
+            assertEquals(afterChat, delivery.canActAfterChat, name)
+            assertEquals(waits || afterChat, delivery.canPushPr, name)
+            if (delivery.canActAfterChat) {
+                // yuyu: current hosts send only passedInChat. Transitional hosts also sent passedAt.
+                assertTrue(delivery.copy(passedAt = null).canActAfterChat)
+                assertTrue(delivery.copy(passedAt = 1000.0).canActAfterChat)
+                assertFalse(delivery.copy(passedInChat = false).canActAfterChat)
+                assertFalse(delivery.copy(empty = true).canActAfterChat)
+                assertFalse(delivery.copy(choice = BotDeliveryChoice.DISCARD).canActAfterChat)
+                assertFalse(delivery.copy(cleanedAt = 1100.0).canActAfterChat)
+                assertFalse(delivery.copy(triaging = true).canActAfterChat)
+                val merged = BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.DONE)
+                assertFalse(delivery.copy(steps = delivery.steps + merged).canActAfterChat)
+            }
             val request = BotRequest(
                 id = "req-1",
                 botId = "b1",
@@ -607,6 +712,8 @@ class BotTypesV2Test {
 
         assertEquals("r1", client.botDeliveryAction("r1", BotDeliveryAction.CONTINUE).id)
         assertEquals("continue", channel.lastRequest?.params?.str("action"))
+        assertEquals("r1", client.botDeliveryAction("r1", BotDeliveryAction.PUSH_PR).id)
+        assertEquals("push_pr", channel.lastRequest?.params?.str("action"))
         assertEquals("r1", client.moveBotRequest("r1", null).id)
         assertEquals(JsonNull, channel.lastRequest?.params?.get("hostId"))
         assertEquals("r1", client.moveBotRequestToFront("r1").id)
@@ -907,6 +1014,7 @@ class BotTypesV2Test {
         }
         val held = BotDelivery(rule = "Merge", steps = listOf(push), held = true, reportedAt = 1.0)
         assertTrue(held.isHeld && held.isPendingDecision)
+        assertFalse(held.canPushPr)
         assertFalse(held.copy(passedAt = 3.0).run { isHeld || isPendingDecision })
         // Steps under way deliver it by themselves.
         assertFalse(BotDelivery(steps = listOf(push), reportedAt = 1.0).waits)
@@ -1357,6 +1465,7 @@ class BotTypesV2Test {
             val channelMaxLevel = parseLevel(row["channelMaxLevel"]?.jsonPrimitive?.contentOrNull)
             val explicitMode = row["explicitMode"]?.jsonPrimitive?.contentOrNull
             val expected = row.getValue("expected").jsonPrimitive.content
+            val olderHost = row["olderHost"]?.jsonPrimitive?.contentOrNull
 
             val bot = BotView(
                 id = "b1",
@@ -1385,16 +1494,206 @@ class BotTypesV2Test {
                 else -> error("Unknown chatKind: $chatKind")
             }
 
-            val actual = BotPermissionMode.resolveEmptyMode(
-                agentId = agentId,
-                bot = bot,
-                chat = chat,
-                choices = choices,
-                explicitMode = explicitMode,
-                agentStartMode = startMode,
-                fallbackValue = fallbackValue,
+            val checks = listOf(
+                null to expected,
+                "0.2.19" to expected,
+                "0.2.17" to (olderHost ?: expected),
+                "0.2.18" to (olderHost ?: expected),
             )
-            assertEquals(expected, actual, name)
+            for ((version, want) in checks) {
+                val actual = BotPermissionMode.resolveEmptyMode(
+                    agentId = agentId,
+                    bot = bot,
+                    chat = chat,
+                    choices = choices,
+                    explicitMode = explicitMode,
+                    agentStartMode = startMode,
+                    fallbackValue = fallbackValue,
+                    hostVersion = version,
+                )
+                assertEquals(want, actual, "$name (host=${version ?: "null"})")
+            }
         }
+    }
+
+    @Test
+    fun `droid ceilings and non-full auto-high match host`() {
+        assertFalse(BotPermissionMode.isFullAccess("auto-high", agentId = "droid"))
+        assertFalse(BotPermissionMode.isExactFullAccess("auto-high", agentId = "droid"))
+        assertEquals("full-access", BotPermissionMode.normalizeModeAlias("droid", "full-access"))
+        assertEquals("auto-high", BotPermissionMode.normalizeModeAlias("droid", "auto"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ))
+        assertTrue(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS))
+        assertFalse(BotPermissionMode.isAllowed("droid", "full-access", BotGrantLevel.COMMANDS))
+
+        // Hosts before 0.2.19 do not rank droid, so only their unranked rule applies.
+        for (oldVersion in listOf("0.2.17", "0.2.18")) {
+            assertFalse(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("doubao", "default", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("doubao", "plan", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("doubao", "auto", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("grok", "plan", BotGrantLevel.READ, oldVersion))
+        }
+        assertTrue(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("doubao", "default", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("doubao", "plan", BotGrantLevel.READ, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("doubao", "auto", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("grok", "plan", BotGrantLevel.READ, "0.2.19"))
+    }
+
+    @Test
+    fun `BotChannelView decodes replyReview leniently and computes defaultReplyMode`() {
+        fun decode(extra: String): BotChannelView = ModelJson.decodeFromString(
+            """{"channelKey":"plugin:demo:main","pluginId":"demo","channelId":"main"$extra}""",
+        )
+
+        val autoChannel = decode(""","replyReview":false""")
+        assertEquals(false, autoChannel.replyReview)
+        assertEquals(BotChannelReplyModes.AUTO, autoChannel.defaultReplyMode)
+
+        val reviewChannel = decode(""","replyReview":true""")
+        assertEquals(true, reviewChannel.replyReview)
+        assertEquals(BotChannelReplyModes.REVIEW_FIRST, reviewChannel.defaultReplyMode)
+
+        val omittedChannel = decode("")
+        assertNull(omittedChannel.replyReview)
+        assertEquals(BotChannelReplyModes.REVIEW_FIRST, omittedChannel.defaultReplyMode)
+
+        for (bad in listOf("null", "\"false\"", "\"true\"", "0", "1", "{}", "[]")) {
+            val badChannel = decode(""","replyReview":$bad""")
+            assertNull(badChannel.replyReview, "Expected null replyReview for $bad")
+            assertEquals(
+                BotChannelReplyModes.REVIEW_FIRST,
+                badChannel.defaultReplyMode,
+                "Expected review_first for $bad",
+            )
+        }
+
+        // Explicit binding choice overrides channel default in both directions.
+        val explicitReview = BotChannelBinding(enabled = true, replyMode = BotChannelReplyModes.REVIEW_FIRST)
+        assertEquals(BotChannelReplyModes.REVIEW_FIRST, explicitReview.replyMode ?: autoChannel.defaultReplyMode)
+        val explicitKettuOnly = BotChannelBinding(enabled = true, replyMode = BotChannelReplyModes.KETTU_ONLY)
+        assertEquals(BotChannelReplyModes.KETTU_ONLY, explicitKettuOnly.replyMode ?: autoChannel.defaultReplyMode)
+        val explicitAuto = BotChannelBinding(enabled = true, replyMode = BotChannelReplyModes.AUTO)
+        assertEquals(BotChannelReplyModes.AUTO, explicitAuto.replyMode ?: reviewChannel.defaultReplyMode)
+        val unset = BotChannelBinding(enabled = true, replyMode = null)
+        assertEquals(BotChannelReplyModes.AUTO, unset.replyMode ?: autoChannel.defaultReplyMode)
+        assertEquals(BotChannelReplyModes.REVIEW_FIRST, unset.replyMode ?: reviewChannel.defaultReplyMode)
+    }
+
+    @Test
+    fun `BotPermissionCapInfo only blocks dispatch when paused and not at daily limit`() {
+        val limited = BotView(
+            id = "b-limit",
+            name = "Dev",
+            limits = BotLimits(maxConcurrent = 2, maxDaily = 20, timeLimitMinutes = 30),
+            paused = false,
+            todayCount = 20,
+        )
+        val limitCap = BotPermissionCapInfo(limited)
+        assertTrue(limitCap.isDailyLimitReached)
+        assertEquals(0, limitCap.remainingDailyDispatches)
+        assertNull(limitCap.dispatchBlocker)
+        assertTrue(limitCap.canDispatch)
+
+        val paused = BotView(
+            id = "b-paused",
+            name = "Dev",
+            limits = BotLimits(maxDaily = 20),
+            paused = true,
+            todayCount = 0,
+        )
+        val pausedCap = BotPermissionCapInfo(paused)
+        assertEquals(BotPermissionCapInfo.DispatchBlocker.Paused, pausedCap.dispatchBlocker)
+        assertFalse(pausedCap.canDispatch)
+    }
+
+    @Test
+    fun `BotChannelView takesPrivateChats matches desktop rule`() {
+        val conn = BotChannelConnectionView(id = "c1", botId = "b1", active = true, state = BotChannelConnectionState.CONNECTED)
+        val otherConn = BotChannelConnectionView(id = "c2", botId = "other", active = true, state = BotChannelConnectionState.CONNECTED)
+
+        val directOneToOne = BotChannelView(
+            channelKey = "plugin:tg:bot",
+            pluginId = "tg",
+            channelId = "bot",
+            capabilities = BotChannelCapabilities(direct = true, group = true),
+            mode = BotChannelMode.CONNECTIONS,
+            connections = listOf(conn),
+        )
+        assertTrue(directOneToOne.takesPrivateChats("b1"))
+        assertFalse(directOneToOne.takesPrivateChats("missing"))
+
+        val inferredConnections = directOneToOne.copy(
+            mode = null,
+            connection = BotChannelConnectionSpec(),
+        )
+        assertTrue(inferredConnections.takesPrivateChats("b1"))
+
+        assertFalse(directOneToOne.copy(capabilities = BotChannelCapabilities(direct = false, group = true)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(capabilities = BotChannelCapabilities(direct = null, group = true)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(connections = listOf(otherConn)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(connections = emptyList()).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(mode = BotChannelMode.SHARED).takesPrivateChats("b1"))
+    }
+
+    @Test
+    fun `BotChannelBinding decodes access tolerantly and preserves it across round-trip`() {
+        val withAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":{"owner":"act","member":"ask"}}""",
+        )
+        assertTrue(withAccess.enabled)
+        assertEquals("review_first", withAccess.replyMode)
+        assertTrue(withAccess.access is JsonObject)
+        assertTrue(withAccess.choosesWhoAsks)
+
+        val roundTripped = ModelJson.decodeFromString<BotChannelBinding>(ModelJson.encodeToString(withAccess))
+        assertEquals(withAccess, roundTripped)
+        assertTrue(roundTripped.choosesWhoAsks)
+        assertEquals(withAccess.access, roundTripped.access)
+
+        val withoutAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first"}""",
+        )
+        assertNull(withoutAccess.access)
+        assertFalse(withoutAccess.choosesWhoAsks)
+        assertNotEquals(withAccess, withoutAccess)
+        assertEquals(withAccess, withoutAccess.copy(access = withAccess.access))
+
+        val numberAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":42}""",
+        )
+        assertTrue(numberAccess.enabled)
+        assertEquals("review_first", numberAccess.replyMode)
+        assertFalse(numberAccess.choosesWhoAsks)
+
+        val stringAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":"broken"}""",
+        )
+        assertTrue(stringAccess.enabled)
+        assertFalse(stringAccess.choosesWhoAsks)
+
+        val arrayAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":["owner"]}""",
+        )
+        assertTrue(arrayAccess.enabled)
+        assertFalse(arrayAccess.choosesWhoAsks)
     }
 }

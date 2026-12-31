@@ -9,6 +9,7 @@ import { mediumAgo } from '@renderer/lib/format'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostPublishing } from '@renderer/stores/sharing'
 import { useViewStore } from '@renderer/stores/view'
 import { useCloudOffHere } from './use-cloud-off-here'
 import {
@@ -57,7 +58,8 @@ export function useSharingSection(): SectionDef {
   const shares = useHostHas('sharing')
   const cloudOff = useCloudOffHere() || !CLOUD_SHARING
   // Signed out, or with a service that takes no pages, only the own Cloudflare account shows.
-  const hosted = useSharingStore((s) => canShare(s.status?.kettu)) && !cloudOff
+  const allowed = useHostPublishing(sharing)
+  const hosted = useSharingStore((s) => canShare(s.status?.kettu)) && !cloudOff && allowed
   const signedIn = kettu !== null && !cloudOff
   useEffect(() => {
     if (active && signedIn) void sharing.refresh()

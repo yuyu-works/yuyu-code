@@ -27,7 +27,7 @@ import {
 import { logPathKey, ompSessionsFolder, opensWithOmpTitleSlot, peerListing } from './omp'
 
 const AGENT_ID = 'pi'
-const STATE_VERSION = 1
+const STATE_VERSION = 2
 /** Maximum folder depth under the sessions root (sessions/<cwd-folder>/*.jsonl plus one extra). */
 const MAX_DEPTH = 3
 
@@ -36,6 +36,10 @@ interface PiCursorState {
   sessionId: string | null
   project: string | null
   model: string | null
+  /** Header creation time in ms, used to leave out entries copied from a parent on fork. */
+  createdAt: number | null
+  /** True when the session header names a parent file (`parentSession` or legacy `branchedFrom`). */
+  forked: boolean
 }
 
 interface Pending {
@@ -71,6 +75,11 @@ function restoreState(raw: string | null): PiCursorState | null {
       sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : null,
       project: typeof parsed.project === 'string' ? parsed.project : null,
       model: typeof parsed.model === 'string' ? parsed.model : null,
+      createdAt:
+        typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt)
+          ? parsed.createdAt
+          : null,
+      forked: parsed.forked === true,
     }
   } catch {
     return null
@@ -167,6 +176,11 @@ function mayCarryUsageOrMeta(line: string): boolean {
   return line.includes('"usage"') || line.includes('"model_change"') || line.includes('"session"')
 }
 
+/** A forked Pi file copies its parent's entries with their original times before its own header. */
+function isCopied(state: PiCursorState, entryAt: number | null): boolean {
+  return state.forked && state.createdAt !== null && entryAt !== null && entryAt < state.createdAt
+}
+
 function readRecord(
   record: Rec,
   state: PiCursorState,
@@ -179,6 +193,8 @@ function readRecord(
   if (header) {
     if (header.id) state.sessionId = header.id
     state.project = header.cwd
+    state.createdAt = header.createdAt
+    state.forked = header.parentSession !== null
     return null
   }
 
@@ -196,6 +212,8 @@ function readRecord(
 
     const rawModel = piModelName(message.model) ?? state.model
     const times = parsePiTimes(record.timestamp, message.timestamp, message.durationMs)
+    // Counted in the session it was copied from.
+    if (isCopied(state, times.at)) return null
     const at = times.at ?? fallbackAt
     const entryId = nonEmpty(record.id)
     // Keying by entry id + timestamp deduplicates entries copied into forked Pi session files.
@@ -226,6 +244,7 @@ function readRecord(
     if (!parsed || !parsed.hasTokens) return null
     const rawModel = piModelName(record.model) ?? piModelName(record.modelId) ?? state.model
     const times = parsePiTimes(record.timestamp, null, record.durationMs)
+    if (isCopied(state, times.at)) return null
     const at = times.at ?? fallbackAt
     const entryId = nonEmpty(record.id)
     const key = entryId
@@ -270,6 +289,8 @@ async function readLog(
       sessionId: sessionIdFromPiFile(file),
       project: null,
       model: null,
+      createdAt: null,
+      forked: false,
     }
   }
 

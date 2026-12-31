@@ -5924,13 +5924,14 @@ private fun CommentsBottomSheet(
     val resolvedThreads = remember(threads) { threads.filter { it.isResolved } }
     val pendingThreads = remember(openThreads) { openThreads.filter { it.isPending } }
 
-    val sendTargets = remember(hostUi.sessions, summary, activeSessions) {
+    val sendTargets = remember(hostUi.sessions, hostUi.bots, summary, activeSessions) {
         val editingIds = activeSessions.filter { it.editing }.map { it.sessionId }
         val proj = summary?.project.orEmpty()
         val author = summary?.sessionId.orEmpty()
-        val preferred = ArtifactComments.sendTargets(hostUi.sessions, proj, editingIds, author)
-        preferred.ifEmpty { hostUi.visibleSessions.sortedByDescending { it.updatedAt } }
+        ArtifactComments.sendTargets(hostUi.sessions, proj, editingIds, author, hostUi.bots) { hostUi.visibleSessions }
     }
+    fun targetTitle(session: SessionSummary) =
+        ArtifactComments.targetTitle(session, hostUi.bots, YuyuStrings.t("New chat")) ?: YuyuStrings.t("New session")
     val selectedSession: SessionSummary? = chosenSessionId?.let { id -> sendTargets.firstOrNull { it.id == id } }
         ?: sendTargets.firstOrNull()
 
@@ -6153,7 +6154,7 @@ private fun CommentsBottomSheet(
                         ) {
                             AgentMark(agentId = selectedSession.agentId, size = 16.dp)
                             Text(
-                                text = selectedSession.title ?: YuyuStrings.t("New session"),
+                                text = targetTitle(selectedSession),
                                 style = YuyuType.buttonSmall,
                                 color = colors.ink,
                                 maxLines = 1,
@@ -6176,7 +6177,7 @@ private fun CommentsBottomSheet(
                                         ) {
                                             AgentMark(agentId = candidate.agentId, size = 16.dp)
                                             Text(
-                                                text = candidate.title ?: YuyuStrings.t("New session"),
+                                                text = targetTitle(candidate),
                                                 color = colors.ink,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,

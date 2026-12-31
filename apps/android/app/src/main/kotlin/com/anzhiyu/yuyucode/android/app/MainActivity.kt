@@ -73,6 +73,8 @@ class MainActivity : AppCompatActivity() {
 
         /** Deep-link extras used by Glance widgets and shortcuts. */
         const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_USAGE_QUOTA = "usage_quota"
+        const val EXTRA_OPEN_LIMIT_SESSION = "open_limit_session"
         const val EXTRA_OPEN_USAGE_HOST_ID = "open_usage_host_id"
         const val EXTRA_OPEN_ROUTINES_HOST_ID = "open_routines_host_id"
         const val EXTRA_OPEN_NEW_SESSION = "open_new_session"
@@ -243,8 +245,23 @@ class MainActivity : AppCompatActivity() {
                 if (intent.action == notice.tag) appModel.openSubscriptionNotice(notice)
                 return
             }
+            if (notice?.kind == PushNotice.Kind.PLAN_LIMIT) {
+                appModel.openLimitNotice(notice.host)
+                return
+            }
             if (notice?.kind == PushNotice.Kind.DISCOVERY_REQUEST) {
                 appModel.openDiscoveryRequest(notice.host)
+                return
+            }
+            if (notice?.kind == PushNotice.Kind.PERMISSION) {
+                val request = notice.requestId
+                val session = notice.sessionId
+                val target = when {
+                    !request.isNullOrBlank() -> "request:$request"
+                    !session.isNullOrBlank() -> "session:$session"
+                    else -> ""
+                }
+                appModel.openInbox(notice.host, target, session)
                 return
             }
             if (notice?.kind == PushNotice.Kind.TURN_ENDED &&
@@ -271,7 +288,18 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (intent.getBooleanExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, false)) {
-            appModel.navigateTo(AppRoute.Overview)
+            val host = intent.getStringExtra(YuyuNotificationManager.EXTRA_HOST_ID).orEmpty()
+            val session = intent.getStringExtra(YuyuNotificationManager.EXTRA_SESSION_ID)
+            val request = intent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID)
+            val task = intent.getStringExtra(EXTRA_TASK_ID)
+            val target = when {
+                host.isBlank() -> ""
+                !task.isNullOrBlank() -> "task:$task"
+                !request.isNullOrBlank() -> "request:$request"
+                !session.isNullOrBlank() -> "session:$session"
+                else -> ""
+            }
+            appModel.openInbox(host, target, session)
             return
         }
         if (intent.getBooleanExtra(AppUpdateDownloadService.EXTRA_OPEN_APP_UPDATE, false)) {
@@ -286,7 +314,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (intent.hasExtra(EXTRA_OPEN_USAGE_HOST_ID)) {
             val usageHostId = intent.getStringExtra(EXTRA_OPEN_USAGE_HOST_ID)?.takeIf { it.isNotBlank() }
-            appModel.openExternalUsage(usageHostId)
+            appModel.openExternalUsage(usageHostId, intent.getBooleanExtra(EXTRA_USAGE_QUOTA, false).takeIf { intent.hasExtra(EXTRA_USAGE_QUOTA) })
             return
         }
         if (intent.hasExtra(EXTRA_OPEN_ROUTINES_HOST_ID)) {
@@ -327,7 +355,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
-            appModel.openSessionNotice(hostId, sessionId)
+            if (intent.getBooleanExtra(EXTRA_OPEN_LIMIT_SESSION, false)) {
+                appModel.openLimitSession(hostId, sessionId)
+            } else {
+                appModel.openSessionNotice(hostId, sessionId)
+            }
         }
     }
 }

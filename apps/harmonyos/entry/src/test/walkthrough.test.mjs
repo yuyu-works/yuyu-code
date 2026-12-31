@@ -158,23 +158,6 @@ test('home cards give up title space before splitting a status or count', () => 
   }
 });
 
-test('panorama distinguishes no computers from offline and pending readings', () => {
-  const { OverviewPanoramaView } = load('components/OverviewPanoramaView.ets', parts);
-  for (const lang of ['en', 'zh-CN']) {
-    const page = Object.assign(new OverviewPanoramaView.struct(), { palette: {}, lang });
-    const cluster = { total: 0, online: 0, offline: 0, peakCpu: null, peakMem: null };
-    page.build = () => page.PulseHostsCard(cluster);
-    const reading = parts.overviewStrings(lang).pulseLoadReading;
-    assert.ok(textOn(page).includes(parts.stringsFor(lang).homeNoComputers));
-    assert.ok(!textOn(page).includes(reading));
-    cluster.total = cluster.offline = 2;
-    assert.ok(textOn(page).includes(lang === 'en' ? '2 offline' : '2 台离线'));
-    cluster.offline = 0;
-    cluster.online = 2;
-    assert.ok(textOn(page).includes(reading));
-  }
-});
-
 test('settings rows can wrap the value and keep the full title at large text sizes', () => {
   const { SettingsCardRow } = load('pages/SettingsPage.ets', parts);
   for (const props of [

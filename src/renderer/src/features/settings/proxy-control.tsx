@@ -131,13 +131,13 @@ export function Proxy({ label }: { label: ReactNode }) {
     }
   }
 
-  const choose = (mode: 'environment' | 'custom') => {
-    if (mode === 'environment') {
+  const choose = (mode: 'environment' | 'off' | 'custom') => {
+    if (mode === 'environment' || mode === 'off') {
       setTest(null)
       setChoosing(false)
       setUrlIssue(null)
       setApplyToBrowser(false)
-      if (proxy.mode !== 'environment') apply({ proxy: { mode: 'environment' } })
+      if (proxy.mode !== mode) apply({ proxy: { mode } })
     } else if (url.trim()) {
       if (!save()) setChoosing(true)
     } else {
@@ -152,22 +152,27 @@ export function Proxy({ label }: { label: ReactNode }) {
   const invalid = liveIssue !== null
   const urlError =
     liveIssue === 'socks-credentials'
-      ? 'advanced.proxy.socksCredentials'
+      ? 'agents.proxy.socksCredentials'
       : liveIssue === 'path-query-fragment'
         ? 'advanced.proxy.pathQueryFragment'
         : liveIssue === 'invalid'
           ? 'advanced.proxy.invalid'
           : null
-  const note = inUse ? null : 'advanced.proxy.environmentNote'
+  const note = inUse
+    ? null
+    : proxy.mode === 'off'
+      ? 'advanced.proxy.offNote'
+      : 'advanced.proxy.environmentNote'
   return (
     <>
       <BlockLine text={label}>
         <ControlError error={error} />
         <Segmented
           label={t('advanced.proxy.name')}
-          value={custom ? 'custom' : 'environment'}
+          value={custom ? 'custom' : proxy.mode}
           options={[
             { value: 'environment', label: t('advanced.proxy.useEnvironment') },
+            { value: 'off', label: t('advanced.proxy.off') },
             { value: 'custom', label: t('advanced.proxy.custom') },
           ]}
           onChange={choose}
@@ -308,6 +313,9 @@ export function Proxy({ label }: { label: ReactNode }) {
           </p>
         </div>
       )}
+      {!custom && proxy.mode === 'off' && (
+        <p className="k-block-note">{t('advanced.proxy.offNote')}</p>
+      )}
       {!custom && localDesktop && (
         <p className="k-block-note">
           {browserLinkage.kind === 'overridden-direct' ? (
@@ -330,7 +338,11 @@ export function Proxy({ label }: { label: ReactNode }) {
           ) : (
             <Trans
               ns="settings"
-              i18nKey="advanced.proxy.browserFollowNote"
+              i18nKey={
+                proxy.mode === 'off'
+                  ? 'advanced.proxy.offBrowserNote'
+                  : 'advanced.proxy.browserFollowNote'
+              }
               components={{
                 a: <button type="button" onClick={openBrowserProxy} className="k-link" />,
               }}
@@ -338,7 +350,7 @@ export function Proxy({ label }: { label: ReactNode }) {
           )}
         </p>
       )}
-      {!custom && (
+      {!custom && proxy.mode !== 'off' && (
         <div className="k-subrows">
           <ProxyTestRow resetKey="environment" />
         </div>

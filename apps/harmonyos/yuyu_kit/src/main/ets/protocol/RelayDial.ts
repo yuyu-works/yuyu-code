@@ -76,7 +76,35 @@ export type RelayDialResult =
 
 export interface RelayCredentialCheck {
   canSend: (origin: string) => boolean;
-  refused: () => void;
+  /** A refused value cannot be sent again, but its login may still request a replacement. */
+  sameLogin?: () => boolean;
+  credential?: (origin: string) => string | null;
+  refused: (sent?: string) => void;
+}
+
+/** Two sockets in a single race can write different credentials across a renewal. */
+export class RelayDialCredentials {
+  private readonly sent = new Map<RelayEndpoint, string>();
+  private readonly initial: string;
+  private readonly check?: RelayCredentialCheck;
+  rejected?: string;
+
+  constructor(token: string, check?: RelayCredentialCheck) {
+    this.initial = token;
+    this.check = check;
+  }
+
+  value(target: RelayEndpoint): string | null {
+    const token = this.check?.credential ? this.check.credential(target.origin)
+      : this.check?.canSend(target.origin) === false ? null : this.initial;
+    if (token !== null) this.sent.set(target, token);
+    return token;
+  }
+
+  refuse(target: RelayEndpoint): void {
+    this.rejected = this.sent.get(target) ?? this.initial;
+    this.check?.refused(this.rejected);
+  }
 }
 
 export interface DialRelaysOptions {
@@ -92,7 +120,7 @@ export interface DialRelaysOptions {
   signal?: CancelSignal;
   open: (endpoint: RelayEndpoint, signal: CancelSignal) => Promise<FrameTransport>;
   attempted?: (origin: string, attempt: RelayAttempt, endpoint: RelayEndpoint) => void;
-  credentialRefused?: () => void;
+  credentialRefused?: (target: RelayEndpoint) => void;
   /** A cancelled race can be the enclosing connection's deadline, including concurrent owner and cloud dials. */
   timedOut?: () => boolean;
 }
@@ -272,6 +300,10 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
       }
 
       void opening.then((transport: FrameTransport): void => {
+        if (transport.relayCurrent?.() === false) {
+          transport.close();
+          throw new RelayDialCancelledError();
+        }
         const wasPending = pending.delete(attemptId);
         if (settled || localCancel.signal.aborted || !wasPending) {
           transport.close();
@@ -281,6 +313,16 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
         finish({ kind: 'joined', transport, relay: endpoint.origin, endpoint });
       }).catch((error: unknown): void => {
         const wasPending = pending.delete(attemptId);
+        // A winning socket can settle this race while another relay's refusal is
+        // already in flight. Retire that exact credential without changing the winner.
+        const denied = endpoint.sendsToken && error instanceof HostClosedError &&
+          (error.reason === 'unauthorized' || error.reason === 'forbidden');
+        const nodeRefused = denied && endpoint.node !== undefined;
+        if (nodeRefused) {
+          options.attempted?.(endpoint.origin, 'refusedNodeToken', endpoint);
+        } else if (denied) {
+          options.credentialRefused?.(endpoint);
+        }
         if (settled || !wasPending) {
           return;
         }
@@ -288,13 +330,8 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
         if (error instanceof HostClosedError) {
           const rawRefusal: RelayRefusal = isRelayRefusal(error.reason) ? error.reason : 'offline';
           // What a node says of its own token says nothing of the account or the host.
-          const nodeRefused = endpoint.node !== undefined &&
-            (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden');
-          if (endpoint.sendsToken && !nodeRefused && (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden')) {
-            options.credentialRefused?.();
-          }
-          if (!cancelled) {
-            options.attempted?.(endpoint.origin, nodeRefused ? 'refusedNodeToken' : 'answered', endpoint);
+          if (!cancelled && !nodeRefused) {
+            options.attempted?.(endpoint.origin, 'answered', endpoint);
           }
           refusals.push({ reason: nodeRefused ? 'offline' : rawRefusal, sendsToken: endpoint.sendsToken });
         } else if (!cancelled) {

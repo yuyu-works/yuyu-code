@@ -1,4 +1,4 @@
-// Native half-screen `bindSheet` context preview for OverviewDetailPage:
+// Native half-screen `bindSheet` context preview for YuyuInboxDetailPage:
 // 3 switchable tabs — Changes Diff (`diff`), Artifacts (`artifact`), and Recent Thread (`thread`) —
 // allowing reviewers to inspect supporting evidence without leaving the decision desk.
 

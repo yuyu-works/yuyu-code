@@ -2233,5 +2233,6 @@ describe('review round 2 regressions', () => {
     } finally {
       await runner.killAll()
     }
-  })
+    // The wrapper really sleeps 5.85 s and four repositories are created, close to 15 s when busy.
+  }, 60_000)
 })

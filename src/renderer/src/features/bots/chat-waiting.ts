@@ -6,12 +6,12 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { isBotRequestAwaitingApproval, type BotView } from '@shared/bots'
 import { parseJsonToolInput } from '@shared/mcp-call'
-import type { InboxEntryItem, InboxSuggestionItem } from '@renderer/features/overview/inbox-model'
-import type { OverviewRow } from '@renderer/features/overview/model'
-import { useInboxRequests } from '@renderer/features/overview/use-inbox-requests'
+import type { InboxEntryItem, InboxSuggestionItem } from '@renderer/features/inbox/requests-model'
+import { useInboxRequests } from '@renderer/features/inbox/use-requests'
 import { useBotsStore } from '@renderer/stores/bots'
 
 export interface ChatWaitingDisplay {
+  entryId: string | null
   title: string
   tooltip: string
   hasContent: boolean
@@ -20,7 +20,6 @@ export interface ChatWaitingDisplay {
 
 type WaitingItem = InboxEntryItem | InboxSuggestionItem
 
-const NO_ROWS: readonly OverviewRow[] = []
 const NO_SESSIONS: readonly SessionSummary[] = []
 const CLOSING = /["')\]”’」』）】]/
 const CJK_END = /[。？！]/
@@ -94,7 +93,7 @@ export function useChatWaitingDisplay(
 ): ChatWaitingDisplay {
   const { i18n } = useTranslation('bots')
   const sessions = useMemo(() => (offline ? NO_SESSIONS : [summary]), [offline, summary])
-  const requests = useInboxRequests(NO_ROWS, i18n.language, sessions)
+  const requests = useInboxRequests(i18n.language, sessions)
   const excludedRequestEntryIds = useBotsStore(
     useShallow((s) => {
       const ids: string[] = []
@@ -115,6 +114,7 @@ export function useChatWaitingDisplay(
 
   return useMemo(() => {
     const fallback: ChatWaitingDisplay = {
+      entryId: null,
       title: fallbackTitle,
       tooltip: fallbackTitle,
       hasContent: false,
@@ -142,6 +142,7 @@ export function useChatWaitingDisplay(
     const text = waitingText(earliest)
     if (!text.title) return fallback
     return {
+      entryId: earliest.source === 'entry' ? earliest.entryId : null,
       title: text.title,
       tooltip: text.tooltip || text.title,
       hasContent: true,

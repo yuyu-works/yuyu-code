@@ -41,6 +41,7 @@ import {
   type MigrationScanParams,
   type MigrationWarning,
   type MigratedBot,
+  type MigratedBotMemory,
   type MigratedSession,
   type SkippedItem,
 } from '@shared/migration-contract'
@@ -58,8 +59,9 @@ import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
-import { cut, hasEntryHeader, parseEntry } from '../memory/entry-file'
-import { canonicalPath, normalizeLocalPath, pathKey } from '../paths'
+import { cut, hasEntryHeader, normalizeBody, oneLine, parseEntry } from '../memory/entry-file'
+import { MemoryError } from '../memory/errors'
+import { canonicalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
 import type { DiskReplicaTurn } from '../session-import/reader-types'
 import type { TitledImportParams } from '../sessions/imports'
@@ -70,6 +72,7 @@ import {
   inspectOfflineMigrationTarget,
   type OfflineBotSource,
 } from './offline-import'
+import { normalizeMigrationPath } from './paths'
 import { sanitizeMigrationPlanSecrets, scanMigrationTextForSecrets } from './secret-scan'
 
 /** How long a chosen package may wait in a dialog before it has to be chosen again. */
@@ -83,6 +86,44 @@ export interface MigrationServiceAgentInfo {
   configDir: string | null
 }
 
+/**
+ * Coalesces bursts of `projects.changed` notifications (such as bulk migration imports) into a
+ * single final callback carrying the latest snapshot once the outermost batch finishes.
+ */
+export interface ProjectChangeBatcher {
+  wrap<Args extends unknown[]>(listener: (...args: Args) => void): (...args: Args) => void
+  run<T>(fn: () => Promise<T>): Promise<T>
+}
+
+export function createProjectChangeBatcher(): ProjectChangeBatcher {
+  let depth = 0
+  let pending: (() => void) | null = null
+  return {
+    wrap(listener) {
+      return (...args) => {
+        if (depth > 0) {
+          pending = () => listener(...args)
+          return
+        }
+        listener(...args)
+      }
+    },
+    async run(fn) {
+      depth += 1
+      try {
+        return await fn()
+      } finally {
+        depth -= 1
+        if (depth === 0 && pending !== null) {
+          const flush = pending
+          pending = null
+          flush()
+        }
+      }
+    },
+  }
+}
+
 export interface MigrationServiceDeps {
   platform: Platform
   homeDir: string
@@ -91,6 +132,8 @@ export interface MigrationServiceDeps {
   listProjects: () => Project[]
   addProject: (folderPath: string) => Promise<Project>
   updateProjectScripts: (projectPath: string, scripts: ProjectScript[]) => Promise<Project>
+  /** Batches `projects.changed` broadcasts across a bulk apply into one final notification. */
+  batchProjectChanges?: <T>(fn: () => Promise<T>) => Promise<T>
   listAgents: () => MigrationServiceAgentInfo[]
   defaultAgentId: () => AgentId | null
   findImportedSession: (lookup: {
@@ -115,9 +158,12 @@ export interface MigrationServiceDeps {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    /** When a new entry counts as written; entries are listed by it, the latest first. */
+    at?: number,
   ) => Promise<unknown>
   createRoutine: (draft: RoutineDraft) => Promise<RoutineView>
   onProgress?: (event: MigrationProgressEvent) => void
+  dirExists?: (folderPath: string) => Promise<boolean>
   now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
@@ -183,6 +229,46 @@ function buildRoleWithSkills(bot: MigratedBot): string {
   return base ? `${base}\n\n${section}\n` : `${section}\n`
 }
 
+// Prefer a line break in the second half of a part. At a hard split leave spaces with
+// the following word, since saving a Markdown entry trims the end of its body.
+function memoryParts(body: string): string[] {
+  const chars = Array.from(body)
+  const parts: string[] = []
+  let start = 0
+  while (start < chars.length) {
+    const limit = Math.min(start + MEMORY_BODY_CHARS, chars.length)
+    let end = limit
+    if (limit < chars.length) {
+      for (let i = limit; i >= start + MEMORY_BODY_CHARS / 2; i--) {
+        if (chars[i] === '\n') {
+          end = i
+          break
+        }
+      }
+      if (end === limit && chars[end] !== '\n') {
+        while (end > start && /\s/u.test(chars[end - 1]!)) end--
+        if (end === start) end = limit
+      }
+    }
+    const part = chars.slice(start, end).join('')
+    if (part.trim()) parts.push(part)
+    start = end
+    while (chars[start] === '\n') start++
+  }
+  return parts
+}
+
+/** Headings and the instruction line of an Orca `MEMORY.md` say nothing about what a file holds. */
+const NOT_A_DESCRIPTION = /^(#|One line per fact, newest first\.)/
+
+/** The first line that says something about what a file or a part of it holds. */
+function firstFact(text: string): string | undefined {
+  return text
+    .split(/\r?\n/)
+    .map(oneLine)
+    .find((line) => line && !NOT_A_DESCRIPTION.test(line))
+}
+
 function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   const base = path.basename(filename, path.extname(filename)) || 'Memory'
   if (hasEntryHeader(content)) {
@@ -190,21 +276,57 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
     return {
       title: cut(title, MEMORY_TITLE_CHARS),
       description: cut(description, MEMORY_DESCRIPTION_CHARS),
-      body: cut(body, MEMORY_BODY_CHARS),
+      body,
     }
   }
   const headingMatch = /^#\s+(.+)$/m.exec(content)
-  const title = (headingMatch?.[1]?.trim() || base).slice(0, 120)
-  const firstLine =
-    content
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0 && !line.startsWith('#')) ?? `Imported from ${filename}`
+  const title = oneLine(headingMatch?.[1] ?? '') || oneLine(base) || 'Memory'
+  const firstLine = firstFact(content) ?? `Imported from ${filename}`
   return {
     title,
-    description: firstLine.slice(0, 200),
-    body: content.trim().slice(0, 8_000),
+    description: cut(oneLine(firstLine), MEMORY_DESCRIPTION_CHARS),
+    body: normalizeBody(content),
   }
+}
+
+/** Titles for one Bot's entries: a name, cut to fit, and numbered until no other entry has it. */
+function titleGiver(): (name: string, numbered: boolean) => string {
+  const taken = new Set<string>()
+  // Where the numbering of a name goes on, so that many parts do not each count from 1.
+  const last = new Map<string, number>()
+  return (name, numbered) => {
+    const key = `${numbered} ${name.toLowerCase()}`
+    for (let n = last.get(key) ?? 1; ; n++) {
+      const suffix = numbered || n > 1 ? ` (${n})` : ''
+      const title = `${cut(name, MEMORY_TITLE_CHARS - suffix.length)}${suffix}`
+      if (taken.has(title.toLowerCase())) continue
+      taken.add(title.toLowerCase())
+      last.set(key, n)
+      return title
+    }
+  }
+}
+
+/** The entries a Bot's memory file becomes: one, or its parts in order when too long for one. */
+function memoryDraftsFromFile(
+  file: MigratedBotMemory,
+  freeTitle: ReturnType<typeof titleGiver>,
+): MemoryDraft[] {
+  const whole = memoryDraftFromFile(file.filename, file.content)
+  // Cut once here, so that numbering works on a short text however long the heading is.
+  const name = cut(whole.title, MEMORY_TITLE_CHARS)
+  const parts = memoryParts(whole.body)
+  if (parts.length <= 1) {
+    return [{ ...whole, title: freeTitle(name, false), body: parts[0] ?? whole.body }]
+  }
+  const keepDescription = hasEntryHeader(file.content)
+  return parts.map((body, index) => {
+    const description =
+      index === 0 || keepDescription
+        ? whole.description
+        : cut(oneLine(firstFact(body) ?? name), MEMORY_DESCRIPTION_CHARS)
+    return { title: freeTitle(name, true), description, body }
+  })
 }
 
 /** Whether a Bot has `space/` files that only the package it was read from can give back. */
@@ -362,8 +484,11 @@ export class MigrationService {
       const source = inspected.botSource
       const plan = withoutUnreadWorkspaces(inspected.plan, source)
       const summary = await this.buildSummary(plan)
+      summary.botMemoriesCount -= source?.continuations?.size ?? 0
       const offlineHandle =
-        source && plan.bots.some(needsOfflinePackage) ? this.rememberOfflineSource(source) : null
+        source && plan.bots.some((bot) => needsOfflinePackage(bot) || bot.memories.length > 0)
+          ? this.rememberOfflineSource(source)
+          : null
       this.deps.onProgress?.({
         scanId: params.scanId,
         source: 'offline',
@@ -536,7 +661,7 @@ export class MigrationService {
   > {
     const { platform } = this.deps
     const keyOf = async (folder: string): Promise<string> =>
-      pathKey(await canonicalPath(normalizeLocalPath(folder, platform)), platform)
+      pathKey(await canonicalPath(normalizeMigrationPath(folder, platform)), platform)
     const existing = new Set<string>()
     for (const project of this.deps.listProjects()) existing.add(await keyOf(project.path))
     const seen = new Set<string>()
@@ -551,22 +676,26 @@ export class MigrationService {
   /** Computes deduplicated review summary counts against current Kettu projects and sessions. */
   async buildSummary(plan: MigrationPlanV1): Promise<MigrationPreviewSummary> {
     const standingOf = await this.projectStandings()
+    const checkDir = this.deps.dirExists ?? dirExists
     const projectNames: string[] = []
     let projectsAlreadyAdded = 0
     let projectsRepeated = 0
     const worktreeSet = new Set<string>()
     for (const project of plan.projects) {
-      const standing = await standingOf(project.path)
+      const projectPath = normalizeMigrationPath(project.path, this.deps.platform)
+      const standing = await standingOf(projectPath)
       if (standing === 'repeated') projectsRepeated += 1
       else projectNames.push(project.name)
       if (standing === 'existing') projectsAlreadyAdded += 1
       for (const wt of project.worktreePaths) {
-        worktreeSet.add(pathKey(wt, this.deps.platform))
+        worktreeSet.add(pathKey(normalizeMigrationPath(wt, this.deps.platform), this.deps.platform))
       }
     }
     for (const session of plan.sessions) {
       if (session.externalWorktree) {
-        worktreeSet.add(pathKey(session.cwd, this.deps.platform))
+        worktreeSet.add(
+          pathKey(normalizeMigrationPath(session.cwd, this.deps.platform), this.deps.platform),
+        )
       }
     }
 
@@ -580,7 +709,8 @@ export class MigrationService {
         sessionsAlreadyImported += 1
         continue
       }
-      const effectiveTier = importTierOf(session, target, await dirExists(session.cwd))
+      const sessionCwd = normalizeMigrationPath(session.cwd, this.deps.platform)
+      const effectiveTier = importTierOf(session, target, await checkDir(sessionCwd))
       if (effectiveTier === 'replica') sessionsReplicaCount += 1
       else sessionsNativeCount += 1
     }
@@ -635,7 +765,11 @@ export class MigrationService {
       ? new Set(options.botOverrides.map((entry) => entry.botId))
       : null
     const waiting = options.importBots
-      ? plan.bots.filter((bot) => needsOfflinePackage(bot) && (chosenIds?.has(bot.id) ?? true))
+      ? plan.bots.filter(
+          (bot) =>
+            (needsOfflinePackage(bot) || (params.offlineHandle && bot.memories.length > 0)) &&
+            (chosenIds?.has(bot.id) ?? true),
+        )
       : []
     if (waiting.length === 0) return this.applyPlan(plan, options, null)
     const source = this.takeOfflineSource(params.offlineHandle)
@@ -644,6 +778,20 @@ export class MigrationService {
     }
     let restored = false
     try {
+      // Rejoin only boundaries recorded by this preview. Parse the header and split the
+      // body once per original file, so numbering and descriptions span all its parts.
+      if (source.continuations?.size) {
+        for (const bot of waiting) {
+          const files: MigratedBotMemory[] = []
+          for (const [index, item] of bot.memories.entries()) {
+            const previous = files.at(-1)
+            if (previous?.filename === item.filename && source.continuations.has(index)) {
+              previous.content += item.content
+            } else files.push({ ...item })
+          }
+          bot.memories = files
+        }
+      }
       return await this.applyPlan(plan, options, {
         path: source.path,
         onRestored: () => {
@@ -657,6 +805,17 @@ export class MigrationService {
   }
 
   private async applyPlan(
+    plan: MigrationPlanV1,
+    options: MigrationApplyOptions,
+    offlinePackage: { path: string; onRestored: () => void } | null,
+  ): Promise<MigrationApplyResult> {
+    const run = async (): Promise<MigrationApplyResult> => {
+      return this.applyPlanInner(plan, options, offlinePackage)
+    }
+    return this.deps.batchProjectChanges ? this.deps.batchProjectChanges(run) : run()
+  }
+
+  private async applyPlanInner(
     plan: MigrationPlanV1,
     options: MigrationApplyOptions,
     offlinePackage: { path: string; onRestored: () => void } | null,
@@ -684,28 +843,30 @@ export class MigrationService {
     }
 
     // 1. Projects (deduplicated by real path, against Kettu's own and within the plan)
+    const checkDir = this.deps.dirExists ?? dirExists
     if (options.importProjects) {
       const standingOf = await this.projectStandings()
       for (const project of plan.projects) {
-        const standing = await standingOf(project.path)
+        const projectPath = normalizeMigrationPath(project.path, this.deps.platform)
+        const standing = await standingOf(projectPath)
         if (standing !== 'new') {
           if (standing === 'existing') projectsSkipped += 1
           else projectsRepeated += 1
           continue
         }
-        if (!(await dirExists(project.path))) {
+        if (!(await checkDir(projectPath))) {
           warnings.push({
             source: project.source,
             code: 'project_dir_missing',
             label: project.name,
-            message: t('migration.folderMissing', { path: project.path }),
-            path: project.path,
+            message: t('migration.folderMissing', { path: projectPath }),
+            path: projectPath,
           })
           projectsFailed += 1
           continue
         }
         try {
-          await this.deps.addProject(project.path)
+          await this.deps.addProject(projectPath)
           projectsAdded += 1
         } catch (error) {
           projectsFailed += 1
@@ -714,7 +875,7 @@ export class MigrationService {
             code: 'project_add_failed',
             label: project.name,
             message: errorText(error),
-            path: project.path,
+            path: projectPath,
           })
         }
       }
@@ -762,8 +923,10 @@ export class MigrationService {
         const createdMs = session.createdAt ? Date.parse(session.createdAt) : NaN
         const updatedMs = session.updatedAt ? Date.parse(session.updatedAt) : NaN
 
-        const cwdExists = await dirExists(session.cwd)
-        const rootExists = await dirExists(session.projectRoot)
+        const sessionCwd = normalizeMigrationPath(session.cwd, this.deps.platform)
+        const sessionProjectRoot = normalizeMigrationPath(session.projectRoot, this.deps.platform)
+        const cwdExists = await checkDir(sessionCwd)
+        const rootExists = await checkDir(sessionProjectRoot)
         // Its history is worth keeping also when its project was deleted or moved: it goes into
         // the repository around the folder, or else into No project.
         const noProject = !cwdExists && !rootExists
@@ -803,8 +966,8 @@ export class MigrationService {
           ...(noProject
             ? { projectPath: null }
             : {
-                projectPath: rootExists ? session.projectRoot : session.cwd,
-                overrideCwd: cwdExists ? session.cwd : session.projectRoot,
+                projectPath: rootExists ? sessionProjectRoot : sessionCwd,
+                overrideCwd: cwdExists ? sessionCwd : sessionProjectRoot,
               }),
           ...(target.sourceHarness ? { sourceHarnessId: target.sourceHarness } : {}),
           ...(target.configDir !== null ? { configDir: target.configDir } : {}),
@@ -950,8 +1113,9 @@ export class MigrationService {
             })
             botsCreated += 1
             createdBotIds.push(created.id)
+            // Even a memory-only package must not be applied twice from the same preview.
+            offlinePackage?.onRestored()
             if (workspace) {
-              offlinePackage?.onRestored()
               const seen = new Set(
                 skippedItems.map((item) =>
                   item.path && item.label.includes('/space/')
@@ -984,7 +1148,10 @@ export class MigrationService {
               }
             }
 
-            // Import clean Bot memories (defense-in-depth secret scan per entry).
+            // Import clean Bot memories (defense-in-depth secret scan per whole file). All entries
+            // are prepared first, so that a full memory can say what it leaves out.
+            const freeTitle = titleGiver()
+            const entries: { filename: string; draft: MemoryDraft }[] = []
             for (const mem of bot.memories) {
               const secret = scanMigrationTextForSecrets(mem.content)
               if (secret) {
@@ -998,21 +1165,35 @@ export class MigrationService {
                 continue
               }
               if (!mem.content.trim()) continue
+              for (const draft of memoryDraftsFromFile(mem, freeTitle)) {
+                entries.push({ filename: mem.filename, draft })
+              }
+            }
+            // Written in order, so that a full memory keeps the first ones, and each dated before
+            // the last, so that they are listed in that order.
+            const writtenAt = this.now()
+            for (const [index, { filename, draft }] of entries.entries()) {
               try {
                 await this.deps.saveBotMemory(
                   { layer: 'bot', botId: created.id },
                   null,
-                  memoryDraftFromFile(mem.filename, mem.content),
+                  draft,
                   { agentId: botAgentId, sessionId: null },
+                  writtenAt - index,
                 )
                 botMemoriesImported += 1
               } catch (memError) {
+                const full = memError instanceof MemoryError && memError.code === 'full'
+                const left = { count: entries.length - index, title: draft.title }
                 warnings.push({
                   source: bot.source,
-                  code: 'bot_memory_skipped',
-                  label: `${bot.name}/${mem.filename}`,
-                  message: errorText(memError),
+                  code: full ? 'bot_memory_full' : 'bot_memory_skipped',
+                  label: `${bot.name}/${filename}`,
+                  message: full
+                    ? t('migration.memoryFull', left)
+                    : `${draft.title}: ${errorText(memError)}`,
                 })
+                if (full) break
               }
             }
 
@@ -1075,8 +1256,9 @@ export class MigrationService {
         projectsByKey.set(pathKey(await canonicalPath(existing.path), this.deps.platform), existing)
       }
       for (const script of plan.repoInitScripts) {
-        const rawKey = pathKey(script.projectPath, this.deps.platform)
-        const realKey = pathKey(await canonicalPath(script.projectPath), this.deps.platform)
+        const scriptProjectPath = normalizeMigrationPath(script.projectPath, this.deps.platform)
+        const rawKey = pathKey(scriptProjectPath, this.deps.platform)
+        const realKey = pathKey(await canonicalPath(scriptProjectPath), this.deps.platform)
         const project = projectsByKey.get(rawKey) ?? projectsByKey.get(realKey)
         if (!project) {
           warnings.push({

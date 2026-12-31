@@ -132,6 +132,7 @@ internal class PathTrial(
     urgent: Boolean,
     val picked: Boolean,
     val allowPaddedPings: Boolean,
+    private val withdrawn: (HostReach) -> Boolean,
 ) {
     var skipped = urgent
         private set
@@ -147,6 +148,7 @@ internal class PathTrial(
     val finished = CompletableDeferred<Unit>()
     private val relays = mutableMapOf<Transport, HostReach.Relay>()
     private val discarded = mutableSetOf<String>()
+    private val withdrawnPaths = mutableSetOf<String>()
     private val dialing = mutableSetOf<String>()
 
     fun willDial(endpoints: List<RelayEndpoint>) {
@@ -170,7 +172,20 @@ internal class PathTrial(
         return true
     }
 
-    fun accepts(reach: HostReach): Boolean = reach.pathKey !in discarded
+    /** Detach just the disallowed probes. Their caller closes the sockets outside the channel lock. */
+    fun withdrawRelays(): List<Transport> {
+        val removed = relays.filterValues { withdrawn(it) }
+        for ((transport, reach) in removed) {
+            withdrawnPaths.add(reach.pathKey)
+            discard(transport)
+        }
+        return removed.keys.toList()
+    }
+
+    // A drain also discards the trial but does not revoke permission to use the relay.
+    fun wasWithdrawn(reach: HostReach): Boolean = reach.pathKey in withdrawnPaths || withdrawn(reach)
+
+    fun accepts(reach: HostReach): Boolean = reach.pathKey !in discarded && !withdrawn(reach)
 
     /** The session must leave. Keep the handshakes ready to use, including any already timed. */
     fun skip(drain: Boolean = false) {

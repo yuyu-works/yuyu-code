@@ -25,6 +25,7 @@ import {
 } from '@renderer/stores/teams'
 import {
   goBack,
+  openNewSession,
   openTeamDevices,
   openTeamProject,
   openTeamResources,
@@ -32,6 +33,7 @@ import {
 } from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { OwnDeviceGate } from './own-device-card'
+import { useTeamDraft } from './use-team-draft'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice, TeamWebNotice } from './team-notices'
 import { RolledBackNotice } from './team-restore'
@@ -71,13 +73,23 @@ export interface TeamProjectPageProps {
 }
 
 export default function TeamProjectPage({ teamId, projectId }: TeamProjectPageProps) {
-  const { t } = useTeamWorkspaceText()
   const loaded = useTeamsStore((s) => s.loaded)
   const detail = useTeamDetail(teamId)
+  const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
-  const [projName, setProjName] = useState('')
-  const [projDesc, setProjDesc] = useState('')
+  const draft = useTeamDraft(
+    projectId === null && !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
+      ? {
+          form: 'project',
+          instanceId: detail.summary.instanceId,
+          myAccountId: detail.summary.myAccountId,
+          teamId,
+        }
+      : null,
+  )
+  const { name: projName, description: projDesc = '' } = draft.values
+  const [editingInfo, setEditingInfo] = useState(false)
   const [enableRecovery, setEnableRecovery] = useState(true)
   const [prepared, setPrepared] = useState<PreparedRecoveryCode | null>(null)
   const [answers, setAnswers] = useState<Record<number, string>>({})
@@ -100,18 +112,21 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   const [error, setError] = useState<string | null>(null)
 
   const leave = useCallback(() => {
-    if (prepared?.draftToken) void window.kettu?.teams?.cancelRecoveryDraft(prepared.draftToken)
-    if (rotatePrepared?.draftToken) {
+    if (busy !== 'create-project' && prepared?.draftToken)
+      void window.kettu?.teams?.cancelRecoveryDraft(prepared.draftToken)
+    if (busy !== 'rot-commit' && rotatePrepared?.draftToken) {
       void window.kettu?.teams?.cancelRecoveryDraft(rotatePrepared.draftToken)
     }
     if (useViewStore.getState().history.back.length > 0) {
       goBack(canShow)
+    } else {
+      openNewSession(null, null)
     }
-  }, [prepared, rotatePrepared])
+  }, [busy, prepared, rotatePrepared])
 
   useEffect(() => {
-    if (projectId === null) nameRef.current?.focus()
-  }, [projectId])
+    if (projectId === null || editingInfo) nameRef.current?.focus()
+  }, [projectId, editingInfo])
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -160,6 +175,32 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       </TeamPageLayout>
     )
   }
+
+  const projectFields = (
+    <>
+      <TeamLine title={t('teamWorkspace.project.nameLabel')}>
+        <SetInput
+          ref={nameRef}
+          type="text"
+          aria-label={t('teamWorkspace.project.nameLabel')}
+          placeholder={t('teamWorkspace.project.namePlaceholder')}
+          value={projName}
+          disabled={busy === 'update-project' || busy === 'create-project'}
+          onChange={(e) => draft.change({ name: e.target.value })}
+        />
+      </TeamLine>
+      <TeamLine title={t('teamWorkspace.project.descLabel')}>
+        <SetInput
+          type="text"
+          aria-label={t('teamWorkspace.project.descLabel')}
+          placeholder={t('teamWorkspace.project.descPlaceholder')}
+          value={projDesc}
+          disabled={busy === 'update-project' || busy === 'create-project'}
+          onChange={(e) => draft.change({ description: e.target.value })}
+        />
+      </TeamLine>
+    </>
+  )
 
   // --- Mode 1: Create new project ---
   if (projectId === null) {
@@ -224,11 +265,13 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       try {
         const res = await api.prepareRecoveryCode(4)
         if (!res.ok || !res.data) {
-          setError(formatTeamError(t, res.ok ? 'service' : res.code))
+          setError(formatTeamError(t, res.ok ? 'service' : res))
           return
         }
         setPrepared(res.data)
         setAnswers({})
+      } catch {
+        setError(formatTeamError(t, 'service'))
       } finally {
         setBusy(null)
       }
@@ -237,6 +280,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     const handleCreateProject = async () => {
       const api = window.kettu?.teams
       if (!api || !canSubmitCreate) return
+      const page = useViewStore.getState().main
       setBusy('create-project')
       setError(null)
       try {
@@ -253,11 +297,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             : {}),
         })
         if (!res.ok || !res.data) {
-          setError(formatTeamError(t, res.ok ? 'service' : res.code))
+          setError(formatTeamError(t, res.ok ? 'service' : res))
           return
         }
+        draft.discard()
         await syncSingleTeam(detail.summary.instanceId, teamId)
-        openTeamProject(teamId, res.data.projectId)
+        if (page === useViewStore.getState().main) openTeamProject(teamId, res.data.projectId)
+      } catch {
+        setError(formatTeamError(t, 'service'))
       } finally {
         setBusy(null)
       }
@@ -287,7 +334,15 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                     : t('teamWorkspace.create.nextCode')}
             </span>
             <span className="yy-team-dock-actions">
-              <Button size="md" variant="secondary" onClick={leave}>
+              <Button
+                size="md"
+                variant="secondary"
+                disabled={busy !== null}
+                onClick={() => {
+                  draft.discard()
+                  leave()
+                }}
+              >
                 {t('teamWorkspace.common.cancel')}
               </Button>
               <Button
@@ -306,31 +361,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         }
       >
         <TeamCard>
-          <TeamLine title={t('teamWorkspace.project.nameLabel')}>
-            <SetInput
-              ref={nameRef}
-              type="text"
-              aria-label={t('teamWorkspace.project.nameLabel')}
-              placeholder={t('teamWorkspace.project.namePlaceholder')}
-              value={projName}
-              onChange={(e) => setProjName(e.target.value)}
-            />
-          </TeamLine>
-          <TeamLine title={t('teamWorkspace.project.descLabel')}>
-            <SetInput
-              type="text"
-              aria-label={t('teamWorkspace.project.descLabel')}
-              placeholder={t('teamWorkspace.project.descPlaceholder')}
-              value={projDesc}
-              onChange={(e) => setProjDesc(e.target.value)}
-            />
-          </TeamLine>
+          {projectFields}
           <TeamLine
             title={t('teamWorkspace.project.asideRecoveryTitle')}
             note={t('teamWorkspace.project.enableRecoveryHint')}
           >
             <Switch
               aria-label={t('teamWorkspace.project.asideRecoveryTitle')}
+              disabled={busy !== null}
               checked={enableRecovery}
               onCheckedChange={(checked) => {
                 setEnableRecovery(checked)
@@ -409,6 +447,15 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   // Only project leads have write access to a project.
   const canManageProjectDesktop =
     !isWebShrinkOnly && detail.summary.myDeviceStatus === 'approved' && isLead
+  const updateMetadata = canManageProjectDesktop
+    ? window.kettu?.teams?.updateProjectMetadata
+    : undefined
+  const infoReadOnly =
+    readOnly ||
+    project.writesPaused ||
+    detail.summary.rekeyPending ||
+    detail.summary.restoreReplayMode ||
+    detail.summary.deviceNotAllowed
   const canShrinkProjectMember = isLead
   // With nobody left, only the project's own code opens it again, and only the owner may use it.
   const canRecover =
@@ -429,6 +476,34 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         ? r.activeProjectIds.includes(project.projectId)
         : (r.projectId === project.projectId || r.scope === 'team') && r.active),
   )
+
+  const handleUpdateProject = async () => {
+    const name = projName.trim()
+    const description = projDesc.trim()
+    if (!updateMetadata || infoReadOnly || busy || !name) return
+    const encoder = new TextEncoder()
+    if (encoder.encode(name).length > 128 || encoder.encode(description).length > 2048) {
+      setError(formatTeamError(t, 'validation'))
+      return
+    }
+    setBusy('update-project')
+    setError(null)
+    try {
+      // After a restore, the lead may need to publish the same text again.
+      const res = await updateMetadata({
+        teamId,
+        projectId: project.projectId,
+        name,
+        ...(description ? { description } : {}),
+      })
+      if (res.ok) setEditingInfo(false)
+      else setError(formatTeamError(t, res))
+    } catch {
+      setError(formatTeamError(t, 'service'))
+    } finally {
+      setBusy(null)
+    }
+  }
 
   const handleRegisterRepo = async () => {
     const api = window.kettu?.teams
@@ -453,13 +528,15 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         ...(repoDefaultBranch.trim() ? { defaultBranch: repoDefaultBranch.trim() } : {}),
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
         return
       }
       setRepoOpen(false)
       setRepoUrl('')
       setRepoDisplayName('')
       setRepoDefaultBranch('')
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -475,10 +552,12 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       if (!folder) return
       const res = await api.inspectLocalRepoFolder(teamId, project.projectId, folder)
       if (!res.ok || !res.data) {
-        setError(formatTeamError(t, res.ok ? 'service' : res.code))
+        setError(formatTeamError(t, res.ok ? 'service' : res))
         return
       }
       setInspectedBinding(res.data)
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -492,10 +571,12 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     try {
       const res = await api.bindLocalRepoFolder(teamId, project.projectId, folderPath)
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
         return
       }
       setInspectedBinding(null)
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -507,8 +588,11 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setBusy('unbind-folder')
     setError(null)
     try {
-      await api.unbindLocalRepoFolder(teamId, project.projectId)
-      setInspectedBinding(null)
+      const res = await api.unbindLocalRepoFolder(teamId, project.projectId)
+      if (!res.ok) setError(formatTeamError(t, res))
+      else setInspectedBinding(null)
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -526,8 +610,10 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         accountId,
         role,
       })
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
       else setAddAccountId('')
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -540,7 +626,9 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setError(null)
     try {
       const res = await api.removeProjectMember(teamId, project.projectId, accountId)
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -553,7 +641,9 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setError(null)
     try {
       const res = await api.resyncScope(teamId, project.projectId)
-      if (!res.ok) setError(formatResyncError(t, res.code))
+      if (!res.ok) setError(formatResyncError(t, res))
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -566,40 +656,43 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setError(null)
     try {
       const res = await api.acceptRolledBack(teamId, wentBack)
-      if (!res.ok) setError(formatResyncError(t, res.code))
+      if (!res.ok) setError(formatResyncError(t, res))
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
   }
 
+  const rotationBlocked = !canManageProjectDesktop || readOnly || busy !== null
   const handleRotateProjectRecovery = async () => {
     const api = window.kettu?.teams
-    if (!api) return
-    if (!rotatePrepared) {
-      setBusy('rot-prep')
-      const res = await api.prepareRecoveryCode(4)
-      setBusy(null)
-      if (res.ok && res.data) {
+    // Enter in the verification fields must obey the same gate as the Save button.
+    if (!api || rotationBlocked) return
+    if (rotatePrepared && !recoveryAnswersMatch(rotatePrepared, rotateAnswers)) return
+    setError(null)
+    setBusy(rotatePrepared ? 'rot-commit' : 'rot-prep')
+    try {
+      if (!rotatePrepared) {
+        const res = await api.prepareRecoveryCode(4)
+        if (!res.ok || !res.data) return setError(formatTeamError(t, res.ok ? 'service' : res))
         setRotatePrepared(res.data)
         setRotateAnswers({})
-      } else {
-        setError(formatTeamError(t, res.ok ? 'service' : res.code))
+        return
       }
-      return
-    }
-    if (!recoveryAnswersMatch(rotatePrepared, rotateAnswers)) return
-    setBusy('rot-commit')
-    const res = await api.rotateProjectRecoveryCode({
-      teamId,
-      projectId: project.projectId,
-      recoveryDraftToken: rotatePrepared.draftToken,
-      confirmedGroups: buildConfirmedGroups(rotatePrepared, rotateAnswers),
-    })
-    setBusy(null)
-    if (!res.ok) setError(formatTeamError(t, res.code))
-    else {
+      const res = await api.rotateProjectRecoveryCode({
+        teamId,
+        projectId: project.projectId,
+        recoveryDraftToken: rotatePrepared.draftToken,
+        confirmedGroups: buildConfirmedGroups(rotatePrepared, rotateAnswers),
+      })
+      if (!res.ok) return setError(formatTeamError(t, res))
       setRotatePrepared(null)
       setRotateAnswers({})
+    } catch {
+      setError(formatTeamError(t, 'service'))
+    } finally {
+      setBusy(null)
     }
   }
 
@@ -677,7 +770,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <Button
               size="sm"
               variant="secondary"
-              disabled={readOnly || busy === 'rot-prep' || rotatePrepared !== null}
+              disabled={rotationBlocked || rotatePrepared !== null}
               onClick={() => void handleRotateProjectRecovery()}
             >
               {t('teamWorkspace.project.rotateProjectRecovery')}
@@ -693,6 +786,23 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       glyph={GitBranchIcon}
       title={project.name ?? project.code}
       state={project.description ? <span>{project.description}</span> : undefined}
+      actions={
+        updateMetadata &&
+        !editingInfo && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={infoReadOnly || busy !== null}
+            onClick={() => {
+              draft.change({ name: project.name ?? '', description: project.description ?? '' })
+              setError(null)
+              setEditingInfo(true)
+            }}
+          >
+            {t('teamWorkspace.restore.projectInfo')}
+          </Button>
+        )
+      }
       aside={isWebShrinkOnly ? undefined : aside}
       wide
       notice={
@@ -750,8 +860,39 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         </div>
       )}
 
+      {updateMetadata && editingInfo && (
+        <TeamCard className="mb-4">
+          {projectFields}
+          <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy !== null}
+              onClick={() => {
+                setEditingInfo(false)
+                setError(null)
+              }}
+            >
+              {t('teamWorkspace.common.cancel')}
+            </Button>
+            <Button
+              size="sm"
+              disabled={infoReadOnly || busy !== null || !projName.trim()}
+              onClick={() => void handleUpdateProject()}
+            >
+              {t('teamWorkspace.common.save')}
+            </Button>
+          </div>
+        </TeamCard>
+      )}
+
       {rotatePrepared && (
         <TeamCard className="mb-4">
+          {project.missingPreJoinKeys && (
+            <p className="px-4 py-2 text-small text-warning">
+              {t('teamWorkspace.errors.recoveryBeforeJoining')}
+            </p>
+          )}
           <RecoveryCodeConfirmPanel
             inCard
             prepared={rotatePrepared}
@@ -763,6 +904,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <Button
               size="sm"
               variant="secondary"
+              disabled={busy !== null}
               onClick={() => {
                 void window.kettu?.teams?.cancelRecoveryDraft(rotatePrepared.draftToken)
                 setRotatePrepared(null)
@@ -772,11 +914,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             </Button>
             <Button
               size="sm"
-              disabled={
-                readOnly ||
-                !recoveryAnswersMatch(rotatePrepared, rotateAnswers) ||
-                busy === 'rot-commit'
-              }
+              disabled={rotationBlocked || !recoveryAnswersMatch(rotatePrepared, rotateAnswers)}
               onClick={() => void handleRotateProjectRecovery()}
             >
               {t('teamWorkspace.common.save')}
@@ -862,7 +1000,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                       )}
                       <Button
                         size="sm"
-                        disabled={readOnly || !repoUrl.trim() || busy === 'register-repo'}
+                        disabled={readOnly || !repoUrl.trim() || busy !== null}
                         onClick={() => void handleRegisterRepo()}
                       >
                         {t('teamWorkspace.project.repoRegisterBtn')}
@@ -924,7 +1062,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={!primaryRepo || busy === 'inspect-folder'}
+                      disabled={!primaryRepo || busy !== null}
                       icon={<TeamIcon icon={FolderAddIcon} size={14} />}
                       onClick={() => void handleChooseAndInspect()}
                     >
@@ -935,7 +1073,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                         inspectedBinding.status === 'needs-sync') && (
                         <Button
                           size="sm"
-                          disabled={busy === 'bind-folder'}
+                          disabled={busy !== null}
                           onClick={() => void handleBindFolder(inspectedBinding.localPath)}
                         >
                           {t('teamWorkspace.project.bindConfirm')}
@@ -945,7 +1083,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={busy === 'unbind-folder'}
+                        disabled={busy !== null}
                         onClick={() => void handleUnbindFolder()}
                       >
                         {t('teamWorkspace.project.bindUnbind')}
@@ -1049,7 +1187,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={readOnly || busy === `pm-role:${pm.accountId}`}
+                      disabled={readOnly || busy !== null}
                       onClick={() =>
                         void handleSetMemberRole(
                           pm.accountId,
@@ -1066,7 +1204,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={readOnly || busy === `pm-rem:${pm.accountId}`}
+                      disabled={readOnly || busy !== null}
                       onClick={() =>
                         confirm({
                           title: t('teamWorkspace.project.removeMemberTitle', { name: labelName }),

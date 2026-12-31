@@ -9,6 +9,7 @@ enum HomeSize {
   /// A project's or a computer's mark, 24 wide.
   static let mark: CGFloat = 24
   static let session: CGFloat = 50
+  static let work: CGFloat = 77
 }
 
 /// The one mark at a row's end.
@@ -17,30 +18,103 @@ enum HomeRowEnd: Equatable {
   case waits
   case runs(live: Bool, step: String?)
   case counts(waiting: Bool, running: Int, live: Bool)
+  case limitWait(String, spoken: String)
+  case limitStopped
   case failed(Bool)
+  case done
   case unread
   case time(String)
   case pull(PullRequestRef, unread: Bool)
 
-  static func of(_ node: HomeNode, run: RunLine?) -> HomeRowEnd {
-    if node.needsYou { return .waits }
+  @MainActor
+  static func of(_ node: HomeNode, run: RunLine?, rolledUp: Bool = true) -> HomeRowEnd {
+    let waits = rolledUp ? node.needsYou : (node.ownWaits || node.askingSubagent != nil)
+    if waits { return .waits }
     if let task = node.task, task.status == .running {
       if task.error { return .failed(false) }
       let step = task.at.map { _ in "\(task.workflowStepAt)/\(task.steps.count)" }
       if node.overviewRunning == true { return .runs(live: node.host.state.isConnected, step: step) }
       return .time(step ?? "")
     }
-    if HomeGroup(node) == .running {
+    let runs = rolledUp ? (HomeGroup(node) == .running) : (node.ownRuns || node.allSubagents.contains(where: \.working))
+    if runs {
       return .runs(live: node.host.state.isConnected, step: run?.plan.map { "\($0.number)/\($0.total)" })
+    }
+    if let session = node.session, let limitState = limitEnd(for: session, host: node.host) {
+      return limitState
     }
     switch node.session.flatMap(RowEnding.init) {
     case .limit?: return .failed(true)
     case .failed?: return .failed(false)
     default: break
     }
-    if let pull = node.session?.pr { return .pull(pull, unread: node.unseen) }
-    if node.unseen { return .unread }
+    let unseen = rolledUp ? node.core.hasUnread : node.unseen
+    if let pull = node.session?.pr { return .pull(pull, unread: unseen) }
+    if unseen { return .unread }
     return node.updatedAt > 0 ? .time(RelativeTime.brief(node.host.clock.local(node.updatedAt))) : .none
+  }
+
+  @MainActor
+  static func of(_ child: HomeChild, host: HostModel, run: RunLine?) -> HomeRowEnd {
+    if child.waits { return .waits }
+    if case .step(let step, _) = child.kind, step.state == .needsYou { return .waits }
+    if child.running {
+      return .runs(live: host.state.isConnected, step: run?.plan.map { "\($0.number)/\($0.total)" })
+    }
+    if let session = child.session, let limitState = limitEnd(for: session, host: host) {
+      return limitState
+    }
+    switch child.session.flatMap(RowEnding.init) {
+    case .limit?: return .failed(true)
+    case .failed?: return .failed(false)
+    default: break
+    }
+    if case .step(let step, let session) = child.kind {
+      switch step.state {
+      case .error: return .failed(false)
+      case .done:
+        if session?.attention == .unread { return .unread }
+        return .done
+      default: break
+      }
+    }
+    let unseen = child.session?.attention == .unread
+    if let pull = child.session?.pr { return .pull(pull, unread: unseen) }
+    if unseen { return .unread }
+    return child.updatedAt > 0 ? .time(RelativeTime.brief(host.clock.local(child.updatedAt))) : .none
+  }
+
+  /// Quota-exhausted wait/stop badge for hosts reporting `lastTurn.continuesAt` (number or null).
+  /// Older Yuyu hosts report a schedule without a per-agent policy. Keep their "Limit" label.
+  @MainActor
+  static func limitEnd(for session: SessionSummary, host: HostModel) -> HomeRowEnd? {
+    guard host.supportsQuotaPolicy, !session.working,
+      session.status == .ready || session.status == .closed,
+      let turn = session.lastTurn,
+      turn.isQuotaLimit,
+      let schedule = turn.continueSchedule
+    else { return nil }
+
+    let now = Date.now.timeIntervalSince1970 * 1000
+    switch schedule {
+    case .at(let ms):
+      let localMs = host.clock.local(ms)
+      guard localMs > now else { return nil }
+      let isToday = Calendar.current.isDateInToday(UsageFormat.date(localMs))
+      let display: String =
+        if isToday {
+          String(localized: "Continues \(UsageFormat.clock(localMs))")
+        } else {
+          String(localized: "Continues on \(UsageFormat.resetShort(localMs))")
+        }
+      let fullTime = UsageFormat.reset(localMs)
+      let spoken = String(localized: "Continues at \(fullTime)")
+      return .limitWait(display, spoken: spoken)
+    case .stopped:
+      let resetsAt = turn.limit?.resetsAt ?? turn.retryAt
+      if let resetsAt, host.clock.local(resetsAt) <= now { return nil }
+      return .limitStopped
+    }
   }
 }
 
@@ -68,6 +142,7 @@ struct HomeRowEndView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Running")
+        .accessibilityValue(Text(verbatim: step ?? ""))
       case .counts(let waiting, let running, let live):
         HStack(spacing: 5) {
           if waiting { WaitDot(size: 9, still: true).frame(width: 18).accessibilityLabel("Needs you") }
@@ -77,8 +152,22 @@ struct HomeRowEndView: View {
               .accessibilityLabel(Text("\(running) running"))
           }
         }
+      case .limitWait(let text, let spoken):
+        Text(verbatim: text)
+          .foregroundStyle(Palette.ink2)
+          .accessibilityLabel(Text(verbatim: spoken))
+      case .limitStopped:
+        Text(LocalizedStringResource("atLimit.home.stopped", defaultValue: "Stopped").shown)
+          .fontWeight(.medium)
+          .foregroundStyle(Palette.warning)
       case .failed(let limited):
         Text(limited ? "Limit" : "Failed").fontWeight(.medium).foregroundStyle(Palette.danger)
+      case .done:
+        Image(icon: .check)
+          .font(Typography.icon(13, .semibold))
+          .foregroundStyle(Palette.success)
+          .frame(width: 18)
+          .accessibilityLabel("Done")
       case .unread: unread
       case .time(let text): Text(verbatim: text).foregroundStyle(Palette.ink3)
       case .pull(let pull, let unseen):

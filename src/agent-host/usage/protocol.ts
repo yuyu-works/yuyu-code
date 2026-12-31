@@ -47,6 +47,8 @@ export interface LogRemoval {
   accounts?: readonly AgentId[]
   codexPeers?: readonly AgentId[]
   directories?: ReadonlyMap<AgentId, readonly string[]>
+  home?: string
+  platform?: Platform
 }
 
 export type UsageRequest =
@@ -74,6 +76,7 @@ export type UsageRequest =
   | { id: number; op: 'cancel'; agents?: AgentId[] }
   | { id: number; op: 'removeLogs'; agentId: AgentId; removal?: LogRemoval }
   | { id: number; op: 'clearRecord' }
+  | { id: number; op: 'shrinkMemory' }
   | { id: number; op: 'close' }
 
 export type UsageReply =

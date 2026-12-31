@@ -354,7 +354,12 @@ export interface HostAdminStrings {
   agentAddFailed: string;
   agentBinaryNote: string;
   agentCompactAuto: string;
+  agentCompactOff: string;
   agentCompactAutoLine: string;
+  agentAgyCompactAtLine: string;
+  agentAgyCompactOffLine: string;
+  agentAgyCompactDesc: string;
+  agentCompactOlderHost: string;
   agentCompactRange: string;
   agentCompactTypeTokens: string;
   agentCompactTypePercent: string;
@@ -380,6 +385,16 @@ export interface HostAdminStrings {
   generalIdleCustom: string;
   generalIdleNever: string;
   generalIdleRule: string;
+  generalIdleCompact: string;
+  generalIdleCompactDesc: string;
+  generalIdleCompactSupport: string;
+  generalIdleCompactMinPercent: string;
+  generalIdleCompactMinPercentDesc: string;
+  generalIdleCompactLeadMinutes: string;
+  generalIdleCompactLeadMinutesDesc: string;
+  generalIdleCompactLeadOption: string;
+  generalIdleCompactShortCache: string;
+  generalIdleCompactShortCacheDesc: string;
   generalShellOwn: string;
   generalWorktreeBeside: string;
   generalShellHint: string;
@@ -825,7 +840,12 @@ const EN: HostAdminStrings = {
   agentAddFailed: "Couldn't add the agent.",
   agentBinaryNote: 'Every {harness} agent uses it. To go back to the default, change it on the computer.',
   agentCompactAuto: 'Auto',
+  agentCompactOff: 'Off',
   agentCompactAutoLine: '{harness} decides when to compact.',
+  agentAgyCompactAtLine: 'Auto-compacts at {percent} full',
+  agentAgyCompactOffLine: 'Auto-compact is off.',
+  agentAgyCompactDesc: 'How full the context window gets before Yuyu Code automatically sends /compact after a turn (85% by default); choose Off to disable. This is Yuyu Code’s threshold compaction, separate from agy’s own compaction and the Idle sessions switch.',
+  agentCompactOlderHost: 'This computer needs Yuyu Code {version} or later to change this.',
   agentCompactRange: 'Enter a value from {min} to {max}.',
   agentCompactTypeTokens: 'Such as 272K',
   agentCompactTypePercent: 'Such as 85%',
@@ -850,6 +870,16 @@ const EN: HostAdminStrings = {
   generalIdleCustom: "Computer's own values",
   generalIdleNever: 'Never',
   generalIdleRule: 'After {out} min out of view, or {in} min idle in view',
+  generalIdleCompact: 'Compact context while idle',
+  generalIdleCompactDesc: 'Compacts an idle session once, shortly before its prompt cache expires, once its context reaches the configured threshold. It uses some of your quota, and early details become a summary. The full record stays viewable.',
+  generalIdleCompactSupport: 'Works with Claude Code (long caches such as 1 hour by default; 5-minute caches stay skipped unless enabled below). Other agents do not report how long their cache lasts, so they are not supported. Google Antigravity’s post-turn threshold auto-compaction is configured on its own agent page and is unaffected by this switch.',
+  generalIdleCompactMinPercent: 'Minimum context usage',
+  generalIdleCompactMinPercentDesc: 'Only compact while idle once context usage reaches this share.',
+  generalIdleCompactLeadMinutes: 'Compact before cache expires',
+  generalIdleCompactLeadMinutesDesc: 'How long before a long prompt cache expires to trigger compaction.',
+  generalIdleCompactLeadOption: '{minutes} minutes',
+  generalIdleCompactShortCache: 'Include 5-minute short caches',
+  generalIdleCompactShortCacheDesc: 'Also compact sessions with a 5-minute prompt cache (1 minute before expiry). Off by default so brief pauses are left alone.',
   generalShellOwn: "The computer's own shell",
   generalWorktreeBeside: 'Next to each project',
   generalShellHint: 'The program the terminal starts, such as /bin/zsh.',
@@ -1294,7 +1324,12 @@ const ZH: HostAdminStrings = {
   agentAddFailed: '没能添加智能体。',
   agentBinaryNote: '{harness} 的所有智能体都用它。要恢复默认，请在电脑上改。',
   agentCompactAuto: '自动',
+  agentCompactOff: '关闭',
   agentCompactAutoLine: '由 {harness} 决定什么时候压缩。',
+  agentAgyCompactAtLine: '用到 {percent} 时自动压缩',
+  agentAgyCompactOffLine: '已关闭自动压缩。',
+  agentAgyCompactDesc: '一轮结束后，上下文占用达到该比例时，由鱼鱼 Code 自动发送 /compact（默认 85%）；选「关闭」可停用。这是鱼鱼 Code 按阈值发起的压缩，与 agy 自身的压缩及「空闲会话」开关无关。',
+  agentCompactOlderHost: '这台电脑需要升级到鱼鱼 Code {version} 或更高版本才能修改此项。',
   agentCompactRange: '请输入 {min} 到 {max} 之间的数值。',
   agentCompactTypeTokens: '如 272K',
   agentCompactTypePercent: '如 85%',
@@ -1319,6 +1354,16 @@ const ZH: HostAdminStrings = {
   generalIdleCustom: '按电脑上设的时间',
   generalIdleNever: '从不',
   generalIdleRule: '离开视图 {out} 分钟后，或在视图中空闲 {in} 分钟后',
+  generalIdleCompact: '会话空闲时压缩上下文',
+  generalIdleCompactDesc: '会话空闲、提示词缓存快要过期且上下文达到设定占用时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍可查看。',
+  generalIdleCompactSupport: '支持 Claude Code（默认仅对 1 小时等长缓存生效，5 分钟短缓存需在下方开启）。其他智能体不提供缓存时长，暂不支持。Google Antigravity 的阈值自动压缩在其智能体页单独配置，不受这个开关影响。',
+  generalIdleCompactMinPercent: '最低上下文占用',
+  generalIdleCompactMinPercentDesc: '上下文至少用到这个比例时，才会在空闲时自动压缩。',
+  generalIdleCompactLeadMinutes: '缓存过期前触发',
+  generalIdleCompactLeadMinutesDesc: '在长缓存（如 1 小时）到期前提前多久触发压缩。',
+  generalIdleCompactLeadOption: '{minutes} 分钟',
+  generalIdleCompactShortCache: '对 5 分钟短缓存也生效',
+  generalIdleCompactShortCacheDesc: '同时对 5 分钟提示词缓存的会话生效（过期前 1 分钟触发）。默认关闭，避免短暂停顿触发压缩。',
   generalShellOwn: '电脑自己的 Shell',
   generalWorktreeBeside: '放在各项目旁边',
   generalShellHint: '终端启动的程序，例如 /bin/zsh。',

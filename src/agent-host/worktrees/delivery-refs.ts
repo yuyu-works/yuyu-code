@@ -18,6 +18,8 @@ import { ok } from './stale-entries'
 export const incompleteMergeCheck = Symbol('incompleteMergeCheck')
 
 export interface DeliveryRefs {
+  /** A repository-wide change makes this snapshot unusable for every worktree. */
+  readonly stale: boolean
   fingerprint(
     worktree: Pick<WorktreeRecord, 'path' | 'base' | 'branch' | 'baseOid'>,
     deliveredInto?: string,
@@ -199,7 +201,11 @@ export async function readDeliveryRefs(repo: string, deps: Deps): Promise<Delive
       return null
     }
 
+    let stale = false
     return {
+      get stale() {
+        return stale
+      },
       async fingerprint({ path: folder, base, baseOid, branch }, deliveredInto) {
         try {
           if (branchFormatProblem(branch) || !OID.test(baseOid) || /^0+$/.test(baseOid)) return null
@@ -240,7 +246,8 @@ export async function readDeliveryRefs(repo: string, deps: Deps): Promise<Delive
             Promise.all([...watched].map((ref) => matchesRef(common, ref, refs, packed))),
             Promise.all(logs.map(stamp)),
           ])
-          if (current !== initial || !unchanged.every(Boolean)) return null
+          if (current !== initial) stale = true
+          if (stale || !unchanged.every(Boolean)) return null
           const inputs = [...watched].map((ref) => [ref, refs.get(ref)?.oid, refs.get(ref)?.symref])
           const key = JSON.stringify([linked, base, baseOid, deliveredInto, inputs, moves])
           return { head: tip.oid, key }

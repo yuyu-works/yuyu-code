@@ -95,6 +95,12 @@ class HarmonyAccountTransport implements AccountTransport {
     }
     try {
       const response = await request.request(origin + path, options);
+      if (path === '/api/v1/relay/token') {
+        const received = response.header as Record<string, string>;
+        const date = received?.['date'] ?? received?.['Date'] ?? '';
+        const retry = received?.['retry-after'] ?? received?.['Retry-After'] ?? '';
+        return { status: response.responseCode, body: response.result as string, headers: { date, 'retry-after': retry } };
+      }
       if (response.responseCode === 429 && isTeamLeaveStep(path)) {
         const received = response.header as Record<string, string>;
         const retry = received?.['retry-after'] ?? received?.['Retry-After'] ?? '';
@@ -119,8 +125,10 @@ class HarmonyAccountCrypto implements AccountCrypto {
 
 type AccountStateObserver = (state: AccountViewState) => void;
 const accountStateObservers: AccountStateObserver[] = [];
+const beforeAccountState: AccountStateObserver[] = [];
 
-export function observeAccountState(observer: AccountStateObserver): void {
+export function observeAccountState(observer: AccountStateObserver, before?: AccountStateObserver): void {
+  if (before && !beforeAccountState.includes(before)) beforeAccountState.push(before);
   if (!accountStateObservers.includes(observer)) {
     accountStateObservers.push(observer);
   }
@@ -151,6 +159,8 @@ export const accountTransport: AccountTransport = new HarmonyAccountTransport();
 export const accountSession: AccountSession = new AccountSession(
   new AccountService(accountTransport), accountVault, new HarmonyAccountCrypto(),
   (state: AccountViewState): void => {
+    // The UI can switch draft owners and dismiss a recording synchronously when this is published.
+    for (const prepare of beforeAccountState) prepare(state);
     AppStorage.setOrCreate<AccountViewState>(ACCOUNT_STATE_KEY, state);
     for (let i = 0; i < accountStateObservers.length; i++) {
       accountStateObservers[i](state);
@@ -419,6 +429,10 @@ async function openOfficialAccountPage(context: common.Context | undefined, url:
 
 export async function openAccountDevices(context: common.Context | undefined, zh: boolean): Promise<void> {
   await openOfficialAccountPage(context, yuyuSiteUrl('/account/devices/', zh));
+}
+
+export async function openAccountTeams(context: common.Context | undefined, zh: boolean): Promise<void> {
+  await openOfficialAccountPage(context, yuyuSiteUrl('/account/teams/', zh));
 }
 
 export async function openAccountManage(context: common.Context | undefined, zh: boolean): Promise<void> {

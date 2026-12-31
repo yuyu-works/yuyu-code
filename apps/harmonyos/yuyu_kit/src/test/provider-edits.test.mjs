@@ -53,8 +53,7 @@ function computer(models, more = {}) {
     } else if (method === 'providers.setKey') {
       relay.key = { set: true, last4: params.apiKey.slice(-4) };
     } else if (method === 'providers.confirmKey') {
-      assert.deepEqual(params.endpoints, relay.endpoints);
-      delete relay.key.unconfirmed;
+      throw Object.assign(new Error('Confirm on the computer'), { code: 'forbidden' });
     } else if (method === 'providers.clearKey') {
       relay.key = { set: false, last4: null };
     } else if (method === 'providers.applyModelSync') {
@@ -249,7 +248,7 @@ test('A sync removes a model only when it is picked, one added by hand included'
   assert.deepEqual(toggledPick(toggledPick([], 'x'), 'x'), []);
 });
 
-test('A saved key held back after an address change is used again only at the addresses shown', async () => {
+test('A saved key held back after an address change cannot be confirmed on a paired device', async () => {
   const host = computer([model('a')], { key: { set: true, last4: '1111', unconfirmed: true } });
   const shown = await readProviderNow(host.rpc, 'relay');
   assert.equal(shown.hasKey, true);
@@ -261,18 +260,9 @@ test('A saved key held back after an address change is used again only at the ad
   assert.equal(refused.provider.endpoints.openaiChat, 'https://elsewhere.example');
   assert.deepEqual(host.writes, []);
 
-  const used = await saveProviderKeyConfirmed(host.rpc, 'relay', refused.provider.endpoints);
-  assert.equal(used.problem, undefined);
-  assert.equal(used.provider.keyUnconfirmed, false);
-  assert.deepEqual(host.writes, [{
-    method: 'providers.confirmKey',
-    params: {
-      providerId: 'relay',
-      endpoints: { anthropic: 'https://a.example', chat: 'https://elsewhere.example', gemini: 'https://g.example' },
-    },
-  }]);
-
-  // Entering the key again settles it too.
-  host.relay().key.unconfirmed = true;
+  const denied = await saveProviderKeyConfirmed(host.rpc, 'relay', refused.provider.endpoints);
+  assert.equal(denied.problem, 'failed');
+  assert.equal(denied.error, 'Confirm on the computer');
+  assert.equal(denied.provider.keyUnconfirmed, true);
   assert.equal((await saveProviderKey(host.rpc, 'relay', 'k-3333')).provider.keyUnconfirmed, false);
 });

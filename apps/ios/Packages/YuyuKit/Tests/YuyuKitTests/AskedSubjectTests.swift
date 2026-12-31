@@ -76,6 +76,58 @@ struct AskedSubjectTests {
     #expect(SessionsSnapshot.Row.widgetInlinePermission(for: request, folder: nil, blockInlineAllow: false) == nil)
   }
 
+  @Test func singleApprovalKeepsNonDestructiveCommandsOutOfBatches() throws {
+    var entry = json(raw: "pwd")
+    let safe = try tool(entry)
+    var permission = try #require(entry["permission"]?.objectValue)
+    permission.removeValue(forKey: "risk")
+    // yuyu: The risk flag excludes a complete request from bulk approval, not individual review.
+    let flags: [JSONObject] = [["risk": "risky"], ["risky": true]]
+    for flag in flags {
+      entry["permission"] = .object(permission.merging(flag) { _, new in new })
+      let current = try tool(entry)
+      #expect(current.effectivePermissionRisk == .risky)
+      #expect(current.permissionReviewKey != safe.permissionReviewKey)
+      #expect(current.allowsQuickApproval && !current.isBatchSafePermission)
+      #expect(LiveActivityShown.allowsLocalInlineApproval(for: current, folder: nil))
+      #expect(try approval(entry)?.approveOptionId == "once")
+      #expect(
+        SessionsSnapshot.Row.revalidateWidgetAllow(
+          entries: [.tool(current)], requestId: "req", optionId: "once", folder: nil, blockInlineAllow: false
+        ) == .allowed)
+    }
+  }
+
+  @Test func quickApprovalRequiresTheSameCompletePermission() throws {
+    var entry = json(raw: "pwd")
+    let original = try #require(entry["permission"]?.objectValue)
+    let legacy = try tool(entry)
+    #expect(legacy.permission?.mustAsk == nil && legacy.allowsQuickApproval)
+    #expect(legacy.isBatchSafePermission)
+    #expect(LiveActivityShown.allowsLocalInlineApproval(for: legacy, folder: nil))
+    #expect(try approval(entry)?.approveOptionId == "once")
+
+    let changes: [JSONObject] = [
+      ["mustAsk": true], ["clippedDetails": ["content"]], ["clippedDetails": ["locations"]],
+      ["risk": "destructive"],
+    ]
+    for change in changes {
+      entry["permission"] = .object(original.merging(change) { _, new in new })
+      let current = try tool(entry)
+      #expect(current.permissionReviewKey != legacy.permissionReviewKey)
+      #expect(!current.allowsQuickApproval && !current.isBatchSafePermission)
+      #expect(!LiveActivityShown.allowsLocalInlineApproval(for: current, folder: nil))
+      #expect(try approval(entry)?.approveOptionId == nil)
+      #expect(
+        SessionsSnapshot.Row.revalidateWidgetAllow(
+          entries: [.tool(current)], requestId: "req", optionId: "once", folder: nil, blockInlineAllow: false
+        ) == .rejected)
+    }
+
+    entry["permission"] = .object(original.merging(["clippedDetails": []]) { _, new in new })
+    #expect(try tool(entry).allowsQuickApproval)
+  }
+
   @Test func commandContextRequiresReview() throws {
     var entry = json(raw: "pwd")
     let plain = try tool(entry)

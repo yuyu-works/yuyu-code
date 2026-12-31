@@ -45,6 +45,7 @@ import {
 import { applyLanguage } from '@renderer/lib/i18n'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { leaveThread } from '@renderer/features/session/reading-position'
+import { canTrimHistory } from '@renderer/features/session/live-history-guard'
 import { setDraftDelegateTarget } from '@renderer/features/session/composer/delegation'
 import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { revealMessage, useRevealStore } from '@renderer/stores/reveal'
@@ -229,6 +230,39 @@ afterEach(async () => {
 })
 
 describe('returning to a reading position from a kept page', () => {
+  it('holds live history while reading, selecting, inspecting details or finding', async () => {
+    leaveThread(SESSION, null)
+    const guard = mountGuard()
+    render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-kettu-region="thread"] [aria-label]',
+    )!
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 2500 })
+    const allows = () => canTrimHistory(SESSION, new Set(['tail-0']))
+    viewport.scrollTop = 1800
+    expect(allows()).toBe(false)
+    viewport.scrollTop = 2000
+    expect(allows()).toBe(true)
+
+    const item = viewport.querySelector<HTMLElement>('[data-message-id="tail-0"]')!
+    const details = document.createElement('details')
+    item.append(details)
+    details.open = true
+    expect(allows()).toBe(false)
+    details.remove()
+    const selection = document.getSelection()!
+    selection.selectAllChildren(item)
+    expect(allows()).toBe(false)
+    selection.removeAllRanges()
+    expect(allows()).toBe(true)
+
+    act(() => emitAppEvent({ kind: 'find-in-session' }))
+    expect(allows()).toBe(false)
+    guard.expectNoCrash('Holding the live history')
+  })
+
   it.each([
     'turn_failed',
     'agent_stopped',
@@ -2083,18 +2117,28 @@ describe('returning to a reading position from a kept page', () => {
       act(resetPreviewChatStore)
     })
 
-    function editor(kind: 'diff' | 'preview') {
+    function editor(
+      kind: 'diff' | 'preview',
+      options?: { draftKey?: string; path?: string; sessionId?: string },
+    ) {
       const onSent = vi.fn()
+      const sessionId = options?.sessionId ?? SESSION
+      const draftKey = options?.draftKey ?? 'diff-draft'
+      const path = options?.path ?? 'test.ts'
       const body = (
         <TooltipProvider>
           {kind === 'preview' ? (
-            <PreviewFloatingChat panel="preview" sessionId={SESSION} paneRef={{ current: null }} />
+            <PreviewFloatingChat
+              panel="preview"
+              sessionId={sessionId}
+              paneRef={{ current: null }}
+            />
           ) : (
             <DiffAskBar
-              sessionId={SESSION}
-              draftKey="diff-draft"
+              sessionId={sessionId}
+              draftKey={draftKey}
               target={{
-                path: 'test.ts',
+                path,
                 lines: null,
                 side: 'mixed',
                 commitRef: null,
@@ -2111,6 +2155,7 @@ describe('returning to a reading position from a kept page', () => {
       )
       const view = render(body)
       const input = () => view.container.querySelector('textarea')!
+      const alert = () => view.container.querySelector<HTMLElement>('[role="alert"]')
       const sendButton = () =>
         view.container.querySelector<HTMLButtonElement>(
           '[data-preview-chat-send], [data-diff-ask-send]',
@@ -2120,11 +2165,13 @@ describe('returning to a reading position from a kept page', () => {
       }
       const edit = (value: string) => fireEvent.change(input(), { target: { value } })
       const request = () => refreshes.findLast(({ method }) => method === 'sessions.queue')!
+      const close = () => view.rerender(<></>)
+      const open = () => view.rerender(body)
       const reopen = () => {
-        view.rerender(<></>)
-        view.rerender(body)
+        close()
+        open()
       }
-      return { input, sendButton, send, edit, request, reopen, onSent }
+      return { input, alert, sendButton, send, edit, request, close, open, reopen, onSent }
     }
 
     it.each(['New question', 'Continue'])(
@@ -2223,6 +2270,73 @@ describe('returning to a reading position from a kept page', () => {
         expect(bar.sendButton().getAttribute('aria-busy')).not.toBe('true')
       },
     )
+
+    it.each(['preview', 'diff'] as const)(
+      'shows timeout and host errors on a reopened %s bar without leaking elsewhere',
+      async (kind) => {
+        const bar = editor(kind)
+        bar.edit('Will time out')
+        bar.send()
+        const timedOutRequest = bar.request()
+        bar.reopen()
+        await act(async () => timedOutRequest.fail({ code: 'timeout', message: 'Timed out' }))
+        const receipt = refreshes.findLast(({ method }) => method === 'sessions.checkSend')!
+        expect(bar.alert()?.textContent).toMatch(/got no answer in time/i)
+
+        if (kind === 'diff') {
+          const otherFile = editor('diff', { draftKey: 'other-draft', path: 'other.ts' })
+          expect(otherFile.alert()).toBeNull()
+          const otherTarget = editor('diff', { draftKey: 'diff-draft', path: 'other.ts' })
+          expect(otherTarget.alert()).toBeNull()
+          otherFile.close()
+          otherTarget.close()
+        } else {
+          const otherSession = editor('preview', { sessionId: 'other-session' })
+          try {
+            expect(otherSession.alert()).toBeNull()
+          } finally {
+            otherSession.close()
+            forgetSession('other-session')
+          }
+        }
+
+        await act(async () => receipt.answer({ sent: true }))
+        expect(bar.alert()).toBeNull()
+        expect(bar.input().value).toBe('')
+
+        bar.edit('Will be refused')
+        bar.send()
+        const refusedRequest = bar.request()
+        bar.reopen()
+        await act(async () =>
+          refusedRequest.fail({ code: 'busy', message: 'Host refused request' }),
+        )
+        expect(bar.alert()?.textContent).toBe('Host refused request')
+        bar.edit('Edited after refusal')
+        expect(bar.alert()).toBeNull()
+      },
+    )
+
+    it('closes a reopened diff bar on in-flight success, not a later fresh open', async () => {
+      const bar = editor('diff')
+      bar.edit('Close after reopen')
+      bar.send()
+      const first = bar.request()
+      bar.reopen()
+      await act(async () => first.answer({ itemId: null }))
+      expect(bar.input().value).toBe('')
+      expect(bar.onSent).toHaveBeenCalledTimes(1)
+
+      const closed = editor('diff', { draftKey: 'diff-draft-closed', path: 'closed.ts' })
+      closed.edit('Closed before reply')
+      closed.send()
+      const second = closed.request()
+      closed.close()
+      await act(async () => second.answer({ itemId: null }))
+      closed.open()
+      expect(closed.input().value).toBe('')
+      expect(closed.onSent).not.toHaveBeenCalled()
+    })
   })
 
   it('holds side-chat and preview stop and clear actions until the snapshot arrives', async () => {

@@ -52,7 +52,7 @@ class TeamInvitation private constructor(val to: InvitedTo, internal val token: 
 
         /** Whether [text] is a link, or the last part of one alone. */
         fun isOfLink(text: String): Boolean = "://" in text || try {
-            TeamIdentity.parseInviteCode(text.trim(), directed = false)
+            TeamIdentity.parseInviteCode(text.trim().removePrefix("#"), directed = false)
             true
         } catch (_: TeamCryptoException) {
             false

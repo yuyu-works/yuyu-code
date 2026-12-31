@@ -843,7 +843,10 @@ export struct SurfacesPage {
 
   private async revokeAgentTerminalAccess(term: TerminalInfoFull): Promise<void> {
     const rawSid = this.rawSessionId();
-    if (rawSid.length === 0) return;
+    if (rawSid.length === 0) {
+      this.store.showToast(terminalPageText(this.language).revokeFailed);
+      return;
+    }
     const generation = this.pageGeneration;
     try {
       await this.store.requestHost(
@@ -853,11 +856,12 @@ export struct SurfacesPage {
       );
       if (generation !== this.pageGeneration) return;
       this.store.showToast(formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()));
-      await this.reloadAll(false);
-    } catch (err) {
+    } catch {
       if (generation !== this.pageGeneration) return;
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      this.store.showToast(terminalPageText(this.language).revokeFailed);
+      return;
     }
+    await this.reloadAll(false);
   }
 
   private async submitRenameTerminal(): Promise<void> {
@@ -1193,16 +1197,23 @@ export struct SurfacesPage {
         Row({ space: 10 }) {
           if (this.onClose !== undefined) {
             Row() { BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => { this.onClose?.(); } }); }
-              .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
+              .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
+              .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.language === 'zh-CN' ? '返回' : 'Back')
               .onClick((): void => { this.onClose?.(); });
           }
           Text(this.terminalOnly ? terminalPageText(this.language).terminal : this.copy().terminalsAndDevices)
             .fontSize(16.5).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-          Row() { YuyuIcon({ icon: 'refresh', iconSize: 15, tint: this.palette.ink2 }); }
-            .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
+          Row() { YuyuIcon({ icon: 'refresh', iconSize: 15, tint: this.palette.ink2 }).accessibilityLevel('no-hide-descendants'); }
+            .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '刷新' : 'Refresh')
             .onClick((): void => { void this.reloadAll(false); });
         }
         .width('100%')
@@ -1254,23 +1265,29 @@ export struct SurfacesPage {
 
         // Selected tab actions menu (when a terminal or device is active)
         if (this.selectedKind === 'terminal' && this.selectedTerminal() !== null) {
-          Row() { YuyuIcon({ icon: 'more', iconSize: 16, tint: this.palette.ink }); }
-            .width(34)
-            .height(34)
-            .borderRadius(17)
+          Row() { YuyuIcon({ icon: 'more', iconSize: 16, tint: this.palette.ink }).accessibilityLevel('no-hide-descendants'); }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
             .backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
             .alignItems(VerticalAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '更多' : 'More')
             .enabled(!this.locked)
             .bindMenu(this.terminalTabMenu(this.selectedTerminal()!));
         } else if (this.selectedKind === 'device' && this.selectedDevice() !== null) {
-          Row() { YuyuIcon({ icon: 'more', iconSize: 16, tint: this.palette.ink }); }
-            .width(34)
-            .height(34)
-            .borderRadius(17)
+          Row() { YuyuIcon({ icon: 'more', iconSize: 16, tint: this.palette.ink }).accessibilityLevel('no-hide-descendants'); }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
             .backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
             .alignItems(VerticalAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '更多' : 'More')
             .bindMenu(this.deviceTabMenu(this.selectedDevice()!));
         }
 
@@ -1282,12 +1299,15 @@ export struct SurfacesPage {
             YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.control });
           }
         }
-        .width(34)
-        .height(34)
-        .borderRadius(17)
+        .width(36)
+        .height(36)
+        .borderRadius(18)
         .backgroundColor(this.palette.controlTint)
         .justifyContent(FlexAlign.Center)
         .margin({ right: 12 })
+        .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.language === 'zh-CN' ? '新建' : 'Add')
         .enabled(this.terminalOnly ? this.listReady && !this.busy && !this.locked && this.startFolder() !== undefined
           : this.selectedKind !== 'terminal' || !this.locked)
         .onClick((): void => {

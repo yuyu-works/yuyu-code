@@ -23,7 +23,6 @@ import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.double
 import com.anzhiyu.yuyucode.kit.core.int
-import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.util.Locale
@@ -40,14 +39,14 @@ enum class Pace(val rawValue: String) {
     THOROUGH("thorough");
 
     companion object {
-        fun fromRaw(raw: String?): Pace = entries.firstOrNull { it.rawValue == raw } ?: BALANCED
+        fun fromRaw(raw: String?): Pace? = entries.firstOrNull { it.rawValue == raw }
     }
 }
 
 private object PaceSerializer : KSerializer<Pace> {
     override val descriptor = PrimitiveSerialDescriptor("Pace", PrimitiveKind.STRING)
     override fun serialize(encoder: Encoder, value: Pace) = encoder.encodeString(value.rawValue)
-    override fun deserialize(decoder: Decoder): Pace = Pace.fromRaw(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): Pace = Pace.fromRaw(decoder.decodeString()) ?: Pace.BALANCED
 }
 
 /** 步骤执行者类型。 */
@@ -134,7 +133,19 @@ data class WorkflowStep(
     val hint: String? = null,
     val reviewOf: List<String> = emptyList(),
     val tools: StepTools = StepTools(),
-)
+    val role: String? = null,
+    val host: String? = null,
+    val project: String? = null,
+    val permission: String? = null,
+    val allowedPaths: List<String>? = null,
+    val interactive: Boolean? = null,
+    val mode: String? = null,
+    val output: String? = null,
+) {
+    /** First non-blank line of the step's instruction prompt for approval previews. */
+    val promptPreview: String?
+        get() = prompt.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+}
 
 /** Workflow 多语言翻译表。 */
 @Serializable
@@ -153,6 +164,9 @@ data class Workflow(
     val description: String = "",
     val locales: Map<String, WorkflowLocale> = emptyMap(),
     val sendBackLimit: Int = 3,
+    val parallel: Int? = null,
+    val maxRounds: Int? = null,
+    val maxDurationMinutes: Int? = null,
     val steps: List<WorkflowStep> = emptyList(),
 ) {
     fun stepIndex(stepId: String): Int? = steps.indexOfFirst { it.id == stepId }.takeIf { it >= 0 }
@@ -379,18 +393,117 @@ private object WorkflowApprovalSerializer : KSerializer<WorkflowApproval> {
     override fun deserialize(decoder: Decoder): WorkflowApproval = WorkflowApproval.fromRaw(decoder.decodeString())
 }
 
-/** 某个步骤指定的执行 Agent、模型与推理档位。 */
-@Serializable
+private val STEP_PICK_PLACE_KEYS = listOf("host", "project", "permissionMode")
+private val STEP_PICK_SPEED_KEYS = listOf("fast", "serviceTier")
+internal val STEP_PICK_EXTRA_KEYS = listOf("fast", "serviceTier", "host", "project", "permissionMode")
+
+/** 某个步骤指定的执行 Agent、模型、推理档位与电脑端保留字段。 */
+@Serializable(with = StepPickSerializer::class)
 data class StepPick(
     val agentId: String,
     val model: String? = null,
     val effort: String? = null,
+    val extra: Map<String, JsonElement> = emptyMap(),
 ) {
-    /** 主机要求显式输出 null（不能省略 model/effort 键）。 */
-    fun toWireJson(): JsonObject = jsonObjNullable(
-        "agentId" to agentId,
-        "model" to model,
-        "effort" to effort,
+    /** 主机要求显式输出 null（不能省略 model/effort 键），另外五项按原样键/值回传。 */
+    fun toWireJson(): JsonObject = buildJsonObject {
+        for (key in STEP_PICK_EXTRA_KEYS) {
+            extra[key]?.let { put(key, it) }
+        }
+        put("agentId", agentId)
+        put("model", model?.let(::JsonPrimitive) ?: JsonNull)
+        put("effort", effort?.let(::JsonPrimitive) ?: JsonNull)
+    }
+}
+
+private object StepPickSerializer : KSerializer<StepPick> {
+    override val descriptor = buildClassSerialDescriptor("StepPick")
+
+    override fun serialize(encoder: Encoder, value: StepPick) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("StepPick 仅支持 JSON")
+        jsonEncoder.encodeJsonElement(value.toWireJson())
+    }
+
+    override fun deserialize(decoder: Decoder): StepPick {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("StepPick 仅支持 JSON")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("StepPick 必须是 JSON 对象")
+        val agentId = obj.str("agentId")?.takeIf { it.isNotEmpty() }
+            ?: throw SerializationException("StepPick 缺少 agentId")
+        val model = obj.str("model")?.takeIf { it.isNotEmpty() }
+        val effort = obj.str("effort")?.takeIf { it.isNotEmpty() }
+        val extra = LinkedHashMap<String, JsonElement>()
+        for (key in STEP_PICK_EXTRA_KEYS) {
+            if (key in obj) {
+                extra[key] = obj.getValue(key)
+            }
+        }
+        return StepPick(agentId = agentId, model = model, effort = effort, extra = extra)
+    }
+}
+
+private fun decodeLenientStepPickMap(element: JsonElement): Map<String, StepPick> {
+    val obj = element as? JsonObject ?: return emptyMap()
+    val result = LinkedHashMap<String, StepPick>()
+    for ((key, value) in obj) {
+        if (value is JsonNull) continue
+        val decoded = runCatching { ModelJson.decodeFromJsonElement<StepPick>(value) }.getOrNull()
+        if (decoded != null) result[key] = decoded
+    }
+    return result
+}
+
+private object LenientStepPickMapSerializer : KSerializer<Map<String, StepPick>> {
+    override val descriptor = buildClassSerialDescriptor("LenientStepPickMap")
+
+    override fun serialize(encoder: Encoder, value: Map<String, StepPick>) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("StepPickMap 仅支持 JSON")
+        jsonEncoder.encodeJsonElement(JsonObject(value.mapValues { it.value.toWireJson() }))
+    }
+
+    override fun deserialize(decoder: Decoder): Map<String, StepPick> {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("StepPickMap 仅支持 JSON")
+        return decodeLenientStepPickMap(jsonDecoder.decodeJsonElement())
+    }
+}
+
+/**
+ * Keeps computer-only step settings (`host`, `project`, `permissionMode`, and `fast`/`serviceTier`
+ * while the agent stays the same) from the existing pick, matching host `phoneStepPick`.
+ */
+fun phoneStepPick(
+    pick: StepPick?,
+    own: StepPick?,
+    workflow: StepPick? = null,
+): StepPick? {
+    if (pick == null) return null
+    val extra = LinkedHashMap<String, JsonElement>()
+    if (own != null) {
+        for (key in STEP_PICK_PLACE_KEYS) {
+            own.extra[key]?.let { extra[key] = it }
+        }
+    }
+    val speed = own ?: workflow
+    val keepsSpeed = speed?.agentId == pick.agentId &&
+        "fast" !in pick.extra &&
+        "serviceTier" !in pick.extra
+    if (keepsSpeed && speed != null) {
+        for (key in STEP_PICK_SPEED_KEYS) {
+            speed.extra[key]?.let { extra[key] = it }
+        }
+    }
+    for (key in STEP_PICK_EXTRA_KEYS) {
+        pick.extra[key]?.let { extra[key] = it }
+    }
+    return StepPick(
+        agentId = pick.agentId,
+        model = pick.model,
+        effort = pick.effort,
+        extra = extra,
     )
 }
 
@@ -411,14 +524,21 @@ data class WorkflowEntry(
     val approvedAt: Double? = null,
     /** When an approved workflow's file changed; null while unchanged, unapproved, or on an older host. */
     val changedAt: Double? = null,
+    @Serializable(with = LenientStepPickMapSerializer::class)
     val pins: Map<String, StepPick> = emptyMap(),
     /** 工作流是否启用；旧版主机省略时默认为 true。 */
     val enabled: Boolean = true,
     /** 若由插件附带安装，记录来源插件 ID 或名称。 */
     val plugin: String? = null,
+    /** Whether the file differs from what its source last wrote; null when unknown or on older hosts. */
+    @Serializable(with = LenientOptionalBooleanSerializer::class)
+    val edited: Boolean? = null,
     /** Staged replacement version waiting for approval; absent on older hosts or when none is staged. */
     @Serializable(with = LenientWorkflowPendingSerializer::class)
     val pending: PendingVersion? = null,
+    /** Backup copy id returned by `workflows.approve` when adopting a new version replaced user edits. */
+    @Serializable(with = LenientOptionalNonEmptyStringSerializer::class)
+    val replacedCopy: String? = null,
 ) {
     /** A newer version staged alongside an approved or edited workflow until the user approves it. */
     @Serializable
@@ -426,7 +546,16 @@ data class WorkflowEntry(
         val hash: String,
         val version: String? = null,
         val at: Double? = null,
-    )
+        val edited: Boolean? = null,
+        val keepable: Boolean? = null,
+    ) {
+        /** True when the user may choose between adopting the new version and keeping their own file. */
+        val choosesVersion: Boolean
+            get() = keepable == true && edited != false
+    }
+
+    val choosesVersion: Boolean
+        get() = pending?.choosesVersion == true
 
     val usable: Boolean
         get() = workflow != null && problems.isEmpty() &&
@@ -439,6 +568,52 @@ data class WorkflowEntry(
             val staged = pending?.version?.trim()?.takeIf { it.isNotEmpty() } ?: return originVersion
             return if (MarketVersion.compare(staged, originVersion) > 0) staged else originVersion
         }
+}
+
+private fun parseOptionalStrictBoolean(el: JsonElement?): Pair<Boolean, Boolean?> = when (el) {
+    null, JsonNull -> true to null
+    is JsonPrimitive -> {
+        if (el.isString) false to null
+        else when (el.content) {
+            "true" -> true to true
+            "false" -> true to false
+            else -> false to null
+        }
+    }
+    else -> false to null
+}
+
+internal object LenientOptionalBooleanSerializer : KSerializer<Boolean?> {
+    override val descriptor = PrimitiveSerialDescriptor("LenientOptionalBoolean", PrimitiveKind.BOOLEAN)
+
+    override fun serialize(encoder: Encoder, value: Boolean?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("LenientOptionalBooleanSerializer only supports JSON")
+        jsonEncoder.encodeJsonElement(value?.let { JsonPrimitive(it) } ?: JsonNull)
+    }
+
+    override fun deserialize(decoder: Decoder): Boolean? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return null
+        val (ok, parsed) = parseOptionalStrictBoolean(jsonDecoder.decodeJsonElement())
+        return if (ok) parsed else null
+    }
+}
+
+private object LenientOptionalNonEmptyStringSerializer : KSerializer<String?> {
+    override val descriptor = PrimitiveSerialDescriptor("LenientOptionalNonEmptyString", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: String?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("LenientOptionalNonEmptyStringSerializer only supports JSON")
+        jsonEncoder.encodeJsonElement(value?.let { JsonPrimitive(it) } ?: JsonNull)
+    }
+
+    override fun deserialize(decoder: Decoder): String? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return null
+        val prim = jsonDecoder.decodeJsonElement() as? JsonPrimitive ?: return null
+        if (!prim.isString) return null
+        return prim.content.trim().takeIf { it.isNotEmpty() }
+    }
 }
 
 private object LenientWorkflowPendingSerializer : KSerializer<WorkflowEntry.PendingVersion?> {
@@ -455,6 +630,8 @@ private object LenientWorkflowPendingSerializer : KSerializer<WorkflowEntry.Pend
             put("hash", value.hash)
             if (value.version != null) put("version", value.version)
             if (value.at != null) put("at", value.at)
+            if (value.edited != null) put("edited", value.edited)
+            if (value.keepable != null) put("keepable", value.keepable)
         }
         jsonEncoder.encodeJsonElement(obj)
     }
@@ -484,7 +661,18 @@ private object LenientWorkflowPendingSerializer : KSerializer<WorkflowEntry.Pend
             else -> return null
         }
 
-        return WorkflowEntry.PendingVersion(hash = hash, version = version, at = at)
+        val (editedOk, edited) = parseOptionalStrictBoolean(obj["edited"])
+        if (!editedOk) return null
+        val (keepableOk, keepable) = parseOptionalStrictBoolean(obj["keepable"])
+        if (!keepableOk) return null
+
+        return WorkflowEntry.PendingVersion(
+            hash = hash,
+            version = version,
+            at = at,
+            edited = edited,
+            keepable = keepable,
+        )
     }
 }
 
@@ -506,12 +694,273 @@ data class ApprovedWorkflow(
     val changedAt: Double? = null,
 )
 
+/** Waiting workflow version returned by `workflows.read`, for comparing beside the active copy. */
+@Serializable
+data class PendingWorkflowRead(
+    val hash: String,
+    val version: String? = null,
+    val at: Double? = null,
+    val edited: Boolean? = null,
+    val keepable: Boolean? = null,
+    val text: String,
+    val workflow: Workflow? = null,
+    val problems: List<WorkflowProblem> = emptyList(),
+    /** True when a non-null `workflow` or `problems` payload failed to decode; strictly blocks approval. */
+    val unreadablePayload: Boolean = false,
+) {
+    val choosesVersion: Boolean
+        get() = keepable == true && edited != false
+
+    /** True only when the waiting file was read cleanly, parsed completely, and has no problems. */
+    val isApprovable: Boolean
+        get() = hash.isNotEmpty() &&
+            text.isNotEmpty() &&
+            workflow != null &&
+            isCompleteWorkflow(workflow) &&
+            problems.isEmpty() &&
+            !unreadablePayload
+
+    companion object {
+        private val recognizedPermissions = setOf("read-only", "ask", "accept-edits", "auto")
+        private val recognizedStepBys = setOf("agent", "you")
+        private val recognizedHandIns = setOf("document", "outcome", "note")
+        private val recognizedTaskEnds = setOf("done", "dropped")
+
+        private fun isJsonString(el: JsonElement?): Boolean = el is JsonPrimitive && el.isString
+
+        private fun isOptionalJsonString(el: JsonElement?): Boolean =
+            el == null || el is JsonNull || isJsonString(el)
+
+        private fun isStrictJsonBoolean(el: JsonElement?): Boolean =
+            el is JsonPrimitive && !el.isString && (el.content == "true" || el.content == "false")
+
+        private fun isOptionalStrictJsonBoolean(el: JsonElement?): Boolean =
+            el == null || el is JsonNull || isStrictJsonBoolean(el)
+
+        private fun isRequiredInt(el: JsonElement?, min: Int, max: Int? = null): Boolean {
+            if (el == null || el is JsonNull || el !is JsonPrimitive || el.isString) return false
+            val d = el.content.toDoubleOrNull() ?: return false
+            if (!d.isFinite() || d != kotlin.math.floor(d)) return false
+            if (d < min.toDouble() || d > Int.MAX_VALUE.toDouble()) return false
+            if (max != null && d > max.toDouble()) return false
+            return true
+        }
+
+        private fun isOptionalInt(el: JsonElement?, min: Int): Boolean = when (el) {
+            null, JsonNull -> true
+            else -> isRequiredInt(el, min)
+        }
+
+        private fun isNonEmptyJsonStringArray(el: JsonElement?): Boolean =
+            el is JsonArray && el.all { it is JsonPrimitive && it.isString && it.content.trim().isNotEmpty() }
+
+        /** Validates the raw JSON structure of a staged workflow so defaults never hide missing or bad fields. */
+        fun isValidRawWorkflow(el: JsonElement): Boolean {
+            val obj = el as? JsonObject ?: return false
+            if (!isJsonString(obj["name"])) return false
+            if (!isOptionalJsonString(obj["description"])) return false
+            val localesEl = obj["locales"]
+            if (localesEl != null && localesEl !is JsonNull && localesEl !is JsonObject) return false
+            if (!isRequiredInt(obj["format"], 1, 2)) return false
+            if (!isRequiredInt(obj["sendBackLimit"], 1)) return false
+            if (!isOptionalInt(obj["parallel"], 1)) return false
+            if (!isOptionalInt(obj["maxRounds"], 1)) return false
+            if (!isOptionalInt(obj["maxDurationMinutes"], 1)) return false
+            val steps = obj["steps"] as? JsonArray ?: return false
+            if (steps.isEmpty()) return false
+
+            val seenIds = HashSet<String>()
+            val seenTrimmedIds = HashSet<String>()
+            for (item in steps) {
+                val step = item as? JsonObject ?: return false
+                val idPrim = step["id"] as? JsonPrimitive ?: return false
+                if (!idPrim.isString) return false
+                val rawId = idPrim.content
+                val trimmedId = rawId.trim()
+                if (trimmedId.isEmpty() || !seenIds.add(rawId) || !seenTrimmedIds.add(trimmedId)) return false
+                if (!isJsonString(step["name"])) return false
+                if (!isJsonString(step["prompt"])) return false
+                val byPrim = step["by"] as? JsonPrimitive ?: return false
+                if (!byPrim.isString || byPrim.content !in recognizedStepBys) return false
+                if (!isStrictJsonBoolean(step["youReview"])) return false
+                val handInPrim = step["handIn"] as? JsonPrimitive ?: return false
+                if (!handInPrim.isString || handInPrim.content !in recognizedHandIns) return false
+                val outcomes = step["outcomes"] as? JsonArray ?: return false
+                for (outcomeEl in outcomes) {
+                    val outcome = outcomeEl as? JsonObject ?: return false
+                    if (!isJsonString(outcome["name"])) return false
+                    val toEl = outcome["to"] as? JsonArray ?: return false
+                    if (!isNonEmptyJsonStringArray(toEl)) return false
+                    val endEl = outcome["end"]
+                    if (endEl != null && endEl !is JsonNull) {
+                        val endPrim = endEl as? JsonPrimitive ?: return false
+                        if (!endPrim.isString || endPrim.content !in recognizedTaskEnds) return false
+                    }
+                    if (!isOptionalInt(outcome["limit"], 1)) return false
+                }
+                if (!isNonEmptyJsonStringArray(step["reviewOf"])) return false
+                val toolsObj = step["tools"] as? JsonObject ?: return false
+                if (!isNonEmptyJsonStringArray(toolsObj["mcp"])) return false
+                if (!isNonEmptyJsonStringArray(toolsObj["skills"])) return false
+                val permissionEl = step["permission"]
+                if (permissionEl != null && permissionEl !is JsonNull) {
+                    val permPrim = permissionEl as? JsonPrimitive ?: return false
+                    if (!permPrim.isString || permPrim.content !in recognizedPermissions) return false
+                }
+                val allowedPathsEl = step["allowedPaths"]
+                if (allowedPathsEl != null && allowedPathsEl !is JsonNull && !isNonEmptyJsonStringArray(allowedPathsEl)) {
+                    return false
+                }
+                if (!isOptionalJsonString(step["host"])) return false
+                if (!isOptionalJsonString(step["project"])) return false
+                if (!isOptionalJsonString(step["role"])) return false
+                if (!isOptionalJsonString(step["mode"])) return false
+                if (!isOptionalJsonString(step["output"])) return false
+                if (!isOptionalStrictJsonBoolean(step["interactive"])) return false
+            }
+            return true
+        }
+
+        /** Model-level completeness check for a staged workflow (also catches direct construction). */
+        fun isCompleteWorkflow(workflow: Workflow): Boolean {
+            if (workflow.format != 1 && workflow.format != 2) return false
+            if (workflow.sendBackLimit < 1) return false
+            if (workflow.steps.isEmpty()) return false
+            val seenIds = HashSet<String>()
+            val seenTrimmedIds = HashSet<String>()
+            for (step in workflow.steps) {
+                val trimmedId = step.id.trim()
+                if (trimmedId.isEmpty() || !seenIds.add(step.id) || !seenTrimmedIds.add(trimmedId)) return false
+                if (step.by != StepBy.AGENT && step.by != StepBy.YOU) return false
+                if (step.handIn != HandIn.DOCUMENT && step.handIn != HandIn.OUTCOME && step.handIn != HandIn.NOTE) {
+                    return false
+                }
+                if (step.reviewOf.any { it.trim().isEmpty() }) return false
+                val perm = step.permission
+                if (perm != null && perm !in recognizedPermissions) return false
+                val paths = step.allowedPaths
+                if (paths != null && paths.any { it.trim().isEmpty() }) return false
+                if (step.tools.mcp.any { it.trim().isEmpty() }) return false
+                if (step.tools.skills.any { it.trim().isEmpty() }) return false
+            }
+            return true
+        }
+    }
+}
+
+private object LenientPendingWorkflowReadSerializer : KSerializer<PendingWorkflowRead?> {
+    override val descriptor = buildClassSerialDescriptor("PendingWorkflowRead")
+
+    override fun serialize(encoder: Encoder, value: PendingWorkflowRead?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("LenientPendingWorkflowReadSerializer only supports JSON")
+        if (value == null) {
+            jsonEncoder.encodeJsonElement(JsonNull)
+            return
+        }
+        val obj = buildJsonObject {
+            put("hash", value.hash)
+            if (value.version != null) put("version", value.version)
+            if (value.at != null) put("at", value.at)
+            if (value.edited != null) put("edited", value.edited)
+            if (value.keepable != null) put("keepable", value.keepable)
+            put("text", value.text)
+            if (value.workflow != null) put("workflow", jsonEncoder.json.encodeToJsonElement(value.workflow))
+            else put("workflow", JsonNull)
+            put("problems", jsonEncoder.json.encodeToJsonElement(value.problems))
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: Decoder): PendingWorkflowRead? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return null
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: return null
+
+        val hashPrim = obj["hash"] as? JsonPrimitive ?: return null
+        if (!hashPrim.isString) return null
+        val hash = hashPrim.content.takeIf { it.isNotEmpty() } ?: return null
+
+        val textPrim = obj["text"] as? JsonPrimitive ?: return null
+        if (!textPrim.isString) return null
+        val text = textPrim.content
+
+        val versionEl = obj["version"]
+        val version: String? = when (versionEl) {
+            null, JsonNull -> null
+            is JsonPrimitive -> if (versionEl.isString) versionEl.content else return null
+            else -> return null
+        }
+
+        val atEl = obj["at"]
+        val at: Double? = when (atEl) {
+            null, JsonNull -> null
+            is JsonPrimitive -> {
+                if (atEl.isString) return null
+                atEl.content.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+            }
+            else -> return null
+        }
+
+        val (editedOk, edited) = parseOptionalStrictBoolean(obj["edited"])
+        if (!editedOk) return null
+        val (keepableOk, keepable) = parseOptionalStrictBoolean(obj["keepable"])
+        if (!keepableOk) return null
+
+        var corrupt = false
+        val workflowEl = obj["workflow"]
+        val workflow: Workflow? = if (workflowEl == null || workflowEl == JsonNull) {
+            null
+        } else if (!PendingWorkflowRead.isValidRawWorkflow(workflowEl)) {
+            corrupt = true
+            null
+        } else {
+            val decoded = runCatching { jsonDecoder.json.decodeFromJsonElement<Workflow>(workflowEl) }
+                .getOrElse {
+                    corrupt = true
+                    null
+                }
+            if (decoded != null && PendingWorkflowRead.isCompleteWorkflow(decoded)) {
+                decoded
+            } else {
+                corrupt = true
+                null
+            }
+        }
+
+        val problemsEl = obj["problems"]
+        val problems: List<WorkflowProblem> = if (problemsEl == null || problemsEl == JsonNull) {
+            emptyList()
+        } else {
+            runCatching { jsonDecoder.json.decodeFromJsonElement<List<WorkflowProblem>>(problemsEl) }
+                .getOrElse {
+                    corrupt = true
+                    emptyList()
+                }
+        }
+
+        return PendingWorkflowRead(
+            hash = hash,
+            version = version,
+            at = at,
+            edited = edited,
+            keepable = keepable,
+            text = text,
+            workflow = workflow,
+            problems = problems,
+            unreadablePayload = corrupt,
+        )
+    }
+}
+
 @Serializable
 data class WorkflowFile(
     val entry: WorkflowEntry,
     val text: String? = null,
     /** Snapshot of the previously approved version when the workflow changed; null otherwise or on older hosts. */
     val approved: ApprovedWorkflow? = null,
+    /** Waiting newer version as read by `workflows.read`; null when absent, malformed, or on older hosts. */
+    @Serializable(with = LenientPendingWorkflowReadSerializer::class)
+    val pending: PendingWorkflowRead? = null,
 )
 
 @Serializable
@@ -743,12 +1192,48 @@ typealias TaskRound = RoundView
 
 @Serializable(with = BlockedReasonSerializer::class)
 sealed class BlockedReason {
+    @Serializable
+    data class PoolIssue(
+        val agentId: String,
+        val model: String,
+        val why: String,
+    )
+
     data class Limit(val agentId: String, val resetsAt: Double? = null) : BlockedReason()
     data class Unusable(val agentId: String, val why: String) : BlockedReason()
+    data class Tools(val missing: List<String>) : BlockedReason()
     data object NoAgent : BlockedReason()
     data object NoPicker : BlockedReason()
     data class Picking(val roundId: String) : BlockedReason()
+    data class HostOffline(val host: String) : BlockedReason()
+    data class HostUnknown(val host: String) : BlockedReason()
+    data class ProjectUnknown(val host: String, val project: String) : BlockedReason()
+    data class PoolUnavailable(val empty: Boolean, val issues: List<PoolIssue>) : BlockedReason()
+    data class PoolConflict(
+        val conflict: String,
+        val agentId: String? = null,
+        val model: String? = null,
+    ) : BlockedReason()
     data object Unknown : BlockedReason()
+
+    /** Whether Retry helps: what blocks it can be fixed elsewhere and tried again. */
+    val canRetry: Boolean
+        get() = when (this) {
+            is Unusable,
+            NoAgent,
+            is Tools,
+            is ProjectUnknown,
+            -> true
+            is Limit,
+            NoPicker,
+            is Picking,
+            is HostOffline,
+            is HostUnknown,
+            is PoolUnavailable,
+            is PoolConflict,
+            Unknown,
+            -> false
+        }
 }
 
 private object BlockedReasonSerializer : KSerializer<BlockedReason> {
@@ -762,9 +1247,44 @@ private object BlockedReasonSerializer : KSerializer<BlockedReason> {
             is BlockedReason.Unusable -> buildJsonObject {
                 put("kind", "unusable"); put("agentId", value.agentId); put("why", value.why)
             }
+            is BlockedReason.Tools -> buildJsonObject {
+                put("kind", "tools")
+                put("missing", JsonArray(value.missing.map { JsonPrimitive(it) }))
+            }
             BlockedReason.NoAgent -> buildJsonObject { put("kind", "no_agent") }
             BlockedReason.NoPicker -> buildJsonObject { put("kind", "no_picker") }
             is BlockedReason.Picking -> buildJsonObject { put("kind", "picking"); put("roundId", value.roundId) }
+            is BlockedReason.HostOffline -> buildJsonObject {
+                put("kind", "host_offline"); put("host", value.host)
+            }
+            is BlockedReason.HostUnknown -> buildJsonObject {
+                put("kind", "host_unknown"); put("host", value.host)
+            }
+            is BlockedReason.ProjectUnknown -> buildJsonObject {
+                put("kind", "project_unknown"); put("host", value.host); put("project", value.project)
+            }
+            is BlockedReason.PoolUnavailable -> buildJsonObject {
+                put("kind", "pool_unavailable")
+                put("empty", value.empty)
+                put(
+                    "issues",
+                    JsonArray(
+                        value.issues.map { issue ->
+                            buildJsonObject {
+                                put("agentId", issue.agentId)
+                                put("model", issue.model)
+                                put("why", issue.why)
+                            }
+                        },
+                    ),
+                )
+            }
+            is BlockedReason.PoolConflict -> buildJsonObject {
+                put("kind", "pool_conflict")
+                put("conflict", value.conflict)
+                value.agentId?.let { put("agentId", it) }
+                value.model?.let { put("model", it) }
+            }
             BlockedReason.Unknown -> buildJsonObject { put("kind", "unknown") }
         }
         jsonEncoder.encodeJsonElement(obj)
@@ -776,9 +1296,63 @@ private object BlockedReasonSerializer : KSerializer<BlockedReason> {
         return when (obj.str("kind")) {
             "limit" -> BlockedReason.Limit(obj.str("agentId") ?: "", obj.double("resetsAt"))
             "unusable" -> BlockedReason.Unusable(obj.str("agentId") ?: "", obj.str("why") ?: "")
+            "tools" -> {
+                val missing = (obj["missing"] as? JsonArray)
+                    ?.mapNotNull { elem ->
+                        (elem as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+                    }
+                    ?: emptyList()
+                if (missing.isEmpty()) BlockedReason.Unknown else BlockedReason.Tools(missing)
+            }
             "no_agent" -> BlockedReason.NoAgent
             "no_picker" -> BlockedReason.NoPicker
             "picking" -> BlockedReason.Picking(obj.str("roundId") ?: "")
+            "host_offline" -> {
+                val host = obj.str("host")?.takeIf { it.isNotEmpty() }
+                if (host != null) BlockedReason.HostOffline(host) else BlockedReason.Unknown
+            }
+            "host_unknown" -> {
+                val host = obj.str("host")?.takeIf { it.isNotEmpty() }
+                if (host != null) BlockedReason.HostUnknown(host) else BlockedReason.Unknown
+            }
+            "project_unknown" -> {
+                val host = obj.str("host")?.takeIf { it.isNotEmpty() }
+                val project = obj.str("project")?.takeIf { it.isNotEmpty() }
+                if (host != null && project != null) {
+                    BlockedReason.ProjectUnknown(host, project)
+                } else {
+                    BlockedReason.Unknown
+                }
+            }
+            "pool_unavailable" -> {
+                val empty = obj.bool("empty") ?: false
+                val issues = (obj["issues"] as? JsonArray)
+                    ?.mapNotNull { elem ->
+                        val item = elem as? JsonObject ?: return@mapNotNull null
+                        val agentId = item.str("agentId") ?: return@mapNotNull null
+                        val model = item.str("model") ?: return@mapNotNull null
+                        val why = item.str("why") ?: return@mapNotNull null
+                        BlockedReason.PoolIssue(agentId = agentId, model = model, why = why)
+                    }
+                    ?: emptyList()
+                if (empty || issues.isNotEmpty()) {
+                    BlockedReason.PoolUnavailable(empty = empty, issues = issues)
+                } else {
+                    BlockedReason.Unknown
+                }
+            }
+            "pool_conflict" -> {
+                val conflict = obj.str("conflict")?.takeIf { it.isNotEmpty() }
+                if (conflict != null) {
+                    BlockedReason.PoolConflict(
+                        conflict = conflict,
+                        agentId = obj.str("agentId")?.takeIf { it.isNotEmpty() },
+                        model = obj.str("model")?.takeIf { it.isNotEmpty() },
+                    )
+                } else {
+                    BlockedReason.Unknown
+                }
+            }
             else -> BlockedReason.Unknown
         }
     }
@@ -993,7 +1567,29 @@ data class TaskStepSummary(
     val endedAt: Double? = null,
     /** The short name its agent gave the latest round. */
     val generatedTitle: String? = null,
-)
+    val displayName: String? = null,
+    val mode: String? = null,
+    val roundStartedAt: Double? = null,
+) {
+    val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: name
+    val effectiveRoundStartedAt: Double? get() = roundStartedAt ?: startedAt
+}
+
+@Serializable
+data class TaskSummaryEdge(
+    val from: String,
+    val outcome: String,
+    val to: List<String> = emptyList(),
+    val label: String? = null,
+    val end: TaskEnd? = null,
+    val back: Boolean? = null,
+    val taken: Int? = null,
+    val limit: Int? = null,
+) {
+    val isBack: Boolean get() = back == true
+    val takenCount: Int get() = taken ?: 0
+    val shownLabel: String get() = label?.takeIf { it.isNotBlank() } ?: outcome
+}
 
 /** 任务来源会话。 */
 @Serializable
@@ -1029,7 +1625,13 @@ data class TaskSummary(
     val updatedAt: Double = 0.0,
     val endedAt: Double? = null,
     val from: TaskFrom? = null,
+    val workflowShortName: String? = null,
+    /** Null means a legacy host. Do not infer connectors from the step order. */
+    val edges: List<TaskSummaryEdge>? = null,
+    val sendBackLimit: Int? = null,
 ) {
+    val shownWorkflowName: String get() = workflowShortName?.takeIf { it.isNotBlank() } ?: workflowName
+
     /** True while this workflow task is actively running and has not been closed or archived. */
     val isActiveWorkflowTask: Boolean
         get() = archivedAt == null && status == TaskStatus.RUNNING && end == null
@@ -1089,7 +1691,7 @@ fun formatWorkflowQuestionPreview(question: String): String =
 data class TaskView(
     val summary: TaskSummary,
     val text: String,
-    val pace: Pace,
+    val pace: Pace?,
     val paceReason: String? = null,
     val workflow: Workflow,
     val workflowHash: String,
@@ -1125,7 +1727,7 @@ private object TaskViewSerializer : KSerializer<TaskView> {
         val base = ModelJson.encodeToJsonElement(value.summary) as JsonObject
         val merged = LinkedHashMap(base)
         merged["text"] = kotlinx.serialization.json.JsonPrimitive(value.text)
-        merged["pace"] = kotlinx.serialization.json.JsonPrimitive(value.pace.rawValue)
+        value.pace?.let { merged["pace"] = kotlinx.serialization.json.JsonPrimitive(it.rawValue) }
         value.paceReason?.let { merged["paceReason"] = kotlinx.serialization.json.JsonPrimitive(it) }
         merged["workflow"] = ModelJson.encodeToJsonElement(value.workflow)
         merged["workflowHash"] = kotlinx.serialization.json.JsonPrimitive(value.workflowHash)
@@ -1157,7 +1759,7 @@ private object TaskViewSerializer : KSerializer<TaskView> {
             ),
             workflowHash = obj.str("workflowHash") ?: "",
             pins = obj["pins"]?.takeIf { it !is JsonNull }
-                ?.let { ModelJson.decodeFromJsonElement<Map<String, StepPick>>(it) } ?: emptyMap(),
+                ?.let(::decodeLenientStepPickMap) ?: emptyMap(),
             notes = obj["notes"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<List<TaskNote>>(it) } ?: emptyList(),
             rounds = obj["rounds"]?.takeIf { it !is JsonNull }
@@ -1191,7 +1793,7 @@ data class TaskStart(
     val workflowId: String,
     val text: String,
     val title: String? = null,
-    val pace: Pace = Pace.BALANCED,
+    val pace: Pace? = null,
     val paceReason: String? = null,
     val agentId: String,
     val options: Map<String, ConfigValue> = emptyMap(),
@@ -1210,7 +1812,7 @@ data class TaskStart(
         put("workflowId", workflowId)
         put("text", text)
         title?.let { put("title", it) }
-        put("pace", pace.rawValue)
+        pace?.let { put("pace", it.rawValue) }
         paceReason?.let { put("paceReason", it) }
         put("agentId", agentId)
         put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
@@ -1283,7 +1885,7 @@ data class WorkflowSuggestion(
     val approves: Boolean = false,
     val task: String = "",
     val title: String? = null,
-    val pace: Pace = Pace.BALANCED,
+    val pace: Pace? = null,
     val paceReason: String? = null,
     val agentId: String = "",
     val tools: List<Tool> = emptyList(),

@@ -26,26 +26,26 @@ import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 
 internal data class SubscriptionLogin(val server: String, val account: String?, val generation: Long)
 
+internal class SavedSubscriptionAlerts(
+    val tags: Set<String> = emptySet(), val shown: String? = null, val receipts: String? = null,
+)
+
 /** Online snapshots have no session. Several computers can report the same subscription. */
 internal class SubscriptionAlerts(
-    restored: Set<String> = emptySet(),
-    private val save: (Set<String>, String?) -> Unit = { _, _ -> },
-    restoredShown: String? = null,
+    private val load: () -> SavedSubscriptionAlerts = { SavedSubscriptionAlerts() },
+    private val save: (SavedSubscriptionAlerts) -> Unit = {},
     private val pairedHostIds: (SubscriptionLogin) -> List<String> = { emptyList() },
-    restoredSeen: String? = null,
-    private val saveSeen: (String?) -> Unit = {},
     private val epochDay: () -> Long = { TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis()) },
-    private val saveBeforeReplace: (Set<String>, String?) -> Unit = save,
     private val update: (String, PushPresentation?) -> Boolean,
 ) {
     private data class Receipt(val host: String, val day: Long)
 
     private var login: SubscriptionLogin? = null
-    private var issued by mutableStateOf(restored.associate { it.substringBefore(':') to it.substringAfter(':') })
+    private var issued by mutableStateOf(emptyMap<String, String>())
     private val pending = mutableMapOf<String, Any>()
     private val shown = mutableMapOf<String, Set<String>>()
-    private var pendingShown = restoredShown
-    private var pendingRestore = restoredSeen
+    private var needsRestore = true
+    private val removedBeforeRestore = mutableSetOf<String>()
     private var receiptScope = ""
     private val seen = linkedMapOf<String, Receipt>()
     private val fingerprint = Regex("[a-f0-9]{32}")
@@ -53,16 +53,32 @@ internal class SubscriptionAlerts(
     fun syncLogin(current: SubscriptionLogin) {
         if (login == current) return
         if (login != null) clear()
+        // Only a failed read should postpone delivery. Retrying cannot repair malformed data.
+        val saved = if (needsRestore) {
+            retryStorage(load) ?: return
+        } else null
+        needsRestore = false
         login = current
         // Scope receipts by login fingerprint. The local generation changes across processes.
         val owner = jsonObj("server" to current.server, "account" to current.account)
         receiptScope = HexCodec.encode(CryptoPrimitives.sha256(owner.toString().encodeToByteArray()).copyOf(16))
-        restoreShown()
-        val saved = pendingRestore ?: return
-        pendingRestore = null
-        val entries = runCatching { YuyuJson.parseToJsonElement(saved).obj(receiptScope) }.getOrElse { return }
+        if (saved == null) return
+        issued = saved.tags.associate { it.substringBefore(':') to it.substringAfter(':') }
+        saved.shown?.let(::restoreShown)
+        saved.receipts?.let(::restoreReceipts)
+        if (removedBeforeRestore.isNotEmpty()) {
+            for (id in removedBeforeRestore) shown.remove(id)
+            seen.values.removeAll { it.host in removedBeforeRestore }
+            remember(issued - removedBeforeRestore)
+            removedBeforeRestore.clear()
+        }
+    }
+
+    private fun restoreReceipts(saved: String) {
+        val root = runCatching { YuyuJson.parseToJsonElement(saved) as? JsonObject }.getOrNull() ?: return
+        val entries = root.obj(receiptScope)
         if (entries == null) {
-            persistReceipts()
+            remember(issued)
             return
         }
         val today = epochDay()
@@ -77,13 +93,11 @@ internal class SubscriptionAlerts(
         }
         expireReceipts(today)
         trimReceipts()
-        if (migrated || entries.size != seen.size) persistReceipts()
+        if (migrated || entries.size != seen.size) remember(issued)
     }
 
     // A visible notice may outlive its receipts. Only trust a complete list for this login and tap.
-    private fun restoreShown() {
-        val saved = pendingShown ?: return
-        pendingShown = null
+    private fun restoreShown(saved: String) {
         val root = runCatching { YuyuJson.parseToJsonElement(saved) as? JsonObject }.getOrNull() ?: return
         if (root["version"] != JsonPrimitive(1)) return
         val rows = root.obj(receiptScope) ?: return
@@ -107,51 +121,51 @@ internal class SubscriptionAlerts(
             seen[item] = receipt.copy(day = today)
             changed = true
         }
-        if (changed) persistReceipts()
+        if (changed) remember(issued)
     }
 
     private fun trimReceipts() {
         while (seen.size > 512) seen.remove(seen.keys.first())
     }
 
-    private fun persistReceipts() {
-        val entries = seen.mapValues { (_, receipt) -> jsonObj("host" to receipt.host, "day" to receipt.day) }
-        runCatching { saveSeen(if (entries.isEmpty()) null else jsonObj(receiptScope to entries).toString()) }
-    }
+    private fun <T> retryStorage(operation: () -> T): T? =
+        runCatching(operation).recoverCatching { operation() }.getOrNull()
 
-    fun clear() {
+    fun clear(knownHosts: Collection<String> = emptyList()) {
         pending.clear()
-        pendingRestore = null
-        pendingShown = null
+        needsRestore = false
+        removedBeforeRestore.clear()
         shown.clear()
         seen.clear()
-        persistReceipts()
         // Earlier versions may have left a system notice without any membership record.
-        val hosts = issued.keys + login?.let(pairedHostIds).orEmpty()
+        val hosts = issued.keys + login?.let(pairedHostIds).orEmpty() + knownHosts
         remember(emptyMap())
         for (id in hosts) update(id, null)
     }
 
     fun removeHost(hostId: String) {
         pending.remove(hostId)
-        if (seen.values.removeAll { it.host == hostId }) persistReceipts()
-        withdraw(hostId)
+        if (needsRestore) removedBeforeRestore.add(hostId)
+        withdraw(hostId, seen.values.removeAll { it.host == hostId })
     }
 
-    private fun withdraw(hostId: String) {
+    private fun withdraw(hostId: String, receiptsChanged: Boolean = false) {
         shown.remove(hostId)
-        if (hostId in issued) remember(issued - hostId)
+        if (receiptsChanged || hostId in issued) remember(issued - hostId)
         update(hostId, null)
     }
 
-    private fun remember(
-        tags: Map<String, String>,
-        write: (Set<String>, String?) -> Unit = save,
-    ) {
+    // A tap, its displayed members and their receipts must survive a restart together.
+    private fun remember(tags: Map<String, String>): Boolean {
         issued = tags
         val rows = shown.entries.associate { (id, keys) -> "$id:${tags.getValue(id)}" to keys.toList() }
-        val saved = if (rows.isEmpty()) null else jsonObj("version" to 1, receiptScope to rows).toString()
-        runCatching { write(tags.map { (id, tag) -> "$id:$tag" }.toSet(), saved) }
+        val entries = seen.mapValues { (_, receipt) -> jsonObj("host" to receipt.host, "day" to receipt.day) }
+        val snapshot = SavedSubscriptionAlerts(
+            tags.map { (id, tag) -> "$id:$tag" }.toSet(),
+            if (rows.isEmpty()) null else jsonObj("version" to 1, receiptScope to rows).toString(),
+            if (entries.isEmpty()) null else jsonObj(receiptScope to entries).toString(),
+        )
+        return retryStorage { save(snapshot) } != null
     }
 
     // The generation is process-local. Rotate the saved nonce on logout or re-pairing, even
@@ -197,7 +211,7 @@ internal class SubscriptionAlerts(
         choices: suspend () -> NotificationChoices,
         paired: () -> PushHosts?,
     ) {
-        if (event.str("type") != "attention") return
+        if (needsRestore || event.str("type") != "attention") return
         val notice = event.obj("attention") ?: return
         if (notice.str("kind") != "subscription-expiry") return
         val items = notice.arr("items") ?: return
@@ -262,7 +276,10 @@ internal class SubscriptionAlerts(
         val alert = PushPresentation.subscription(content, prefs, away) ?: return
         // A failed save after notify must not leave the previous members attached to the new notice.
         val previous = shown.remove(hostId)
-        if (previous != null) remember(issued, saveBeforeReplace)
+        if (previous != null && !remember(issued)) {
+            shown[hostId] = previous
+            return
+        }
         if (!update(hostId, alert)) {
             if (previous != null) {
                 shown[hostId] = previous
@@ -271,10 +288,9 @@ internal class SubscriptionAlerts(
             return
         }
         shown[hostId] = fresh
-        remember(issued + (hostId to content.tag))
         val receipt = Receipt(hostId, epochDay())
         for (item in fresh) seen[item] = receipt
         trimReceipts()
-        persistReceipts()
+        remember(issued + (hostId to content.tag))
     }
 }

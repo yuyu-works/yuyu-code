@@ -7,6 +7,7 @@ struct MarketBuiltInPage: View {
   let model: MarketplaceModel
   @State private var detailedBuiltIns: [BuiltinSkillInfo]?
   @State private var sheet: MarketSheet?
+  @State private var savingKettu = false
   @State private var kettuError: String?
 
   private var host: HostModel { model.host }
@@ -66,7 +67,7 @@ struct MarketBuiltInPage: View {
         Toggle(
           isOn: Binding(
             get: { !off.contains(agent.id) },
-            set: { on in setKettuAgent(agent.id, on: on, currentOff: off) })
+            set: { on in setKettuAgent(agent.id, on: on) })
         ) {
           Label {
             Text(verbatim: agent.name)
@@ -74,7 +75,7 @@ struct MarketBuiltInPage: View {
             AgentMark(agent.id, size: 19)
           }
         }
-        .disabled(admin.settings == nil || !host.state.isConnected)
+        .disabled(admin.settings == nil || !host.state.isConnected || savingKettu)
       }
     } header: {
       Text("Kettu MCP server")
@@ -196,9 +197,12 @@ struct MarketBuiltInPage: View {
     }
   }
 
-  private func setKettuAgent(_ agentId: String, on: Bool, currentOff: [String]) {
-    let next = on ? currentOff.filter { $0 != agentId } : currentOff + [agentId]
+  private func setKettuAgent(_ agentId: String, on: Bool) {
+    guard !savingKettu, let settings = admin.settings else { return }
+    let next = settings.kettuServerOff(setting: agentId, on: on)
+    savingKettu = true
     Task {
+      defer { savingKettu = false }
       do {
         try await admin.update(HostSettingsPatch().kettuServerOff(next))
       } catch {

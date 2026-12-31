@@ -17,13 +17,19 @@ import {
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
 import { useAgentsStore } from '@renderer/stores/agents'
+import { endContinue } from '@renderer/stores/continue-turn'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
 const SESSION = 'finished'
 const CODEX = 'codex' as AgentId
 const DEEPSEEK: SessionProviderView = { providerId: 'deepseek', protocol: 'responses', model: 'v4' }
-const GLM: SessionProviderView = { providerId: 'glm', protocol: 'responses', model: 'glm-5' }
+const GLM = {
+  providerId: 'glm',
+  protocol: 'responses',
+  model: 'glm-5',
+} satisfies SessionProviderView
 
 // As in the other composer tests: the editor must not hear of its own update.
 document.addEventListener('selectionchange', (event) => event.stopImmediatePropagation())
@@ -118,6 +124,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  endContinue(SESSION)
   dropStagedSwitch(SESSION)
   endHandover(SESSION)
   clearDraft(SESSION)
@@ -126,6 +133,64 @@ afterEach(() => {
 })
 
 describe('the last choice of a provider wins (#9781)', () => {
+  it.each([false, true])(
+    'only consumes the provider sent by Continue (reselected: %s)',
+    async (reselected) => {
+      clearDraft(SESSION)
+      const { byId, upsert } = useSessionsStore.getState()
+      upsert({ ...byId[SESSION]!, status: 'ready', lastTurn: { reason: 'failed', endedAt: 12 } })
+      const replica = useThreadsStore.getState().replicas[SESSION]!
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION]: {
+            ...replica,
+            status: 'ready',
+            state: {
+              ...replica.state!,
+              order: ['prompt', 'failure'],
+              byId: {
+                prompt: { kind: 'user', id: 'prompt', content: [{ type: 'text', text: 'Fix it' }] },
+                failure: {
+                  kind: 'notice',
+                  id: 'failure',
+                  severity: 'error',
+                  title: 'Failed',
+                  cause: 'protocol_conversion_failed',
+                },
+              },
+            },
+          },
+        },
+      })
+      const receipt = Promise.withResolvers<'resent'>()
+      requestOverride = (method) => (method === 'sessions.retry' ? receipt.promise : undefined)
+      await open()
+      act(stageOwnSignIn)
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('button[data-continue]')!.click()
+      })
+      expect(calls.find((c) => c.method === 'sessions.retry')?.params).toMatchObject({
+        switchAgent: { provider: null },
+      })
+      if (reselected) {
+        act(() =>
+          setProviderSwitch(SESSION, {
+            target: { kind: 'provider', ...GLM },
+            targetProviderName: 'GLM',
+            targetModel: GLM.model,
+            mode: 'handoff',
+            previousTarget: { kind: 'official' },
+            previousModelValue: 'gpt-5.9',
+          }),
+        )
+      }
+      await act(async () => receipt.resolve('resent'))
+      expect(useAgentSwitchStore.getState().providers[SESSION]?.targetProviderName).toBe(
+        reselected ? 'GLM' : undefined,
+      )
+    },
+  )
+
   it('hands over to the own sign-in while that is the last one', async () => {
     await open()
     act(stageOwnSignIn)

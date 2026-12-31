@@ -153,8 +153,11 @@ private fun LazyListScope.teamContent(
 ) {
     val view = team.view
     val stop = view.stop
+    if (view.updateRequired) {
+        item(key = "team_update") { TeamUpdateBanner(app, BANNER_PADDING) }
+    }
     items(view.notices.filterNot { it.isRead }, key = { "team_notice_${it.id}" }) { notice ->
-        HomeBanner(icon = notice.icon, title = notice.title, text = notice.text, modifier = Modifier.animateItem()) {
+        HomeBanner(icon = notice.icon, title = notice.title(team.server.isOfficial), text = notice.text(team.server.isOfficial), modifier = Modifier.animateItem()) {
             YuyuButton(
                 text = YuyuTeamStrings.t("Got it"),
                 onClick = { app.teams.markRead(view.id, notice.id) },
@@ -169,18 +172,18 @@ private fun LazyListScope.teamContent(
         item(key = "team_restoring") {
             HomeBanner(
                 icon = YuyuIcon.ServerStack,
-                title = YuyuTeamStrings.t("Your company is restoring the server"),
+                title = YuyuTeamStrings.t(if (team.server.isOfficial) YuyuTeamStrings.hostedRestoring else "Your company is restoring the server"),
                 text = YuyuTeamStrings.t("You can read, but not change anything for now. It picks up on its own."),
                 modifier = Modifier.animateItem(),
             )
         }
     }
     when (view.standing) {
-        TeamStanding.UNKNOWN -> if (line == TeamLine.OPEN && stop == null) {
+        TeamStanding.UNKNOWN -> if (line == TeamLine.OPEN && stop == null && !view.updateRequired) {
             item(key = "team_skeleton") { TeamSkeleton(serverName = team.server.nameForTeams) }
         }
         TeamStanding.NOT_APPROVED -> {
-            if (stop == null && !view.isRestoring) {
+            if (stop == null && !view.isRestoring && !view.updateRequired) {
                 item(key = "team_enter") {
                     EnterCard(app, view, now, Modifier.animateItem(fadeOutSpec = tween(CARD_OUT_MS)).then(BANNER_PADDING))
                 }
@@ -189,7 +192,7 @@ private fun LazyListScope.teamContent(
         }
         TeamStanding.APPROVED -> {
             waitingDevices(app, view, now)
-            projects(view, onNavigate)
+            projects(view, team.server.isOfficial, onNavigate)
             remarks(view, now)
             item(key = "team_pages") { TeamPages(view, onNavigate) }
         }
@@ -227,6 +230,7 @@ private fun HomePlace.Team.sentence(line: TeamLine): String? {
     val saved = view.savedAtMs
     return when {
         line == TeamLine.SIGN_IN -> null
+        view.updateRequired -> YuyuTeamStrings.t("Read-only for now")
         line == TeamLine.OFFLINE -> when {
             saved == null -> YuyuTeamStrings.tf("Can’t reach %@. It keeps trying on its own.", server.nameInText)
             isToday(saved) ->
@@ -288,7 +292,7 @@ internal fun StopCard(app: AppModel, view: TeamView, stop: TeamStop, modifier: M
         ),
         text = YuyuTeamStrings.t(
             when {
-                stop.isConfirmed -> "Don’t approve devices on this phone for now. Send the details to your company’s IT."
+                stop.isConfirmed -> if (app.state.value.activeInstance.isOfficial) YuyuTeamStrings.hostedPaused else "Don’t approve devices on this phone for now. Send the details to your company’s IT."
                 isWhole -> "The team record didn’t pass this phone’s safety check. You can still read what’s saved."
                 else -> "The project record didn’t pass this phone’s safety check. You can still read what’s saved."
             },
@@ -318,6 +322,7 @@ internal fun StopCard(app: AppModel, view: TeamView, stop: TeamStop, modifier: M
                 modifier = Modifier.fillMaxWidth(),
                 style = YuyuButtonStyle.Subtle,
                 icon = YuyuIcon.Refresh,
+                enabled = !view.updateRequired,
                 loading = isChecking,
             )
         }
@@ -331,7 +336,7 @@ private fun AnotherRecord(app: AppModel, view: TeamView, stop: TeamStop, pageHei
         icon = YuyuIcon.Alert,
         title = YuyuTeamStrings.t("The team record doesn’t match, so we stopped"),
         text = YuyuTeamStrings.t(
-            "The server’s record differs from what this phone checked before. It may have been restored from a backup, or someone may have changed it. Contact your company’s IT.",
+            if (app.state.value.activeInstance.isOfficial) YuyuTeamStrings.hostedStopped else "The server’s record differs from what this phone checked before. It may have been restored from a backup, or someone may have changed it. Contact your company’s IT.",
         ),
         buttons = listOf(
             TeamPageButton(
@@ -402,7 +407,7 @@ private fun TeamOver(app: AppModel, view: TeamView, pageHeight: Dp) {
 private fun LazyListScope.waitingDevices(app: AppModel, view: TeamView, now: Long) {
     if (view.waiting.isEmpty()) return
     item(key = "team_waiting") {
-        TeamGroupTitle(YuyuTeamStrings.t("Needs your approval"), count = view.waiting.size, waits = true)
+        TeamGroupTitle(YuyuTeamStrings.t("Needs your approval"), count = view.waiting.size)
     }
     items(view.waiting, key = { "team_waiting_${it.request}" }) { device ->
         TeamRow(
@@ -418,7 +423,7 @@ private fun LazyListScope.waitingDevices(app: AppModel, view: TeamView, now: Lon
     }
 }
 
-private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Unit) {
+private fun LazyListScope.projects(view: TeamView, hosted: Boolean, onNavigate: (AppRoute) -> Unit) {
     // Those that only wait for their key are one row. What else is wrong with one is said of it alone.
     val (own, waiting) = view.projects.partition { it.name != null || it.stop != null }
     // A project that is known to be there and was not read yet does not count as none.
@@ -431,7 +436,7 @@ private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Uni
     items(own, key = { "team_project_${it.id}" }) { project ->
         TeamRow(
             title = project.title,
-            detail = project.detail,
+            detail = project.detail(hosted),
             modifier = Modifier
                 .animateItem(fadeInSpec = tween(NAMES_IN_MS))
                 .clickable { onNavigate(AppRoute.TeamProject(view.id, project.id)) },
@@ -448,21 +453,20 @@ private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Uni
             ) { TeamTile(YuyuIcon.Key) }
         }
     }
-    if (unread > 0) item(key = "team_projects_unread") { GreyRows(minOf(unread, GREY_ROWS)) }
+    if (unread > 0 && !view.updateRequired) item(key = "team_projects_unread") { GreyRows(minOf(unread, GREY_ROWS)) }
 }
 
-private val TeamProjectView.detail: String
-    get() {
-        if (stop != null) return YuyuTeamStrings.t("Paused for safety")
-        access.trouble?.let { return YuyuTeamStrings.t(it) }
-        val people = YuyuTeamStrings.count(members.size, "%@ person", "%@ people")
-        val lead = leads.firstOrNull()
-        return when {
-            isLedByMe -> YuyuTeamStrings.tf("You’re the lead · %@", people)
-            lead != null -> YuyuTeamStrings.tf("Led by %@ · %@", personName(lead.name), people)
-            else -> people
-        }
+private fun TeamProjectView.detail(hosted: Boolean): String {
+    if (stop != null) return YuyuTeamStrings.t("Paused for safety")
+    access.trouble?.let { return YuyuTeamStrings.t(it) }
+    val people = YuyuTeamStrings.count(members.size, "%@ person", "%@ people")
+    val lead = leads.firstOrNull()
+    return when {
+        isLedByMe -> YuyuTeamStrings.tf("You’re the lead · %@", people)
+        lead != null -> YuyuTeamStrings.tf("Led by %@ · %@", personName(lead.name, hosted), people)
+        else -> people
     }
+}
 
 @Composable
 private fun NoProjects() {
@@ -500,7 +504,7 @@ private fun LazyListScope.hiddenProjects(view: TeamView) {
                     color = Palette.colors.ink3,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
-                GreyRows(minOf(view.projectCount, GREY_ROWS))
+                if (!view.updateRequired) GreyRows(minOf(view.projectCount, GREY_ROWS))
             }
         }
     }

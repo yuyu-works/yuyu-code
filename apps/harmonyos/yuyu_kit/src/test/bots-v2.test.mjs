@@ -25,7 +25,9 @@ import {
   botDeliveryAvailableActions,
   botDeliveryAwaitsAction,
   botDeliveryAwaitsChoice,
+  botDeliveryCanActAfterChat,
   botDeliveryCanHold,
+  botDeliveryHasPr,
   botDeliveryIsUnfinished,
   botDeliveryStoppedKind,
   botDoneTodayCount,
@@ -341,12 +343,13 @@ test('waits for the user on the deliveries the computer counts', () => {
     '../../../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-delivery-waits.json', import.meta.url,
   ), 'utf8'));
   assert.ok(samples.length > 0);
-  for (const { name, waits, pendingDecision, delivery: raw } of samples) {
+  for (const { name, waits, pendingDecision, delivery: raw, canActAfterChat } of samples) {
     const computer = parseOnComputer(raw);
     assert.equal(waitsOnComputer(computer), waits, `the computer: ${name}`);
     assert.equal(decidesOnComputer(computer), pendingDecision, `the computer: ${name}`);
 
     const delivery = parseBotDelivery(raw);
+    assert.equal(botDeliveryCanActAfterChat(delivery), canActAfterChat === true, name);
     assert.equal(botDeliveryAwaitsAction(delivery), waits, name);
     assert.equal(isBotDeliveryPendingDecision(delivery), pendingDecision, name);
     const request = { id: 'req-1', botId: 'b1', title: '', status: 'delivered', updatedAt: 1000, delivery };
@@ -354,6 +357,80 @@ test('waits for the user on the deliveries the computer counts', () => {
     const sections = buildBotTaskSections([request], 1000);
     assert.equal(sections.needsYou.length, waits ? 1 : 0, name);
     assert.equal(sections.todayDone.length, waits ? 0 : 1, name);
+  }
+});
+
+test('a report handled in chat leaves the card actionable without asking again', () => {
+  const failed = {
+    summary: 'Push failed', rule: 'Push the branch', reportedAt: 900,
+    steps: [{ kind: 'push', state: 'failed' }],
+  };
+  const quiet = { ...failed, passedAt: 1000, passedInChat: true };
+  const actions = (raw) => botDeliveryAvailableActions(parseBotDelivery(raw));
+  assert.deepEqual(actions({ ...failed, triaging: true }), []);
+  assert.ok(actions(failed).includes('continue'));
+  assert.deepEqual(actions(quiet), actions(failed));
+  assert.deepEqual(actions({ ...quiet, steps: [] }), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(actions({ ...quiet, choice: 'merge' }), ['push_pr', 'merge', 'discard']);
+  for (const overrides of [
+    { passedInChat: undefined }, { passedInChat: false }, { empty: true }, { choice: 'discard' },
+    { triaging: true }, { cleanedAt: 1100 }, { steps: [{ kind: 'merge', state: 'done' }] },
+    { steps: [...failed.steps, { kind: 'cleanup', state: 'running' }] },
+  ]) {
+    assert.deepEqual(actions({ ...quiet, ...overrides }), []);
+  }
+});
+
+test('a chat handoff stays quiet on new and transitional hosts, even with a stale running step', () => {
+  const report = {
+    summary: 'Waiting for CI', rule: 'Merge after CI', reportedAt: 900,
+    steps: [{ kind: 'pr', state: 'done', pr: 42 }, { kind: 'ci', state: 'running' }],
+  };
+  for (const marker of [{ passedInChat: true }, { passedAt: 950, passedInChat: true }]) {
+    for (const changes of [
+      { steps: [] }, { steps: [{ kind: 'ci', state: 'failed' }] }, { stoppedAt: 940 },
+      { stoppedAt: 940, held: true },
+    ]) {
+      const delivery = parseBotDelivery({ ...report, ...changes, ...marker });
+      assert.equal(botDeliveryCanActAfterChat(delivery), true);
+      assert.equal(botDeliveryAwaitsAction(delivery), false);
+      assert.equal(isBotDeliveryPendingDecision(delivery), false);
+      assert.ok(botDeliveryAvailableActions(delivery).includes('push_pr'));
+      const request = { id: 'req', botId: 'bot', title: '', status: 'delivered', updatedAt: 1000, delivery };
+      assert.equal(botRequestCanArchive(request), true);
+      assert.deepEqual(buildBotTaskSections([request], 1000).needsYou, []);
+    }
+    for (const changes of [{}, { held: true }, { stoppedAt: 940, triaging: true }]) {
+      const delivery = parseBotDelivery({ ...report, ...changes, ...marker });
+      assert.equal(isBotDeliveryPendingDecision(delivery), false);
+      assert.equal(botDeliveryAwaitsAction(delivery), false);
+      assert.deepEqual(botDeliveryAvailableActions(delivery), []);
+    }
+  }
+  const legacy = parseBotDelivery({ ...report, passedAt: 950, stoppedAt: 940 });
+  assert.deepEqual(botDeliveryAvailableActions(legacy), []);
+});
+
+test('an old PR stays eligible for push without merge on any actionable delivery', () => {
+  const steps = [
+    { kind: 'push', state: 'done' },
+    { kind: 'pr', state: 'done', pr: 42 },
+    { kind: 'merge', state: 'failed' },
+  ];
+  const failed = { summary: 'Merge failed', choice: 'merge', steps, reportedAt: 900 };
+  const actions = (changes) => botDeliveryAvailableActions(parseBotDelivery({ ...failed, ...changes }));
+  assert.deepEqual(actions({}), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(actions({ passedAt: 950, passedInChat: true }), ['push_pr', 'merge', 'discard']);
+  // yuyu: the desktop accepts push_pr on any waiting card, even when an old PR was recorded.
+  assert.deepEqual(actions({ choice: undefined }), ['continue', 'push_pr', 'merge', 'discard']);
+  assert.ok(actions({ held: true }).includes('push_pr'));
+  assert.ok(actions({ steps: [...steps, { kind: 'ci', state: 'running' }] }).includes('push_pr'));
+  assert.ok(actions({ choice: 'push_pr', steps: [{ kind: 'pr', state: 'failed', pr: 42 }] }).includes('push_pr'));
+  for (const state of ['done', 'running', 'todo']) {
+    assert.ok(!actions({ steps: [...steps.slice(0, 2), { kind: 'merge', state }] }).includes('push_pr'));
+  }
+  for (const changes of [{ triaging: true }, { passedAt: 950 }, { cleanedAt: 950 }, { choice: 'discard' }]) {
+    assert.deepEqual(actions(changes), []);
   }
 });
 
@@ -409,8 +486,31 @@ test('evaluates 3-state BotDelivery, SSH servers, channel modes, and Memory mode
   // The computer refuses another way to deliver a held change.
   assert.deepEqual(botDeliveryAvailableActions(held), ['continue', 'discard']);
 
+  // yuyu: an earlier PR may be closed without merging. A CI failure must still allow push_pr.
+  const stuckPr = {
+    summary: 'CI failed on PR',
+    checks: [],
+    rule: 'Open PR and merge when CI passes',
+    steps: [
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 13067 },
+      { kind: 'ci', state: 'failed' },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+    ],
+    stoppedAt: 1000,
+    reportedAt: 900,
+  };
+  assert.equal(botDeliveryHasPr(stuckPr), true);
+  assert.deepEqual(botDeliveryAvailableActions(stuckPr), ['continue', 'push_pr', 'merge', 'discard']);
+
+  const triagingPr = { ...stuckPr, triaging: true };
+  assert.equal(botDeliveryIsUnfinished(triagingPr), false);
+  assert.equal(botDeliveryAwaitsAction(triagingPr), false);
+  assert.equal(isBotDeliveryPendingDecision(triagingPr), false);
+  assert.deepEqual(botDeliveryAvailableActions(triagingPr), []);
+
   // A delivery listed as waiting always has a way on, and one that is not has none.
-  for (const delivery of [unfinished, needsPick, runningRule, mergeStopped, prStopped, merging, held, passed]) {
+  for (const delivery of [unfinished, needsPick, runningRule, mergeStopped, prStopped, merging, held, passed, stuckPr, triagingPr]) {
     const ways = botDeliveryAvailableActions(delivery).filter((action) => action !== 'hold');
     assert.equal(isBotDeliveryPendingDecision(delivery), ways.length > 0, delivery.summary);
     if (delivery !== held) assert.equal(isBotDeliveryPendingDecision(delivery), botDeliveryAwaitsAction(delivery));
@@ -590,6 +690,91 @@ test('BotScreens prevents push-race nil overwrite, handles reconnect/resumed, an
     { botId: null, chatSessionId: undefined },
     { botId: 'b-2', chatSessionId: undefined },
   ]);
+});
+
+test('BotScreens drops old queued bots.show after reconnected(), while resumed() delivers queued calls in order', async () => {
+  const runCase = async (mode) => {
+    const calls = [];
+    let holdFirst = true;
+    let releaseFirst = null;
+    let rejectFirst = null;
+    let firstStarted = null;
+    const firstHeld = new Promise((resolve) => { firstStarted = resolve; });
+
+    const screens = new BotScreens({
+      showBot: async (botId, chatSessionId) => {
+        calls.push({ botId, chatSessionId });
+        if (holdFirst) {
+          holdFirst = false;
+          await new Promise((resolve, reject) => {
+            releaseFirst = resolve;
+            rejectFirst = reject;
+            firstStarted();
+          });
+        }
+      },
+    });
+
+    screens.reconnected();
+    screens.appear('s1', 'b-1');
+    await firstHeld;
+    screens.appear('s2', 'b-2');
+    screens.appear('s3', 'b-3', 'chat-3');
+    screens.disconnected();
+    if (mode === 'reconnected') {
+      screens.reconnected();
+    } else {
+      screens.resumed();
+    }
+    rejectFirst(new Error('host_restarted'));
+    await screens.flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { calls, screens };
+  };
+
+  const reconnected = await runCase('reconnected');
+  assert.deepEqual(reconnected.calls, [
+    { botId: 'b-1', chatSessionId: undefined },
+    { botId: 'b-3', chatSessionId: 'chat-3' },
+  ]);
+
+  const resumed = await runCase('resumed');
+  assert.deepEqual(resumed.calls, [
+    { botId: 'b-1', chatSessionId: undefined },
+    { botId: 'b-2', chatSessionId: undefined },
+    { botId: 'b-3', chatSessionId: 'chat-3' },
+    { botId: 'b-3', chatSessionId: 'chat-3' },
+  ]);
+
+  // Late error from an old connection must not mark a fresh idle connection unknown.
+  const idleCalls = [];
+  let rejectOld = null;
+  let started = null;
+  const oldHeld = new Promise((resolve) => { started = resolve; });
+  const idle = new BotScreens({
+    showBot: async (botId, chatSessionId) => {
+      idleCalls.push({ botId, chatSessionId });
+      if (idleCalls.length === 1) {
+        await new Promise((_, reject) => {
+          rejectOld = reject;
+          started();
+        });
+      }
+    },
+  });
+  idle.reconnected();
+  idle.appear('s1', 'b-1');
+  await oldHeld;
+  idle.disappear('s1');
+  idle.disconnected();
+  idle.reconnected();
+  rejectOld(new Error('host_restarted'));
+  await idle.flush();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  idle.disconnected();
+  idle.resumed();
+  await idle.flush();
+  assert.deepEqual(idleCalls, [{ botId: 'b-1', chatSessionId: undefined }]);
 });
 
 // MARK: - BotTaskHelpersTests (PR #138 1:1 port from iOS)
@@ -1159,15 +1344,62 @@ test('resolveBotEmptyPermissionMode matches every row in shared bot-empty-modes.
             : undefined,
         };
     const choices = row.choices.map((value) => ({ value, name: value }));
-    const actual = resolveBotEmptyPermissionMode(
-      row.agentId,
-      bot,
-      chat,
-      choices,
-      row.explicitMode ?? undefined,
-      row.startMode ?? undefined,
-      row.fallbackValue,
-    );
-    assert.equal(actual, row.expected, row.name);
+    const checks = [
+      [undefined, row.expected],
+      ['0.2.19', row.expected],
+      ['0.2.17', row.olderHost ?? row.expected],
+      ['0.2.18', row.olderHost ?? row.expected],
+    ];
+    for (const [version, want] of checks) {
+      const actual = resolveBotEmptyPermissionMode(
+        row.agentId,
+        bot,
+        chat,
+        choices,
+        row.explicitMode ?? undefined,
+        row.startMode ?? undefined,
+        row.fallbackValue,
+        version,
+      );
+      assert.equal(actual, want, `${row.name} (host=${version ?? 'none'})`);
+    }
   }
+});
+
+test('droid ceilings and non-full auto-high match host across old and 0.2.19 hosts', () => {
+  assert.equal(BotPermissionMode.isFullAccess('auto-high', 'droid'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'spec', 'read'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'normal', 'read'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'read'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'write'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-medium', 'write'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'full-access', 'commands'), false);
+
+  // Hosts before 0.2.19 do not rank droid, so only their unranked rule applies.
+  for (const oldVersion of ['0.2.17', '0.2.18']) {
+    assert.equal(BotPermissionMode.isAllowed('droid', 'spec', 'read', oldVersion), false, `spec@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'normal', 'read', oldVersion), false, `normal@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'read', oldVersion), false, `auto-low@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'write', oldVersion), true, `auto-low-w@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-medium', 'write', oldVersion), true, `auto-med-w@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write', oldVersion), true, `auto-high-w@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands', oldVersion), true, `auto-high-c@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('doubao', 'default', 'read', oldVersion), true, `doubao-def@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('doubao', 'plan', 'read', oldVersion), true, `doubao-plan@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('doubao', 'auto', 'read', oldVersion), false, `doubao-auto@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('grok', 'plan', 'read', oldVersion), true, `grok-plan@${oldVersion}`);
+  }
+  assert.equal(BotPermissionMode.isAllowed('droid', 'spec', 'read', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'normal', 'read', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'read', '0.2.19'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'write', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-medium', 'write', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write', '0.2.19'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('doubao', 'default', 'read', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('doubao', 'plan', 'read', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('doubao', 'auto', 'read', '0.2.19'), false);
+  assert.equal(BotPermissionMode.isAllowed('grok', 'plan', 'read', '0.2.19'), true);
 });

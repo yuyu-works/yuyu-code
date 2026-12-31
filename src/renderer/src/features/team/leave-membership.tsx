@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react'
+import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
+import { siteUrl } from '@shared/yuyu/brand'
 import type {
   LeaveMembershipResult,
   MembershipScope,
@@ -13,7 +15,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { openNewSession, openTeamMembers } from '@renderer/stores/view'
+import { openNewSession, openTeamMembers, useViewStore } from '@renderer/stores/view'
 import { manageCopies } from './tasks/left'
 import { RemoveQuestion } from './tasks/remove-question'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
@@ -44,8 +46,8 @@ export function LeaveMembership({
   project?: TeamProjectSummary
   disabled: boolean
 }) {
-  const { t } = useTeamWorkspaceText()
-  const { t: tt } = useTeamText()
+  const { t } = useTeamWorkspaceText(!detail.summary.company)
+  const { t: tt, i18n } = useTeamText()
   const [checking, setChecking] = useState(false)
   const [asked, setAsked] = useState<{ scope: MembershipScope; answer: Answer } | null>(null)
   const { teamId, instanceId, myAccountId, restoreReplayMode } = detail.summary
@@ -95,14 +97,18 @@ export function LeaveMembership({
   const confirm = async () => {
     if (!asked || !target || checking) return
     setChecking(true)
-    onAnswer(await askToLeave(asked.scope, target.confirmedEmptyProjects))
+    const page = useViewStore.getState().main
+    const answer = await askToLeave(asked.scope, target.confirmedEmptyProjects)
+    if (page === useViewStore.getState().main) onAnswer(answer)
     setChecking(false)
   }
 
   const reason = (failure: Extract<Answer, { ok: false }>) => {
     switch (failure.code) {
       case 'team_owner':
-        return t('teamWorkspace.leave.owner')
+        return detail.summary.membersCurrent && detail.summary.memberCount === 1
+          ? t('teamWorkspace.leave.ownerOnly')
+          : t('teamWorkspace.leave.owner')
       case 'last_member':
         return t('teamWorkspace.leave.alone')
       case 'last_lead': {
@@ -114,7 +120,7 @@ export function LeaveMembership({
       case 'project_changed':
         return t('teamWorkspace.leave.changed')
       default:
-        return formatTeamError(t, failure.code)
+        return formatTeamError(t, failure)
     }
   }
 
@@ -130,7 +136,7 @@ export function LeaveMembership({
         {action}
       </Button>
       {asked && sameScope && (
-        <AlertDialog open onOpenChange={(open) => !open && close()}>
+        <AlertDialog open onOpenChange={(open) => !open && !checking && close()}>
           <AlertDialogContent size="form" className="yy-team-remove-box wrap-anywhere">
             <AlertDialogHeader>
               <AlertDialogTitle>
@@ -195,6 +201,22 @@ export function LeaveMembership({
                   <Button size="md" variant="secondary" onClick={close}>
                     {t('teamWorkspace.common.back')}
                   </Button>
+                  {!project &&
+                    asked.answer.code === 'team_owner' &&
+                    instanceId === OFFICIAL_INSTANCE_ID && (
+                      <Button
+                        size="md"
+                        onClick={() =>
+                          window.open(
+                            siteUrl('/account/teams/', i18n.language),
+                            '_blank',
+                            'noreferrer',
+                          )
+                        }
+                      >
+                        {t('teamWorkspace.leave.openTeams')}
+                      </Button>
+                    )}
                 </div>
               </>
             )}

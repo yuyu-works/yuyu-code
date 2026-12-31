@@ -1,6 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { YuyuApi } from '@shared/ipc'
 
+const flags = vi.hoisted(() => ({ hosted: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get HOSTED_TEAMS() {
+    return flags.hosted
+  },
+}))
+
 const exposed = vi.hoisted(() => new Map<string, object>())
 const invoke = vi.hoisted(() => vi.fn<(channel: string) => Promise<null>>(async () => null))
 
@@ -29,6 +37,7 @@ afterEach(() => {
   Object.defineProperty(process, 'platform', realPlatform)
   if (realSystemVersion) Object.defineProperty(process, 'getSystemVersion', realSystemVersion)
   else Reflect.deleteProperty(process, 'getSystemVersion')
+  flags.hosted = true
   exposed.clear()
   vi.resetModules()
 })
@@ -43,6 +52,7 @@ it('never falls back to install if the download-only channel is unavailable', as
 })
 
 it('gives the page no company servers, teams or tasks while the team edition is off', async () => {
+  flags.hosted = false
   const api = await preload()
   expect(api).toHaveProperty('account')
   expect(api).not.toHaveProperty('instances')
@@ -52,4 +62,21 @@ it('gives the page no company servers, teams or tasks while the team edition is 
 
 it("gives the page the system's version on a Mac", async () => {
   expect(await preload('darwin')).toMatchObject({ platform: 'darwin', macVersion: '26.4.1' })
+})
+
+it('makes signed invitation operations available without exposing company setup or tasks', async () => {
+  flags.hosted = false
+  invoke.mockClear()
+  await preload()
+  const off = invoke.mock.calls.slice()
+  flags.hosted = true
+  invoke.mockClear()
+  const api = await preload()
+  expect(api).toHaveProperty('teams.previewInviteWithChain')
+  expect(api).not.toHaveProperty('instances')
+  expect(api).not.toHaveProperty('teamTasks')
+  expect(invoke.mock.calls).toEqual(off)
+  expect(
+    invoke.mock.calls.flat().filter((name) => /^(teams|team-tasks|instances):/.test(name)),
+  ).toEqual([])
 })

@@ -5,6 +5,12 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strList
+import com.anzhiyu.yuyucode.kit.instance.EgressCategory
+import com.anzhiyu.yuyucode.kit.instance.EgressDecision
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressGuard
+import com.anzhiyu.yuyucode.kit.instance.InstanceMode
+import com.anzhiyu.yuyucode.kit.instance.InstancePolicyEvaluator
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.windowNodeApproval
 import kotlinx.coroutines.CompletableDeferred
@@ -26,6 +32,7 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class ComputerLiveLaneTest {
     private val viewerId = UUID.randomUUID().toString()
@@ -119,13 +126,67 @@ class ComputerLiveLaneTest {
         }
     }
 
-    private suspend fun exercise(mode: String): Unit = withTimeout(10_000L) {
+    @Test
+    fun `an independent window closes on withdrawal while the LAN control connection stays online`() =
+        runBlocking { exercise("own", Refresh.REMOVE) }
+
+    @Test
+    fun `a relay withdrawn during handshake cannot open a window stream`() =
+        runBlocking { exercise("own", Refresh.WELCOME) }
+
+    @Test
+    fun `a relay withdrawn while awaiting the stream acknowledgement cannot deliver a window`() =
+        runBlocking { exercise("own", Refresh.ACK) }
+
+    @Test
+    fun `a LAN window survives removal of all company relays`() =
+        runBlocking { exercise("direct", Refresh.REMOVE) }
+
+    @Test
+    fun `a window using a different permitted relay remains open`() =
+        runBlocking { exercise("own", Refresh.OTHER) }
+
+    @Test
+    fun `a personal window needs no company relay list`() =
+        runBlocking { exercise("own", Refresh.PERSONAL) }
+
+    @Test
+    fun `a signed out local pairing can still view a window on an allowed company relay`() =
+        runBlocking { exercise("own", Refresh.SIGNED_OUT) }
+
+    @Test
+    fun `a window rechecks before hello even if policy notification is still pending`() =
+        runBlocking { exercise("own", Refresh.HELLO) }
+
+    @Test
+    fun `withdrawing and reauthorizing a window relay cannot resume its old handshake`() =
+        runBlocking { exercise("own", Refresh.RESTORE) }
+
+    private enum class Refresh { HELLO, RESTORE, WELCOME, ACK, REMOVE, OTHER, PERSONAL, SIGNED_OUT }
+
+    private suspend fun exercise(mode: String, refresh: Refresh? = null): Unit = withTimeout(10_000L) {
         var saved: String? = null
         val consent = RdNodeConsent("account-service", { saved }, { saved = it })
         val catalog = RdTestCatalog("acct_1", consent = consent.takeIf { mode == "decline" })
         if (mode == "no_rd_node") catalog.marked = false
         val service = catalog.service
-        val relay = HostRelay("a".repeat(26), listOf(if (mode == "own") "https://192.0.2.1:7443" else service.main))
+        val origin = "https://192.0.2.1:7443"
+        val relay = HostRelay("a".repeat(26), listOf(if (mode == "own") origin else service.main))
+        val signedIn = refresh != Refresh.SIGNED_OUT
+        val instance = if (refresh == Refresh.PERSONAL) ServerInstance.official() else ServerInstance(
+            key = "company", instanceId = "company", origin = "https://company.example",
+            mode = InstanceMode.SELF_HOSTED, name = "Company",
+        )
+        val noList = InstancePolicyEvaluator.evaluate(instance, "0.10.0", 1_750_000_000_000L)
+        val listed = noList.copy(hasServerRelayList = true, allowedRelayOrigins = setOf(origin, "https://other.example"))
+        val policy = AtomicReference(if (instance.isSelfHosted) listed else noList)
+        fun refreshPolicy() {
+            policy.set(when (refresh) {
+                Refresh.PERSONAL -> noList
+                Refresh.SIGNED_OUT, Refresh.OTHER -> listed.copy(allowedRelayOrigins = setOf(origin))
+                else -> listed.copy(allowedRelayOrigins = emptySet())
+            })
+        }
         val address = DirectAddress("192.168.1.10", 4545)
         val host = NoiseKeyPair.generate()
         val device = NoiseKeyPair.generate()
@@ -137,7 +198,7 @@ class ComputerLiveLaneTest {
         val canDialDirect = mode == "direct" || mode == "old-data"
         val channel = RemoteChannel(
             host = fixture.testHost(host, listOf(address)),
-            client = fixture.testClient,
+            client = if (signedIn) fixture.testClient else fixture.testClient.copy(account = null),
             deviceKey = { device },
             connect = {
                 if (direct.getAndSet(false)) client else if (canDialDirect) data else throw IOException("Unreachable")
@@ -146,7 +207,12 @@ class ComputerLiveLaneTest {
                 main = service.main,
                 regions = service.takeUnless { mode == "cloud" || mode == "own" },
                 token = { service.token(it) },
-                isSignedIn = { mode != "signed-out" },
+                isSignedIn = { signedIn && mode != "signed-out" },
+                allowsOwnRelay = { url ->
+                    refresh == null || InstanceEgressGuard.check(
+                        url, EgressCategory.RELAY, instance, policy.get(), signedIn,
+                    ) is EgressDecision.Allowed
+                },
                 open = { url, _ ->
                     ordinary.incrementAndGet()
                     check(mode == "own" && url.startsWith("wss://192.0.2.1:7443/"))
@@ -172,7 +238,7 @@ class ComputerLiveLaneTest {
             fixture.sendJson(
                 control, wire, fixture.welcomeJson(
                     features = if (mode == "old-control") listOf(DATA_LANE_FEATURE) else features,
-                    relay = relay, addresses = listOf(address),
+                    relay = relay, addresses = listOf(address), account = fixture.testClient.account.takeIf { signedIn },
                 ),
             )
             channel.connectionState.first { it == ConnectionState.Online }
@@ -192,19 +258,44 @@ class ComputerLiveLaneTest {
                     }
                 }
             }
+            val beforeHello = refresh == Refresh.HELLO || refresh == Refresh.RESTORE
             val dataHost = launch {
+                if (beforeHello) {
+                    val peer = object : Transport by server {
+                        override fun send(message: ByteArray) {
+                            refreshPolicy()
+                            if (refresh == Refresh.RESTORE) {
+                                channel.relayPolicyChanged()
+                                assertTrue(data.isClosed, "The pending handshake must close immediately")
+                                policy.set(listed)
+                                channel.relayPolicyChanged()
+                            } else {
+                                server.send(message)
+                            }
+                        }
+                    }
+                    fixture.acceptHostHandshake(peer, host)
+                    assertTrue(runCatching { server.receive() }.isFailure, "No hello on a withdrawn relay")
+                    return@launch
+                }
                 val ch = fixture.acceptHostHandshake(server, host)
                 val hello = (ch.open(server.receive()) as NoiseChannel.Message.Json).value
                 assertEquals("data", hello.str("role"))
                 assertTrue(hello.strList("features").take(16).containsAll(listOf(DATA_LANE_FEATURE, COMPUTER_LIVE_FEATURE)))
                 assertEquals(if (mode == "dedicated") expected.message() else null, hello.obj("rd"))
                 val offered = if (mode == "old-data") listOf(DATA_LANE_FEATURE) else features
+                if (refresh == Refresh.WELCOME) refreshPolicy()
                 fixture.sendJson(server, ch, fixture.welcomeJson(features = offered))
                 if (mode == "old-data") return@launch
+                if (refresh == Refresh.WELCOME) {
+                    assertTrue(runCatching { server.receive() }.isFailure, "No stream can open on a withdrawn relay")
+                    return@launch
+                }
                 val value = (ch.open(server.receive()) as NoiseChannel.Message.Json).value
                 val open = DataLaneControlMessage.fromJson(value) as DataLaneControlMessage.Open
                 assertEquals(target, open.target)
                 assertEquals(meta, open.meta)
+                if (refresh == Refresh.ACK) refreshPolicy()
                 fixture.sendJson(server, ch, DataLaneControlMessage.AckOk(open.stream, open.initWindow).toJson())
             }
             val lost = CompletableDeferred<HostRpcException>()
@@ -231,7 +322,12 @@ class ComputerLiveLaneTest {
                 )
             }
             val result = openWindow()
-            when (mode) {
+            if (beforeHello || refresh == Refresh.WELCOME || refresh == Refresh.ACK) {
+                assertTrue(result.isFailure)
+                dataHost.join()
+                assertTrue(data.isClosed)
+                assertEquals(ConnectionState.Online, channel.connectionState.value)
+            } else when (mode) {
                 "direct", "own", "dedicated" -> {
                     val (lane, stream) = result.getOrThrow()
                     try {
@@ -244,6 +340,19 @@ class ComputerLiveLaneTest {
                         assertEquals(1, lane.activeStreams)
                         val refused = runCatching { lane.openStream(target, meta = meta, timeoutMs = 100) }.exceptionOrNull()
                         assertEquals("forbidden", (refused as? HostRpcException)?.code)
+                        if (refresh != null) {
+                            refreshPolicy()
+                            channel.relayPolicyChanged()
+                            if (mode == "own" && refresh == Refresh.REMOVE) {
+                                assertTrue(lane.isClosed)
+                                assertTrue(lane.rdWithdrawn)
+                            } else {
+                                assertFalse(lane.isClosed)
+                                assertEquals(1, lane.activeStreams)
+                            }
+                            assertEquals(ConnectionState.Online, channel.connectionState.value)
+                            assertFalse(control.isClosed)
+                        }
                         if (mode == "dedicated") {
                             service.setOfficialOnly(true)
                             val revoked = lost.await()

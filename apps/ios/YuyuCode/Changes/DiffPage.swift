@@ -49,6 +49,9 @@ struct DiffPage: View {
     .onChange(of: DiffLoadKey(file: file, generation: changes.generation), initial: true) {
       if let file { changes.open(file) }
     }
+    .task(id: changes.host.state.isConnected) {
+      if let file { changes.retryOnConnect(file) }
+    }
     .sensoryFeedback(.selection, trigger: path)
   }
 
@@ -89,8 +92,15 @@ struct DiffPage: View {
 /// A commit's diff: its files, read first, then each one's change against its first parent.
 struct CommitDiffPage: View {
   @State private var changes: DiffSet
+  @State private var retryAttempt = 0
+  @State private var lastManualAttempt = 0
   /// The file to open on; the commit's first when nil.
   private let path: String?
+
+  private struct LoadTrigger: Equatable {
+    let connected: Bool
+    let attempt: Int
+  }
 
   init(host: HostModel, projectPath: String, commit: CommitSummary, path: String? = nil) {
     _changes = State(initialValue: DiffSet(host: host, projectPath: projectPath, commit: commit))
@@ -107,14 +117,22 @@ struct CommitDiffPage: View {
           detail: Text("This commit changes no files."))
       } else if let failure = changes.failure {
         PanelEmpty(
-          icon: .alert, title: Text("Couldn't read this commit"), detail: Text(failure))
+          icon: .alert, title: Text("Couldn't read this commit"), detail: Text(failure)
+        ) {
+          Button("Try again") { retryAttempt += 1 }
+        }
       } else {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .background(Palette.app)
-    .task { await changes.loadCommit() }
+    .task(id: LoadTrigger(connected: changes.host.state.isConnected, attempt: retryAttempt)) {
+      guard !Task.isCancelled else { return }
+      let manualRetry = retryAttempt != lastManualAttempt
+      if manualRetry { lastManualAttempt = retryAttempt }
+      await changes.loadCommit(force: manualRetry)
+    }
   }
 }
 
@@ -150,7 +168,9 @@ private struct DiffBody: View {
         message(Text("One side of this change is over 1 MB, so it is only described here."))
       }
     case .failed(let text):
-      message(Text(verbatim: String(localized: "Couldn't show this change") + ": " + text))
+      PanelEmpty(icon: .alert, title: Text("Couldn't show this change"), detail: Text(text)) {
+        Button("Try again") { changes.open(file, force: true) }
+      }
     case .loading, nil:
       ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
     }

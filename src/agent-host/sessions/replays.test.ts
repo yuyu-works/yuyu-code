@@ -5,7 +5,17 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { AgentId, ConfigOption, Patch, ThreadEntry, ToolEntry } from '@shared/thread'
+import {
+  applyPatches,
+  threadEntries,
+  threadFromSnapshot,
+  type AgentId,
+  type ConfigOption,
+  type Patch,
+  type PatchBatch,
+  type ThreadEntry,
+  type ToolEntry,
+} from '@shared/thread'
 import { mapSessionUpdate } from '../acp/mapper'
 import type { AgentManager } from '../agents'
 import { RpcReplyTooLarge } from '../codex/rpc'
@@ -199,15 +209,14 @@ async function setup(agentId: AgentId = 'pi') {
   } as unknown as AgentManager
   const notices: string[] = []
   const removed: string[] = []
-  const watched: { sessionId: string; ports: string[] }[] = []
+  const watched: (PatchBatch & { ports: readonly string[] })[] = []
   const events = new Proxy(
     {
       attention: (...args: Parameters<SessionEvents['attention']>) => {
         if (args[4]) notices.push(args[4].id)
       },
       removed: (id: string) => removed.push(id),
-      patches: (batch: { sessionId: string }, ports: string[]) =>
-        watched.push({ sessionId: batch.sessionId, ports }),
+      patches: (batch: PatchBatch, ports: readonly string[]) => watched.push({ ...batch, ports }),
     } as Record<string, unknown>,
     { get: (of, key) => of[key as string] ?? (() => {}) },
   ) as unknown as SessionEvents
@@ -629,11 +638,12 @@ describe('a replay that brings a subagent back in part', () => {
 
 describe('a parent replay that cannot read a known Codex subagent', () => {
   it.each([
-    { watched: false, failure: new RpcReplyTooLarge(300_000_000, 'thread/turns/list') },
-    { watched: true, failure: new Error('no rollout') },
+    { resident: false, failure: new RpcReplyTooLarge(300_000_000, 'thread/turns/list') },
+    { resident: false, failure: new Error('no rollout') },
+    { resident: true, failure: new Error('no rollout') },
   ])(
-    'preserves the child until a successful reload (watched $watched)',
-    async ({ watched, failure }) => {
+    'preserves the watched child until a successful reload (resident $resident, $failure.name)',
+    async ({ resident, failure }) => {
       const h = await setup('codex')
       const child = h.startChild()
       const image: ThreadEntry = {
@@ -646,12 +656,29 @@ describe('a parent replay that cannot read a known Codex subagent', () => {
       h.apply(CHILD, adds(image))
       h.apply(ROOT, [], [subagent(CHILD, { state: idle })])
       const stored = () => h.stored.get(child)?.entries.map(({ entry }) => entry)
-      if (!watched) {
+      if (!resident) {
         h.sessions.unwatch(child, PORT)
         await h.sessions.close(h.root)
-        h.outsideTail.uuid = 'tail-2'
+        h.sessions.watch(child, PORT)
       }
       await expect.poll(stored, POLL).toContainEqual(image)
+      const first = await h.sessions.open(child)
+      const live = h.sessions['live'].get(child)
+      expect(!!live).toBe(resident)
+      if (live) live.historyTo = first.entries.length
+      h.watched.length = 0
+      const shown = () => {
+        let thread = threadFromSnapshot(first)
+        let seq = first.seq
+        for (const batch of h.watched) {
+          if (batch.sessionId !== child || !batch.ports.includes(PORT)) continue
+          expect(batch.seq).toBe(++seq)
+          thread = applyPatches(thread, batch.patches)
+        }
+        return threadEntries(thread)
+      }
+      h.sessions.watch(h.root, 'window-2')
+      h.outsideTail.uuid = 'tail-2'
       const before = stored()
       expect(before).toContainEqual(user('c:u', 'Look it up'))
 
@@ -670,13 +697,15 @@ describe('a parent replay that cannot read a known Codex subagent', () => {
         ).rejects.toBe(failure)
         return { config: [] }
       }
-      if (watched) await h.sessions['runOpening'](h.sessions['live'].get(h.root)!)
+      if (resident) await h.sessions['runOpening'](h.sessions['live'].get(h.root)!)
       const parent = await h.view(h.root)
       expect(parent.session.status).toBe('ready')
       expect(parent.entries[0]?.id).toBe('parent')
       await h.sessions.flush()
       expect(stored()).toEqual(before)
-      expect(h.targets.has(CHILD)).toBe(watched)
+      expect(h.targets.has(CHILD)).toBe(resident)
+      if (live) expect(live.historyTo).toBe(first.entries.length)
+      expect(shown()).toEqual(before)
       expect((await h.view(child)).entries).toEqual(before)
 
       await h.sessions.close(h.root)
@@ -688,6 +717,7 @@ describe('a parent replay that cannot read a known Codex subagent', () => {
       }
       expect((await h.view(h.root)).session.status).toBe('ready')
       await expect.poll(stored, POLL).toEqual([reply('new', 'New history')])
+      await expect.poll(shown, POLL).toEqual([reply('new', 'New history')])
       expect(await h.ids(child)).toEqual(['new'])
     },
   )

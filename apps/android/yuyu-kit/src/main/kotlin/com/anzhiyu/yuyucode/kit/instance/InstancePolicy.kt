@@ -339,6 +339,8 @@ data class EffectiveInstancePolicy(
     val allowedModelHosts: List<String>,
     val allowedCodeHosts: List<String>,
     val blocks: List<InstancePolicyBlock>,
+    /** Device management may narrow a company's relay list but cannot supply one. */
+    val hasServerRelayList: Boolean = false,
 ) {
     val canOperate: Boolean
         get() = blocks.isEmpty()
@@ -437,7 +439,9 @@ object InstancePolicyEvaluator {
             publicEgress && server?.let(limit) != false && device?.let(limit) != false
 
         val allowOfficialRelay = allowed { it.allowOfficialRelay }
-        val allowedRelayOrigins = listOfNotNull(server?.allowedRelayOrigins, device?.allowedRelayOrigins)
+        // A managed device may narrow a company's list, never provide one on its behalf.
+        val serverOrigins = if (instance.isSelfHosted) server?.allowedRelayOrigins.orEmpty() else server?.allowedRelayOrigins
+        val allowedRelayOrigins = listOfNotNull(serverOrigins, device?.allowedRelayOrigins)
             .map { it.toSet() }
             .reduceOrNull { some, others -> some intersect others }
             ?.filterNot { origin ->
@@ -465,6 +469,7 @@ object InstancePolicyEvaluator {
             allowPersonalOfficialInstance = deviceProblem == null && managed?.locksOutPersonalSpace != true &&
                 server?.disallowPersonalSpace != true,
             allowedRelayOrigins = allowedRelayOrigins,
+            hasServerRelayList = server?.allowedRelayOrigins != null,
             allowedModelHosts = narrowed(server?.allowedModelHosts, device?.allowedModelHosts),
             allowedCodeHosts = narrowed(server?.allowedCodeHosts, device?.allowedCodeHosts),
             blocks = blocks,
@@ -532,6 +537,7 @@ object InstanceEgressGuard {
         category: EgressCategory,
         instance: ServerInstance,
         policy: EffectiveInstancePolicy,
+        signedIn: Boolean = true,
     ): EgressDecision {
         val uri = runCatching { URI(url.trim()) }.getOrNull()
             ?: return EgressDecision.Blocked(EgressBlockReason.INVALID_URL)
@@ -604,6 +610,8 @@ object InstanceEgressGuard {
                 when {
                     !policy.allowOfficialRelay && InstanceOrigin.isOfficialHost(host) ->
                         EgressDecision.Blocked(EgressBlockReason.POLICY_DISABLED)
+                    instance.isSelfHosted && (!policy.hasServerRelayList || allowList == null) ->
+                        EgressDecision.Blocked(EgressBlockReason.RELAY_NOT_ALLOWED)
                     allowList != null && origin !in allowList ->
                         EgressDecision.Blocked(EgressBlockReason.RELAY_NOT_ALLOWED)
                     else -> EgressDecision.Allowed
@@ -627,6 +635,7 @@ object InstanceEgressGuard {
         category: EgressCategory,
         instanceProvider: () -> ServerInstance,
         policyProvider: () -> EffectiveInstancePolicy,
+        signedIn: () -> Boolean = { true },
     ): AccountHttpFetcher = AccountHttpFetcher { request ->
         val instance = instanceProvider()
         val decision = check(
@@ -634,6 +643,7 @@ object InstanceEgressGuard {
             category = category,
             instance = instance,
             policy = policyProvider(),
+            signedIn = signedIn(),
         )
         // Handing a company server its own token back only ends the session, so no policy stops that.
         val endsSession = category == EgressCategory.ACCOUNT && instance.isSelfHosted &&
@@ -651,6 +661,7 @@ object InstanceEgressGuard {
     fun guardRelaySockets(
         instanceProvider: () -> ServerInstance,
         policyProvider: () -> EffectiveInstancePolicy,
+        signedIn: () -> Boolean = { true },
         open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
     ): (url: String, pin: String?) -> RelaySocket = { url, pin ->
         val decision = check(
@@ -659,6 +670,7 @@ object InstanceEgressGuard {
             category = EgressCategory.RELAY,
             instance = instanceProvider(),
             policy = policyProvider(),
+            signedIn = signedIn(),
         )
         if (decision is EgressDecision.Blocked) {
             throw InstanceEgressBlockedException(url, EgressCategory.RELAY, decision.reason)

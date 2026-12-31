@@ -9,6 +9,17 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 
 class PermissionRiskTest {
+    @Test
+    fun `an explicit ask or incomplete details override a safe label`() {
+        val safe = PendingPermission("r", risk = PermissionRisk.SAFE)
+        val mustAsk = ModelJson.decodeFromString<PendingPermission>(
+            """{"requestId":"r","risk":"safe","mustAsk":true}""",
+        )
+        assertEquals(true, mustAsk.mustAsk)
+        assertFalse(isBatchSelectablePermission(mustAsk, ToolEntry.Kind.READ))
+        assertFalse(isBatchSelectablePermission(safe.copy(clippedDetails = listOf("locations")), ToolEntry.Kind.READ))
+        assertTrue(isBatchSelectablePermission(safe.copy(clippedDetails = emptyList()), ToolEntry.Kind.READ))
+    }
 
     @Test
     fun `decodes missing empty and named clipping details including future fields`() {

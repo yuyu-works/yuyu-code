@@ -27,6 +27,8 @@ import type { AppLanguage } from '../theme/Strings';
 import { overviewStrings } from '../theme/OverviewStrings';
 import { botStrings } from '../theme/BotStrings';
 import { botV2Strings } from '../theme/BotV2Strings';
+import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { scaledFont } from '../theme/Typography';
 import { ANSWER_WAIT_OPACITY, showSwitchedTitle } from './AnswerSwitch';
 import { BotSourceBadge } from './BotBadges';
@@ -406,23 +408,31 @@ export struct BotNeedsApprovalCard {
           if (this.items.length > 1) {
             Row({ space: 4 }) {
               Stack() {
-                YuyuIcon({ icon: 'chevron-left', iconSize: 12, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'chevron-left', iconSize: 12, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
-              .width(22)
-              .height(22)
-              .borderRadius(11)
+              .width(28)
+              .height(28)
+              .borderRadius(14)
               .backgroundColor(this.approvalPalette().subtle)
+              .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(yuyuUiCopy(this.lang).previousItem)
               .onClick((): void => this.step(-1));
               Text(`${(this.selectedIndex % this.items.length) + 1}/${this.items.length}`)
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                 .fontColor(this.approvalPalette().ink3);
               Stack() {
-                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
-              .width(22)
-              .height(22)
-              .borderRadius(11)
+              .width(28)
+              .height(28)
+              .borderRadius(14)
               .backgroundColor(this.approvalPalette().subtle)
+              .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(requestStrings(this.lang).next)
               .onClick((): void => this.step(1));
             }
           }
@@ -924,23 +934,31 @@ export struct BotWorkApprovalDock {
           if (this.items.length > 1) {
             Row({ space: 4 }) {
               Stack() {
-                YuyuIcon({ icon: 'chevron-left', iconSize: 12, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'chevron-left', iconSize: 12, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
-              .width(22)
-              .height(22)
-              .borderRadius(11)
+              .width(28)
+              .height(28)
+              .borderRadius(14)
               .backgroundColor(this.approvalPalette().subtle)
+              .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(yuyuUiCopy(this.lang).previousItem)
               .onClick((): void => this.step(-1));
               Text(`${(this.selectedIndex % this.items.length) + 1}/${this.items.length}`)
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                 .fontColor(this.approvalPalette().ink3);
               Stack() {
-                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
-              .width(22)
-              .height(22)
-              .borderRadius(11)
+              .width(28)
+              .height(28)
+              .borderRadius(14)
               .backgroundColor(this.approvalPalette().subtle)
+              .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(requestStrings(this.lang).next)
               .onClick((): void => this.step(1));
             }
           }

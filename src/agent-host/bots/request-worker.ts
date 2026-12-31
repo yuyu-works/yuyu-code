@@ -1,15 +1,28 @@
 // Keeps the agent, model and level of a Bot's work requests as their sessions have them now, also
 // for work whose session was switched before requests followed it.
 
-import { harnessOf, isFullAccessMode } from '@shared/agents'
-import { grantLevelOfScope, minGrantLevel, requestedModeGrantLevel } from '@shared/bot-grants'
+import { harnessOf, isFullAccessMode, type AgentId } from '@shared/agents'
+import {
+  botWorktreeForLevel,
+  grantLevelOfScope,
+  grantLevelRank,
+  isTrustedBotWorkSource,
+  minGrantLevel,
+  requestedModeGrantLevel,
+  scopeLevelOf,
+  scopeOfLevel,
+} from '@shared/bot-grants'
 import { readBotWorker, type BotWorker } from '@shared/bot-worker'
 import {
+  botDefaultWorkVisibility,
   isWorkingSessionStatus,
+  type Bot,
   type BotGrantLevel,
   type BotRequest,
+  type BotSessionRef,
   type BotWorkSessionState,
 } from '@shared/bots'
+import { grantedWorkMode } from './work-mode'
 
 /** A session's worker with when its last turn ended, null while one runs and before the first. */
 export type SeenWorker = BotWorker & { lastTurnEndedAt?: number | null }
@@ -19,6 +32,69 @@ const MAX_ASKED = 30
 /** How long a read waits for other computers; what they answer later is still noted. */
 const ASK_WAIT_MS = 3_000
 
+/** Prepare the same source, mode and worktree for local and remote work. */
+export function prepareWorkLaunch(
+  bot: Bot,
+  request: BotRequest,
+  fromOutside: boolean,
+  level: BotGrantLevel,
+) {
+  const botRef: BotSessionRef = {
+    botId: bot.id,
+    role: 'work',
+    requestId: request.id,
+    homeHostId: null,
+    botName: bot.name,
+    botHandle: bot.handle,
+    sourceKind:
+      fromOutside && isTrustedBotWorkSource(request.source.kind) ? 'channel' : request.source.kind,
+    visibility: request.workspace
+      ? 'bot_private'
+      : (request.visibility ?? botDefaultWorkVisibility(bot)),
+  }
+  request.level = level
+  if (level === 'read') {
+    delete request.inPlace
+    delete request.currentBranch
+  }
+  const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
+  request.scope = launchScope
+  const useWorktree = botWorktreeForLevel(level, {
+    workspace: request.workspace,
+    extraFolder: request.extraFolder,
+  })
+  // The computer it runs on has the last word: it isolates the work after all when the
+  // project's setting was turned off since, so what it answers is what gets recorded.
+  const currentBranch = useWorktree && request.currentBranch === true
+  request.worktree = useWorktree && !currentBranch
+  const launchRequestedMode = grantedWorkMode(
+    request.agentId,
+    botRef.sourceKind,
+    level,
+    request.requestedMode,
+  )
+
+  // Remote dispatch can await a role refresh. Read the request fields at the time of the send.
+  const sessionParams = () => ({
+    projectPath: request.projectPath,
+    agentId: request.agentId,
+    model: request.model,
+    ...(request.effort ? { effort: request.effort } : {}),
+    prompt: request.prompt,
+    title: request.title,
+    ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
+    ...(request.role ? { role: request.role } : {}),
+    worktree: useWorktree && !currentBranch,
+    ...(currentBranch ? { currentBranch: true as const } : {}),
+    ...(request.repositories && request.repositories.length > 0
+      ? { repositories: request.repositories }
+      : {}),
+    ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
+    bot: botRef,
+  })
+  return { botRef, useWorktree, currentBranch, launchScope, sessionParams }
+}
+
 /** The level a request was given, held to the mode it asked for. */
 export function workPermissionCeiling(request: BotRequest): BotGrantLevel {
   const base: BotGrantLevel = request.level ?? grantLevelOfScope(request.scope.level)
@@ -26,6 +102,32 @@ export function workPermissionCeiling(request: BotRequest): BotGrantLevel {
   if (modeLevel !== null) return minGrantLevel(base, modeLevel)
   const mode = request.requestedMode?.trim()
   return mode && !isFullAccessMode(mode, request.agentId) && base === 'full' ? 'commands' : base
+}
+
+/**
+ * Elevates an in-flight read-only (or narrower) work request's recorded permission ceiling in
+ * place to match an explicitly switched target mode under an existing `full` Bot grant.
+ * Never narrows an existing ceiling; returns true when any permission field changed.
+ */
+export function elevateWorkPermission(
+  request: BotRequest,
+  params: { agentId: AgentId; mode: string; maxLevel?: BotGrantLevel },
+): boolean {
+  const maxLevel: BotGrantLevel = params.maxLevel ?? 'full'
+  const askedLevel = requestedModeGrantLevel(params.agentId, params.mode)
+  if (askedLevel === null) return false
+  const nextLevel = minGrantLevel(askedLevel, maxLevel)
+  const currentCeiling = workPermissionCeiling(request)
+  if (grantLevelRank(nextLevel) <= grantLevelRank(currentCeiling)) return false
+  const nextScopeLevel = scopeLevelOf(nextLevel === 'full' ? 'commands' : nextLevel)
+  request.level = nextLevel
+  request.scope = { ...request.scope, level: nextScopeLevel }
+  if (nextLevel === 'full') {
+    delete request.requestedMode
+  } else {
+    request.requestedMode = params.mode
+  }
+  return true
 }
 
 /** Puts what runs the session now into the request; false when it already says so. */

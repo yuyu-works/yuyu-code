@@ -15,7 +15,7 @@ import { libraryWords } from './YuyuLibraryText';
 import { shellMarks } from './YuyuShellModel';
 import type { ShellMark } from './YuyuShellModel';
 import { ShellNav } from './YuyuShellNav';
-import type { ParityRoute } from './YuyuShellNav';
+import type { DockTab, ParityRoute } from './YuyuShellNav';
 import { YuyuShellPage } from './YuyuShellPage';
 import { YuyuWideLayout } from './YuyuWideLayout';
 import type { WideWindow } from './YuyuWideLayout';
@@ -27,6 +27,10 @@ export struct YuyuShellTabs {
   @Prop strings: YuyuStrings;
   @Prop @Watch('visit') currentTab: number = 0;
   @Prop @Watch('reset') owner: string = '';
+  @Prop dock: DockTab[] = [];
+  @Prop overviewRoute: ParityRoute = { kind: 'overview' };
+  @Prop awaySinceMs: number = 0;
+  @Prop awayDurationMs: number = 0;
   @Prop isDark: boolean = false;
   @Prop isWide: boolean = false;
   @Prop wide?: WideWindow;
@@ -50,6 +54,7 @@ export struct YuyuShellTabs {
 
   @StorageProp('activeMenuStep') private activeMenuStep: number = 0;
   @State private visited: number[] = [];
+  @State private dockWidth: number = 0;
   @State private marks: ShellMark[] = [];
 
   aboutToAppear(): void {
@@ -85,26 +90,27 @@ export struct YuyuShellTabs {
   private rootVisible(): boolean {
     const view = this.windowState();
     const layout = resolveAdaptiveLayout(view.width, view.height);
-    if (!this.hasDetail && !view.fullScreen && !layout.canDockSidebar) return true;
+    if (!this.hasDetail && !view.fullScreen && (this.currentTab !== 0 || !layout.canDockSidebar)) return true;
     const columns = adaptiveColumns(layout, view.sidebarOpenWide, view.sidebarOpenCompact,
       this.hasDetail && view.canOpenWorkbench && view.workbenchOpen, view.fullScreen);
     return columns.dockedSidebar || columns.drawerSidebar;
   }
 
   private contentSpace(): number {
-    return computeDockContentClearance(this.bottomInset, this.requestBar ? this.store.requestBarHeight : 0,
+    return computeDockContentClearance(this.bottomInset, this.requestBar && this.currentTab !== 1 ? this.store.requestBarHeight : 0,
       this.systemBottomInset, this.navIndicatorInset);
   }
 
   private rootPage(tab: number): ParityRoute {
-    if (tab === 1) return { kind: 'library' };
-    if (tab === 2) return { kind: 'routines' };
+    if (tab === 1) return this.overviewRoute;
+    if (tab === 2) return { kind: 'library' };
     return { kind: 'computers' };
   }
 
   private label(tab: number): string {
-    if (tab === 1) return libraryWords(this.strings.language).title;
-    if (tab === 2) return this.strings.tabRoutines;
+    if (this.dock[tab]) return this.dock[tab].label;
+    if (tab === 1) return this.strings.navOverview;
+    if (tab === 2) return libraryWords(this.strings.language).title;
     if (tab === 3) return this.strings.navHosts;
     return this.strings.language === 'zh-CN' ? '首页' : 'Home';
   }
@@ -120,12 +126,14 @@ export struct YuyuShellTabs {
   private Segment(tab: number, icon: string) {
     Stack() {
       Stack({ alignContent: Alignment.TopEnd }) {
-        YuyuIcon({ icon, iconSize: 23, tint: this.currentTab === tab ? this.palette.ink : this.palette.ink3 })
+        YuyuIcon({ icon: this.dock[tab]?.icon ?? icon, iconSize: 23, tint: this.currentTab === tab ? this.palette.ink : this.palette.ink3 })
           .accessibilityLevel('no-hide-descendants');
         if (this.marks[tab]) {
-          Column().width(10).height(10).borderRadius(5)
-            .backgroundColor(this.marks[tab] === 'waiting' ? this.palette.attDot : this.palette.dangerStrong)
-            .border({ width: 1, color: this.palette.card }).translate({ x: 4, y: -2 });
+          Text(this.marks[tab] === 'waiting' ? '!' : '×').fontWeight(FontWeight.Bold).fontSize(12)
+            .maxFontScale(1)
+            .fontColor(this.marks[tab] === 'waiting' ? this.palette.att : this.palette.dangerStrong)
+            .padding({ left: 4, right: 4 }).borderRadius(5).backgroundColor(this.palette.card)
+            .translate({ x: 7, y: -5 }).accessibilityLevel('no');
         }
       }
     }
@@ -137,13 +145,26 @@ export struct YuyuShellTabs {
     .onClick((): void => this.nav.selectTab(tab));
   }
 
+  private dockMargin(): number {
+    // Keep each of the 4 tab segments >= 48vp wide even when the sidebar is dragged down to 280vp.
+    const w = this.dockWidth;
+    if (w > 0 && w < 316) {
+      return Math.max(4, Math.floor((w - (4 * 48 + 8 + 6 + BOTTOM_DOCK_FAB_SIZE + 6)) / 2));
+    }
+    return BOTTOM_DOCK_HORIZONTAL_MARGIN;
+  }
+
+  private dockGap(): number {
+    return this.dockWidth > 0 && this.dockWidth < 316 ? 6 : 10;
+  }
+
   @Builder
   private Dock() {
-    Row({ space: 10 }) {
+    Row({ space: this.dockGap() }) {
       Row({ space: 2 }) {
         this.Segment(0, 'home');
-        this.Segment(1, 'library');
-        this.Segment(2, 'routines');
+        this.Segment(1, 'overview');
+        this.Segment(2, 'library');
         this.Segment(3, 'laptop');
       }
       .layoutWeight(1).height(BOTTOM_DOCK_HEIGHT).padding(4).borderRadius(BOTTOM_DOCK_HEIGHT / 2).clip(true)
@@ -153,8 +174,12 @@ export struct YuyuShellTabs {
         iconSize: 23, palette: this.palette, isDark: this.isDark, onTap: this.nav.newSession });
     }
     .width('100%').constraintSize({ maxWidth: 440 }).hitTestBehavior(HitTestMode.Transparent)
-    .padding({ left: BOTTOM_DOCK_HORIZONTAL_MARGIN, right: BOTTOM_DOCK_HORIZONTAL_MARGIN,
-      bottom: computeDockBottomOffset(this.bottomInset, this.systemBottomInset, this.navIndicatorInset) });
+    .padding({ left: this.dockMargin(), right: this.dockMargin(),
+      bottom: computeDockBottomOffset(this.bottomInset, this.systemBottomInset, this.navIndicatorInset) })
+    .onAreaChange((_: Area, area: Area): void => {
+      const next = Math.round(Number(area.width));
+      if (next > 0 && next !== this.dockWidth) this.dockWidth = next;
+    });
   }
 
   @Builder
@@ -170,7 +195,8 @@ export struct YuyuShellTabs {
           } else {
             YuyuShellPage({
               store: this.store, palette: this.palette, strings: this.strings, nav: this.nav,
-              route: this.rootPage(tab), root: true, isWide: this.split(), isDark: this.isDark,
+              route: this.rootPage(tab), root: true, isWide: this.split() && !this.hasDetail, isDark: this.isDark,
+              awaySinceMs: this.awaySinceMs, awayDurationMs: this.awayDurationMs,
               pageVisible: tab === this.currentTab && this.rootVisible(),
               owner: this.owner, routeOwner: this.owner, topInset: this.topInset, bottomInset: this.contentSpace(),
             });
@@ -178,7 +204,7 @@ export struct YuyuShellTabs {
         }
         .width('100%').height('100%').visibility(tab === this.currentTab ? Visibility.Visible : Visibility.None);
       }, (tab: number): string => this.owner + '/' + tab);
-      if (this.currentTab === 0 || this.currentTab === 2) {
+      if (this.currentTab === 0 || this.currentTab === 1) {
         // Fade inside the list's end clearance. The last row stops above the transparent edge.
         Column().width('100%').height(this.contentSpace())
           .linearGradient({ angle: 180, colors: [
@@ -186,7 +212,7 @@ export struct YuyuShellTabs {
           ] })
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
       }
-      if (this.requestBar) {
+      if (this.requestBar && this.currentTab !== 1) {
         Column() {
           this.requestBar();
         }
@@ -203,7 +229,7 @@ export struct YuyuShellTabs {
       }
     }.width('100%').height('100%')
     // Handle navigation before focused Library content gets the normal key event.
-    .onKeyPreIme((event: KeyEvent): boolean => this.currentTab === 1 && !this.hasDetail &&
+    .onKeyPreIme((event: KeyEvent): boolean => this.currentTab === 2 && !this.hasDetail &&
       !this.showingShortcuts && this.rootVisible() && this.onLibraryShortcut(event));
   }
 

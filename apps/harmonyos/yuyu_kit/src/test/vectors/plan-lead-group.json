@@ -1,0 +1,358 @@
+{
+  "now": 1000000000000,
+  "cases": [
+    {
+      "name": "gemini primary while claude and gpt are used up",
+      "limits": [
+        {
+          "window": "seven_day_gemini_models",
+          "label": "Weekly · Gemini Models",
+          "usedPercent": 47,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "five_hour_gemini_models",
+          "label": "5-hour · Gemini Models",
+          "usedPercent": 61,
+          "resetsAt": 1000007200000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "seven_day_claude_and_gpt_models",
+          "label": "Weekly · Claude and GPT models",
+          "usedPercent": 100,
+          "resetsAt": null,
+          "state": "reached",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "five_hour_claude_and_gpt_models",
+          "label": "5-hour · Claude and GPT models",
+          "usedPercent": 100,
+          "resetsAt": 1000003600000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "five_hour_gemini_models",
+        "percent": 61,
+        "reached": false
+      }
+    },
+    {
+      "name": "whole plan primary while opus slice is used up",
+      "limits": [
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 60,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 20,
+          "resetsAt": 1000010800000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "seven_day_opus",
+          "label": "Weekly · Opus",
+          "usedPercent": 100,
+          "resetsAt": 1000345600000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 60,
+        "reached": false
+      }
+    },
+    {
+      "name": "single group used up",
+      "limits": [
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 100,
+          "resetsAt": 1000259200000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 45,
+          "resetsAt": 1000007200000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 100,
+        "reached": true
+      }
+    },
+    {
+      "name": "extra usage only falls back",
+      "limits": [
+        {
+          "window": "overage",
+          "label": "Extra usage",
+          "usedPercent": 100,
+          "resetsAt": 1000864000000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "overage",
+        "percent": 100,
+        "reached": true
+      }
+    },
+    {
+      "name": "first group used up without reset time",
+      "limits": [
+        {
+          "window": "seven_day_gemini_models",
+          "label": "Weekly · Gemini Models",
+          "usedPercent": 100,
+          "resetsAt": null,
+          "state": "reached",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "five_hour_gemini_models",
+          "label": "5-hour · Gemini Models",
+          "usedPercent": 40,
+          "resetsAt": 1000007200000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "seven_day_claude_and_gpt_models",
+          "label": "Weekly · Claude and GPT models",
+          "usedPercent": 20,
+          "resetsAt": 1000345600000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day_gemini_models",
+        "percent": 100,
+        "reached": true
+      }
+    },
+    {
+      "name": "whole plan primary ignores used up extra usage",
+      "limits": [
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 50,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "overage",
+          "label": "Extra usage",
+          "usedPercent": 100,
+          "resetsAt": 1000864000000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 50,
+        "reached": false
+      }
+    },
+    {
+      "name": "extra usage flag prevents reached on full window",
+      "limits": [
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 100,
+          "resetsAt": 1000432000000,
+          "state": "reached",
+          "observedAt": 1000000000000,
+          "extraUsage": true
+        },
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 40,
+          "resetsAt": 1000007200000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 100,
+        "reached": false
+      }
+    },
+    {
+      "name": "stale window past reset is not reached",
+      "limits": [
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 100,
+          "resetsAt": 999999999999,
+          "state": "reached",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 35,
+          "resetsAt": 1000007200000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "five_hour",
+        "percent": 35,
+        "reached": false
+      }
+    },
+    {
+      "name": "single group not used up keeps existing result",
+      "limits": [
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 55,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 30,
+          "resetsAt": 1000007200000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 55,
+        "reached": false
+      }
+    },
+    {
+      "name": "whole plan primary while spark suffix pool is used up",
+      "limits": [
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 10,
+          "resetsAt": 1000010800000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 50,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "gpt_5_3_codex_spark_five_hour",
+          "label": "5-hour · GPT-5.3-Codex-Spark",
+          "usedPercent": 100,
+          "resetsAt": 1000007200000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 50,
+        "reached": false
+      }
+    },
+    {
+      "name": "spark suffix pool only without whole plan stays non-empty",
+      "limits": [
+        {
+          "window": "gpt_5_3_codex_spark_five_hour",
+          "label": "5-hour · GPT-5.3-Codex-Spark",
+          "usedPercent": 100,
+          "resetsAt": 1000007200000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "gpt_5_3_codex_spark_seven_day",
+          "label": "Weekly · GPT-5.3-Codex-Spark",
+          "usedPercent": 40,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "gpt_5_3_codex_spark_five_hour",
+        "percent": 100,
+        "reached": true
+      }
+    },
+    {
+      "name": "whole plan primary ignores untimed spark usage suffix pool",
+      "limits": [
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 10,
+          "resetsAt": 1000010800000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 50,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "gpt_5_3_codex_spark_usage",
+          "label": "Usage · GPT-5.3-Codex-Spark",
+          "usedPercent": 100,
+          "resetsAt": 1000007200000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 50,
+        "reached": false
+      }
+    }
+  ]
+}

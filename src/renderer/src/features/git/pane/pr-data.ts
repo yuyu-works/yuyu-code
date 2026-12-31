@@ -78,6 +78,7 @@ export interface PullRequestFilesState {
   data: PullRequestFiles | null
   loading: boolean
   error: string | null
+  unsupported: boolean
 }
 
 const filesCacheKey = (projectPath: string, url: string, headOid: string | null): string =>
@@ -112,8 +113,11 @@ export function usePullRequestFilesByUrl(
     key: string
     data: PullRequestFiles | null
     error: string | null
+    unsupported: boolean
   } | null>(() =>
-    key && filesCache.has(key) ? { key, data: filesCache.get(key)!, error: null } : null,
+    key && filesCache.has(key)
+      ? { key, data: filesCache.get(key)!, error: null, unsupported: false }
+      : null,
   )
 
   useEffect(() => {
@@ -127,12 +131,13 @@ export function usePullRequestFilesByUrl(
         if (data.headOid && data.headOid !== headOid) {
           putCached(filesCache, filesCacheKey(projectPath, url, data.headOid), data)
         }
-        setState({ key, data, error: null })
+        setState({ key, data, error: null, unsupported: false })
       },
       (err: unknown) => {
         if (!active) return
-        const msg = errorCode(err) === 'unknown_method' ? null : errorMessage(err)
-        setState({ key, data: null, error: msg })
+        const unsupported = errorCode(err) === 'unknown_method'
+        const msg = unsupported ? null : errorMessage(err)
+        setState({ key, data: null, error: msg, unsupported })
       },
     )
     return () => {
@@ -141,11 +146,18 @@ export function usePullRequestFilesByUrl(
   }, [key, projectPath, url, headOid])
 
   return useMemo(() => {
-    if (!key) return { data: null, loading: false, error: null }
+    if (!key) return { data: null, loading: false, error: null, unsupported: false }
     const cached = filesCache.get(key)
-    if (cached) return { data: cached, loading: false, error: null }
-    if (state?.key === key) return { data: state.data, loading: false, error: state.error }
-    return { data: null, loading: true, error: null }
+    if (cached) return { data: cached, loading: false, error: null, unsupported: false }
+    if (state?.key === key) {
+      return {
+        data: state.data,
+        loading: false,
+        error: state.error,
+        unsupported: state.unsupported,
+      }
+    }
+    return { data: null, loading: true, error: null, unsupported: false }
   }, [key, state])
 }
 

@@ -1028,11 +1028,14 @@ export class McpRouter {
     return (await client.callTool({ name, arguments: args })) as CallToolResult
   }
 
-  /** The tools a server listed last, as kept, or null when it never has. */
+  /** The tools a server listed last, `[]` when its handshake declared no tools, or null when unknown. */
   knownTools(server: MarketServer): unknown[] | null {
     const kept = this.deps.answers.get(server.id, specDigest(server.spec))
     const tools = kept?.lists['tools/list']?.tools
-    return Array.isArray(tools) ? tools : null
+    if (Array.isArray(tools)) return tools
+    if (!kept) return null
+    const capabilities = kept.init.capabilities
+    return isRecord(capabilities) && !capabilities.tools ? [] : null
   }
 
   /** The caller's token ended: its connections close and its own processes stop. */

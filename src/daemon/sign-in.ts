@@ -20,6 +20,7 @@ import {
   sealToken,
   withAccountRefreshLock,
   writeAccount,
+  type AccountRefreshLockOptions,
   type StoredAccount,
 } from '../main/account/store'
 import type { IdentityCipher } from '../main/remote-identity'
@@ -48,6 +49,8 @@ export interface DaemonSignInOptions {
   persistRetryDelaysMs?: readonly number[]
   /** Escalating backoff delays (ms) used by `flush()` while retrying a pending token write. */
   flushRetryDelaysMs?: readonly number[]
+  /** Optional cross-process refresh lock tuning for deterministic tests. */
+  refreshLock?: AccountRefreshLockOptions
 }
 
 interface PendingDaemonPersist {
@@ -75,6 +78,8 @@ export class DaemonSignIn {
   ) {}
 
   async signedIn(): Promise<boolean> {
+    // A status check must not quarantine the file while a rotation awaits verification.
+    if (this.pendingPersist) return (await peekAccount(this.file)).kind === 'ok'
     return (await readAccount(this.file, this.warn).catch(() => null)) !== null
   }
 
@@ -115,10 +120,12 @@ export class DaemonSignIn {
     const effectiveTimeoutMs = Number.isNaN(timeoutMs) ? DEFAULT_FLUSH_TIMEOUT_MS : timeoutMs
     const hasTimeout = Number.isFinite(effectiveTimeoutMs) && effectiveTimeoutMs > 0
     const startedAt = this.now()
+    const flushAbort = new AbortController()
     let cancelled = false
     let wakeSleep: (() => void) | null = null
     let sleepTimer: ReturnType<typeof setTimeout> | null = null
     const cancelSleep = (): void => {
+      flushAbort.abort()
       if (sleepTimer !== null) {
         clearTimeout(sleepTimer)
         sleepTimer = null
@@ -155,7 +162,7 @@ export class DaemonSignIn {
           if (cancelled) break
         }
         if (!this.pendingPersist) return true
-        await this.flushPendingPersist(false)
+        await this.flushPendingPersist(false, flushAbort.signal)
         if (!this.pendingPersist) return true
         if (cancelled || !hasTimeout || delays.length === 0) break
         const delay = delays[Math.min(attempt, delays.length - 1)]!
@@ -216,65 +223,110 @@ export class DaemonSignIn {
     return run
   }
 
+  private refreshLockOptions(signal?: AbortSignal): AccountRefreshLockOptions {
+    const base = this.options.refreshLock
+    const combinedSignal =
+      base?.signal && signal ? AbortSignal.any([base.signal, signal]) : (signal ?? base?.signal)
+    return {
+      now: this.now,
+      ...base,
+      ...(combinedSignal ? { signal: combinedSignal } : {}),
+    }
+  }
+
   private async refresh(refused: Access | null): Promise<Access> {
-    return withAccountRefreshLock(this.file, async () => {
-      const access = this.access
-      if (access && access.token !== refused?.token && access.expiresAt > this.now()) {
-        if (this.pendingPersist) await this.flushPendingPersistLocked()
-        return access
-      }
-      let latestStored: StoredAccount | null = null
-      let diskTokenAtRead: string | null = null
-      const tokens = await retryRefresh(
-        async () => {
-          const stored = await readAccount(this.file, this.warn)
-          if (!stored || (refused && stored.profile.id !== refused.accountId)) {
+    return withAccountRefreshLock(
+      this.file,
+      async () => {
+        const access = this.access
+        if (access && access.token !== refused?.token && access.expiresAt > this.now()) {
+          if (this.pendingPersist) await this.flushPendingPersistLocked()
+          return access
+        }
+        let latestStored: StoredAccount | null = null
+        let diskTokenAtRead: string | null = null
+        const tokens = await retryRefresh(
+          async () => {
+            const disk = this.pendingPersist ? await peekAccount(this.file) : null
+            if (disk?.kind === 'unreadable') throw new Error('Could not read the stored account')
+            const stored = disk
+              ? disk.kind === 'ok'
+                ? disk.account
+                : null
+              : await readAccount(this.file, this.warn)
+            if (!stored || (refused && stored.profile.id !== refused.accountId)) {
+              this.pendingPersist = null
+              throw new NotSignedIn()
+            }
+            diskTokenAtRead = stored.token
+            const pending = this.pendingPersist
+            if (
+              pending &&
+              stored.profile.id === pending.accountId &&
+              stored.token === pending.expectedDiskToken
+            ) {
+              latestStored = pending.stored ?? stored
+              return this.api.refresh(DAEMON_CLIENT, pending.refreshToken)
+            }
             this.pendingPersist = null
-            throw new NotSignedIn()
-          }
-          diskTokenAtRead = stored.token
-          const pending = this.pendingPersist
-          if (
-            pending &&
-            stored.profile.id === pending.accountId &&
-            stored.token === pending.expectedDiskToken
-          ) {
-            latestStored = pending.stored ?? stored
-            return this.api.refresh(DAEMON_CLIENT, pending.refreshToken)
-          }
-          this.pendingPersist = null
-          latestStored = stored
-          const refreshToken = await openToken(stored, this.cipher)
-          return this.api.refresh(DAEMON_CLIENT, refreshToken)
-        },
-        {
-          delaysMs: this.options.retryDelaysMs,
-          windowMs: this.options.retryWindowMs,
-          now: this.now,
-        },
-      )
-      const base = latestStored!
-      const expectedDiskToken = diskTokenAtRead!
-      let sealed: Pick<StoredAccount, 'token' | 'encrypted' | 'plainText'> | null = null
-      try {
-        sealed = await sealToken(tokens.refreshToken, this.cipher)
-      } catch (error) {
-        this.warn(
-          `Could not encrypt rotated refresh token for ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
+            latestStored = stored
+            const refreshToken = await openToken(stored, this.cipher)
+            return this.api.refresh(DAEMON_CLIENT, refreshToken)
+          },
+          {
+            delaysMs: this.options.retryDelaysMs,
+            windowMs: this.options.retryWindowMs,
+            now: this.now,
+          },
         )
-      }
-      const peek = await peekAccount(this.file)
-      if (peek.kind === 'missing' || peek.kind === 'newer-version') {
-        this.pendingPersist = null
-        throw new NotSignedIn()
-      }
-      if (peek.kind === 'ok') {
-        if (peek.account.profile.id !== base.profile.id) {
+        const base = latestStored!
+        const expectedDiskToken = diskTokenAtRead!
+        let sealed: Pick<StoredAccount, 'token' | 'encrypted' | 'plainText'> | null = null
+        try {
+          sealed = await sealToken(tokens.refreshToken, this.cipher)
+        } catch (error) {
+          this.warn(
+            `Could not encrypt rotated refresh token for ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
+          )
+        }
+        const peek = await peekAccount(this.file)
+        if (peek.kind === 'missing' || peek.kind === 'newer-version') {
           this.pendingPersist = null
           throw new NotSignedIn()
         }
-        if (sealed && peek.account.token === sealed.token) {
-          this.pendingPersist = null
+        if (peek.kind === 'ok') {
+          if (peek.account.profile.id !== base.profile.id) {
+            this.pendingPersist = null
+            throw new NotSignedIn()
+          }
+          if (sealed && peek.account.token === sealed.token) {
+            this.pendingPersist = null
+            this.access = {
+              token: tokens.accessToken,
+              expiresAt: tokens.accessExpiresAt,
+              accountId: base.profile.id,
+            }
+            return this.access
+          }
+          if (peek.account.token !== expectedDiskToken && peek.account.token !== base.token) {
+            // Another local process wrote a newer token while refresh was in flight.
+            this.pendingPersist = null
+            this.access = {
+              token: tokens.accessToken,
+              expiresAt: tokens.accessExpiresAt,
+              accountId: base.profile.id,
+            }
+            return this.access
+          }
+        }
+        if (!sealed || peek.kind === 'unreadable') {
+          this.pendingPersist = {
+            accountId: base.profile.id,
+            expectedDiskToken,
+            refreshToken: tokens.refreshToken,
+            base,
+            stored: sealed ? { ...base, ...sealed } : null,
+          }
           this.access = {
             token: tokens.accessToken,
             expiresAt: tokens.accessExpiresAt,
@@ -282,68 +334,54 @@ export class DaemonSignIn {
           }
           return this.access
         }
-        if (peek.account.token !== expectedDiskToken && peek.account.token !== base.token) {
-          // Another local process wrote a newer token while refresh was in flight.
+        const next: StoredAccount = { ...base, ...sealed }
+        // Persist the newly rotated refresh token atomically before exposing the new access token or
+        // releasing the single-flight lock; if disk writes fail transiently, retain the rotated pair
+        // in memory so subsequent refreshes never reuse the consumed token.
+        try {
+          await this.persistAccountWithRetry(next)
           this.pendingPersist = null
-          this.access = {
-            token: tokens.accessToken,
-            expiresAt: tokens.accessExpiresAt,
-            accountId: base.profile.id,
+        } catch (error) {
+          this.warn(
+            `Could not persist rotated refresh token to ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
+          )
+          this.pendingPersist = {
+            accountId: next.profile.id,
+            expectedDiskToken,
+            refreshToken: tokens.refreshToken,
+            base: next,
+            stored: next,
           }
-          return this.access
-        }
-      }
-      if (!sealed) {
-        this.pendingPersist = {
-          accountId: base.profile.id,
-          expectedDiskToken,
-          refreshToken: tokens.refreshToken,
-          base,
-          stored: null,
         }
         this.access = {
           token: tokens.accessToken,
           expiresAt: tokens.accessExpiresAt,
-          accountId: base.profile.id,
+          accountId: latestStored!.profile.id,
         }
         return this.access
-      }
-      const next: StoredAccount = { ...base, ...sealed }
-      // Persist the newly rotated refresh token atomically before exposing the new access token or
-      // releasing the single-flight lock; if disk writes fail transiently, retain the rotated pair
-      // in memory so subsequent refreshes never reuse the consumed token.
-      try {
-        await this.persistAccountWithRetry(next)
-        this.pendingPersist = null
-      } catch (error) {
-        this.warn(
-          `Could not persist rotated refresh token to ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
-        )
-        this.pendingPersist = {
-          accountId: next.profile.id,
-          expectedDiskToken,
-          refreshToken: tokens.refreshToken,
-          base: next,
-          stored: next,
-        }
-      }
-      this.access = {
-        token: tokens.accessToken,
-        expiresAt: tokens.accessExpiresAt,
-        accountId: latestStored!.profile.id,
-      }
-      return this.access
-    })
+      },
+      this.refreshLockOptions(),
+    )
   }
 
-  private flushPendingPersist(warnOnError = true): Promise<void> {
+  private flushPendingPersist(warnOnError = true, signal?: AbortSignal): Promise<void> {
     if (!this.pendingPersist) return Promise.resolve()
     if (this.flushingPendingPersist) return this.flushingPendingPersist
-    const run = withAccountRefreshLock(this.file, () =>
-      this.flushPendingPersistLocked(warnOnError),
-    ).finally(() => {
-      if (this.flushingPendingPersist === run) this.flushingPendingPersist = null
-    })
+    const run = withAccountRefreshLock(
+      this.file,
+      () => this.flushPendingPersistLocked(warnOnError),
+      this.refreshLockOptions(signal),
+    )
+      .catch((error: unknown) => {
+        if (warnOnError) {
+          this.warn(
+            `Could not acquire refresh lock to persist rotated refresh token to ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
+          )
+        }
+      })
+      .finally(() => {
+        if (this.flushingPendingPersist === run) this.flushingPendingPersist = null
+      })
     this.flushingPendingPersist = run
     return run
   }
@@ -352,7 +390,7 @@ export class DaemonSignIn {
     const pending = this.pendingPersist
     if (!pending) return
     const peek = await peekAccount(this.file)
-    if (this.pendingPersist !== pending) return
+    if (this.pendingPersist !== pending || peek.kind === 'unreadable') return
     if (peek.kind === 'missing' || peek.kind === 'newer-version') {
       this.pendingPersist = null
       return

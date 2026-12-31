@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import java.util.concurrent.atomic.AtomicBoolean
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppSection
+import com.anzhiyu.yuyucode.android.app.dockSection
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
@@ -129,10 +130,10 @@ val TABLET_YOU_SIDEBAR_WIDTH: Dp = 360.dp
 /** Compact docked You sidebar width on mid-size tablets (820dp ..< 1060dp). */
 val TABLET_COMPACT_YOU_SIDEBAR_WIDTH: Dp = 336.dp
 
-/** Column 3 Workbench / Bot / Overview width on wide 3-column tablets (>= 1100dp). */
+/** Column 3 Workbench / Bot width on wide 3-column tablets (>= 1100dp). */
 val TABLET_WORKBENCH_WIDTH: Dp = 402.dp
 
-/** Column 3 Workbench / Bot / Overview width when docked in 2-column tablets (820dp ..< 1100dp). */
+/** Column 3 Workbench / Bot width when docked in 2-column tablets (820dp ..< 1100dp). */
 val TABLET_COMPACT_WORKBENCH_WIDTH: Dp = 360.dp
 
 /** Maximum centered sheet width for New Session presented as a bottom sheet on tablet. */
@@ -269,12 +270,6 @@ fun resolveTabletSidebarNavigationStack(
 // Column 3 Context, Shared State & CompositionLocals
 // ============================================================================
 
-/** Selected Overview inbox item displayed side-by-side in tablet Column 3. */
-data class TabletOverviewSelection(
-    val hostId: String,
-    val parentId: String,
-)
-
 /** What tablet Column 3 currently presents, derived from Column 2's active route. */
 sealed interface TabletColumn3Context {
     data class Session(
@@ -290,14 +285,13 @@ sealed interface TabletColumn3Context {
         val hostName: String? = null,
     ) : TabletColumn3Context
 
-    data object Overview : TabletColumn3Context
     data object None : TabletColumn3Context
 }
 
 /**
- * Shared state for tablet Column 1 sidebar visibility, Column 3 Workbench / Bot / Overview pane,
+ * Shared state for tablet Column 1 sidebar visibility, Column 3 Workbench / Bot pane,
  * and the hardware keyboard shortcuts sheet. Exposed via [LocalTabletWorkbenchState] so Session,
- * Overview, Bot, and Workbench screens plug straight into Column 3 without modifying the shell.
+ * Bot and Workbench screens plug straight into Column 3 without modifying the shell.
  */
 @Stable
 class TabletWorkbenchState {
@@ -328,9 +322,6 @@ class TabletWorkbenchState {
 
     /** Active Bot panel tab when Column 3 displays a Bot column. */
     var selectedBotTab: BotPanelSection by mutableStateOf(BotPanelSection.Tasks)
-
-    /** Selected Overview item displayed side-by-side in Column 3 when Overview is active in Column 2. */
-    var overviewDetail: TabletOverviewSelection? by mutableStateOf(null)
 
     /** Whether the in-app hardware keyboard shortcuts sheet (`Ctrl+/`) is visible. */
     var shortcutsSheetOpen: Boolean by mutableStateOf(false)
@@ -437,12 +428,6 @@ class TabletWorkbenchState {
         }
     }
 
-    /** Selects an Overview inbox item for side-by-side inspection in Column 3 and opens Column 3. */
-    fun selectOverviewDetail(hostId: String, parentId: String) {
-        overviewDetail = TabletOverviewSelection(hostId = hostId, parentId = parentId)
-        isOpen = true
-    }
-
     fun openShortcuts() {
         shortcutsSheetOpen = true
     }
@@ -457,10 +442,9 @@ class TabletWorkbenchState {
 
     /**
      * Reconciles Column 3 selection when Column 2 navigates between different contexts.
-     * - Switching to [TabletColumn3Context.None] closes Column 3 and clears stale panel/overview state.
+     * - Switching to [TabletColumn3Context.None] closes Column 3 and clears stale panel state.
      * - Switching between different sessions resets [selectedPanel] back to the Workbench grid.
      * - Switching between different bots resets [selectedBotTab] back to [BotPanelSection.Tasks].
-     * - Leaving [TabletColumn3Context.Overview] clears [overviewDetail].
      */
     fun onContextChanged(previous: TabletColumn3Context, next: TabletColumn3Context) {
         if (contextIdentity(previous) == contextIdentity(next)) return
@@ -469,11 +453,7 @@ class TabletWorkbenchState {
             selectedPanel = null
             selectedPluginPanel = null
             isSwarmMaximized = false
-            overviewDetail = null
             return
-        }
-        if (previous is TabletColumn3Context.Overview && next !is TabletColumn3Context.Overview) {
-            overviewDetail = null
         }
         when (next) {
             is TabletColumn3Context.Session -> {
@@ -482,7 +462,6 @@ class TabletWorkbenchState {
                 isSwarmMaximized = false
             }
             is TabletColumn3Context.Bot -> selectedBotTab = BotPanelSection.Tasks
-            TabletColumn3Context.Overview -> Unit
             TabletColumn3Context.None -> Unit
         }
     }
@@ -490,7 +469,6 @@ class TabletWorkbenchState {
     private fun contextIdentity(ctx: TabletColumn3Context): String = when (ctx) {
         is TabletColumn3Context.Session -> "session:${ctx.ref.hostId}/${ctx.ref.sessionId}"
         is TabletColumn3Context.Bot -> "bot:${ctx.hostId}/${ctx.botId}"
-        TabletColumn3Context.Overview -> "overview"
         TabletColumn3Context.None -> "none"
     }
 }
@@ -501,12 +479,6 @@ fun rememberTabletWorkbenchState(): TabletWorkbenchState = remember { TabletWork
 
 /** Live state for tablet Column 3 (`null` on compact phone layouts). */
 val LocalTabletWorkbenchState = staticCompositionLocalOf<TabletWorkbenchState?> { null }
-
-/**
- * Callback injected on wide tablets when Overview is open in Column 2 so tapping an inbox row
- * displays OverviewDetail side-by-side in Column 3 instead of pushing over the list.
- */
-val LocalTabletOverviewSelect = staticCompositionLocalOf<((hostId: String, parentId: String) -> Unit)?> { null }
 
 /** Callback injected on tablets so detail top bars can toggle Column 1 sidebar in place. */
 val LocalTabletSidebarToggle = staticCompositionLocalOf<(() -> Unit)?> { null }
@@ -711,12 +683,10 @@ internal fun resolveTabletWorkbenchHeaderModel(
     context: TabletColumn3Context,
     selectedPanel: SessionPanelKind?,
     selectedPluginPanel: PluginPanelId?,
-    hasOverviewDetail: Boolean,
     floating: Boolean,
     contribution: TabletWorkbenchHeaderContribution?,
     workbenchLabel: String = YuyuStrings.t("Workbench"),
     botFallbackLabel: String = YuyuStrings.t("Bot"),
-    detailsLabel: String = YuyuStrings.t("Details"),
     panelTitleResolver: (SessionPanelKind) -> String = { it.workbenchTitle() },
     maxActions: Int = TABLET_WORKBENCH_HEADER_MAX_ACTIONS,
 ): TabletWorkbenchHeaderModel {
@@ -757,25 +727,6 @@ internal fun resolveTabletWorkbenchHeaderModel(
             showSwarmExpand = false,
             visibleActions = contribution?.actions.orEmpty().take(actionLimit),
         )
-        TabletColumn3Context.Overview -> if (hasOverviewDetail) {
-            TabletWorkbenchHeaderModel(
-                title = contribution?.title?.takeIf { it.isNotBlank() } ?: detailsLabel,
-                subtitle = contribution?.subtitle?.takeIf { it.isNotBlank() },
-                showBackButton = false,
-                acceptsContribution = true,
-                showSwarmExpand = false,
-                visibleActions = contribution?.actions.orEmpty().take(actionLimit),
-            )
-        } else {
-            TabletWorkbenchHeaderModel(
-                title = detailsLabel,
-                subtitle = null,
-                showBackButton = false,
-                acceptsContribution = false,
-                showSwarmExpand = false,
-                visibleActions = emptyList(),
-            )
-        }
         TabletColumn3Context.None -> TabletWorkbenchHeaderModel(
             title = workbenchLabel,
             subtitle = null,
@@ -794,7 +745,7 @@ internal fun resolveTabletWorkbenchHeaderModel(
 /**
  * Unified single-sidebar adaptive tablet shell matching iOS `SplitMain` + `TabletSidebar`:
  * - [TabletLayoutMode.Wide] (`>= 1100dp`): 320dp/360dp unified Sidebar | Detail Column (or
- *   [TabletEmptyDetailState]) | 402dp docked Column 3 (Workbench / Bot / Overview).
+ *   [TabletEmptyDetailState]) | 402dp docked Column 3 (Workbench / Bot).
  * - [TabletLayoutMode.Docked] (`820..<1100dp`): 304dp/336dp docked Sidebar | Detail Column;
  *   opening docked 360dp Column 3 automatically yields the sidebar and vice versa.
  * - [TabletLayoutMode.Medium] (`600..<820dp`, unfolded foldables & narrow splits): full-width
@@ -833,7 +784,6 @@ fun TabletAdaptiveShell(
     workbenchPanelContent: (@Composable (SessionRef, SessionPanelKind) -> Unit)? = null,
     workbenchPluginPanelContent: (@Composable (SessionRef, PluginPanelId) -> Unit)? = null,
     botColumnContent: (@Composable (hostId: String, botId: String, tab: BotPanelSection) -> Unit)? = null,
-    overviewDetailContent: (@Composable (TabletOverviewSelection) -> Unit)? = null,
 ) {
     @Suppress("UNUSED_VARIABLE")
     val unusedSelectSection = onSelectSection
@@ -926,13 +876,6 @@ fun TabletAdaptiveShell(
         )
     }
 
-    val overviewSelectCallback: ((String, String) -> Unit)? =
-        if (canDockTwoColumns(mode) && column3Context is TabletColumn3Context.Overview) {
-            { hostId, parentId -> workbenchState.selectOverviewDetail(hostId, parentId) }
-        } else {
-            null
-        }
-
     val terminalHardwareTyping = remember { AtomicBoolean(false) }
     val rootView = LocalView.current
     val keyModifier = if (effectiveShortcutHandlers != null) {
@@ -951,7 +894,6 @@ fun TabletAdaptiveShell(
 
     CompositionLocalProvider(
         LocalTabletWorkbenchState provides workbenchState,
-        LocalTabletOverviewSelect provides overviewSelectCallback,
         LocalTabletSidebarToggle provides if (showSidebarToggle) sidebarToggleCallback else null,
         LocalTabletSidebarOpen provides isSidebarOpen,
         LocalTabletSidebarDocked provides showsDockedSidebar,
@@ -1031,7 +973,6 @@ fun TabletAdaptiveShell(
                                 workbenchPanelContent = workbenchPanelContent,
                                 workbenchPluginPanelContent = workbenchPluginPanelContent,
                                 botColumnContent = botColumnContent,
-                                overviewDetailContent = overviewDetailContent,
                                 modifier = if (swarmMaximized) {
                                     Modifier.fillMaxSize()
                                 } else {
@@ -1087,7 +1028,6 @@ fun TabletAdaptiveShell(
                             workbenchPanelContent = workbenchPanelContent,
                             workbenchPluginPanelContent = workbenchPluginPanelContent,
                             botColumnContent = botColumnContent,
-                            overviewDetailContent = overviewDetailContent,
                             modifier = Modifier
                                 .widthIn(max = floatingColumn3Width)
                                 .width(floatingColumn3Width)
@@ -1226,15 +1166,16 @@ private fun TabletSidebarColumn(
 @Composable
 fun TabletSidebarSectionRows(
     selectedSection: AppSection,
+    overviewBadge: @Composable () -> Unit,
     onSelectSection: (AppSection) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val items = listOf(
-        Triple(AppSection.Sessions, YuyuIcon.Sessions, YuyuStrings.t("Sessions")),
-        Triple(AppSection.Artifacts, YuyuIcon.Artifacts, YuyuStrings.t("Artifacts")),
-        Triple(AppSection.Routines, YuyuIcon.Routines, YuyuStrings.t("Routines")),
-        Triple(AppSection.Usage, YuyuIcon.Usage, YuyuStrings.t("Usage")),
+        Triple(AppSection.Sessions, YuyuIcon.Home, YuyuStrings.t("Home")),
+        Triple(AppSection.Overview, YuyuIcon.Overview, YuyuStrings.t("Overview")),
+        Triple(AppSection.Library, YuyuIcon.FolderLibrary, YuyuStrings.t("Library")),
+        Triple(AppSection.Computers, YuyuIcon.Computer, YuyuStrings.t("Computers")),
     )
     Column(
         modifier = modifier
@@ -1243,11 +1184,11 @@ fun TabletSidebarSectionRows(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         items.forEach { (section, icon, label) ->
-            val active = selectedSection == section
+            val active = selectedSection.dockSection == section
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
+                    .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (active) colors.selected else Color.Transparent)
                     .semantics {
@@ -1272,10 +1213,9 @@ fun TabletSidebarSectionRows(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     ),
                     color = if (active) colors.ink else colors.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (section == AppSection.Overview) overviewBadge()
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -1476,7 +1416,7 @@ fun TabletEmptyDetailState(
 }
 
 // ============================================================================
-// Column 3: Workbench / Bot / Overview Pane
+// Column 3: Workbench / Bot Pane
 // ============================================================================
 
 /**
@@ -1484,7 +1424,6 @@ fun TabletEmptyDetailState(
  * - Session: Workbench 3-column tile grid + quick actions (or custom W3 grid hook), drilling into
  *   any [SessionPanelKind] with a `< Workbench` back bar.
  * - Bot: Tasks / Memory / Space segmented switcher + [botColumnContent].
- * - Overview: side-by-side detail inspection via [overviewDetailContent].
  */
 @Composable
 fun TabletWorkbenchColumn(
@@ -1501,7 +1440,6 @@ fun TabletWorkbenchColumn(
     workbenchPanelContent: (@Composable (SessionRef, SessionPanelKind) -> Unit)? = null,
     workbenchPluginPanelContent: (@Composable (SessionRef, PluginPanelId) -> Unit)? = null,
     botColumnContent: (@Composable (hostId: String, botId: String, tab: BotPanelSection) -> Unit)? = null,
-    overviewDetailContent: (@Composable (TabletOverviewSelection) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val headerSlot = remember { TabletWorkbenchHeaderSlot() }
@@ -1606,19 +1544,6 @@ fun TabletWorkbenchColumn(
                             }
                         }
                     }
-                    TabletColumn3Context.Overview -> {
-                        val detail = state.overviewDetail
-                        if (detail != null && overviewDetailContent != null) {
-                            key(detail) {
-                                overviewDetailContent(detail)
-                            }
-                        } else {
-                            TabletColumnPlaceholder(
-                                icon = YuyuIcon.Overview,
-                                text = YuyuStrings.t("Select an item to inspect"),
-                            )
-                        }
-                    }
                     TabletColumn3Context.None -> {
                         TabletColumnPlaceholder(
                             icon = YuyuIcon.Panel,
@@ -1645,7 +1570,6 @@ private fun TabletWorkbenchHeader(
         context = context,
         selectedPanel = state.selectedPanel,
         selectedPluginPanel = state.selectedPluginPanel,
-        hasOverviewDetail = state.overviewDetail != null,
         floating = floating,
         contribution = contribution,
     )

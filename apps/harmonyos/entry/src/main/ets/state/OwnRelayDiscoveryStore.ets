@@ -16,6 +16,7 @@ import {
   utf8Decode,
   utf8Encode,
 } from '@yuyu/kit';
+import { removeCompanyAliases } from './CompanyAssets';
 
 export const OWN_RELAY_DISCOVERY_SUMMARY_KEY: string = 'kettu_own_relay_discovery_summary';
 export const OWN_RELAY_DISCOVERY_LIST_KEY: string = 'kettu_own_relay_discovery_list';
@@ -197,6 +198,7 @@ function copySummary(source: OwnRelayDiscoverySummary): OwnRelayDiscoverySummary
 export class OwnRelayDiscoveryStore {
   private hostContext: common.Context | undefined = undefined;
   private scopeKey: string = 'official';
+  private readonly pending = new Set<Promise<void>>();
   private storage: preferences.Preferences | undefined = undefined;
   private entries: OwnRelayDiscoveryEntry[] = [];
   private summary: OwnRelayDiscoverySummary = emptyOwnRelayDiscoverySummary();
@@ -263,38 +265,16 @@ export class OwnRelayDiscoveryStore {
   }
 
   async purgeScope(scopeKey: string): Promise<void> {
-    const normalized = normalizeDiscoveryScope(scopeKey);
-    if (normalized === 'official' || this.hostContext === undefined) {
-      return;
+    if (scopeKey === 'official') return;
+    if (this.hostContext === undefined || !/^inst_[0-9a-f]{24}$/.test(scopeKey) || this.scopeKey === scopeKey) {
+      throw new Error('Discovery storage is not ready');
     }
-    try {
-      const targetPrefs = preferences.getPreferencesSync(this.hostContext, { name: prefsNameForScope(normalized) });
-      const raw = targetPrefs.getSync(KEY_ENTRIES, '');
-      const ids: string[] = ['default'];
-      if (typeof raw === 'string' && raw.length > 0) {
-        try {
-          const parsed = JSON.parse(raw) as StoredDiscoveryRecord[];
-          if (Array.isArray(parsed)) {
-            for (let i = 0; i < parsed.length; i++) {
-              const id = parsed[i]?.id;
-              if (typeof id === 'string' && id.length > 0 && !ids.includes(id)) {
-                ids.push(id);
-              }
-            }
-          }
-        } catch {}
-      }
-      for (let i = 0; i < ids.length; i++) {
-        await this.removeAssetSecret(aliasForEntry(ids[i], normalized));
-      }
-      targetPrefs.putSync(KEY_ENTRIES, '');
-      targetPrefs.putSync(KEY_URL, '');
-      targetPrefs.putSync(KEY_PIN, '');
-      targetPrefs.putSync(KEY_TAIL, '');
-      await targetPrefs.flush();
-    } catch {
-      // Best-effort cleanup when removing a company server.
-    }
+    await Promise.all(Array.from(this.pending));
+    const target = preferences.getPreferencesSync(this.hostContext, { name: prefsNameForScope(scopeKey) });
+    // A key may have been written even when its entry was lost. Keep metadata until all keys are gone.
+    await removeCompanyAliases(scopeKey, 'own-relay');
+    for (const key of [KEY_ENTRIES, KEY_URL, KEY_PIN, KEY_TAIL]) target.putSync(key, '');
+    await target.flush();
   }
 
   getSummary(): OwnRelayDiscoverySummary {
@@ -337,8 +317,9 @@ export class OwnRelayDiscoveryStore {
       return { ok: false, error: 'invalid_link' };
     }
 
-    const wrote = await this.writeAssetSecret(aliasForEntry(id, this.scopeKey), parsed.accessKey);
-    if (!wrote) {
+    const scope = this.scopeKey;
+    const wrote = await this.writeAssetSecret(aliasForEntry(id, scope), parsed.accessKey);
+    if (!wrote || scope !== this.scopeKey) {
       return { ok: false, error: 'storage' };
     }
 
@@ -374,12 +355,14 @@ export class OwnRelayDiscoveryStore {
       if (nextEntry === null) {
         return { ok: false, error: 'invalid_link' };
       }
-      const wrote = await this.writeAssetSecret(aliasForEntry('default', this.scopeKey), parsed.accessKey);
-      if (!wrote) {
+      const scope = this.scopeKey;
+      const wrote = await this.writeAssetSecret(aliasForEntry('default', scope), parsed.accessKey);
+      if (!wrote || scope !== this.scopeKey) {
         return { ok: false, error: 'storage' };
       }
       if (this.entries.length === 1 && this.entries[0].id !== 'default') {
         await this.removeAssetSecret(aliasForEntry(this.entries[0].id, this.scopeKey));
+        if (scope !== this.scopeKey) return { ok: false, error: 'storage' };
       }
       this.entries = [nextEntry];
       this.summary = summaryFromEntries(this.entries);
@@ -396,12 +379,15 @@ export class OwnRelayDiscoveryStore {
     if (matched === undefined) {
       return null;
     }
-    const key = await this.readAssetSecret(aliasForEntry(id, this.scopeKey));
+    const scope = this.scopeKey;
+    const key = await this.readAssetSecret(aliasForEntry(id, scope));
+    if (scope !== this.scopeKey || !this.entries.includes(matched)) return null;
     if (key !== null) {
       return key;
     }
-    if (id === 'default' && this.scopeKey === 'official') {
-      return this.readAssetSecret(ASSET_ALIAS);
+    if (id === 'default' && scope === 'official') {
+      const legacy = await this.readAssetSecret(ASSET_ALIAS);
+      return scope === this.scopeKey && this.entries.includes(matched) ? legacy : null;
     }
     return null;
   }
@@ -419,9 +405,12 @@ export class OwnRelayDiscoveryStore {
     if (matched === undefined) {
       return;
     }
-    await this.removeAssetSecret(aliasForEntry(id, this.scopeKey));
+    const scope = this.scopeKey;
+    await this.removeAssetSecret(aliasForEntry(id, scope));
+    if (scope !== this.scopeKey) return;
     if (id === 'default' && this.scopeKey === 'official') {
       await this.removeAssetSecret(ASSET_ALIAS);
+      if (scope !== this.scopeKey) return;
     }
     const next: OwnRelayDiscoveryEntry[] = [];
     for (let i = 0; i < this.entries.length; i++) {
@@ -436,6 +425,7 @@ export class OwnRelayDiscoveryStore {
   }
 
   async clearLink(): Promise<void> {
+    const scope = this.scopeKey;
     const aliases = new Set<string>();
     if (this.scopeKey === 'official') {
       aliases.add(ASSET_ALIAS);
@@ -448,11 +438,21 @@ export class OwnRelayDiscoveryStore {
     const list = Array.from(aliases);
     for (let i = 0; i < list.length; i++) {
       await this.removeAssetSecret(list[i]);
+      if (scope !== this.scopeKey) return;
     }
     this.entries = [];
     this.summary = emptyOwnRelayDiscoverySummary();
     await this.persistMetadata();
     this.publish();
+  }
+
+  private async track(change: Promise<void>): Promise<void> {
+    this.pending.add(change);
+    try {
+      await change;
+    } finally {
+      this.pending.delete(change);
+    }
   }
 
   private async writeAssetSecret(alias: string, secret: string): Promise<boolean> {
@@ -463,7 +463,11 @@ export class OwnRelayDiscoveryStore {
     attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
     attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
     try {
-      await asset.add(attributes);
+      if (this.scopeKey === 'official') {
+        await asset.add(attributes);
+      } else {
+        await this.track(asset.add(attributes));
+      }
       return true;
     } catch {
       return false;
@@ -493,15 +497,15 @@ export class OwnRelayDiscoveryStore {
     }
   }
 
-  private async removeAssetSecret(alias: string): Promise<void> {
+  private async removeAssetSecret(alias: string): Promise<boolean> {
     const query: asset.AssetMap = new Map();
     query.set(asset.Tag.ALIAS, utf8Encode(alias));
     try {
-      await asset.remove(query);
+      if (this.scopeKey === 'official') await asset.remove(query);
+      else await this.track(asset.remove(query));
+      return true;
     } catch (error) {
-      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) {
-        // Continue clearing non-sensitive metadata so stale entries are never left behind.
-      }
+      return (error as BusinessError).code === asset.ErrorCode.NOT_FOUND;
     }
   }
 
@@ -527,7 +531,8 @@ export class OwnRelayDiscoveryStore {
       this.storage.putSync(KEY_URL, primary !== null ? primary.url : '');
       this.storage.putSync(KEY_PIN, primary !== null ? primary.pin : '');
       this.storage.putSync(KEY_TAIL, primary !== null ? primary.keyTail : '');
-      await this.storage.flush();
+      if (this.scopeKey === 'official') await this.storage.flush();
+      else await this.track(this.storage.flush());
     } catch {
       // Keys are safely stored in AssetStore; preference flush error only affects restart recovery.
     }

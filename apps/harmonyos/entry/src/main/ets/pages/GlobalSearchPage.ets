@@ -311,7 +311,7 @@ export struct GlobalSearchPage {
     Row({ space: 14 }) {
       YuyuIcon({ icon, iconSize: 17, tint: this.palette.ink3 });
       this.Marked(title, 15.5, this.palette.ink);
-    }.padding({ left: 6, right: 6 }).constraintSize({ minHeight: 42 }).width('100%').accessibilityGroup(true).onClick(action);
+    }.padding({ left: 6, right: 6, top: 6, bottom: 6 }).constraintSize({ minHeight: 48 }).width('100%').accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).onClick(action);
   }
 
   @Builder
@@ -327,7 +327,7 @@ export struct GlobalSearchPage {
           Text(s.scratch === true || s.projectName.length === 0 ? this.strings.homeNoProject : s.projectName)
             .fontSize(13).fontColor(this.palette.ink3).constraintSize({ maxWidth: '30%' })
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-        }.width('100%').constraintSize({ minHeight: 44 }).accessibilityGroup(true).onClick(() => this.onSession(s.id, ''));
+        }.width('100%').padding({ top: 6, bottom: 6 }).constraintSize({ minHeight: 48 }).accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).onClick(() => this.onSession(s.id, ''));
       }, (s: SessionSummary) => JSON.stringify([s.id, s.title, s.projectName, s.agentId]));
     }
     SearchHeading({ label: this.word('操作', 'Actions'), tint: this.palette.ink3 });

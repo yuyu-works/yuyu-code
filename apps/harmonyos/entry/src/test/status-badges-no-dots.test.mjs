@@ -285,28 +285,7 @@ test('TeamGroupTitle, RemoteDesktopPanel, UsageLimitsAccountPage, and BotStatusC
   assert.deepEqual(findStatusDots(uf), [], 'UsageFilterSheet must not draw host online/offline dots');
 });
 
-test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEditorPage dirty state render without dots', () => {
-  const parts = makeParts({
-    OverviewDetailPage: () => {},
-    TeamWaitingCard: () => {},
-    ReviewItemTitle: () => {},
-    OverviewAlertStrip: () => {},
-    OverviewPanoramaView: () => {},
-    OverviewResolvedView: () => {},
-    wrapBuilder: (b) => b,
-    ComponentContent: class {},
-  });
-
-  // 1. OverviewPage TierSectionHeader
-  const { OverviewPage } = load('pages/OverviewPage.ets', parts);
-  const ovStore = waiting();
-  const ov = open(OverviewPage, {
-    store: ovStore, palette, strings: { language: 'zh-CN' },
-    getUIContext: () => ({ getPromptAction: () => ({ async openMenu() {} }) }),
-  });
-  assert.ok(textOn(ov).includes('卡住了') || textOn(ov).includes('Blocking') || textOn(ov).length > 0);
-  assert.deepEqual(findStatusDots(ov), [], 'OverviewPage TierSectionHeader must not draw colored dots');
-
+test('HostViewPage/HostsView route status and FileEditorPage dirty state render without dots', () => {
   // 2. HostViewPage header online status
   const { HostViewPage } = load('pages/HostViewPage.ets', makeParts({
     SettingsScroll,

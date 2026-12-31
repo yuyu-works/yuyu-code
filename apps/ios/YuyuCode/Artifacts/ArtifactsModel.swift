@@ -17,6 +17,7 @@ final class ArtifactsModel {
 
   private(set) var live: [String: [ArtifactSummary]] = [:]
   private(set) var deleted: [String: [ArtifactSummary]] = [:]
+  private let deletedOnly: Bool
   /// Hosts whose lists have been read at least once.
   private(set) var loaded: Set<String> = []
   private(set) var failures: [String: String] = [:]
@@ -25,6 +26,10 @@ final class ArtifactsModel {
   /// What this iPhone kept of an offline host's list, and when it was read.
   private(set) var copies: [String: ArtifactListCopy] = [:]
   var actionError: String?
+
+  init(deletedOnly: Bool = false) {
+    self.deletedOnly = deletedOnly
+  }
 
   /// Updates the lightweight in-memory host snapshot so opening `SessionArtifactsPane` or
   /// `ArtifactsView` renders immediately on Frame 0 before the live refresh completes.
@@ -47,7 +52,14 @@ final class ArtifactsModel {
 
   func load(_ host: HostModel, includeDeleted: Bool = true) async {
     do {
-      if includeDeleted {
+      if deletedOnly {
+        let cache = host.client.artifactCache
+        if deleted[host.id] == nil { deleted[host.id] = cache.deletedListSnapshot }
+        _ = try await host.client.artifacts(deleted: true)
+        // A restore may have invalidated an in-flight retry. Only use rows the cache accepted.
+        if let items = cache.deletedListSnapshot, deleted[host.id] != items { deleted[host.id] = items }
+        failures[host.id] = nil
+      } else if includeDeleted {
         async let list = host.client.artifacts()
         async let gone = host.client.artifacts(deleted: true)
         let artifacts = try await list
@@ -83,7 +95,7 @@ final class ArtifactsModel {
   private func follow(_ host: HostModel, includeDeleted: Bool) async {
     let events = host.events()
     await load(host, includeDeleted: includeDeleted)
-    if await Self.publishes(host), let status = try? await host.client.sharingStatus().available() {
+    if !deletedOnly, await Self.publishes(host), let status = try? await host.client.sharingStatus().available() {
       if sharing[host.id] != status { sharing[host.id] = status }
       Self.cachedSharing[host.id] = status
     }

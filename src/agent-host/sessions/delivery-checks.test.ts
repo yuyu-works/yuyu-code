@@ -19,7 +19,7 @@ function setup() {
       },
       explain,
     )
-  return { ask, fetch, pass: (ms: number) => (now += ms) }
+  return { ask, checks, fetch, pass: (ms: number) => (now += ms) }
 }
 
 describe('delivery fetches', () => {
@@ -35,6 +35,29 @@ describe('delivery fetches', () => {
     await ask(51, '/another')
     expect(fetch).toHaveBeenCalledTimes(3)
     expect(fetch.mock.calls).toEqual([['/repo'], ['/repo'], ['/another']])
+  })
+
+  it('shares the minute between local sweeps and incoming delivery questions', async () => {
+    const { ask, checks, fetch, pass } = setup()
+    await checks.fetchProject('/repo')
+    await ask(1)
+    expect(fetch).toHaveBeenCalledOnce()
+    pass(60_000)
+    await ask(2)
+    await checks.fetchProject('/repo')
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await ask(3, '/repo', true)
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('refreshes a local sweep after newer work even inside the shared minute', async () => {
+    const { ask, checks, fetch, pass } = setup()
+    await ask(1)
+    pass(10)
+    await checks.fetchProject('/repo', false, 10)
+    await checks.fetchProject('/repo', false, 11)
+    await ask(2)
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it('joins even a long fetch, but a caller waiting for an explanation asks afresh', async () => {

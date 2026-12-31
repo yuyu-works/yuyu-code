@@ -1,6 +1,6 @@
 import { UsageCalendar } from '../state/UsageCalendar';
 import { reportedPlans } from '../state/UsageLimitsFeed';
-import { usageLimitsWindows } from '../state/UsageLimitsModel';
+import { usageLimitsLeadWindows } from '../state/UsageLimitsModel';
 import { parseUsageSummary } from '../state/UsageProtocol';
 import { partsTotal } from '../state/UsageTypes';
 import { cardKey } from './HomeItems';
@@ -27,7 +27,7 @@ function plans(host: string, reply: Object | null, now: number): CardLimit[] {
   const occurrences: Map<string, number> = new Map();
   for (const card of reportedPlans(host, reply).cards) {
     const windows: CardWindow[] = [];
-    for (const item of usageLimitsWindows(card.limits, now).slice(0, 128)) {
+    for (const item of usageLimitsLeadWindows(card.limits, now).slice(0, 128)) {
       windows.push({ percent: Math.max(0, Math.min(100, item.percent)), reset: item.limit.resetsAt ?? 0,
         reached: item.reached });
     }

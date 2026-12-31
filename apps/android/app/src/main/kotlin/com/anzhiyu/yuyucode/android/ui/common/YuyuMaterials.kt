@@ -117,9 +117,8 @@ val LocalTopBarScrollReporter = compositionLocalOf<((Boolean) -> Unit)?> { null 
  */
 @Stable
 class TopBarRefreshActionState {
-    var busy by mutableStateOf(false)
-    var enabled by mutableStateOf(false)
-    var onRefresh by mutableStateOf<(() -> Unit)?>(null)
+    var title by mutableStateOf<(@Composable () -> Unit)?>(null)
+    var actions by mutableStateOf<(@Composable () -> Unit)?>(null)
 }
 
 /**

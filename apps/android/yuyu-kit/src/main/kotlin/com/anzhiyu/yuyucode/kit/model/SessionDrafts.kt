@@ -11,6 +11,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 /** A passage of a reply the user commented on; it goes quoted above the next message. */
 @Serializable
@@ -265,6 +267,27 @@ class DraftStore(
         }
         if (schedule) {
             executor.schedule({ writePending() }, delayMillis, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** Interrupted speech must never enter the ordinary retry queue if the write fails. */
+    suspend fun confirmWrite(hostId: String, sessionId: String, draft: SessionDraft): Boolean = suspendCoroutine { result ->
+        val file = draftFile(hostId, sessionId)
+        val parent = hostFolder(hostId)
+        val (before, version) = synchronized(lock) {
+            (pending[file] ?: cache[file]) to removedFolderVersions[parent]
+        }
+        fun currentLocked() = !isStopped && removedFolderVersions[parent] == version &&
+            (pending[file] ?: cache[file]) === before
+        executor.execute {
+            val written = synchronized(lock) { currentLocked() } && runCatching { write(file, draft) }.isSuccess
+            val kept = synchronized(lock) {
+                if (!written || !currentLocked()) return@synchronized false
+                pending.remove(file)
+                cache[file] = draft
+                true
+            }
+            result.resume(kept)
         }
     }
 

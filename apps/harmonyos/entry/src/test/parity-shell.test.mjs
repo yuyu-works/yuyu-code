@@ -1,20 +1,9 @@
-import { pendingPlanKey } from '../main/ets/state/RequestStore.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
-import { ownAnswers } from '../main/ets/state/HostSessions.ts';
-import * as inlineMath from '../main/ets/state/InlineMathCache.ts';
-import { withSessionChanges } from '../main/ets/state/SessionUpdates.ts';
-import { botWorkAskedInChats } from '../main/ets/state/RequestStore.ts';
-import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
-import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
-import { homeWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
-import * as team from '../main/ets/yuyu/YuyuTeamViewText.ts';
-import * as needModel from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
-import * as needText from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuShellModel.ts';
 import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
@@ -26,7 +15,7 @@ const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { Leng
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
 const ui = { palette: LIGHT_PALETTE, strings: stringsFor('zh-CN'), topInset: 17, bottomInset: 28 };
-const parts = { ...kit, ...load('theme/PullColors.ets'), routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, stringsFor, ...load('theme/PullColors.ets'), routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };
@@ -37,22 +26,27 @@ Object.assign(parts, load(path + 'WideLayout.ets', parts));
 
 test('old positions and external tab names cannot send Usage to Computers', () => {
   for (const [index, name] of ['sessions', 'artifacts', 'routines', 'usage'].entries()) {
-    const expected = index < 3 ? { tab: index } : { page: { kind: 'usage', hostId: 'b' } };
+    const expected = [{ tab: 0 }, { tab: 2 }, { page: { kind: 'routines' } },
+      { page: { kind: 'usage', hostId: 'b' } }][index];
     assert.deepEqual(model.legacyTarget(index, 'b'), expected);
     assert.deepEqual(model.legacyTarget(name, 'b'), expected);
   }
   assert.deepEqual(model.legacyTarget('usage', ''), { page: { kind: 'usage', hostId: '' } });
   assert.equal(model.legacyTarget(4, 'b'), undefined);
   assert.equal(model.externalTab(3), 'sessions');
-  assert.equal(model.externalTab(1), 'artifacts');
-  assert.equal(model.externalTab(2), 'routines');
+  assert.equal(model.externalTab(1), 'overview');
+  assert.equal(model.externalTab(2), 'library');
 });
 
 test('links and notifications keep their target and leave replies and other existing actions alone', () => {
   assert.deepEqual(model.externalPage({ kind: 'usage', hostId: 'a', agentId: 'g' }, 'b'),
     { kind: 'usage', hostId: 'a', agentId: 'g' });
-  assert.deepEqual(model.externalPage({ kind: 'usage', notificationId: 7 }, 'b'), { kind: 'usage', hostId: 'b' });
-  assert.deepEqual(model.externalPage({ kind: 'overview' }, 'b'), { kind: 'need' });
+  assert.deepEqual(model.externalPage({ kind: 'usage', notificationId: 7 }, 'b'), { kind: 'usage', hostId: 'b', openQuota: true });
+  assert.deepEqual(model.externalPage({ kind: 'overview' }, 'b'), { kind: 'overview' });
+  assert.deepEqual(model.externalPage({ kind: 'overview', hostId: 'a', requestId: 'r' }, 'b'),
+    { kind: 'need', hostId: 'a', targetId: 'r' });
+  assert.deepEqual(model.externalPage({ kind: 'overview', hostId: 'a', taskId: 't' }, 'b'),
+    { kind: 'overview', hostId: 'a', targetId: 'task:t' });
   for (const kind of ['session', 'artifact', 'new_session', 'bot', 'task', 'routine', 'pairing_requests',
     'notification_action', 'marketplace', 'scan_pair', 'pairing_link', 'team_unsupported']) {
     assert.equal(model.externalPage({ kind, hostId: 'a', action: 'allow' }, 'b'), undefined);
@@ -70,7 +64,7 @@ test('only pending work and unresolved failures mark their tab, with waiting tak
   const marks = (needs, tasks = jobs, routines = runs) => model.shellMarks(needs, tasks, routines);
   assert.deepEqual(marks([]), ['', 'failed', 'failed', '']);
   assert.deepEqual(marks([{ kind: 'task' }, { kind: 'routine_run' }]), ['', 'waiting', 'waiting', '']);
-  assert.deepEqual(marks([{ kind: 'session' }, { kind: 'bot_work' }], [], []), ['', '', '', '']);
+  assert.deepEqual(marks([{ kind: 'session' }, { kind: 'bot_work' }], [], []), ['', 'waiting', '', '']);
   assert.deepEqual(marks([], [{ status: 'running', needsYou: true }],
     [{ activeRun: { status: 'waiting' }, unseen: { failed: 0 } }]), ['', 'waiting', 'waiting', '']);
   assert.deepEqual(marks([], [{ status: 'done', error: true }],
@@ -80,7 +74,7 @@ test('only pending work and unresolved failures mark their tab, with waiting tak
 function store() {
   return {
     hosts: [], hostsUnread: true, tasks: [], routines: [], textSizeIndex: 3, reduceMotion: true,
-    requestBarHeight: 44, globalNeedItems: () => [], requests: 0, subscriptions: 0,
+    requestBarHeight: 44, inboxThreads: () => [], globalNeedItems: () => [], requests: 0, subscriptions: 0,
     checkRoutineCopies() {},
     onHostConnectionChange() { this.subscriptions++; return () => this.subscriptions--; },
     onHostEvent() { return () => {}; },
@@ -104,7 +98,7 @@ function press(page, label) {
   button.onClick[0]();
 }
 
-test('the dock announces and clears orange and red dots without labels or counts', () => {
+test('the dock announces work with text, with no colored dots', () => {
   const data = store();
   const { YuyuShellTabs } = load(path + 'ShellTabs.ets', parts);
   const tabs = open(YuyuShellTabs, { ...ui, store: data });
@@ -113,14 +107,14 @@ test('the dock announces and clears orange and red dots without labels or counts
   assert.deepEqual(dots(), []);
   data.tasks = [{ status: 'running', needsYou: true }];
   data.routines = [{ unseen: { failed: 2 } }];
-  assert.deepEqual(dots(), [ui.palette.attDot, ui.palette.dangerStrong]);
-  assert.deepEqual(all(tabs, 'Text'), []);
+  assert.deepEqual(dots(), []);
+  assert.deepEqual(tabs.marks, ['', 'waiting', 'waiting', '']);
   tabs.strings = stringsFor('en');
   const buttons = all(tabs, 'Stack').filter(node => node.accessibilityText);
   assert.deepEqual(buttons.map(node => node.accessibilityText[0]),
-    ['Home', 'Library', 'Routines', 'Computers', 'New session']);
+    ['Home', 'Overview', 'Library', 'Computers', 'New session']);
   assert.equal(buttons[1].accessibilityDescription[0], 'Something needs you');
-  assert.equal(buttons[2].accessibilityDescription[0], 'Something failed');
+  assert.equal(buttons[2].accessibilityDescription[0], 'Something needs you');
   data.tasks = [];
   data.routines = [];
   assert.deepEqual(dots(), []);
@@ -137,6 +131,8 @@ test('the four icon tabs mount once on demand, preserve their own choices across
     libraryOwner: () => 's', tabComputers: hosts => hosts, chosenComputer: () => '',
     YuyuLibraryPage() { return { layoutWeight() {} }; }, YuyuRoutineCardsPage(props) { shownRoot = props.root; },
     YuyuComputersPage(props) { shownComputer = props.choice; } };
+  Object.assign(scope, { backSteps: new BackSteps(), MEDIUM_SPLIT_MIN_VP: 820, WINDOW_WIDTH_KEY: 'w', $detail: '', YuyuOverviewView() {} });
+  Object.assign(scope, load(path + 'OverviewShell.ets', scope));
   for (const name of ['Library', 'Routines', 'Computers']) {
     Object.assign(scope, load(path + name + 'Route.ets', scope));
   }
@@ -158,24 +154,24 @@ test('the four icon tabs mount once on demand, preserve their own choices across
     tabs.currentTab = index;
     textOn(tabs);
   };
-  choose('资料库', 1);
+  choose('资料库', 2);
   const library = mountedComponent(tabs, scope.YuyuLibraryRoute);
   library.note = 'in progress';
   assert.equal(data.subscriptions, 1);
-  choose('定时任务', 2);
-  const routines = mountedComponent(tabs, scope.YuyuRoutinesRoute);
-  assert.equal(shownRoot, true);
-  assert.equal(routines.pageVisible, true);
+  choose('总览', 1);
+  const overview = mountedComponent(tabs, scope.YuyuOverviewShell);
+  assert.equal(overview.root, true);
+  assert.equal(overview.pageVisible, true);
   tabs.hasDetail = true;
   textOn(tabs);
-  assert.equal(routines.pageVisible, false);
+  assert.equal(overview.pageVisible, false);
   tabs.hasDetail = false;
   textOn(tabs);
-  assert.equal(routines.pageVisible, true);
-  routines.selected = 'a';
+  assert.equal(overview.pageVisible, true);
+  overview.detail = 'session:a';
   assert.equal(data.requests, 0);
   choose('电脑', 3);
-  assert.equal(routines.pageVisible, false);
+  assert.equal(overview.pageVisible, false);
   const computers = mountedComponent(tabs, scope.YuyuComputersRoute);
   computers.choice = 'b';
   assert.equal(data.requests, 1);
@@ -195,12 +191,12 @@ test('the four icon tabs mount once on demand, preserve their own choices across
   assert.equal(computers.choice, 'b');
   assert.equal(shownComputer, 'b');
   assert.equal(mountedComponent(tabs, scope.YuyuLibraryRoute).note, 'in progress');
-  assert.equal(mountedComponent(tabs, scope.YuyuRoutinesRoute).selected, 'a');
+  assert.equal(mountedComponent(tabs, scope.YuyuOverviewShell).detail, 'session:a');
   assert.equal(data.subscriptions, 2);
   assert.equal(data.requests, 1);
   tabs.owner = 'second';
   assert.equal(mountedComponent(tabs, scope.YuyuLibraryRoute), undefined);
-  assert.equal(mountedComponent(tabs, scope.YuyuRoutinesRoute), undefined);
+  assert.equal(mountedComponent(tabs, scope.YuyuOverviewShell), undefined);
   const fresh = mountedComponent(tabs, scope.YuyuComputersRoute);
   assert.notEqual(fresh, computers);
   assert.equal(fresh.choice, undefined); // The new owner is still waiting for the first pairing read.
@@ -211,7 +207,7 @@ test('the four icon tabs mount once on demand, preserve their own choices across
 function render(route, events, props = {}) {
   let child;
   const scope = { ...parts };
-  for (const name of ['YuyuLibraryRoute', 'YuyuSearchRoute', 'YuyuNeedRoute', 'YuyuRoutinesRoute',
+  for (const name of ['YuyuLibraryRoute', 'YuyuSearchRoute', 'YuyuOverviewShell', 'YuyuRoutinesRoute',
     'YuyuComputersRoute', 'YuyuBotChatsRoute', 'YuyuBotAboutRoute', 'YuyuBotRoutinesPage', 'YuyuUsageRoute', 'YuyuYouRoute',
     'UsageTabView', 'ArtifactsTabView', 'RecentlyDeletedArtifactsPage']) {
     scope[name] = args => { child = { name, args }; return { layoutWeight() {} }; };
@@ -223,6 +219,19 @@ function render(route, events, props = {}) {
   return child;
 }
 
+test('usage on this account keeps the linked agent and opens statistics, not the quota list', () => {
+  const events = recorder();
+  const origin = { kind: 'usage', hostId: 'b', agentId: 'deveco~work', providerCardId: 'work' };
+  render(origin, events).args.onShowUsage(origin.hostId);
+  const [[action, route]] = events.calls;
+  assert.equal(action, 'openPage');
+  const target = render(route, events);
+  assert.equal(target.name, 'YuyuUsageRoute');
+  assert.equal(target.args.hostId, origin.hostId);
+  assert.equal(target.args.usageAgentId, origin.agentId);
+  assert.equal(target.args.providerCardId, origin.providerCardId);
+});
+
 test('each pushed route uses the expected page, including existing detail screens', () => {
   const events = recorder();
   const cases = [
@@ -231,7 +240,8 @@ test('each pushed route uses the expected page, including existing detail screen
     [{ kind: 'usage', hostId: 'b', agentId: 'g' }, 'UsageTabView', { originHost: 'b', originAgent: 'g' }],
     [{ kind: 'you' }, 'YuyuYouRoute', {}],
     [{ kind: 'youDetail', setting: 'security' }, 'settings', { setting: 'security' }],
-    [{ kind: 'need' }, 'YuyuNeedRoute', { isWide: true, reduceMotion: true }],
+    [{ kind: 'need' }, 'YuyuOverviewShell', { isWide: true }],
+    [{ kind: 'overview' }, 'YuyuOverviewShell', { isWide: true }],
     [{ kind: 'library' }, 'YuyuLibraryRoute', { allTasks: false }],
     [{ kind: 'tasks' }, 'YuyuLibraryRoute', { allTasks: true }],
     [{ kind: 'artifacts', destination: 'all' }, 'ArtifactsTabView', { bottomSpace: 28, grouped: false, scopeHostId: null }],
@@ -266,52 +276,13 @@ test('each pushed route uses the expected page, including existing detail screen
 });
 
 // Follow the shell's callbacks through the inline cards, including the Markdown link in a plan.
-function wideOverviewControls(t, props, url) {
-  const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
-  const scope = {
-    pendingPlanKey, ...parts, ...team, ...needModel, ...needText, withSessionChanges, ownAnswers, botWorkAskedInChats,
-    PendingActionTracker, partsWords, homeWaitingCount, securityLock, emptySecuritySnapshot: securityLock.snapshot,
-    accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'me', ANSWER_WAIT_OPACITY: 0.5,
-    ...inlineMath, inlineMathStore: { ensureStorageInitialized() {} }, $r: name => name,
-    ...load('theme/Typography.ets'),
-    ...load('theme/Palette.ets', kit),
-  };
-  for (const file of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
-    'theme/SessionStrings', 'theme/BotStrings', 'theme/BotV2Strings', 'theme/RoutineStrings', 'theme/WorkflowStrings',
-    'components/RequestCopy', 'components/OverviewReviewTypes', 'components/ReviewItemTitle', 'components/MarkdownText',
-    'components/RequestDock', 'components/TaskDock', 'components/RequestSheet', path + 'NeedPage', path + 'NeedRoute']) {
-    Object.assign(scope, load(file + '.ets', scope));
-  }
-  const [request] = kit.waitingOpenRequests([{ id: 'entry', kind: 'permission', createdAt: 100, permission: {
-    requestId: 'plan', title: 'Plan', summary: '', options: [], plan: { markdown: '[See prototype](' + url + ')' },
-  } }]);
-  const summary = { id: 'task-7', updatedAt: 123, needsYou: true, steps: [] };
-  const task = { summary, needs: [{ kind: 'review', stepId: 'draft', roundId: 'round-4' }], rounds: [],
-    fullRounds: [{ id: 'round-4', document: { artifactId: 'report', version: 3, title: 'Release notes' } }] };
-  const common = { hostOnline: true, folder: '', projectName: '', askedAt: 100, agentIds: [] };
-  const rows = [
-    { ...common, id: 'ask', hostId: 'worker', hostName: 'Laptop', kind: 'session', title: 'Design',
-      sessionId: 'worker/session-2', request },
-    { ...common, id: 'review', hostId: 'desk', hostName: 'Desktop', kind: 'task', title: 'Review', task: summary },
-  ];
-  Object.assign(props.store, {
-    hosts: [{ id: 'home', name: 'Home' }, ...rows.map(row => ({ id: row.hostId, name: row.hostName }))],
-    selectedHostId: 'home',
-    hostsUnread: false, unreadableHostIds: [], isHostConnected: () => true, hostConnectionGeneration: () => 1,
-    hostPairingKey: id => id, workflowOwner: () => 'me', globalNeedItems: () => rows, pendingAsksBySession: {},
-    overviewResolutionScope: id => id,
-    protectNeedAnswer: () => () => {}, readingPendingAsks: () => false, availableForNeedBatch: () => false,
-    agentInboxState: { ...kit.createEmptyAgentInboxState(), loadedHosts: { home: true, worker: true, desk: true } },
-    openAgentInboxItems: () => [], doneAgentInboxItems: () => [], overviewDeferredAt: {}, overviewResolvedRecords: [],
-    sessions: [], botSessions: [], bots: [], botRequests: [], pendingBotDeliveries: () => [], onPhoneClock: (_, at) => at,
-    loadTaskView() {}, taskViewFor: (host, id) => host === 'desk' && id === summary.id ? task : undefined,
-  });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const route = open(scope.YuyuNeedRoute, props);
-  t.after(() => { route.isWide = false; textOn(route); route.aboutToDisappear(); });
-  textOn(route);
-  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
-  return controls(route);
+function inboxControls(props) {
+  let bindings;
+  const { YuyuOverviewShell } = load(path + 'OverviewShell.ets', { ...parts, backSteps: new BackSteps(),
+    YuyuNeedRoute(args) { bindings = args; } });
+  const shell = open(YuyuOverviewShell, { ...props, root: true });
+  textOn(shell);
+  return bindings;
 }
 
 test('every navigation callback has a caller and carries the exact computer, row, selection and hit', t => {
@@ -357,29 +328,26 @@ test('every navigation callback has a caller and carries the exact computer, row
   routines.onOpenSession('z', 'h/s');
   search.onOpenSession('s', 'e');
   assert.equal(calls.length, start);
-  const need = render({ kind: 'need' }, events, { isWide: true, strings: stringsFor('en') }).args;
+  const need = inboxControls(render({ kind: 'need', hostId: 'worker' }, events,
+    { isWide: true, strings: stringsFor('en') }).args);
   const url = 'yuyu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/prototype';
-  const cards = wideOverviewControls(t, need, url);
-  for (const title of ['Design', 'See prototype', 'Release notes']) {
-    const button = cards.find(button => button.label.includes(title));
-    assert.ok(button, title + ' missing from ' + JSON.stringify(cards.map(control => control.label)));
-    button.press();
-  }
-  need.onOpenTeam('team', 'req');
+  need.onOpenSession('worker/session-2');
+  need.onOpenArtifactLink(url, 'worker');
+  need.onOpenDocument('desk', 'report', 'Release notes', 3);
+  need.onOpenWaitingDevice('team', 'req');
   need.onOpenTeamMembers('team');
   need.onOpenTask('h', 't');
   need.onOpenBot('h', 'b');
-  need.onOpenDetail('key', 'h');
-  need.onOpenLegacy('runs');
+  need.onOpenLink(url);
   assert.deepEqual(calls.slice(10), [
     ['openArtifact', art], ['openPage', { kind: 'artifacts', destination: 'trash', hostId: 'b', project: '/p' }], ['openPage', { kind: 'tasks' }],
     ['openTask', 'h', 't', true], ['openMarket', 'h', 'installed', item, true], ['newSession'],
     ['newRoutine', 'h', example], ['openRoutine', 'h', 'r'], ['openSession', 'h', 'h/s'],
     ['openRoutineSession', 'h', 'h/run'], ['newSession', 'h', '/work/app'],
     ['openSession', 'worker', 'worker/session-2'], ['openArtifactLink', url, 'worker'],
-    ['openTaskDocument', 'desk', 'task-7', 'report', 3, 'Release notes', 'round-4'],
+    ['openTaskDocument', 'desk', '', 'report', 3, 'Release notes', ''],
     ['openWaitingDevice', 'team', 'req'], ['openTeamMembers', 'team'], ['openTask', 'h', 't'],
-    ['openBot', 'h', 'b'], ['openOverviewDetail', 'h', 'key'], ['openOverviewTools', 'runs'],
+    ['openBot', 'h', 'b'], ['openLink', url, 'worker'],
   ]);
   const at = calls.length;
   const chats = page('botChats');
@@ -412,7 +380,7 @@ test('every navigation callback has a caller and carries the exact computer, row
     ['openBotChat', 'h', 'b', 'parallel'], ['dispatchBot', 'h', 'b'], ['openBotPanel', 'h', 'b', 'memory'],
     ['openBotSettings', 'h', 'b', 'system', 'lifecycle'], ['openPausedCalls', 'h', 'b'],
     ['openPage', { kind: 'youDetail', setting: 'account' }], ['openUsageCard', card],
-    ['openPage', { kind: 'addComputer' }], ['openPage', { kind: 'usage', hostId: '' }],
+    ['openPage', { kind: 'addComputer' }], ['openPage', { kind: 'usage', hostId: '', openQuota: true }],
     ['openComputersLink', 'updates'], ['newSession', 'h'], ['openComputer', 'h', 'report', undefined, recorded],
     ['openTeam', 'server', 'team'],
   ]);
@@ -444,7 +412,7 @@ function wideFixture(saved = new Map()) {
     ...steps, workbenchSwarmCopy, workbenchPanelTitle, PAGE_TITLE_BAR_HEIGHT: 52,
     SessionWorkbenchGrid: props => { selectPanel = props.onSelectPanel; },
   });
-  Object.assign(scope, load('components/AdaptiveShellLayout.ets', { ...scope, KeyCode, KeyType, MONO_FONT_FAMILY: 'mono' }));
+  Object.assign(scope, load('components/AdaptiveShellLayout.ets', { ...scope, stringsFor, KeyCode, KeyType, MONO_FONT_FAMILY: 'mono' }));
   Object.assign(scope, load(path + 'WideLayout.ets', scope));
   const { YuyuShellTabs } = load(path + 'ShellTabs.ets', scope);
   const stack = ['session'];
@@ -510,7 +478,7 @@ test('the third column opens, resizes from its leading edge and yields room for 
   assert.equal(f.slot('detail').width[0], 540);
   press(f.page, 'Close Workbench');
   assert.equal(f.slot('root').visibility[0], 'Visibility.Visible');
-  assert.equal(f.slot('detail').width[0], 604);
+  assert.equal(f.slot('detail').width[0], 580);
 });
 
 test('desktop, artifact and terminal take the full width without discarding the visited roots', () => {
@@ -564,12 +532,12 @@ test('the four dock shortcuts are opt-in and never take plain request digits', (
 test('hardware keys still reach the main page actions with the new tabs', () => {
   const f = wideFixture();
   const { Index } = load('pages/Index.ets', {
-    ...parts, IOS_PARITY_UI: true, backSteps: f.backSteps, securityLock: { isLocked: false },
+    ...parts, teamOverviewRows: () => [], IOS_PARITY_UI: true, backSteps: f.backSteps, securityLock: { isLocked: false },
     AppStorage: new Map(), KEYBOARD_UP_KEY: 'keyboard',
   });
   const actions = [];
   const main = Object.assign(Object.create(Index.struct.prototype), {
-    security: {}, store: { activeSessionId: 'a', sessionAction: (id, action) => actions.push(action),
+    security: {}, strings: () => ui.strings, store: { activeSessionId: 'a', sessionAction: (id, action) => actions.push(action),
       globalNeedItems: () => [{}], openRequestSheet: () => actions.push('answer') },
     isSplitLayout: () => true, layoutMetrics: () => kit.resolveAdaptiveLayout(1366),
     wideWindow: () => f.page.wide, shellNav: () => f.page.nav, selectShellTab: f.page.nav.selectTab,
@@ -588,14 +556,14 @@ test('hardware keys still reach the main page actions with the new tabs', () => 
   send('ESCAPE', []);
   send(9, []);
   assert.deepEqual(actions, ['new', 'search', 'you', 'back', 'back', 'findInSession', 'focusComposer', 'sideChat',
-    'addFiles', 'terminal', -1, 1, 'outline', 'commands', 'terminal', 'back', 'cancel', 'answer']);
+    'addFiles', 'terminal', -1, 1, 'outline', 'commands', 'terminal', 'back', 'cancel', 'need']);
   send('B');
   f.set({ sidebarOpenWide: main.sidebarOpenWide });
   assert.equal(f.slot('root').visibility[0], 'Visibility.None');
   send('SLASH');
   f.page.showingShortcuts = main.showingShortcuts;
   const help = textOn(f.page);
-  for (const label of ['Home', 'Library', 'Routines', 'Computers']) assert.ok(help.includes(label), label);
+  for (const label of ['Home', 'Overview', 'Library', 'Computers']) assert.ok(help.includes(label), label);
   assert.ok(help.includes(parts.systemTabletStrings('en').shortcutNewTerminal));
   assert.equal(f.backSteps.back(), true);
   assert.equal(f.page.showingShortcuts, false);
@@ -767,7 +735,7 @@ test('Home fades only inside the dock and request clearance in both themes', () 
   }
 });
 
-test('Routines fades behind the dock like Home while Library and Computers end above it', () => {
+test('Overview fades behind the dock like Home while Library and Computers end above it', () => {
   const { YuyuShellTabs } = load(path + 'ShellTabs.ets', parts);
   for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
     const data = store();
@@ -777,13 +745,13 @@ test('Routines fades behind the dock like Home while Library and Computers end a
       data.requestBarHeight = height;
       tabs.currentTab = 0;
       const home = fade();
-      tabs.currentTab = 2;
+      tabs.currentTab = 1;
       const routines = fade();
-      assert.ok(routines, 'Routines needs the dock fade');
-      assert.deepEqual(routines.linearGradient, home.linearGradient);
-      assert.equal(routines.height[0], dock.computeDockContentClearance(ui.bottomInset, height));
+      assert.ok(routines, 'Overview needs the dock fade');
+      assert.ok(routines.height[0] <= home.height[0]);
+      assert.equal(routines.height[0], dock.computeDockContentClearance(ui.bottomInset, 0));
       assert.equal(routines.hitTestBehavior[0], 'HitTestMode.None');
-      for (const tab of [1, 3]) {
+      for (const tab of [2, 3]) {
         tabs.currentTab = tab;
         assert.equal(fade(), undefined);
       }

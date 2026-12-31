@@ -14,6 +14,7 @@ import * as roles from '../main/ets/state/SessionRoles.ts';
 import { yuyuAgentText } from '../main/ets/yuyu/YuyuAgentText.ts';
 import { roleText } from '../main/ets/yuyu/YuyuRoleText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import * as modelMenuText from '../main/ets/yuyu/YuyuModelMenuText.ts';
 import * as sessionText from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
 
@@ -25,8 +26,9 @@ const shared = {
     offset = { xOffset: 0, yOffset: 0 };
     currentOffset() { return this.offset; }
   },
-  ...kit, yuyuAgentText, ...sessionText, ...roles, homeWords, libraryWords, YuyuNewSessionPosition, roleText, personalAgentCopy, attachmentsReady, newSessionCommands, ATTACHMENT_COUNT: 20,
+  ...kit, yuyuAgentText, ...modelMenuText, ...sessionText, ...roles, homeWords, libraryWords, YuyuNewSessionPosition, roleText, personalAgentCopy, attachmentsReady, newSessionCommands, ATTACHMENT_COUNT: 20,
   $r: id => id, LengthMetrics: { vp: n => n }, animateTo: (_, fn) => fn(), agentMarkMedia: () => null,
+  supportsVoiceInput: () => true, VOLCENGINE_SELECTED: 'cloud',
 };
 for (const name of ['Metrics', 'Typography', 'Strings', 'HomeNewSessionStrings', 'SessionStrings',
   'ProjectStrings', 'ProvidersThemesStrings', 'RoutineStrings', 'WorkflowStrings']) {
@@ -37,7 +39,10 @@ function components(parity, availableRoles) {
   const backSteps = new BackSteps();
   const parts = { ...shared, backSteps, IOS_PARITY_UI: parity, HostCallError, rpcFailureWords,
     RolesProtocol: class { async list() { return availableRoles; } },
-    resolveNewWorktree: load('components/WorktreeSheet.ets', shared).resolveNewWorktree };
+    ...(() => {
+      const { resolveNewWorktree, resolveTaskWorktree } = load('components/WorktreeSheet.ets', shared);
+      return { resolveNewWorktree, resolveTaskWorktree };
+    })() };
   for (const name of ['BackStep', 'Scrim', 'GlassParts', 'ComputerPicker', 'NewSessionBlocks',
     'WorkflowSheet', 'StepPickSheet', 'ModeMenuCard', 'NewSessionComposer']) {
     Object.assign(parts, load('components/' + name + '.ets', parts));
@@ -74,7 +79,7 @@ async function route({ parity = kit.IOS_PARITY_UI, workflows = [workflow], langu
       installMethods: [], account: { id: agent.id + '-login', signedIn: true } })) },
     availableAgents: async () => agents, listProjects: async () => projects,
     fetchGitBranches: async () => ({ branches: [], remoteBranches: [], remotes: [] }),
-    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true, refreshPluginRefs() {},
     shouldShowStarPrompt: () => false,
   });
   const props = {
@@ -242,14 +247,12 @@ test('project search, open folder, import, working tree settings and agent manag
   assert.deepEqual(events, [['h1', '/a', 'Atlas'], ['agents', 'h1']]);
 });
 
-test('a workflow can be picked, paced, assigned and cleared in the shared sheets', async () => {
+test('a workflow can be picked, assigned and cleared in the shared sheets', async () => {
   const { page, press, back, store } = await route();
   press(/^flowchart$/);
   press(/Build notes/);
   assert.equal(store.projectWorkflow('h1', '/a'), 'build');
   assert.equal(all(page, 'TaskStepsCard').length, 1);
-  press(/Quick/);
-  assert.equal(page.taskPace, 'quick');
   press(/Write draft/);
   assert.equal(all(page, 'StepPickSheet').length, 1);
   back();

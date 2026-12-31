@@ -110,7 +110,7 @@ export function SshAddDialog({
   onAdded: (servers: SshAddedServer[]) => void
   onShowServer: (id: string) => void
   onImported: (ids: string[]) => void
-  onDeleteSavedLogin: (id: string) => void
+  onDeleteSavedLogin: (id: string) => void | Promise<void>
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -156,7 +156,7 @@ function SshAddDialogBody({
   onAdded: (servers: SshAddedServer[]) => void
   onShowServer: (id: string) => void
   onImported: (ids: string[]) => void
-  onDeleteSavedLogin: (id: string) => void
+  onDeleteSavedLogin: (id: string) => void | Promise<void>
 }) {
   const { t } = useTranslation('settings')
   const { t: tSsh } = useTranslation('ssh')

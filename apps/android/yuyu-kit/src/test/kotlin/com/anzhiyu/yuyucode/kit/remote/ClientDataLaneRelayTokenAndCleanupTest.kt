@@ -37,6 +37,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Regression suite for KettuAI/android#332 (`ClientDataLane` relay token ordering,
@@ -967,8 +968,107 @@ class ClientDataLaneRelayTokenAndCleanupTest {
     }
 
     @Test
+    fun `a pending transfer belongs to one relay and account until closed`() = runBlocking {
+        for (action in listOf("withdraw", "account", "profile", "other", "cancel", "failure")) withTimeout(5_000L) {
+            val key = NoiseKeyPair.generate()
+            val own = OwnRelayEndpoint("https://own.example.com")
+            val relay = HostRelay(Relay.hostId(key.publicKey), emptyList(), own = own)
+            val (client, host) = MemoryTransport.pair()
+            val owner = AtomicReference(Any())
+            val account = AtomicReference(testClient)
+            val allowed = AtomicReference(setOf(own.url, "https://other.example.com"))
+            val checks = AtomicInteger()
+            val channel = RemoteChannel(
+                host = KnownHost(name = "Mac", publicKey = key.publicKey, relay = relay),
+                clientProvider = { account.get() }, deviceKey = { NoiseKeyPair.generate() },
+                relay = RemoteChannel.RelayAccess(
+                    token = { error("No cloud token") },
+                    companyOwner = { owner.get() },
+                    allowsOwnRelay = { checks.incrementAndGet(); it in allowed.get() },
+                    open = { _, _ -> BridgedRelaySocket(client) },
+                ),
+            )
+            try {
+                val opening = async {
+                    runCatching { ClientDataLane.dial(channel, policy = DataLaneRelayPolicy.NO_OFFICIAL) }
+                }
+                host.receive()
+                when (action) {
+                    "cancel" -> opening.cancel()
+                    "failure" -> host.close()
+                    "other" -> {
+                        allowed.set(setOf(own.url))
+                        channel.relayPolicyChanged()
+                        assertFalse(client.isClosed)
+                        opening.cancel()
+                    }
+                    else -> {
+                        when (action) {
+                            "withdraw" -> allowed.set(emptySet())
+                            "account" -> account.set(testClient.copy(account = "acct_2"))
+                            "profile" -> owner.set(Any())
+                        }
+                        if (action == "withdraw") channel.relayPolicyChanged() else channel.accountChanged()
+                        assertTrue(client.isClosed, action)
+                        allowed.set(setOf(own.url))
+                        channel.relayPolicyChanged()
+                        assertTrue(runCatching { host.receive() }.isFailure)
+                    }
+                }
+                opening.join()
+                assertTrue(opening.isCancelled || opening.await().isFailure)
+                assertTrue(client.isClosed)
+                checks.set(0)
+                channel.relayPolicyChanged()
+                assertEquals(0, checks.get(), "No lingering registration after $action")
+            } finally {
+                channel.stop()
+                host.close()
+            }
+        }
+    }
+
+    @Test
+    fun `a standalone transfer keeps its own relay until that exact origin is withdrawn`() = runBlocking {
+        val key = NoiseKeyPair.generate()
+        val own = OwnRelayEndpoint("https://own.example.com")
+        val relay = HostRelay(Relay.hostId(key.publicKey), emptyList(), own = own)
+        val (client, host) = MemoryTransport.pair()
+        val worker = launchDataLaneHost(this, key, host)
+        val permitted = AtomicBoolean(true)
+        val channel = RemoteChannel(
+            host = KnownHost(name = "Mac", publicKey = key.publicKey, relay = relay),
+            client = testClient, deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                token = { error("No cloud token") },
+                allowsOwnRelay = { it == own.url && permitted.get() },
+                open = { _, _ -> BridgedRelaySocket(client) },
+            ),
+        )
+        try {
+            val lane = ClientDataLane.dial(channel, policy = DataLaneRelayPolicy.NO_OFFICIAL)
+            try {
+                assertEquals(own.url, lane.ownRelayOrigin)
+                channel.accountChanged()
+                assertFalse(lane.isClosed)
+                permitted.set(false)
+                channel.accountChanged()
+                assertTrue(lane.isClosed)
+                assertTrue(host.isClosed)
+            } finally {
+                lane.close()
+            }
+        } finally {
+            channel.stop()
+            host.close()
+            worker.cancel()
+        }
+    }
+
+    @Test
     fun `a data lane advances past a waiting official tier without sending credentials to the own relay`() = runBlocking {
         val service = RelayRegionService(accessToken = { null }, exchangeRelayToken = { error("Unexpected exchange") })
+        service.setActive(true)
         val key = NoiseKeyPair.generate()
         val own = OwnRelayEndpoint(url = "https://own.example.com")
         val relay = HostRelay(

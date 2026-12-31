@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.BroadcastFrameClock
@@ -42,9 +43,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.NeedItem
-import com.anzhiyu.yuyucode.android.app.RequestStore
-import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.theme.AppearanceMode
@@ -54,15 +52,16 @@ import com.anzhiyu.yuyucode.android.ui.bots.ScopedBotItem
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
-import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.hosts.HostLoadOverviewCard
+import com.anzhiyu.yuyucode.android.ui.instances.ServerReviewScaffold
 import com.anzhiyu.yuyucode.android.ui.main.RouteHostGate
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketTopBar
-import com.anzhiyu.yuyucode.android.ui.overview.OverviewPanoramaView
-import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewFilter
-import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewFilterCounts
-import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewItem
-import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewQueuePane
+import com.anzhiyu.yuyucode.android.ui.overview.InboxList
+import com.anzhiyu.yuyucode.android.ui.overview.InboxRow
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewProjectGroup
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewProjectHeader
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewWorkItem
 import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineClock
 import com.anzhiyu.yuyucode.android.ui.routines.RoutinePageContent
 import com.anzhiyu.yuyucode.android.ui.routines.RoutinePageState
@@ -76,8 +75,8 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.HostLoad
-import com.anzhiyu.yuyucode.kit.model.OverviewDecisionCounts
-import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroups
+import com.anzhiyu.yuyucode.kit.model.OverviewBucket
+import com.anzhiyu.yuyucode.kit.model.OverviewKind
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.Routine
@@ -250,6 +249,19 @@ class LargeTextAndNarrowLayoutTest {
             )
             return node to layout
         }
+
+        fun assertWholeLine(label: String) {
+            val (node, layout) = assertTextUnclipped(label)
+            // A wrap-content Text can report the whole column as its paragraph width.
+            // Check the visible characters and their actual edges inside the clipped node.
+            val width = node.boundsInRoot.width
+            assertEquals(label, 1, layout.lineCount)
+            assertFalse(label, layout.isLineEllipsized(0))
+            assertEquals(label, 0, layout.getLineStart(0))
+            assertEquals(label, label.length, layout.getLineEnd(0, visibleEnd = true))
+            assertTrue(label, width >= node.size.width - 1f && width >= layout.size.width - 1f)
+            assertTrue(label, layout.getLineLeft(0) >= -1f && layout.getLineRight(0) <= width + 1f)
+        }
     }
 
     internal fun withScene(
@@ -306,54 +318,55 @@ class LargeTextAndNarrowLayoutTest {
     }
 
     @Test
-    fun runningJobsStayBelowTheScrollableReviewList() = withComputer { _, host ->
-        val state = host.state.value
-        val source = NeedItem(
-            host, state, null, NeedItem.Kind.BotMain(BotView("bot", "Assistant"), "s", null), null, 1.0,
-        )
-        val entries = List(8) { n ->
-            val entry = WaitingRequestEntry("entry$n", source, samplePermissionRequests().first(), askedAt = 1.0)
-            OverviewReviewItem.Blocking("item$n", entry, host, state, 1L, false)
-        }
+    fun lastInboxRequestStaysAboveTheBottomBarAtLargeText() {
+        var opened = -1
         withScene(320, 640, 2f, content = {
-            OverviewReviewQueuePane(
-                filteredTeamItems = emptyList(),
-                filteredGroups = OverviewDecisionGroups(entries, emptyList(), emptyList(), OverviewDecisionCounts(8, 0, 0)),
-                activeFilter = OverviewReviewFilter.All, filterCounts = OverviewReviewFilterCounts(8, 8, 0, 0, 0),
-                onSelectFilter = {}, selectedItemKey = null, highlightSelection = false, selecting = false,
-                selectedBatchEntryIds = emptySet(), visibleSafeEntryIds = emptySet(), batchBusy = false,
-                onToggleSelectEntry = {}, onToggleSelectAllSafe = {}, onRunBatchAllow = {},
-                onOpenItem = {}, onOpenTeamItem = {}, allHostStates = mapOf(host.id to state),
-                answersByHost = emptyMap(), requestSnapshot = RequestStore.Snapshot(),
-                showHostInRows = false, nowMs = 1L, runningJobsCount = 4,
-                showFloatingPanoramaFooter = true, onGoToPanorama = {},
-            )
+            InboxList(wide = false) {
+                items(8) { index ->
+                    InboxRow(
+                        title = "Ask $index", subtitle = "Permission", preview = "pnpm test", time = "1m",
+                        selected = false, onClick = { opened = index }, mark = {},
+                    )
+                }
+            }
         }) {
-            val button = assertButtonOnScreen(YuyuStrings.tf("%lld jobs running", 4L))
-            assertTrue(requireNotNull(scroller()).boundsInRoot.bottom <= button.boundsInRoot.top)
+            assertNotNull(scroller())
+            scrollToEnd()
+            val last = assertButtonOnScreen("Ask 7")
+            assertTrue("The last row needs room for the bottom bar", last.boundsInRoot.bottom <= 640f - 80f)
+            assertTrue(last.config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(7, opened)
         }
     }
 
     @Test
-    fun panoramaKeepsLoadAndReviewCountsReadableAtLargeText() = withComputer { app, host ->
-        val online = host.state.value.copy(
-            linkVisual = HostLinkVisual.Online,
-            load = HostLoad(0.0, HostLoad.Cpu(25.0, 4.0), HostLoad.Memory(1.0, 4.0)),
-        )
-        withScene(320, 820, 2f, content = {
-            OverviewPanoramaView(
-                app = app, isWide = false, scopedHosts = listOf(host to online), effectiveHostFilter = null,
-                reviewCounts = OverviewDecisionCounts(18, 2, 1), liveJobs = emptyList(),
-                routinesByHost = emptyMap(), refreshNonce = 0, nowMs = 0L,
-                onGoToReview = {}, onNavigate = {}, onSwitchSection = {}, onShowToast = {},
+    fun overviewKeepsProjectAndReviewCountsReadableAtLargeText() = withComputer { _, host ->
+        val items = List(20) { index ->
+            OverviewWorkItem(
+                "item$index", host, host.state.value, "/work", OverviewKind.SESSION,
+                if (index < 18) OverviewBucket.WAITING else OverviewBucket.RUNNING,
+                "Task $index", "", 1.0,
             )
-        }) {
-            for (label in listOf("CPU 25%", "Mem 25%")) {
-                val (_, layout) = assertTextUnclipped(label)
-                assertEquals(1, layout.lineCount)
+        }
+        val group = OverviewProjectGroup("project", "Work", items)
+        withScene(320, 820, 2f, content = {
+            Box(Modifier.padding(horizontal = 14.dp)) {
+                OverviewProjectHeader(group, folded = false, onToggle = {})
             }
-            val summary = YuyuStrings.tf("%lld blocking · %lld review · %lld failed", 18L, 2L, 1L)
-            assertFalse(assertTextUnclipped(summary).second.hasVisualOverflow)
+        }) {
+            val waiting = YuyuStrings.tf("%lld waiting (Overview)", 18L)
+            val running = YuyuStrings.tf("%lld running (Overview)", 2L)
+            for (label in listOf("Work", waiting, running)) assertWholeLine(label)
+        }
+    }
+
+    @Test
+    fun hostOverviewKeepsCpuAndMemoryPercentagesReadableAtLargeText() {
+        val load = HostLoad(0.0, HostLoad.Cpu(25.0, 4.0), HostLoad.Memory(2.0, 4.0))
+        withScene(320, 820, 2f, content = {
+            HostLoadOverviewCard(load, onClick = {})
+        }) {
+            for (label in listOf("25%", "50%")) assertWholeLine(label)
         }
     }
 
@@ -574,6 +587,7 @@ class LargeTextAndNarrowLayoutTest {
     private fun withDock(
         requests: List<ThreadRequest>,
         fontScale: Float = 2f,
+        errorText: String? = null,
         onAnswer: (String, Map<String, Any?>) -> Unit = { _, _ -> error("Unexpected answer") },
         verify: Scene.(setKeyboardHeight: (Int) -> Unit) -> Unit,
     ) {
@@ -593,6 +607,7 @@ class LargeTextAndNarrowLayoutTest {
                         replyInstead = false,
                         onToggleReplyInstead = {},
                         onAnswer = { _, decision, payload -> onAnswer(decision, payload) },
+                        failure = { errorText },
                         keyboardInsets = WindowInsets(bottom = keyboard.intValue),
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
@@ -604,7 +619,7 @@ class LargeTextAndNarrowLayoutTest {
     }
 
     @Test
-    fun unseenDecisionOptionsRequireReviewBeforePicking() {
+    fun pinnedDecisionActionsDoNotDoubleAsScrollButtons() {
         val sample = sampleDecisionRequest().entry
         val request = ThreadRequest.Decision(
             sample.copy(options = (1..8).map { n ->
@@ -618,14 +633,15 @@ class LargeTextAndNarrowLayoutTest {
             assertButtonOnScreen(hint)
             assertTrue(assertButtonOnScreen(pick).config[SemanticsActions.OnClick].action!!.invoke())
             settle()
-            assertTrue("Picking must not skip the remaining options", answers.isEmpty())
+            // yuyu: Only a collapsed preview requires opening before answering.
+            assertEquals(listOf("pick"), answers)
             val range = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange]
             val before = range.value()
             assertTrue(assertButtonOnScreen(hint).config[SemanticsActions.OnClick].action!!.invoke())
             settle { range.value() > before }
             scrollToEnd()
             assertFalse(hasText(hint))
-            assertTrue(answers.isEmpty())
+            assertEquals(listOf("pick"), answers)
         }
     }
 
@@ -691,13 +707,13 @@ class LargeTextAndNarrowLayoutTest {
                     onSelectIndex = {},
                     replyInstead = false,
                     onToggleReplyInstead = {},
-                    onAnswer = { _, _, _ -> error("Unread files must not be approved") },
+                    onAnswer = { _, _, _ -> error("Scrolling must not answer") },
                 )
             },
         ) {
             assertButtonOnScreen(hint)
-            val allow = assertButtonOnScreen(YuyuStrings.t("Allow once"))
-            assertTrue(allow.config[SemanticsActions.OnClick].action!!.invoke())
+            assertButtonOnScreen(YuyuStrings.t("Allow once"))
+            assertTrue(assertButtonOnScreen(hint).config[SemanticsActions.OnClick].action!!.invoke())
             settle()
             scrollToEnd()
             assertFalse(hasText(hint))
@@ -705,6 +721,22 @@ class LargeTextAndNarrowLayoutTest {
             settle { hasText(hint) }
             assertButtonOnScreen(hint)
             assertEquals(0f, requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
+        }
+    }
+
+    @Test
+    fun longHostFailuresLeaveRoomToRetry() {
+        val answers = mutableListOf<String>()
+        val message = "Computer offline. ".repeat(120)
+        withDock(
+            samplePermissionRequests().take(1), fontScale = 1.5f, errorText = message,
+            onAnswer = { action, _ -> answers += action },
+        ) {
+            assertTrue(hasText(message))
+            assertButtonOnScreen(YuyuStrings.t("Allow once"))
+            assertTrue(assertButtonOnScreen(YuyuStrings.t("Deny")).config[SemanticsActions.OnClick].action!!.invoke())
+            settle()
+            assertEquals(listOf("reject_once"), answers)
         }
     }
 
@@ -936,6 +968,25 @@ class LargeTextAndNarrowLayoutTest {
                     "back=${backNode!!.boundsInRoot} badge=${badgeNode.boundsInRoot}",
                 badgeNode.boundsInRoot.left >= backNode.boundsInRoot.left + 42f,
             )
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp-mdpi", application = Application::class, manifest = Config.NONE)
+    fun reviewPageKeepsTheWholeInvitationExpiryAtLargeTextSizes() {
+        val expiry = "This invitation expires in 59 minutes"
+        withScene(
+            widthDp = 320, heightDp = 640, fontScale = 2f, locale = "en",
+            content = {
+                ServerReviewScaffold(
+                    title = "Review", subtitle = expiry, onBack = {}, primaryLabel = "Join", onPrimary = {},
+                ) { _, _ -> }
+            },
+        ) {
+            val (_, layout) = assertTextUnclipped(expiry)
+            assertFalse(layout.hasVisualOverflow)
+            assertTrue(layout.lineCount > 1)
+            assertButtonOnScreen("Join")
         }
     }
 

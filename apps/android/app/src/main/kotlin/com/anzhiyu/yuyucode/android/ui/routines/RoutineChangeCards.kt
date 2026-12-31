@@ -236,7 +236,7 @@ internal fun formatRoutineScope(scope: PermissionScope): String {
 }
 
 internal fun formatRoutinePermissionMode(mode: RoutineChangeEntry.PermissionMode?): String = when (mode) {
-    RoutineChangeEntry.PermissionMode.Ask -> YuyuStrings.t("Ask (permission)")
+    RoutineChangeEntry.PermissionMode.Ask -> YuyuStrings.t("Ask each time")
     RoutineChangeEntry.PermissionMode.AcceptEdits -> YuyuStrings.t("Accept edits")
     RoutineChangeEntry.PermissionMode.Auto -> YuyuStrings.t("Auto")
     RoutineChangeEntry.PermissionMode.FullAccess -> YuyuStrings.t("Full access")

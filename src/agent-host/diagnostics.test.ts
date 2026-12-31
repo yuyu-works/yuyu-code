@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { Diagnostics, MESSAGE_PREVIEW_CHARS, serializeBoundedTraffic } from './diagnostics'
+import {
+  Diagnostics,
+  MESSAGE_PREVIEW_CHARS,
+  RELEASED_TRAFFIC_BYTES,
+  serializeBoundedTraffic,
+} from './diagnostics'
 
 describe('serializeBoundedTraffic', () => {
   it('matches JSON.stringify exactly for small messages with special values', () => {
@@ -162,6 +167,27 @@ describe('serializeBoundedTraffic', () => {
 })
 
 describe('Diagnostics.traffic', () => {
+  it('packs large traffic without changing immediate or later exports or the trim budget', async () => {
+    const diagnostics = new Diagnostics()
+    const text = 'one line of tool output \u{1F680}\n'.repeat(3000)
+    for (let i = 0; i < 2; i++) {
+      diagnostics.traffic('codex', 'in', { method: 'tool/result', i, text })
+    }
+    const before = diagnostics.agentRecords('codex')
+    expect(before.traffic.map((item) => item.message)).toEqual([
+      { method: 'tool/result', i: 0, text },
+      { method: 'tool/result', i: 1, text },
+    ])
+    const ring = diagnostics['agents'].get('codex')!.traffic
+    await expect.poll(() => Buffer.isBuffer(ring.toArray()[0]!.json)).toBe(true)
+    const packed = ring.toArray()[0]!.json
+    if (typeof packed === 'string') throw new Error('Expected packed traffic')
+    expect(packed.buffer.byteLength).toBe(packed.length)
+    expect(diagnostics.agentRecords('codex')).toEqual(before)
+    diagnostics.releaseAgent('codex', before.traffic[1]!.size)
+    expect(diagnostics.agentRecords('codex').traffic).toEqual(before.traffic.slice(1))
+  })
+
   it('stores truncated envelope for large messages and mirrors bounded output', () => {
     const mirrored: string[] = []
     let clock = 1000
@@ -211,5 +237,41 @@ describe('Diagnostics.traffic', () => {
       count: 2,
       chars: 5,
     })
+  })
+
+  it('trims traffic to trailing 200 KiB when an agent process is released while keeping stderr and events', () => {
+    let clock = 10_000
+    const diagnostics = new Diagnostics({ now: () => (clock += 10) })
+    const payload = 'x'.repeat(25_000)
+
+    // Write ~600 KiB of traffic while the agent is running (well below 8 MiB running cap).
+    for (let i = 0; i < 24; i++) {
+      diagnostics.traffic('claude-code', 'in', {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        seq: i,
+        payload,
+      })
+    }
+    diagnostics.stderr('claude-code', 'stderr tail line\n')
+    diagnostics.event('claude-code', 'exit', 'code 0')
+
+    const before = diagnostics.agentRecords('claude-code')
+    expect(before.traffic).toHaveLength(24)
+
+    diagnostics.releaseAgent('claude-code')
+
+    const after = diagnostics.agentRecords('claude-code')
+    const retainedBytes = after.traffic.reduce(
+      (sum, record) => sum + JSON.stringify(record.message).length,
+      0,
+    )
+    expect(after.traffic.length).toBeGreaterThan(0)
+    expect(after.traffic.length).toBeLessThan(before.traffic.length)
+    expect(retainedBytes).toBeLessThanOrEqual(RELEASED_TRAFFIC_BYTES)
+    // Kept records are the newest trailing messages.
+    expect((after.traffic[after.traffic.length - 1]!.message as { seq: number }).seq).toBe(23)
+    expect(after.stderr).toContain('stderr tail line')
+    expect(after.events.some((e) => e.event === 'exit')).toBe(true)
   })
 })

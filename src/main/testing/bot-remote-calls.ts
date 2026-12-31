@@ -3,6 +3,8 @@ import type { BotRemoteCall } from '@shared/bots'
 /** Both entry points must exercise exactly the same set of remote Bot operations. */
 export const REMOTE_BOT_CALLS = [
   'account_context',
+  'agent_handoff',
+  'agent_handoff_follow_up',
   'archive_session',
   'check_folder',
   'check_send',
@@ -14,9 +16,11 @@ export const REMOTE_BOT_CALLS = [
   'dispatch_session',
   'find_request_session',
   'has_bot',
+  'list_remote_bots',
   'list_targets',
   'move_bot',
   'read_artifact',
+  'read_remote_handoff',
   'read_session_artifacts',
   'read_session_reply',
   'read_work_requests',

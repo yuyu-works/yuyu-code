@@ -27,6 +27,7 @@ const MAIN_KINDS = [
   'team-members',
   'team-project',
   'team-resources',
+  'team-models',
   'team-devices',
   'team-tasks',
 ] as const

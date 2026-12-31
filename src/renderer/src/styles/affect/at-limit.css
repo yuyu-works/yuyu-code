@@ -1,0 +1,151 @@
+:is(.kettu-settings, .kettu-sd) .k-at-limit {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+:is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-at-limit__select {
+  width: calc(168px * var(--ui-scale));
+}
+
+@container ui-as-main (max-width: 560px) {
+  :is(.kettu-settings, .kettu-sd) .k-at-limit .ui-sg-control,
+  :is(.kettu-settings, .kettu-sd) .k-at-limit .ui-sg-control > .ui-as-anchor,
+  :is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-at-limit__select {
+    width: 100%;
+  }
+}
+
+/* Composer usage popover footer: agent's at-limit rule summary + Change button. */
+.kettu-ctx__at-limit {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding-top: calc(9px * var(--spacing-scale));
+  border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
+}
+
+.kettu-ctx__at-limit--standalone {
+  padding: 10px 14px 12px;
+}
+
+.kettu-ctx__at-limit-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.kettu-ctx__at-limit-title {
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1.35;
+  color: var(--composer-strong);
+  overflow-wrap: anywhere;
+}
+
+.kettu-ctx__at-limit-btn {
+  flex: none;
+  height: calc(26px * var(--ui-scale));
+  margin-left: auto;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: transparent;
+  font-size: var(--text-small);
+  color: var(--composer-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.kettu-ctx__at-limit-btn:hover {
+  background: var(--bg-hover);
+  color: var(--composer-strong);
+}
+
+.kettu-ctx__at-limit-btn:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* The marks on a button that switches the agent, in place of its icon. */
+.ks-limit-faces {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A button sets its icons' size by its own; the marks keep theirs. */
+.ks-limit-faces svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* Waiting / stopped quota card styling aligned with the thread hold card. */
+.ks-limit-hold {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 0 12px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 1px var(--border-default),
+    var(--elevation-card);
+  font-size: calc(13.5px * var(--ui-scale));
+}
+
+.ks-limit-hold__mark {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+}
+
+.ks-limit-hold__badge {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  color: var(--warning);
+}
+
+.ks-limit-hold__body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ks-limit-hold__title {
+  margin: 0;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  color: var(--thread-ink);
+}
+
+.ks-limit-hold__text {
+  margin: 2px 0 0;
+  font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--thread-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ks-limit-hold__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: 10px;
+}

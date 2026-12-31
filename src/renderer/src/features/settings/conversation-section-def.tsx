@@ -25,6 +25,7 @@ import {
   RestorePromptOnCancel,
 } from './conversation-controls'
 import { GeneralSwitch } from './general-controls'
+import { ModelLineChoice, ModelLineSourceChoice } from './model-line-rows'
 import { UsageIndicatorsChoice } from './usage-section'
 import { group } from './section-group'
 
@@ -32,6 +33,7 @@ export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
   const { useSettingsStore } = useHostScope()
+  const setsReplyCards = useSettingsStore((s) => s.settings.general.replyCards !== undefined)
   const board = group('board', t('conversation.groups.board'))
   const composer = group('composer', t('conversation.groups.composer'))
   const display = group('display', t('conversation.groups.display'))
@@ -39,6 +41,9 @@ export function useConversationSection(): SectionDef {
   const boardPlacement = useViewStore((s) => s.boardPlacement)
   const restorePromptOnCancel = useSettingsStore(
     (s) => s.settings.thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel,
+  )
+  const namesSource = useSettingsStore(
+    (s) => !s.settings.appearance.modelLine.hidden.includes('source'),
   )
   const sessionTitles = useSettingsStore(
     (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
@@ -110,6 +115,25 @@ export function useConversationSection(): SectionDef {
         render: () => <UsageIndicatorsChoice />,
       },
       {
+        id: 'model-line',
+        setting: 'conversation.model-line',
+        group: composer,
+        layout: 'block',
+        render: (text) => <ModelLineChoice text={text} />,
+      },
+      ...(namesSource
+        ? [
+            {
+              id: 'model-line-source',
+              setting: 'conversation.model-line-source',
+              group: composer,
+              render: () => (
+                <ModelLineSourceChoice label={t('conversation.modelLineSource.name')} />
+              ),
+            } satisfies RowDef,
+          ]
+        : []),
+      {
         id: 'prompt-suggestions',
         setting: 'general.prompt-suggestions',
         group: composer,
@@ -133,12 +157,16 @@ export function useConversationSection(): SectionDef {
           <AutoTranslateThoughts label={t('conversation.autoTranslateThoughts.name')} />
         ),
       },
-      {
-        id: 'reply-cards',
-        setting: 'conversation.reply-cards',
-        group: display,
-        render: () => <ReplyCardsChoice label={t('conversation.replyCards.name')} />,
-      },
+      ...(setsReplyCards
+        ? ([
+            {
+              id: 'reply-cards',
+              setting: 'conversation.reply-cards',
+              group: display,
+              render: () => <ReplyCardsChoice label={t('conversation.replyCards.name')} />,
+            },
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'session-titles',
         setting: 'general.session-titles',

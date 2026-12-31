@@ -56,7 +56,7 @@ const ALLOWED = new Map([
   // The remote host reads `patchResync` before it passes the request on.
   ['sessions.show', 'sends unknown patchResync'],
   // The host fills in its default for clients older than the setting.
-  ['routines.create', 'never sends required keptRunSessions'],
+  ['routines.create', 'may omit required keptRunSessions'],
   // All three callers pass `leaseId` or `all`; the builder's optional arguments cannot show it.
   ['ssh.revokeLease', 'may omit required leaseId'],
 ]);
@@ -81,6 +81,28 @@ const features = Object.keys(BEHIND_FEATURE);
 const announced = features.filter((feature) => [remoteHost, ...shared].some((source) => source.includes(`'${feature}'`)));
 const waiting = new Set(features.filter((feature) => !announced.includes(feature)).flatMap((feature) => BEHIND_FEATURE[feature]));
 
+// Sender controls are negotiated by the presence of the muted list, including an empty one.
+// On a host with that capability all three calls must be present and match the real table.
+const senderMethods = ['agentInbox.mute', 'agentInbox.removeSender', 'agentInbox.restoreSender'];
+const listsMutedSenders = shared.some(source => /'agentInbox\.list'\s*:\s*\{[^']*?muted\??:\s*AgentInboxSender\[\]/.test(source));
+if (!listsMutedSenders) {
+  senderMethods.forEach(method => waiting.add(method));
+  // Older list validators read status/limit/cursor and ignore the optional summary flag.
+  ALLOWED.set('agentInbox.list', 'sends unknown finished');
+}
+
+test('sender management is available with the muted list and only on an unlocked app', () => {
+  for (const method of senderMethods) {
+    assert.equal(contract.has(method), listsMutedSenders, method);
+    assert.equal(needsUnlockedApp(method), true, method);
+  }
+  const item = { id: 'm', sessionId: 's', title: 'Done', status: 'open', createdAt: 100 };
+  for (const muted of [undefined, []]) {
+    const rows = kit.inboxSenderThreads([{ hostId: 'h', item }], muted && new Map([['h', muted]]));
+    assert.equal(rows[0].supportsSenderActions, muted !== undefined);
+  }
+});
+
 // Classify background reads separately from the app's list of actions that need an unlock.
 const READ_ONLY = new Set([
   'agentInbox.list',
@@ -92,7 +114,7 @@ const READ_ONLY = new Set([
   'artifacts.list', 'artifacts.openFrame', 'artifacts.printPdf', 'artifacts.read', 'artifacts.unwatch',
   'artifacts.versions', 'artifacts.watch',
   'attachments.held', 'attachments.read',
-  'bots.channelsList', 'bots.checkFolder', 'bots.export', 'bots.get', 'bots.groups', 'bots.list', 'bots.listTargets',
+  'bots.channelsList', 'bots.chats', 'bots.checkFolder', 'bots.export', 'bots.get', 'bots.groups', 'bots.list', 'bots.listTargets',
   'bots.memoryProposals', 'bots.readAvatar', 'bots.show', 'bots.spaceList', 'bots.workspaceList',
   'bots.workspaceRead',
   'browser.screenshot', 'browser.tabs',
@@ -164,6 +186,11 @@ test('every phone request is either a background read or requires an unlocked ap
   assert.deepEqual([...methods].filter(method => !READ_ONLY.has(method) && !needsUnlockedApp(method)).sort(), [],
     'Classify each new host method in READ_ONLY or AppLockActions');
   assert.deepEqual([...READ_ONLY].filter(needsUnlockedApp), []);
+});
+
+test('sending a session message requires an unlocked app through either method', () => {
+  assert.equal(needsUnlockedApp('sessions.prompt'), true);
+  assert.equal(needsUnlockedApp('sessions.send'), true);
 });
 
 test('the lock inventory includes calls through constants, wrappers and action unions', () => {

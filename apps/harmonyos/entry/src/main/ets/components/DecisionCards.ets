@@ -1022,6 +1022,7 @@ export struct DecisionCompareSheet {
   @Prop isDark: boolean = false;
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onDismiss: () => void = () => {};
   onOpenArtifact?: (artifactId: string, version?: number) => void;
   onAnswered?: () => void;
@@ -1129,6 +1130,8 @@ export struct DecisionCompareSheet {
       `compare:${kind}`,
       async (): Promise<void> => {
         const optId = kind === 'pick' ? this.selectedOption()?.id : undefined;
+        const reading = this.pendingRead?.();
+        if (reading && !await reading) return;
         await sendAnswer(this.entry.id, this.check, (): Promise<void> =>
           submitDecisionAnswer(this.store, this.hostId, this.fullSessionId, this.entry.id, kind, optId));
         if (this.onAnswered !== undefined) this.onAnswered();

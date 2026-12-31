@@ -511,7 +511,12 @@ export class RpcPeer {
   private configRedactor(id: RequestId, method: string, params: unknown): Pending['privateConfig'] {
     if (method === 'config/read') {
       this.configReads.add(id)
-      return () => t('codex.unknownError')
+      // A failed read may quote credentials before we know what to redact. Report only
+      // the failure category, never the server's config text or error data.
+      return (message) =>
+        /\b(?:memory pressure|out of memory|cannot allocate memory)\b/i.test(message)
+          ? 'temporary memory pressure'
+          : t('codex.unknownError')
     }
     if (!isRecord(params) || !isRecord(params.config) || !isRecord(params.config.model_providers)) {
       return

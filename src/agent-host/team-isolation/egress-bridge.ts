@@ -226,6 +226,8 @@ function isPrivateInternalIp(ip: ParsedIp): boolean {
     return false
   }
   const v6 = ip.v6!
+  // RFC 8215 reserves 64:ff9b:1::/48 for local translation. The network chooses the layout.
+  if (v6 >> 80n === 0x0064_ff9b_0001n) return true
   // fc00::/7 (RFC 4193 IPv6 Unique Local Addresses)
   if (v6 >> 121n === 0x7en) return true
   // fec0::/10 (deprecated IPv6 site-local)
@@ -257,10 +259,9 @@ function embeddedIpv4(v6: bigint): ParsedIp | null {
  *   IPv4-mapped IPv6), regardless of `allowedCidrs`.
  * - Blocks loopback (127.0.0.0/8, ::1) unless the policy-approved endpoint hostname itself is
  *   that exact explicit loopback IP literal.
- * - Blocks private IPv4 (RFC 1918, CGNAT, benchmarking) and IPv6 ULA/site-local by default when
- *   `allowedCidrs` is omitted or empty; teams with intranet endpoints must explicitly authorize
- *   the target CIDR(s) via `allowedCidrs`.
- * - Judges NAT64 and 6to4 addresses by the IPv4 address inside as well. A private one needs a CIDR
+ * - Blocks private IPv4 and IPv6 (including local-use NAT64) when `allowedCidrs` is omitted or
+ *   empty. Teams with intranet endpoints must explicitly authorize the target CIDRs.
+ * - Judges well-known NAT64 and 6to4 by the IPv4 address inside as well. A private one needs a CIDR
  *   for itself besides one for the IPv6 address, and a loopback one is never allowed.
  */
 export function isAllowedResolvedEgressIp(

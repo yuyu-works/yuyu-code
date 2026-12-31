@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketCall, MarketListing } from '@shared/market-publish'
+import { nextMinor, nextPatch } from '@shared/version'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import { startTestHost, type TestHost } from '../testing/harness'
 
@@ -98,18 +99,21 @@ describe('AgentHost market.communityNeeds version comparison', () => {
   }
 
   it('compares plugin extensions["sh.kettu"].kettu against KETTU_VERSION rather than appVersion', async () => {
+    // The app would satisfy the first range, but its bundled Kettu must not.
+    const required = nextPatch([KETTU_VERSION])
+    const appVersion = nextMinor([KETTU_VERSION])
     const pluginTooNew = JSON.stringify({
       name: 'future-plugin',
       version: '1.0.0',
-      extensions: { 'sh.kettu': { format: 1, kettu: '>=0.1.115' } },
+      extensions: { 'sh.kettu': { format: 1, kettu: `>=${required}` } },
     })
     const pluginFits = JSON.stringify({
       name: 'current-plugin',
       version: '1.0.0',
-      extensions: { 'sh.kettu': { format: 1, kettu: '^0.1.109' } },
+      extensions: { 'sh.kettu': { format: 1, kettu: `^${KETTU_VERSION}` } },
     })
     const started = await bootHost(
-      '0.2.18',
+      appVersion,
       {
         abcdefgh23: makeListing({ id: 'abcdefgh23', kind: 'agent-plugin' }),
         abcdefgh24: makeListing({ id: 'abcdefgh24', kind: 'agent-plugin' }),
@@ -121,12 +125,12 @@ describe('AgentHost market.communityNeeds version comparison', () => {
     )
     const port = started.connect()
     expect(await port.request('market.communityNeeds', { id: 'abcdefgh23' })).toEqual({
-      kettu: '0.1.115',
+      kettu: required,
       current: KETTU_VERSION,
     })
     expect(await port.request('market.communityNeeds', { id: 'abcdefgh24' })).toEqual({
       kettu: null,
-      current: '0.2.18',
+      current: appVersion,
     })
   })
 

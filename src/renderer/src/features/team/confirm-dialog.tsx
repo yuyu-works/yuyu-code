@@ -1,4 +1,4 @@
-// Asks before something that takes access away.
+// Asks before changing access.
 
 import { type ReactNode, useState } from 'react'
 import {
@@ -19,6 +19,7 @@ export interface ConfirmRequest {
   title: string
   body: string
   action: string
+  destructive?: boolean
   run: () => void
 }
 
@@ -43,7 +44,8 @@ export function useConfirmDialog(): {
         <AlertDialogFooter className="pt-1">
           <AlertDialogCancel>{t('teamWorkspace.common.cancel')}</AlertDialogCancel>
           <AlertDialogAction
-            variant="destructive"
+            disabled={!asked.open}
+            variant={asked.request.destructive === false ? 'default' : 'destructive'}
             onClick={() => {
               setOpen(false)
               asked.request.run()

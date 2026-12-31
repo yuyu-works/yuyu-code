@@ -51,6 +51,7 @@ import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.system.AppShortcutsController
 import com.anzhiyu.yuyucode.android.system.CachedPendingApproval
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
+import com.anzhiyu.yuyucode.android.system.identifyWaitingRequest
 import com.anzhiyu.yuyucode.android.system.LivePendingApproval
 import com.anzhiyu.yuyucode.android.system.LiveUpdatesController
 import com.anzhiyu.yuyucode.android.system.NotificationActionReceiver
@@ -949,6 +950,7 @@ private fun usageIntent(context: Context, hostId: String?): Intent =
         Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_OPEN_USAGE_HOST_ID, hostId.orEmpty())
+            putExtra(MainActivity.EXTRA_USAGE_QUOTA, true)
         },
     )
 
@@ -980,6 +982,11 @@ private fun sessionOrTaskIntent(context: Context, item: WidgetSessionItem): Inte
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (item.hostId.isNotBlank() && item.sessionId.isNotBlank()) {
                 putExtra(YuyuNotificationManager.EXTRA_HOST_ID, item.hostId)
+                if (item.waiting) {
+                    identifyWaitingRequest(item.hostId, item.sessionId, item.requestId)
+                    putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+                    item.requestId?.let { putExtra(YuyuNotificationManager.EXTRA_REQUEST_ID, it) }
+                }
                 if (item.isTask) {
                     putExtra(MainActivity.EXTRA_TASK_ID, item.sessionId)
                 } else {
@@ -998,6 +1005,7 @@ private fun quickApprovalBroadcastIntent(
     optionId: String?,
 ): Intent = Intent(context, NotificationActionReceiver::class.java).apply {
     this.action = action
+    identifyWaitingRequest(hostId, sessionId, requestId, optionId)
     putExtra(YuyuNotificationManager.EXTRA_HOST_ID, hostId)
     putExtra(YuyuNotificationManager.EXTRA_SESSION_ID, sessionId)
     putExtra(YuyuNotificationManager.EXTRA_REQUEST_ID, requestId)

@@ -1603,10 +1603,16 @@ export struct BotAvatarView {
     return fb;
   }
 
-  private readyCustomImage(): image.PixelMap | undefined {
+  private readyCustomImage(): image.PixelMap | string | undefined {
     if (!isPictureAvatar(this.avatar)) return undefined;
     const display = this.resolvedCustomDisplay();
-    return display.kind === 'ready' ? display.image : undefined;
+    if (display.kind === 'ready') return display.image;
+    // The saved still is available before the native decoder finishes warming up.
+    if (display.kind === 'loading' && this.botHostId.length > 0 && this.botId.length > 0 &&
+      this.customImageUrl.startsWith('data:image/') && !this.customImageUrl.startsWith('data:image/svg')) {
+      return this.customImageUrl;
+    }
+    return undefined;
   }
 
   private showCustomFallback(): boolean {

@@ -2,7 +2,7 @@
 // patches, summaries, and turn-end callbacks always commit in strict order without tearing.
 
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
-import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-hidden'
 
 export type ThreadFlushMode = 'frame' | 'all'
 
@@ -13,12 +13,16 @@ type TurnEndedFn = (summary: SessionSummary) => void
 
 /** Short timer for batching session.summary bursts while the page is hidden and rAF is paused. */
 const HIDDEN_SUMMARY_FLUSH_MS = 100
+/** Minimum spacing between visible streaming rAF flushes (~60 Hz ceiling on 120 Hz+ displays). */
+export const MIN_VISIBLE_FLUSH_GAP_MS = 16
 
 let frameId = 0
 let pendingHiddenFrame = false
-/** The shortest time from one visible flush to the next; 0 is every frame (`setFlushGap`). */
+/** Extra minimum interval between visible flushes (e.g. power-saving); 0 uses the 60 Hz ceiling. */
 let flushGap = 0
 let flushedAt = 0
+let lastRafFlushAt = Number.NEGATIVE_INFINITY
+let inRequestFlush = false
 let gapTimer: ReturnType<typeof setTimeout> | null = null
 let hiddenSummaryTimer: ReturnType<typeof setTimeout> | null = null
 let pendingFallbackCommit: ((summary: SessionSummary) => void) | undefined
@@ -143,8 +147,9 @@ export function scheduleFrameFlush(): void {
     return
   }
   if (frameId !== 0 || gapTimer !== null) return
-  // yuyu: Keep the chosen stream pacing, including every frame when the gap is zero.
-  const wait = flushGap > 0 ? flushedAt + flushGap - performance.now() : 0
+  // Power-saving mode sleeps on a timer instead of spinning rAF; normal 60 Hz pacing rides rAF
+  // directly so 60 Hz displays never miss a vsync due to setTimeout jitter.
+  const wait = flushGap > MIN_VISIBLE_FLUSH_GAP_MS ? flushedAt + flushGap - performance.now() : 0
   if (wait > 0) {
     gapTimer = setTimeout(() => {
       gapTimer = null
@@ -160,10 +165,30 @@ function requestFlush(): void {
     flushFrame('all')
     return
   }
-  frameId = requestAnimationFrame(() => {
-    frameId = 0
-    flushFrame('frame')
-  })
+  const effectiveGap = Math.max(MIN_VISIBLE_FLUSH_GAP_MS, flushGap)
+  inRequestFlush = true
+  try {
+    frameId = requestAnimationFrame((frameTime) => {
+      frameId = 0
+      const hasFrameTime = typeof frameTime === 'number' && Number.isFinite(frameTime)
+      if (
+        !inRequestFlush &&
+        hasFrameTime &&
+        !isPageHidden() &&
+        frameTime >= lastRafFlushAt &&
+        frameTime - lastRafFlushAt < effectiveGap &&
+        // Count callbacks on one frame only once, but let a coarse frame
+        // clock make progress when a full interval has elapsed in real time.
+        (frameTime !== lastRafFlushAt || performance.now() - flushedAt < effectiveGap)
+      ) {
+        requestFlush()
+        return
+      }
+      runFlush('frame', hasFrameTime ? frameTime : Number.NEGATIVE_INFINITY)
+    })
+  } finally {
+    inRequestFlush = false
+  }
 }
 
 /**
@@ -248,12 +273,7 @@ function flushSummaries(fallbackCommit?: (summary: SessionSummary) => void): voi
   }
 }
 
-/**
- * Synchronously flushes queued patches and summaries in strict order (patches -> summaries ->
- * turn-end callbacks). `'frame'` drains only visible/pinned/urgent thread batches so background
- * batches stay on their timer; `'all'` drains every queued thread batch.
- */
-export function flushFrame(mode: ThreadFlushMode = 'all'): void {
+function runFlush(mode: ThreadFlushMode, rafTime: number): void {
   pendingHiddenFrame = false
   if (frameId !== 0) {
     if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
@@ -261,7 +281,17 @@ export function flushFrame(mode: ThreadFlushMode = 'all'): void {
   }
   clearGapTimer()
   clearHiddenSummaryTimer()
-  flushedAt = flushGap > 0 ? performance.now() : 0
+  flushedAt = performance.now()
+  lastRafFlushAt = rafTime
   threadFlush?.(mode)
   flushSummaries()
+}
+
+/**
+ * Synchronously flushes queued patches and summaries in strict order (patches -> summaries ->
+ * turn-end callbacks). `'frame'` drains only visible/pinned/urgent thread batches so background
+ * batches stay on their timer; `'all'` drains every queued thread batch.
+ */
+export function flushFrame(mode: ThreadFlushMode = 'all'): void {
+  runFlush(mode, Number.NEGATIVE_INFINITY)
 }

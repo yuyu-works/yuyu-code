@@ -5,6 +5,8 @@
 const LANDS_WITHIN_MS = 10_000
 
 const answered = new Map<string, number>()
+const pending = new Map<string, Promise<unknown>>()
+const decisionVersions = new WeakMap<Promise<unknown>, number>()
 
 export const requestKey = (requestId: string) => `request:${requestId}`
 export const entryKey = (sessionId: string, entryId: string) => `entry:${sessionId}:${entryId}`
@@ -59,11 +61,18 @@ function answeredKey(method: string, params: unknown): string | null {
 export function noteOwnAnswer<T>(key: string, request: Promise<T>): Promise<T> {
   const now = performance.now()
   for (const [other, until] of answered) if (until < now) answered.delete(other)
-  answered.set(key, Infinity)
+  answered.delete(key)
+  pending.set(key, request)
   request.then(
-    () => answered.set(key, performance.now() + LANDS_WITHIN_MS),
+    () => {
+      if (pending.get(key) !== request) return
+      pending.delete(key)
+      answered.set(key, performance.now() + LANDS_WITHIN_MS)
+    },
     // It failed, or somebody else had answered first.
-    () => answered.delete(key),
+    () => {
+      if (pending.get(key) === request) pending.delete(key)
+    },
   )
   return request
 }
@@ -75,9 +84,36 @@ export function noteHostRequest<T>(
   request: Promise<T>,
 ): Promise<T> {
   const key = answeredKey(method, params)
+  if (
+    method === 'decisions.answer' &&
+    params &&
+    typeof params === 'object' &&
+    'version' in params &&
+    typeof params.version === 'number'
+  ) {
+    decisionVersions.set(request, params.version)
+  }
   return key === null ? request : noteOwnAnswer(key, request)
 }
 
 export function isOwnAnswer(key: string): boolean {
-  return (answered.get(key) ?? 0) >= performance.now()
+  return pending.has(key) || acceptedAnswer(key)
+}
+
+export function acceptedAnswer(key: string): boolean {
+  return (answered.get(key) ?? -1) >= performance.now()
+}
+
+export function pendingAnswer(key: string, version?: number): Promise<unknown> | undefined {
+  const request = pending.get(key)
+  const sentVersion = request && decisionVersions.get(request)
+  return version !== undefined && sentVersion !== undefined && version !== sentVersion
+    ? undefined
+    : request
+}
+
+/** A decision can reopen under its old entry id before the previous receipt lands. */
+export function forgetOwnAnswer(key: string): void {
+  pending.delete(key)
+  answered.delete(key)
 }

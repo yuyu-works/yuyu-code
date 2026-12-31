@@ -45,6 +45,7 @@ import { formatCount } from '../state/CountWords';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { sessionStrings } from '../theme/SessionStrings';
+import { boardStatusLabel } from '../yuyu/BoardStrings';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { BrowserLivePage } from '../pages/BrowserLivePage';
@@ -482,7 +483,8 @@ export struct SessionWorkbenchGrid {
         kind: 'board',
         icon: 'layers',
         title: c.tileBoard,
-        subtitle: waitingAgents > 0
+        subtitle: !board.live && board.hasWork ? boardStatusLabel(board.status, this.strings.language)
+          : waitingAgents > 0
           ? fmtWb(waitingAgents === 1 ? c.subNeedsYouOne : c.subNeedsYouOther, [['count', `${waitingAgents}`]])
         : board.live && board.unnamed ? (this.strings.language === 'zh-CN' ? '运行中' : 'Running')
           : runningBg > 0 ? fmtWb(c.subRunning, [['count', `${runningBg}`]]) : c.subIdle,
@@ -1053,8 +1055,12 @@ export struct SessionWorkbenchSheet {
       Row({ space: 10 }) {
         if (this.activeTarget !== null) {
           Row() { BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => { this.activeTarget = null; } }); }
-            .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
+            .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.back)
             .onClick((): void => { this.activeTarget = null; });
         }
 
@@ -1078,9 +1084,12 @@ export struct SessionWorkbenchSheet {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
 
-        Row() { YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 }); }
-          .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
+        Row() { YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 }).accessibilityLevel('no-hide-descendants'); }
+          .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
           .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.nsClose)
           .onClick((): void => this.onClose());
       }
       .width('100%')

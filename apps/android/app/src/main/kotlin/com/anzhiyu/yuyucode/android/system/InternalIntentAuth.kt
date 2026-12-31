@@ -67,6 +67,8 @@ internal object InternalIntentAuth {
         AppUpdateDownloadService.EXTRA_OPEN_APP_UPDATE,
         AppUpdateDownloadService.EXTRA_AUTO_INSTALL_UPDATE,
         MainActivity.EXTRA_OPEN_NEW_SESSION,
+        MainActivity.EXTRA_USAGE_QUOTA,
+        MainActivity.EXTRA_OPEN_LIMIT_SESSION,
         YuyuNotificationManager.EXTRA_OPEN_DELIVERABLE_ARTIFACT,
     )
 

@@ -30,6 +30,124 @@ class RdSessionTest {
         for (action in listOf("sign-out", "switch", "relay-off")) exercise(action)
     }
 
+    @Test fun companyCanWithdrawTheDesktopRelayWhileControlStaysOnLan(): Unit = runBlocking {
+        for (stage in listOf("active", "handshake", "welcome", "accept", "lan")) withTimeout(5_000L) {
+            val fixture = RemoteChannelReconnectTest()
+            val host = NoiseKeyPair.generate()
+            val device = NoiseKeyPair.generate()
+            val (client, control) = MemoryTransport.pair()
+            val (data, server) = MemoryTransport.pair()
+            val (direct, directHost) = MemoryTransport.pair()
+            val socket = RemoteChannelReconnectTest.MemoryRelaySocket(data)
+            val origin = "https://relay.corp.example"
+            val other = "https://other.corp.example"
+            val allowed = AtomicReference(setOf(origin, other))
+            val checked = AtomicReference<String?>()
+            val relay = HostRelay(Relay.hostId(host.publicKey), listOf(origin))
+            val lan = DirectAddress("192.168.1.8", 4545)
+            val first = AtomicBoolean(true)
+            val raceLan = AtomicBoolean(stage == "lan")
+            val channel = RemoteChannel(
+                host = fixture.testHost(host, listOf(lan)),
+                client = fixture.testClient,
+                deviceKey = { device },
+                connect = {
+                    when {
+                        first.getAndSet(false) -> client
+                        raceLan.getAndSet(false) -> direct
+                        else -> throw java.io.IOException("No more LAN connections")
+                    }
+                },
+                relay = RemoteChannel.RelayAccess(
+                    token = { error("Unexpected token") },
+                    allowed = { false },
+                    allowsOwnRelay = { checked.set(it); it in allowed.get() },
+                    open = { _, _ -> socket },
+                ),
+            )
+            fun permitOnly(url: String) {
+                checked.set(null)
+                allowed.set(setOf(url))
+                channel.relayPolicyChanged()
+            }
+            try {
+                channel.start()
+                val wire = fixture.acceptHostHandshake(control, host)
+                wire.open(control.receive())
+                val features = listOf(DATA_LANE_FEATURE)
+                fixture.sendJson(control, wire, fixture.welcomeJson(features = features, relay = relay, addresses = listOf(lan)))
+                channel.connectionState.first { it == ConnectionState.Online }
+                val ended = CompletableDeferred<Unit>()
+                val request = RdRelayRequest("rd_one", null) {}
+                if (stage == "accept") request.accept = {
+                    permitOnly(other)
+                    permitOnly(origin)
+                    true
+                }
+                val opening = async {
+                    runCatching {
+                        ClientDataLane.dial(
+                            via = channel, rd = request,
+                            onEnded = { ended.complete(Unit) },
+                        )
+                    }
+                }
+                if (stage == "lan") {
+                    val directWire = fixture.acceptHostHandshake(directHost, host)
+                    directWire.open(directHost.receive())
+                    server.receive()
+                    permitOnly(other)
+                    assertTrue(socket.closed.get())
+                    assertFalse(direct.isClosed)
+                    fixture.sendJson(directHost, directWire, fixture.welcomeJson(features = features))
+                } else if (stage == "handshake") {
+                    server.receive()
+                    permitOnly(other)
+                    assertTrue(socket.closed.get(), "Do not wait for a handshake reply")
+                    permitOnly(origin)
+                    assertTrue(runCatching { server.receive() }.isFailure)
+                } else {
+                    val desktop = fixture.acceptHostHandshake(server, host)
+                    val hello = (desktop.open(server.receive()) as NoiseChannel.Message.Json).value
+                    assertEquals("data", hello.str("role"))
+                    if (stage == "welcome") {
+                        permitOnly(other)
+                        assertTrue(socket.closed.get(), "Do not wait for welcome")
+                        permitOnly(origin)
+                    } else {
+                        fixture.sendJson(server, desktop, fixture.welcomeJson(features = features))
+                    }
+                }
+                val result = opening.await()
+                if (stage == "lan") {
+                    val lane = result.getOrThrow()
+                    assertEquals(DataLaneRouteKind.LAN_DIRECT, lane.routeKind)
+                    lane.close()
+                } else if (stage != "active") {
+                    assertTrue(result.exceptionOrNull() is HostRpcException)
+                } else {
+                    val lane = result.getOrThrow()
+                    assertEquals(DataLaneRouteKind.OWN_RELAY, lane.routeKind)
+                    permitOnly(origin)
+                    assertEquals(origin, checked.get())
+                    assertFalse(lane.isClosed)
+                    permitOnly(other)
+                    assertEquals(origin, checked.get())
+                    ended.await()
+                    assertTrue(lane.rdWithdrawn)
+                    assertTrue(lane.isClosed)
+                }
+                assertTrue(socket.closed.get())
+                assertEquals(HostReach.Direct(lan), channel.dataLaneContext().currentReach)
+            } finally {
+                channel.stop()
+                directHost.close()
+                server.close()
+                control.close()
+            }
+        }
+    }
+
     @Test fun oldHostKeepsControlOnlyForOurPreviousViewer(): Unit = runBlocking {
         for (own in listOf(true, false)) {
             val session = RemoteDesktopBinarySession("rd_start", readsReplaces = false)

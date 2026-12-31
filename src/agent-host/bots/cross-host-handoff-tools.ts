@@ -1,0 +1,420 @@
+// Cross-host `list_bots` formatting and `handoff_to_bot` target resolution / disambiguation,
+// extracted from `src/agent-host/bots/tools.ts` to keep `tools.ts` under its size cap.
+
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { START_MODE_CHARS } from '@shared/agents'
+import type { BotView } from '@shared/bots'
+import type { RemoteHostBots } from '@shared/bot-remote-handoff'
+import { externalBot, externalBotLine, listedBots } from './external-listing'
+import type { BotHandoffStarted, BotTargetAccessCardDraft } from './manager-deps'
+import type {
+  RemoteBotListOptions,
+  RemoteHandoffCallParams,
+  RemoteHandoffTarget,
+} from './remote-handoffs'
+
+export interface CrossHostBotToolsLookup {
+  list(): Promise<{ bots: BotView[] }>
+  canSeeBot?(sessionId: string, botId: string): boolean
+  listRemoteBots?(options?: RemoteBotListOptions): Promise<RemoteHostBots[]>
+  localHostRef?(): { hostId: string; hostName: string }
+  canSeeRemoteBot?(sessionId: string, bot: BotView): boolean
+}
+
+export type ResolvedHandoffTarget =
+  { kind: 'local'; bot: BotView } | { kind: 'remote'; target: RemoteHandoffTarget }
+
+const LOCAL_HOST_ALIASES = new Set(['local', 'self', 'this'])
+
+/** Parses optional `host` argument for `list_bots` and `handoff_to_bot`. */
+export function parseOptionalHostArg(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error('host must be a non-empty string.')
+  }
+  return value.trim()
+}
+
+/** Null selects this computer. Display names can change or belong to more than one host. */
+async function resolveExplicitHost(
+  deps: CrossHostBotToolsLookup,
+  hostQuery: string,
+): Promise<RemoteHostBots | null> {
+  const localRef = deps.localHostRef?.()
+  const lower = hostQuery.toLowerCase()
+  if (LOCAL_HOST_ALIASES.has(lower) || localRef?.hostId === hostQuery) return null
+  const local = localRef?.hostName.trim().toLowerCase() === lower
+  const hosts = (await deps.listRemoteBots?.(local ? undefined : { host: hostQuery })) ?? []
+  let matched = hosts.find((host) => host.hostId === hostQuery)
+  if (!matched) {
+    const named = hosts.filter((host) => host.hostName.trim().toLowerCase() === lower)
+    if (named.length > 1 || (local && named.length)) {
+      throw new Error(`Multiple computers are named "${hostQuery}". Pass a host id or "local".`)
+    }
+    if (local) return null
+    matched = named[0]
+  }
+  if (!matched) {
+    throw new Error(
+      `Host "${hostQuery}" not found. Call list_bots or list_targets to see paired hosts.`,
+    )
+  }
+  if (!matched.online) {
+    throw new Error(`Host "${matched.hostName}" (${matched.hostId}) is currently offline.`)
+  }
+  return matched
+}
+
+function formatBotLine(bot: BotView, remoteHost?: { hostId: string; hostName: string }): string {
+  if (bot.external) {
+    const base = externalBotLine(bot)
+    if (!remoteHost) return base
+    return base.replace(
+      `id=${bot.id}`,
+      `id=${bot.id}, host=${remoteHost.hostId} (${remoteHost.hostName})`,
+    )
+  }
+  const fields = [
+    `@${bot.handle}`,
+    `id=${bot.id}`,
+    ...(remoteHost ? [`host=${remoteHost.hostId} (${remoteHost.hostName})`] : []),
+    `agent=${bot.agentId}`,
+    ...(bot.model ? [`model=${bot.model}`] : []),
+    ...(bot.effort ? [`effort=${bot.effort}`] : []),
+    `grants=${bot.grants.length}`,
+    `status=${bot.status}`,
+    `active=${bot.activeCount}`,
+    `needsYou=${bot.needsYouCount}`,
+    `pendingHost=${bot.pendingHostCount}`,
+  ]
+  return `- ${bot.name} (${fields.join(', ')})`
+}
+
+function serializeListedBot(
+  bot: BotView,
+  remoteHost?: { hostId: string; hostName: string },
+): object {
+  const base = bot.external ? externalBot(bot) : listedBots([bot])[0]!
+  return remoteHost ? { ...base, hostId: remoteHost.hostId, hostName: remoteHost.hostName } : base
+}
+
+/** Lists visible local and paired online remote Bots, optionally filtered to one `host`. */
+export async function listBotsAcrossHosts(
+  deps: CrossHostBotToolsLookup,
+  sessionId: string,
+  rawHost: unknown,
+  okResult: (text: string, data?: Record<string, unknown>) => CallToolResult,
+): Promise<CallToolResult> {
+  const hostQuery = parseOptionalHostArg(rawHost)
+  const localVisible = async (): Promise<BotView[]> => {
+    const all = (await deps.list()).bots
+    return deps.canSeeBot ? all.filter((b) => deps.canSeeBot!(sessionId, b.id)) : all
+  }
+  const filterRemote = (bots: readonly BotView[]): BotView[] =>
+    deps.canSeeRemoteBot ? bots.filter((b) => deps.canSeeRemoteBot!(sessionId, b)) : [...bots]
+
+  if (hostQuery !== undefined) {
+    const matched = await resolveExplicitHost(deps, hostQuery)
+    if (!matched) {
+      const bots = await localVisible()
+      if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
+      return okResult(bots.map((b) => formatBotLine(b)).join('\n'), { bots: listedBots(bots) })
+    }
+    const bots = filterRemote(matched.bots)
+    if (bots.length === 0) {
+      return okResult(`No visible Bots configured on "${matched.hostName}" (${matched.hostId}).`, {
+        bots: [],
+      })
+    }
+    const hostMeta = { hostId: matched.hostId, hostName: matched.hostName }
+    return okResult(bots.map((b) => formatBotLine(b, hostMeta)).join('\n'), {
+      bots: bots.map((b) => serializeListedBot(b, hostMeta)),
+    })
+  }
+
+  // Only return early when the caller can already see at least one local Bot.
+  const localBots = await localVisible()
+  const remoteHosts =
+    (await deps.listRemoteBots?.({ allowCached: true, background: localBots.length > 0 })) ?? []
+  const lines: string[] = localBots.map((b) => formatBotLine(b))
+  const serialized: object[] = listedBots(localBots)
+  for (const host of remoteHosts) {
+    if (!host.online) continue
+    const hostMeta = { hostId: host.hostId, hostName: host.hostName }
+    for (const bot of filterRemote(host.bots)) {
+      lines.push(formatBotLine(bot, hostMeta))
+      serialized.push(serializeListedBot(bot, hostMeta))
+    }
+  }
+  if (lines.length === 0) return okResult('No Bots configured yet.', { bots: [] })
+  return okResult(lines.join('\n'), { bots: serialized })
+}
+
+function matchesBotRef(bot: Pick<BotView, 'id' | 'handle'>, clean: string): boolean {
+  return bot.handle.toLowerCase() === clean.toLowerCase() || bot.id === clean
+}
+
+/**
+ * Resolves the target Bot for `handoff_to_bot` across this computer and paired online hosts.
+ * Uses optional `host` to disambiguate matching handles, and fails with a clear disambiguation
+ * message when `host` is omitted and the same `@handle` matches Bots on multiple hosts.
+ */
+export async function resolveHandoffTarget(
+  deps: CrossHostBotToolsLookup & {
+    findByHandle(handle: string): BotView | null | Promise<BotView | null>
+    get(botId: string): Promise<BotView>
+  },
+  sessionId: string,
+  ref: unknown,
+  rawHost: unknown,
+): Promise<ResolvedHandoffTarget> {
+  if (typeof ref !== 'string' || !ref.trim()) throw new Error('Missing bot id or @handle.')
+  const clean = ref.trim().replace(/^@/, '')
+  const hostQuery = parseOptionalHostArg(rawHost)
+  const visibleMatch = (bot: BotView): boolean =>
+    matchesBotRef(bot, clean) && (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, bot))
+
+  const findLocal = async (): Promise<BotView | null> => {
+    const byHandle = await deps.findByHandle(clean)
+    const found = byHandle ?? (await deps.get(clean).catch(() => null))
+    if (!found) return null
+    if (deps.canSeeBot && !deps.canSeeBot(sessionId, found.id)) return null
+    return found
+  }
+
+  if (hostQuery !== undefined) {
+    const matchedHost = await resolveExplicitHost(deps, hostQuery)
+    if (!matchedHost) {
+      const local = await findLocal()
+      if (!local) throw new Error(`Bot ${clean} not found on this host`)
+      return { kind: 'local', bot: local }
+    }
+    const found = matchedHost.bots.find(visibleMatch)
+    if (!found) {
+      throw new Error(`Bot ${clean} not found on "${matchedHost.hostName}" (${matchedHost.hostId})`)
+    }
+    if (matchedHost.handoffUnavailable) throw new Error(matchedHost.handoffUnavailable)
+    return {
+      kind: 'remote',
+      target: {
+        hostId: matchedHost.hostId,
+        hostName: matchedHost.hostName,
+        platform: matchedHost.platform,
+        bot: found,
+      },
+    }
+  }
+
+  const local = await findLocal()
+  const byLocalId = local?.id === clean && !ref.trim().startsWith('@')
+  const lookup = byLocalId
+    ? { background: true, staleConflict: visibleMatch }
+    : local
+      ? { handoffOnly: true }
+      : undefined
+  const remoteHosts = (await deps.listRemoteBots?.(lookup)) ?? []
+  const matches: ResolvedHandoffTarget[] = []
+  let unavailable: string | undefined
+  if (local) matches.push({ kind: 'local', bot: local })
+  for (const host of remoteHosts) {
+    if (!host.online) continue
+    for (const bot of host.bots) {
+      if (!visibleMatch(bot)) continue
+      if (host.handoffUnavailable) {
+        unavailable ??= host.handoffUnavailable
+        continue
+      }
+      matches.push({
+        kind: 'remote',
+        target: {
+          hostId: host.hostId,
+          hostName: host.hostName,
+          platform: host.platform,
+          bot,
+        },
+      })
+    }
+  }
+
+  if (matches.length === 0) throw new Error(unavailable ?? `Bot ${clean} not found`)
+  if (matches.length === 1) return matches[0]!
+  if (
+    local &&
+    !local.paused &&
+    local.handle.toLowerCase() === clean.toLowerCase() &&
+    matches.every((match) => match.kind === 'local' || match.target.bot.paused)
+  ) {
+    return { kind: 'local', bot: local }
+  }
+
+  const localRef = deps.localHostRef?.()
+  const options = matches
+    .map((m) =>
+      m.kind === 'local'
+        ? `@${m.bot.handle} (id=${m.bot.id}, host=local${localRef?.hostName ? ` "${localRef.hostName}"` : ''})`
+        : `@${m.target.bot.handle} (id=${m.target.bot.id}, host="${m.target.hostId}" / "${m.target.hostName}")`,
+    )
+    .join('; ')
+  throw new Error(
+    `Bot "${clean}" matches multiple hosts: ${options}. Pass the "host" parameter (or the unique Bot id) to disambiguate.`,
+  )
+}
+
+/** Parses and validates common `handoff_to_bot` arguments (excluding `bot` and `host`). */
+export function parseHandoffCommonArgs(
+  sessionId: string,
+  o: Record<string, unknown>,
+): {
+  sessionId: string
+  text: string
+  contextSummary?: string
+  title?: string
+  mode?: string
+} {
+  if (typeof o.text !== 'string' || !o.text.trim()) throw new Error('text is required.')
+  if (o.contextSummary !== undefined && typeof o.contextSummary !== 'string') {
+    throw new Error('contextSummary must be a string.')
+  }
+  if (o.title !== undefined && typeof o.title !== 'string') {
+    throw new Error('title must be a string.')
+  }
+  let mode: string | undefined
+  if (o.mode !== undefined) {
+    if (typeof o.mode !== 'string' || !o.mode.trim() || o.mode.trim().length > START_MODE_CHARS) {
+      throw new Error(`mode must be a non-empty string (at most ${START_MODE_CHARS} characters).`)
+    }
+    mode = o.mode.trim()
+  }
+  return {
+    sessionId,
+    text: o.text.trim(),
+    contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
+    ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
+    ...(mode ? { mode } : {}),
+  }
+}
+
+/** Runs local or cross-host `handoff_to_bot`, preserving identical approval-card handling. */
+export async function executeHandoffTool(params: {
+  deps: CrossHostBotToolsLookup & {
+    allowAgentHandoff(): boolean
+    botIdOfSession(sessionId: string): string | null
+    findByHandle(handle: string): BotView | null | Promise<BotView | null>
+    get(botId: string): Promise<BotView>
+    handoffAsk?(job: {
+      botId: string
+      sessionId: string
+      text: string
+      contextSummary?: string
+      mode?: string
+    }): Promise<BotTargetAccessCardDraft | null>
+    remoteHandoffAsk?(job: RemoteHandoffCallParams): Promise<BotTargetAccessCardDraft | null>
+    remoteHandoff?(
+      job: RemoteHandoffCallParams,
+    ): Promise<BotHandoffStarted & { hostId: string; hostName: string }>
+  }
+  callerSessionId: string
+  effectiveSessionId: string
+  isExternalCaller: boolean
+  args: Record<string, unknown>
+  readBotWorkTool: string
+  okResult: (text: string, data?: Record<string, unknown>) => CallToolResult
+  errResult: (text: string) => CallToolResult
+  startLocal: (
+    target: BotView,
+    job: {
+      botId: string
+      sessionId: string
+      text: string
+      contextSummary?: string
+      title?: string
+      mode?: string
+      allowedByOwner?: true
+      allowedAlways?: true
+    },
+  ) => Promise<CallToolResult>
+  withCard: (
+    key: string,
+    ask: BotTargetAccessCardDraft,
+    targetName: string,
+    onApproved: (extra: { allowedByOwner: true; allowedAlways?: true }) => Promise<CallToolResult>,
+  ) => Promise<CallToolResult>
+  followOpenCard: (key: string) => Promise<CallToolResult> | null
+}): Promise<CallToolResult> {
+  const { deps, callerSessionId, effectiveSessionId, isExternalCaller, args } = params
+  if (!deps.allowAgentHandoff()) {
+    throw new Error('Agent handoff to Bots is turned off in Settings.')
+  }
+  const resolved = await resolveHandoffTarget(deps, callerSessionId, args.bot, args.host)
+  const targetBot = resolved.kind === 'local' ? resolved.bot : resolved.target.bot
+  const ownBotId = deps.botIdOfSession(callerSessionId)
+  if (ownBotId && ownBotId === targetBot.id) {
+    throw new Error('A Bot cannot hand off work to itself.')
+  }
+  const common = parseHandoffCommonArgs(effectiveSessionId, args)
+  if (resolved.kind === 'remote') {
+    if (!deps.remoteHandoff) {
+      throw new Error('Cross-host Bot handoff is unavailable on this host.')
+    }
+    const remoteJob: RemoteHandoffCallParams = { target: resolved.target, ...common }
+    const key = `handoff:remote:${resolved.target.hostId}:${targetBot.id}:${JSON.stringify(common)}`
+    const followed = params.followOpenCard(key)
+    if (followed) return followed
+    const ask = (await deps.remoteHandoffAsk?.(remoteJob)) ?? null
+    const run = async (extra?: { allowedByOwner?: true; allowedAlways?: true }) =>
+      formatRemoteHandoffResult(
+        isExternalCaller,
+        resolved.target,
+        await deps.remoteHandoff!({ ...remoteJob, ...extra }),
+        params.readBotWorkTool,
+        params.okResult,
+      )
+    return ask ? params.withCard(key, ask, targetBot.name, (extra) => run(extra)) : run()
+  }
+  const job = { botId: targetBot.id, ...common }
+  const key = `handoff:${JSON.stringify(job)}`
+  const followed = params.followOpenCard(key)
+  if (followed) return followed
+  const ask = (await deps.handoffAsk?.(job)) ?? null
+  return ask
+    ? params.withCard(key, ask, targetBot.name, (extra) =>
+        params.startLocal(targetBot, { ...job, ...extra }),
+      )
+    : params.startLocal(targetBot, job)
+}
+
+/** Formats the `handoff_to_bot` tool reply for a cross-host handoff. */
+export function formatRemoteHandoffResult(
+  isExternalCaller: boolean,
+  target: RemoteHandoffTarget,
+  res: BotHandoffStarted & { hostId: string; hostName: string },
+  readBotWorkTool: string,
+  okResult: (text: string, data?: Record<string, unknown>) => CallToolResult,
+): CallToolResult {
+  const payload: Record<string, unknown> = { ...res }
+  if (res.awaitingReceipt) {
+    return okResult(
+      `Waiting for "${target.hostName}" to confirm the handoff to ${target.bot.name}. ` +
+        'It may already be running. Do not send it again. Its result will be reported here.',
+      payload,
+    )
+  }
+  if (target.bot.external) {
+    const sent = `Sent to ${target.bot.name} (@${target.bot.handle}) on "${target.hostName}" (${target.hostId}), the user's account elsewhere.`
+    return okResult(
+      `${sent} Its answer comes back here as a report that wakes this session.`,
+      payload,
+    )
+  }
+  const where = res.botSessionId
+    ? `It works on this job in a session of its own (${res.botSessionId} on host ${target.hostId}).`
+    : 'The job waits in its queue and starts in a session of its own.'
+  const answer = isExternalCaller
+    ? `Read its answer with ${readBotWorkTool}.`
+    : `Its answer comes back here as a report that wakes this session. Send follow-ups for ` +
+      `this job with send_message (host: "${target.hostId}") to that session while it works; a new job is a new hand-off.`
+  return okResult(
+    `Handed off to Bot "${target.bot.name}" (@${target.bot.handle}) on "${target.hostName}" (${target.hostId}). ${where} ${answer}`,
+    payload,
+  )
+}

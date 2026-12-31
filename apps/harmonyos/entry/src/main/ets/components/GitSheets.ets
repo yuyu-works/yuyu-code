@@ -177,10 +177,14 @@ export struct CommitSheet {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
         Row() {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
         .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
         .enabled(!this.submitting)
         .onClick((): void => this.onClose());
       }
@@ -482,10 +486,14 @@ export struct CreatePullRequestSheet {
           .fontColor(this.palette.ink)
           .layoutWeight(1);
         Row() {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
         .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
         .enabled(!this.submitting)
         .onClick((): void => this.onClose());
       }
@@ -680,10 +688,14 @@ export struct BranchSheet {
           .fontColor(this.palette.ink)
           .layoutWeight(1);
         Row() {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
         .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
         .onClick((): void => this.onClose());
       }
       .width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
@@ -910,10 +922,14 @@ export struct FullPullRequestSheet {
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontSize(17).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
         Row() {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
         .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
         .onClick((): void => this.onClose());
       }
       .width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
@@ -1100,8 +1116,12 @@ export struct GitHubReferenceSheet {
             .fontSize(17).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
           Button() {
-            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
           }.width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
             .onClick((): void => this.onClose());
         }.width('100%');
         Divider().color(this.palette.lineSubtle);

@@ -2,6 +2,7 @@
 // Upstream string tables in entry/src/main/ets/theme/*Strings.ets are replaced whole on sync,
 // so copy that belongs to Yuyu Code lives here, picked by the same language rule.
 
+import type { NoticeMcpServerActionKind } from '../../../../../yuyu_kit/src/main/ets/model/SessionFailureRecovery';
 import { usageLimitsDurationName } from '../state/UsageLimitsFormat';
 
 function isZh(language: string): boolean {
@@ -74,6 +75,26 @@ export function noticeCopiedText(language: string): string {
   return isZh(language) ? '已复制' : 'Copied';
 }
 
+export function noticeMcpServerActionText(kind: NoticeMcpServerActionKind, language: string): string {
+  const zh = isZh(language);
+  switch (kind) {
+    case 'review-changes':
+      return zh ? '查看改动' : 'Review changes';
+    case 'fill-in':
+      return zh ? '去填写' : 'Fill in';
+    case 'sign-in':
+      return zh ? '去登录' : 'Sign in';
+    case 'open-server':
+      return zh ? '打开服务器' : 'Open server';
+  }
+}
+
+export function noticeMcpServerAccessibilityText(kind: NoticeMcpServerActionKind, language: string): string {
+  const label = noticeMcpServerActionText(kind, language);
+  if (kind === 'open-server') return label;
+  return isZh(language) ? `${label}，打开服务器` : `${label}, open server`;
+}
+
 export function switchAgentSheetTitleText(language: string): string {
   return isZh(language) ? '切换智能体' : 'Switch agent';
 }
@@ -113,6 +134,27 @@ export function botWorkStartFailedTitleText(language: string, authRequired: bool
     return isZh(language) ? '需要登录' : 'Sign in required';
   }
   return isZh(language) ? '失败' : 'Failed';
+}
+
+export function sessionStoppedTitleText(language: string, agentName: string): string {
+  return isZh(language) ? `${agentName} 已停止` : `${agentName} stopped`;
+}
+
+export function sessionCouldNotContinueText(language: string, agentName: string): string {
+  return isZh(language)
+    ? `${agentName} 无法继续此会话。`
+    : `${agentName} could not continue this session.`;
+}
+
+export function sessionContinueNewConversationText(language: string): string {
+  return isZh(language) ? '用新对话继续' : 'Continue in a new conversation';
+}
+
+export function sessionErrorDetailsText(language: string, expanded: boolean): string {
+  if (expanded) {
+    return isZh(language) ? '收起详情' : 'Hide details';
+  }
+  return isZh(language) ? '详情' : 'Details';
 }
 
 /**

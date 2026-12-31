@@ -2,18 +2,13 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_SSH_CREDENTIALS, type SshCredentialUpsertInput } from '@shared/ssh-vault'
 import { createLogger } from './log'
 import type { IdentityCipher } from './remote-identity'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
-import {
-  SshSecretsError,
-  SshSecretsStore,
-  deriveSshKeyFingerprint,
-  parseSshPublicKeyFilter,
-  sshSecretsFile,
-} from './ssh-secrets'
+import { deriveSshKeyFingerprint, parseSshPublicKeyFilter } from './ssh-key-parse'
+import { SshSecretsError, SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { sshKnownHostsFile } from './ssh-known-hosts'
 import { SshVault, isSshAgentSocketPath, sshVaultFile } from './ssh-vault'
 import { utils as sshUtils } from 'ssh2'
@@ -821,6 +816,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(converted.id).not.toBe(managed.id)
     expect(converted.authType).toBe('key_file')
     expect(converted.hasPassphrase).toBe(false)
+    expect(converted.keyFingerprint).toBeUndefined()
     expect(secrets.has(managed.id)).toBe(false)
 
     // When a server still references the old credential, changing authType allocates a new ID
@@ -993,7 +989,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vault.snapshot().credentials.some((c) => c.id === 'cred-remote-key')).toBe(true)
 
     // Incoming synced credential must refuse to overwrite an active host-local credential with
-    // the same ID.
+    // the same ID (#13476).
     await expect(
       vault.upsertSyncedCredential({
         id: localAgent.id,
@@ -1560,23 +1556,116 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
   })
 
   describe('server names and the logins that travel with servers', () => {
-    async function open() {
+    async function open(changed: () => void = () => {}, cipher = fakeCipher()) {
       const secrets = await SshSecretsStore.load({
         file: sshSecretsFile(dir),
-        cipher: fakeCipher(),
+        cipher,
         changed: () => {},
         log: createLogger('ssh-secrets-login-test'),
       })
       const vault = await SshVault.load({
         file: sshVaultFile(dir),
         secrets,
-        changed: () => {},
+        changed,
         log: createLogger('ssh-vault-login-test'),
       })
       return { secrets, vault }
     }
 
     const address = { host: '192.0.2.1', username: 'ops', tier: 'standard' } as const
+
+    it.each(['saved', 'synced', 'server', 'replacement'])(
+      'can retry a %s login deletion after a failed secret write',
+      async (kind) => {
+        const changed = vi.fn()
+        const cipher = fakeCipher()
+        const { vault, secrets } = await open(changed, cipher)
+        const login = await vault.upsertCredential({
+          name: 'Deploy',
+          authType: 'managed_password',
+          password: randomUUID(),
+        })
+        const { id } = login
+        const server =
+          kind === 'server' || kind === 'synced'
+            ? await vault.upsertServer({ ...address, credentialId: id })
+            : undefined
+        const remove = (target: SshVault) => {
+          if (kind === 'server') return target.deleteServers([server!.id])
+          if (kind === 'synced') return target.deleteSyncedCredentials([id])
+          if (kind === 'replacement') {
+            return target.upsertCredential({ id, name: 'Local', authType: 'ssh_agent' })
+          }
+          return target.deleteCredential(id)
+        }
+        changed.mockClear()
+        vi.spyOn(cipher, 'encrypt').mockRejectedValueOnce(new Error('Secret write failed'))
+        await expect(remove(vault)).rejects.toThrow('Secret write failed')
+        expect(secrets.has(id)).toBe(true)
+        expect(vault.snapshot().credentials).toEqual([login])
+        expect(changed).not.toHaveBeenCalled()
+        const retry = await open()
+        expect(retry.vault.snapshot().credentials).toEqual([login])
+        if (server) expect(retry.vault.snapshot().servers[0]?.credentialId).toBe(id)
+        await remove(retry.vault)
+        const final = await open()
+        expect(final.secrets.has(id)).toBe(false)
+        expect(final.vault.snapshot().credentials.map((c) => c.authType)).toEqual(
+          kind === 'replacement' ? ['ssh_agent'] : [],
+        )
+        if (kind === 'server') expect(final.vault.snapshot().servers).toEqual([])
+        if (kind === 'synced')
+          expect(final.vault.snapshot().servers[0]?.credentialId).toBeUndefined()
+      },
+    )
+
+    it('leaves no orphan key when replacing a login fails to retire its password', async () => {
+      const cipher = fakeCipher()
+      const { vault } = await open(undefined, cipher)
+      const { id } = await vault.upsertCredential({
+        name: 'Deploy',
+        authType: 'managed_password',
+        password: randomUUID(),
+      })
+      const encrypt = cipher.encrypt
+      cipher.encrypt = async (plain) => {
+        if (!plain.includes(id)) throw new Error('Secret write failed')
+        return encrypt(plain)
+      }
+      const replacement = {
+        id,
+        name: 'Build',
+        authType: 'managed_key' as const,
+        privateKey: generateEd25519Pair().private,
+      }
+      await expect(vault.upsertCredential(replacement)).rejects.toThrow('Secret write failed')
+      const retry = await open()
+      expect(Object.keys(retry.secrets.pushPayload().byId)).toEqual([id])
+      const saved = await retry.vault.upsertCredential(replacement)
+      expect(saved.id).not.toBe(id)
+      expect(Object.keys(retry.secrets.pushPayload().byId)).toEqual([saved.id])
+    })
+
+    it('keeps both synced logins if the secret store rejects a batch deletion', async () => {
+      const cipher = fakeCipher()
+      const { vault, secrets } = await open(undefined, cipher)
+      const ids: string[] = []
+      for (const name of ['Build', 'Test']) {
+        const login = await vault.upsertCredential({
+          name,
+          authType: 'managed_password',
+          password: randomUUID(),
+        })
+        ids.push(login.id)
+      }
+      vi.spyOn(cipher, 'encrypt').mockRejectedValueOnce(new Error('Secret write failed'))
+      await expect(vault.deleteSyncedCredentials(ids)).rejects.toThrow('Secret write failed')
+      expect(vault.snapshot().credentials).toHaveLength(2)
+      expect(ids.every((id) => secrets.has(id))).toBe(true)
+      await vault.deleteSyncedCredentials(ids)
+      expect(vault.snapshot().credentials).toEqual([])
+      expect(ids.some((id) => secrets.has(id))).toBe(false)
+    })
 
     async function atCapacity(input: SshCredentialUpsertInput) {
       const credentials = Array.from({ length: MAX_SSH_CREDENTIALS - 1 }, (_, i) => ({

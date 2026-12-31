@@ -3,10 +3,11 @@ import { fenceBareMath, validateBareDisplayTex } from './BareTex';
 // SvgBackdrop, and MediaViewerState (PR #83 & PR #85).
 
 import { artifactLinkPrefixLength } from './ArtifactLink';
-import { isFileURI, safeDecodePercent } from './MarkdownLinks';
+import { isFileURI, parseCodeFence, safeDecodePercent } from './MarkdownLinks';
 import { hasGlobWildcard, isLocalFileTarget, mediaKindOfPath } from './LocalFileLink';
 import type { MediaKind } from './LocalFileLink';
 import type { ToolStep } from './DomainModels';
+import { ReplyCard } from './ReplyCard';
 
 export type MediaReferenceOrigin = 'image' | 'text' | 'tool';
 
@@ -165,9 +166,38 @@ function extractLocalDest(rawDest: string): string {
   return t;
 }
 
+function leadingFenceSpaces(line: string): number {
+  let count = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === ' ') count++;
+    else if (line[i] === '\t') count += 2;
+    else break;
+  }
+  return count;
+}
+
+function stripFenceIndent(line: string, maxSpaces: number): string {
+  if (maxSpaces <= 0) return line;
+  let removed = 0;
+  let i = 0;
+  while (i < line.length && removed < maxSpaces) {
+    if (line[i] === ' ') {
+      removed++;
+      i++;
+    } else if (line[i] === '\t') {
+      removed += 2;
+      i++;
+    } else {
+      break;
+    }
+  }
+  return line.slice(i);
+}
+
 /**
- * Extracts local media references (images, videos, audio) from Markdown text outside code fences.
- * Mirrors iOS `MediaReferences.inMarkdown`: explicit `![alt](path)` upgrades earlier `.text` mentions.
+ * Extracts local media references (images, videos, audio) from Markdown text outside ordinary
+ * code fences, plus local media rows inside top-level `ui gallery` fences (as `origin: 'image'`).
+ * Explicit image references upgrade earlier `text` mentions while preserving document order.
  */
 export function extractMediaReferencesFromMarkdown(markdown: string, projectPath?: string): MediaReference[] {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
@@ -194,7 +224,21 @@ export function extractMediaReferencesFromMarkdown(markdown: string, projectPath
   let inFence = false;
   let fenceChar = '';
   let fenceLen = 0;
+  let fenceIndent = 0;
+  let galleryCardName: string | null = null;
+  const galleryLines: string[] = [];
   let blockFolder: string | null = null;
+
+  const flushGalleryFence = (): void => {
+    if (galleryCardName === null) return;
+    const card = ReplyCard.parse(galleryCardName, galleryLines.join('\n'), true);
+    const items = card.galleryItems();
+    for (let g = 0; g < items.length; g++) {
+      record(items[g].path, 'image');
+    }
+    galleryCardName = null;
+    galleryLines.length = 0;
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -202,17 +246,36 @@ export function extractMediaReferencesFromMarkdown(markdown: string, projectPath
     if (fence !== null) {
       const marker = fence[1];
       if (!inFence) {
-        inFence = true;
-        fenceChar = marker[0];
-        fenceLen = marker.length;
-        blockFolder = null;
-        continue;
+        const afterMarker = line.slice(fence.index + fence[0].length);
+        // CommonMark: backtick fence info strings cannot contain backticks.
+        if (!(marker[0] === '`' && afterMarker.includes('`'))) {
+          inFence = true;
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+          fenceIndent = leadingFenceSpaces(line);
+          blockFolder = null;
+          const fenceInfo = parseCodeFence(afterMarker);
+          if (fenceInfo.card === 'gallery') {
+            galleryCardName = fenceInfo.card;
+            galleryLines.length = 0;
+          } else {
+            galleryCardName = null;
+            galleryLines.length = 0;
+          }
+          continue;
+        }
       } else if (marker[0] === fenceChar && marker.length >= fenceLen && line.trim() === marker) {
+        flushGalleryFence();
         inFence = false;
         continue;
       }
     }
-    if (inFence) continue;
+    if (inFence) {
+      if (galleryCardName !== null) {
+        galleryLines.push(stripFenceIndent(line, fenceIndent));
+      }
+      continue;
+    }
     if (line.trim().length === 0) {
       blockFolder = null;
       continue;
@@ -255,6 +318,10 @@ export function extractMediaReferencesFromMarkdown(markdown: string, projectPath
       }
       codeMatch = CODE_SPAN_RE.exec(line);
     }
+  }
+
+  if (inFence && galleryCardName !== null) {
+    flushGalleryFence();
   }
 
   return results;

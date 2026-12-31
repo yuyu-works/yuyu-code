@@ -803,7 +803,11 @@ test('the run button fades from the same desk RGB, replacing any existing alpha'
   for (const desk of ['#F6F6F7', '#A0112233']) {
     page.palette = { ...page.palette, desk };
     const fade = all(page, 'Column').find(row => row.linearGradient);
-    assert.deepEqual(fade.linearGradient[0].colors, [['#00' + desk.slice(-6), 0], [desk, 1]]);
+    const colors = fade.linearGradient[0].colors;
+    assert.deepEqual(colors[0], ['#00' + desk.slice(-6), 0]);
+    assert.equal(colors[1][0], desk);
+    assert.ok(colors[1][1] > 0 && colors[1][1] < 0.5);
+    assert.deepEqual(colors[2], [desk, 1]);
   }
 });
 
@@ -1375,7 +1379,7 @@ test('detail repair writes account identity for real NewSessionPage and delegate
     await store.refreshHostAgents('h1');
     if (mode === 'legacyNoLogin') store.sessionLoginId = () => undefined;
     Object.assign(store, {
-      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions: async () => true,
       restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
     });
 
@@ -1407,5 +1411,155 @@ test('detail repair writes account identity for real NewSessionPage and delegate
     assert.ok(created, mode);
     if (mode === 'loggedIn') assert.equal(created[1].agentId, 'codex');
     assert.equal(created[1].projectPath, '/work/app');
+  }
+});
+
+test('standalone preset shows preset name and red warning, clears on any level including same level, keeps web, and rejects stale or un-cleared receipts', async t => {
+  // 1. Standalone full-access routine: Settings shows Full access + red warning without "Anything else needs your approval".
+  const first = await detail(t, {
+    row: { botId: undefined, scope: { level: 'commands', web: false }, permissionMode: 'full-access' },
+  });
+  first.page.settings = true;
+  const settingsText = textOn(first.page);
+  assert.match(settingsText, /Full access/);
+  assert.match(settingsText, /Scheduled runs and Run now can use Full access/);
+  assert.match(settingsText, /A run stops at its time limit/);
+  assert.doesNotMatch(settingsText, /Anything else needs your approval/);
+
+  // Keeping the preset row dismisses without sending routines.update.
+  first.level('preset');
+  await tick();
+  assert.deepEqual(first.writes, []);
+
+  // Toggling web does NOT clear permissionMode.
+  first.page.changeWeb(first.page.grantRevision, true);
+  await tick();
+  assert.deepEqual(first.writes, [{ scope: { level: 'commands', web: true } }]);
+  assert.equal('permissionMode' in first.writes[0], false);
+
+  // Picking the SAME scope level ('commands') still sends permissionMode: null.
+  first.level('commands');
+  await tick();
+  assert.deepEqual(first.writes[1], { scope: { level: 'commands', web: true }, permissionMode: null });
+
+  // Once cleared (no preset), picking a new level omits permissionMode completely.
+  first.page.routineListChanged();
+  first.level('read');
+  await tick();
+  assert.deepEqual(first.writes[2], { scope: { level: 'read', web: true } });
+  assert.equal('permissionMode' in first.writes[2], false);
+
+  // 2. Stale preset changed remotely while the level sheet is open is rejected.
+  for (const remoteMode of ['auto', undefined]) {
+    const stale = await detail(t, {
+      row: { botId: undefined, scope: { level: 'commands', web: false }, permissionMode: 'full-access' },
+    });
+    stale.edit('level');
+    await stale.refresh({ permissionMode: remoteMode }, false);
+    stale.page.applyLevel('read');
+    await tick();
+    assert.deepEqual(stale.writes, []);
+    assert.equal(stale.page.errorText, words.yuyuRoutineText('en').routineChangedReconfirm);
+  }
+
+  // 3. Receipt still carrying permissionMode after requesting a clear triggers reviewChanges.
+  const stuck = await detail(t, {
+    row: { botId: undefined, scope: { level: 'commands', web: false }, permissionMode: 'full-access' },
+    save: async () => ({ permissionMode: 'full-access' }),
+  });
+  stuck.level('read');
+  await tick();
+  assert.equal(stuck.writes.length, 1);
+  assert.equal(stuck.writes[0].permissionMode, null);
+  assert.equal(stuck.page.errorText, words.yuyuRoutineText('en').routineChangedReconfirm);
+
+  // 4. Bot routines ignore permissionMode completely and never send permissionMode: null.
+  const botCase = await detail(t, {
+    row: { botId: 'bot', scope: { level: 'commands', web: false }, permissionMode: 'full-access' },
+  });
+  botCase.level('read');
+  await tick();
+  assert.deepEqual(botCase.writes, [{ scope: { level: 'read', web: false }, botFullAccess: false }]);
+  assert.equal('permissionMode' in botCase.writes[0], false);
+});
+
+test('repair button label and draft agent follow the Bot when inheritBotAgent is true', async t => {
+  for (const inheritBotAgent of [true, false]) {
+    const repaired = [];
+    const run = { id: 'fail', routineId: 'daily', sessionId: 's', status: 'failed', error: { message: 'boom' }, startedAt: 1 };
+    const { page, store } = await detail(t, {
+      row: { agentId: 'codex', botId: 'bot', inheritBotAgent, projectPath: '/work/app' },
+      props: { onRepair: (hostId, projectPath) => repaired.push([hostId, projectPath]) },
+      read: async () => ({ runs: [run] }),
+    });
+    store.bots = [{
+      hostId: 'h1', id: 'bot', name: 'Ops', handle: 'ops', agentId: 'claude-code',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' }, updatedAt: 1,
+    }];
+    const agents = [
+      {
+        id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, available: true, enabled: true,
+        account: { id: 'acc-claude', signedIn: true, label: 'Work' },
+      },
+      {
+        id: 'codex', name: 'Codex', state: 'ready', registered: true, available: true, enabled: true,
+        account: { id: 'acc-codex', signedIn: true, label: 'Work' },
+      },
+    ];
+    store.hostAgentsByHost = { h1: agents };
+    store.allAgentsByHost = { h1: agents };
+    store.hostRichAgentsByHost = { h1: agents };
+
+    textOn(page);
+    await tick();
+    const after = textOn(page);
+    const expectedLabel = inheritBotAgent ? 'Ask Claude Code to fix it' : 'Ask Codex to fix it';
+    assert.ok(after.includes(expectedLabel), `expected ${expectedLabel} in: ${after}`);
+    controls(page).find(c => c.label === expectedLabel).press();
+    assert.deepEqual(repaired, [['h1', '/work/app']]);
+    assert.equal(store.draftOptions(store.newSessionDraftId)?.agentId, inheritBotAgent ? 'claude-code' : 'codex');
+  }
+});
+
+test('settings model row uses Bot agent options when following and hides stale routine model', async t => {
+  const agentOptions = [
+    {
+      agentId: 'claude-code',
+      config: [{
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'claude-sonnet-4-6',
+        choices: [{ value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' }],
+      }],
+    },
+    {
+      agentId: 'codex',
+      config: [{
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gpt-5',
+        choices: [{ value: 'gpt-5', name: 'GPT-5' }],
+      }],
+    },
+  ];
+  const cases = [
+    { name: 'following with Bot model', inheritBotAgent: true, botModel: 'claude-sonnet-4-6', lang: 'en', expected: 'Claude Sonnet 4.6' },
+    { name: 'following without Bot model (en)', inheritBotAgent: true, botModel: undefined, lang: 'en', expected: 'Default' },
+    { name: 'following without Bot model (zh)', inheritBotAgent: true, botModel: undefined, lang: 'zh-CN', expected: '默认' },
+    { name: 'own override keeps routine model', inheritBotAgent: false, botModel: 'claude-sonnet-4-6', lang: 'en', expected: 'GPT-5' },
+  ];
+  for (const item of cases) {
+    const { page, store } = await detail(t, {
+      props: { lang: item.lang },
+      row: {
+        agentId: 'codex', botId: 'bot', inheritBotAgent: item.inheritBotAgent,
+        options: [{ id: 'model', value: 'gpt-5' }],
+      },
+    });
+    store.bots = [{
+      hostId: 'h1', id: 'bot', name: 'Ops', handle: 'ops', agentId: 'claude-code', model: item.botModel,
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' }, updatedAt: 1,
+    }];
+    store.agentOptionsByHost = { h1: agentOptions };
+    page.settings = true;
+    textOn(page);
+    const settings = mountedComponent(page, scope.YuyuRoutineSettings);
+    assert.equal(settings.value('model'), item.expected, item.name);
   }
 });

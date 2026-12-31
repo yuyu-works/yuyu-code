@@ -272,6 +272,7 @@ public enum AccountHosts: Hashable, Sendable {
 
 /// 查询自建中继 `GET /v1/hosts` 的发现结果。
 public enum OwnRelayHosts: Hashable, Sendable {
+  case companyBlocked
   /// 成功获取可发现电脑列表（已按传入公钥集合过滤已配对电脑）。
   case listed([AccountHost])
   /// 自建中继拒绝访问密钥（401/403），或链接未提供有效访问密钥。
@@ -302,6 +303,7 @@ public struct MultiOwnRelayHosts: Hashable, Sendable {
     }) {
       return .listed([])
     }
+    if perRelay.values.contains(.companyBlocked) { return .companyBlocked }
     if perRelay.values.contains(.keyRefused) { return .keyRefused }
     if perRelay.values.contains(.unsupported) { return .unsupported }
     return .unreachable
@@ -345,9 +347,13 @@ extension Discovery {
   /// endpoint's origin and optional SPKI pin.
   public static func accountHosts(
     endpoints: [RelayEndpoint], token: String?, signedIn: Bool = false, paired: Set<Data>,
-    fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
+    regions: RelayRegionService? = nil, owner expectedOwner: PairingAccount? = nil,
+    fetch: EndpointFetch? = nil, allowed: @escaping @Sendable () -> Bool = { true }
   ) async -> AccountHosts {
-    guard let token else { return signedIn ? .unavailable : .signedOut }
+    guard token != nil || (regions != nil && endpoints.contains(where: { $0.token != nil })) else {
+      return signedIn ? .unavailable : .signedOut
+    }
+    let owner = expectedOwner ?? regions?.relayOwner
     var uniqueEndpoints: [RelayEndpoint] = []
     for endpoint in endpoints where endpoint.sendsToken {
       let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
@@ -361,29 +367,90 @@ extension Discovery {
         uniqueEndpoints.append(unique)
       }
     }
-    let answers = await withTaskGroup(of: (Int, [ListedHost]?, Bool).self) { group in
-      for (index, endpoint) in uniqueEndpoints.enumerated() {
-        group.addTask {
-          guard let url = URL(string: endpoint.origin + hostsPath),
-            let (status, body) = try? await fetch(endpoint, url, endpoint.token ?? token)
-          else {
-            return (index, nil, false)
-          }
-          return (index, status == 200 ? listed(body) : nil, status == 401)
+    typealias Answer = (hosts: [ListedHost]?, refused: String?, signedOut: Bool)
+    @Sendable func query(_ endpoint: RelayEndpoint, offered: String?) async -> Answer {
+      guard let url = URL(string: endpoint.origin + hostsPath) else { return (nil, nil, false) }
+      @Sendable func credential() async throws -> String {
+        let value: String?
+        if let regions {
+          value = await regions.credential(for: endpoint, offered: offered, owner: owner)
+        } else {
+          value = endpoint.token ?? offered
         }
+        guard let value, allowed(), owner?.isCurrent != false, !Task.isCancelled else { throw CancellationError() }
+        return value
       }
-      var answers: [(Int, [ListedHost]?, Bool)] = []
+      do {
+        let sent: String
+        let status: Int
+        let body: Data
+        if let pin = endpoint.pin, regions != nil, fetch == nil {
+          // Check both before opening the connection and after the TLS handshake.
+          let original = try await credential()
+          let answer = try await RelayPin.get(
+            origin: endpoint.origin, path: hostsPath, pin: pin, headers: ["Accept": "application/json"],
+            timeout: .seconds(10),
+            authorize: {
+              let current = try await credential()
+              guard original == current || Relay.nodeOfToken(original) == Relay.nodeOfToken(current) else {
+                throw CancellationError()
+              }
+              return current
+            })
+          guard let actual = answer.sent else { return (nil, nil, false) }
+          sent = actual
+          status = answer.response.statusCode
+          body = answer.response.body
+        } else {
+          sent = try await credential()
+          (status, body) = try await (fetch ?? fetchEndpoint)(endpoint, url, sent)
+        }
+        let rejected = status == 401 || status == 403
+        if rejected { await regions?.refuse(sent, owner: owner) }
+        guard owner?.isCurrent != false else { return (nil, nil, false) }
+        let signedOut = status == 401 && (regions == nil || !sent.hasPrefix("kr2."))
+        return (
+          status == 200 ? listed(body) : nil, rejected && endpoint.origin == regions?.main ? sent : nil, signedOut
+        )
+      } catch {
+        return (nil, nil, false)
+      }
+    }
+    var answers = await withTaskGroup(of: (Int, Answer).self) { group in
+      for (index, endpoint) in uniqueEndpoints.enumerated() {
+        group.addTask { (index, await query(endpoint, offered: token)) }
+      }
+      var answers: [(Int, Answer)] = []
       for await answer in group { answers.append(answer) }
       return answers.sorted { $0.0 < $1.0 }
     }
-    guard answers.contains(where: { $0.1 != nil }) else {
-      return answers.contains(where: \.2) ? .signedOut : .unavailable
+    if signedIn, let regions, allowed(), !Task.isCancelled, owner?.isCurrent != false,
+      !answers.contains(where: { $0.1.hosts != nil })
+    {
+      if token == nil, uniqueEndpoints.contains(where: { $0.token != nil }),
+        let fallback = await regions.mainFallback(owner: owner)
+      {
+        let main = RelayEndpoint(origin: regions.main)
+        uniqueEndpoints = [main]
+        answers = [(0, await query(main, offered: fallback))]
+      } else if let (index, answer) = answers.first(where: { $0.1.refused != nil }),
+        let sent = answer.refused
+      {
+        // Retry only the main endpoint that refused the actual request, after all nodes had their turn.
+        let (fresh, _) = await regions.discoveryCredentials(refused: sent, owner: owner)
+        if let fresh {
+          answers[index] = (index, await query(uniqueEndpoints[index], offered: fresh))
+        }
+      }
+    }
+    guard answers.contains(where: { $0.1.hosts != nil }) else {
+      return answers.contains { $0.1.signedOut } ? .signedOut : .unavailable
     }
     var byId: [String: AccountHost] = [:]
     var order: [String] = []
-    for (index, list, _) in answers {
+    for (index, answer) in answers {
       let endpoint = uniqueEndpoints[index]
-      for host in list ?? [] where !paired.contains(host.publicKey) {
+      for host in answer.hosts ?? [] where !paired.contains(host.publicKey) {
         if byId[host.id] != nil {
           if !byId[host.id]!.relays.contains(endpoint.origin) {
             byId[host.id]!.relays.append(endpoint.origin)
@@ -424,6 +491,9 @@ extension Discovery {
     let body: Data
     do {
       (status, body) = try await fetch(endpoint, url, key)
+    } catch let error as InstanceEgressBlockedError {
+      if case .relayNotListed = error.reason { return .companyBlocked }
+      return .unreachable
     } catch {
       return .unreachable
     }
@@ -532,6 +602,7 @@ extension Discovery {
 
 /// Why pairing with a computer of the account ended without it.
 public enum AccountPairingFailure: String, Hashable, Sendable {
+  case companyBlocked = "company_blocked"
   /// Not signed in, or the relay took the sign-in no longer.
   case signedOut = "signed_out"
   /// The relay joins only devices of the computer's account.
@@ -579,6 +650,15 @@ public actor AccountPairing {
     public init(_ failure: AccountPairingFailure) { self.failure = failure }
   }
 
+  /// A pending computer is not in the app's list of connected hosts yet.
+  struct JoinedRelay: Sendable {
+    let url: URL
+    let check: @Sendable (URL) throws -> Void
+    let transport: any Transport
+    var withdrawn = false
+    var permitted: Bool { !withdrawn && !transport.relayWithdrawn && (try? check(url)) != nil }
+  }
+
   private let host: AccountHost
   private let group: PairGroup?
   private let device: PairingDevice
@@ -587,6 +667,8 @@ public actor AccountPairing {
   private let store: KnownHostStore?
   private let mainRelay: String
   private let connect: Connect
+  private let recheckOwnRelay: (@Sendable (URL) throws -> Void)?
+  private var joinedRelay: JoinedRelay?
   private let continuation: AsyncStream<Step>.Continuation
   private let stream: AsyncStream<Step>
   private var task: Task<Void, Never>?
@@ -608,6 +690,16 @@ public actor AccountPairing {
     deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore?,
     mainRelay: String = Relay.main, connect: @escaping Connect
   ) {
+    self.init(
+      host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store,
+      mainRelay: mainRelay, recheckOwnRelay: nil, connect: connect)
+  }
+
+  private init(
+    host: AccountHost, group: PairGroup?, device: PairingDevice, client: ClientInfo,
+    deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore?,
+    mainRelay: String, recheckOwnRelay: (@Sendable (URL) throws -> Void)?, connect: @escaping Connect
+  ) {
     self.host = host
     self.group = group
     self.device = device
@@ -615,6 +707,7 @@ public actor AccountPairing {
     self.deviceKey = deviceKey
     self.store = store
     self.mainRelay = mainRelay
+    self.recheckOwnRelay = recheckOwnRelay
     self.connect = connect
     (stream, continuation) = AsyncStream.makeStream()
   }
@@ -631,7 +724,7 @@ public actor AccountPairing {
     let id = host.relayId
     self.init(
       host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store,
-      mainRelay: access.main
+      mainRelay: access.main, recheckOwnRelay: access.recheckOwnRelay
     ) {
       let (result, _, hadToken) = try await access.dial(
         id: id, timeout: timeout, stagger: access.stagger, plan: { (endpoints, .auto) })
@@ -642,6 +735,9 @@ public actor AccountPairing {
       case .unauthorized: throw Unreached(.signedOut)
       case .refused: throw Unreached(.unreachable)
       case .unreachable:
+        if !endpoints.isEmpty, endpoints.allSatisfy({ !$0.sendsToken && access.companyBlocks($0.origin) }) {
+          throw Unreached(.companyBlocked)
+        }
         let signedIn = access.account.map { $0() != nil } ?? (client.account != nil)
         let needsSignIn = !signedIn && !hadToken && access.allowed() && endpoints.contains(where: \.sendsToken)
         throw Unreached(needsSignIn ? .signedOut : .unreachable)
@@ -685,10 +781,13 @@ public actor AccountPairing {
       if let review {
         try await review.sendConfirmation(for: host.publicKey, send)
       } else {
+        guard joinedRelay?.permitted != false else { return fail(.unreachable) }
         try send()
       }
       guard !done else { return }
-      guard lastClosing == nil else { return fail(.void) }
+      // The reader may already be resolving a rejection on the main actor. Let it
+      // settle the review and report the computer's reason before ending the flow.
+      guard lastClosing == nil else { return }
       matched = true
       continuation.yield(.compare(code: code, matched: true))
       if let (welcome, origin) = pendingWelcome {
@@ -721,6 +820,14 @@ public actor AccountPairing {
     let (transport, origin) = opened
     guard !done else { return transport.close() }
     self.transport = transport
+    if let recheckOwnRelay, host.relayEndpoints.contains(where: { !$0.sendsToken && $0.origin == origin }) {
+      guard let url = URL(string: origin) else { return fail(.unreachable) }
+      let relay = JoinedRelay(url: url, check: recheckOwnRelay, transport: transport)
+      joinedRelay = relay
+      guard await review?.track(relay, for: host.publicKey) != false, !done, relay.permitted else {
+        return fail(.unreachable)
+      }
+    }
     do {
       var handshake = try NoiseHandshake(
         pattern: .ik, role: .initiator(remoteStaticKey: host.publicKey), staticKey: try deviceKey(),
@@ -734,6 +841,7 @@ public actor AccountPairing {
         return fail(.hostOffline)
       }
       _ = try handshake.readMessage(reply)
+      guard joinedRelay?.permitted != false else { return fail(.unreachable) }
       let hash = try handshake.handshakeHash
       var channel = NoiseChannel(ciphers: try handshake.split())
       let nonce = Discovery.nonce()
@@ -749,6 +857,7 @@ public actor AccountPairing {
         guard let nonce = Discovery.hostNonce(value) else { return fail(.void) }
         hostNonce = nonce
       }
+      guard joinedRelay?.permitted != false else { return fail(.unreachable) }
       for frame in try channel.seal(.json(Discovery.revealMessage(nonce))) { try transport.send(frame) }
       let transcript = DiscoveryTranscript(handshakeHash: hash, hostNonce: hostNonce!, deviceNonce: nonce)
       let code = transcript.code
@@ -801,6 +910,7 @@ public actor AccountPairing {
   private func added(_ welcome: Welcome, via origin: String) {
     guard !done else { return }
     guard matched, lastClosing == nil else { return fail(.void) }
+    guard joinedRelay?.permitted != false else { return fail(.unreachable) }
     let fallbackRelay: HostRelay
     if let own = host.relayEndpoints.first(where: { !$0.sendsToken && $0.origin == origin })
       ?? (host.isOwnRelayOnly ? host.relayEndpoints.first : nil)
@@ -844,7 +954,11 @@ public actor AccountPairing {
     done = true
     task?.cancel()
     transport?.close()
-    continuation.yield(.failed(failure))
+    if let relay = joinedRelay, RemoteChannel.RelayAccess.companyBlocks(relay.url, check: relay.check) {
+      continuation.yield(.failed(.companyBlocked))
+    } else {
+      continuation.yield(.failed(failure))
+    }
     continuation.finish()
   }
 

@@ -154,6 +154,7 @@ extension AppModel {
       return count > 0 ? yuyuText("Company server · \(count) teams") : yuyuText("Company server · Not signed in")
     }
     if let trouble = companyTrouble { return trouble.status(lastSeen: server.lastVerifiedAt) }
+    if teams.listNeedsUpdate { return yuyuText("company.status.update") }
     if count > 0 { return yuyuText("Company server · \(count) teams") }
     if !companyWatch.answered || !teams.isSettled { return yuyuText("Connecting…") }
     return yuyuText("Company server · No teams yet")
@@ -206,7 +207,7 @@ extension AppModel {
   }
 
   /// Whether the company manages this device, and so its updates.
-  var companyManagesDevice: Bool { teamInstancesEnabled && instanceStore.managedConfig != nil }
+  var companyManagesDevice: Bool { companyServersEnabled && instanceStore.managedConfig != nil }
 
   /// Whether the user may go back to their own computers.
   var canUseOwnComputers: Bool {
@@ -260,7 +261,7 @@ extension AppModel {
 
   /// Whether the server in use can be asked now.
   var watchesCompanyServer: Bool {
-    isInFront && teamInstancesEnabled && !isSample && phase == .main && activeInstance.isPrivate
+    isInFront && companyServersEnabled && !isSample && phase == .main && activeInstance.isPrivate
       && activeInstance.instanceId != nil
   }
 
@@ -269,10 +270,11 @@ extension AppModel {
     let server = activeInstance
     if offline { return .offline }
     do {
+      let request = beginCompanyRead(server.origin)
       let answer = try await probe(server)
       // Another server took its place meanwhile, or another check.
       guard !Task.isCancelled, activeInstance.id == server.id else { return nil }
-      return take(answer, from: server)
+      return take(answer, from: server, request: request)
     } catch {
       return CompanyTrouble(error)
     }
@@ -286,7 +288,10 @@ extension AppModel {
   }
 
   /// Keeps what a saved company server said of itself, or keeps this device from it. Returns what is wrong.
-  func take(_ answer: InstanceProbeResult, from server: ServerInstance) -> CompanyTrouble? {
+  func take(
+    _ answer: InstanceProbeResult, from server: ServerInstance, request: CompanyDiscoveryOrder.Request
+  ) -> CompanyTrouble? {
+    guard companyReads.isCurrent(request) else { return nil }
     switch answer {
     case .needsTrust(let certificate, let previous, _):
       return distrust(server, .certificateChanged(previous: previous, presented: certificate))
@@ -299,9 +304,12 @@ extension AppModel {
         managedLockedSHA256: instanceStore.managedConfig?.lockedCertificateSHA256)
       let same = kept?.sha256Fingerprint == server.pinnedCertificate?.sha256Fingerprint
       do {
-        let saved = try instanceStore.upsertCompany(
-          discovery: discovery, origin: server.origin, pinnedCertificate: same ? server.pinnedCertificate : kept)
-        companyServerRead(saved)
+        if let saved = try companyReads.accept(request, save: {
+          try instanceStore.upsertCompany(
+            discovery: discovery, origin: server.origin, pinnedCertificate: same ? server.pinnedCertificate : kept)
+        }) {
+          companyServerRead(saved)
+        }
         return nil
       } catch InstanceStoreError.instanceIdChanged {
         return distrust(server, .replaced)

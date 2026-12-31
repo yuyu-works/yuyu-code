@@ -29,6 +29,8 @@ extension NotificationsModel {
     ) {
       return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     }
+    guard let finish = RequestStore.beginAnswer(host(signedAs: notice.host), sessionId, requestId) else { return }
+    defer { finish() }
     let revalidateWidget = allow && notice.tag.hasPrefix("widget:")
     let sessionFolder = host(signedAs: notice.host)?.summary(sessionId)?.projectPath
     let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .permission(allow: allow)) }
@@ -126,6 +128,8 @@ extension NotificationsModel {
       return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     }
     guard let choiceIndex = Int(optionId), choiceIndex >= 0 else { return }
+    guard let finish = RequestStore.beginAnswer(host(signedAs: notice.host), sessionId, requestId) else { return }
+    defer { finish() }
 
     let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .choice) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Answer a quick option")
@@ -193,6 +197,12 @@ extension NotificationsModel {
     let target = Result {
       try BackgroundResponder.Answer(notice.host, in: self, action: .text) { owner = $0 }
     }
+    guard let finish = RequestStore.beginAnswer(host(signedAs: notice.host), sessionId, requestId) else {
+      return await couldNotAnswer(
+        notice, because: String(localized: "Check the conversation before you send it again.", table: "Yuyu"),
+        typed: typed, owner: owner)
+    }
+    defer { finish() }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a question")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -504,8 +514,7 @@ extension NotificationsModel {
     else { return }
     switch destination {
     case .agent(let hostId, let agentId):
-      app.popToRoot()
-      app.open(.manage(hostId, .agent(agentId)))
+      app.openExternalUsage(hostId: hostId, scopeToSender: true, agent: agentId)
     case .usage(let hostId):
       app.openExternalUsage(hostId: hostId, scopeToSender: true)
     case nil: break
@@ -517,6 +526,9 @@ extension NotificationsModel {
     if notice.kind == .subscriptionExpiry { return await openSubscription(notice) }
     let app = await attachedApp()
     guard let host = host(signedAs: notice.host) else { return }
+    if let taskId = notice.taskId {
+      return app.openExternalTask(hostId: host.id, taskId: taskId, regular: app.usesSplitSelection)
+    }
     switch notice.kind {
     case .deviceRequest:
       // Its sheet shows by itself while it still waits.
@@ -527,6 +539,22 @@ extension NotificationsModel {
     case .planLimit:
       app.openExternalUsage(hostId: host.id)
       return
+    case .turnEnded:
+      if let inboxItemId = notice.inboxItemId, !inboxItemId.isEmpty {
+        if app.agentInbox.item(hostId: host.id, itemId: inboxItemId) == nil {
+          let owner = app.account.pairingAccount
+          let store = app.knownHosts
+          await app.agentInbox.refresh(hosts: [host])
+          guard app.knownHosts === store, app.account.pairingAccount === owner, owner.isCurrent,
+            self.host(signedAs: notice.host) === host
+          else { return }
+        }
+        let scoped = app.agentInbox.item(hostId: host.id, itemId: inboxItemId)
+        if let item = notice.inboxSummary(scoped, on: host.id) {
+          app.openExternalInboxItem(hostId: host.id, itemId: item.id, sessionId: item.sessionId)
+          return
+        }
+      }
     default: break
     }
     guard let sessionId = notice.sessionId else {

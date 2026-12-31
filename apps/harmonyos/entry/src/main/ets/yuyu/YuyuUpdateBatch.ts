@@ -8,7 +8,7 @@ import type {
 // One host in a batch. Only the response to our own call can supply the request ID.
 export interface UpdateBatchItem {
   hostId: string;
-  action: 'download' | 'restart';
+  action: 'download' | 'downloadOnly' | 'restart';
   version: string;
   strategy: FleetUpdateStrategy;
   device: string;
@@ -16,9 +16,8 @@ export interface UpdateBatchItem {
   requestId?: string;
 }
 
-// A normal download may restart an idle computer without asking the phone first.
 export function supportedFleetStrategy(strategy: FleetUpdateStrategy): boolean {
-  return strategy === 'whenIdle' || strategy === 'now';
+  return strategy === 'whenIdle' || strategy === 'now' || strategy === 'downloadOnly';
 }
 
 // The computer dismisses a ready or available version before an installation notice.
@@ -36,11 +35,20 @@ export function sameUpdateBatch(shown: UpdateBatchItem[], latest: UpdateBatchIte
   });
 }
 
-export function canStartUpdate(status: HostUpdateStatus | undefined, action: 'download' | 'restart'): boolean {
+export function canStartUpdate(
+  status: HostUpdateStatus | undefined,
+  action: 'download' | 'downloadOnly' | 'restart',
+  supportsDownloadOnly: boolean = false,
+): boolean {
   if (!status || status.mode === 'link') return false;
   const phase = effectiveUpdatePhase(status);
   if (phase !== 'ready' && phase !== 'available' && phase !== 'failed' && phase !== 'cancelled') return false;
   if (action === 'restart') return status.stateKind === 'ready';
+  if (action === 'downloadOnly') {
+    if (!supportsDownloadOnly || status.readOnly) return false;
+    return status.stateKind === 'error' ||
+      (status.stateKind === 'available' && (status.availableMode ?? 'install') === 'install');
+  }
   return status.stateKind === 'error' || (status.stateKind === 'available' && (status.availableMode ?? 'install') === 'install');
 }
 
@@ -62,6 +70,7 @@ export function continuesUpdate(item: UpdateBatchItem, status: HostUpdateStatus)
     (status.initiator && !initiatorIsThisDevice(status.initiator, item.device)) ||
     updateTargetVersion(status) !== item.version) return false;
   const phase = effectiveUpdatePhase(status);
+  if (item.strategy === 'downloadOnly' && phase === 'ready') return false;
   return phase === 'accepted' || phase === 'downloading' || phase === 'moving' || phase === 'ready' ||
     phase === 'awaiting_confirmation';
 }
@@ -81,4 +90,9 @@ export function updateProcessingText(language: string): string {
 /** Shown when a computer has not come back after the time an update usually takes. */
 export function updateCheckComputerText(language: string): string {
   return language === 'zh-CN' ? '更新可能还没装好，去电脑上看看。' : 'The update may still be installing. Check the computer.';
+}
+
+/** Shown on a computer row when fleet download-only is selected for a host that cannot stage downloads. */
+export function downloadOnlyUnsupportedText(language: string): string {
+  return language === 'zh-CN' ? '不支持仅下载' : "Doesn't support download only";
 }

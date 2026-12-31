@@ -163,6 +163,8 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.instances.signInFailureText
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.client.renameDevice
+import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.model.FleetOverallPhase
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.LoadLevel
@@ -207,7 +209,7 @@ internal fun HostPageTopBar(
     titlePlatform: String? = null,
     subtitlePlatform: String? = null,
     subtitleOnClick: (() -> Unit)? = null,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -224,7 +226,7 @@ internal fun HostPageTopBar(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
+            if (onBack != null) Box(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
@@ -355,6 +357,7 @@ internal fun HostNavRow(
     titleColor: Color = Palette.colors.ink,
     enabled: Boolean = true,
     showChevron: Boolean = true,
+    leading: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -367,7 +370,9 @@ internal fun HostNavRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (icon != null) {
+        if (leading != null) {
+            leading()
+        } else if (icon != null) {
             Box(
                 modifier = Modifier
                     .size(30.dp)
@@ -661,7 +666,7 @@ private fun vibrateConfirm(context: Context) {
 @Composable
 fun HostsListScreen(
     app: AppModel,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onNavigate: (AppRoute) -> Unit,
 ) {
     val langVersion = LocalLanguageVersion.current
@@ -693,8 +698,9 @@ fun HostsListScreen(
     var activeAccountPair by remember { mutableStateOf<AccountHost?>(null) }
     var activeGroupPair by remember { mutableStateOf<List<AccountHost>?>(null) }
     var accountPairError by remember { mutableStateOf<String?>(null) }
-    var ownRelayResult by remember { mutableStateOf<OwnRelayHosts?>(null) }
-    var ownRelayLoading by remember { mutableStateOf(false) }
+    val ownRelayScope = ownRelayDiscoveryKey(ui.activeInstance, currentAccountId, ui.instancePolicy)
+    var ownRelayResult by remember(ownRelayScope) { mutableStateOf<OwnRelayHosts?>(null) }
+    var ownRelayLoading by remember(ownRelayScope) { mutableStateOf(false) }
     var ownRelayPairError by remember { mutableStateOf<String?>(null) }
     var showOwnRelaySetupSheet by remember { mutableStateOf(false) }
     var editingOwnRelaySummary by remember { mutableStateOf<OwnRelayDiscoverySummary?>(null) }
@@ -758,7 +764,7 @@ fun HostsListScreen(
         loadAccountComputers()
     }
 
-    LaunchedEffect(ui.ownRelayDiscoveries, knownHosts.size) {
+    LaunchedEffect(ui.ownRelayDiscoveries, knownHosts.size, ownRelayScope) {
         loadOwnRelayHosts()
     }
 
@@ -796,6 +802,13 @@ fun HostsListScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (onBack == null) {
+                        HostTopBarIconButton(
+                            icon = YuyuIcon.Usage,
+                            contentDescription = YuyuStrings.t("Usage"),
+                            onClick = { onNavigate(AppRoute.Usage()) },
+                        )
+                    }
                     if (onlineHosts.isNotEmpty()) {
                         if (fleetState.checkingAll) {
                             Box(
@@ -1430,6 +1443,26 @@ internal fun filterUndiscoveredAccountComputers(
     true
 }
 
+/** Discard pending reads and their UI state together when the applicable company policy changes. */
+internal data class OwnRelayDiscoveryKey(
+    val server: String,
+    val account: String? = null,
+    val allowed: Set<String>? = null,
+    val listed: Boolean = false,
+    val locked: Boolean = false,
+)
+
+internal fun ownRelayDiscoveryKey(
+    server: ServerInstance,
+    account: String?,
+    policy: EffectiveInstancePolicy,
+): OwnRelayDiscoveryKey {
+    if (!server.isSelfHosted) return OwnRelayDiscoveryKey(server.key)
+    return OwnRelayDiscoveryKey(
+        server.key, account, policy.allowedRelayOrigins, policy.hasServerRelayList, policy.isLockedDown,
+    )
+}
+
 /**
  * 过滤自建中继发现的在线主机列表，排除当前设备已配对的电脑（按公钥派生 ID 或 relayId 匹配）。
  */
@@ -1765,8 +1798,9 @@ fun AddComputerScreen(
     var loadingDiscovery by remember { mutableStateOf(false) }
 
     // 自建中继免账号发现状态（无论是否登录官方账号均可使用）
-    var ownRelayResult by remember { mutableStateOf<OwnRelayHosts?>(null) }
-    var loadingOwnRelay by remember { mutableStateOf(false) }
+    val ownRelayScope = ownRelayDiscoveryKey(ui.activeInstance, currentAccountId, ui.instancePolicy)
+    var ownRelayResult by remember(ownRelayScope) { mutableStateOf<OwnRelayHosts?>(null) }
+    var loadingOwnRelay by remember(ownRelayScope) { mutableStateOf(false) }
     var ownRelayPairError by remember { mutableStateOf<String?>(null) }
     var showOwnRelaySetupSheet by remember { mutableStateOf(false) }
     var editingOwnRelaySummary by remember { mutableStateOf<OwnRelayDiscoverySummary?>(null) }
@@ -1839,7 +1873,7 @@ fun AddComputerScreen(
         if (isSignedIn) loadAccountComputers()
     }
 
-    LaunchedEffect(ui.ownRelayDiscoveries, knownHosts.size) {
+    LaunchedEffect(ui.ownRelayDiscoveries, knownHosts.size, ownRelayScope) {
         loadOwnRelayHosts()
     }
 
@@ -2666,12 +2700,15 @@ internal fun AccountPairingModalContent(
         if (!app.externalPairing.isCurrent(consent)) return@LaunchedEffect
         val deviceName = ui.chosenDeviceName ?: (Build.MODEL ?: "Android")
         val pairing = if (ownRelay != null) {
+            val access = app.buildRelayAccess()
             AccountPairing.viaOwnRelay(
                 host = target,
                 device = PairingDevice(name = deviceName, model = Build.MODEL ?: "Android"),
                 client = app.clientInfo,
                 deviceKey = { app.deviceKeyStore.key() },
-                open = app.buildRelayAccess().open,
+                allowsOwnRelay = access.allowsOwnRelay,
+                companyRelay = access.companyOwner() != null,
+                open = access.open,
             )
         } else {
             AccountPairing.viaRelay(
@@ -2684,7 +2721,7 @@ internal fun AccountPairingModalContent(
             )
         }
         session = pairing
-        consent.cancellations += pairing::cancel
+        consent.track(pairing)
         pairing.steps().collect { next ->
             if (!app.externalPairing.isCurrent(consent)) return@collect
             step = next
@@ -2923,6 +2960,7 @@ internal fun describeAccountPairFailure(
     AccountPairingFailure.REJECTED -> YuyuStrings.tf("%@ declined this device.", name)
     AccountPairingFailure.VOID -> YuyuStrings.tf("The request ended before %@ added this device.", name)
     AccountPairingFailure.STORAGE -> pairingNotStoredWords()
+    AccountPairingFailure.COMPANY_RELAY_DENIED -> YuyuStrings.t("Your company hasn't allowed this relay.")
     AccountPairingFailure.SIGNED_OUT -> YuyuStrings.tf("Sign in to your Kettu account to pair with %@.", name)
     AccountPairingFailure.BUSY, AccountPairingFailure.COOLING_DOWN ->
         YuyuStrings.tf("%@ is answering another request. Try again in a moment.", name)
@@ -2969,6 +3007,7 @@ internal fun describeOwnRelayHostsProblem(result: OwnRelayHosts?): String? = whe
     OwnRelayHosts.Unsupported -> YuyuStrings.t(
         "This kettu-relay version doesn't support computer discovery. Update kettu-relay and try again.",
     )
+    OwnRelayHosts.CompanyRelayDenied -> YuyuStrings.t("Your company hasn't allowed this relay.")
     OwnRelayHosts.Unreachable -> YuyuStrings.t(
         "Couldn't reach your own relay. Check the address, certificate pin, and network.",
     )
@@ -3058,6 +3097,7 @@ internal fun describePairingError(error: Throwable?): String = when (error) {
     is PairingException.Dropped -> YuyuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> YuyuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))
     is PairingException.NotAllowed -> YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")
+    is PairingException.CompanyRelayDenied -> YuyuStrings.t("Your company hasn't allowed this relay.")
     is IllegalArgumentException -> YuyuStrings.t("Not a valid Kettu pairing code")
     else -> YuyuStrings.t("Pairing failed")
 }
@@ -4071,13 +4111,16 @@ internal fun GroupAccountPairingModalContent(
                 GroupPairingMemberState(
                     host = target,
                     pairing = if (target.ownRelay != null) {
+                        val access = app.buildRelayAccess()
                         AccountPairing.viaOwnRelay(
                             host = target,
                             device = PairingDevice(name = deviceName, model = Build.MODEL ?: "Android"),
                             client = app.clientInfo,
                             deviceKey = { app.deviceKeyStore.key() },
                             group = group,
-                            open = app.buildRelayAccess().open,
+                            allowsOwnRelay = access.allowsOwnRelay,
+                            companyRelay = access.companyOwner() != null,
+                            open = access.open,
                         )
                     } else {
                         AccountPairing.viaRelay(
@@ -4099,7 +4142,7 @@ internal fun GroupAccountPairingModalContent(
         if (!app.externalPairing.isCurrent(consent)) return@LaunchedEffect
         val initial = members
         initial.forEach { member ->
-            consent.cancellations += member.pairing::cancel
+            consent.track(member.pairing)
             launch {
                 if (!app.externalPairing.isCurrent(consent)) return@launch
                 member.pairing.steps().collect { received ->

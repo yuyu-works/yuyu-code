@@ -207,6 +207,7 @@ export interface SessionRenewalOptions {
   random?: () => number
   /** The server as saved now, or null while this app may not contact it. */
   instance: (instanceId: string) => SavedInstanceRecord | null
+  refreshPolicy: (instanceId: string) => Promise<void> | undefined
   fetch: (instance: SavedInstanceRecord, timeoutMs: number) => InstanceFetch
   /** Gives a refresh token back to its server, which ends the sign-in there. */
   revoke: (instance: SavedInstanceRecord, refreshToken: string) => Promise<void>
@@ -401,7 +402,13 @@ export class SessionRenewal {
       held.unanswered = null
     }
     for (let busy = 0; ;) {
-      const instance = this.options.instance(held.instanceId)
+      let instance = this.options.instance(held.instanceId)
+      if (!instance) {
+        // Reuse the ordinary slow retry while the server's last policy is out of date.
+        await this.options.refreshPolicy(held.instanceId)
+        if (held.over || this.stopped) return
+        instance = this.options.instance(held.instanceId)
+      }
       if (!instance) {
         this.schedule(held, SLOWEST_MS)
         return

@@ -10,6 +10,7 @@ import {
   normalizePendingConfigWait,
   parsePendingConfig,
   showingConfigOptions,
+  showingPendingModel,
 } from '../main/ets/index.ts';
 
 function modeOption(value = 'default', pending = undefined) {
@@ -120,4 +121,89 @@ test('modeMenuPickAction dismisses pending choice without sending and picks sele
   assert.equal(modeMenuPickAction(option, 'dangerously-skip-permissions'), 'dismiss_pending');
   assert.equal(modeMenuPickAction(option, 'default'), 'pick');
   assert.equal(modeMenuPickAction(option, 'auto'), 'pick');
+});
+
+test('showingPendingModel swaps only non-boolean model pending value and preserves reference when unchanged', () => {
+  const modelChoices = [
+    { value: 'claude-sonnet-4-6', name: 'Sonnet 4.6' },
+    { value: 'claude-opus-4-6', name: 'Opus 4.6' },
+  ];
+  const effort = {
+    id: 'thought_level',
+    category: 'thought_level',
+    name: 'Reasoning',
+    type: 'select',
+    value: 'high',
+    choices: [
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
+    ],
+  };
+  const pendingMode = modeOption('default', { value: 'auto', wait: 'turn' });
+
+  // No pending model -> returns the exact same array reference.
+  const noPending = [
+    { id: 'model', category: 'model', name: 'Model', type: 'select', value: 'claude-sonnet-4-6', choices: modelChoices },
+    effort,
+    pendingMode,
+  ];
+  assert.equal(showingPendingModel(noPending), noPending);
+
+  // Model select with pending -> swaps value to pending.value, keeps pending, leaves other options untouched.
+  const withPending = [
+    {
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      type: 'select',
+      value: 'claude-sonnet-4-6',
+      choices: modelChoices,
+      pending: { value: 'claude-opus-4-6', wait: 'turn' },
+    },
+    effort,
+    pendingMode,
+  ];
+  const shown = showingPendingModel(withPending);
+  assert.notEqual(shown, withPending);
+  assert.equal(shown[0].value, 'claude-opus-4-6');
+  assert.deepEqual(shown[0].pending, { value: 'claude-opus-4-6', wait: 'turn' });
+  assert.equal(shown[1], effort);
+  assert.equal(shown[2], pendingMode);
+  assert.equal(shown[2].value, 'default');
+  // Original option is not mutated.
+  assert.equal(withPending[0].value, 'claude-sonnet-4-6');
+
+  // Pending value outside choices is still surfaced so the UI does not flash back to the running model.
+  const unlisted = [
+    {
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      type: 'select',
+      value: 'claude-sonnet-4-6',
+      choices: modelChoices,
+      pending: { value: 'claude-opus-next', wait: 'turn' },
+    },
+  ];
+  const shownUnlisted = showingPendingModel(unlisted);
+  assert.equal(shownUnlisted[0].value, 'claude-opus-next');
+  assert.deepEqual(shownUnlisted[0].pending, { value: 'claude-opus-next', wait: 'turn' });
+
+  // Boolean option categorized as model is ignored and returns original array reference.
+  const boolModel = [
+    {
+      id: 'model-flag',
+      category: 'model',
+      name: 'Model flag',
+      type: 'boolean',
+      value: true,
+      choices: [],
+      pending: { value: 'false', wait: 'turn' },
+    },
+  ];
+  assert.equal(showingPendingModel(boolModel), boolModel);
+
+  // Pending permission mode alone is ignored and returns original array reference.
+  const modeOnly = [pendingMode];
+  assert.equal(showingPendingModel(modeOnly), modeOnly);
 });

@@ -51,6 +51,7 @@ import {
   type Migration,
 } from '../storage'
 import { fileProblem, parseWorkflow, problemText, workflowHash, toolProblems } from './format'
+import { phoneStepPick } from './phone-pick'
 import { ReplacedCopies } from './replaced'
 
 export const WORKFLOWS_VERSION = 2
@@ -703,9 +704,15 @@ export class WorkflowLibrary {
     this.deps.changed?.()
   }
 
-  setPin(workflowId: string, stepId: string, pick: StepPick | null): Promise<WorkflowEntry> {
+  setPin(
+    workflowId: string,
+    stepId: string,
+    sent: StepPick | null,
+    fromPhone = false,
+  ): Promise<WorkflowEntry> {
     return this.queued(async () => {
       const { entry } = await this.read(workflowId)
+      const pick = fromPhone ? phoneStepPick(sent, entry.pins[stepId]) : sent
       if (!entry.workflow?.steps.some((step) => step.id === stepId && step.by === 'agent')) {
         throw invalidParams(t('workflow.noSuchStep'))
       }

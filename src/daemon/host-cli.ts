@@ -1,7 +1,7 @@
 // `kettu hosts` 出向主机管理 CLI：负责格式化已配对主机与同账号可发现主机列表，
 // 并通过控制套接字驱动配对链接、同账号发现（含 --reverse 双向互加）以及 SSH 添加交互流程。
 
-import { DEVICE_LIMIT_MESSAGE } from '@shared/yuyu/strings'
+import { DEVICE_LIMIT_MESSAGE, RELAY_NOT_ALLOWED } from '@shared/yuyu/strings'
 import { platformName } from '@shared/platform'
 import { addressText } from '@shared/remote/address'
 import type { DiscoveredHosts } from '@shared/remote/discovery'
@@ -26,6 +26,7 @@ const FAILURES: Record<HostPairingFailure, string> = {
   void: 'The pairing code expired or was cancelled.',
   rejected: 'The host owner turned down this computer.',
   unreachable: 'Could not reach the host.',
+  relay_not_allowed: `${RELAY_NOT_ALLOWED.en}.`,
   wrong_account: 'This computer is signed in to another Kettu account than the host.',
   signed_out: 'Sign in with `kettu login` to reach this host through the Kettu relay.',
   update_client: 'Update Kettu on this computer to connect to this host.',

@@ -4,8 +4,10 @@ import { devNull, tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { commitAndPushAutoFix, type PreparedAutoFixWorkspace } from '../autofix/git-ops'
 import { blobSide } from './details'
 import { createExec } from './exec'
+import { commitFiles, discardFiles } from './operations'
 import {
   appendGitConfig,
   clearSafeGitConfigCache,
@@ -13,6 +15,7 @@ import {
   parseGitInvocation,
   withSafeDiffArgs,
 } from './safe-config'
+import { stashPop, stashPush } from './stash'
 import { createRepoCache, readStatus } from './status'
 
 const CLEAN_ENV: NodeJS.ProcessEnv = {
@@ -307,6 +310,209 @@ it.skipIf(process.platform === 'win32').each(['global', 'local'])(
     expect((await run(['ls-remote', 'ssh://example.invalid/test'])).stderr).toContain('global-ssh')
   },
 )
+
+describe('repository filters on explicit writes (#13172)', () => {
+  it('runs repo-local git-crypt-style filters on commit, autofix, restore, checkout, worktree add, and stash', async () => {
+    const dir = await makeTempDir('yuyu-filter-crypt-')
+    const repo = path.join(dir, 'repo')
+    const bare = path.join(dir, 'remote.git')
+    const wt = path.join(dir, 'wt')
+    await mkdir(repo, { recursive: true })
+
+    gitSync(dir, 'init', '-q', '--bare', '-b', 'main', bare)
+    gitSync(repo, 'init', '-q', '-b', 'main')
+    gitSync(repo, 'config', 'user.name', 'Test Author')
+    gitSync(repo, 'config', 'user.email', 'test@example.invalid')
+    gitSync(repo, 'remote', 'add', 'origin', bare)
+
+    const cleanScript = path.join(dir, 'clean.mjs')
+    const smudgeScript = path.join(dir, 'smudge.mjs')
+    await writeFile(
+      cleanScript,
+      [
+        "import { readFileSync } from 'node:fs'",
+        'const data = readFileSync(0)',
+        "process.stdout.write('ENC:' + data.toString('base64') + '\\n')",
+      ].join('\n'),
+    )
+    await writeFile(
+      smudgeScript,
+      [
+        "import { readFileSync } from 'node:fs'",
+        "const raw = readFileSync(0, 'utf8').trim()",
+        "if (raw.startsWith('ENC:')) process.stdout.write(Buffer.from(raw.slice(4), 'base64'))",
+        'else process.stdout.write(raw)',
+      ].join('\n'),
+    )
+
+    const nodeBin = JSON.stringify(process.execPath.replaceAll('\\', '/'))
+    const cleanCmd = `${nodeBin} ${JSON.stringify(cleanScript.replaceAll('\\', '/'))}`
+    const smudgeCmd = `${nodeBin} ${JSON.stringify(smudgeScript.replaceAll('\\', '/'))}`
+    gitSync(repo, 'config', 'filter.git-crypt.clean', cleanCmd)
+    gitSync(repo, 'config', 'filter.git-crypt.smudge', smudgeCmd)
+    gitSync(repo, 'config', 'filter.git-crypt.required', 'true')
+
+    await writeFile(path.join(repo, '.gitattributes'), '*.env filter=git-crypt\n')
+    await writeFile(path.join(repo, 'secret.env'), 'TOKEN=initial-secret\n')
+    gitSync(repo, 'add', '.gitattributes', 'secret.env')
+    gitSync(repo, 'commit', '-q', '-m', 'init')
+    gitSync(repo, 'push', '-q', '-u', 'origin', 'main')
+
+    const expectedInitialBlob = `ENC:${Buffer.from('TOKEN=initial-secret\n').toString('base64')}\n`
+    expect(gitSync(repo, 'cat-file', '-p', 'HEAD:secret.env')).toBe(expectedInitialBlob)
+
+    await writeFile(path.join(repo, 'secret.env'), 'TOKEN=updated-secret-123\n')
+
+    const runner = createExec(() => CLEAN_ENV)
+    cleanups.push(() => runner.killAll())
+
+    // 1. Explicit commit via commitFiles runs filter.git-crypt.clean (never commits plaintext).
+    await commitFiles(runner.exec, repo, 'update secret', [
+      { path: 'secret.env', status: 'modified', oldPath: null, insertions: 1, deletions: 1 },
+    ])
+    const committedBlob = gitSync(repo, 'cat-file', '-p', 'HEAD:secret.env')
+    expect(committedBlob).not.toContain('TOKEN=updated-secret-123')
+    expect(committedBlob).toBe(
+      `ENC:${Buffer.from('TOKEN=updated-secret-123\n').toString('base64')}\n`,
+    )
+
+    // 2. Untracked protected file committed via commitFiles runs clean during git add + commit.
+    await writeFile(path.join(repo, 'added.env'), 'API_KEY=brand-new-secret\n')
+    await commitFiles(runner.exec, repo, 'add secret', [
+      { path: 'added.env', status: 'untracked', oldPath: null, insertions: 1, deletions: 0 },
+    ])
+    const addedBlob = gitSync(repo, 'cat-file', '-p', 'HEAD:added.env')
+    expect(addedBlob).not.toContain('API_KEY=brand-new-secret')
+    expect(addedBlob).toBe(`ENC:${Buffer.from('API_KEY=brand-new-secret\n').toString('base64')}\n`)
+
+    // 3. `git checkout` and `discardFiles` (`git restore`) run smudge and restore decrypted plaintext.
+    await writeFile(path.join(repo, 'secret.env'), 'TOKEN=overwrite-me\n')
+    const checkoutRes = await runner.exec('git', ['checkout', '--', 'secret.env'], {
+      cwd: repo,
+      timeoutMs: 10_000,
+    })
+    expect(checkoutRes.code).toBe(0)
+    expect(await readFile(path.join(repo, 'secret.env'), 'utf8')).toBe('TOKEN=updated-secret-123\n')
+
+    await writeFile(path.join(repo, 'secret.env'), 'TOKEN=discard-me\n')
+    await discardFiles(runner.exec, repo, [
+      { path: 'secret.env', status: 'modified', oldPath: null, insertions: 1, deletions: 1 },
+    ])
+    expect(await readFile(path.join(repo, 'secret.env'), 'utf8')).toBe('TOKEN=updated-secret-123\n')
+
+    // 4. `git worktree add` runs smudge so the new worktree receives decrypted plaintext.
+    const wtRes = await runner.exec('git', ['worktree', 'add', '-q', '-b', 'wt-branch', wt], {
+      cwd: repo,
+      timeoutMs: 10_000,
+    })
+    expect(wtRes.code).toBe(0)
+    expect(await readFile(path.join(wt, 'secret.env'), 'utf8')).toBe('TOKEN=updated-secret-123\n')
+
+    // 5. `stashPush` and `stashPop` preserve clean/smudge filters.
+    await writeFile(path.join(repo, 'secret.env'), 'TOKEN=stashed-secret\n')
+    await stashPush(runner.exec, repo, { message: 'save secret' })
+    expect(await readFile(path.join(repo, 'secret.env'), 'utf8')).toBe('TOKEN=updated-secret-123\n')
+    await stashPop(runner.exec, repo, 'stash@{0}')
+    expect(await readFile(path.join(repo, 'secret.env'), 'utf8')).toBe('TOKEN=stashed-secret\n')
+
+    // 6. AutoFix commitAndPushAutoFix runs clean filter and pushes encrypted blob to remote.
+    gitSync(repo, 'checkout', '-q', '-b', 'fix/pr-branch')
+    const baseSha = gitSync(repo, 'rev-parse', 'HEAD').trim()
+    await writeFile(path.join(repo, 'secret.env'), 'TOKEN=autofix-secret\n')
+    const workspace: PreparedAutoFixWorkspace = {
+      workPath: repo,
+      projectPath: repo,
+      isolated: false,
+      worktreeRecord: null,
+      headBranch: 'fix/pr-branch',
+      baseBranch: 'main',
+      baseSha,
+    }
+    const pushed = await commitAndPushAutoFix({ exec: runner.exec, workspace, prNumber: 99 })
+    expect(pushed.pushed).toBe(true)
+    const remoteBlob = gitSync(bare, 'cat-file', '-p', 'refs/heads/fix/pr-branch:secret.env')
+    expect(remoteBlob).not.toContain('TOKEN=autofix-secret')
+    expect(remoteBlob).toBe(`ENC:${Buffer.from('TOKEN=autofix-secret\n').toString('base64')}\n`)
+  })
+
+  it('refuses commit when a required repo-local clean filter fails instead of silently committing plaintext', async () => {
+    const dir = await makeTempDir('yuyu-filter-required-')
+    const repo = path.join(dir, 'repo')
+    await mkdir(repo, { recursive: true })
+
+    gitSync(repo, 'init', '-q', '-b', 'main')
+    gitSync(repo, 'config', 'user.name', 'Test Author')
+    gitSync(repo, 'config', 'user.email', 'test@example.invalid')
+    await writeFile(path.join(repo, '.gitattributes'), '*.env filter=git-crypt\n')
+    await writeFile(path.join(repo, 'secret.env'), 'TOKEN=initial\n')
+    gitSync(repo, 'add', '.gitattributes', 'secret.env')
+    gitSync(repo, 'commit', '-q', '-m', 'init')
+
+    const failBin = `${JSON.stringify(process.execPath.replaceAll('\\', '/'))} -e "process.exit(1)"`
+    gitSync(repo, 'config', 'filter.git-crypt.clean', failBin)
+    gitSync(repo, 'config', 'filter.git-crypt.required', 'true')
+
+    const headBefore = gitSync(repo, 'rev-parse', 'HEAD')
+    await writeFile(path.join(repo, 'secret.env'), 'TOKEN=must-not-leak\n')
+
+    const runner = createExec(() => CLEAN_ENV)
+    cleanups.push(() => runner.killAll())
+
+    await expect(
+      commitFiles(runner.exec, repo, 'should fail', [
+        { path: 'secret.env', status: 'modified', oldPath: null, insertions: 1, deletions: 1 },
+      ]),
+    ).rejects.toThrow()
+    expect(gitSync(repo, 'rev-parse', 'HEAD')).toBe(headBefore)
+    expect(gitSync(repo, 'cat-file', '-p', 'HEAD:secret.env')).toBe('TOKEN=initial\n')
+  })
+
+  it('preserves repo-local git-lfs-style filter on commit so pointer is stored instead of raw payload', async () => {
+    const dir = await makeTempDir('yuyu-filter-lfs-')
+    const repo = path.join(dir, 'repo')
+    await mkdir(repo, { recursive: true })
+
+    gitSync(repo, 'init', '-q', '-b', 'main')
+    gitSync(repo, 'config', 'user.name', 'Test Author')
+    gitSync(repo, 'config', 'user.email', 'test@example.invalid')
+
+    const lfsClean = path.join(dir, 'lfs-clean.mjs')
+    await writeFile(
+      lfsClean,
+      [
+        "import { createHash } from 'node:crypto'",
+        "import { readFileSync } from 'node:fs'",
+        'const buf = readFileSync(0)',
+        "const sha = createHash('sha256').update(buf).digest('hex')",
+        'process.stdout.write(`version https://git-lfs.github.com/spec/v1\\noid sha256:${sha}\\nsize ${buf.length}\\n`)',
+      ].join('\n'),
+    )
+    gitSync(
+      repo,
+      'config',
+      'filter.lfs.clean',
+      `${JSON.stringify(process.execPath.replaceAll('\\', '/'))} ${JSON.stringify(lfsClean.replaceAll('\\', '/'))}`,
+    )
+    gitSync(repo, 'config', 'filter.lfs.required', 'true')
+    await writeFile(path.join(repo, '.gitattributes'), '*.bin filter=lfs\n')
+    gitSync(repo, 'add', '.gitattributes')
+    gitSync(repo, 'commit', '-q', '-m', 'init')
+
+    const payload = Buffer.alloc(200_000, 0x41)
+    await writeFile(path.join(repo, 'asset.bin'), payload)
+
+    const runner = createExec(() => CLEAN_ENV)
+    cleanups.push(() => runner.killAll())
+
+    await commitFiles(runner.exec, repo, 'add lfs asset', [
+      { path: 'asset.bin', status: 'untracked', oldPath: null, insertions: null, deletions: null },
+    ])
+    const stored = gitSync(repo, 'cat-file', '-p', 'HEAD:asset.bin')
+    expect(stored).toContain('version https://git-lfs.github.com/spec/v1')
+    expect(stored).toMatch(/^oid sha256:[a-f0-9]{64}$/m)
+    expect(stored).toContain('size 200000')
+  })
+})
 
 describe('Git workbench configuration', () => {
   function repository(cwd: string) {

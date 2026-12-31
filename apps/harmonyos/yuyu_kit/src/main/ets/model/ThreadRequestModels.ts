@@ -706,7 +706,7 @@ export interface WorkflowSuggestionItem {
   approves: boolean;
   task: string;
   title?: string;
-  pace: string;
+  pace?: string;
   paceReason?: string;
   agentId: string;
   tools: WorkflowSuggestionTool[];

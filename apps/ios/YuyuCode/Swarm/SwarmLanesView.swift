@@ -88,9 +88,11 @@ struct SwarmLanesView: View {
         .frame(height: 0.5)
       lanesBody
       if !overlapping.isEmpty {
-        SwarmThreadApprovalRows(approvals: overlapping) { openedTaskId = $0.id }
-          .padding(.horizontal, 14)
-          .padding(.bottom, 12)
+        SwarmThreadApprovalRows(approvals: overlapping) { approval in
+          openedTaskId = waiting.first { $0.approval?.id == approval.id }?.id
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
       }
     }
     .background(SwarmPalette.lanesCard, in: shape)
@@ -459,7 +461,7 @@ struct SwarmLanesView: View {
     .accessibilityLabel(blockAccessibilityLabel(task, agent: agent, endTs: endTs))
     .popover(isPresented: isOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
       if task.status == .waiting {
-        approvalPopover(task)
+        approvalPopover(task, agent: agent)
           .presentationCompactAdaptation(.popover)
       } else {
         detailsTooltip(task, agent: agent, endTs: endTs)
@@ -489,8 +491,19 @@ struct SwarmLanesView: View {
     .accessibilityHidden(true)
   }
 
-  private func approvalPopover(_ task: SwarmLaneTask) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
+  private func approvalPopover(_ task: SwarmLaneTask, agent: SwarmLaneAgent) -> some View {
+    let rawMemberName = task.approval?.memberName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let shownMember = rawMemberName.isEmpty ? agent.name : rawMemberName
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        SwarmMemberMark(name: shownMember, colorKey: agent.colorKey, size: 16)
+        Text(verbatim: shownMember)
+          .font(Typography.scaled(12, .medium, relativeTo: .caption))
+          .foregroundStyle(Palette.ink2)
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+
       // The words scroll on their own, so that the answers under them stay on the screen.
       ScrollView {
         VStack(alignment: .leading, spacing: 6) {

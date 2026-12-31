@@ -1,6 +1,9 @@
 // Usage in the host: writes Kettu's record, schedules the log scans while Usage on this
 // computer is on, picks the source each agent counts from, and answers the page.
 
+import { constants, type Dir } from 'node:fs'
+import { access, open, opendir, type FileHandle } from 'node:fs/promises'
+import path from 'node:path'
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import {
@@ -12,7 +15,6 @@ import {
 } from '@shared/thread'
 import {
   addCost,
-  addTokenParts,
   currencyParts,
   partsTotal,
   projectPlugin,
@@ -27,6 +29,7 @@ import {
   type ProjectUsage,
   type UsageTotal,
 } from '@shared/usage'
+import { isInside, pathKey } from '../paths'
 import type { LogFn } from '../storage'
 import type { BilledTurns } from '../threads/model'
 import {
@@ -44,7 +47,7 @@ import type {
   UsageDbStatus,
 } from './db'
 import { deduplicateReaderLocations, type RealpathFn } from './locations'
-import { PRICES, type LogReader, type UsageRow } from './model'
+import { addUsageParts, PRICES, type LogReader, type UsageRow } from './model'
 import type { OwnTurn, ScanResult } from './protocol'
 import { storedCosts } from './record'
 import type { UsageStore } from './store'
@@ -73,7 +76,77 @@ const TIMINGS: UsageTimings = {
 /** Harnesses that write the same log format and may share a folder. */
 const LOG_FORMAT_PEERS: Partial<Record<HarnessId, HarnessId>> = { pi: 'omp', omp: 'pi' }
 
+/** Harnesses whose custom log paths may point directly at a SQLite database file. */
+const FILE_LOG_HARNESSES = new Set<HarnessId>([
+  'opencode',
+  'kilo',
+  'deveco',
+  'zcode',
+  'goose',
+  'minimax',
+  'hermes',
+  'devin',
+])
+
 const unusable = (status: UsageDbStatus) => status === 'unavailable' || status === 'newer'
+
+function resolveCustomLogPath(
+  agentId: AgentId,
+  raw: string,
+  home: string,
+  platform: Platform,
+): string {
+  const trimmed = raw.trim()
+  const p = platform === 'win32' ? path.win32 : path.posix
+  // Matches Qwen's extra-path resolution; all other readers resolve directly against `home`.
+  if (harnessOf(agentId) === 'qwen') {
+    if (trimmed === '~') return home
+    if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+      return p.join(home, trimmed.slice(2))
+    }
+  }
+  return p.resolve(home, trimmed)
+}
+
+function allowsCustomLogFile(agentId: AgentId, resolved: string): boolean {
+  const harness = harnessOf(agentId)
+  if (!FILE_LOG_HARNESSES.has(harness)) return false
+  if (harness === 'devin') return resolved.endsWith('.db')
+  return resolved.endsWith('.db') || resolved.endsWith('.sqlite')
+}
+
+function isMissingPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+async function isReadableLogFile(file: string, allowMissing = false): Promise<boolean> {
+  let handle: FileHandle | null = null
+  try {
+    handle = await open(file, 'r')
+    if (!(await handle.stat()).isFile()) return false
+    await handle.read(Buffer.allocUnsafe(1), 0, 1, 0)
+    return true
+  } catch (error) {
+    return allowMissing && isMissingPathError(error)
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+async function isReadableLogDirectory(dir: string, allowMissing = false): Promise<boolean> {
+  let handle: Dir | null = null
+  try {
+    handle = await opendir(dir)
+    await handle.read()
+    await access(dir, constants.R_OK | constants.X_OK)
+    return true
+  } catch (error) {
+    return allowMissing && isMissingPathError(error)
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
 
 export interface UsageManagerDeps {
   store: UsageStore | null
@@ -277,6 +350,12 @@ export class UsageManager {
     this.stop()
     this.closed = true
     await this.deps.store?.close()
+  }
+
+  /** Releases SQLite page cache if the usage worker is currently running (never wakes an idle one). */
+  async shrinkMemory(): Promise<void> {
+    if (this.stopped || this.closed) return
+    await this.deps.store?.shrinkMemory()
   }
 
   stop(): void {
@@ -773,9 +852,11 @@ export class UsageManager {
             if (result.error === null) this.pendingFullScan.delete(result.agentId)
           }
         }
+        await this.loadStats()
+        if (!this.fromComputer || this.stopped) return null
         this.applyResults(outcome.results)
         this.syncWatchers()
-        await this.refreshStats()
+        this.publish()
         return null
       })
       .catch((error: unknown) => {
@@ -866,10 +947,7 @@ export class UsageManager {
         this.pendingFullScan.add(id)
       } else if (!wasShared && isShared) {
         const owner = result.sharedWith.get(id)
-        if (
-          owner &&
-          (prevKeys !== undefined || this.stats.some((s) => s.agentId === id && s.source === 'log'))
-        ) {
+        if (owner && (prevKeys !== undefined || this.hasLogRows(id))) {
           this.pendingFullScan.add(owner)
         }
       } else if (!isShared && prevKeys !== undefined && !sameStringList(prevKeys, nextKeys)) {
@@ -900,7 +978,10 @@ export class UsageManager {
       ) {
         continue
       }
-      this.logs.set(result.agentId, { found: result.found, syncedAt: at, error: result.error })
+      // Unreachable folders may be an offline or unmounted disk; never flip existing
+      // imported history to not-found or fall back to Kettu's own record.
+      const found = result.found === false && this.hasLogRows(result.agentId) ? null : result.found
+      this.logs.set(result.agentId, { found, syncedAt: at, error: result.error })
     }
   }
 
@@ -961,40 +1042,133 @@ export class UsageManager {
     return peers
   }
 
+  private async ensureReady(): Promise<boolean> {
+    const { store } = this.deps
+    if (!store || this.stopped || this.unavailable) return false
+    const status = await store.ready
+    if (unusable(status)) this.unavailable = true
+    return !this.stopped && !this.unavailable
+  }
+
+  private async customLogPathsReadable(
+    agentId: AgentId,
+    env: Record<string, string | undefined>,
+  ): Promise<boolean> {
+    const reader = this.readerById.get(agentId)
+    const excludePaths = this.excludePathsFor(agentId)
+    for (;;) {
+      const customPaths = this.customLogPaths[agentId]
+      if (!customPaths || customPaths.length === 0) return true
+      const checkedStrict = new Set<string>()
+      const checkedExpanded = new Set<string>()
+      for (const raw of customPaths) {
+        if (!this.canReimport(agentId)) return false
+        const target = resolveCustomLogPath(agentId, raw, this.deps.home, this.deps.platform)
+        const targetKey = pathKey(target, this.deps.platform)
+        if (!checkedStrict.has(targetKey)) {
+          const ok = allowsCustomLogFile(agentId, target)
+            ? await isReadableLogFile(target)
+            : await isReadableLogDirectory(target)
+          if (!ok) return false
+          checkedStrict.add(targetKey)
+          checkedExpanded.add(targetKey)
+        }
+        if (reader?.locations) {
+          // Exclude the configured path from the baseline so a folder that is also auto-discovered
+          // (such as ~/.codex-work) still keeps its own expanded candidates for probing.
+          const excludeWithTarget = [...(excludePaths ?? []), target]
+          const baseLocations = new Set(
+            reader.locations(env, this.deps.home, this.deps.platform, undefined, excludeWithTarget),
+          )
+          const expanded = reader
+            .locations(env, this.deps.home, this.deps.platform, [raw], excludeWithTarget)
+            .filter((loc) => !baseLocations.has(loc) || isInside(loc, target, this.deps.platform))
+          for (const loc of expanded) {
+            if (!this.canReimport(agentId)) return false
+            const locKey = pathKey(loc, this.deps.platform)
+            if (checkedExpanded.has(locKey)) continue
+            const childOk = allowsCustomLogFile(agentId, loc)
+              ? await isReadableLogFile(loc, true)
+              : await isReadableLogDirectory(loc, true)
+            if (!childOk) return false
+            checkedExpanded.add(locKey)
+          }
+        }
+      }
+      if (this.customLogPaths[agentId] === customPaths) return true
+    }
+  }
+
+  private async fullRescan(agentId: AgentId): Promise<void> {
+    if (!this.canReimport(agentId)) return
+    this.pendingFullScan.add(agentId)
+    const error = await this.scan([agentId])
+    if (error) throw error
+  }
+
   /** Forgets an agent's imported history and reads its logs again. */
   async reimport(agentId: AgentId): Promise<void> {
     const { store } = this.deps
     if (!store || !this.canReimport(agentId)) return
+    if (!(await this.ensureReady()) || !this.canReimport(agentId)) return
     while (this.scanning) {
       await this.scanning
       if (!this.canReimport(agentId)) return
     }
-    const codexPeers = harnessOf(agentId) === 'codex' ? await this.codexPeers(agentId) : []
+    if (!this.canReimport(agentId)) return
     const reader = this.readerById.get(agentId)
+    const needsEnv = Boolean(this.customLogPaths[agentId]?.length || reader?.readableDirectories)
+    const env = needsEnv ? await this.deps.env(agentId) : {}
+    if (!this.canReimport(agentId)) return
+    const customReadable = await this.customLogPathsReadable(agentId, env)
+    if (!this.canReimport(agentId)) return
+    if (!customReadable) {
+      await this.fullRescan(agentId)
+      return
+    }
+    const codexPeers = harnessOf(agentId) === 'codex' ? await this.codexPeers(agentId) : []
+    if (!this.canReimport(agentId)) return
     const directories = await reader?.readableDirectories?.({
-      env: await this.deps.env(agentId),
+      env,
       home: this.deps.home,
       platform: this.deps.platform,
       extraPaths: this.customLogPaths[agentId],
     })
     if (!this.canReimport(agentId)) return
-    const accounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])].filter(
-      (id) => !directories || directories.has(id),
+    const allAccounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])]
+    const accounts = allAccounts.filter(
+      (id) => !directories || (directories.get(id)?.length ?? 0) > 0,
     )
-    if (accounts.length === 0) return
-    const removed = await store.removeLogs(agentId, { accounts, codexPeers, directories })
-    if (removed === false || this.stopped || !this.logs.has(agentId)) return
-    this.logs.set(agentId, { found: null, syncedAt: null, error: null })
-    await this.refreshStats()
-    this.deps.changed()
+    if (accounts.length === 0) {
+      await this.fullRescan(agentId)
+      return
+    }
+    const outcome = await store.removeLogs(agentId, {
+      accounts,
+      codexPeers,
+      directories,
+      home: this.deps.home,
+      platform: this.deps.platform,
+    })
+    if (outcome.cancelled || this.stopped || !this.logs.has(agentId)) return
+    if (outcome.cleared > 0) {
+      this.logs.set(agentId, { found: null, syncedAt: null, error: null })
+      await this.refreshStats()
+      this.deps.changed()
+    }
     if (!this.canReimport(agentId)) return
+    if (outcome.kept > 0 || accounts.length < allAccounts.length) {
+      this.pendingFullScan.add(agentId)
+    }
     const error = await this.scan([agentId])
     if (error) throw error
   }
 
   async clearRecord(): Promise<void> {
+    if (!(await this.ensureReady())) return
+    await this.deps.store!.clearRecord()
     this.agySubagents.clear()
-    await this.deps.store?.clearRecord()
+    if (this.stopped) return
     await this.refreshStats()
     this.deps.changed()
   }
@@ -1015,7 +1189,7 @@ export class UsageManager {
     this.publish()
   }
 
-  private async refreshStats(): Promise<void> {
+  private async loadStats(): Promise<void> {
     const { store } = this.deps
     if (!store) return
     try {
@@ -1023,6 +1197,10 @@ export class UsageManager {
     } catch {
       // The database is not open; the status says so.
     }
+  }
+
+  private async refreshStats(): Promise<void> {
+    await this.loadStats()
     this.publish()
   }
 
@@ -1068,15 +1246,19 @@ export class UsageManager {
     return this.hasLogRows(agentId)
   }
 
+  /** What the logs of an agent gave, those of every account its reader covers included. */
   private logStats(agentId: AgentId): SourceStats[] {
     const accounts = this.accountsByReader.get(agentId)
     return this.stats.filter(
-      (s) => s.source === 'log' && (s.agentId === agentId || accounts?.includes(s.agentId)),
+      (s) =>
+        s.source === 'log' &&
+        s.rows > 0 &&
+        (s.agentId === agentId || accounts?.includes(s.agentId)),
     )
   }
 
   private hasLogRows(agentId: AgentId): boolean {
-    return this.logStats(agentId).some((s) => s.rows > 0)
+    return this.logStats(agentId).length > 0
   }
 
   async summary(
@@ -1212,6 +1394,8 @@ export class UsageManager {
       byAgent[row.agentId] = (byAgent[row.agentId] ?? 0) + tokens
       sum.total += tokens
       sum.requests += row.requests
+      const unknown = (sum.unknownRequests ?? 0) + (row.unknownRequests ?? 0)
+      if (unknown > 0) sum.unknownRequests = unknown
       sum.turns += row.turns
       sum.unpricedTokens += row.unpricedTokens
       sum.cacheSaved += row.cacheSaved
@@ -1274,8 +1458,8 @@ function mergeProjects(rows: ProjectUsage[]): ProjectUsage[] {
   for (const row of rows) {
     const key = `${row.agentId}\0${row.project ?? ''}`
     const known = merged.get(key)
-    if (known) addTokenParts(known, row)
-    else merged.set(key, { ...row })
+    if (known) addUsageParts(known, row)
+    else merged.set(key, row)
   }
   return [...merged.values()]
 }

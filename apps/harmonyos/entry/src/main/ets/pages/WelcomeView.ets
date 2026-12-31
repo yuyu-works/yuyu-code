@@ -6,6 +6,7 @@
 // - Uses native 3x3 TurnDots (zero circular spinners), Kettu blue switches (#3C85E9 / #4D8DFF),
 //   and Liquid Glass floating corner buttons.
 
+import { scannedTeamInvite } from '../state/TeamState';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -58,6 +59,7 @@ import { BackArrow } from '../components/BackStep';
 import { YuyuWelcomePage } from '../yuyu/parity/YuyuWelcomePage';
 import { welcomeWay } from '../yuyu/parity/YuyuWelcomeSteps';
 import type { WelcomeStageStep, WelcomeWay } from '../yuyu/parity/YuyuWelcomeSteps';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface AgentTileSpec {
   media: Resource;
@@ -259,9 +261,9 @@ export struct WelcomeView {
     const padX = Math.max(20, Math.min(48, Math.round((w - 360) * 0.35 + 24)));
     switch (index) {
       case 0:
-        return { x: padX, y: Math.round(h * 0.25) };
+        return { x: padX, y: Math.round(h * 0.16) };
       case 1:
-        return { x: w - padX - TILE_SIZE, y: Math.round(h * 0.32) };
+        return { x: w - padX - TILE_SIZE, y: Math.round(h * 0.14) };
       case 2:
         return { x: Math.max(14, padX - 8), y: Math.round(h * 0.56 - TILE_SIZE / 2) };
       case 3:
@@ -291,6 +293,9 @@ export struct WelcomeView {
     this.scanBannerError = '';
     const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
     if (!current()) return;
+    if (outcome.status === 'invalid_payload' && scannedTeamInvite(outcome.rawValue)) {
+      return;
+    }
     if (outcome.status === 'ok') {
       this.pairingInput = outcome.rawValue;
       this.submitPairing(outcome.rawValue);
@@ -527,6 +532,8 @@ export struct WelcomeView {
     })
     .border({ width: 0.5, color: this.glassBorder() })
     .shadow({ radius: 10, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
+    .responseRegion(minTouchRegion(38))
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .bindMenu(this.LanguageMenu);
   }
 
@@ -568,6 +575,8 @@ export struct WelcomeView {
     })
     .border({ width: 0.5, color: this.glassBorder() })
     .shadow({ radius: 10, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
+    .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .accessibilityText(this.st().onbBack)
     .onClick((): void => {
       this.goBack();
@@ -638,12 +647,12 @@ export struct WelcomeView {
         stageHeight: this.welcomeStageHeight(),
       }) {
         if (!this.isCompactHeight()) {
-          this.AgentTile(this.tiles[0], this.tilePosition(0, this.welcomeStageHeight()));
-          this.AgentTile(this.tiles[1], this.tilePosition(1, this.welcomeStageHeight()));
-          this.AgentTile(this.tiles[2], this.tilePosition(2, this.welcomeStageHeight()));
-          this.AgentTile(this.tiles[3], this.tilePosition(3, this.welcomeStageHeight()));
-          this.AgentTile(this.tiles[4], this.tilePosition(4, this.welcomeStageHeight()));
-          this.AgentTile(this.tiles[5], this.tilePosition(5, this.welcomeStageHeight()));
+          this.AgentTile(0);
+          this.AgentTile(1);
+          this.AgentTile(2);
+          this.AgentTile(3);
+          this.AgentTile(4);
+          this.AgentTile(5);
         }
 
         Image($r('app.media.onboarding_fox'))
@@ -657,7 +666,8 @@ export struct WelcomeView {
 
         Text(this.strings.onbGreeting)
           .constraintSize({ maxWidth: this.greetingMaxWidth() })
-          .fontSize(this.ts(YuyuType.buttonSmall.size))
+          .fontSize(YuyuType.buttonSmall.size)
+          .maxFontScale(1)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
@@ -679,9 +689,9 @@ export struct WelcomeView {
   }
 
   @Builder
-  private AgentTile(tile: AgentTileSpec, position: Position) {
+  private AgentTile(index: number) {
     Stack() {
-      Image(this.isDark ? tile.mediaDark : tile.media)
+      Image(this.isDark ? this.tiles[index].mediaDark : this.tiles[index].media)
         .width(24)
         .height(24)
         .objectFit(ImageFit.Contain);
@@ -692,8 +702,8 @@ export struct WelcomeView {
     .borderRadius(14)
     .border({ width: 0.5, color: this.palette.line })
     .shadow({ radius: 16, color: '#331E325A', offsetY: 4 })
-    .rotate({ angle: tile.angle })
-    .position(position);
+    .rotate({ angle: this.tiles[index].angle })
+    .position(this.tilePosition(index, this.welcomeStageHeight()));
   }
 
   @Builder

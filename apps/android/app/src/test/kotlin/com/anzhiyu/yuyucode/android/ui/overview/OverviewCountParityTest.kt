@@ -6,8 +6,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -143,7 +141,7 @@ class OverviewCountParityTest {
     )
 
     // ------------------------------------------------------------------------
-    // 1. Artifact-only deliverable parity between badge count and OverviewScreen
+    // Home readiness and Inbox counts
     // ------------------------------------------------------------------------
 
     @Test
@@ -172,7 +170,7 @@ class OverviewCountParityTest {
     }
 
     @Test
-    fun `old session with cached artifact counts as Ready in both badge and Overview bucket`() {
+    fun `Home counts an old session with cached artifacts as ready`() {
         val host = testHost("Workstation", 1)
         val recentSessions = (1..9).map { idx ->
             sessionSummary(
@@ -192,147 +190,32 @@ class OverviewCountParityTest {
         val pairs = listOf(host to st)
 
         // Before SessionOutputs is loaded, only the 9 recent sessions are Ready.
-        assertEquals(9, computeOverviewReadyCount(pairs, outputsByHost = emptyMap(), nowMs = BASE_NOW_MS))
+        assertEquals(9, computeOverviewReadyCountForNodes(buildOverviewNodes(pairs), outputsByHost = emptyMap(), nowMs = BASE_NOW_MS))
 
         val outputs = SessionOutputs(
             artifacts = listOf(SessionOutputs.Artifact(id = "art-1", title = "Architecture report")),
         )
         val outputsByHost = mapOf(host.id to mapOf(oldArtifactSession.id to outputs))
 
-        val badgeReady = computeOverviewReadyCount(pairs, outputsByHost = outputsByHost, nowMs = BASE_NOW_MS)
+        val homeReady = computeOverviewReadyCountForNodes(buildOverviewNodes(pairs), outputsByHost = outputsByHost, nowMs = BASE_NOW_MS)
         val overviewReady = buildOverviewNodes(pairs).count { node ->
             classifyOverviewBucket(node, sessionOutputsForNode(node, outputsByHost), BASE_NOW_MS) == OverviewBucket.Ready
         }
-        assertEquals(10, badgeReady)
-        assertEquals(overviewReady, badgeReady)
+        assertEquals(10, homeReady)
+        assertEquals(overviewReady, homeReady)
 
-        val badge = computeOverviewBadgeState(waitingRequestCount = 0, readyItemCount = badgeReady)
-        assertEquals(OverviewBadgeState(count = 10, tone = OverviewBadgeTone.Ready), badge)
         host.stop()
     }
 
     @Test
-    fun `non-END_TURN session with artifact is selected as prefetch candidate and promoted when loaded`() = runBlocking {
-        val rpcCalls = AtomicInteger(0)
-        val channel = FixtureChannel().handle("sessions.outputs") { params ->
-            rpcCalls.incrementAndGet()
-            val sid = params["sessionId"].toString().trim('"')
-            buildJsonObject {
-                put(
-                    "artifacts",
-                    buildJsonArray {
-                        if (sid == "s-artifact") {
-                            add(
-                                buildJsonObject {
-                                    put("id", "art-42")
-                                    put("title", "Design doc")
-                                },
-                            )
-                        }
-                    },
-                )
-                put("references", buildJsonArray {})
-            }
-        }
-        val host = testHost("Studio", 2, channel)
-        val recent = sessionSummary(
-            id = "s-recent",
-            updatedAt = (BASE_NOW_MS - 60_000L).toDouble(),
-            endedReason = LastTurn.Reason.END_TURN,
-        )
-        val artifactOnly = sessionSummary(
-            id = "s-artifact",
-            updatedAt = (BASE_NOW_MS - 120_000L).toDouble(),
-            endedReason = null,
-        )
-        val failedOld = sessionSummary(
-            id = "s-failed",
-            updatedAt = (BASE_NOW_MS - 180_000L).toDouble(),
-            status = SessionStatus.FAILED,
-            endedReason = LastTurn.Reason.FAILED,
-        )
-        val withPr = sessionSummary(
-            id = "s-pr",
-            updatedAt = (BASE_NOW_MS - OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS - 60_000L).toDouble(),
-            endedReason = null,
-            pr = PullRequestRef(number = 310, state = "open", url = "https://github.com/KettuAI/android/pull/310"),
-        )
-        val donePlan = sessionSummary(
-            id = "s-plan",
-            updatedAt = (BASE_NOW_MS - OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS - 120_000L).toDouble(),
-            endedReason = null,
-            plan = PlanProgress(done = 3, total = 3),
-        )
-        val doneTask = taskSummary("t-done", TaskStatus.DONE, (BASE_NOW_MS - 10_000L).toDouble())
-
-        val st = hostState(
-            host,
-            sessions = listOf(recent, artifactOnly, failedOld, withPr, donePlan),
-            tasks = listOf(doneTask),
-        )
-        val nodes = buildOverviewNodes(listOf(host to st))
-
-        // Only s-artifact needs outputs inspection to determine Ready vs Stopped.
-        val candidates = selectOverviewReadyOutputsCandidates(nodes, nowMs = BASE_NOW_MS)
-        assertEquals(listOf("s-artifact"), candidates.mapNotNull { it.session?.id })
-
-        // Prefetch via HostModel shared reactive cache.
-        for (node in candidates) {
-            val s = node.session!!
-            host.fetchSessionOutputsIfNeeded(s.id, s.updatedAt)
-        }
-        assertEquals(1, rpcCalls.get())
-
-        // Calling again with the same updatedAt hits the cache without extra RPCs.
-        host.fetchSessionOutputsIfNeeded(artifactOnly.id, artifactOnly.updatedAt)
-        assertEquals(1, rpcCalls.get())
-
-        val outputsByHost = mapOf(host.id to host.sessionOutputs.value)
-        // Ready: doneTask + s-recent + s-pr + s-plan + s-artifact = 5 (s-failed stays Stopped)
-        assertEquals(5, computeOverviewReadyCountForNodes(nodes, outputsByHost, BASE_NOW_MS))
-        host.stop()
+    fun `the dock caps both waiting and unread labels at 99 plus`() {
+        assertEquals("99", computeOverviewBadgeState(99, 104).label)
+        assertEquals("99+", computeOverviewBadgeState(100, 0).label)
+        assertEquals("99+", computeOverviewBadgeState(0, 100).label)
     }
 
     @Test
-    fun `prefetch candidate selection ignores offline hosts and caps at OverviewScreen top-24 window`() {
-        val onlineHost = testHost("Online", 3)
-        val offlineHost = testHost("Offline", 4)
-        val oldBase = BASE_NOW_MS - OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS - 10_000L
-
-        val onlineOldSessions = (1..30).map { i ->
-            sessionSummary(
-                id = "on-$i",
-                updatedAt = (oldBase - i * 1_000L).toDouble(),
-                endedReason = LastTurn.Reason.END_TURN,
-            )
-        }
-        val offlineOldSession = sessionSummary(
-            id = "off-1",
-            updatedAt = (oldBase + 5_000L).toDouble(),
-            endedReason = LastTurn.Reason.END_TURN,
-        )
-
-        val nodes = buildOverviewNodes(
-            listOf(
-                onlineHost to hostState(onlineHost, sessions = onlineOldSessions, linkVisual = HostLinkVisual.Online),
-                offlineHost to hostState(offlineHost, sessions = listOf(offlineOldSession), linkVisual = HostLinkVisual.Offline),
-            ),
-        )
-        val candidates = selectOverviewReadyOutputsCandidates(nodes, nowMs = BASE_NOW_MS)
-        assertEquals(OVERVIEW_OUTPUTS_PREFETCH_LIMIT, candidates.size)
-        assertTrue(candidates.none { it.host.id == offlineHost.id })
-        assertEquals("on-1", candidates.first().session?.id)
-        assertEquals("on-24", candidates.last().session?.id)
-        onlineHost.stop()
-        offlineHost.stop()
-    }
-
-    // ------------------------------------------------------------------------
-    // 2. Host filter scoping consistency for Waiting and Ready counts
-    // ------------------------------------------------------------------------
-
-    @Test
-    fun `hostFilter scopes both waiting entries and ready count identically to OverviewScreen`() {
+    fun `the host filter scopes both waiting entries and Home readiness`() {
         val hostA = testHost("MacBook", 5)
         val hostB = testHost("Desktop", 6)
 
@@ -359,23 +242,23 @@ class OverviewCountParityTest {
             OverviewBadgeState(count = 1, tone = OverviewBadgeTone.Waiting),
             computeOverviewBadgeState(
                 waitingRequestCount = allScopedWaiting.size,
-                readyItemCount = computeOverviewReadyCount(listOf(hostA to stateA, hostB to stateB), nowMs = BASE_NOW_MS),
+                unreadThreadCount = 2,
             ),
         )
 
-        // Filtered to hostA: 0 waiting entries, 2 Ready items -> Ready(2)
+        // Home readiness and Inbox unread counts are independent.
         val (aScoped, aFilter) = resolveScopedHosts(allHosts, hostFilter = hostA.id) { it.id }
         assertEquals(hostA.id, aFilter)
         assertEquals(listOf(hostA), aScoped)
         val aScopedWaiting = scopeWaitingEntries(allWaiting, aFilter)
         assertEquals(0, aScopedWaiting.size)
-        val aReady = computeOverviewReadyCount(listOf(hostA to stateA), nowMs = BASE_NOW_MS)
+        val aReady = computeOverviewReadyCountForNodes(buildOverviewNodes(listOf(hostA to stateA)), nowMs = BASE_NOW_MS)
         assertEquals(2, aReady)
+        assertFalse(computeOverviewBadgeState(aScopedWaiting.size, unreadThreadCount = 0).visible)
         assertEquals(
-            OverviewBadgeState(count = 2, tone = OverviewBadgeTone.Ready),
-            computeOverviewBadgeState(waitingRequestCount = aScopedWaiting.size, readyItemCount = aReady),
+            OverviewBadgeState(count = 3, tone = OverviewBadgeTone.Unread),
+            computeOverviewBadgeState(aScopedWaiting.size, unreadThreadCount = 3),
         )
-
         // Stale hostFilter (removed host): both scopedHosts and scopedWaitingEntries fall back to all hosts.
         val (fallbackScoped, fallbackFilter) = resolveScopedHosts(allHosts, hostFilter = "removed-host") { it.id }
         assertNull(fallbackFilter)
@@ -415,8 +298,6 @@ class OverviewCountParityTest {
         // 1ms past 24h: plainSession drops to Stopped, artifactSession stays Ready, no further expiry.
         assertEquals(1, computeOverviewReadyCountForNodes(nodes, outputsByHost, nowMs = after24h))
         assertNull(nextOverviewReadyExpiryMs(nodes, outputsByHost, nowMs = after24h))
-        assertTrue(needsOutputsForReadyClassification(nodes.first { it.session?.id == "plain" }, nowMs = after24h))
-        assertFalse(needsOutputsForReadyClassification(nodes.first { it.session?.id == "plain" }, nowMs = atExact24h))
         host.stop()
     }
 

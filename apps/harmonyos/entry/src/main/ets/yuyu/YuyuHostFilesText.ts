@@ -38,6 +38,7 @@ export interface HostFilesCopy {
   hostTruncated: string;
   hostUpload: string;
   hostUploadLimit: string;
+  hostUploadEmpty: string;
   hostReplace: string;
   hostReplaceHint: string;
   hostCancel: string;
@@ -94,6 +95,7 @@ const EN: HostFilesCopy = {
   hostTruncated: 'Only the first {count} items are shown.',
   hostUpload: 'Upload',
   hostUploadLimit: 'Choose a file up to 20 MiB.',
+  hostUploadEmpty: 'Empty files cannot be uploaded.',
   hostReplace: 'Overwrite',
   hostReplaceHint: 'A file with this name already exists. Overwrite it?',
   hostCancel: 'Cancel',
@@ -150,6 +152,7 @@ const ZH: HostFilesCopy = {
   hostTruncated: '只列了前 {count} 项。',
   hostUpload: '上传',
   hostUploadLimit: '请选择不超过 20 MiB 的文件。',
+  hostUploadEmpty: '空文件不能上传。',
   hostReplace: '盖掉',
   hostReplaceHint: '已经有同名文件，要盖掉它吗？',
   hostCancel: '算了',

@@ -237,6 +237,7 @@ export function rendererNotices(root: string): Notice[] {
     font('jetbrains-mono'),
     font('manrope'),
     serif,
+    source('Outfit', 'OFL-1.1', 'src/renderer/src/features/usage/outfit-OFL.txt'),
     source(
       'Harness artwork',
       'Apache-2.0, MIT and third-party brand assets (see index)',
@@ -385,7 +386,8 @@ export function standaloneThirdPartyNotices(
     generateBundle(_, bundle) {
       for (const dir of bundledPackages(bundle)) bundled.add(dir)
     },
-    closeBundle() {
+    // Not once the bundle closes, which a failed build does too: its own error would be lost.
+    writeBundle() {
       writeFileSync(
         path.join(outDir, 'third-party-notices.txt'),
         renderNotices([...standaloneNotices(root, bundled, external), ...extra]),

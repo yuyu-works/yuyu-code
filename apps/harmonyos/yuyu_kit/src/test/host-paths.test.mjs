@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   currentCryptoPrimitives, DEFAULT_HOST_KEEPALIVE_TIMINGS, DIRECT_WAITING_ANSWER_MS, DIRECT_WAITING_QUIET_MS,
   effectiveRtt, encodeBase64Url, EncryptedChannel, FAILURE_BASE_PENALTY_MS, FAILURE_WINDOW_MS, failurePenalty,
-  HostClosedError, HostConnection, HostLink, IDLE_KEEPALIVE_ANSWER_MS, IDLE_KEEPALIVE_QUIET_MS,
+  HostClosedError, HostConnection, HostLink, OwnRelayAccess, IDLE_KEEPALIVE_ANSWER_MS, IDLE_KEEPALIVE_QUIET_MS,
   JITTER_THRESHOLD_MS, JITTER_WEIGHT, jitterPenalty, MAX_FAILURE_DOUBLINGS, MAX_JITTER_PENALTY_MS,
   MIN_MOVE_GAIN, MOVE_RATIO, NO_RELAY_MARGIN, NoiseHandshake, PathTimes, rankPaths, RECENT_DROP_COOLDOWN_MS,
   RELAY_URL, RELAY_WAITING_ANSWER_MS, RELAY_WAITING_EARLY_COMPARE_MS, RELAY_WAITING_QUIET_MS,
@@ -433,6 +433,46 @@ test('moving off an incomplete snapshot rereads it and ignores the old stream', 
   await relay.send({ type: 'stream.end', stream: 2 });
   await new Promise(setImmediate);
   assert.deepEqual(f.received, [{ type: 'response', id: 82, result: { title: 'fresh' } }]);
+});
+
+test('a withdrawn manual choice keeps the allowed standby on return to the foreground', async t => {
+  const first = 'https://first.corp.test';
+  const other = 'https://other.corp.test';
+  const ownRelayAccess = new OwnRelayAccess(origin => origin === other);
+  const f = await clocked(t, { direct: [0], [first]: [10], [other]: [10] }, {
+    direct: true, available: [first, other], relayPreference: 'prefer:own:' + first,
+    relay: { id: 'a'.repeat(26), urls: [], owns: [{ url: first }, { url: other }] },
+    linkOptions: { ownRelayAccess },
+  });
+  await f.until(() => f.link.standby?.isStandby);
+  const { current, standby } = f;
+  assert.equal(standby.path, other);
+  // Count from the established standby, after the initial race against the LAN path.
+  const before = f.dialed(other);
+  f.link.setForeground(false);
+  f.link.setForeground(true);
+  await f.pass(0);
+  assert.equal(standby.closed, false);
+  assert.equal(f.standby, standby);
+  assert.equal(f.current, current);
+  assert.equal(f.dialed(other), before);
+  assert.equal(f.dialed(first), 0);
+});
+
+test('a withdrawn standby cannot take over a healthy direct session', async t => {
+  const url = 'https://company.example';
+  let allowed = true;
+  const ownRelayAccess = new OwnRelayAccess(() => allowed);
+  const f = await fixture(t, { direct: true, available: [url],
+    relay: { id: 'a'.repeat(26), urls: [], own: { url } }, linkOptions: { ownRelayAccess } });
+  await until(() => f.link.standby?.isStandby);
+  const { current, standby } = f;
+  allowed = false;
+  assert.equal(await f.link.move(f.link.connection, f.link.standby, true), false);
+  assert.equal(standby.messages.some(item => item.type === 'standby.promote'), false);
+  assert.ok(standby.closed);
+  assert.equal(f.current, current);
+  assert.equal(current.closed, false);
 });
 
 test('an initially direct session joins a relay standby and resumes on it after loss', async t => {

@@ -1,0 +1,368 @@
+{
+  "places": [
+    {
+      "name": "nothing is set",
+      "picked": null,
+      "project": null,
+      "computer": null,
+      "remembered": null,
+      "place": "local",
+      "keeps": false,
+      "iphone": { "place": "local", "keeps": true }
+    },
+    {
+      "name": "the computer says local",
+      "picked": null,
+      "project": null,
+      "computer": "local",
+      "remembered": null,
+      "place": "local",
+      "keeps": false,
+      "iphone": { "place": "local", "keeps": true }
+    },
+    {
+      "name": "the computer says local and the phone remembers a worktree",
+      "picked": null,
+      "project": null,
+      "computer": "local",
+      "remembered": "worktree",
+      "place": "local",
+      "keeps": false,
+      "iphone": { "place": "worktree", "keeps": true }
+    },
+    {
+      "name": "the computer says worktree",
+      "picked": null,
+      "project": null,
+      "computer": "worktree",
+      "remembered": null,
+      "place": "worktree",
+      "keeps": false
+    },
+    {
+      "name": "the computer says worktree and the phone remembers local",
+      "picked": null,
+      "project": null,
+      "computer": "worktree",
+      "remembered": "local",
+      "place": "worktree",
+      "keeps": false
+    },
+    {
+      "name": "the computer says remember, nothing picked yet",
+      "picked": null,
+      "project": null,
+      "computer": "remember",
+      "remembered": null,
+      "place": "local",
+      "keeps": true
+    },
+    {
+      "name": "the computer says remember, a worktree last time",
+      "picked": null,
+      "project": null,
+      "computer": "remember",
+      "remembered": "worktree",
+      "place": "worktree",
+      "keeps": true
+    },
+    {
+      "name": "the computer says remember, local last time",
+      "picked": null,
+      "project": null,
+      "computer": "remember",
+      "remembered": "local",
+      "place": "local",
+      "keeps": true
+    },
+    {
+      "name": "the project says worktree over a local computer",
+      "picked": null,
+      "project": "worktree",
+      "computer": "local",
+      "remembered": null,
+      "place": "worktree",
+      "keeps": false
+    },
+    {
+      "name": "the project says local over a worktree computer",
+      "picked": null,
+      "project": "local",
+      "computer": "worktree",
+      "remembered": null,
+      "place": "local",
+      "keeps": false
+    },
+    {
+      "name": "the project says local over a remembered worktree",
+      "picked": null,
+      "project": "local",
+      "computer": "remember",
+      "remembered": "worktree",
+      "place": "local",
+      "keeps": false
+    },
+    {
+      "name": "the project says worktree over a remembered local",
+      "picked": null,
+      "project": "worktree",
+      "computer": "remember",
+      "remembered": "local",
+      "place": "worktree",
+      "keeps": false
+    },
+    {
+      "name": "the project follows the computer",
+      "picked": null,
+      "project": "inherit",
+      "computer": "worktree",
+      "remembered": null,
+      "place": "worktree",
+      "keeps": false
+    },
+    {
+      "name": "an unknown project value follows the computer",
+      "picked": null,
+      "project": "later",
+      "computer": "worktree",
+      "remembered": null,
+      "place": "worktree",
+      "keeps": false
+    },
+    {
+      "name": "an unknown computer value is local",
+      "picked": null,
+      "project": null,
+      "computer": "later",
+      "remembered": null,
+      "place": "local",
+      "keeps": false,
+      "iphone": { "place": "local", "keeps": true }
+    },
+    {
+      "name": "local picked over a worktree computer",
+      "picked": "local",
+      "project": null,
+      "computer": "worktree",
+      "remembered": null,
+      "place": "local",
+      "keeps": false
+    },
+    {
+      "name": "local picked over a worktree project",
+      "picked": "local",
+      "project": "worktree",
+      "computer": "local",
+      "remembered": null,
+      "place": "local",
+      "keeps": false
+    },
+    {
+      "name": "a worktree picked over a local computer",
+      "picked": "worktree",
+      "project": null,
+      "computer": "local",
+      "remembered": null,
+      "place": "worktree",
+      "keeps": false,
+      "iphone": { "place": "worktree", "keeps": true }
+    },
+    {
+      "name": "a worktree picked over a local project",
+      "picked": "worktree",
+      "project": "local",
+      "computer": "worktree",
+      "remembered": null,
+      "place": "worktree",
+      "keeps": false
+    },
+    {
+      "name": "local picked over a remembered worktree",
+      "picked": "local",
+      "project": null,
+      "computer": "remember",
+      "remembered": "worktree",
+      "place": "local",
+      "keeps": true
+    }
+  ],
+  "bases": [
+    { "name": "not read yet", "status": null, "base": "HEAD" },
+    {
+      "name": "on a branch",
+      "status": {
+        "projectPath": "/work/app",
+        "repo": { "root": "/work/app", "gitDir": "/work/app/.git" },
+        "head": {
+          "branch": "feature/login",
+          "oid": "5c0f4e6f2a9b1d3c7e8a0b4d6f1e2c3a5b7d9f01",
+          "detached": false
+        },
+        "upstream": null,
+        "base": null,
+        "changes": {
+          "staged": 0,
+          "unstaged": 0,
+          "untracked": 0,
+          "conflicted": 0,
+          "insertions": 0,
+          "deletions": 0
+        },
+        "operation": null,
+        "commits": [],
+        "remote": null,
+        "defaultBranch": "main",
+        "push": null,
+        "lastFetchedAt": null,
+        "updatedAt": 1000,
+        "stale": false
+      },
+      "base": "feature/login"
+    },
+    {
+      "name": "on a commit",
+      "status": {
+        "projectPath": "/work/app",
+        "repo": { "root": "/work/app", "gitDir": "/work/app/.git" },
+        "head": {
+          "branch": null,
+          "oid": "5c0f4e6f2a9b1d3c7e8a0b4d6f1e2c3a5b7d9f01",
+          "detached": true
+        },
+        "upstream": null,
+        "base": null,
+        "changes": {
+          "staged": 0,
+          "unstaged": 0,
+          "untracked": 0,
+          "conflicted": 0,
+          "insertions": 0,
+          "deletions": 0
+        },
+        "operation": null,
+        "commits": [],
+        "remote": null,
+        "defaultBranch": "main",
+        "push": null,
+        "lastFetchedAt": null,
+        "updatedAt": 1000,
+        "stale": false
+      },
+      "base": "5c0f4e6f2a9b1d3c7e8a0b4d6f1e2c3a5b7d9f01"
+    },
+    {
+      "name": "the last good read of a repository",
+      "status": {
+        "projectPath": "/work/app",
+        "repo": { "root": "/work/app", "gitDir": "/work/app/.git" },
+        "head": {
+          "branch": "main",
+          "oid": "5c0f4e6f2a9b1d3c7e8a0b4d6f1e2c3a5b7d9f01",
+          "detached": false
+        },
+        "upstream": null,
+        "base": null,
+        "changes": {
+          "staged": 0,
+          "unstaged": 0,
+          "untracked": 0,
+          "conflicted": 0,
+          "insertions": 0,
+          "deletions": 0
+        },
+        "operation": null,
+        "commits": [],
+        "remote": null,
+        "defaultBranch": "main",
+        "push": null,
+        "lastFetchedAt": null,
+        "updatedAt": 1000,
+        "stale": true,
+        "error": "timed out"
+      },
+      "base": "main"
+    },
+    {
+      "name": "no repository",
+      "status": {
+        "projectPath": "/work/app",
+        "repo": null,
+        "head": { "branch": null, "oid": null, "detached": false },
+        "upstream": null,
+        "base": null,
+        "changes": {
+          "staged": 0,
+          "unstaged": 0,
+          "untracked": 0,
+          "conflicted": 0,
+          "insertions": 0,
+          "deletions": 0
+        },
+        "operation": null,
+        "commits": [],
+        "remote": null,
+        "defaultBranch": null,
+        "push": null,
+        "lastFetchedAt": null,
+        "updatedAt": 1000,
+        "stale": false
+      },
+      "base": null
+    },
+    {
+      "name": "no commit yet",
+      "status": {
+        "projectPath": "/work/app",
+        "repo": { "root": "/work/app", "gitDir": "/work/app/.git" },
+        "head": { "branch": "main", "oid": null, "detached": false },
+        "upstream": null,
+        "base": null,
+        "changes": {
+          "staged": 0,
+          "unstaged": 0,
+          "untracked": 0,
+          "conflicted": 0,
+          "insertions": 0,
+          "deletions": 0
+        },
+        "operation": null,
+        "commits": [],
+        "remote": null,
+        "defaultBranch": null,
+        "push": null,
+        "lastFetchedAt": null,
+        "updatedAt": 1000,
+        "stale": false
+      },
+      "base": null
+    },
+    {
+      "name": "could not be read",
+      "status": {
+        "projectPath": "/work/app",
+        "repo": null,
+        "head": { "branch": null, "oid": null, "detached": false },
+        "upstream": null,
+        "base": null,
+        "changes": {
+          "staged": 0,
+          "unstaged": 0,
+          "untracked": 0,
+          "conflicted": 0,
+          "insertions": 0,
+          "deletions": 0
+        },
+        "operation": null,
+        "commits": [],
+        "remote": null,
+        "defaultBranch": null,
+        "push": null,
+        "lastFetchedAt": null,
+        "updatedAt": 1000,
+        "stale": true,
+        "error": "timed out"
+      },
+      "base": "HEAD"
+    }
+  ]
+}

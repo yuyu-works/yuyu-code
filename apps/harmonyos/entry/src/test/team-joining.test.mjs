@@ -60,6 +60,17 @@ async function comparing(kinds = [], options = {}) {
   return { ...team, checker, digits: (await world.digits(requestId(), checker)).split(' ') };
 }
 
+test('waiting for approval does not promise team tasks in either language', async () => {
+  const { flows, screen } = await joining([]);
+  await screen.shows('wait');
+  assert.match(screen.lines[0], /核准这台手机/);
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+  screen.language = 'en';
+  flows.update();
+  assert.match(screen.lines[0], /approve this phone/);
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+});
+
 test('a phone asks once and shows its code to another phone of the user', async () => {
   const { app, devices: [, phone], flows, pass, requestId, screen, world } = await joining([COMPUTER, PHONE]);
   await screen.shows('code');
@@ -462,6 +473,22 @@ test('a request that ended says how, and what to do about it', async () => {
     '没能确认是谁核准了这台手机',
     '所以没有接受，这次申请的密钥也从这台手机删掉了。重新申请，再核对安全码。要是又碰到，联系公司 IT。', AGAIN, LATER,
   ], ({ requestId, world }) => world.approve(requestId(), world.computer, 4));
+});
+
+test('another phone can only compare digits after a decline, with the reason in both languages', async () => {
+  const { devices: [phone], flows, pass, requestId, screen, tap, world } = await joining([PHONE]);
+  await screen.shows('code');
+  await calm();
+  await world.act(phone, requestId(), 'decline');
+  await pass(LOOK);
+  await screen.shows('over declined');
+  tap(AGAIN);
+  await screen.shows('start');
+  await screen.says('上次被拒绝了，这次核对数字');
+  assert.equal(screen.view.hasCode, false);
+  screen.language = 'en';
+  flows.update();
+  await screen.says('Your last request was declined. Check the digits this time.');
 });
 
 test('the user said no on another device of their own', async () => {

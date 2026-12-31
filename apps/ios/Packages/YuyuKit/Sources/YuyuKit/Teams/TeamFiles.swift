@@ -9,6 +9,8 @@ struct TeamFiles: Sendable {
     case damaged
     /// It opens, and says something in a way this version of the app does not read.
     case unfamiliar
+    /// A cached departure cannot be interpreted, so the state must stay untouched.
+    case unreadableDeparture
   }
 
   let root: URL
@@ -29,7 +31,7 @@ struct TeamFiles: Sendable {
     folder(place.server).appending(path: place.name, directoryHint: .isDirectory)
   }
 
-  private static func isMissing(_ error: any Error) -> Bool {
+  static func isMissing(_ error: any Error) -> Bool {
     let error = error as NSError
     return
       (error.domain == NSCocoaErrorDomain
@@ -84,7 +86,19 @@ struct TeamFiles: Sendable {
     guard let box = try? AES.GCM.SealedBox(combined: sealed),
       let plain = try? AES.GCM.open(box, using: key, authenticating: Data("\(place.name)/\(name)".utf8))
     else { throw Trouble.damaged }
-    do { return try JSONDecoder().decode(Value.self, from: plain) } catch { throw Trouble.unfamiliar }
+    do { return try JSONDecoder().decode(Value.self, from: plain) } catch {
+      if name == "state", Self.mayContainDeparture(plain) { throw Trouble.unreadableDeparture }
+      throw Trouble.unfamiliar
+    }
+  }
+
+  /// An older display cache can be rebuilt only if that cannot lose a pending leave or removal.
+  private static func mayContainDeparture(_ data: Data) -> Bool {
+    guard let state = try? JSONDecoder().decode(JSONValue.self, from: data) else { return true }
+    if state["detail"]?["ending"] != nil { return true }
+    guard let scopes = state["scopes"] else { return false }
+    guard case .object(let byID) = scopes else { return true }
+    return byID.values.contains { $0["departure"] != nil }
   }
 
   func write(_ value: some Encodable, as name: String, of place: TeamPlace, key: SymmetricKey) throws {

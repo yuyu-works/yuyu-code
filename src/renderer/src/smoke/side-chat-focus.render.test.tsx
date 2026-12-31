@@ -22,7 +22,14 @@ import {
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
 import LegacySideChat from '@renderer/features/side-window/legacy-side'
-import { hideSide, loadSides, openSide } from '@renderer/features/side-window/side-actions'
+import {
+  hideSide,
+  keepSide,
+  loadSides,
+  openSide,
+  pickEarlier,
+  pickNoticeSide,
+} from '@renderer/features/side-window/side-actions'
 import { SideChatContext } from '@renderer/features/side-window/side-context'
 import SideWindow from '@renderer/features/side-window/side-window'
 import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
@@ -356,6 +363,21 @@ function exchange(question: string, answer: string): ThreadEntry[] {
     { kind: 'turn_end', id: 'end', stopReason: 'end_turn', durationMs: 1 },
   ]
 }
+
+it('selects a notified side chat only under its own host and parent', () => {
+  const base = useSessionsStore.getState().byId.pinned!
+  const parent = 'kettu-host:studio:pinned'
+  const side = 'kettu-host:studio:review'
+  const sessions = useSessionsStore.getState()
+  sessions.upsert({ ...base, id: parent })
+  sessions.upsert({ ...base, id: 'review', side: { of: 'pinned', access: 'read', readAt: 1 } })
+  sessions.upsert({ ...base, id: side, side: { of: 'other', access: 'read', readAt: 1 } })
+  pickNoticeSide(parent, 'review')
+  expect(sideWindowOf(parent).open).toBe(false)
+  sessions.upsert({ ...base, id: side, side: { of: parent, access: 'read', readAt: 1 } })
+  pickNoticeSide(parent, 'review')
+  expect(sideWindowOf(parent)).toMatchObject({ open: true, shown: side })
+})
 
 it.each([
   { agentId: 'opencode', mainAgent: 'codex', readOnly: true },
@@ -738,6 +760,65 @@ it('reconnects an open legacy draft to one blank side chat without sending', asy
   expect(sideDraft(main).text).toBe('Continue editing')
   expect(readDraft(id)).toBe('')
   expect(methods).not.toContain('sessions.sideAsk')
+})
+
+it('keeps an earlier chat selected when a fresh side chat finishes opening late', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  const opening = Promise.withResolvers<void>()
+  const request = vi.fn(async (method: string) => {
+    if (method !== 'sessions.sideOpen') throw new Error(method)
+    await opening.promise
+    return {
+      ...useSessionsStore.getState().byId[main],
+      id,
+      parentId: main,
+      side: { of: main, access: 'read', readAt: null },
+    }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow(main, { open: true, setup: { way: 'cached', readOnly: true, rereads: null } })
+  openSideChat(main, 'Earlier passage')
+  pickEarlier(main)
+  openSide(main, {
+    fresh: true,
+    passage: { text: 'New passage', entryId: 'a', start: 0, end: 11 },
+  })
+  const view = renderSideWindow()
+  await settle()
+  expect(view.container.querySelector('.ks-side__note')).not.toBeNull()
+  expect(sideInput()).toBeNull()
+  act(() => pickEarlier(main))
+  expect(sideWindowOf(main).openingFresh).toBe(false)
+  await act(async () => opening.resolve())
+  await settle()
+  expect(sideWindowOf(main).shown).toBe(main)
+  expect(sideDraft(main).quote).toBe('Earlier passage')
+  expect(readDraft(id)).toBe('')
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it('does not silently switch read-only access when keeping a side chat on an older host', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  useSessionsStore.getState().upsert({
+    ...useSessionsStore.getState().byId[main]!,
+    id,
+    parentId: main,
+    status: 'running',
+    side: { of: main, access: 'read', readAt: 1 },
+  })
+  setSideWindow(main, {
+    open: true,
+    shown: id,
+    setup: { way: 'cached', readOnly: true, rereads: null },
+  })
+  const request = vi.fn(() => Promise.reject(new Error('Unexpected request')))
+  Object.assign(window.kettu, { agents: { request } })
+  await keepSide(main, id)
+  expect(request).not.toHaveBeenCalled()
 })
 
 it('disables write actions in the side-window menu when viewing kept history or an unsupported agent', async () => {

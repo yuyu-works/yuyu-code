@@ -299,7 +299,9 @@ struct OverviewButton: View {
 
   var body: some View {
     let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count + app.teams.waiting.count)
-    GlassButton(.overview, label: "Overview") { app.open(.overview) }
+    GlassButton(.overview, label: "Overview") {
+      app.showOverview(app.teamInstancesEnabled && !app.teams.waiting.isEmpty ? .inbox : .overview)
+    }
       .overlay(alignment: .topTrailing) {
         if case .waiting(let count) = badge {
           CountBadge(count: count, largest: count > 99 ? 1 : 1.2)

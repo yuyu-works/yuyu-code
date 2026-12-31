@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { bootScreen } from './tools/build/boot-screen'
+import { asciiSources } from './tools/build/ascii-source'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { buildInfo, desktopUpdateOverride } from './tools/build/desktop-updates'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
@@ -116,7 +117,14 @@ const PAGES = {
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime(), buildInfo(updateOverride)],
+    plugins: [
+      ssh2PureJs(),
+      csstreeInlineData(),
+      notices(),
+      runtime(),
+      buildInfo(updateOverride),
+      asciiSources(),
+    ],
     build: {
       rolldownOptions: {
         input: {
@@ -175,6 +183,7 @@ export default defineConfig({
       pdfjsData(),
       noCircularChunks(),
       bootScreen('window'),
+      asciiSources(),
     ],
     build: {
       minify: true,
@@ -224,8 +233,9 @@ export default defineConfig({
                 priority: 39,
               },
               {
+                // The tray uses the motion preference, but only windows drawing SurfaceLight need motion/react.
                 name: 'control-shared',
-                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/](?:components[\\/](?:control[\\/](?:surface-light|control-pointer|motion|overlay-runtime)\.tsx?|affect[\\/]agent-cursors\.tsx))|shared[\\/](?:control|computer-use)\.ts)$/,
+                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/](?:components[\\/](?:control[\\/](?:control-pointer|motion|overlay-runtime)\.tsx?|affect[\\/]agent-cursors\.tsx))|shared[\\/](?:control|computer-use)\.ts)$/,
                 priority: 38,
               },
               {

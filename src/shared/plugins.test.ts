@@ -7,6 +7,7 @@ import {
   hasPermission,
   isPluginPermission,
   sameConsent,
+  sameInspectedPackage,
   type PluginContents,
   type PluginPlan,
 } from './plugins'
@@ -166,6 +167,31 @@ describe('comparing the consent of two plans', () => {
     contents: { ...contents, ...overrides },
     replaces: null,
     blocked: null,
+  })
+
+  it('renews expired plugin consent only for identical packages, dependencies and risks', () => {
+    const inspected = (token: string, digest?: string): PluginPlan => ({
+      ...plan(),
+      digest: 'root',
+      token,
+      requires: [
+        {
+          plugin: 'helper',
+          state: 'missing',
+          title: null,
+          pluginId: null,
+          plan: { ...plan(), token: token + '-helper', digest },
+        },
+      ],
+    })
+    const before = inspected('old', 'original')
+    const after = inspected('new', 'original')
+    expect(sameInspectedPackage(before, after)).toBe(true)
+    expect(sameInspectedPackage(before, inspected('new', 'changed'))).toBe(false)
+    expect(sameInspectedPackage(before, inspected('new'))).toBe(false)
+    expect(sameInspectedPackage(plan(), plan())).toBe(false)
+    after.recall = { id: 'r', reason: { en: 'risk', 'zh-CN': 'risk' }, recalledAt: 1 }
+    expect(sameInspectedPackage(before, after)).toBe(false)
   })
 
   it('treats the same package read on two computers as one consent, whatever its list order', () => {

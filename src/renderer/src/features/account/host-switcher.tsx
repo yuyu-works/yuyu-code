@@ -1,4 +1,12 @@
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useHostedTeams } from '@renderer/stores/hosted-teams'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import {
   Building03Icon,
   Link01Icon,
@@ -37,7 +45,12 @@ import {
 } from '@renderer/stores/instances'
 import { useTeamsStore } from '@renderer/stores/teams'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { openTeamCreate, openTeamInvite, openTeamServerAdd } from '@renderer/stores/view'
+import {
+  openSettings,
+  openTeamCreate,
+  openTeamInvite,
+  openTeamServerAdd,
+} from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   resolveHostedHostBadge,
@@ -72,10 +85,11 @@ function useComputerOffline(): boolean {
  * names its host in the account row.
  */
 export function HostSwitcher() {
+  const hosted = useHostedTeams()
   const hasInstancesApi = TEAM_INSTANCES && Boolean(window.kettu?.instances)
   const otherHostCount = useOtherHosts().length
   const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount })
-  if (hasInstancesApi) return <SpaceSwitcher />
+  if (hasInstancesApi || hosted !== undefined) return <SpaceSwitcher />
   if (mode !== 'hosted-readonly') return null
   return <HostedHostBadge />
 }
@@ -227,7 +241,9 @@ function SpaceMenu({
         },
   ]
 
+  const canCreate = useHostedTeams()
   const teamItems = buildTeamSectionItems({
+    canCreate: TEAM_INSTANCES || canCreate === true,
     snapshot,
     teamsSnapshot,
     activeCompany,
@@ -267,9 +283,19 @@ function HostedHostBadge() {
     statusText,
   })
   const note = noteTextOf(ts, badge.indicator.noteKind)
+  const rootRef = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const ws = rootRef.current?.closest('.ui-as-side__ws')
+    if (!ws) return
+    ws.setAttribute('data-has-host-switcher', '')
+    return () => {
+      ws.removeAttribute('data-has-host-switcher')
+    }
+  }, [])
 
   return (
     <span
+      ref={rootRef}
       className="ui-as-anchor kettu-host-switcher"
       data-readonly=""
       data-away={badge.indicator.away || undefined}
@@ -289,6 +315,7 @@ function HostedHostBadge() {
 }
 
 function buildTeamSectionItems(options: {
+  canCreate: boolean
   snapshot: ReturnType<typeof useInstancesStore.getState>['snapshot']
   teamsSnapshot: ReturnType<typeof useTeamsStore.getState>['snapshot']
   activeCompany: SavedInstanceRecord | null
@@ -324,7 +351,7 @@ function buildTeamSectionItems(options: {
       checked: activeTeamId === team.teamId,
       onSelect: () => {
         void (async () => {
-          const here = team.instanceId === snapshot?.activeInstanceId
+          const here = team.instanceId === (snapshot?.activeInstanceId ?? OFFICIAL_INSTANCE_ID)
           if (here || (await switchActiveInstance(team.instanceId))) await openTeam(team.teamId)
         })()
       },
@@ -402,6 +429,16 @@ function buildTeamSectionItems(options: {
         onSelect: () => openTeamCreate(activeCompany?.id),
       }
 
+  const serverId = activeCompany?.id ?? OFFICIAL_INSTANCE_ID
+  const createNeedsUpdate =
+    teamsSnapshot?.teamLists?.[serverId] === 'update-required' ||
+    teamsSnapshot?.creationUpdates?.includes(serverId)
+  const updateItem: MenuItem = {
+    label: ty('teamInstances.common.checkForUpdates'),
+    description: tw('teamWorkspace.errors.client_upgrade_required'),
+    onSelect: () => openSettings('about'),
+  }
+
   const addServerItem: MenuItem =
     managedLocked && lockedServerName
       ? {
@@ -420,14 +457,14 @@ function buildTeamSectionItems(options: {
 
   return [
     ...teamRows,
-    ...serverItems,
-    newTeamItem,
+    ...(TEAM_INSTANCES ? serverItems : []),
+    ...(createNeedsUpdate ? [updateItem] : options.canCreate ? [newTeamItem] : []),
     {
       label: ty('teamInstances.switcher.joinWithInvite'),
       icon: Link01Icon,
       onSelect: () => openTeamInvite(),
     },
-    addServerItem,
+    ...(TEAM_INSTANCES ? [addServerItem] : []),
   ]
 }
 
@@ -437,6 +474,8 @@ function teamTopNoteOf(
   tw: TeamWorkspaceTranslate,
   ty: TeamTranslate,
 ): string | undefined {
+  if (team.updateRequired && team.lockState.level === 'none')
+    return ty('teamInstances.home.upgradeTitle')
   switch (teamSwitcherStatusKind(team)) {
     case 'offline':
       return ty('teamInstances.switcher.noteUnreachable')

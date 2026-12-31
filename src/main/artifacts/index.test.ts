@@ -1,6 +1,17 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactTypeName } from '@shared/artifact-types'
 import type { ArtifactContentResult } from '@shared/host-control'
@@ -14,6 +25,8 @@ const printViewerMock =
   vi.fn<
     (session: unknown, page: string, options?: { waitForViewer?: boolean }) => Promise<Buffer>
   >()
+const openExternalMock = vi.fn<(url: string) => Promise<void>>(async () => {})
+const showItemInFolderMock = vi.fn<(fullPath: string) => void>()
 
 function createFakeSession() {
   return {
@@ -51,8 +64,8 @@ vi.mock('electron', () => ({
     fromPartition: vi.fn(() => thumbnailSession),
   },
   shell: {
-    openExternal: vi.fn(async () => {}),
-    showItemInFolder: vi.fn(),
+    openExternal: (url: string) => openExternalMock(url),
+    showItemInFolder: (fullPath: string) => showItemInFolderMock(fullPath),
   },
 }))
 
@@ -78,6 +91,8 @@ describe('Artifacts.printPdf (#8348)', () => {
     setLocale('en')
     printViewerMock.mockReset()
     printViewerMock.mockResolvedValue(PDF_BYTES)
+    openExternalMock.mockReset()
+    showItemInFolderMock.mockReset()
     root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-artifacts-printpdf-')))
     contentDir = path.join(root, 'content')
     thumbnailDir = path.join(root, 'thumbnails')
@@ -385,5 +400,101 @@ describe('Artifacts.printPdf (#8348)', () => {
     await expect(notInstalled.printPdf(ARTIFACT_ID, '1')).rejects.toMatchObject({
       code: 'invalid_params',
     })
+  })
+
+  const occupied = ['file']
+  if (process.platform !== 'win32') {
+    occupied.push('shared folder')
+    if (process.getuid?.() !== 0) occupied.push('read-only folder')
+  }
+  it.each(occupied)(
+    'falls back from an occupied default staging directory (%s) for open, reveal and send',
+    async (kind) => {
+      const staged = path.join(root, 'staged')
+      const mode = kind === 'shared folder' ? 0o775 : 0o500
+      if (kind === 'file') {
+        await writeFile(staged, 'keep me')
+      } else {
+        await mkdir(staged)
+        await chmod(staged, mode)
+      }
+      const file = path.join(contentDir, 'page')
+      const html = '<h1>Private</h1>'
+      await writeFile(file, html)
+      const artifacts = await createArtifacts(async () => ({
+        kind: 'found',
+        version: 1,
+        title: 'Private',
+        key: 'a'.repeat(64),
+        strict: false,
+        files: [{ path: 'index.html', file, size: html.length }],
+      }))
+
+      await artifacts.openExternal(ARTIFACT_ID, 1)
+      const opened = fileURLToPath(openExternalMock.mock.calls[0]![0])
+      const fallback = path.dirname(opened)
+      expect(path.dirname(fallback)).toBe(os.tmpdir())
+      expect(path.basename(fallback)).toMatch(/^kettu-artifacts-.+/)
+      try {
+        expect(await readFile(opened, 'utf8')).toBe(html)
+        await artifacts.reveal(ARTIFACT_ID, 1)
+        expect(showItemInFolderMock).toHaveBeenCalledWith(opened)
+        const sent = await artifacts.sendable(ARTIFACT_ID, 1)
+        expect(path.dirname(path.dirname(sent))).toBe(fallback)
+        expect(await readFile(sent)).toEqual(PDF_BYTES)
+        if (process.platform !== 'win32') {
+          const info = await lstat(fallback)
+          expect(info.uid).toBe(process.getuid?.())
+          expect(info.mode & 0o777).toBe(0o700)
+        }
+        if (kind === 'file') expect(await readFile(staged, 'utf8')).toBe('keep me')
+        else expect((await lstat(staged)).mode & 0o777).toBe(mode)
+      } finally {
+        await rm(fallback, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('stages openExternal and reveal under a private sibling folder instead of /tmp/kettu-artifacts (#12774)', async () => {
+    const indexFile = path.join(contentDir, 'open-index.html')
+    await writeFile(indexFile, '<h1>Staged Private</h1>', 'utf8')
+
+    const artifacts = await createArtifacts(
+      async () => ({
+        kind: 'found',
+        version: 1,
+        title: 'Open Private',
+        key: '9'.repeat(64),
+        strict: false,
+        type: null,
+        files: [{ path: 'index.html', file: indexFile, size: 23 }],
+      }),
+      false,
+    )
+
+    await artifacts.openExternal(ARTIFACT_ID, 1)
+    await artifacts.reveal(ARTIFACT_ID, 1)
+
+    expect(openExternalMock).toHaveBeenCalledTimes(1)
+    expect(showItemInFolderMock).toHaveBeenCalledTimes(1)
+    const openedPath = fileURLToPath(openExternalMock.mock.calls[0]![0])
+    const revealedPath = showItemInFolderMock.mock.calls[0]![0]
+    const expectedStageDir = path.join(root, 'staged')
+
+    expect(path.dirname(openedPath)).toBe(expectedStageDir)
+    expect(revealedPath).toBe(openedPath)
+    expect(path.dirname(openedPath)).not.toBe(path.join(os.tmpdir(), 'kettu-artifacts'))
+    expect(await readFile(openedPath, 'utf8')).toBe('<h1>Staged Private</h1>')
+    if (process.platform !== 'win32') {
+      expect((await lstat(expectedStageDir)).mode & 0o777).toBe(0o700)
+      expect((await lstat(openedPath)).mode & 0o777).toBe(0o600)
+    }
+
+    // Replacing the staging folder with a symlink must be refused.
+    await rm(expectedStageDir, { recursive: true, force: true })
+    const victimDir = path.join(root, 'victim')
+    await mkdir(victimDir, { mode: 0o700 })
+    await symlink(victimDir, expectedStageDir)
+    await expect(artifacts.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(/symlink/i)
   })
 })

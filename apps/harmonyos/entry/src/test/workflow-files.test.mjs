@@ -62,7 +62,7 @@ function library(raw = broken(), options = {}) {
     writes.push({ req, current, mode });
     return client.wire.receive({ type: 'response', id: req.id, result: null });
   };
-  const parts = { ...kit, ...words, HostCallError, ...load('theme/WorkflowStrings.ets', kit) };
+  const parts = { ...kit, ...words, HostCallError, ...load('theme/Strings.ets'), ...load('theme/WorkflowStrings.ets', kit) };
   Object.assign(parts, load('pages/WorkflowFileProblem.ets', parts));
   const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
   const page = Object.assign(new WorkflowLibraryPage.struct(), {
@@ -262,5 +262,30 @@ test('a broken workflow whose file is already gone does not offer removal', () =
     assert.match(String(textOn(page)), /plan\.yaml/s);
     assert.ok(button('Show reason'));
     assert.equal(button('Remove'), undefined);
+  }
+});
+
+
+test('confirming stops when a broken workflow file has the same name and problems but a new hash or path', async () => {
+  for (const [label, replacement] of [
+    ['changed_hash', { ...broken(), hash: 'replacement-hash' }],
+    ['moved_path', { ...broken(), file: '/other/location/plan.yaml' }],
+  ]) {
+    const app = library();
+    const row = app.store.unreadableWorkflows[0];
+    assert.equal(row.hash, 'current', label);
+    assert.equal(row.filePath, '/private/location/plan.yaml', label);
+
+    app.button('Remove')();
+    const confirm = app.button('Remove file');
+    assert.ok(confirm, label);
+    app.setReadRaw(replacement);
+    confirm();
+    await tick();
+
+    assert.equal(app.reads.length, 1, label);
+    assert.equal(app.writes.length, 0, label);
+    assert.equal(app.refreshes.length, 1, label);
+    assert.match(String(textOn(app.page)), /This workflow file has changed\. Check it again\./, label);
   }
 });

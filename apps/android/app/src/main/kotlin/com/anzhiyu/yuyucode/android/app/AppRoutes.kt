@@ -14,7 +14,17 @@ enum class AppSection {
     Artifacts,
     Routines,
     Usage,
+    Overview,
+    Library,
+    Computers,
 }
+
+internal val AppSection.dockSection: AppSection
+    get() = when (this) {
+        AppSection.Artifacts, AppSection.Routines -> AppSection.Library
+        AppSection.Usage -> AppSection.Computers
+        else -> this
+    }
 
 /** 会话引用。 */
 @Serializable
@@ -174,7 +184,11 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "Overview")
     @Serializable data object Overview : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "OverviewDetail")
-    @Serializable data class OverviewDetail(val hostId: String, val parentId: String) : AppRoute
+    @Serializable data class OverviewDetail(
+        val hostId: String,
+        val parentId: String,
+        val sessionId: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "NewSession")
     @Serializable data class NewSession(val target: NewSessionTarget = NewSessionTarget()) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "NewSubSession")
@@ -204,7 +218,12 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "TeamResources")
     @Serializable data class TeamResources(val team: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "TeamResource")
-    @Serializable data class TeamResource(val team: String, val resource: String, val version: Long) : AppRoute
+    @Serializable data class TeamResource(
+        val team: String,
+        val resource: String,
+        val version: Long,
+        val fromProject: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "TeamDevices")
     @Serializable data class TeamDevices(val team: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "AddComputer")
@@ -239,7 +258,7 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "HarnessLog")
     @Serializable data class HarnessLog(val hostId: String, val harnessId: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "ModelProviders")
-    @Serializable data class ModelProviders(val hostId: String) : AppRoute
+    @Serializable data class ModelProviders(val hostId: String, val providerId: String? = null) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "SshServers")
     @Serializable data class SshServers(val hostId: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "HostNotifications")
@@ -270,6 +289,7 @@ sealed interface AppRoute {
         val agentId: String? = null,
         val planKey: String? = null,
         val subscriptionTag: String? = null,
+        val quota: Boolean? = null,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "PlanLimits")
     @Serializable data class PlanLimits(val hostId: String, val cardKey: String) : AppRoute

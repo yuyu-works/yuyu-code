@@ -101,9 +101,12 @@ test('HostAdminProtocol & RemoteFilesSyncProtocol parse and encode unlocked remo
     deviceId: 'dev-1',
     remoteDataControl: true,
     configSync: true,
+    remoteDownloadOnly: true,
   });
   assert.equal(details?.remoteDataControl, true);
   assert.equal(details?.configSync, true);
+  assert.equal(details?.remoteDownloadOnly, true);
+  assert.equal(parseHostDetails({ name: 'Older Mac', version: '0.2.16' })?.remoteDownloadOnly, undefined);
 
   const settings = parseHostSettings({
     remote: {

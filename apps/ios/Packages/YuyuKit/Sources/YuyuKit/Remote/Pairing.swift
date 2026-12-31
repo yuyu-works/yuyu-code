@@ -486,6 +486,7 @@ public enum PairingError: Error, Hashable, Sendable {
   case signedOut
   /// The relay joins only devices signed in to the host's account, which this device is not.
   case wrongAccount
+  case companyBlocked
   /// 新加未登录 daemon 时账号设备数已达套餐上限，无法继续绑定。
   case deviceLimit(devices: Int?, maxDevices: Int?)
   case storage

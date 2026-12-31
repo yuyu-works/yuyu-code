@@ -87,7 +87,7 @@ const TEXT_ARG_COMMANDS: Set<string> = new Set<string>([
 
 const PLAIN_TEXT_ARG_COMMANDS: Set<string> = new Set<string>([
   'text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt', 'textnormal',
-  'hbox', 'tag',
+  'hbox', 'tag', 'llap', 'rlap',
 ]);
 
 const STRUCTURAL_MATH_COMMANDS_LIST: string[] = [
@@ -167,21 +167,21 @@ const PROSE_STOPWORDS: Set<string> = new Set<string>([
 
 const EXTRA_KATEX_COMMANDS_LIST: string[] = [
   'begin', 'end', 'middle', 'big', 'Big', 'bigg', 'Bigg', 'bigm', 'Bigm', 'biggm', 'Biggm',
-  'rm', 'bf', 'it', 'sf', 'tt', 'cal', 'scr', 'frak', 'Bbb', 'bold',
+  'rm', 'bf', 'it', 'sf', 'tt', 'cal', 'frak', 'Bbb', 'bold',
   'mathord', 'mathop', 'mathbin', 'mathrel', 'mathopen', 'mathclose', 'mathpunct', 'mathinner',
   'scriptscriptstyle', 'mod', 'dotsb', 'dotsc', 'dotsi', 'dotsm', 'dotso',
-  'Uparrow', 'Downarrow', 'Updownarrow', 'backslash', 'slash',
+  'Uparrow', 'Downarrow', 'Updownarrow', 'backslash',
   'lgroup', 'rgroup', 'lmoustache', 'rmoustache', 'ulcorner', 'urcorner', 'llcorner', 'lrcorner',
-  'arrowvert', 'Arrowvert', 'bracevert', 'imath', 'jmath', 'complement', 'square', 'blacksquare',
+  'imath', 'jmath', 'complement', 'square', 'blacksquare',
   'prec', 'succ', 'preceq', 'succeq', 'sqsubset', 'sqsupset', 'sqsubseteq', 'sqsupseteq',
   'nparallel', 'dashv', 'vDash', 'Vdash', 'nvdash', 'nvDash', 'bowtie', 'Join', 'smile', 'frown',
   'hookrightarrow', 'hookleftarrow', 'rightharpoonup', 'rightharpoondown', 'leftharpoonup', 'leftharpoondown',
   'rightleftharpoons', 'leftrightharpoons', 'xrightarrow', 'xleftarrow', 'xleftrightarrow',
-  'genfrac', 'atop', 'over', 'above', 'brace', 'brack', 'iiiint', 'idotsint', 'oiiint', 'intop', 'smallint',
+  'genfrac', 'atop', 'over', 'above', 'brace', 'brack', 'oiiint', 'intop', 'smallint',
   'overleftrightarrow', 'underleftarrow', 'underrightarrow', 'underleftrightarrow', 'mathring',
   'hline', 'hdashline', 'cr', 'newline', 'kern', 'mkern', 'mskip', 'smash', 'mathclap',
   'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
-  'strut', 'mathstrut', 'vcenter', 'raisebox', 'rule', 'colorbox', 'fcolorbox', 'negmedspace', 'negthickspace',
+  'mathstrut', 'vcenter', 'raisebox', 'rule', 'colorbox', 'fcolorbox', 'negmedspace', 'negthickspace',
   'lbrace', 'rbrace', 'lbrack', 'rbrack',
   'colon', 'leqslant', 'geqslant', 'nless', 'lesssim', 'gtrsim', 'nsubseteq', 'nmid',
   'xhookrightarrow', 'xRightarrow', 'xmapsto', 'leadsto', 'twoheadrightarrow',
@@ -207,8 +207,10 @@ const TWO_ARG_COMMANDS: Set<string> = new Set<string>([
 const ONE_ARG_COMMANDS: Set<string> = new Set<string>([
   'sqrt', 'hat', 'widehat', 'tilde', 'widetilde', 'bar', 'overline', 'underline',
   'vec', 'overrightarrow', 'overleftarrow', 'dot', 'ddot', 'dddot',
-  'overbrace', 'underbrace', 'boxed', 'cancel', 'bcancel', 'xcancel', 'substack',
-  'phantom', 'vphantom', 'hphantom',
+  'overbrace', 'underbrace', 'overbracket', 'underbracket', 'widecheck', 'sout',
+  'boxed', 'cancel', 'bcancel', 'xcancel', 'substack',
+  'phantom', 'vphantom', 'hphantom', 'smash', 'mathclap', 'mathllap',
+  'xrightarrow', 'xleftarrow', 'xleftrightarrow', 'xhookrightarrow', 'xRightarrow', 'xmapsto',
   'mathrm', 'mathbf', 'mathsf', 'mathtt', 'mathit', 'mathcal', 'mathbb', 'mathfrak', 'mathscr',
   'bold', 'Bbb', 'frak', 'boldsymbol', 'bm', 'operatorname',
 ]);
@@ -230,11 +232,10 @@ const NON_BARE_SCRIPT_COMMANDS: Set<string> = new Set<string>([
   'acute', 'grave', 'breve', 'check', 'mathring',
   'overleftrightarrow', 'underleftarrow', 'underrightarrow', 'underleftrightarrow',
   'mathord', 'mathop', 'mathbin', 'mathrel', 'mathopen', 'mathclose', 'mathpunct', 'mathinner',
-  'smash', 'mathclap', 'llap', 'rlap', 'mathllap', 'sout', 'overbracket', 'underbracket', 'widecheck', 'varlimsup',
+  'varlimsup',
   'vcenter', 'colorbox', 'fcolorbox', 'raisebox', 'rule',
   'hspace', 'kern', 'mkern', 'mskip', 'genfrac',
-  'xrightarrow', 'xleftarrow', 'xleftrightarrow', 'xhookrightarrow', 'xRightarrow', 'xmapsto',
-  'rm', 'bf', 'it', 'sf', 'tt', 'cal', 'scr',
+  'rm', 'bf', 'it', 'sf', 'tt', 'cal',
   'displaystyle', 'textstyle', 'scriptstyle', 'scriptscriptstyle',
   'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
   'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr',
@@ -253,7 +254,7 @@ const DELIMITER_COMMANDS: Set<string> = new Set<string>([
   'lvert', 'rvert', 'lVert', 'rVert', 'vert', 'Vert',
   'uparrow', 'downarrow', 'updownarrow', 'Uparrow', 'Downarrow', 'Updownarrow',
   'backslash', 'lgroup', 'rgroup', 'lmoustache', 'rmoustache',
-  'ulcorner', 'urcorner', 'llcorner', 'lrcorner', 'arrowvert', 'Arrowvert', 'bracevert',
+  'ulcorner', 'urcorner', 'llcorner', 'lrcorner',
 ]);
 
 type HtmlBlockKind = 'comment' | 'pre' | 'script' | 'style';
@@ -391,6 +392,27 @@ function hasUnescapedHash(text: string, start: number, end: number): boolean {
       continue;
     }
     if (ch === '#' || ch === '&') return true;
+    i += codePointStep(text, i);
+  }
+  return false;
+}
+
+function hasDisallowedTextLapContent(text: string, start: number, end: number): boolean {
+  let i = start;
+  while (i < end) {
+    const ch = text[i];
+    if (ch === '\\') {
+      if (i + 1 >= end) return true;
+      const next = text[i + 1];
+      if (next === '\\' || isAsciiLetter(text.charCodeAt(i + 1))) return true;
+      i += 1 + codePointStep(text, i + 1);
+      continue;
+    }
+    if (ch === '%') {
+      i = skipPercentComment(text, i, end);
+      continue;
+    }
+    if (ch === '#' || ch === '&' || ch === '$' || ch === '^' || ch === '_') return true;
     i += codePointStep(text, i);
   }
   return false;
@@ -614,7 +636,8 @@ function isAllowedBareScriptEscape(ch: string): boolean {
     ch === '%' ||
     ch === '#' ||
     ch === '_' ||
-    ch === '|'
+    ch === '|' ||
+    ch === '$'
   );
 }
 
@@ -645,7 +668,6 @@ export function validateBareDisplayTex(tex: string): boolean {
       continue;
     }
     if (ch === '%') {
-      frame.primeRun = false;
       i = skipPercentComment(trimmed, i, trimmed.length);
       continue;
     }
@@ -672,6 +694,7 @@ export function validateBareDisplayTex(tex: string): boolean {
       continue;
     }
     if (ch === ']' && optArgEnds.length > 0 && optArgEnds[optArgEnds.length - 1] === i) {
+      if (frame.pendingScriptArgs > 0) return false;
       optArgEnds.pop();
       finishAtom(frame);
       i += 1;
@@ -798,11 +821,18 @@ export function validateBareDisplayTex(tex: string): boolean {
           const closeArg = skipBalancedBraces(trimmed, scan);
           if (closeArg === -1) return false;
           if (hasUnescapedHash(trimmed, scan + 1, closeArg - 1)) return false;
+          if ((cmd === 'llap' || cmd === 'rlap') && hasDisallowedTextLapContent(trimmed, scan + 1, closeArg - 1)) {
+            return false;
+          }
           i = closeArg;
           finishAtom(frame);
           continue;
         }
         if (scan >= trimmed.length || trimmed[scan] === '#') return false;
+        if (cmd === 'llap' || cmd === 'rlap') {
+          const next = trimmed[scan];
+          if (next === '\\' || next === '$' || next === '^' || next === '_' || next === '&' || next === '}') return false;
+        }
         const argEnd = readTexArgEnd(trimmed, scan);
         if (argEnd === -1) return false;
         i = argEnd;
@@ -852,7 +882,7 @@ export function validateBareDisplayTex(tex: string): boolean {
         if (wasScriptArg && (frame.inBareScriptCmd || !BARE_SCRIPT_ONE_ARG_COMMANDS.has(cmd))) return false;
         if (cmd === 'operatorname' && i < trimmed.length && trimmed[i] === '*') i += 1;
         let scan = i;
-        if (cmd === 'sqrt') {
+        if (OPT_BRACKET_ARG_COMMANDS.has(cmd)) {
           const optStart = skipWsAndComments(trimmed, scan);
           if (optStart < trimmed.length && trimmed[optStart] === '[') {
             scan = skipOptionalBracketArg(trimmed, optStart);
@@ -870,14 +900,6 @@ export function validateBareDisplayTex(tex: string): boolean {
         continue;
       }
       if (wasScriptArg && NON_BARE_SCRIPT_COMMANDS.has(cmd)) return false;
-      if (OPT_BRACKET_ARG_COMMANDS.has(cmd)) {
-        const optStart = skipWsAndComments(trimmed, i);
-        if (optStart < trimmed.length && trimmed[optStart] === '[') {
-          const optEnd = skipOptionalBracketArg(trimmed, optStart);
-          if (optEnd === -1) return false;
-          optArgEnds.push(optEnd - 1);
-        }
-      }
       finishAtom(frame);
       continue;
     }

@@ -295,6 +295,51 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  /// External-turn ceiling kept on routines made or edited outside the owner's private chat.
+  public struct Hold: Codable, Hashable, Sendable {
+    public enum Level: String, Codable, Hashable, Sendable {
+      case read, write, commands, full
+    }
+
+    public var outside: Bool
+    public var level: Level
+    /// True when the wire carried a hold this client could not parse (fails closed to outside + read).
+    public var unreadable: Bool
+
+    public init(outside: Bool, level: Level, unreadable: Bool = false) {
+      self.outside = outside
+      self.level = level
+      self.unreadable = unreadable
+    }
+
+    private enum CodingKeys: String, CodingKey { case outside, level }
+
+    public init(from decoder: any Decoder) throws {
+      // Never throws: an unknown or newer hold shape fails closed instead of breaking routines.list.
+      guard let c = try? decoder.container(keyedBy: CodingKeys.self),
+        let outside = try? c.decode(Bool.self, forKey: .outside),
+        let rawLevel = try? c.decode(String.self, forKey: .level),
+        let level = Level(rawValue: rawLevel)
+      else {
+        self.outside = true
+        self.level = .read
+        self.unreadable = true
+        return
+      }
+      self.outside = outside
+      self.level = level
+      self.unreadable = false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(outside, forKey: .outside)
+      try c.encode(level.rawValue, forKey: .level)
+    }
+
+    public var isHeldBack: Bool { unreadable || outside || level != .full }
+  }
+
   /// Runs not seen since they ended.
   public struct Unseen: Codable, Hashable, Sendable {
     public var failed: Int
@@ -312,13 +357,27 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   public var agentId: String
   /// nil: the routine's own scratch folder.
   public var projectPath: String?
+  /// Optional extra readable folders outside projectPath for standalone routines.
+  public var readRoots: [String]?
   /// Optional Bot ID that owns scheduled runs of this routine.
   public var botId: String?
+  /// When bound to a Bot, inherits the Bot's current agent/model/effort at run time.
+  public var inheritBotAgent: Bool?
   public var botFullAccess: Bool?
+  /// Optional 4-tier workflow permission preset ("ask", "accept-edits", "auto", "full-access").
+  public var permissionMode: String?
+  /// Whether runs may spawn sub-sessions via start_session.
+  public var allowSubsessions: Bool?
+  /// Completion report policy for Bot-bound routines ("always", "on_error", "never").
+  public var reportPolicy: String?
   public var options: [RoutineOption]
   public var trigger: RoutineTrigger
   public var scope: PermissionScope
   public var timeLimitMinutes: Int
+  public var keptRunSessions: Int?
+  public var keepAllRunSessions: Bool?
+  public var startedOutside: Bool?
+  public var hold: Hold?
   public var enabled: Bool
   public var createdAt: Double
   public var updatedAt: Double
@@ -339,6 +398,8 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   public var sessions: Int
 
   public static let timeLimits = [15, 30, 60, 120, 240]
+  public static let keptRunChoices = [10, 25, 50, 100, 200]
+  public static let maxNameCharacters = 120
   /// The sessions of each routine's latest runs that the host keeps.
   public static let keptRunSessions = 100
   /// How many runs work at once across all routines.
@@ -407,14 +468,125 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
 
   public var schedule: Schedule { trigger.schedule }
 
+  private static func sliceUTF16(_ text: String, maxUnits: Int) -> String {
+    guard maxUnits > 0 else { return "" }
+    if text.utf16.count <= maxUnits { return text }
+    var out = ""
+    var units = 0
+    for ch in text {
+      let count = ch.utf16.count
+      if units + count > maxUnits { break }
+      out.append(ch)
+      units += count
+    }
+    return out
+  }
+
+  /// Formats a copy name with a localized suffix, clamped to the host's UTF-16 character limit
+  /// while keeping the suffix intact (matching desktop `duplicateRoutineName`).
+  public static func duplicatedName(from name: String, format: (String) -> String) -> String {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let formatted = format(trimmed)
+    if formatted.utf16.count <= maxNameCharacters { return formatted }
+    let suffixOnly = format("")
+    let budget = max(0, maxNameCharacters - suffixOnly.utf16.count)
+    var prefix = sliceUTF16(trimmed, maxUnits: budget)
+    while let last = prefix.last, last.isWhitespace { prefix.removeLast() }
+    return sliceUTF16(format(prefix), maxUnits: maxNameCharacters)
+  }
+
+  /// Builds a safe off copy draft preserving Bot ownership, time zone, folders, and settings,
+  /// never carrying full access and never widening a held routine.
+  public func duplicateDraft(name: String) -> RoutineDraft {
+    let effectiveHold = hold ?? (startedOutside == true ? Hold(outside: false, level: .full) : nil)
+    let heldBack = effectiveHold?.isHeldBack == true
+    let unreadableHold = effectiveHold?.unreadable == true
+
+    let narrowedLevel: PermissionScope.Level = switch effectiveHold?.level {
+    case .read: .read
+    case .write: scope.level == .read ? .read : .edit
+    case .commands, .full, nil: scope.level
+    }
+    let copiedScope = PermissionScope(
+      level: narrowedLevel,
+      web: (unreadableHold || effectiveHold?.outside == true) ? false : scope.web)
+
+    // Never carry full-access; unknown/future presets fail closed to "ask"; cap allowed tiers by hold.level.
+    let copiedPermissionMode: String? = {
+      guard let raw = permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !raw.isEmpty, raw != "full-access"
+      else { return nil }
+      let safe = ["ask", "accept-edits", "auto"].contains(raw) ? raw : "ask"
+      guard let holdLevel = effectiveHold?.level, holdLevel != .full else { return safe }
+      switch holdLevel {
+      case .read: return "ask"
+      case .write: return safe == "ask" ? "ask" : "accept-edits"
+      case .commands, .full: return safe
+      }
+    }()
+
+    let copiedBotId = botId?.isEmpty == false ? botId : nil
+    let copiedReadRoots: [String]? =
+      (!unreadableHold && (readRoots?.isEmpty == false)) ? readRoots : nil
+    let copiedReportPolicy: String? =
+      reportPolicy.flatMap { ["always", "on_error", "never"].contains($0) ? $0 : nil }
+    let copiedKeepAll: Bool? = keepAllRunSessions == true ? true : nil
+    let copiedKept: Int? =
+      copiedKeepAll == true
+      ? 200
+      : keptRunSessions.flatMap { Self.keptRunChoices.contains($0) ? $0 : nil }
+    let copiedTimeZone: String? = {
+      if case .every = trigger.schedule { return nil }
+      return trigger.timeZone
+    }()
+
+    return RoutineDraft(
+      name: Self.sliceUTF16(name, maxUnits: Self.maxNameCharacters),
+      prompt: prompt,
+      agentId: agentId,
+      projectPath: projectPath,
+      options: options,
+      schedule: trigger.schedule,
+      scope: copiedScope,
+      timeLimitMinutes: timeLimitMinutes,
+      enabled: false,
+      readRoots: copiedReadRoots,
+      botId: copiedBotId,
+      inheritBotAgent: (copiedBotId != nil && inheritBotAgent == true) ? true : nil,
+      timeZone: copiedTimeZone,
+      permissionMode: copiedPermissionMode,
+      allowSubsessions: (!heldBack && allowSubsessions == true) ? true : nil,
+      reportPolicy: copiedReportPolicy,
+      keptRunSessions: copiedKept,
+      keepAllRunSessions: copiedKeepAll)
+  }
+
   public static let botFullAccessFeature = "bot-routine-full-access"
 
   public var hasBotFullAccess: Bool {
     botId?.isEmpty == false && scope.level == .commands && botFullAccess == true
   }
 
+  /// The standalone session permission mode preset when this routine has no Bot and a non-empty mode.
+  public var standalonePermissionMode: String? {
+    guard botId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false else { return nil }
+    guard let raw = permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return nil
+    }
+    return raw
+  }
+
+  public var hasStandaloneFullAccess: Bool { standalonePermissionMode == "full-access" }
+
   public func supportsBotFullAccess(features: Set<String>) -> Bool {
     botId?.isEmpty == false && features.contains(Self.botFullAccessFeature)
+  }
+
+  /// The one-time run this routine still owes, with the plan limit holding it when any.
+  public var owedWait: (wait: Wait, pause: Pause?)? {
+    guard enabled, let waiting, waiting != .other else { return nil }
+    return (waiting, pause)
   }
 
   /// What it is doing, by the priority its row and page show: its run first.
@@ -429,7 +601,7 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
       }
     }
     // Ahead of the state: a wait for plan limits also reads as paused.
-    if enabled, let waiting, waiting != .other { return .owed(waiting, pause) }
+    if let owed = owedWait { return .owed(owed.wait, owed.pause) }
     switch state {
     case .off: return .off
     case .done: return .done
@@ -564,11 +736,23 @@ public struct RoutineDraft: Hashable, Sendable {
   public var scope: PermissionScope
   public var timeLimitMinutes: Int
   public var enabled: Bool?
+  public var readRoots: [String]?
+  public var botId: String?
+  public var inheritBotAgent: Bool?
+  public var timeZone: String?
+  public var permissionMode: String?
+  public var allowSubsessions: Bool?
+  public var reportPolicy: String?
+  public var keptRunSessions: Int?
+  public var keepAllRunSessions: Bool?
 
   public init(
     name: String = "", prompt: String = "", agentId: String = "claude-code", projectPath: String? = nil,
     options: [RoutineOption] = [], schedule: Schedule = .standard, scope: PermissionScope = .standard,
-    timeLimitMinutes: Int = 60, enabled: Bool? = nil
+    timeLimitMinutes: Int = 60, enabled: Bool? = nil, readRoots: [String]? = nil, botId: String? = nil,
+    inheritBotAgent: Bool? = nil, timeZone: String? = nil, permissionMode: String? = nil,
+    allowSubsessions: Bool? = nil, reportPolicy: String? = nil, keptRunSessions: Int? = nil,
+    keepAllRunSessions: Bool? = nil
   ) {
     self.name = name
     self.prompt = prompt
@@ -579,6 +763,15 @@ public struct RoutineDraft: Hashable, Sendable {
     self.scope = scope
     self.timeLimitMinutes = timeLimitMinutes
     self.enabled = enabled
+    self.readRoots = readRoots
+    self.botId = botId
+    self.inheritBotAgent = inheritBotAgent
+    self.timeZone = timeZone
+    self.permissionMode = permissionMode
+    self.allowSubsessions = allowSubsessions
+    self.reportPolicy = reportPolicy
+    self.keptRunSessions = keptRunSessions
+    self.keepAllRunSessions = keepAllRunSessions
   }
 
   public var json: JSONValue {
@@ -586,10 +779,22 @@ public struct RoutineDraft: Hashable, Sendable {
       var draft: JSONObject = [
         "name": .string(name), "prompt": .string(prompt), "agentId": .string(agentId),
         "projectPath": projectPath.map(JSONValue.string) ?? .null, "options": try JSONValue(encoding: options),
-        "trigger": try JSONValue(encoding: RoutineTrigger(schedule: schedule)),
+        "trigger": try JSONValue(encoding: RoutineTrigger(schedule: schedule, timeZone: timeZone)),
         "scope": try JSONValue(encoding: scope), "timeLimitMinutes": .int(timeLimitMinutes),
       ]
       if let enabled { draft["enabled"] = .bool(enabled) }
+      if let readRoots, !readRoots.isEmpty { draft["readRoots"] = .array(readRoots.map(JSONValue.string)) }
+      if let botId, !botId.isEmpty { draft["botId"] = .string(botId) }
+      if inheritBotAgent == true { draft["inheritBotAgent"] = .bool(true) }
+      if let permissionMode, ["ask", "accept-edits", "auto"].contains(permissionMode) {
+        draft["permissionMode"] = .string(permissionMode)
+      }
+      if allowSubsessions == true { draft["allowSubsessions"] = .bool(true) }
+      if let reportPolicy, ["always", "on_error", "never"].contains(reportPolicy) {
+        draft["reportPolicy"] = .string(reportPolicy)
+      }
+      if let keptRunSessions { draft["keptRunSessions"] = .int(keptRunSessions) }
+      if keepAllRunSessions == true { draft["keepAllRunSessions"] = .bool(true) }
       return .object(draft)
     }
   }
@@ -604,7 +809,7 @@ public enum RoutineChange: Hashable, Sendable {
   case options([RoutineOption])
   case schedule(Schedule)
   case trigger(RoutineTrigger)
-  case scope(PermissionScope, botFullAccess: Bool? = nil)
+  case scope(PermissionScope, botFullAccess: Bool? = nil, clearPermissionMode: Bool = false)
   case timeLimitMinutes(Int)
   case enabled(Bool)
 
@@ -618,16 +823,25 @@ public enum RoutineChange: Hashable, Sendable {
       case .options(let options): ["options": try JSONValue(encoding: options)]
       case .trigger(let trigger): ["trigger": try JSONValue(encoding: trigger)]
       case .schedule(let schedule): ["trigger": try JSONValue(encoding: RoutineTrigger(schedule: schedule))]
-      case .scope(let scope, let full):
-        if let full {
-          ["scope": try JSONValue(encoding: scope), "botFullAccess": .bool(full && scope.level == .commands)]
-        } else {
-          ["scope": try JSONValue(encoding: scope)]
-        }
+      case .scope(let scope, let full, let clearPermissionMode):
+        try Self.scopeJson(scope, botFullAccess: full, clearPermissionMode: clearPermissionMode)
       case .timeLimitMinutes(let minutes): ["timeLimitMinutes": .int(minutes)]
       case .enabled(let enabled): ["enabled": .bool(enabled)]
       }
     }
+  }
+
+  private static func scopeJson(
+    _ scope: PermissionScope, botFullAccess: Bool?, clearPermissionMode: Bool
+  ) throws -> JSONObject {
+    var fields: JSONObject = ["scope": try JSONValue(encoding: scope)]
+    if let botFullAccess {
+      fields["botFullAccess"] = .bool(botFullAccess && scope.level == .commands)
+    }
+    if clearPermissionMode {
+      fields["permissionMode"] = .null
+    }
+    return fields
   }
 }
 

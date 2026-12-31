@@ -263,8 +263,8 @@ export struct BotWorkRecordPage {
               .placeholderColor(this.palette.faint)
               .backgroundColor(Color.Transparent)
               .layoutWeight(1)
-              .height(34)
-              .padding(0)
+              .constraintSize({ minHeight: 38 })
+              .padding({ top: 6, bottom: 6 })
               .onChange((val: string): void => { this.query = val; });
             if (this.query.length > 0) {
               Stack({ alignContent: Alignment.Center }) {
@@ -272,6 +272,9 @@ export struct BotWorkRecordPage {
               }
               .width(24)
               .height(24)
+              .responseRegion({ x: -12, y: -12, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(botV2Strings(this.lang()).close)
               .onClick((): void => { this.query = ''; });
             }
           }

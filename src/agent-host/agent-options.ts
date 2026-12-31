@@ -60,7 +60,7 @@ import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './cla
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
-import { SYNTHETIC_MODE_ID } from './session-updates'
+import { SYNTHETIC_MODE_ID, withoutDuplicateMode } from './session-updates'
 import { JsonFile, type LogFn } from './storage'
 
 export {
@@ -205,6 +205,15 @@ export function resolveStartOption(
   if (speedMapped) {
     return { option: speedMapped.option, value: speedMapped.value, mapped: true }
   }
+  if (isSpeedOptionId(id)) {
+    const speedOption = findSpeedOption(config)
+    if (speedOption) {
+      const translated = translateSpeedValue(speedOption, id, asked)
+      if (translated !== null) {
+        return { option: speedOption, value: translated, mapped: true }
+      }
+    }
+  }
 
   if (id === 'model' || id === 'thought_level') {
     const matches = config.filter((o) => o.category === id)
@@ -246,13 +255,13 @@ function startOptionConflictGroup(
     if (match.category === 'thought_level') return 'cat:thought_level'
     if (match.category === 'model') return 'cat:model'
     if (match.category === 'mode') return 'cat:mode'
-    if (peerSpeedOptionId(key) !== null) return 'cat:codex_speed'
+    if (peerSpeedOptionId(key) !== null || isSpeedOption(match)) return 'cat:codex_speed'
     return null
   }
   if (THOUGHT_LEVEL_ALIASES.has(key)) return 'cat:thought_level'
   if (key === 'model') return 'cat:model'
   if (key === 'mode' || key === SYNTHETIC_MODE_ID) return 'cat:mode'
-  if (peerSpeedOptionId(key) !== null) return 'cat:codex_speed'
+  if (peerSpeedOptionId(key) !== null || isSpeedOptionId(key)) return 'cat:codex_speed'
   return null
 }
 
@@ -416,6 +425,14 @@ function isSyntheticModelInConfig(model: ConfigOption | undefined, modelValue: s
   if (isKettuManagedModelValue(modelValue)) return true
   const matches = model?.choices?.filter((item) => item.value === modelValue) ?? []
   return matches.length > 0 && matches.every(isKettuManagedModelChoice)
+}
+
+// A missing Gateway catalog says nothing about which models other sessions can start.
+function sharedOptions(agentId: AgentId, config: readonly ConfigOption[]): readonly ConfigOption[] {
+  if (harnessOf(agentId) !== 'openclaw') return config
+  return config.filter(
+    (o) => o.category !== 'model' || (!o.currentModelOnly && !!o.choices?.length),
+  )
 }
 
 /**
@@ -672,12 +689,18 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
     return true
   })
 
+  const config = withoutDuplicateMode(finalConfig)
+  if (config !== finalConfig) {
+    delete nextRemembered[SYNTHETIC_MODE_ID]
+    for (const values of Object.values(nextDefaults ?? {})) delete values[SYNTHETIC_MODE_ID]
+    changed = true
+  }
   if (!changed) return { entry, changed: false }
 
   const provisional = entry.provisional === true || (hadModelOption && droppedModelOption)
   const next: AgentOptions = {
     agentId: entry.agentId,
-    config: finalConfig,
+    config,
     levels: nextLevels,
     ...(nextNoLevels && nextNoLevels.length > 0 ? { noLevels: nextNoLevels } : {}),
     ...(nextSpeeds ? { speeds: nextSpeeds } : {}),
@@ -1097,8 +1120,9 @@ export class AgentOptionsStore {
       if (next) this.put(next)
       return []
     }
+    config = sharedOptions(agentId, config)
     const stripped = stripSyntheticModelsFromConfig(config, modelLevels, modelSpeeds)
-    if (stripped.onlySyntheticModels) return []
+    if (stripped.onlySyntheticModels || !stripped.config.length) return []
     config = stripped.config
     modelLevels = stripped.modelLevels
     modelSpeeds = stripped.modelSpeeds
@@ -1195,7 +1219,11 @@ export class AgentOptionsStore {
         withModelLevels(
           {
             agentId,
-            config: [...config],
+            // Retain the catalog without tying new levels to the previous default model.
+            config:
+              harnessOf(agentId) === 'openclaw' && current && !hasModelOption(config)
+                ? [...config, ...current.config.filter((o) => o.category === 'model')]
+                : [...config],
             levels: current?.levels ?? {},
             ...(current?.noLevels ? { noLevels: current.noLevels } : {}),
             ...(current?.speeds ? { speeds: current.speeds } : {}),
@@ -1256,8 +1284,9 @@ export class AgentOptionsStore {
     modelLevels?: Readonly<Record<string, ConfigOption | null>>,
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
   ): void {
+    config = sharedOptions(agentId, config)
     const stripped = stripSyntheticModelsFromConfig(config, modelLevels, modelSpeeds)
-    if (stripped.onlySyntheticModels) return
+    if (stripped.onlySyntheticModels || !stripped.config.length) return
     config = stripped.config
     modelLevels = stripped.modelLevels
     modelSpeeds = stripped.modelSpeeds
@@ -1776,7 +1805,7 @@ export function withFreshModels(
   const config = own.map((option) => {
     if (option.category !== 'model' || option.type !== 'select' || !option.choices) return option
     const seen = fresh.find((o) => o.id === option.id && o.type === 'select')
-    if (!seen?.choices || seen.choices.length === 0) return option
+    if (!seen?.choices || seen.currentModelOnly || seen.choices.length === 0) return option
     let value = option.value
     let kept: NonNullable<ConfigOption['choices']> = []
     if (!seen.choices.some((c) => c.value === option.value)) {

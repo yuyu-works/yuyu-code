@@ -383,14 +383,14 @@ test('a form receipt cannot remove a newer request on the same entry', async () 
 test('overview stays on a replacement form when the previous answer arrives', async () => {
   const { store, client, replace, state } = await formSheet(false);
   let card;
-  const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', {
+  const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
     ...kit, ...requestFeedback, ownAnswers, ...load('components/OverviewReviewTypes.ets', kit), shouldLeaveOverviewDetail,
     resolveProtectedPalette: () => ({}), ElicitationCard: props => { card = props; },
   });
   const queueItems = () => store.globalNeedItems().map(needItem => ({
     key: needItem.id, hostId: 'h1', resolutionScope: store.overviewResolutionScope('h1'), needItem,
   }));
-  const page = Object.assign(new OverviewDetailPage.struct(), { store, queueItems, showDesk() {} });
+  const page = Object.assign(new YuyuInboxDetailPage.struct(), { store, queueItems, showDesk() {} });
   const [item] = queueItems();
   page.desk.open(item.key, [item]);
   page.drawn.enter(page.desk.idOf(item));

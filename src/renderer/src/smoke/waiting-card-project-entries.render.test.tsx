@@ -34,15 +34,16 @@ import {
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
-import {
-  resetInboxRequestsStore,
-  useInboxRequests,
-} from '@renderer/features/overview/use-inbox-requests'
+import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
 import { WorkflowToolCard } from '@renderer/features/session/entries/workflow-cards'
 import { onHost } from '@renderer/lib/host-paths'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { resetSuggestionsStore, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
+import {
+  resetSuggestionsStore,
+  suggestionsHostOpened,
+  useSuggestionsStore,
+} from '@renderer/stores/workflow-suggestions'
 import { seedStores, settle } from './fixtures'
 
 const SESSION = 'waiting'
@@ -571,7 +572,7 @@ describe('remote workflow suggestion cached via overview keeps session shortcuts
   }
 
   function OverviewInboxReader(): null {
-    useInboxRequests([], 'en')
+    useInboxRequests('en')
     return null
   }
 
@@ -739,4 +740,152 @@ describe('remote workflow suggestion cached via overview keeps session shortcuts
       })
     }
   }
+
+  it('refreshes overview-cached remote waiting suggestions when their host reconnects', async () => {
+    resetInboxRequestsStore()
+    resetSuggestionsStore()
+
+    let remoteSuggestion = makeBareSuggestion()
+    const remoteCalls: { hostId: string; method: string; params: unknown }[] = []
+    const remoteRequest = (hostId: string, method: string, params: unknown) => {
+      remoteCalls.push({ hostId, method, params })
+      if (method === 'sessions.requests') {
+        return Promise.resolve({
+          entries: [],
+          askedAt: {},
+          suggestions: [remoteSuggestion],
+        })
+      }
+      if (method === 'workflows.suggestions') {
+        return Promise.resolve([remoteSuggestion])
+      }
+      return Promise.resolve(undefined)
+    }
+    const localRequest = (method: string, params: unknown) => {
+      calls.push({ method, params })
+      return Promise.resolve(undefined)
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => {
+          if (key === 'agents') return { request: localRequest }
+          if (key === 'hosts') return { ...known.hosts, request: remoteRequest }
+          return Reflect.get(known, key)
+        },
+      }),
+    })
+
+    const baseStatus = useHostsStore.getState().status!
+    const remoteHost = {
+      ...baseStatus.hosts![0]!,
+      id: REMOTE_HOST,
+      name: 'Remote Mac',
+      connection: { state: 'online' as const, peer: true as const },
+    }
+    useHostsStore.setState({ status: { ...baseStatus, hosts: [remoteHost] } })
+
+    const baseSummary = useSessionsStore.getState().byId.waiting!
+    useSessionsStore.getState().setAll(
+      [
+        {
+          ...baseSummary,
+          id: REMOTE_SESSION,
+          projectPath: REMOTE_PROJECT,
+          status: 'awaiting_permission',
+          attention: 'permission',
+          permissionCount: 1,
+          archivedAt: null,
+          turnStartedAt: 1,
+        },
+      ],
+      REMOTE_HOST,
+    )
+
+    // Overview caches the remote waiting card in byId without registering it in sessions.
+    const overview = render(<OverviewInboxReader />)
+    await settle()
+    overview.unmount()
+    expect(useSuggestionsStore.getState().sessions).toEqual({})
+
+    const suggestEntry = makeSuggestToolEntry()
+    useThreadsStore.setState({
+      replicas: {
+        [REMOTE_SESSION]: {
+          status: 'ready',
+          error: null,
+          older: null,
+          loadingOlder: false,
+          olderFailure: null,
+          gap: null,
+          plan: null,
+          state: {
+            order: [suggestEntry.id],
+            byId: { [suggestEntry.id]: suggestEntry },
+            session: {
+              id: REMOTE_SESSION,
+              agentId: 'claude-code',
+              projectPath: REMOTE_PROJECT,
+              status: 'awaiting_permission',
+              origin: 'user',
+              parentId: null,
+              title: 'Remote session',
+              commands: [],
+              config: [],
+              queue: [],
+              turnStartedAt: 1,
+            },
+          },
+        },
+      } as never,
+    })
+
+    render(
+      <TooltipProvider>
+        <div data-thread-body={REMOTE_SESSION}>
+          <WorkflowToolCard
+            ref={null}
+            sessionId={REMOTE_SESSION}
+            entry={suggestEntry}
+            agentName="Claude"
+          />
+        </div>
+      </TooltipProvider>,
+    )
+    await settle()
+
+    expect(remoteCalls.filter((call) => call.method === 'workflows.suggestions')).toEqual([])
+    expect(firstWaiting(REMOTE_SESSION)).toBe(ENTRY_ID)
+
+    // Another device starts the workflow while disconnected; local reconnect must ignore it.
+    remoteSuggestion = {
+      ...makeBareSuggestion(),
+      answer: { kind: 'started', taskId: 'task-remote-elsewhere', items: [] },
+    }
+    suggestionsHostOpened(null)
+    await settle()
+    expect(remoteCalls.filter((call) => call.method === 'workflows.suggestions')).toEqual([])
+    expect(calls.filter((call) => call.method === 'workflows.suggestions')).toEqual([])
+
+    // Remote host reconnect refreshes the overview-cached session and clears the waiting card.
+    suggestionsHostOpened(REMOTE_HOST)
+    await settle()
+
+    expect(remoteCalls.filter((call) => call.method === 'workflows.suggestions')).toEqual([
+      {
+        hostId: REMOTE_HOST,
+        method: 'workflows.suggestions',
+        params: { sessionId: RAW_SESSION },
+      },
+    ])
+    expect(useSuggestionsStore.getState().byId[SUGGESTION_ID]?.answer).toEqual({
+      kind: 'started',
+      taskId: 'task-remote-elsewhere',
+      items: [],
+    })
+    expect(firstWaiting(REMOTE_SESSION)).toBeNull()
+    expect(pressWaitingCard(REMOTE_SESSION, 'confirm', false)).toBe(false)
+    await settle()
+    expect(remoteCalls.filter((call) => call.method === 'workflows.answerSuggestion')).toEqual([])
+  })
 })

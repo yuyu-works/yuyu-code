@@ -207,3 +207,33 @@ struct HomeActivityRow: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
+
+/// A row of the page: a mark, a name over one line of facts, and what goes at its end.
+private struct OverviewRowBody<Mark: View, End: View>: View {
+  let title: String
+  let facts: Text
+  var strong = false
+  var quiet = false
+  @ViewBuilder let mark: Mark
+  @ViewBuilder let end: End
+
+  var body: some View {
+    HStack(spacing: 10) {
+      mark.frame(width: 22, height: 22)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: title)
+          .font(Typography.scaled(16, strong ? .semibold : .regular, relativeTo: .callout))
+          .foregroundStyle(quiet ? Palette.ink2 : Palette.ink)
+        facts.font(Typography.facts).foregroundStyle(Palette.ink3)
+      }
+      .lineLimit(1)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      end.font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit().fixedSize()
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 8)
+    .frame(minHeight: 56)
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
+  }
+}

@@ -10,7 +10,6 @@ import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
 import { downloadToastActions } from '@renderer/features/settings/proxy-action'
 import { errorMessage } from '@renderer/lib/host'
-import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/hosts'
@@ -345,6 +344,7 @@ export async function duplicateWorkflow(
           return `name: "${nextName}"`
         })
       : read.text
+    const { prepareWorkflowForHostSave } = await import('@renderer/lib/workflow-host-save')
     const prepared = prepareWorkflowForHostSave(copiedText, scope.hostId)
     const saved = await scope.request('workflows.save', { text: prepared.text, approve: true })
     await retryWorkflows(scope)
@@ -397,6 +397,7 @@ export async function addWorkflowFile(
   }
   try {
     const text = await file.text()
+    const { prepareWorkflowForHostSave } = await import('@renderer/lib/workflow-host-save')
     const prepared = prepareWorkflowForHostSave(text, scope.hostId)
     const entry = await scope.request('workflows.add', {
       kind: 'file',

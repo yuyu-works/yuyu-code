@@ -93,7 +93,7 @@ function findOffscreenEntry(
   entryId: string,
   target: HTMLElement,
 ): HTMLElement | null {
-  const hidden = findHiddenProtectedEntry(entryId, sessionId)
+  const hidden = findHiddenProtectedEntry(entryId, sessionId, target)
   if (hidden) return hidden
   if (target.getRootNode() !== document) return null
   if (!belongsToSession(target, sessionId)) return null
@@ -143,9 +143,14 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
           ? ':is(.ui-prc__btn--primary, .ui-xcc__action, [data-answer-enter], [data-answer-option][data-highlighted])'
           : `:is([data-answer-option="${key}"], [data-review-row="${key - 1}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`
   const selector = `${scope} ${controlSelector}`
+  // Entry ids are local to a session. A side chat can sit inside its parent's view.
   const target =
     [...document.querySelectorAll<HTMLElement>(selector)].find(
-      (el) => belongsToSession(el, sessionId) && !isOutOfReach(el) && el.checkVisibility(),
+      (el) =>
+        belongsToSession(el, sessionId) &&
+        el.closest('[data-entry-id]')?.matches(scope) &&
+        !isOutOfReach(el) &&
+        el.checkVisibility(),
     ) ?? queryProtectedEntryControl(id, controlSelector, sessionId)
   if (!target) return false
   // Any primary control marked `data-confirm-key="mod-enter"` refuses bare Enter.

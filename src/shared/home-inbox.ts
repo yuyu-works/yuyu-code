@@ -9,12 +9,14 @@ import {
 } from './agent-availability'
 import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
 import {
+  AGENT_INBOX_ARCHIVED_LABEL,
   agentInboxToneOf,
   isArchivableInboxReport,
   shouldNotifySessionOnInboxAnswer,
   type AgentInboxAnswer,
   type AgentInboxItem,
   type AgentInboxKind,
+  type AgentInboxSender,
   type AgentInboxTone,
 } from './agent-inbox'
 import { isBotDeliveryPendingDecision } from './bot-delivery'
@@ -36,6 +38,7 @@ export interface AgentInboxChangedPayload {
   item?: AgentInboxItem
   removedId?: string
   allRead?: boolean
+  muted?: AgentInboxSender[]
 }
 
 export interface AgentInboxStoreState {
@@ -44,6 +47,8 @@ export interface AgentInboxStoreState {
   hosts: Record<string, string | null>
   /** Loaded host keys (`'local'` or remote `hostId`). */
   loadedHosts: Record<string, boolean>
+  /** Muted senders per host key (`'local'` or remote `hostId`). Present only for hosts supporting v2. */
+  mutedByHost?: Record<string, AgentInboxSender[]>
 }
 
 export function agentInboxHostKey(hostId: string | null): string {
@@ -55,6 +60,54 @@ export function createEmptyAgentInboxState(): AgentInboxStoreState {
     byId: {},
     hosts: {},
     loadedHosts: {},
+    mutedByHost: {},
+  }
+}
+
+/**
+ * Reads one host's list a page at a time. Live events go on while it reads, and a small one may
+ * overtake a page sent before it, so a page never replaces what an event said since.
+ */
+export class AgentInboxPageLoad {
+  private readonly seen = new Set<string>()
+  private readonly removed = new Set<string>()
+  private readonly changed = new Set<string>()
+  /** Everything was marked read meanwhile, which the pages may not tell: read them again. */
+  stale = false
+
+  constructor(readonly hostId: string | null) {}
+
+  /** A live event of the host, applied as well. */
+  event(event: AgentInboxChangedPayload): void {
+    if (event.allRead) this.stale = true
+    else if (event.removedId) this.removed.add(event.removedId)
+    else if (event.item) this.changed.add(event.item.id)
+  }
+
+  /** Adds a page. With the last one, the items of the host that no page had are gone. */
+  page(
+    state: AgentInboxStoreState,
+    items: readonly AgentInboxItem[],
+    last: boolean,
+  ): AgentInboxStoreState {
+    const byId = { ...state.byId }
+    const hosts = { ...state.hosts }
+    for (const item of items) {
+      this.seen.add(item.id)
+      if (this.removed.has(item.id)) continue
+      const known = byId[item.id]
+      if (known && this.changed.has(item.id) && known.updatedAt > item.updatedAt) continue
+      byId[item.id] = item
+      hosts[item.id] = this.hostId
+    }
+    if (!last) return { ...state, byId, hosts }
+    for (const [id, hostId] of Object.entries(hosts)) {
+      if (hostId !== this.hostId || this.seen.has(id) || this.changed.has(id)) continue
+      delete byId[id]
+      delete hosts[id]
+    }
+    const loadedHosts = { ...state.loadedHosts, [agentInboxHostKey(this.hostId)]: true }
+    return { ...state, byId, hosts, loadedHosts }
   }
 }
 
@@ -116,6 +169,7 @@ export function applyAgentInboxListPage(
     }
   }
   return {
+    ...state,
     byId,
     hosts,
     loadedHosts: {
@@ -131,36 +185,46 @@ export function applyAgentInboxEvent(
   hostId: string | null,
   event: AgentInboxChangedPayload,
 ): AgentInboxStoreState {
+  let nextState = state
+  if (event.muted !== undefined) {
+    const key = agentInboxHostKey(hostId)
+    nextState = {
+      ...nextState,
+      mutedByHost: { ...(nextState.mutedByHost ?? {}), [key]: event.muted },
+    }
+  }
   if (event.allRead) {
     let changed = false
-    const byId: Record<string, AgentInboxItem> = { ...state.byId }
-    for (const [id, item] of Object.entries(state.byId)) {
-      if (state.hosts[id] !== hostId || !item.unread) continue
+    const byId: Record<string, AgentInboxItem> = { ...nextState.byId }
+    for (const [id, item] of Object.entries(nextState.byId)) {
+      if (nextState.hosts[id] !== hostId || !item.unread) continue
       byId[id] = { ...item, unread: false }
       changed = true
     }
-    return changed ? { ...state, byId } : state
+    return changed ? { ...nextState, byId } : nextState
   }
 
   if (event.removedId) {
-    if (!(event.removedId in state.byId) && !(event.removedId in state.hosts)) return state
-    const byId = { ...state.byId }
-    const hosts = { ...state.hosts }
+    if (!(event.removedId in nextState.byId) && !(event.removedId in nextState.hosts)) {
+      return nextState
+    }
+    const byId = { ...nextState.byId }
+    const hosts = { ...nextState.hosts }
     delete byId[event.removedId]
     delete hosts[event.removedId]
-    return { ...state, byId, hosts }
+    return { ...nextState, byId, hosts }
   }
 
   if (event.item) {
     const item = event.item
     return {
-      ...state,
-      byId: { ...state.byId, [item.id]: item },
-      hosts: { ...state.hosts, [item.id]: hostId },
+      ...nextState,
+      byId: { ...nextState.byId, [item.id]: item },
+      hosts: { ...nextState.hosts, [item.id]: hostId },
     }
   }
 
-  return state
+  return nextState
 }
 
 /** Removes every item belonging to a disconnected remote host. */
@@ -183,10 +247,13 @@ export function removeAgentInboxHost(
     }
   }
   const hostKey = agentInboxHostKey(hostId)
-  if (!changed && !(hostKey in state.loadedHosts)) return state
+  const hadMuted = state.mutedByHost !== undefined && hostKey in state.mutedByHost
+  if (!changed && !(hostKey in state.loadedHosts) && !hadMuted) return state
   const loadedHosts = { ...state.loadedHosts }
   delete loadedHosts[hostKey]
-  return { byId, hosts, loadedHosts }
+  const mutedByHost = state.mutedByHost ? { ...state.mutedByHost } : undefined
+  if (mutedByHost) delete mutedByHost[hostKey]
+  return { byId, hosts, loadedHosts, ...(mutedByHost ? { mutedByHost } : {}) }
 }
 
 /** Optimistically marks all unread items across all hosts (or a single host) as read. */
@@ -281,8 +348,8 @@ export function applyAgentInboxArchiveReports(
       done: {
         answer: 'archive',
         at,
-        label: 'Archived',
-        outcome: 'Archived',
+        label: AGENT_INBOX_ARCHIVED_LABEL,
+        outcome: AGENT_INBOX_ARCHIVED_LABEL,
         ...(item.artifacts && item.artifacts.length > 0 ? { artifacts: item.artifacts } : {}),
       },
     }
@@ -353,7 +420,7 @@ export function selectOpenAgentInboxItems(
   const open = Object.values(byId).filter((item) => {
     if (item.status !== 'open') return false
     const session = sessionsById?.[item.sessionId]
-    if (session?.archivedAt != null) return false
+    if (session?.archivedAt != null && item.autoArchiveSummary !== true) return false
     const taskId = item.taskId ?? session?.task?.taskId
     if (taskId && tasksById?.[taskId]?.archivedAt != null) return false
     return true

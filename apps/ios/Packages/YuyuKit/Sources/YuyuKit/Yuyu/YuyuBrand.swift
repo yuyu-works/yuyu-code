@@ -368,8 +368,11 @@ public enum YuyuBrand {
   /// Subscription expiry alerts and their per-computer switch on supported hosts.
   public static let SUBSCRIPTION_NOTICES = true
   public static let CLOUD_SYNC = false
-  /// Company servers, certificate verification, and team entry points (default off).
+  public static let HOSTED_TEAMS = true
+  /// Company servers and certificate verification.
   public static let TEAM_INSTANCES = false
+  /// Task assignments in team projects, on both official and company servers.
+  public static let TEAM_TASKS = false
   public static let PRO_RELAY = false
   /// Relay nodes other people run and share. Off hides them whole, and only official ones are used.
   public static let SPONSOR_NODES = true

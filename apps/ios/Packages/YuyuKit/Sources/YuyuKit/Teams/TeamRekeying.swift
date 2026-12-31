@@ -84,11 +84,14 @@ extension TeamSync {
     }
     guard pause.isDamagedKey, let theirs = project.map({ held.projects[$0] }) ?? record else { throw .paused }
     let draft: TeamDraft
+    let tasks = reasons(held, project)
     do {
       draft = try theirs.renewal(
-        reasons(held, project), team: project == nil ? nil : record.state, by: own, at: time.date())
+        tasks, team: project == nil ? nil : record.state, by: own, at: time.date())
     } catch { throw refused(error) }
-    do { try await api.append(draft, to: team, project: project) } catch { throw TeamObstacle(error) }
+    do {
+      try await api.append(draft, to: team, project: project, for: tasks.isEmpty ? .replaceKey : .fulfillTask)
+    } catch { throw TeamObstacle(error) }
     _ = await visit(team, account.api.forOneSync(), listed, isRecheck: true)
   }
 
@@ -110,7 +113,7 @@ extension TeamSync {
     guard !isOver else { return }
     // Whoever made the keys, what they open can be read now.
     await inTurn(id) {
-      guard !waitingForRestore(id) else { return }
+      guard !requiresUpdate(id), !waitingForRestore(id) else { return }
       let api = account.api.forOneSync()
       if let listed = try? await api.teams() { _ = await visit(id, api, listed) }
     }
@@ -120,7 +123,7 @@ extension TeamSync {
   ///
   /// - Returns: whether to go on with the next.
   private func renewOnce(_ id: String) async -> Bool {
-    guard !waitingForRestore(id) else { return false }
+    guard !requiresUpdate(id), !waitingForRestore(id) else { return false }
     let api = account.api.forOneSync()
     guard let (held, record) = try? await current(id, api), let own = held.device, let (project, reasons) = next(held)
     else { return false }
@@ -151,7 +154,7 @@ extension TeamSync {
       await mistrust(held, api, code)
       return false
     }
-    do { try await api.append(draft, to: id, project: project) } catch {
+    do { try await api.append(draft, to: id, project: project, for: .fulfillTask) } catch {
       guard case .refused(let refusal) = error else { return false }
       // Somebody was faster, and what is left to do shows in the next look.
       if refusal.code != "chain_conflict" { refrain(held, project) }

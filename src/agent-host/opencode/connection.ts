@@ -54,6 +54,7 @@ import { t } from '../i18n'
 import type { OpenCodeSessions } from '../model-requests/opencode'
 import { pathKey } from '../paths'
 import { paced, ReplayGate } from '../replay-pace'
+import { responseTimeout } from '../response-timeout'
 import {
   addTokenTotals,
   toolEntryId,
@@ -2266,15 +2267,15 @@ export class OpenCodeConnection implements AgentConnection {
   private streaming(settled?: Promise<void>, signal?: AbortSignal): Promise<void> {
     if (this.done) return Promise.reject(new AgentRequestError('closed', 'OpenCode stopped'))
     if (signal?.aborted) return Promise.reject(abortError(signal))
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new AgentRequestError('agent_error', t('opencode.noEvents'))),
-        this.streamWaitMs,
-      )
+    const late = Promise.withResolvers<never>()
+    const expire = () => late.reject(new AgentRequestError('agent_error', t('opencode.noEvents')))
+    let cancelTimeout: () => void
+    if (settled) {
+      // A prompt waiting for reconnection has its own deadline and never stops the server.
+      const timer = setTimeout(expire, this.streamWaitMs)
       timer.unref?.()
-    })
-    late.catch(() => {})
+      cancelTimeout = () => clearTimeout(timer)
+    } else cancelTimeout = responseTimeout(this.streamWaitMs, expire, { unref: true })
     let onClose: (() => void) | null = null
     const closed = new Promise<never>((_, reject) => {
       onClose = () => reject(new AgentRequestError('closed', 'OpenCode stopped'))
@@ -2293,7 +2294,7 @@ export class OpenCodeConnection implements AgentConnection {
     aborted?.catch(() => {})
     const racers: Promise<void>[] = []
     if (aborted) racers.push(aborted)
-    racers.push(this.up, closed, late)
+    racers.push(this.up, closed, late.promise)
     if (settled) racers.push(settled)
     return Promise.race(racers)
       .then(() => {
@@ -2301,7 +2302,7 @@ export class OpenCodeConnection implements AgentConnection {
         if (this.done) throw new AgentRequestError('closed', 'OpenCode stopped')
       })
       .finally(() => {
-        if (timer) clearTimeout(timer)
+        cancelTimeout()
         if (onClose) this.stream.signal.removeEventListener('abort', onClose)
         if (signal && onAbort) signal.removeEventListener('abort', onAbort)
       })

@@ -444,13 +444,17 @@ export function notifyProtectedSurfaceReveal(): void {
   for (const listener of [...revealListeners]) listener()
 }
 
-const SESSION_SCOPE_SELECTOR = '[data-entry-session], [data-thread-body]'
+const SESSION_SCOPE_SELECTOR = '[data-entry-session], [data-thread-body], [data-card-session]'
 
 /** Resolves the nearest session id enclosing `element` (card shell or thread body), or null. */
 export function ownerSessionIdOf(element: Element | null | undefined): string | null {
   const scope = element?.closest<HTMLElement>(SESSION_SCOPE_SELECTOR)
   if (!scope) return null
-  return scope.getAttribute('data-entry-session') ?? scope.getAttribute('data-thread-body')
+  return (
+    scope.getAttribute('data-entry-session') ??
+    scope.getAttribute('data-thread-body') ??
+    scope.getAttribute('data-card-session')
+  )
 }
 
 /** Whether `element` belongs to `sessionId` via its nearest card shell or thread body. */
@@ -484,10 +488,15 @@ function matchesSurfaceSession(
  * (e.g. `hideTopLayer` after scrolling out of view), or null when visible or not tracked.
  * When `sessionId` is provided, only surfaces identifiable as belonging to `sessionId` match.
  */
-export function findHiddenProtectedEntry(entryId: string, sessionId?: string): HTMLElement | null {
+export function findHiddenProtectedEntry(
+  entryId: string,
+  sessionId?: string,
+  target?: HTMLElement,
+): HTMLElement | null {
   const escaped = CSS.escape(entryId)
   const entrySelector = `[data-entry-id="${escaped}"]`
   for (const surface of registeredSurfaces) {
+    if (target && target.getRootNode() !== surface.shadowRoot) continue
     if (!surface.isHidden?.()) continue
     const anchor = surface.placeholder
     if (anchor) {
@@ -517,25 +526,17 @@ export function queryProtectedEntryControl(
   controlSelector: string,
   sessionId?: string,
 ): HTMLElement | null {
-  const escaped = CSS.escape(entryId)
-  const entrySelector = `[data-entry-id="${escaped}"]`
   for (const surface of registeredSurfaces) {
     const anchor = surface.placeholder
-    if (anchor) {
-      if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
-      if (anchor.matches(entrySelector) || anchor.closest(entrySelector) !== null) {
-        if (!matchesSurfaceSession(surface, sessionId)) continue
-        const found = surface.shadowRoot.querySelector<HTMLElement>(controlSelector)
-        if (found && !found.closest('[inert]')) return found
-        continue
+    if (anchor?.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
+    for (const found of surface.shadowRoot.querySelectorAll<HTMLElement>(controlSelector)) {
+      if (
+        !found.closest('[inert]') &&
+        entryIdAt(found, sessionId) === entryId &&
+        matchesSurfaceSession(surface, sessionId, found)
+      ) {
+        return found
       }
-    }
-    for (const entryNode of surface.shadowRoot.querySelectorAll<HTMLElement>(entrySelector)) {
-      if (!matchesSurfaceSession(surface, sessionId, entryNode)) continue
-      const found = entryNode.matches(controlSelector)
-        ? entryNode
-        : entryNode.querySelector<HTMLElement>(controlSelector)
-      if (found && !found.closest('[inert]')) return found
     }
   }
   return null
@@ -559,12 +560,16 @@ export function queryProtectedControlInContainer(
 }
 
 /** The thread entry an element belongs to, also from inside its protected surface. */
-export function entryIdAt(target: Element): string | null {
+export function entryIdAt(target: Element, sessionId?: string): string | null {
   const root = target.getRootNode()
   const inPage =
     root instanceof ShadowRoot
       ? [...registeredSurfaces].find((surface) => surface.shadowRoot === root)?.placeholder
       : target
+  const owner = inPage?.closest('[data-card-session]')
+  if (sessionId !== undefined && owner && owner.getAttribute('data-card-session') !== sessionId) {
+    return null
+  }
   return (
     (target.closest('[data-entry-id]') ?? inPage?.closest('[data-entry-id]'))?.getAttribute(
       'data-entry-id',
@@ -575,7 +580,14 @@ export function entryIdAt(target: Element): string | null {
 /** Sets a state attribute on the protected surfaces that stand in `container`. */
 export function markProtectedSurfaces(container: HTMLElement, attr: string, on: boolean): void {
   for (const { placeholder, rootElement } of registeredSurfaces) {
-    if (placeholder && container.contains(placeholder)) rootElement?.toggleAttribute(attr, on)
+    if (!placeholder || !container.contains(placeholder)) continue
+    if (
+      container.hasAttribute('data-card-session') &&
+      placeholder.closest('[data-card-session]') !== container
+    ) {
+      continue
+    }
+    rootElement?.toggleAttribute(attr, on)
   }
 }
 

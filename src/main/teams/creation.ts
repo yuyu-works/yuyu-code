@@ -1,0 +1,182 @@
+import { deviceID, digest, generateDevice, type Keys } from '@shared/team-crypto/suite'
+import {
+  buildTeamGenesisCommit,
+  bytesToUuid,
+  generateUuidV4,
+  type CreateTeamInput,
+  fromBase64,
+  toBase64,
+  type TeamActionResult,
+} from '@shared/teams'
+import { isSignInOver, mapHttpError, mapQuotaError } from './failures'
+import { TeamHttpClient, type WireCommitRecord } from './http'
+import type { TeamManagerOptions, TeamTransportContext } from './manager'
+import { encodeEnvelopeJson, envelopeMapToWire } from './team-signing'
+import {
+  creationFile,
+  emptyTeamSecrets,
+  type StoredChainCommit,
+  type StoredTeamSecrets,
+} from './storage'
+import { currentSync } from './sync-scope'
+
+// Only the signed request and the new device's keys survive a restart. Neither
+// the recovery code nor any credentials for the server belong in this record.
+export interface Creation {
+  token: string
+  account: string
+  fingerprint?: string
+  request: Parameters<TeamHttpClient['createTeam']>[0]
+  secrets: StoredTeamSecrets
+}
+
+function account({ instanceUuid, origin, accountId }: TeamTransportContext) {
+  return JSON.stringify([instanceUuid, origin, accountId])
+}
+
+export function storedCommit({
+  seq,
+  hash,
+  body,
+  signature,
+  receipt,
+}: WireCommitRecord): StoredChainCommit {
+  return { seq, hashB64: hash, bodyB64: body, signatureB64: signature, receiptB64: receipt }
+}
+
+export class TeamCreation {
+  constructor(
+    private options: TeamManagerOptions,
+    private ctx: TeamTransportContext,
+  ) {}
+
+  private file(value?: string | null) {
+    const { userDataPath, cipher } = this.options
+    return creationFile(userDataPath, this.ctx.storageKey, this.ctx.accountId, cipher, value)
+  }
+
+  async pending(): Promise<Creation | null> {
+    const text = await this.file()
+    if (text === null) return null
+    const saved: Creation = JSON.parse(text)
+    if (saved.account !== account(this.ctx))
+      throw new Error('Team creation belongs to a different account')
+    return saved
+  }
+
+  save(value: Creation | null) {
+    return this.file(value && JSON.stringify(value))
+  }
+
+  // A changed form can start afresh only after the previous team is known absent.
+  async resolve(
+    saved: Creation,
+    checkOnly: boolean,
+  ): Promise<TeamActionResult<StoredChainCommit | null>> {
+    const { origin, bearer, fetcher } = this.ctx
+    const http = new TeamHttpClient(origin, bearer, fetcher)
+    const { request } = saved
+    if (!currentSync()) return { ok: false, code: 'unauthorized' }
+    if (!checkOnly) {
+      const res = await http.createTeam(request)
+      if (res.ok) {
+        const hash = toBase64(digest('commit-hash', fromBase64(request.teamCommit.body)))
+        const data = storedCommit({
+          ...request.teamCommit,
+          seq: 0,
+          hash,
+          receipt: res.data.receipt,
+        })
+        return { ok: true, data }
+      }
+      if (!res.fromServer || res.status >= 500 || res.status === 408)
+        return { ok: false, code: 'network' }
+      if (res.status !== 409 || res.errorCode !== 'team_conflict') {
+        // A login renewal, server restore or temporary throttle can still succeed later.
+        if (
+          !isSignInOver(res) &&
+          res.errorCode !== 'restore_replay_mode' &&
+          (res.errorCode === 'quota_exceeded' || [400, 403, 422].includes(res.status))
+        )
+          await this.save(null)
+        return mapQuotaError(res, 'team_limit')
+      }
+    }
+    const read = await http.getTeamChain(request.id, 0)
+    if (!read.ok) {
+      if (read.fromServer && read.status === 404 && read.errorCode === 'not_found') {
+        const list = await http.listTeams()
+        if (!list.ok) return mapHttpError(list)
+        if (!list.data.teams.some((t) => t.id === request.id || t.restoreReplayMode)) {
+          await this.save(null)
+          // A tombstone also conflicts. Report the failure on this click.
+          if (checkOnly) return { ok: true, data: null }
+        }
+      }
+      return read.status === 404 ? { ok: false, code: 'service' } : mapHttpError(read)
+    }
+    const first = read.data.commits[0]
+    if (!first || first.seq !== 0) return { ok: false, code: 'service' }
+    return { ok: true, data: storedCommit(first) }
+  }
+}
+
+export async function prepareCreation(
+  ctx: TeamTransportContext,
+  input: CreateTeamInput,
+  seed: Uint8Array,
+): Promise<Creation> {
+  const teamId = generateUuidV4()
+  const ownerDevice = generateDevice()
+  const ownerDeviceId = bytesToUuid(deviceID(ownerDevice))
+  const companyRecoveryKeys: Keys | undefined =
+    input.recoveryMode === 'company' && ctx.companyRecoveryKey
+      ? {
+          sign: fromBase64(ctx.companyRecoveryKey.signPk),
+          kem: fromBase64(ctx.companyRecoveryKey.kemPk),
+        }
+      : undefined
+
+  try {
+    const genesis = await buildTeamGenesisCommit({
+      instanceId: ctx.instanceUuid,
+      teamId,
+      mode: ctx.mode === 'hosted' ? 1 : 2,
+      recoveryMode: input.recoveryMode === 'company' ? 2 : 1,
+      ownerAccountId: ctx.accountId,
+      ownerDevice,
+      ownerDeviceKind: 1,
+      teamRecoverySeed: seed,
+      companyRecoveryKeys,
+    })
+
+    const secrets = emptyTeamSecrets()
+    secrets.device = {
+      deviceId: ownerDeviceId,
+      kind: 1,
+      seedB64: toBase64(ownerDevice.seed),
+      secretB64: toBase64(ownerDevice.secret),
+      signB64: toBase64(ownerDevice.sign),
+      kemB64: toBase64(ownerDevice.kem),
+    }
+    secrets.teamKeys['1'] = toBase64(genesis.epochKey)
+    return {
+      token: input.recoveryDraftToken,
+      account: account(ctx),
+      fingerprint:
+        input.recoveryMode === 'company' ? ctx.companyRecoveryKey?.fingerprint : undefined,
+      request: {
+        id: teamId,
+        name: input.name.trim(),
+        recovery: input.recoveryMode,
+        teamCommit: encodeEnvelopeJson(genesis),
+        teamEnvelopes: envelopeMapToWire(genesis.envelopes),
+      },
+      secrets,
+    }
+  } finally {
+    seed.fill(0)
+    ownerDevice.seed.fill(0)
+    ownerDevice.secret.fill(0)
+  }
+}

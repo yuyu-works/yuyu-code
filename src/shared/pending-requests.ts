@@ -4,7 +4,7 @@
 import { approvalInputOf } from './command-input'
 import type { ControlStep } from './control'
 import type { FileAccessMode } from './file-access'
-import type { PendingPermission, ThreadEntry, ToolEntry } from './thread'
+import type { AgentId, PendingPermission, ThreadEntry, ToolEntry } from './thread'
 
 /** What is shown of a tool: its kind, title, paths and command; its content when the entry has it. */
 export type PendingTool = Pick<
@@ -22,9 +22,20 @@ export type PendingRequest =
       permission: PendingPermission
       /** 来源工作会话 ID（仅 `bot_work_request` 上报条目携带，用于展示相对路径）。 */
       workSessionId?: string
+      workHostId?: string | null
+      workHostName?: string | null
+      workAgentId?: AgentId
+      workProjectPath?: string
     }
   | { kind: 'origin'; entryId: string; origin: string }
-  | { kind: 'app'; entryId: string; app: string }
+  | {
+      kind: 'app'
+      entryId: string
+      app: string
+      appId?: string
+      appPath?: string
+      workSessionId?: string
+    }
   | { kind: 'setup'; entryId: string }
   | { kind: 'file_access'; entryId: string; paths: string[]; access: FileAccessMode }
   /** A step the agent asked the user to do on a surface, where it is when known. */
@@ -62,6 +73,10 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
             },
             permission: entry.permission,
             workSessionId: entry.workSessionId,
+            workHostId: entry.workHostId,
+            workHostName: entry.workHostName,
+            workAgentId: entry.workAgentId,
+            workProjectPath: entry.workProjectPath,
           }
         : null
     case 'browser_origin':
@@ -69,7 +84,16 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
         ? { kind: 'origin', entryId: entry.id, origin: entry.origin }
         : null
     case 'computer_app':
-      return entry.decision === null ? { kind: 'app', entryId: entry.id, app: entry.appName } : null
+      return entry.decision === null
+        ? {
+            kind: 'app',
+            entryId: entry.id,
+            app: entry.appName,
+            appId: entry.appId,
+            appPath: entry.appPath,
+            workSessionId: entry.workSessionId,
+          }
+        : null
     case 'computer_setup':
       return entry.outcome === null ? { kind: 'setup', entryId: entry.id } : null
     case 'file_access':

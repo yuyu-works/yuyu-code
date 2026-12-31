@@ -54,7 +54,6 @@ import {
   useWaiting,
 } from './store'
 import { failureText, useTaskText } from './text'
-import '@renderer/features/overview/overview.css'
 
 const FILTERS: readonly TaskFilter[] = ['all', 'mine', 'review']
 const FILTER_TEXT = {
@@ -153,7 +152,7 @@ export function TaskBoard({
 
   const rows = (placed: Placed[]) =>
     scope && (
-      <div ref={glideTasks} className="k-ov-surface-card">
+      <div ref={glideTasks} className="yy-board-surface-card">
         {placed.map((one) => (
           <TaskRow
             key={one.task.taskId}
@@ -172,18 +171,18 @@ export function TaskBoard({
 
   return (
     <TaskSheet>
-      <div className="k-ov yy-task-list">
+      <div className="yy-task-list">
         <header
           data-kettu-region="topbar"
-          className={cn('k-ov-topbar app-region-drag', SHEET_HEAD)}
+          className={cn('yy-board-topbar app-region-drag', SHEET_HEAD)}
           data-cornered={cornered || undefined}
         >
-          <div className="k-ov-topbar__left">
+          <div className="yy-board-topbar__left">
             {cornered && <CornerControlsSpace />}
-            <span className="k-ov-topbar__icon">
+            <span className="yy-board-topbar__icon">
               <TeamIcon icon={Task01Icon} size={16} />
             </span>
-            <h1 className="k-ov-topbar__title">{t('board.title')}</h1>
+            <h1 className="yy-board-topbar__title">{t('board.title')}</h1>
             {project && (
               <div className="app-region-no-drag">
                 <Dropdown
@@ -200,7 +199,7 @@ export function TaskBoard({
                   trigger={({ open, toggle }) => (
                     <button
                       type="button"
-                      className="k-ov-host-btn"
+                      className="yy-board-host-btn"
                       aria-label={`${t('board.projectLabel')}: ${project.name ?? project.code}`}
                       aria-expanded={open}
                       aria-haspopup="menu"
@@ -215,7 +214,7 @@ export function TaskBoard({
               </div>
             )}
           </div>
-          <div className="k-ov-topbar__center app-region-no-drag">
+          <div className="yy-board-topbar__center app-region-no-drag">
             {project && (
               <SegmentedControl<TaskFilter>
                 aria-label={t('board.filterLabel')}
@@ -225,7 +224,7 @@ export function TaskBoard({
               />
             )}
           </div>
-          <div className="k-ov-topbar__right app-region-no-drag">
+          <div className="yy-board-topbar__right app-region-no-drag">
             {project && !isWeb && (
               <Button
                 variant="outline"
@@ -242,8 +241,8 @@ export function TaskBoard({
           </div>
         </header>
 
-        <div className="k-ov-pano-scroll">
-          <div className="k-ov-pano-inner">
+        <div className="yy-board-pano-scroll">
+          <div className="yy-board-pano-inner">
             <div className="yy-task-notices">
               <ScopeNotices team={team} project={project} read={list} />
               {list && list.creating.length > 0 && (
@@ -284,13 +283,13 @@ export function TaskBoard({
                     placed && (
                       <section
                         key={group}
-                        className="k-ov-section"
+                        className="yy-board-section"
                         aria-label={t(`board.${group}`)}
                       >
-                        <div className="k-ov-sec-head">
-                          <div className="k-ov-sec-head__left">
-                            <h2 className="k-ov-sec-title">{t(`board.${group}`)}</h2>
-                            <span className="k-ov-sec-meta k-ov-num">{placed.length}</span>
+                        <div className="yy-board-sec-head">
+                          <div className="yy-board-sec-head__left">
+                            <h2 className="yy-board-sec-title">{t(`board.${group}`)}</h2>
+                            <span className="yy-board-sec-meta yy-board-num">{placed.length}</span>
                           </div>
                         </div>
                         {rows(placed)}
@@ -329,9 +328,9 @@ export function TaskBoard({
             )}
 
             {project && isReadable && !isEmpty && (
-              <section className="k-ov-section" aria-label={t('board.done')}>
-                <div className="k-ov-sec-head">
-                  <h2 className="k-ov-sec-title">
+              <section className="yy-board-section" aria-label={t('board.done')}>
+                <div className="yy-board-sec-head">
+                  <h2 className="yy-board-sec-title">
                     <button
                       type="button"
                       className="yy-task-fold"
@@ -358,8 +357,8 @@ export function TaskBoard({
                       {over.length > 0 ? (
                         rows(over.map((task) => ({ task, turn: null })))
                       ) : (
-                        <div className="k-ov-surface-card">
-                          <div className="k-ov-empty-inline">
+                        <div className="yy-board-surface-card">
+                          <div className="yy-board-empty-inline">
                             {t(isWhole ? 'board.emptyDone' : 'board.emptyUnknown')}
                           </div>
                         </div>
@@ -449,27 +448,27 @@ function TaskRow({
   const isWorked = ['running', 'manual_active', 'awaiting_approval'].includes(task.status)
   const changes = act === 'claim' || act === 'assign' || act === 'reassign'
   return (
-    <div className="k-ov-live-row yy-task-row">
-      <div className="k-ov-live-row__icon">
+    <div className="yy-board-live-row yy-task-row">
+      <div className="yy-board-live-row__icon">
         <TaskRing task={taskRing(task, turn)} size={20} />
       </div>
-      <div className="k-ov-live-row__body">
-        <div className="k-ov-live-row__top">
+      <div className="yy-board-live-row__body">
+        <div className="yy-board-live-row__top">
           <button
             type="button"
-            className="k-ov-live-row__name yy-task-row__open"
+            className="yy-board-live-row__name yy-task-row__open"
             onClick={() => onAct(act === 'result' ? 'result' : 'open')}
           >
             {taskTitle(t, task)}
           </button>
-          {task.title && <span className="k-ov-live-row__tag">#{task.shortNo}</span>}
+          {task.title && <span className="yy-board-live-row__tag">#{task.shortNo}</span>}
           {task.priority < 3 && (
             <span className="yy-task-urgent" data-priority={task.priority}>
               {t(task.priority === 1 ? 'row.urgent' : 'row.high')}
             </span>
           )}
         </div>
-        <div className="k-ov-live-row__sub">
+        <div className="yy-board-live-row__sub">
           {who && (
             <>
               <TeamFace name={names.startName(who)} size={15} />
@@ -482,12 +481,12 @@ function TaskRow({
           </span>
         </div>
       </div>
-      <div className="k-ov-live-row__right">
-        <span className="k-ov-live-row__elapsed">
+      <div className="yy-board-live-row__right">
+        <span className="yy-board-live-row__elapsed">
           {isWorked && startedAt ? runningFor(now - startedAt) : mediumAgo(task.updatedAt, now)}
         </span>
         {act && !isWeb && (
-          <div className="k-ov-live-row__ops">
+          <div className="yy-board-live-row__ops">
             <Button
               variant="outline"
               size="xs"
@@ -534,9 +533,9 @@ function Notice({ title, body, onRetry }: { title?: string; body: string; onRetr
 
 function BoardSkeleton({ label, rows = 4 }: { label: string; rows?: number }) {
   return (
-    <div className="k-ov-surface-card" role="status" aria-label={label}>
+    <div className="yy-board-surface-card" role="status" aria-label={label}>
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="k-ov-live-row">
+        <div key={i} className="yy-board-live-row">
           <Skeleton className="size-5 rounded-full" />
           <div className="grid flex-1 gap-1.5">
             <Skeleton className="h-3 w-2/5" />

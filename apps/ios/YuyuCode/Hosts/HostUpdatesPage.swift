@@ -871,8 +871,9 @@ struct HostUpdatesPage: View {
           Button("Retry") { retry(row) }.rowCapsule()
           Button("View log") { log = row.status.id }.rowCapsule()
         }
-      case .waiting(let count):
-        Button("Now") { askNow(row, count: count) }.rowCapsule()
+      case .waiting:
+        Button("Now") { askNow(row) }.rowCapsule()
+          .disabled(actionBusy || !host.state.isConnected)
       case .skipped:
         Button("Undo") { run { try await host.client.unskipAgentUpdate(row.status.id) } }.rowCapsule()
       case .offered:
@@ -941,7 +942,9 @@ struct HostUpdatesPage: View {
     }
   }
 
-  private func askNow(_ row: ProgramRow, count: Int) {
+  private func askNow(_ row: ProgramRow) {
+    let sessions = queue.running(row.status.id).map(\.id)
+    let count = sessions.count
     let name = row.offer?.name ?? row.status.name
     confirm = Confirmation(
       title: Inflected.text("Stop \(name)’s ^[\(count) running session](inflect: true)?"),
@@ -949,7 +952,11 @@ struct HostUpdatesPage: View {
         localized: "Kettu stops the turn, then updates \(name). The session stays, so you can continue it afterwards."),
       action: String(localized: "Stop and update")
     ) {
-      Task { await queue.updateNow(row.status.id) }
+      busy = true
+      Task {
+        defer { busy = false }
+        await queue.updateNow(row.status.id, sessions: sessions)
+      }
     }
   }
 

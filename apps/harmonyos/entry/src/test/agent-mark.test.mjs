@@ -88,7 +88,7 @@ test('Doubao and TRAE light and dark SVG assets exist and match desktop vector g
   const traeDesktop = readFileSync(new URL('../../../../../src/renderer/src/components/agents/marks/trae.tsx', import.meta.url), 'utf8');
   const desktopDoubaoPaths = [...doubaoDesktop.matchAll(/'(M[^']+)'/g)].map((m) => m[1]);
   const desktopTraePath = traeDesktop.match(/'(M[^']+)'/)?.[1];
-  assert.equal(desktopDoubaoPaths.length, 3);
+  assert.equal(desktopDoubaoPaths.length, 4);
   assert.ok(desktopTraePath);
 
   for (const [file, ink] of [
@@ -104,6 +104,8 @@ test('Doubao and TRAE light and dark SVG assets exist and match desktop vector g
     assert.match(svg, /fill-opacity="0\.5"/);
     const svgPaths = [...svg.matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]);
     assert.deepEqual(svgPaths, desktopDoubaoPaths);
+    const opacities = [...svg.matchAll(/<path [^>]*>/g)].map(([path]) => path.includes('fill-opacity="0.5"'));
+    assert.deepEqual(opacities, [true, false, false, true]);
   }
 
   for (const [file, ink] of [

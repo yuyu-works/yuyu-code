@@ -1,7 +1,7 @@
 // Whether a paired computer can be reached, and how that reads while it cannot be asked: the
 // process that holds the connections may not answer, which says nothing about the computer itself.
 
-import { PRODUCT_NAME } from './yuyu/brand-text'
+import { PRODUCT_NAME } from './yuyu/brand'
 
 /** Whether a computer is connected, as last known. */
 export interface HostReach {

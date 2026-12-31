@@ -13,6 +13,7 @@ import type { UsageCall } from './HomeUsage';
 
 export interface SessionCardLink extends ExternalDeepLink {
   cardOwner?: number;
+  openQuota?: boolean;
   retrySessions?: boolean;
   projectKey?: string;
   editFormId?: string;
@@ -23,6 +24,7 @@ export interface CardDestination {
   sessionId?: string;
   notice?: string;
   usage?: boolean;
+  openQuota?: boolean;
   overview?: boolean;
   hostId?: string;
   botId?: string;
@@ -196,6 +198,7 @@ export class SessionCardFeed {
     }
     if (action === 'retrySessions') return { kind: 'overview', cardOwner, retrySessions: true };
     if (action === 'overview') return { kind: 'overview', cardOwner };
+    if (action === 'quota') return { kind: 'usage', cardOwner, openQuota: true };
     if (action === 'usage') return { kind: 'usage', cardOwner };
     if (typeof action === 'string' && action.startsWith('usage/') && cardHost(action.slice(6))) {
       return { kind: 'usage', cardOwner, hostId: action.slice(6) };
@@ -204,7 +207,10 @@ export class SessionCardFeed {
       const slash = action.indexOf('/', 4);
       return { kind: 'bot', cardOwner, hostId: action.slice(4, slash), botId: action.slice(slash + 1) };
     }
-    const id = typeof action === 'string' && action.startsWith('session/') ? action.slice(8) : fields['sessionCardId'];
+    if (typeof action === 'string' && action.startsWith('session/') && validCardId(action.slice(8))) {
+      return { kind: 'session', cardOwner, sessionId: action.slice(8), inbox: true };
+    }
+    const id = fields['sessionCardId'];
     return validCardId(id) ? { kind: 'session', cardOwner, sessionId: id } : null;
   }
 
@@ -222,7 +228,9 @@ export class SessionCardFeed {
     }
     if (link.editFormId) return { editFormId: link.editFormId };
     if (link.kind === 'overview' && !link.projectKey) return { overview: true };
-    if (link.kind === 'usage' && !link.hostId) return { usage: true };
+    if (link.kind === 'usage' && !link.hostId) {
+      return link.openQuota ? { usage: true, openQuota: true } : { usage: true };
+    }
     if (host) {
       if (link.kind === 'usage') return { usage: true, hostId: host.id };
       if (host.signal === 'connecting') return null;

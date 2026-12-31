@@ -1,10 +1,19 @@
-// Plan quota view, summary tile, toolbar, and bar account cards for the Usage page.
+import type { Wallets } from './yuyu-money'
+import { Balances } from './yuyu-balances'
+import { AccountList, LayoutSwitch, Search } from './yuyu-list'
+import { usageList } from './yuyu-names'
+import { useBoard, type Board, type Account } from './yuyu-board'
+import { lead } from '@shared/yuyu/usage-accounts'
+import { Attention, Dial, RowBars, Preview } from './yuyu-dials'
+// Plan quota view, toolbar, and bar account cards for the Usage page.
 
 import {
-  Fragment,
+  memo,
   useCallback,
+  useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -23,6 +32,8 @@ import {
   PlugSocketIcon,
   ServerStack01Icon,
   SortingDownIcon,
+  ViewIcon,
+  ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -31,27 +42,18 @@ import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { MergedQuotaProvenance } from '@shared/external-quotas'
 import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
 import { associatedProfilesSummary } from '@shared/plan-accounts'
-import {
-  classifyQuotaReadError,
-  windowLength,
-  type QuotaReadErrorKind,
-  type QuotaSortMode,
-} from '@shared/plan-quota'
+import type { QuotaSortMode } from '@shared/plan-quota'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { lazyPart, Placeholder } from '@renderer/components/lazy-part'
 import { GlideList } from '@renderer/components/glide-list'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
-import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { countdown, planReset, planResetShort } from '@renderer/features/sidebar/plan-usage'
-import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
   balanceLabel,
   calendarDate,
-  limitLength,
   longAgo,
   monthDayTime,
   subscriptionSeenAt,
@@ -59,7 +61,6 @@ import {
   shortAgo,
 } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
-import { shownPercent, type LimitLevel, type LimitView } from '@renderer/lib/plan-limit'
 import { agentsOn, isRunnableHarness, useAgentsStore } from '@renderer/stores/agents'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
@@ -80,16 +81,18 @@ import type { LimitFacts } from './limits-data'
 import { LimitsPart } from './limits-part'
 import type { WindowChoice } from './model'
 import type { UsageCard } from './plan-cards'
-import { formatRowStatus, formatUnit, groupHeadingText, momentText } from './plan-window-format'
+import {
+  formatCardFailure,
+  formatRowStatus,
+  formatUnit,
+  groupHeadingText,
+  momentText,
+  type CardFailureSummary,
+} from './plan-window-format'
 import { AccountMark, PlanWindows, QuotaBarRow, RemainingOnlyRow } from './plan-window-rows'
 import { quotaRange } from './quota-windows'
 import { SpendResetDialog } from './spend-reset'
-import type {
-  ExternalQuotaSectionModel,
-  PlanQuotaState,
-  QuotaCardModel,
-  QuotaWindowItem,
-} from './use-plan-quota'
+import type { ExternalQuotaSectionModel, PlanQuotaState, QuotaCardModel } from './use-plan-quota'
 
 const SubscriptionControls = lazyPart(async () => ({
   default: (await import('./subscription-controls')).SubscriptionControls,
@@ -97,13 +100,6 @@ const SubscriptionControls = lazyPart(async () => ({
 
 /** A reading older than this displays its age in the card header. */
 const STALE = 60 * 60_000
-const HOUR = 60 * 60_000
-const DAY = 24 * HOUR
-/** With more accounts than this, the last place in the tile says how many are left out. */
-const MAX_TILE_RINGS = 5
-/** The lines the tile has under an account's name. */
-const TILE_LINES = 4
-
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const CARD_DRAG_SENSORS = [
   PointerSensor.configure({
@@ -120,524 +116,55 @@ const CARD_DRAG_SENSORS = [
 const canSpendReset = (resets: UsageCard['resets']): boolean =>
   Boolean(resets?.each?.length) && (resets!.error === null || resets!.error === 'failed')
 
-interface CardFailureSummary {
-  kind: QuotaReadErrorKind | null
-  summary: string
-  title: string | null
-  verifyUrl: string | null
-  learnMoreUrl: string | null
-}
-
-function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureSummary {
-  const classified = classifyQuotaReadError(card.limitsError ?? card.externalSource?.error, {
-    action: card.limitsErrorAction,
-    harnessId: card.harnessId,
-  })
-  if (!classified) {
-    return {
-      kind: null,
-      summary: t('limits.failedNote'),
-      title: null,
-      verifyUrl: null,
-      learnMoreUrl: null,
-    }
-  }
-  let summary: string
-  switch (classified.kind) {
-    case 'network':
-      summary = classified.host
-        ? t('quota.failure.networkHost', { host: classified.host })
-        : t('quota.failure.network')
-      break
-    case 'verify-account':
-      summary = t('quota.failure.verifyAccount')
-      break
-    case 'auth':
-      summary = t('quota.failure.auth')
-      break
-    default:
-      summary = classified.excerpt
-        ? t('quota.failure.detail', { detail: classified.excerpt })
-        : t('limits.failedNote')
-      break
-  }
-  return {
-    kind: classified.kind,
-    summary,
-    title: classified.detail,
-    verifyUrl: classified.verifyUrl,
-    learnMoreUrl: classified.learnMoreUrl,
-  }
-}
-
-/** Quota summary tile sitting beside the Usage summary tile as a tab switch. */
-export function QuotaSummaryTile({
+/** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and what the bars' tick means. */
+export function QuotaToolbar({
   quota,
-  selected,
-  id,
-  panelId,
-  buttonRef,
-  onSelect,
-  onKeyDown,
+  away,
+  hidden,
+  board,
+  toggleNames,
 }: {
   quota: PlanQuotaState
-  selected: boolean
-  id: string
-  panelId: string
-  buttonRef?: RefObject<HTMLButtonElement | null>
-  onSelect: () => void
-  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
+  away: boolean
+  board: Board
+  hidden: boolean
+  toggleNames: () => void
 }) {
-  const { t } = useTranslation('usage')
-  const view = useLimitView()
-  const { summary, summaryCards: cards, now } = quota
-  const [readKey, setReadKey] = useState<string | null>(null)
-  const extra = cards.length > MAX_TILE_RINGS ? cards.length - MAX_TILE_RINGS + 1 : 0
-  const shown = extra > 0 ? cards.slice(0, -extra) : cards
-  // One account has its windows beside its ring already.
-  const alone = shown.length === 1 ? shown[0]! : null
-  const read = alone ? undefined : shown.find((item) => item.key === readKey)
-
-  let num: ReactNode
-  let foot: ReactNode
-  let viz: ReactNode
-
-  if (summary.kind === 'none') {
-    num = (
-      <span className="k-u-tile__word" data-muted="">
-        {t('quota.tile.none')}
-      </span>
-    )
-    foot = t('quota.tile.noneFoot')
-    viz = (
-      <span aria-hidden className="k-u-ring">
-        <span className="k-u-ring__dial" data-empty="" />
-      </span>
-    )
-  } else if (summary.kind === 'loading') {
-    num = <span aria-hidden className="k-u-tile__sknum" />
-    foot = <span aria-hidden className="k-u-tile__skfoot" />
-    const slots = Math.min(Math.max(summary.count, 4), MAX_TILE_RINGS)
-    viz = (
-      <span aria-hidden className="k-u-rings">
-        {Array.from({ length: slots }, (_, i) => (
-          <span key={i} className="k-u-ring">
-            <span className="k-u-ring__dial" data-skeleton="" />
-          </span>
-        ))}
-      </span>
-    )
-  } else {
-    const resetShort =
-      summary.kind !== 'attention' && summary.nextResetAt
-        ? planResetShort(summary.nextResetAt, now)
-        : null
-    if (summary.kind === 'attention') {
-      num = (
-        <>
-          <span data-tone={summary.stopped ? 'bad' : 'warn'}>{summary.count}</span>
-          <em>{t('subscription.attention', { count: summary.count })}</em>
-        </>
-      )
-      foot = (
-        <Trans
-          t={t}
-          i18nKey="subscription.counts"
-          values={{ ...summary }}
-          components={{ b: <b /> }}
-        />
-      )
-    } else if (summary.kind === 'reached') {
-      num = (
-        <>
-          <span data-tone="bad">{summary.reachedCount}</span>
-          <em>{t('quota.tile.reachedUnit', { count: summary.reachedCount })}</em>
-        </>
-      )
-      const parts: ReactNode[] = []
-      if (summary.outCount > 0) {
-        parts.push(
-          <Trans
-            key="out"
-            t={t}
-            i18nKey="quota.tile.outShort"
-            values={{ count: summary.outCount }}
-            components={{ b: <b /> }}
-          />,
-        )
-      }
-      if (resetShort) {
-        parts.push(
-          <Trans
-            key="reset"
-            t={t}
-            i18nKey="quota.tile.nextReset"
-            values={{ time: resetShort }}
-            components={{ b: <b /> }}
-          />,
-        )
-      }
-      foot =
-        parts.length === 2 ? (
-          <>
-            {parts[0]} · {parts[1]}
-          </>
-        ) : (
-          (parts[0] ?? t('limits.accounts', { count: cards.length }))
-        )
-    } else if (summary.kind === 'paceOut') {
-      num = (
-        <>
-          <span data-tone="warn">{summary.outCount}</span>
-          <em>{t('quota.tile.paceOutUnit', { count: summary.outCount })}</em>
-        </>
-      )
-      foot = resetShort ? (
-        <Trans
-          t={t}
-          i18nKey="quota.tile.nextReset"
-          values={{ time: resetShort }}
-          components={{ b: <b /> }}
-        />
-      ) : (
-        t('limits.accounts', { count: cards.length })
-      )
-    } else {
-      num = <span className="k-u-tile__word">{t('quota.tile.ok')}</span>
-      const parts: ReactNode[] = []
-      if (summary.tightestPercent !== null) {
-        parts.push(
-          <Trans
-            key="tight"
-            t={t}
-            i18nKey="quota.tile.tightest"
-            values={{ percent: summary.tightestPercent }}
-            components={{ b: <b /> }}
-          />,
-        )
-      }
-      if (resetShort) {
-        parts.push(
-          <Trans
-            key="reset"
-            t={t}
-            i18nKey="quota.tile.nextReset"
-            values={{ time: resetShort }}
-            components={{ b: <b /> }}
-          />,
-        )
-      }
-      foot =
-        parts.length === 2 ? (
-          <>
-            {parts[0]} · {parts[1]}
-          </>
-        ) : (
-          (parts[0] ?? t('limits.accounts', { count: summary.accountCount }))
-        )
-    }
-
-    viz = (
-      <span
-        aria-hidden
-        className="k-u-rings"
-        data-reading={read ? '' : undefined}
-        onPointerLeave={() => setReadKey(null)}
-      >
-        {shown.map((item) => (
-          <AccountRing
-            key={item.key}
-            model={item}
-            view={view}
-            on={item === read}
-            onRead={() => setReadKey(item.key)}
-          />
-        ))}
-        {extra > 0 && (
-          <span className="k-u-ring" onPointerEnter={() => setReadKey(null)}>
-            <span className="k-u-ring__dial" data-more="">
-              +{extra}
-            </span>
-            <b>{t('quota.tile.more')}</b>
-          </span>
-        )}
-      </span>
-    )
-  }
-
-  return (
-    <button
-      ref={buttonRef}
-      type="button"
-      role="tab"
-      id={id}
-      aria-selected={selected}
-      aria-controls={panelId}
-      tabIndex={selected ? 0 : -1}
-      className="k-u-tile k-u-tile--quota"
-      data-alone={alone ? '' : undefined}
-      onClick={onSelect}
-      aria-live={SUBSCRIPTION_ACCOUNTS ? 'polite' : undefined}
-      onBlur={SUBSCRIPTION_ACCOUNTS ? () => setReadKey(null) : undefined}
-      onKeyDown={
-        SUBSCRIPTION_ACCOUNTS && shown.length > 1
-          ? (event) => {
-              if (event.key === 'Escape') setReadKey(null)
-              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return onKeyDown(event)
-              event.preventDefault()
-              const index = read ? shown.indexOf(read) : -1
-              const next =
-                event.key === 'ArrowDown' ? index + 1 : index < 0 ? shown.length - 1 : index - 1
-              setReadKey(shown[next]?.key ?? null)
-            }
-          : onKeyDown
-      }
-    >
-      {SUBSCRIPTION_ACCOUNTS && shown.length > 1 && (
-        <span className="sr-only">{t('subscription.ringHint')}</span>
-      )}
-      {read ? (
-        <span className="k-u-tile__txt">
-          <span className="k-u-tile__head k-u-who">
-            <AccountMark card={read.card} size={15} />
-            <b>{read.name}</b>
-            {read.tier && <span>{read.tier}</span>}
-          </span>
-          <AccountWindows model={read} view={view} now={now} />
-        </span>
-      ) : (
-        <span className="k-u-tile__txt">
-          <span className="k-u-tile__head">
-            <Icon icon={DashboardSpeed02Icon} size={15} />
-            <b>{t('quota.title')}</b>
-            {!selected && (
-              <span className="k-u-tile__go">
-                <Icon icon={ArrowRight01Icon} size={14} />
-              </span>
-            )}
-          </span>
-          <span className="k-u-tile__num k-num">{num}</span>
-          <span className="k-u-tile__foot">{foot}</span>
-        </span>
-      )}
-      {alone && summary.kind !== 'loading' && (
-        <span className="k-u-tile__alone">
-          <span className="k-u-who">
-            <b>{alone.name}</b>
-            {alone.tier && <span>{alone.tier}</span>}
-          </span>
-          <AccountWindows model={alone} view={view} now={now} />
-        </span>
-      )}
-      <span className="k-u-tile__viz">{viz}</span>
-    </button>
-  )
-}
-
-const LEVEL_RANK: Record<LimitLevel, number> = { ok: 0, warn: 1, bad: 2 }
-
-/**
- * An account's circles in the tile, innermost first: its longest windows are the outer one and the
- * shorter ones the inner, each at the fullest of its windows and in the color of the worst. Extra
- * usage counts only without a window of the plan's own.
- */
-function accountCircles(
-  windows: readonly QuotaWindowItem[],
-): { id: string; percent: number; level: LimitLevel }[] {
-  const own = windows.filter((item) => !item.analysis.isOverage)
-  const timed = (own.length > 0 ? own : windows).map((item) => ({
-    item,
-    length: windowLength(item.ring.limit),
-  }))
-  const longest = Math.max(0, ...timed.map((w) => w.length ?? 0))
-  const isLong = (w: { length: number | null }) => w.length === null || w.length === longest
-  return [
-    { id: 'short', group: timed.filter((w) => !isLong(w)) },
-    { id: 'long', group: timed.filter(isLong) },
-  ]
-    .filter(({ group }) => group.length > 0)
-    .map(({ id, group }) => ({
-      id,
-      percent: Math.max(...group.map((w) => w.item.percent)),
-      level: group
-        .map((w) => w.item.analysis.ringLevel)
-        .reduce((worst, level) => (LEVEL_RANK[level] > LEVEL_RANK[worst] ? level : worst)),
-    }))
-}
-
-/** An account in the Quota summary tile: its circles around its agent's icon, its fullest window. */
-function AccountRing({
-  model,
-  view,
-  on,
-  onRead,
-}: {
-  model: QuotaCardModel
-  view: LimitView
-  on: boolean
-  onRead: () => void
-}) {
-  const { t } = useTranslation('usage')
-  const { card, main } = model
-  const blocked =
-    model.attention === 'stopped' || model.attention === 'login' ? model.attention : null
-  const circles = useMemo(() => accountCircles(main), [main])
-  return (
-    <span
-      className="k-u-ring"
-      data-blocked={blocked ?? undefined}
-      data-on={on || undefined}
-      onPointerEnter={onRead}
-    >
-      <span
-        className="k-u-ring__dial"
-        data-skeleton={circles.length === 0 && card.state === 'reading' ? '' : undefined}
-        data-empty={circles.length === 0 && card.state !== 'reading' ? '' : undefined}
-      >
-        {circles.length > 0 && (
-          <PlanRings
-            rings={circles.map((c) => ({ ...c, percent: shownPercent(c.percent, view) }))}
-            size={44}
-            stroke={3.2}
-            gap={1.8}
-            track="neutral"
-          />
-        )}
-        <AccountMark card={card} size={16} />
-      </span>
-      <b className="k-num">
-        {blocked
-          ? t(blocked === 'stopped' ? 'subscription.stopped' : 'subscription.login')
-          : circles.length > 0
-            ? `${shownPercent(Math.max(...circles.map((c) => c.percent)), view)}%`
-            : '—'}
-      </b>
-    </span>
-  )
-}
-
-/** An account's windows in the tile, a line each: how much is used and what comes next. */
-function AccountWindows({
-  model,
-  view,
-  now,
-}: {
-  model: QuotaCardModel
-  view: LimitView
-  now: number
-}) {
-  const { t } = useTranslation('usage')
-  const { card, groups } = model
-  if (model.attention === 'stopped' || model.attention === 'login') {
-    return (
-      <span className="k-u-wins__note">
-        {t(model.attention === 'stopped' ? 'subscription.stopHint' : 'subscription.loginHint')}
-      </span>
-    )
-  }
-  const failure = card.state === 'failed' ? formatCardFailure(card, t) : null
-  const items = groups.flatMap((group) => group.items.map((item) => ({ item, group })))
-  const wallets = card.totals?.length ? card.totals : (card.balances ?? [])
-  if (items.length === 0) {
-    if (!failure && wallets.length > 0) {
-      return (
-        <span className="k-u-wins__note">
-          {t('limits.balance')}{' '}
-          <span className="k-num">
-            {wallets
-              .map((w) => planBalance(w.amount, w.currency, formatUnit(w.currency, t)))
-              .join(' · ')}
-          </span>
-        </span>
-      )
-    }
-    return (
-      <span className="k-u-wins__note" data-tone={failure ? 'bad' : undefined}>
-        {failure
-          ? failure.summary
-          : t(card.state === 'reading' ? 'limits.readingShort' : 'limits.notYet')}
-      </span>
-    )
-  }
-  const lines = failure ? TILE_LINES - 1 : TILE_LINES
-  const listed =
-    items.length > lines
-      ? [...items].sort((a, b) => b.item.percent - a.item.percent).slice(0, lines - 1)
-      : items
-  return (
-    <span className="k-u-wins">
-      {listed.map(({ item, group }) => {
-        const length = limitLength(item.ring.limit)
-        const status = tileStatus(item, now, t)
-        return (
-          <Fragment key={item.ring.limit.window}>
-            <span className="k-u-wins__name">
-              {group.kind === 'overage' ? (
-                <i>{t('limits.extraUsage')}</i>
-              ) : (
-                <>
-                  {group.name && <i>{group.name}</i>} {length}
-                </>
-              )}
-            </span>
-            <b className="k-num">{shownPercent(item.percent, view)}%</b>
-            <em data-tone={status.tone || undefined}>{status.text}</em>
-          </Fragment>
-        )
-      })}
-      {listed.length < items.length && (
-        <span className="k-u-wins__line">
-          {t('quota.tile.moreWindows', { count: items.length - listed.length })}
-        </span>
-      )}
-      {failure && (
-        <span className="k-u-wins__line" data-tone="bad">
-          {failure.summary}
-        </span>
-      )}
-    </span>
-  )
-}
-
-/** `formatRowStatus` for the tile, which has room for a time in one unit: "5h", "3d". */
-function tileStatus(
-  item: QuotaWindowItem,
-  now: number,
-  t: TFunction<'usage'>,
-): ReturnType<typeof formatRowStatus> {
-  const { status } = item.analysis
-  const ahead = (at: number): number => {
-    const unit = at - now >= DAY ? DAY : at - now >= HOUR ? HOUR : 60_000
-    return Math.max(1, Math.round((at - now) / unit)) * unit
-  }
-  if (status.kind === 'paceOut') {
-    const time = countdown(ahead(status.outAt))
-    if (time) return { text: t('quota.tile.outIn', { time }), tone: status.tone }
-  } else if (status.kind === 'reset') {
-    return { text: planReset(now + ahead(status.resetsAt), now) ?? '', tone: '' }
-  } else if (status.kind === 'recover' && status.resetsAt !== null) {
-    const time = countdown(ahead(status.resetsAt))
-    if (time) return { text: t('limits.recoverIn', { time }), tone: 'bad' }
-  }
-  return formatRowStatus(item, now, t)
-}
-
-/** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and what the bars' tick means. */
-export function QuotaToolbar({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+  const { t: y } = useTranslation('yuyu')
   const { t } = useTranslation('usage')
   const hasAny = quota.cards.length > 0 || quota.externalSections.length > 0
   if (!hasAny) return null
   return (
     <div className="k-u-bar__inner" inert={away || undefined} data-away={away || undefined}>
       <LimitViewSwitch size="md" />
-      <span aria-hidden className="k-u-vr" />
-      <SortPicker sort={quota.sort} cards={quota.cards} />
-      <span className="k-u-bar__end">
-        <span className="k-u-key">
-          <Icon icon={InformationCircleIcon} size={13} />
-          <span>{t('quota.tickHint')}</span>
-        </span>
-      </span>
+      <div className="y-toolbar-actions">
+        {board.searchable && <Search board={board} />}
+        {quota.cards.length > 3 && (
+          <>
+            <SortPicker sort={quota.sort} cards={quota.cards} />
+            <LayoutSwitch board={board} />
+          </>
+        )}
+        {board.mode === 'list' && (
+          <span className="k-u-key" title={t('quota.tickHint')}>
+            <Icon icon={InformationCircleIcon} size={13} />
+            <span>{t('quota.tickHint')}</span>
+          </span>
+        )}
+        <button
+          type="button"
+          className="k-u-ibtn"
+          onClick={() => {
+            board.update({ query: '' })
+            toggleNames()
+          }}
+          aria-pressed={hidden}
+          title={y(hidden ? 'usagePage.show' : 'usagePage.hide')}
+          aria-label={y(hidden ? 'usagePage.show' : 'usagePage.hide')}
+        >
+          <Icon icon={hidden ? ViewOffSlashIcon : ViewIcon} size={15} />
+        </button>
+      </div>
     </div>
   )
 }
@@ -734,14 +261,90 @@ function SortTrigger({
   )
 }
 
-/** Quota view body: empty state card, or 2-column grid of bar account cards + bottom info line. */
-export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+/** A standalone quota surface can also own its filters. */
+type ViewProps = {
+  wallets?: Wallets
+  quota: PlanQuotaState
+  away: boolean
+  scrollRoot?: RefObject<HTMLDivElement | null>
+}
+export function QuotaView(props: ViewProps & { board?: Board }) {
+  return props.board ? <QuotaContent {...props} board={props.board} /> : <Standalone {...props} />
+}
+function Standalone(props: ViewProps) {
+  const board = useBoard(props.quota)
+  return <QuotaContent {...props} board={board} />
+}
+function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & { board: Board }) {
   const { t } = useTranslation('usage')
   const locale = currentLocale()
-  const [draggedCards, setDraggedCards] = useState<QuotaCardModel[] | null>(null)
+  const [drag, setDrag] = useState<{ items: Account[]; index: number } | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const sortHintId = useId()
-  const shown = draggedCards ?? quota.cards
+  const cardsContainerRef = useRef<HTMLDivElement>(null)
+  const items = drag?.items ?? board.rows
+  const shown = useMemo(() => items.map((a) => a.model), [items])
+  const repeated = useMemo(() => {
+    const seen = new Set<string>(),
+      duplicates = new Set<string>()
+    for (const a of board.all) {
+      if (seen.has(a.model.name)) duplicates.add(a.model.name)
+      seen.add(a.model.name)
+    }
+    return duplicates
+  }, [board.all])
+  const reportVisible = quota.setVisibleKeys
+  const hasNative = quota.cards.length > 0
+
+  useEffect(() => {
+    const container = cardsContainerRef.current
+    if (!container || !reportVisible || typeof IntersectionObserver === 'undefined') return
+    const visible = new Set<string>()
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let changed = false
+        for (const entry of entries) {
+          const key = (entry.target as HTMLElement).dataset.quotaCard
+          if (!key) continue
+          if (entry.isIntersecting) {
+            if (!visible.has(key)) {
+              visible.add(key)
+              changed = true
+            }
+          } else if (visible.delete(key)) {
+            changed = true
+          }
+        }
+        if (changed) reportVisible(new Set(visible))
+      },
+      { root: scrollRoot?.current ?? null, threshold: 0 },
+    )
+    const tracked = new Set<HTMLElement>()
+    function sync() {
+      if (!container) return
+      const current = new Set(container.querySelectorAll<HTMLElement>('[data-quota-card]'))
+      let changed = false
+      for (const el of tracked)
+        if (!current.has(el)) {
+          observer.unobserve(el)
+          tracked.delete(el)
+          if (visible.delete(el.dataset.quotaCard!)) changed = true
+        }
+      for (const el of current)
+        if (!tracked.has(el)) {
+          observer.observe(el)
+          tracked.add(el)
+        }
+      if (changed) reportVisible?.(new Set(visible))
+    }
+    sync()
+    const changes = new MutationObserver(sync)
+    changes.observe(container, { childList: true, subtree: true })
+    return () => {
+      changes.disconnect()
+      observer.disconnect()
+    }
+  }, [reportVisible, scrollRoot, quota.scope, hasNative])
   const sortable = !away && quota.sort === 'custom' && shown.length > 1
 
   const handleMove = useCallback(
@@ -757,16 +360,22 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
     [shown, t],
   )
 
+  // Optimistic sorting renumbers only mounted nodes. In a virtual viewport
+  // preserve the full account order and resolve the target by its stable key.
+  const virtualSort = board.mode === 'list' || items.length > 24
   const handleDragEnd = (event: DragEndEvent) => {
-    setDraggedCards(null)
+    setDrag(null)
     const source = event.operation.source
     if ((!SUBSCRIPTION_ACCOUNTS || sortable) && !event.canceled && isSortable(source)) {
-      handleMove(source.initialIndex, source.index)
+      const to = virtualSort
+        ? shown.findIndex((card) => card.key === event.operation.target?.id)
+        : source.index
+      if (to >= 0) handleMove(source.initialIndex, to)
     }
   }
 
   const hasExternalSections = quota.externalSections.length > 0
-  const hasVisibleContent = shown.length > 0 || hasExternalSections
+  const hasVisibleContent = quota.cards.length > 0 || hasExternalSections || !!wallets?.all.length
 
   if (!hasVisibleContent) {
     return (
@@ -789,22 +398,34 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
     )
   }
 
-  const listFormat = new Intl.ListFormat(locale, { type: 'conjunction' })
   const unreportedNote =
     quota.unreported.length > 0
       ? t('quota.footer.withUnreported', {
-          name: listFormat.format(quota.unreported.map((a) => a.name)),
+          name: usageList(
+            locale,
+            quota.unreported.map((a) => a.name),
+          ),
           count: quota.unreported.length,
         })
-      : t('quota.footer.apiKeyOnly')
+      : wallets?.all.length
+        ? null
+        : t('quota.footer.apiKeyOnly')
   const limitsOffNote =
     quota.limitsOff.length > 0
-      ? t('limits.limitsOff', { name: listFormat.format(quota.limitsOff.map((a) => a.name)) })
+      ? t('limits.limitsOff', {
+          name: usageList(
+            locale,
+            quota.limitsOff.map((a) => a.name),
+          ),
+        })
       : null
   const hiddenMergedNote =
     quota.hiddenMergedSources.length > 0
       ? t('quota.external.hiddenMergedNote', {
-          sources: listFormat.format(quota.hiddenMergedSources.map((g) => g.source.title)),
+          sources: usageList(
+            locale,
+            quota.hiddenMergedSources.map((g) => g.source.title),
+          ),
           count: quota.hiddenMergedSources.length,
         })
       : null
@@ -812,58 +433,50 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
     .filter(Boolean)
     .join(locale.startsWith('zh') ? '' : ' ')
 
-  const urgent =
-    SUBSCRIPTION_ACCOUNTS && quota.sort === 'risk' && quota.summary.kind === 'attention'
-      ? quota.summary.count
-      : 0
   const nativeGrid = (
     <DragDropProvider
       sensors={CARD_DRAG_SENSORS}
-      onDragStart={() => {
-        if (sortable) setDraggedCards(quota.cards)
+      onDragStart={({ operation }) => {
+        if (sortable && isSortable(operation.source))
+          setDrag({ items, index: operation.source.initialIndex })
+      }}
+      onDragOver={(event) => {
+        if (virtualSort) event.preventDefault()
       }}
       onDragEnd={handleDragEnd}
     >
-      <section
-        key={SUBSCRIPTION_ACCOUNTS ? quota.scope : undefined}
-        className={SUBSCRIPTION_ACCOUNTS ? 'k-plan-rows' : 'k-u-qcards'}
-        aria-label={t('quota.cardsLabel')}
-      >
-        {shown.map((model, index) => (
-          <Fragment key={model.key}>
-            {urgent > 0 && (index === 0 || index === urgent) && (
-              <header className="k-u-qsec__head">
-                <span className="k-u-qsec__title">
-                  <b>{t(index === 0 ? 'subscription.needsAction' : 'subscription.others')}</b>
-                  <span className="k-u-qsec__count k-num">
-                    {index === 0 ? urgent : shown.length - urgent}
-                  </span>
-                </span>
-              </header>
-            )}
-            <QuotaAccountCard
-              key={model.key}
-              model={model}
-              index={index}
-              total={shown.length}
-              named={quota.named}
-              now={quota.now}
-              away={away}
-              sortable={sortable}
-              sortHintId={sortable ? sortHintId : undefined}
-              dragging={draggedCards !== null}
-              onMove={handleMove}
-              onRetry={() => quota.retryCard(model.key, model.card.failureTarget)}
-              onRecheck={() => quota.retryCard(model.key, model.card.accountPlan?.target)}
-            />
-          </Fragment>
-        ))}
-      </section>
+      <AccountList
+        board={board}
+        root={scrollRoot}
+        pinned={drag?.index}
+        items={items}
+        flat={quota.sort !== 'risk' || !!board.query.trim()}
+        now={quota.now}
+        render={(a, index) => (
+          <NativeAccount
+            key={a.id}
+            a={a}
+            index={index}
+            total={items.length}
+            named={quota.named}
+            now={quota.now}
+            mode={board.mode}
+            multipleHosts={board.multipleHosts}
+            duplicate={repeated.has(a.model.name)}
+            away={away}
+            sortable={sortable}
+            sortHintId={sortable ? sortHintId : undefined}
+            dragging={drag !== null}
+            onMove={sortable ? handleMove : ignoreMove}
+            retry={quota.retryCard}
+          />
+        )}
+      />
     </DragDropProvider>
   )
 
   return (
-    <div className="k-u-qview">
+    <div ref={cardsContainerRef} className="k-u-qview">
       {sortable && (
         <span id={sortHintId} className="sr-only">
           {t(SUBSCRIPTION_ACCOUNTS ? 'subscription.customHint' : 'quota.reorderHint')}
@@ -872,39 +485,29 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
       <span role="status" className="sr-only">
         {announcement}
       </span>
-      {shown.length > 0 &&
-        (hasExternalSections ? (
-          <div className="k-u-qsec">
-            {!urgent && (
-              <header className="k-u-qsec__head">
-                <span className="k-u-qsec__title">
-                  <b>{t('quota.sections.native')}</b>
-                  <span className="k-u-qsec__count k-num">{shown.length}</span>
-                </span>
-              </header>
-            )}
-            {nativeGrid}
-          </div>
-        ) : (
-          nativeGrid
+      {quota.cards.length > 0 && nativeGrid}
+      {!!wallets?.all.length && <Balances data={wallets} quota={quota} />}
+      {[...quota.externalSections]
+        .sort((a, b) => Number(a.source.kind === 'plugin') - Number(b.source.kind === 'plugin'))
+        .map((section) => (
+          <ExternalQuotaSection
+            key={section.prefKey}
+            section={section}
+            named={quota.named}
+            now={quota.now}
+            away={away}
+            onRetry={() => quota.retryExternalSource(section.hostId, section.source.sourceKey)}
+            onToggleInRing={() => quota.toggleExternalInRing(section.prefKey)}
+            onToggleCollapsed={() => quota.toggleExternalCollapsed(section.prefKey)}
+          />
         ))}
-      {quota.externalSections.map((section) => (
-        <ExternalQuotaSection
-          key={section.prefKey}
-          section={section}
-          named={quota.named}
-          now={quota.now}
-          away={away}
-          onRetry={() => quota.retryExternalSource(section.hostId, section.source.sourceKey)}
-          onToggleInRing={() => quota.toggleExternalInRing(section.prefKey)}
-          onToggleCollapsed={() => quota.toggleExternalCollapsed(section.prefKey)}
-        />
-      ))}
-      <p className="k-u-qnone">
-        <Icon icon={InformationCircleIcon} size={13} />
-        <span>{footerNote}</span>
-      </p>
-      {SUBSCRIPTION_ACCOUNTS && (
+      {footerNote && (
+        <p className="k-u-qnone">
+          <Icon icon={InformationCircleIcon} size={13} />
+          <span>{footerNote}</span>
+        </p>
+      )}
+      {SUBSCRIPTION_ACCOUNTS && !wallets?.only && (
         <p className="k-u-qnone">
           <Icon icon={InformationCircleIcon} size={13} />
           <span>{t('subscription.about')}</span>
@@ -1131,7 +734,32 @@ function MergedProvenanceBadge({
 }
 
 /** One account card: header, model-grouped 4-column window bars, and conditional footer. */
+const ignoreMove = () => {}
+const NativeAccount = memo(function NativeAccount({
+  a,
+  retry,
+  ...props
+}: Omit<Parameters<typeof QuotaAccountCard>[0], 'model' | 'onRetry' | 'onRecheck'> & {
+  a: Account
+  retry: PlanQuotaState['retryCard']
+}) {
+  const { model } = a
+  return (
+    <QuotaAccountCard
+      {...props}
+      a={a}
+      model={model}
+      onRetry={() => retry(model.key, model.card.failureTarget)}
+      onRecheck={() => retry(model.key, model.card.accountPlan?.target)}
+    />
+  )
+})
+
 function QuotaAccountCard({
+  a,
+  mode,
+  duplicate,
+  multipleHosts,
   model,
   index,
   total,
@@ -1146,6 +774,10 @@ function QuotaAccountCard({
   onRetry,
   onRecheck,
 }: {
+  a?: Account
+  mode?: 'cards' | 'list'
+  duplicate?: boolean
+  multipleHosts?: boolean
   model: QuotaCardModel
   index: number
   total: number
@@ -1161,6 +793,7 @@ function QuotaAccountCard({
   onRecheck?: () => void
 }) {
   const { t } = useTranslation('usage')
+  const { t: y } = useTranslation('yuyu')
   const hostName = useHostName()
   const { card, windows, groups } = model
   const installed = useAgentsStore((s) => {
@@ -1169,7 +802,11 @@ function QuotaAccountCard({
   })
   const [spending, setSpending] = useState(false)
   const [showNames, setShowNames] = useState(false)
-  const { ref: sortableRef, isDragging } = useSortable({
+  const {
+    ref: sortableRef,
+    isDragging,
+    isDropTarget,
+  } = useSortable({
     id: card.key,
     index,
     disabled: !sortable,
@@ -1217,6 +854,16 @@ function QuotaAccountCard({
   }
 
   const handleCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (
+      event.target === event.currentTarget &&
+      (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
+    ) {
+      event.preventDefault()
+      event.currentTarget.querySelector<HTMLButtonElement>('.k-sub-more')?.click()
+      return
+    }
+    if (event.target === event.currentTarget && a && canJumpUsage && event.key === 'Enter')
+      openUsage()
     if (!sortable || !event.altKey || event.target !== event.currentTarget) return
     const stride = SUBSCRIPTION_ACCOUNTS ? 1 : 2
     const step = { ArrowRight: 1, ArrowDown: stride, ArrowLeft: -1, ArrowUp: -stride }[event.key]
@@ -1322,14 +969,207 @@ function QuotaAccountCard({
     const location = card.externalSource
       ? [card.externalSource.title, hostName(card.hostId)].join(' · ')
       : where.join(' · ')
-    const details = [location, staleAge && t('subscription.age', { ago: staleAge })]
+    const details = [
+      (!a || multipleHosts) && location,
+      model.attention !== 'login' && staleAge && t('subscription.age', { ago: staleAge }),
+    ]
       .filter(Boolean)
       .join(' · ')
+    const stale =
+      mode === 'list' && a && failed && !blocked && (lead(a).length > 0 || unmeasured.length > 0)
+    const canRetry = !away && (stale || (!model.attention && (failed || (a && nothingYet))))
+    const failureTitle = failure
+      ? [...new Set([failure.summary, failure.title].filter(Boolean))].join(' · ')
+      : undefined
+    const failedCard = a && mode === 'cards' && failed && !blocked
+    const hasOldNumbers = failedCard && (windows.length > 0 || unmeasured.length > 0)
+    const controls = (
+      <Placeholder value={null}>
+        <SubscriptionControls
+          direct={!!a}
+          cardView={mode === 'cards'}
+          lastRead={card.readAt ? longAgo(card.readAt, now) : undefined}
+          notice={
+            failedCard ? (
+              <>
+                <span className="y-failed" title={failureTitle} aria-label={failureTitle}>
+                  {y('usagePage.failed')}
+                  {card.readAt
+                    ? ' · ' + y('usagePage.old', { ago: longAgo(card.readAt, now) })
+                    : ''}
+                </span>
+                {hasOldNumbers && failureHelp(card, failure, away, t, 'footer')}
+              </>
+            ) : undefined
+          }
+          onSpend={!away && canSpendReset(resets) ? () => setSpending(true) : undefined}
+          plan={card.accountPlan}
+          key={
+            target?.agent.account?.id
+              ? card.key
+              : JSON.stringify([target?.hostId, target?.agent.id])
+          }
+          name={card.name}
+          now={now}
+          away={away}
+          onSettings={settings}
+          onRecheck={onRecheck}
+          recheck={card.recheck}
+          onUsage={canJumpUsage ? () => openUsage() : undefined}
+          external={!!card.externalSource}
+          action={
+            canRetry ? (
+              <button type="button" className="k-u-qbtn k-u-qbtn--lg" onClick={onRetry}>
+                {t('error.retry')}
+              </button>
+            ) : undefined
+          }
+        />
+      </Placeholder>
+    )
+    if (a) {
+      const row = mode === 'list'
+      const reason = blocked
+        ? y(model.attention === 'stopped' ? 'usagePage.stopHint' : 'usagePage.loginHint')
+        : (nothingYet ?? failure?.summary)
+      const provenance = card.provenance && card.provenance.length > 1 && (
+        <MergedProvenanceBadge provenance={card.provenance} now={now} />
+      )
+      const open = canJumpUsage ? openUsage : undefined
+      const head = (
+        <HoverCard>
+          <HoverCardTrigger
+            delay={120}
+            render={
+              <button
+                type="button"
+                className="y-name"
+                aria-label={nameTooltip}
+                onClick={() => open?.()}
+              />
+            }
+          >
+            <AccountMark card={card} size={row ? 16 : 20} />
+            <b>
+              {card.name}
+              {row && multipleHosts && (duplicate || card.showHostLabel) && ' · ' + location}
+            </b>
+            {row && (balances.length > 0 || resets) && <Icon icon={ServerStack01Icon} size={13} />}
+          </HoverCardTrigger>
+          <HoverCardContent className="y-float">
+            <Preview a={a} now={now} />
+            <div className="y-detail">
+              <small>{nameTooltip}</small>
+              <small>{details}</small>
+              {tags.length > 0 && <small>{tags.join(' · ')}</small>}
+              {detected && (
+                <small>
+                  {t('subscription.detected', { time: subscriptionSeenAt(detected.at, now) })}
+                </small>
+              )}
+              {!blocked && <PlanWindows model={model} now={now} onOpen={open} />}
+              {footer}
+            </div>
+          </HoverCardContent>
+        </HoverCard>
+      )
+      return (
+        <>
+          {dialog}
+          <article
+            ref={sortable ? sortableRef : undefined}
+            data-quota-card={card.key}
+            className={row ? 'y-row' : 'k-u-card y-plan'}
+            tabIndex={0}
+            aria-label={failureTitle ? cardLabel + ', ' + failureTitle : cardLabel}
+            aria-describedby={sortHintId}
+            aria-keyshortcuts={shortcuts}
+            data-sortable={sortable || undefined}
+            data-dragging={isDragging || undefined}
+            data-drop-target={(isDropTarget && !isDragging) || undefined}
+            onKeyDown={handleCardKeyDown}
+            onClick={(event) => {
+              if (
+                canJumpUsage &&
+                !isDragging &&
+                event.currentTarget.contains(event.target as Node) &&
+                !(event.target as Element).closest('button,a,[role="button"],.k-u-qrow')
+              )
+                openUsage()
+            }}
+            onContextMenu={(event) => {
+              if (!event.currentTarget.contains(event.target as Node)) return
+              event.preventDefault()
+              event.currentTarget.querySelector<HTMLButtonElement>('.k-sub-more')?.click()
+            }}
+          >
+            {row ? (
+              <>
+                {head}
+                <span className="y-tier">
+                  {a.attention ? <Attention a={a} /> : tier}
+                  {provenance}
+                </span>
+                {!stale && (reason || a.attention) ? (
+                  <span className="y-reason" title={reason ?? card.plan ?? undefined}>
+                    {reason ?? card.plan ?? tier}
+                  </span>
+                ) : (
+                  <RowBars
+                    a={a}
+                    now={now}
+                    dragging={dragging}
+                    onOpen={open}
+                    failure={failure?.summary}
+                  />
+                )}
+                {controls}
+              </>
+            ) : (
+              <>
+                <header>
+                  {head}
+                  {a.attention ? (
+                    <Attention a={a} />
+                  ) : (
+                    tier && <span className="k-u-qtier">{tier}</span>
+                  )}
+                  {provenance}
+                </header>
+                <Dial
+                  a={a}
+                  now={now}
+                  onOpen={open}
+                  dragging={dragging}
+                  failure={failure?.summary}
+                />
+                <small
+                  title={failureTitle ?? details}
+                  className={failedCard ? 'y-failure-detail' : undefined}
+                >
+                  {failedCard && !hasOldNumbers ? (
+                    <>
+                      <span>{details}</span>
+                      {failureHelp(card, failure, away, t, 'detail')}
+                    </>
+                  ) : (
+                    (nothingYet ?? details)
+                  )}
+                </small>
+                <div className="y-end">{controls}</div>
+                {!failed && footer}
+              </>
+            )}
+          </article>
+        </>
+      )
+    }
     return (
       <>
         {dialog}
         <article
           ref={sortable ? sortableRef : undefined}
+          data-quota-card={card.key}
           className="k-plan-row"
           tabIndex={0}
           aria-label={cardLabel}
@@ -1406,31 +1246,7 @@ function QuotaAccountCard({
             )}
             {footer}
           </div>
-          <Placeholder value={null}>
-            <SubscriptionControls
-              plan={card.accountPlan}
-              key={
-                target?.agent.account?.id
-                  ? card.key
-                  : JSON.stringify([target?.hostId, target?.agent.id])
-              }
-              name={card.name}
-              now={now}
-              away={away}
-              onSettings={settings}
-              onRecheck={onRecheck}
-              recheck={card.recheck}
-              onUsage={canJumpUsage ? () => openUsage() : undefined}
-              external={!!card.externalSource}
-              action={
-                failed && !blocked && !away ? (
-                  <button type="button" className="k-u-qbtn k-u-qbtn--lg" onClick={onRetry}>
-                    {t('error.retry')}
-                  </button>
-                ) : undefined
-              }
-            />
-          </Placeholder>
+          {controls}
         </article>
       </>
     )
@@ -1485,6 +1301,7 @@ function QuotaAccountCard({
         <article
           ref={sortable ? sortableRef : undefined}
           data-kettu-slot="card"
+          data-quota-card={card.key}
           tabIndex={0}
           aria-label={cardLabel}
           aria-describedby={sortHintId}
@@ -1622,6 +1439,7 @@ function failureHelp(
   failure: CardFailureSummary | null,
   away: boolean,
   t: TFunction<'usage'>,
+  compact?: 'detail' | 'footer',
 ): ReactNode {
   if (!failure) return null
   const isNativeAgent = !card.externalSource
@@ -1631,7 +1449,7 @@ function failureHelp(
     return (
       <Trans
         t={t}
-        i18nKey="quota.failure.proxyHint"
+        i18nKey={compact ? 'quota.failure.proxyLink' : 'quota.failure.proxyHint'}
         components={{
           a: !away ? (
             <button
@@ -1653,6 +1471,16 @@ function failureHelp(
           <a href={failure.verifyUrl} target="_blank" rel="noreferrer" className="k-u-qfoot__link">
             {t('quota.failure.verifyAction')}
           </a>
+          {failure.verifyFallback && compact !== 'footer' && (
+            <>
+              {' · '}
+              <Trans
+                t={t}
+                i18nKey="quota.failure.verifyFallbackHint"
+                components={{ code: <code className="k-code" /> }}
+              />
+            </>
+          )}
           {SUBSCRIPTION_ACCOUNTS && failure.learnMoreUrl && (
             <>
               {' '}

@@ -1,5 +1,5 @@
 import { Badge } from '@renderer/components/ui/badge'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -24,7 +24,9 @@ import {
 } from '@shared/decision'
 import { markHidden } from '@shared/hidden-text'
 import type { DecisionEntry } from '@shared/thread'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { host } from '@renderer/lib/host'
+import { entryKey, pendingAnswer } from '@renderer/lib/own-answers'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -34,7 +36,8 @@ import {
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifact } from '@renderer/stores/view'
-import { openOverviewDecision } from '@renderer/features/overview/use-overview'
+import { openInboxRequest } from '@renderer/features/inbox/inbox-store'
+import { decisionReopen } from '../composer/card-draft-sync'
 import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { useAnswering } from '../entries/use-answering'
 import { Markdown } from '../markdown'
@@ -43,6 +46,32 @@ import { DecisionCompareStage, DecisionPreviewMedia } from './decision-preview'
 import { optionShortTag } from './helpers'
 
 const glideOptions = rowGlide('.ks-dec__opt', '[data-picked="true"]')
+
+function useDecisionAnswer(sessionId: string, entry?: DecisionEntry) {
+  // Remember the last undo across ordinary updates or a reread of this same version.
+  const [round, setRound] = useState(0)
+  const reopened = entry ? decisionReopen(entry) : 0
+  if (reopened > round) setRound(reopened)
+  const identity = JSON.stringify([
+    sessionId,
+    round,
+    entry?.id,
+    entry?.version,
+    entry?.status,
+    entry?.answer?.answeredAt,
+  ])
+  // A focused button can receive a keyboard click even when another card is first.
+  const version = entry?.version
+  const revision = useRef({ version, until: 0 })
+  useLayoutEffect(() => {
+    if (revision.current.version === version) return
+    const until = revision.current.version === undefined ? 0 : performance.now() + ANSWER_PAUSE_MS
+    revision.current = { version, until }
+  }, [version])
+  const answer = useAnswering(sessionId, undefined, identity)
+  const canPick = useCallback(() => performance.now() >= revision.current.until, [])
+  return { ...answer, revision, canPick, identity }
+}
 
 function primaryPickLabel(
   t: ReturnType<typeof useTranslation<'session'>>['t'],
@@ -89,6 +118,7 @@ export interface DecisionFullCardProps {
   hideHeaderStatus?: boolean
   onEnlarge?: () => void
   onCloseEnlarge?: () => void
+  canRespond?: () => boolean
   backLabel?: string
   className?: string
 }
@@ -107,12 +137,20 @@ export function DecisionFullCard({
   hideHeaderStatus = false,
   onEnlarge,
   onCloseEnlarge,
+  canRespond,
   backLabel,
   className,
 }: DecisionFullCardProps) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const {
+    answering,
+    error,
+    away,
+    send,
+    revision,
+    identity: editorKey,
+  } = useDecisionAnswer(sessionId, entry)
 
   const versions = useMemo<DecisionSnapshot[]>(() => {
     const current: DecisionSnapshot = {
@@ -165,23 +203,19 @@ export function DecisionFullCard({
   )
 
   const noteDraftKey = decisionCardDraftKey(entry.id, entry.version)
-  const [noteState, setNoteState] = useState<{ key: string; text: string }>(() => {
+  const readNote = () => {
     const saved = readCardDraft(sessionId, noteDraftKey)
-    return { key: noteDraftKey, text: saved?.kind === 'decision' ? saved.note : '' }
-  })
-  const note =
-    noteState.key === noteDraftKey
-      ? noteState.text
-      : (() => {
-          const saved = readCardDraft(sessionId, noteDraftKey)
-          return saved?.kind === 'decision' ? saved.note : ''
-        })()
+    return { key: editorKey, text: saved?.kind === 'decision' ? saved.note : '' }
+  }
+  const [noteState, setNoteState] = useState(readNote)
+  if (noteState.key !== editorKey) setNoteState(readNote())
+  const note = noteState.text
   const setNote = useCallback(
     (next: string) => {
-      setNoteState({ key: noteDraftKey, text: next })
+      setNoteState({ key: editorKey, text: next })
       if (interactive) writeCardDraft(sessionId, noteDraftKey, { kind: 'decision', note: next })
     },
-    [interactive, noteDraftKey, sessionId],
+    [editorKey, interactive, noteDraftKey, sessionId],
   )
   useEffect(() => () => flushDraft(sessionId), [sessionId])
   const [noteMissing, setNoteMissing] = useState(false)
@@ -196,6 +230,9 @@ export function DecisionFullCard({
   const submitAnswer = useCallback(
     async (kind: 'pick' | 'revise' | 'none') => {
       if (pageIsKept(sessionId) || !interactive || away || answering !== null) return
+      if (pendingAnswer(entryKey(sessionId, entry.id), entry.version)) return
+      // The enlarged reader owns the pause from the moment it opens.
+      if (canRespond ? !canRespond() : performance.now() < revision.current.until) return
       const trimmed = note.trim()
       if (kind === 'pick' && !selectedOption) return
       if (kind === 'revise' && trimmed === '') {
@@ -204,34 +241,56 @@ export function DecisionFullCard({
         return
       }
       setNoteMissing(false)
+      const submitted = readCardDraft(sessionId, noteDraftKey)
       const sent = await send(kind, async () => {
         await host('decisions.answer', {
           sessionId,
           entryId: entry.id,
+          version: entry.version,
           kind,
           ...(kind === 'pick' && selectedOption ? { optionId: selectedOption.id } : {}),
           ...(trimmed ? { note: trimmed } : {}),
         })
       })
-      if (sent) {
+      if (sent && readCardDraft(sessionId, noteDraftKey) === submitted) {
         clearCardDraft(sessionId, noteDraftKey)
-        setNoteState({ key: noteDraftKey, text: '' })
+        setNoteState({ key: editorKey, text: '' })
       }
     },
-    [answering, away, entry.id, interactive, note, noteDraftKey, selectedOption, send, sessionId],
+    [
+      answering,
+      away,
+      canRespond,
+      editorKey,
+      entry,
+      interactive,
+      note,
+      noteDraftKey,
+      revision,
+      selectedOption,
+      send,
+      sessionId,
+    ],
   )
 
   const handleUndo = useCallback(async () => {
     if (pageIsKept(sessionId) || away || answering !== null || entry.status !== 'answered') return
+    if (canRespond?.() === false) return
     await send('undo', async () => {
-      await host('decisions.undo', { sessionId, entryId: entry.id })
+      await host('decisions.undo', {
+        sessionId,
+        entryId: entry.id,
+        version: entry.version,
+        answeredAt: entry.answer?.answeredAt,
+      })
     })
-  }, [answering, away, entry.id, entry.status, send, sessionId])
+  }, [answering, away, canRespond, entry, send, sessionId])
 
   // Card-scoped keyboard shortcuts: 1-4 select option, Cmd/Ctrl+Enter confirms, Cmd/Ctrl+Z undoes.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229)
+        return
       const root = cardRef.current
       if (!root) return
       // In enlarged modal, handle shortcuts globally; otherwise require focus inside this card.
@@ -270,7 +329,13 @@ export function DecisionFullCard({
         return
       }
 
-      if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (
+        !typing &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        canRespond?.() !== false
+      ) {
         if (interactive && /^[1-4]$/.test(event.key)) {
           const idx = Number(event.key) - 1
           const opt = shown.options[idx]
@@ -284,6 +349,7 @@ export function DecisionFullCard({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
+    canRespond,
     enlarged,
     entry.status,
     handleUndo,
@@ -540,7 +606,7 @@ export function DecisionFullCard({
               if (noteMissing && event.target.value.trim()) setNoteMissing(false)
             }}
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return
+              if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return
               if (event.key === 'Escape') {
                 event.stopPropagation()
                 event.currentTarget.blur()
@@ -612,7 +678,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     const raw = s.replicas[sessionId]?.state?.byId[entryId]
     return raw?.kind === 'decision' ? raw : undefined
   })
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send, canPick } = useDecisionAnswer(sessionId, entry)
 
   const storedSelection = useStoredDecisionSelection(sessionId, entryId)
   const [expandedSettled, setExpandedSettled] = useState(false)
@@ -630,12 +696,14 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
       onEnlarge(entry)
       return
     }
-    openOverviewDecision(sessionId, entry.id, true)
+    openInboxRequest(sessionId, entry.id, true)
   }
 
   const pickNow = async () => {
     if (
       pageIsKept(sessionId) ||
+      pendingAnswer(entryKey(sessionId, entry.id), entry.version) ||
+      !canPick() ||
       !selectedOption ||
       away ||
       answering !== null ||
@@ -647,6 +715,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
       await host('decisions.answer', {
         sessionId,
         entryId: entry.id,
+        version: entry.version,
         kind: 'pick',
         optionId: selectedOption.id,
       })
@@ -656,7 +725,12 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   const undoNow = async () => {
     if (pageIsKept(sessionId) || away || answering !== null || entry.status !== 'answered') return
     await send('undo', async () => {
-      await host('decisions.undo', { sessionId, entryId: entry.id })
+      await host('decisions.undo', {
+        sessionId,
+        entryId: entry.id,
+        version: entry.version,
+        answeredAt: entry.answer?.answeredAt,
+      })
     })
   }
 

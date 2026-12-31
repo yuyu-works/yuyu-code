@@ -163,6 +163,6 @@ internal val ServerInstance.nameInText: String
     get() = if (isOfficial) YuyuTeamStrings.t("the official service") else name
 
 /** The name of somebody of the company, whose account is never shown in its place. */
-internal fun personName(name: String?): String = name ?: YuyuTeamStrings.t("Company account")
+internal fun personName(name: String?, hosted: Boolean): String = name ?: YuyuTeamStrings.t(if (hosted) YuyuTeamStrings.hostedAccount else "Company account")
 
 private const val LONG_REKEYING_MS = 60 * 60 * 1000L

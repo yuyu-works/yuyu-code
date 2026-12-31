@@ -1789,10 +1789,14 @@ export struct SshServersPage {
                     .layoutWeight(1)
                   Button({ type: ButtonType.Circle }) {
                     YuyuIcon({ icon: 'copy', iconSize: 14, tint: this.palette.ink2 })
+                      .accessibilityLevel('no-hide-descendants')
                   }
-                  .width(30)
-                  .height(30)
+                  .width(32)
+                  .height(32)
                   .backgroundColor(this.palette.card)
+                  .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+                  .accessibilityRole(AccessibilityRoleType.BUTTON)
+                  .accessibilityText(this.lang === 'zh-CN' ? '复制' : 'Copy')
                   .onClick(() => {
                     const fp = (this.editingServer() as SshVaultServer).hostKey?.fingerprint ?? '';
                     if (fp.length > 0) this.copyText(fp);
@@ -2057,6 +2061,10 @@ export struct SshServersPage {
           .height(36)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '返回' : 'Back')
           .onClick((): void => this.goBack())
 
           Column({ space: 2 }) {
@@ -2088,12 +2096,16 @@ export struct SshServersPage {
                 TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
               } else {
                 YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
+                  .accessibilityLevel('no-hide-descendants')
               }
             }
-            .width(34)
-            .height(34)
+            .width(36)
+            .height(36)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.lang === 'zh-CN' ? '刷新' : 'Refresh')
             .enabled(!this.loading)
             .onClick(() => { void this.reloadAll(); })
 

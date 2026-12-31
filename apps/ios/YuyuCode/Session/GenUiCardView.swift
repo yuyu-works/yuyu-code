@@ -18,7 +18,7 @@ struct GenUiCardView: View {
   @State private var expanded = false
   @State private var promotedArtifactId: String?
   @State private var promoting = false
-  @State private var draftSession: GenUiDraftSession?
+  @State private var draftBinding = GenUiDraftBinding()
   @State private var settledLocally: Bool
 
   init(entry: GenUiEntry, model: SessionModel) {
@@ -63,9 +63,15 @@ struct GenUiCardView: View {
     }
     .onAppear {
       let active = ensureSession()
-      active.setSave(makeSaveHandler())
-      active.setOnline(connected)
-      active.attach()
+      if let reconciled = active.syncRemote(entry.state, status: entry.status) {
+        draftState = reconciled
+      } else {
+        draftState = active.currentDraft()
+      }
+      settledLocally = active.isTerminalSettled
+    }
+    .onChange(of: draftKey) { _, _ in
+      let active = ensureSession()
       if let reconciled = active.syncRemote(entry.state, status: entry.status) {
         draftState = reconciled
       } else {
@@ -88,11 +94,10 @@ struct GenUiCardView: View {
       settledLocally = active.isTerminalSettled
     }
     .onChange(of: connected) { _, isConnected in
-      draftSession?.setOnline(isConnected)
+      draftBinding.session?.setOnline(isConnected)
     }
     .onDisappear {
-      draftSession?.dispose()
-      draftSession = nil
+      draftBinding.unbind(flush: true)
     }
   }
 
@@ -255,7 +260,7 @@ struct GenUiCardView: View {
             onSubmit: { action, label, summary, submittedState, payload in
               handleHtmlSubmit(
                 action: action, label: label, summary: summary,
-                state: submittedState ?? draftState, payload: payload)
+                submittedState: submittedState, payload: payload)
             },
             onDismiss: { handleDismiss() }
           )
@@ -374,18 +379,27 @@ struct GenUiCardView: View {
   }
 
   private func ensureSession() -> GenUiDraftSession {
-    if let existing = draftSession, existing.key == draftKey {
-      return existing
-    }
-    draftSession?.dispose()
-    let opened = model.host.genUiDrafts.open(
+    let switched = draftBinding.session?.key != draftKey
+    let opened = draftBinding.bind(
+      store: model.host.genUiDrafts,
       key: draftKey,
       initialState: entry.state,
       status: entry.status,
       online: connected,
-      save: makeSaveHandler()
+      save: makeSaveHandler(),
+      onChange: { nextState in
+        draftState = nextState
+      }
     )
-    draftSession = opened
+    if switched {
+      busy = false
+      promoting = false
+      errorMessage = nil
+      promotedArtifactId = nil
+      expanded = false
+      draftState = opened.currentDraft()
+      settledLocally = opened.isTerminalSettled
+    }
     return opened
   }
 
@@ -425,7 +439,7 @@ struct GenUiCardView: View {
     case .reset:
       handleReset()
     case .copy:
-      let latest = draftSession?.currentDraft() ?? draftState
+      let latest = draftBinding.session?.currentDraft() ?? draftState
       let text: String
       if let expr = button.copyExpr {
         text = GenUiEvaluator.evaluate(expr, state: latest)?.displayString ?? ""
@@ -443,8 +457,11 @@ struct GenUiCardView: View {
     case .submit:
       guard !readOnly, !busy, connected else { return }
       let active = ensureSession()
-      let stateSnapshot = active.currentDraft()
-      active.beginTerminalAction()
+      let expectedKey = active.key
+      let expectedVersion = draftBinding.bindingVersion
+      guard let stateSnapshot = active.prepareSubmit() else { return }
+      let submittedEntryId = entry.id
+      let submittedModel = model
       busy = true
       errorMessage = nil
       let summarySource = button.summaryTemplate ?? entry.spec?.footer?.summaryTemplate
@@ -454,47 +471,61 @@ struct GenUiCardView: View {
       let label = GenUiEvaluator.interpolate(button.label, state: stateSnapshot)
       Task {
         defer {
-          settledLocally = active.isTerminalSettled
-          busy = false
+          if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+            settledLocally = active.isTerminalSettled
+            busy = false
+          }
         }
         do {
-          try await model.genUiSubmit(
-            entryId: entry.id,
+          try await submittedModel.genUiSubmit(
+            entryId: submittedEntryId,
             action: button.actionId,
             label: label,
             summary: summary?.isEmpty == true ? nil : summary,
             state: stateSnapshot,
             payload: nil)
         } catch {
-          errorMessage = model.host.words(for: error) ?? error.localizedDescription
+          if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+            errorMessage = submittedModel.host.words(for: error) ?? error.localizedDescription
+          }
         }
       }
     }
   }
 
   private func handleHtmlSubmit(
-    action: String, label: String?, summary: String?, state: GenUiState, payload: GenUiState?
+    action: String, label: String?, summary: String?, submittedState: GenUiState?,
+    payload: GenUiState?
   ) {
     guard !readOnly, !busy, connected else { return }
     let active = ensureSession()
-    active.beginTerminalAction()
+    let expectedKey = active.key
+    let expectedVersion = draftBinding.bindingVersion
+    guard let stateSnapshot = active.prepareSubmit(customState: submittedState) else { return }
+    draftState = stateSnapshot
+    let submittedEntryId = entry.id
+    let submittedModel = model
     busy = true
     errorMessage = nil
     Task {
       defer {
-        settledLocally = active.isTerminalSettled
-        busy = false
+        if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+          settledLocally = active.isTerminalSettled
+          busy = false
+        }
       }
       do {
-        try await model.genUiSubmit(
-          entryId: entry.id,
+        try await submittedModel.genUiSubmit(
+          entryId: submittedEntryId,
           action: action,
           label: label,
           summary: summary,
-          state: state,
+          state: stateSnapshot,
           payload: payload)
       } catch {
-        errorMessage = model.host.words(for: error) ?? error.localizedDescription
+        if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+          errorMessage = submittedModel.host.words(for: error) ?? error.localizedDescription
+        }
       }
     }
   }
@@ -502,18 +533,26 @@ struct GenUiCardView: View {
   private func handleDismiss() {
     guard !readOnly, !busy, connected else { return }
     let active = ensureSession()
+    let expectedKey = active.key
+    let expectedVersion = draftBinding.bindingVersion
     active.beginTerminalAction()
+    let dismissedEntryId = entry.id
+    let dismissedModel = model
     busy = true
     errorMessage = nil
     Task {
       defer {
-        settledLocally = active.isTerminalSettled
-        busy = false
+        if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+          settledLocally = active.isTerminalSettled
+          busy = false
+        }
       }
       do {
-        try await model.genUiDismiss(entryId: entry.id)
+        try await dismissedModel.genUiDismiss(entryId: dismissedEntryId)
       } catch {
-        errorMessage = model.host.words(for: error) ?? error.localizedDescription
+        if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+          errorMessage = dismissedModel.host.words(for: error) ?? error.localizedDescription
+        }
       }
     }
   }
@@ -521,17 +560,30 @@ struct GenUiCardView: View {
   private func handlePromote() {
     guard !promoting, connected else { return }
     let active = ensureSession()
+    let expectedKey = active.key
+    let expectedVersion = draftBinding.bindingVersion
+    let promotedEntryId = entry.id
+    let promotedModel = model
+    let hostId = model.host.id
     promoting = true
     errorMessage = nil
     Task {
-      defer { promoting = false }
+      defer {
+        if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+          promoting = false
+        }
+      }
       do {
         await active.flushIfOwed()
-        let result = try await model.genUiPromote(entryId: entry.id)
-        promotedArtifactId = result.artifactId
-        app.open(.artifact(hostId: model.host.id, id: result.artifactId, sheet: nil))
+        let result = try await promotedModel.genUiPromote(entryId: promotedEntryId)
+        if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+          promotedArtifactId = result.artifactId
+          app.open(.artifact(hostId: hostId, id: result.artifactId, sheet: nil))
+        }
       } catch {
-        errorMessage = model.host.words(for: error) ?? error.localizedDescription
+        if draftBinding.isCurrent(version: expectedVersion, key: expectedKey) {
+          errorMessage = promotedModel.host.words(for: error) ?? error.localizedDescription
+        }
       }
     }
   }

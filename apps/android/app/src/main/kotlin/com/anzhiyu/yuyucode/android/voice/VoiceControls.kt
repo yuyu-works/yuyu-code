@@ -31,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,6 +67,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
+import com.anzhiyu.yuyucode.android.ui.composer.VoiceDraft
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +79,7 @@ import kotlinx.coroutines.withContext
 private fun label(en: String, zh: String) = if (YuyuStrings.isChinese()) zh else en
 
 private fun issueText(issue: VoiceIssue?) = when (issue) {
+    VoiceIssue.CLOUD_BLOCKED -> YuyuStrings.t("Your company’s settings don’t allow cloud speech recognition.")
     VoiceIssue.PERMISSION -> label(
         "Allow microphone access in Android settings to dictate.", "请在系统设置中允许访问麦克风，才能使用语音输入。",
     )
@@ -107,6 +110,7 @@ internal class VoiceInput(
 ) {
     var requestPermission by mutableStateOf(false)
     var waitingForGrant = false
+    private var systemAfterGrant = false
     var storageError by mutableStateOf(false)
     private var loading by mutableStateOf<Job?>(null)
 
@@ -124,9 +128,15 @@ internal class VoiceInput(
             controller.start(language, false)
             return
         }
+        val owner = app.account.voiceSessions.value
+        if (!owner.allowsCloudVoice) {
+            controller.start(language, true)
+            return
+        }
+        val secrets = app.voiceSecrets
         loading = scope.launch {
             val credentials = try {
-                withContext(Dispatchers.IO) { app.voiceSecrets.load() }
+                withContext(Dispatchers.IO) { secrets.load() }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -135,18 +145,25 @@ internal class VoiceInput(
                 return@launch
             }
             loading = null
+            if (app.account.voiceSessions.value !== owner) return@launch
             controller.start(language, true, credentials, app.voicePolish())
         }
     }
 
     /** Starts listening, after asking for the microphone where that is still needed. */
-    fun startOrAsk(context: Context) {
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            start()
+    fun startOrAsk(context: Context, systemOnce: Boolean = false) {
+        if ((!systemOnce && !sample && app?.voiceInputUsesVolcengine() == true && !app.account.voiceSessions.value.allowsCloudVoice) ||
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            start(systemOnce)
         } else {
+            // The first permission request can follow an offer to use on-device recognition.
+            systemAfterGrant = systemOnce
             requestPermission = true
         }
     }
+
+    fun permissionGranted() = start(systemAfterGrant)
 
     fun interrupt() {
         loading?.cancel()
@@ -159,6 +176,7 @@ internal class VoiceInput(
         loading = null
         requestPermission = false
         waitingForGrant = false
+        systemAfterGrant = false
         storageError = false
         controller.cancel()
     }
@@ -169,21 +187,41 @@ internal class VoiceInput(
 internal fun rememberVoiceInput(
     app: AppModel?,
     isSample: Boolean,
+    draft: VoiceDraft? = null,
     draftHostOnline: Boolean? = null,
-    draftHost: HostModel? = null,
+    draftHost: HostModel? = draft?.host,
     onResult: (String, Boolean) -> Unit,
 ): VoiceInput {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onResult)
-    val session = app?.account?.sessions?.collectAsState()?.value
-    val voice = remember(app, isSample, session?.generation, draftHost) {
+    val account = app?.account
+    val session = key(account) { account?.voiceSessions?.collectAsState()?.value }
+    val voice = remember(app, isSample, session, draftHost, draft?.save) {
         var startedOn: Any? = null
+        // Keep the original server and writer. The updated editor can already belong to somebody else.
+        val hosts = app?.knownHostStore
+        val server = app?.state?.value?.activeInstance?.key
+        val owner = account?.status?.value?.accountOrNull?.profile?.id?.takeIf {
+            draft != null && app?.hostById(draft.host.id) === draft.host && draft.host.currentKnownHost.accountId == it
+        }
         val controller = VoiceInputController(context, scope, session) { text, send ->
-            // A user who started offline may explicitly queue. A lost connection cannot opt in.
-            val canSend = startedOn == null || startedOn === draftHost?.voiceConnection
-            if (session?.isCurrent != false) current(text, send && canSend)
+            if (session?.isCurrent != false && app?.account?.voiceSessions?.value === session) {
+                // Only a recording started offline can explicitly queue across an outage.
+                val canSend = startedOn == null || startedOn === draftHost?.voiceConnection
+                current(text, send && canSend)
+            } else {
+                val binding = if (owner != null && draft != null && hosts != null &&
+                    !hosts.readout.value.bindingPending && app?.serverBeingRemoved?.value != server
+                ) hosts.find(draft.host.id) else null
+                // The screen's own scope can end before the draft writer answers.
+                if (app != null) app.launchPersistentAction {
+                    if (draft?.keep(owner, binding, text) != true) {
+                        app.showToast(YuyuStrings.t("Voice input was interrupted, and the recognized text wasn’t kept."))
+                    }
+                }
+            }
         }
         VoiceInput(app, isSample, scope, controller) { startedOn = draftHost?.voiceConnection }
     }
@@ -191,7 +229,7 @@ internal fun rememberVoiceInput(
     // Disposal runs inside the outgoing composer's key. Deliver the partial synchronously while
     // its draft is still bound, even if the screen's coroutine scope has already been cancelled.
     fun leave() {
-        if (draftHostOnline != null && voice.active) voice.interrupt() else voice.cancel()
+        if (session?.isCurrent == false || (draftHostOnline != null && voice.active)) voice.interrupt() else voice.cancel()
     }
     LaunchedEffect(voice, draftHostOnline) {
         if (draftHostOnline == false && voice.active) voice.interrupt()
@@ -200,7 +238,7 @@ internal fun rememberVoiceInput(
         if (voice.waitingForGrant && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) {
-            voice.start()
+            voice.permissionGranted()
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -273,7 +311,7 @@ internal fun rememberVoiceInput(
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
                             runCatching { context.startActivity(intent) }
                         }
-                        fallback -> voice.start(systemOnce = true)
+                        fallback -> voice.startOrAsk(context, systemOnce = true)
                         settings -> {
                             voice.cancel()
                             app?.navigateTo(AppRoute.YouPage(YouSubPage.VoiceInput))

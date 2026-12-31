@@ -1,4 +1,4 @@
-import { compareVersions, VERSION } from './market-publish'
+import { compareVersions, VERSION } from './version'
 import { PROJECT_FOLDER_CHANGE_SINCE } from './project-move'
 
 /** First host version that implements `projects.worktreeSettings` and `projects.setWorktreeSettings`. */

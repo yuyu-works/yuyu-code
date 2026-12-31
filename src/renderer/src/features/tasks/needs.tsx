@@ -1,6 +1,7 @@
 import {
   createContext,
   use,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -25,12 +26,19 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import {
   createImeCompositionGuard,
   resolveReviewNoteKey,
   shouldBlurFieldOnEscape,
 } from '@shared/ime-guard'
-import { getTaskNeedDraft, taskNeedKey } from '@shared/task-workbench'
+import { formatCjkBoundaries } from '@shared/overview-flow'
+import {
+  EMPTY_TASK_NEED_DRAFT,
+  getTaskNeedDraft,
+  taskNeedDraftKey,
+  taskNeedKey,
+} from '@shared/task-workbench'
 import {
   DEFAULT_EXTEND_DURATION_MINUTES,
   DEFAULT_EXTEND_ROUNDS,
@@ -44,7 +52,9 @@ import {
 import { markHidden } from '@shared/hidden-text'
 import { markHiddenLines } from '@renderer/features/session/entries/approval-text'
 import { sendStepInput } from '@shared/workflow-step-answer'
+import { SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { toast } from '@renderer/components/ui/toast'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -64,7 +74,8 @@ import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostWords } from '@renderer/lib/host-words'
-import { isOwnAnswer, noteOwnAnswer } from '@renderer/lib/own-answers'
+import { hostSupportsSince } from '@renderer/lib/older-host-state'
+import { isOwnAnswer, noteOwnAnswer, pendingAnswer } from '@renderer/lib/own-answers'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -100,9 +111,11 @@ function useTaskRequest(taskId: string) {
   const [error, setError] = useState<string | null>(null)
   const answerKey = use(AnswerKeyContext)
   const run = async (request: () => Promise<TaskView>): Promise<boolean> => {
+    if (pendingAnswer(answerKey)) return false
     setBusy(true)
     setError(null)
     try {
+      // The store prunes resolved needs. A late receipt must not clear a still-active draft.
       await noteOwnAnswer(answerKey, useTasksStore.getState().request(taskHost(taskId), request))
       return true
     } catch (reason) {
@@ -116,19 +129,50 @@ function useTaskRequest(taskId: string) {
 }
 
 /** What waits for you on the task, a card each, in the order it came. */
-export function NeedCards({ view }: { view: TaskView }) {
-  return <Needs key={view.id} view={view} needs={view.needs} className="mt-2 flex flex-col gap-3" />
+export function NeedCards({
+  view,
+  pauseOnShow = false,
+  inlineDocumentPreview = false,
+  compactReviewHeader = false,
+  onOpenArtifact,
+}: {
+  view: TaskView
+  pauseOnShow?: boolean
+  inlineDocumentPreview?: boolean
+  compactReviewHeader?: boolean
+  onOpenArtifact?: OpenReviewArtifact
+}) {
+  return (
+    <Needs
+      key={view.id}
+      view={view}
+      needs={view.needs}
+      pauseOnShow={pauseOnShow}
+      className="mt-2 flex flex-col gap-3"
+      inlineDocumentPreview={inlineDocumentPreview}
+      compactReviewHeader={compactReviewHeader}
+      onOpenArtifact={onOpenArtifact}
+    />
+  )
 }
 
 /** The cards pause when one handled elsewhere leaves and the ones below move to where it was. */
 function Needs({
   view,
   needs,
+  pauseOnShow,
   className,
+  inlineDocumentPreview = false,
+  compactReviewHeader = false,
+  onOpenArtifact,
 }: {
   view: TaskView
   needs: TaskNeed[]
+  pauseOnShow: boolean | 'changes'
   className: string
+  inlineDocumentPreview?: boolean
+  compactReviewHeader?: boolean
+  onOpenArtifact?: OpenReviewArtifact
 }) {
   const root = useRef<HTMLDivElement>(null)
   const [pause] = useState(() => new AnswerPause())
@@ -136,19 +180,34 @@ function Needs({
   const shown = view.status === 'running' ? needs : []
   const keys = shown.map((need) => `need:${view.id}:${needKey(need)}`)
   const before = useRef(keys)
+  const identity = pauseOnShow ? JSON.stringify([view.id, shown]) : null
+  const previousIdentity = useRef(identity)
+  useLayoutEffect(() => {
+    // Selecting a step by hand is deliberate. A replacement round still needs the guard.
+    if (identity !== null && (pauseOnShow === true || identity !== previousIdentity.current)) {
+      pause.start(root.current)
+    }
+    previousIdentity.current = identity
+    return () => pause.end()
+  }, [identity, pause, pauseOnShow])
   useLayoutEffect(() => {
     const moved = movedElsewhere(before.current, keys, isOwnAnswer)
     before.current = keys
-    if (moved.clicks) pause.start(root.current)
+    if (!pauseOnShow && moved.clicks) pause.start(root.current)
   })
-  useLayoutEffect(() => () => pause.end(), [pause])
   if (shown.length === 0) return null
   return (
     <div ref={root} className={className} {...handlers}>
       {shown.map((need, i) => (
         <div key={keys[i]} data-need-key={needKey(need)}>
           <AnswerKeyContext value={keys[i]!}>
-            <NeedCard view={view} need={need} />
+            <NeedCard
+              view={view}
+              need={need}
+              inlineDocumentPreview={inlineDocumentPreview}
+              compactReviewHeader={compactReviewHeader}
+              onOpenArtifact={onOpenArtifact}
+            />
           </AnswerKeyContext>
         </div>
       ))}
@@ -157,7 +216,19 @@ function Needs({
 }
 
 /** Need cards belonging specifically to `stepId` (plus global circuit-breaker pauses). */
-export function StepNeedCards({ view, stepId }: { view: TaskView; stepId: string }) {
+export function StepNeedCards({
+  view,
+  stepId,
+  pauseOnShow = false,
+  inlineDocumentPreview = false,
+  onOpenArtifact,
+}: {
+  view: TaskView
+  stepId: string
+  pauseOnShow?: boolean | 'changes'
+  inlineDocumentPreview?: boolean
+  onOpenArtifact?: OpenReviewArtifact
+}) {
   const matching = view.needs.filter(
     (need) => need.kind === 'circuit_breaker' || need.stepId === stepId,
   )
@@ -166,15 +237,38 @@ export function StepNeedCards({ view, stepId }: { view: TaskView; stepId: string
       key={`${view.id}:${stepId}`}
       view={view}
       needs={matching}
+      pauseOnShow={pauseOnShow}
       className="flex flex-col gap-2.5"
+      inlineDocumentPreview={inlineDocumentPreview}
+      onOpenArtifact={onOpenArtifact}
     />
   )
 }
 
-function NeedCard({ view, need }: { view: TaskView; need: TaskNeed }) {
+function NeedCard({
+  view,
+  need,
+  inlineDocumentPreview = false,
+  compactReviewHeader = false,
+  onOpenArtifact,
+}: {
+  view: TaskView
+  need: TaskNeed
+  inlineDocumentPreview?: boolean
+  compactReviewHeader?: boolean
+  onOpenArtifact?: OpenReviewArtifact
+}) {
   switch (need.kind) {
     case 'review':
-      return <ReviewCard view={view} roundId={need.roundId} />
+      return (
+        <ReviewCard
+          view={view}
+          roundId={need.roundId}
+          inlineDocumentPreview={inlineDocumentPreview}
+          compactReviewHeader={compactReviewHeader}
+          onOpenArtifact={onOpenArtifact}
+        />
+      )
     case 'person':
       return <PersonCard view={view} roundId={need.roundId} />
     case 'asking':
@@ -190,16 +284,201 @@ function NeedCard({ view, need }: { view: TaskView; need: TaskNeed }) {
   }
 }
 
+function extractDocumentOpeningExcerpt(markdown: string, title: string): string {
+  const cleaned = markdown.replace(/\r\n/g, '\n').trim()
+  if (!cleaned) return ''
+  const lines = cleaned.split('\n')
+  let start = 0
+  // Skip a leading `# Title` line when it repeats the document title.
+  const first = lines[0]?.trim() ?? ''
+  if (/^#\s+/.test(first)) {
+    const headingText = first.replace(/^#\s+/, '').trim()
+    if (!title || headingText === title.trim() || lines.length > 1) {
+      start = 1
+      while (start < lines.length && lines[start]!.trim() === '') start += 1
+    }
+  }
+  const picked: string[] = []
+  let chars = 0
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i]!
+    if (picked.length > 0 && line.trim() === '' && chars >= 80) break
+    if (picked.length >= 6 || chars >= 320) break
+    picked.push(line)
+    chars += line.length + 1
+  }
+  const excerpt = picked.join('\n').trim()
+  if (!excerpt) return ''
+  return excerpt.length > 340 ? `${excerpt.slice(0, 340).trimEnd()}…` : excerpt
+}
+
+type OpenReviewArtifact = (id: string, options: { version: number | null }) => void
+
+/**
+ * Shows the opening excerpt directly for document artifacts alongside a "View full document"
+ * button; falls back to the compact DocumentChip for non-document artifact types.
+ */
+function ReviewDocumentPreview({
+  taskId,
+  artifactId,
+  version,
+  title,
+  onOpenArtifact,
+  onExcerptLoaded,
+}: {
+  taskId: string
+  artifactId: string
+  version: number
+  title: string
+  onOpenArtifact?: OpenReviewArtifact
+  onExcerptLoaded?: (excerpt: string | null) => void
+}) {
+  const { t } = useTranslation('tasks')
+  const [preview, setPreview] = useState<{ excerpt: string | null; version: number | null } | null>(
+    null,
+  )
+  const openWhenReady = useRef(false)
+
+  useEffect(() => {
+    let live = true
+    async function load(wanted?: number) {
+      const read = await host('artifacts.read', {
+        id: artifactId,
+        ...(wanted !== undefined && { version: wanted }),
+      })
+      if (!live) return
+      let excerpt: string | null = null
+      if (read.type?.name === 'document' || read.files.some((f) => f.path === DOCUMENT_ENTRY)) {
+        const file = await host('artifacts.file', {
+          id: artifactId,
+          version: read.version,
+          path: DOCUMENT_ENTRY,
+        })
+        if (!live) return
+        excerpt = extractDocumentOpeningExcerpt(new TextDecoder().decode(file.bytes), title) || null
+      }
+      setPreview({ excerpt, version: read.version })
+      onExcerptLoaded?.(excerpt)
+    }
+    void load(version)
+      .catch(() => {
+        if (live) return load()
+      })
+      .catch(() => {
+        if (!live) return
+        setPreview({ version: null, excerpt: null })
+        onExcerptLoaded?.(null)
+      })
+    return () => {
+      live = false
+    }
+  }, [artifactId, version, title, onExcerptLoaded])
+
+  const versionLabel =
+    !preview || preview.version === version
+      ? t('review.versionOnly', { version })
+      : preview.version === null
+        ? t('review.openLatest', { version })
+        : t('review.showingLatest', { version, latest: preview.version })
+  // Reuse the in-flight read if the user clicks before we know which version is available.
+  useEffect(() => {
+    if (preview && openWhenReady.current) {
+      openWhenReady.current = false
+      if (preview.version !== version) toast(versionLabel)
+      onOpenArtifact?.(artifactId, { version: preview.version })
+    }
+  }, [preview, version, versionLabel, artifactId, onOpenArtifact])
+  const open = () => {
+    if (!preview) openWhenReady.current = true
+    else onOpenArtifact?.(artifactId, { version: preview.version })
+  }
+  if (preview?.excerpt) {
+    return (
+      <div
+        data-testid="review-document-preview"
+        className="flex min-w-0 flex-col gap-2 rounded-[10px] border border-(--border-subtle) bg-(--bg-hover) px-3 py-2.5"
+      >
+        <div className="flex items-center justify-between gap-2 text-hint text-(--thread-muted)">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Glyph icon={File01Icon} size={13} className="shrink-0" />
+            <span className="truncate font-medium text-(--thread-ink)">{title}</span>
+            <span>{versionLabel}</span>
+          </span>
+          <button
+            type="button"
+            onClick={open}
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-hint font-medium text-(--control-on) hover:bg-(--bg-selected)"
+          >
+            {t('review.viewFull')}
+          </button>
+        </div>
+        <div className="min-w-0 text-small text-(--thread-text)" data-selectable="">
+          <MarkdownNote text={preview.excerpt} maxHeight={180} />
+        </div>
+      </div>
+    )
+  }
+
+  if (onOpenArtifact) {
+    return (
+      <button
+        type="button"
+        onClick={open}
+        className="flex w-full max-w-full items-center gap-2 rounded-[10px] bg-(--thread-chip) px-3 py-2 text-hint text-(--thread-ink) hover:bg-(--shell-chip-hover) focus-visible:outline-[1.5px] focus-visible:outline-(--focus)"
+      >
+        <Glyph icon={File01Icon} size={13} className="shrink-0" />
+        <span className="flex min-w-0 flex-col text-left">
+          <span className="truncate text-small font-medium">{title}</span>
+          <span className="text-hint text-(--thread-muted)">{versionLabel}</span>
+        </span>
+        <span className="ml-auto shrink-0 font-medium text-(--control-on)">
+          {t('review.viewFull')}
+        </span>
+      </button>
+    )
+  }
+
+  return (
+    <DocumentChip
+      taskId={taskId}
+      artifactId={artifactId}
+      label={title}
+      className="w-full rounded-[10px] px-3 py-2"
+    >
+      <span className="flex min-w-0 flex-col text-left">
+        <span className="truncate text-small font-medium">{title}</span>
+        <span className="truncate text-hint text-(--thread-muted)">
+          {t('review.version', { version })}
+        </span>
+      </span>
+    </DocumentChip>
+  )
+}
+
 /**
  * A document waiting for your review, on affectUI's Approval Card: the document, which opens
  * beside the page, how many of your comments on it go back with a send back, and a note.
  */
-function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
+function ReviewCard({
+  view,
+  roundId,
+  inlineDocumentPreview = false,
+  compactReviewHeader = false,
+  onOpenArtifact,
+}: {
+  view: TaskView
+  roundId: string
+  inlineDocumentPreview?: boolean
+  compactReviewHeader?: boolean
+  onOpenArtifact?: OpenReviewArtifact
+}) {
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === roundId)
   const draftKey = `review:${roundId}`
   const note = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey).text)
   const [empty, setEmpty] = useState(false)
+  const [docExcerpt, setDocExcerpt] = useState<string | null>(null)
+  const handleExcerptLoaded = useCallback((excerpt: string | null) => setDocExcerpt(excerpt), [])
   const noteRef = useRef<HTMLTextAreaElement>(null)
   const { busy, error, run } = useTaskRequest(view.id)
   const { threads } = useComments(round?.document?.artifactId ?? null)
@@ -215,8 +494,9 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
       ? t('state.done')
       : outcomeTitle(view.workflow, round.stepId, round.outcome)
   const reportedNote = round.note?.trim() ? round.note : null
-  const answer = async (approve: boolean) => {
-    const ok = await run(() =>
+  const showReportedNote = reportedNote !== docExcerpt
+  const answer = (approve: boolean) =>
+    run(() =>
       host('tasks.review', {
         taskId: view.id,
         roundId,
@@ -224,25 +504,25 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
         ...(!approve && note.trim() ? { note: note.trim() } : {}),
       }),
     )
-    if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
-    return ok
-  }
   return (
     <ProtectedSurface surface="permission" elevated>
       <div
         className={cn('ks-need-review min-w-0', room !== null && 'ks-need-pinned')}
         style={{ maxHeight: room ?? undefined }}
       >
-        <p className="mb-1.5 truncate px-1 text-hint text-(--thread-muted)">
-          {[t('timeline.round', { step, n: round.n }), agent].join(t('separator'))}
-        </p>
+        {!compactReviewHeader && (
+          <p className="mb-1.5 truncate px-1 text-hint text-(--thread-muted)">
+            {[t('timeline.round', { step, n: round.n }), agent].join(t('separator'))}
+          </p>
+        )}
         <ApprovalCard
-          title={t('review.title', { step })}
+          title={formatCjkBoundaries((slot) => t('review.title', { step: slot(step) }))}
           description={t('review.reported', { agent, outcome })}
           icon={<Glyph icon={FileEditIcon} size={15} />}
           approveLabel={next ? t('review.approveNext', { next }) : t('review.approve')}
           denyLabel={t('review.sendBack')}
           allowAlways={false}
+          hideHeader={compactReviewHeader}
           shortcuts
           status="pending"
           onApprove={async () => {
@@ -260,26 +540,39 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
           }}
           preview={
             <div className="flex flex-col gap-2.5">
-              {reportedNote && (
+              {showReportedNote && reportedNote && (
                 <div className="flex min-w-0 flex-col" data-selectable="">
                   <MarkdownNote text={reportedNote} maxHeight={200} />
                 </div>
               )}
-              {round.document && (
-                <DocumentChip
-                  taskId={view.id}
-                  artifactId={round.document.artifactId}
-                  label={round.document.title}
-                  className="w-full rounded-[10px] px-3 py-2"
-                >
-                  <span className="flex min-w-0 flex-col text-left">
-                    <span className="truncate text-small font-medium">{round.document.title}</span>
-                    <span className="truncate text-hint text-(--thread-muted)">
-                      {t('review.version', { version: round.document.version })}
+              {round.document &&
+                (inlineDocumentPreview ? (
+                  <ReviewDocumentPreview
+                    key={`${round.document.artifactId}:${round.document.version}`}
+                    taskId={view.id}
+                    artifactId={round.document.artifactId}
+                    version={round.document.version}
+                    title={round.document.title}
+                    onOpenArtifact={onOpenArtifact}
+                    onExcerptLoaded={handleExcerptLoaded}
+                  />
+                ) : (
+                  <DocumentChip
+                    taskId={view.id}
+                    artifactId={round.document.artifactId}
+                    label={round.document.title}
+                    className="w-full rounded-[10px] px-3 py-2"
+                  >
+                    <span className="flex min-w-0 flex-col text-left">
+                      <span className="truncate text-small font-medium">
+                        {round.document.title}
+                      </span>
+                      <span className="truncate text-hint text-(--thread-muted)">
+                        {t('review.version', { version: round.document.version })}
+                      </span>
                     </span>
-                  </span>
-                </DocumentChip>
-              )}
+                  </DocumentChip>
+                ))}
               {comments > 0 && (
                 <span className="flex items-center gap-1.5 text-hint text-(--thread-muted)">
                   <Glyph icon={Comment01Icon} size={13} />
@@ -318,7 +611,40 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   const round = view.rounds.find((r) => r.id === roundId)
   const step = view.workflow.steps.find((s) => s.id === round?.stepId)
   const draftKey = `person:${roundId}`
-  const draft = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey))
+  const targetHostId =
+    taskHost(view.id) ??
+    useTasksStore.getState().hosts[view.id] ??
+    hostOfPath(view.projectPath) ??
+    null
+  const pendingInput = round?.userInput ?? null
+  const initialRetryDraft = useMemo(() => {
+    if (!pendingInput) return null
+    const pendingText = pendingInput.text ?? ''
+    const pendingChoice = pendingInput.choice ?? null
+    const pendingAttachments: StepAttachmentDraft[] = (pendingInput.attachments ?? []).map(
+      (attachment, index) => ({
+        id: `retry:${roundId}:${index}:${attachment.attachmentId ?? attachment.path ?? attachment.name}`,
+        attachment,
+        uploadedHostId: targetHostId,
+        preserved: true,
+      }),
+    )
+    if (!pendingText && !pendingChoice && pendingAttachments.length === 0) return null
+    return {
+      text: pendingText,
+      choice: pendingChoice,
+      attachments: pendingAttachments,
+    }
+  }, [pendingInput, roundId, targetHostId])
+  const storedDraft = useTasksStore((s) => {
+    const key = taskNeedDraftKey(view.id, draftKey)
+    return key ? s.needDrafts[key] : undefined
+  })
+  const draft =
+    storedDraft ??
+    (initialRetryDraft
+      ? { ...initialRetryDraft, error: null, seeded: true }
+      : EMPTY_TASK_NEED_DRAFT)
   const text = draft.text
   const choice = draft.choice
   const attachments = draft.attachments
@@ -337,13 +663,18 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
     }
   }, [])
 
+  useEffect(() => {
+    if (!initialRetryDraft) return
+    useTasksStore.getState().seedNeedDraft(view.id, draftKey, initialRetryDraft)
+  }, [view.id, draftKey, initialRetryDraft])
+
   if (!round || !step) return null
 
-  const targetHostId =
-    taskHost(view.id) ??
-    useTasksStore.getState().hosts[view.id] ??
-    hostOfPath(view.projectPath) ??
-    null
+  const ensureSeeded = () => {
+    if (initialRetryDraft) {
+      useTasksStore.getState().seedNeedDraft(view.id, draftKey, initialRetryDraft)
+    }
+  }
   const allowAttachments = step.input?.allowAttachments !== false
   const required = step.input?.required !== false
   const choices = step.input?.choices ?? []
@@ -353,7 +684,13 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
 
   const submit = (outcome?: string, overrideChoice?: string | null) => {
     if (busyOrUploading) return
-    const liveDraft = getTaskNeedDraft(useTasksStore.getState().needDrafts, view.id, draftKey)
+    const storeKey = taskNeedDraftKey(view.id, draftKey)
+    const liveStored = storeKey ? useTasksStore.getState().needDrafts[storeKey] : undefined
+    const liveDraft =
+      liveStored ??
+      (initialRetryDraft
+        ? { ...initialRetryDraft, error: null, seeded: true }
+        : EMPTY_TASK_NEED_DRAFT)
     const activeChoice = overrideChoice !== undefined ? overrideChoice : liveDraft.choice
     const trimmed = liveDraft.text.trim()
     if (
@@ -367,8 +704,12 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
       return
     }
     setMissingInput(false)
+    ensureSeeded()
     useTasksStore.getState().setNeedDraftError(view.id, draftKey, null)
     setChosenOutcome(outcome ?? step.outcomes[0]?.name ?? null)
+    const hadPendingText = Boolean(pendingInput?.text)
+    const hadPendingChoice = Boolean(pendingInput?.choice)
+    const hadPendingAttachments = (pendingInput?.attachments?.length ?? 0) > 0
     void run(async () => {
       const currentDrafts = getTaskNeedDraft(
         useTasksStore.getState().needDrafts,
@@ -392,17 +733,21 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         taskId: view.id,
         stepId: step.id,
         roundId,
-        ...(trimmed ? { text: trimmed } : {}),
-        ...(activeChoice ? { choice: activeChoice } : {}),
+        ...(trimmed || hadPendingText ? { text: trimmed } : {}),
+        ...(activeChoice
+          ? { choice: activeChoice }
+          : hadPendingChoice && hostSupportsSince(targetHostId, SINCE_KETTU_0_2_0)
+            ? { choice: '' }
+            : {}),
         ...(outcome ? { outcome } : {}),
-        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+        ...(readyAttachments.length > 0 || hadPendingAttachments
+          ? { attachments: readyAttachments }
+          : {}),
       }
       return sendStepInput(step, input, {
         triggerInput: (params) => hostAt(targetHostId, 'tasks.triggerInput', params),
         answer: (params) => hostAt(targetHostId, 'tasks.answer', params),
       })
-    }).then((ok) => {
-      if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
     })
   }
 
@@ -411,6 +756,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
     event.target.value = ''
     if (picked.length === 0) return
     const targetTaskId = view.id
+    ensureSeeded()
     setUploadingCount((count) => count + 1)
     useTasksStore.getState().setNeedDraftError(targetTaskId, draftKey, null)
     try {
@@ -457,6 +803,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   }
 
   const handleRemoveAttachment = (item: StepAttachmentDraft) => {
+    ensureSeeded()
     void removeStepAttachment(item, { hostId: targetHostId })
     useTasksStore.getState().removeNeedDraftAttachment(view.id, draftKey, item.id)
     const remaining = getTaskNeedDraft(useTasksStore.getState().needDrafts, view.id, draftKey)
@@ -536,6 +883,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
                 disabled={busy}
                 onClick={() => {
                   const next = active ? null : item
+                  ensureSeeded()
                   useTasksStore.getState().setNeedDraftChoice(view.id, draftKey, next)
                   setMissingInput(false)
                 }}
@@ -560,6 +908,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         placeholder={step.input?.placeholder || t('workbench.inputPlaceholder')}
         aria-label={step.input?.placeholder || t('workbench.inputPlaceholder')}
         onChange={(event) => {
+          ensureSeeded()
           useTasksStore.getState().setNeedDraftText(view.id, draftKey, event.target.value)
           setMissingInput(false)
         }}
@@ -1207,9 +1556,7 @@ function useRetry(view: TaskView, stepId: string, draftKey: string, externalBusy
               stepId,
               ...(note.trim() ? { note: note.trim() } : {}),
             }),
-          ).then((ok) => {
-            if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
-          })
+          )
         }
       >
         {t('retry.button')}

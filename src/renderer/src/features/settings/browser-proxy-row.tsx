@@ -111,6 +111,14 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
                 a: <button type="button" onClick={openGlobalProxy} className="k-link" />,
               }}
             />
+          ) : notice.kind === 'follow-off' ? (
+            <Trans
+              ns="settings"
+              i18nKey="browser.proxy.followOffNote"
+              components={{
+                a: <button type="button" onClick={openGlobalProxy} className="k-link" />,
+              }}
+            />
           ) : (
             <Trans
               ns="settings"

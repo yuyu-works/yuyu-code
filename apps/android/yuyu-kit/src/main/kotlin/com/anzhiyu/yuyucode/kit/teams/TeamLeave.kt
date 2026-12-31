@@ -8,6 +8,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
 
+internal class DepartureProgress(val login: YuyuAccount.Session, val project: String?, val revoking: Boolean) {
+    val full = mutableSetOf<String>()
+    val obsolete = mutableSetOf<String>()
+    val checkedApprovals = mutableMapOf<String, Long>()
+}
+
 /** A confirmation belongs to the directory that checked it, and can be used once. */
 sealed interface TeamLeave {
     data class Project(val id: String, val code: String, val role: String, val memberCount: Long, val willEmpty: Boolean)
@@ -28,10 +34,18 @@ sealed interface TeamLeave {
         }
     }
 
-    data class Blocked(val reason: TeamTrouble, val projects: List<String> = emptyList()) : TeamLeave
+    data class Blocked(
+        val reason: TeamTrouble,
+        val projects: List<String> = emptyList(),
+        /** The server stopped just this exit, not all actions on the team. */
+        val scopeUnavailable: Boolean = false,
+        val previewUnsupported: Boolean = false,
+    ) : TeamLeave
 
     data class Left(val cleanupPending: Boolean) : TeamLeave
 }
+
+internal const val LEAVE_SCOPE_UNAVAILABLE = "leave_scope_unavailable"
 
 /** Only the dialog's lifetime and the original login can keep a team preview usable. */
 internal class LeaveScope(
@@ -76,6 +90,26 @@ internal class LeaveScope(
 
     private companion object {
         const val LIFETIME_MS = 5 * 60_000L
+    }
+}
+
+/** A missing preview might also mean the membership ended. Never use the cached team list here. */
+internal suspend fun TeamApi.checkTeamLeave(team: String): TeamLeave {
+    val login = currentLogin ?: throw TeamCallException.SignInNeeded()
+    try {
+        return previewLeave(team)
+    } catch (missing: TeamCallException.Unreachable) {
+        if (missing.status != 404) throw missing
+        if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
+        val row = try {
+            teams().singleOrNull { it.id == team }
+        } catch (e: TeamCallException) {
+            if (e.isEnough || e is TeamCallException.SignInNeeded || e is TeamCallException.UpdateRequired) throw e
+            throw missing
+        }
+        if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
+        if (row == null || row.isRestoring || row.role !in setOf("owner", "admin", "member")) throw missing
+        return TeamLeave.Blocked(TeamTrouble.FAILED, previewUnsupported = true)
     }
 }
 
@@ -137,7 +171,9 @@ internal suspend fun TeamSession.sendLeave(api: TeamApi, store: TeamStore, accou
         saveState(store, account)
         throw e
     } catch (e: TeamCallException) {
-        if (e is TeamCallException.Refused || e is TeamCallException.SignInNeeded || e is TeamCallException.Spent) {
+        if (e is TeamCallException.Refused || e is TeamCallException.SignInNeeded ||
+            e is TeamCallException.Spent || e is TeamCallException.UpdateRequired
+        ) {
             saved = before
             saveState(store, account)
         }

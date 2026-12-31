@@ -16,12 +16,16 @@ import {
   archivedQueryWords,
   filterArchivedSessions,
   groupArchivedByDate,
+  matchesArchivedBot,
 } from '@yuyu/kit';
 import type {
   ArchivedAgentFacet,
+  ArchivedBotFilter,
   ArchivedDateGroup,
   ArchivedProjectFacet,
   ArchivedProjectFilter,
+  BotHomeHostSnapshot,
+  BotSessionRef,
   HighlightSpan,
   SessionSummary,
 } from '@yuyu/kit';
@@ -39,6 +43,7 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
 import { YuyuArchiveBar } from '../yuyu/parity/YuyuArchiveBar';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface DeleteConfirmTarget {
   sessions: SessionSummary[];
@@ -62,6 +67,7 @@ export struct ArchivedSessionsPage {
   @ObjectLink store: AppStore;
   @Prop initialHostId: string | null = null;
   @Prop initialProjectPath: string | null = null;
+  @Prop initialBot: ArchivedBotFilter | null = null;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -71,6 +77,7 @@ export struct ArchivedSessionsPage {
 
   @State query: string = '';
   @State projectFilter: ArchivedProjectFilter = archivedFilterAll();
+  @State botFilter: ArchivedBotFilter | null = null;
   @State agentFilter: string | undefined = undefined;
   @State selecting: boolean = false;
   @State selectedIds: string[] = [];
@@ -81,6 +88,9 @@ export struct ArchivedSessionsPage {
       this.projectFilter = this.initialProjectPath.length > 0
         ? archivedFilterProject(this.initialProjectPath)
         : archivedFilterNoProject();
+    }
+    if (this.initialBot !== null) {
+      this.botFilter = this.initialBot;
     }
   }
 
@@ -119,6 +129,15 @@ export struct ArchivedSessionsPage {
     return activeProjectOwnerByPath(this.store.projectsForHost(this.initialHostId));
   }
 
+  private resolveBotOwner(): ((sessionHostId: string, botRef: BotSessionRef | undefined) => string) | undefined {
+    if (this.botFilter === null) return undefined;
+    let snapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    return (sessionHostId: string, botRef: BotSessionRef | undefined): string => {
+      if (botRef?.homeHostId && !snapshots) snapshots = this.store.botHomeHostSnapshots();
+      return this.store.resolveBotHomeHost(sessionHostId, botRef, snapshots);
+    };
+  }
+
   private filtered(projectOnly: boolean = false): SessionSummary[] {
     return filterArchivedSessions(
       this.scopedAll(),
@@ -128,6 +147,8 @@ export struct ArchivedSessionsPage {
       (p: string): string => this.resolveProjectName(p),
       (a: string): string => this.resolveAgentName(a),
       this.projectOwners(),
+      this.botFilter,
+      this.resolveBotOwner(),
     );
   }
 
@@ -135,9 +156,24 @@ export struct ArchivedSessionsPage {
     return groupArchivedByDate(this.filtered(), Date.now());
   }
 
+  private projectFacetSessions(): SessionSummary[] {
+    if (this.botFilter === null) return this.scopedAll();
+    return filterArchivedSessions(
+      this.scopedAll(),
+      archivedFilterAll(),
+      undefined,
+      '',
+      (p: string): string => this.resolveProjectName(p),
+      (a: string): string => this.resolveAgentName(a),
+      this.projectOwners(),
+      this.botFilter,
+      this.resolveBotOwner(),
+    );
+  }
+
   private projectFacets(): ArchivedProjectFacet[] {
     return archivedProjectFacets(
-      this.scopedAll(),
+      this.projectFacetSessions(),
       (p: string): string => this.resolveProjectName(p),
       projectStrings(this.lang()).noProject,
       this.projectOwners(),
@@ -160,12 +196,14 @@ export struct ArchivedSessionsPage {
   }
 
   private hasActiveFilters(): boolean {
-    return this.query.trim().length > 0 || this.projectFilter.kind !== 'all' || this.agentFilter !== undefined;
+    return this.query.trim().length > 0 || this.projectFilter.kind !== 'all' ||
+      this.botFilter !== null || this.agentFilter !== undefined;
   }
 
   private clearFilters(): void {
     this.query = '';
     this.projectFilter = archivedFilterAll();
+    this.botFilter = null;
     this.agentFilter = undefined;
   }
 
@@ -226,6 +264,16 @@ export struct ArchivedSessionsPage {
     if (this.projectFilter.kind === 'all') return ps.projectFilter;
     if (this.projectFilter.kind === 'no_project') return ps.noProject;
     return this.resolveProjectName(this.projectFilter.path ?? '');
+  }
+
+  private activeBotChipLabel(): string {
+    if (this.botFilter === null) return '';
+    const live = this.store.botById(this.botFilter.hostId, this.botFilter.botId);
+    if (live !== undefined && live.name.length > 0) return live.name;
+    const owner = this.resolveBotOwner();
+    const match = this.scopedAll().find((s: SessionSummary): boolean =>
+      matchesArchivedBot(s, this.botFilter!, owner) && (s.bot?.botName?.length ?? 0) > 0);
+    return match?.bot?.botName ?? this.botFilter.botId;
   }
 
   private activeAgentChipLabel(): string {
@@ -313,7 +361,7 @@ export struct ArchivedSessionsPage {
   private ProjectFilterMenu() {
     Menu() {
       MenuItem({
-        content: projectStrings(this.lang()).allProjectsCount.replace('{n}', String(this.scopedAll().length)),
+        content: projectStrings(this.lang()).allProjectsCount.replace('{n}', String(this.projectFacetSessions().length)),
         labelInfo: this.projectFilter.kind === 'all' ? '✓' : '',
       })
         .onClick((): void => { this.projectFilter = archivedFilterAll(); });
@@ -461,7 +509,10 @@ export struct ArchivedSessionsPage {
             palette: this.palette, strings: this.strings, topInset: this.topInset, isDark: this.isDark,
             textSizeIndex: this.store.textSizeIndex, selecting: this.selecting,
             visible: this.filtered().length, selected: this.selectedSessionObjects().length,
-            scope: this.projectFilter.kind === 'all' ? '' : this.activeProjectChipLabel(),
+            scope: [
+              this.projectFilter.kind === 'all' ? '' : this.activeProjectChipLabel(),
+              this.botFilter === null ? '' : this.activeBotChipLabel(),
+            ].filter((part: string): boolean => part.length > 0).join(' · '),
             filtered: this.hasActiveFilters(),
             hostName: this.initialHostId === null ? projectStrings(this.lang()).allComputers :
               this.store.hostById(this.initialHostId)?.name ?? this.initialHostId,
@@ -481,8 +532,9 @@ export struct ArchivedSessionsPage {
                 .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(999)
-                .height(34)
-                .padding({ left: 12, right: 12 })
+                .constraintSize({ minHeight: 34, minWidth: 48 })
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                .responseRegion(minTouchRegion(34))
                 .onClick((): void => {
                   this.selecting = false;
                   this.selectedIds = [];
@@ -504,6 +556,10 @@ export struct ArchivedSessionsPage {
               .height(36)
               .borderRadius(18)
               .border({ width: 0.5, color: this.glassBorder() })
+              .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.back)
               .onClick((): void => this.onBack());
             }
 
@@ -528,8 +584,9 @@ export struct ArchivedSessionsPage {
                 .fontColor(this.palette.control)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(999)
-                .height(32)
-                .padding({ left: 12, right: 12 })
+                .constraintSize({ minHeight: 32, minWidth: 48 })
+                .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                .responseRegion(minTouchRegion(32))
                 .onClick((): void => {
                   if (this.selectedIds.length === this.filtered().length) this.selectNone();
                   else this.selectAllVisible();
@@ -541,8 +598,9 @@ export struct ArchivedSessionsPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(999)
-                .height(32)
-                .padding({ left: 12, right: 12 })
+                .constraintSize({ minHeight: 32, minWidth: 48 })
+                .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                .responseRegion(minTouchRegion(32))
                 .onClick((): void => {
                   this.selecting = true;
                   this.selectedIds = [];
@@ -567,19 +625,24 @@ export struct ArchivedSessionsPage {
               .placeholderColor(this.palette.faint)
               .backgroundColor(Color.Transparent)
               .layoutWeight(1)
-              .height(36)
-              .padding(0)
+              .constraintSize({ minHeight: 36 })
+              .padding({ top: 6, bottom: 6 })
               .onChange((val: string): void => { this.query = val; });
             if (this.query.length > 0) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(24)
               .height(24)
+              .responseRegion({ x: -12, y: -12, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.storageClear)
               .onClick((): void => { this.query = ''; });
             }
           }
-          .height(38)
+          .constraintSize({ minHeight: 38 })
           .padding({ left: 12, right: 10 })
           .margin({ left: 16, right: 16, bottom: 8 })
           .borderRadius(12)
@@ -593,19 +656,38 @@ export struct ArchivedSessionsPage {
                   Row({ space: 6 }) {
                     this.ProjectChipLabel(true);
                   }
-                  .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 9 })
+                  .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 9, top: 5, bottom: 5 })
                   .borderRadius(999).backgroundColor(this.palette.controlTint)
+                  .responseRegion(minTouchRegion(30))
                   .accessibilityRole(AccessibilityRoleType.BUTTON)
                   .onClick((): void => { this.projectFilter = archivedFilterAll(); });
                 } else if (this.projectFacets().length > 1) {
                   Row({ space: 6 }) {
                     this.ProjectChipLabel(false);
                   }
-                  .height(30)
-                  .padding({ left: 10, right: 9 })
+                  .constraintSize({ minHeight: 30 })
+                  .padding({ left: 10, right: 9, top: 5, bottom: 5 })
                   .borderRadius(999)
                   .backgroundColor(this.projectFilter.kind !== 'all' ? this.palette.controlTint : this.palette.subtle)
+                  .responseRegion(minTouchRegion(30))
                   .bindMenu(this.ProjectFilterMenu);
+                }
+
+                if (this.botFilter !== null) {
+                  Row({ space: 6 }) {
+                    YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.control });
+                    Text(this.activeBotChipLabel())
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.control)
+                      .maxLines(1);
+                    YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
+                  }
+                  .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 9, top: 5, bottom: 5 })
+                  .borderRadius(999).backgroundColor(this.palette.controlTint)
+                  .responseRegion(minTouchRegion(30))
+                  .accessibilityRole(AccessibilityRoleType.BUTTON)
+                  .onClick((): void => { this.botFilter = null; });
                 }
 
                 if (this.agentFacets().length > 1 || (IOS_PARITY_UI && this.agentFilter !== undefined)) {
@@ -625,10 +707,11 @@ export struct ArchivedSessionsPage {
                       .maxLines(1);
                     YuyuIcon({ icon: 'chevron-down', iconSize: 10, tint: this.palette.ink3 });
                   }
-                  .height(30)
-                  .padding({ left: 10, right: 9 })
+                  .constraintSize({ minHeight: 30 })
+                  .padding({ left: 10, right: 9, top: 5, bottom: 5 })
                   .borderRadius(999)
                   .backgroundColor(this.agentFilter !== undefined ? this.palette.controlTint : this.palette.subtle)
+                  .responseRegion(minTouchRegion(30))
                   .bindMenu(this.AgentFilterMenu);
                 }
 
@@ -636,12 +719,15 @@ export struct ArchivedSessionsPage {
                   Text(projectStrings(this.lang()).clearFilters)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontColor(this.palette.control)
-                    .padding({ left: 6, right: 6 })
+                    .constraintSize({ minHeight: 30 })
+                    .padding({ left: 6, right: 6, top: 5, bottom: 5 })
+                    .responseRegion(minTouchRegion(30))
                     .onClick((): void => this.clearFilters());
                 }
               }
-              .padding({ left: 16, right: 16, bottom: 8 });
+              .padding({ left: 16, right: 16, top: 9, bottom: 9 });
             }
+            .margin({ top: -8, bottom: -1 })
             .scrollable(ScrollDirection.Horizontal)
             .scrollBar(BarState.Off)
             .width('100%');
@@ -671,8 +757,9 @@ export struct ArchivedSessionsPage {
                     .fontColor(this.palette.control)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(999)
-                    .height(34)
-                    .padding({ left: 14, right: 14 })
+                    .constraintSize({ minHeight: 34 })
+                    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                    .responseRegion(minTouchRegion(34))
                     .onClick((): void => this.clearFilters());
                 }
               }
@@ -783,25 +870,35 @@ export struct ArchivedSessionsPage {
 
                     // Quiet Restore & Delete buttons
                     if (!this.selecting) {
-                      Row({ space: 6 }) {
+                      Row({ space: 8 }) {
                         Stack({ alignContent: Alignment.Center }) {
-                          YuyuIcon({ icon: 'undo', iconSize: 15, tint: this.palette.ink2 });
+                          YuyuIcon({ icon: 'undo', iconSize: 15, tint: this.palette.ink2 })
+                            .accessibilityLevel('no-hide-descendants');
                         }
                         .width(32)
                         .height(32)
                         .borderRadius(10)
                         .backgroundColor(this.palette.subtle)
+                        .responseRegion({ x: -12, y: -8, width: 48, height: 48 })
                         .enabled(this.canChange([session]))
+                        .accessibilityGroup(true)
+                        .accessibilityRole(AccessibilityRoleType.BUTTON)
+                        .accessibilityText(projectStrings(this.lang()).restore)
                         .onClick((): void => { void this.restoreSessions([session]); });
 
                         Stack({ alignContent: Alignment.Center }) {
-                          YuyuIcon({ icon: 'trash', iconSize: 15, tint: this.palette.dangerStrong });
+                          YuyuIcon({ icon: 'trash', iconSize: 15, tint: this.palette.dangerStrong })
+                            .accessibilityLevel('no-hide-descendants');
                         }
                         .width(32)
                         .height(32)
                         .borderRadius(10)
                         .backgroundColor(this.palette.dangerTint)
+                        .responseRegion({ x: -4, y: -8, width: 48, height: 48 })
                         .enabled(this.canChange([session]))
+                        .accessibilityGroup(true)
+                        .accessibilityRole(AccessibilityRoleType.BUTTON)
+                        .accessibilityText(projectStrings(this.lang()).deleteAction)
                         .onClick((): void => {
                           if (this.canChange([session])) this.deleteTarget = { sessions: [session] };
                         });
@@ -839,12 +936,15 @@ export struct ArchivedSessionsPage {
           }
         }
         .width('100%')
+        .constraintSize({ maxWidth: 760 })
         .layoutWeight(1)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring);
       }
       .width('100%')
-      .height('100%');
+      .height('100%')
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.palette.desk);
 
       // Floating Liquid Glass bottom batch action bar in Select mode
       if (this.selecting) {

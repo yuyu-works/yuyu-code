@@ -2,18 +2,22 @@
 // here because they were verified, and pin what the server may say of them later. It all goes with
 // the team's keys when the member leaves, except for where the runs of this computer worked.
 
-import { access, mkdir, readdir, rm } from 'node:fs/promises'
+import { access, lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
+  bytesToUuid,
   fromBase64,
   toBase64,
   uuidToBytes,
+  type LocalTaskProject,
   type TeamTaskCommand,
   type TeamTaskLock,
+  type TeamTaskRecovery,
+  type TeamTaskRecoveryList,
   type TeamTaskRef,
   type TeamTaskRun,
 } from '@shared/teams'
-import { writeFileAtomic } from '../json-file'
+import { readJsonFile, writeFileAtomic } from '../json-file'
 import { readTeamFile, teamTaskRunsPath, teamTasksPath } from '../teams/storage'
 import { resumeHistory, type TaskHistory, type TaskObjectRecord } from './history'
 import type { ServerRow, ServerStep, ServerTask, TaskWrite } from './http'
@@ -82,6 +86,8 @@ export interface StoredRun extends Omit<TeamTaskRun, 'runId' | 'lease' | 'run'> 
    * nothing of the run can be left, whatever happened to the app.
    */
   launched: boolean
+  /** Only the failure is journaled. The answer stays with the isolated run. */
+  resultSaveFailed?: true
   /** Its worktree was made read-only, as the member may no longer work on the task. */
   locked?: boolean
 }
@@ -129,6 +135,29 @@ function uuidSegment(id: string): string {
 }
 const fileOf = (folder: string, id: string) => join(folder, `${uuidSegment(id)}.json`)
 
+function historyOf(taskId: string, steps: StoredStep[]): TaskHistory | null {
+  return resumeHistory(
+    uuidToBytes(taskId),
+    steps.map(({ body, account }) => ({ body: fromBase64(body), account })),
+  )
+}
+
+/** A read-only inquiry never enters the workspace or asks Git to refresh its index. */
+async function workspaceOf(userDataPath: string, attemptId: string): Promise<string | null> {
+  const folder = join(userDataPath, 'team-isolation', 'runs', uuidSegment(attemptId))
+  const path = join(folder, 'workspace')
+  try {
+    // A replaced folder is not proof that a copy is missing.
+    if (!(await lstat(folder)).isDirectory() || !(await lstat(path)).isDirectory()) {
+      throw new Error('Could not verify the local copy')
+    }
+    return path
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 export class TaskStore {
   private readonly dir: string
   private readonly outbox: string
@@ -167,11 +196,7 @@ export class TaskStore {
     let history: TaskHistory | null = null
     const value = await readTeamFile(this.taskFile(ref), (task) => {
       try {
-        const steps = (task.steps as StoredStep[]).map(({ body, account }) => ({
-          body: fromBase64(body),
-          account,
-        }))
-        history = resumeHistory(uuidToBytes(ref.taskId), steps)
+        history = historyOf(ref.taskId, task.steps as StoredStep[])
         return true
       } catch {
         return false
@@ -250,6 +275,94 @@ export class TaskStore {
         attemptId === id && typeof taskId === 'string' && typeof phase === 'string',
     )
     return all as StoredRun[]
+  }
+
+  /** A local inquiry must not recover, change or quarantine a run. */
+  async readRun(attemptId: string): Promise<StoredRun | null> {
+    const read = await readJsonFile(fileOf(this.runs, attemptId))
+    if (read.kind === 'missing') return null
+    const run = read.kind === 'ok' ? (read.value as Partial<StoredRun> | null) : null
+    if (run?.version !== 1 || run.attemptId !== attemptId || typeof run.launched !== 'boolean') {
+      throw new Error('Could not read the local task run')
+    }
+    return run as StoredRun
+  }
+
+  /** The server's list can omit a rolled-back task. Use this member's own files, without
+   * readTask or readRuns: those can quarantine a file and replace its lock. */
+  async recoveryCopies(
+    { teamId, projectId, includeMissing }: LocalTaskProject & { includeMissing?: boolean },
+    userDataPath: string,
+  ): Promise<TeamTaskRecoveryList> {
+    // List each directory outside the per-record guards. A failed listing has no known count.
+    let unreadable = 0
+    const rows = new Map<string, TeamTaskRecovery>()
+    for (const taskId of await this.ids(join(this.dir, uuidSegment(projectId)))) {
+      try {
+        const recordPath = this.taskFile({ projectId, taskId })
+        const read = await readJsonFile(recordPath)
+        if (read.kind === 'missing') continue
+        const task = read.kind === 'ok' ? (read.value as Partial<StoredTask> | null) : null
+        if (task?.version !== 1 || !Array.isArray(task.steps) || task.lock === undefined) {
+          throw new Error('Could not read the local task')
+        }
+        // A fork or an invalid step does not say that the server has fewer steps.
+        if (task.lock?.reason !== 'rollback') continue
+        const { seq, detectedAt } = task.lock
+        const history = historyOf(taskId, task.steps)
+        const localSteps = task.steps.length
+        if (
+          !history ||
+          history.steps.some(
+            ({ event }) =>
+              bytesToUuid(event.team) !== teamId || bytesToUuid(event.project) !== projectId,
+          ) ||
+          seq === null ||
+          !Number.isSafeInteger(seq) ||
+          seq < 1 ||
+          seq > localSteps ||
+          !Number.isSafeInteger(detectedAt)
+        ) {
+          throw new Error('Could not verify the local task history')
+        }
+        // The rollback lock names the first missing signed step. A run can advance the revision
+        // without adding a signed step, so revisions cannot measure this gap.
+        const serverSteps = seq - 1
+        rows.set(taskId, {
+          taskId,
+          recordPath,
+          detectedAt,
+          localSteps,
+          serverSteps,
+          missingSteps: localSteps - serverSteps,
+          copies: [],
+        })
+      } catch {
+        unreadable++
+      }
+    }
+    for (const attemptId of await this.ids(this.runs)) {
+      try {
+        const run = await this.readRun(attemptId)
+        if (!run?.launched || run.teamId !== teamId || run.projectId !== projectId) continue
+        const row = rows.get(run.taskId)
+        if (!row) continue
+        const { attemptNo } = run
+        if (!Number.isSafeInteger(attemptNo) || attemptNo < 1) {
+          throw new Error('Invalid local attempt')
+        }
+        const path = await workspaceOf(userDataPath, attemptId)
+        if (path) row.copies.push({ attemptId, attemptNo, path })
+        else if (includeMissing) (row.missingCopies ??= []).push({ attemptId, attemptNo })
+      } catch {
+        unreadable++
+      }
+    }
+    for (const { copies } of rows.values()) copies.sort((a, b) => b.attemptNo - a.attemptNo)
+    return {
+      rows: [...rows.values()].sort((a, b) => b.detectedAt - a.detectedAt),
+      unreadable,
+    }
   }
 
   async writeRun(run: StoredRun): Promise<void> {

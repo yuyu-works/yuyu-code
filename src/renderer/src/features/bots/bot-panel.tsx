@@ -45,6 +45,8 @@ import { useTranslation } from 'react-i18next'
 import { i18n } from '@renderer/lib/i18n'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  botDeliveryCanAct,
+  botDeliveryHasPr,
   botDeliveryMerged,
   botDeliveryPr,
   type BotDelivery,
@@ -55,6 +57,7 @@ import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-n
 import { interruptedRoutineId } from '@shared/bot-work-source'
 import { RoleProposalCard } from './bot-role-proposal'
 import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
+import { SINCE_YUYU_0_2_19 } from '@shared/yuyu/kettu-version'
 import {
   BOT_TODAY_INITIAL_LIMIT,
   localStartOfDay,
@@ -74,6 +77,7 @@ import {
   isHeldInLine,
   isBotRequestWaitingLimit,
   type BotChat,
+  type BotHandoffView,
   type BotHostTarget,
   type BotRequest,
   type BotView,
@@ -105,6 +109,7 @@ import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@rendere
 import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostWords, waitingWords } from '@renderer/lib/host-words'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
+import { useHostKnownSince } from '@renderer/lib/older-host-state'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -135,7 +140,12 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { BotAvatar } from './bot-avatar'
 import { useBotAvatarStatus } from './bot-avatar-status'
-import { HandoffTaskRow, NotDoneHandoffRow, NotDoneSingleHandoff } from './bot-handoff-task-row'
+import {
+  HandoffTaskRow,
+  NotDoneDismissButton,
+  NotDoneHandoffRow,
+  NotDoneSingleHandoff,
+} from './bot-handoff-task-row'
 import { useBotLastSync } from './bot-last-sync'
 import { useBotChannels, useCachedBotTargets } from './bot-page-model'
 import {
@@ -165,7 +175,9 @@ import {
   botErrorOneLine,
   botLastLikeRun,
   botNotDoneCategory,
-  botNotDoneItemBuckets,
+  dockLeadStatus,
+  formatNotDoneSummary,
+  notDoneMetaLine,
   botTaskDetailTimestamp,
   botTaskLists,
   botTodayCount,
@@ -182,6 +194,7 @@ import {
   needsCleanupConfirm,
   type BotDeliveryOutcome,
 } from './bot-tasks'
+import { dismissalTargets } from './bot-dismissal'
 import { useNotCarried } from './bot-not-carried'
 import { TaskUnlisted } from './task-unlisted'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
@@ -444,7 +457,11 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   // The jobs the assistant hands out are its own to follow, and it lists them.
   const handedToday = isPersonal
     ? (bot.handoffs ?? []).filter(
-        (item) => item.fromBotId === bot.id && !item.reassignedTo && item.createdAt >= dayStart,
+        (item) =>
+          item.fromBotId === bot.id &&
+          !item.reassignedTo &&
+          !(item.status === 'failed' && item.dismissedAt !== undefined) &&
+          item.createdAt >= dayStart,
       ).length
     : 0
   const todayTotal = isPersonal
@@ -620,6 +637,13 @@ export const BotProfileColumn = memo(function BotProfileColumn({
       }}
       onDrop={(event) => void handleSpaceDrop(event)}
     >
+      {!floating && (
+        <div
+          aria-hidden="true"
+          data-kettu-region="topbar"
+          className="kbp-drag-bar app-region-drag"
+        />
+      )}
       <div className="kbp-tools app-region-no-drag">
         <Tooltip>
           <TooltipTrigger
@@ -675,10 +699,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 />
               ) : (
                 <>
-                  <div className="kbp-subhead app-region-no-drag">
+                  <div className="kbp-subhead">
                     <button
                       type="button"
-                      className="kbp-subhead__back"
+                      className="kbp-subhead__back app-region-no-drag"
                       onClick={() => setTasksPage({ kind: 'list' })}
                     >
                       <Glyph icon={ArrowLeft01Icon} size={14} />
@@ -933,13 +957,18 @@ function CopyDialog({
 
 interface TaskActions {
   busy: string | null
+  canDismissHandoffs?: boolean
   restart(request: BotRequest): void
   cancel(request: BotRequest): void
   cleanup(requests: readonly BotRequest[], onDone?: () => void): void
   moveToFront(request: BotRequest): void
   move(request: BotRequest, hostId: string | null): void
   moveTargets(request: BotRequest): BotHostTarget[]
-  archive(requests: readonly BotRequest[], kind?: DismissUndoKind): void
+  archive(
+    requests: readonly BotRequest[],
+    kind?: DismissUndoKind,
+    handoffs?: readonly BotHandoffView[],
+  ): void
   deliver(request: BotRequest, action: BotDeliveryAction): void
   open(request: BotRequest): void
   openChat(request: BotRequest): void
@@ -962,6 +991,7 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
   const unarchiveRequests = useBotsStore((s) => s.unarchiveRequests)
   const showChat = useBotsStore((s) => s.showChat)
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const canDismissHandoffs = useHostKnownSince(botHome, SINCE_YUYU_0_2_19)
   const targets = useCachedBotTargets(botHome)
   const resolveTargetName = useResolveHostLabel(botHome)
   const [busy, setBusy] = useState<string | null>(null)
@@ -973,19 +1003,25 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
       )
       .finally(() => setBusy(null))
   }
-  const showDismissUndoToast = (ids: string[], kind: DismissUndoKind) => {
+  const showDismissUndoToast = (
+    requestIds: string[],
+    handoffIds: string[],
+    kind: DismissUndoKind,
+  ) => {
+    const count = requestIds.length + handoffIds.length
     const message =
-      kind === 'notDone' && ids.length > 1
-        ? t('tasks.dismissedNotDone', { count: ids.length })
+      kind === 'notDone' && count > 1
+        ? t('tasks.dismissedNotDone', { count })
         : t('tasks.dismissedOne')
     toast(message, {
       label: t('tasks.undo'),
       icon: Undo02Icon,
-      onClick: () => act('undo', () => unarchiveRequests(bot.id, ids)),
+      onClick: () => act('undo', () => unarchiveRequests(bot.id, requestIds, handoffIds)),
     })
   }
   return {
     busy,
+    canDismissHandoffs,
     restart: (request) => {
       const routineId = interruptedRoutineId(request)
       act(request.id, () =>
@@ -1015,16 +1051,20 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
       targets
         .filter((target) => hostReachable(target) && target.hostId !== request.targetHostId)
         .map((target) => ({ ...target, name: resolveTargetName(target.hostId, target.name) })),
-    archive: (items, kind) => {
-      const ids = items.filter(canArchiveBotRequest).map((item) => item.id)
-      if (ids.length === 0) return
-      const key = ids.length === 1 ? ids[0]! : 'archive-all'
+    archive: (items, kind, handoffs = []) => {
+      const targets = dismissalTargets(items, handoffs, canDismissHandoffs)
+      if (!targets) return
+      const { reqIds, handoffIds, key } = targets
       act(key, async () => {
-        const archived = await archiveRequests(bot.id, ids)
-        if (archived.length > 0) {
+        const archived = await archiveRequests(bot.id, reqIds, handoffIds)
+        const archivedReqIds = archived.requests.map((item) => item.id)
+        const dismissedHandoffIds = archived.handoffs.map((item) => item.id)
+        const count = archivedReqIds.length + dismissedHandoffIds.length
+        if (count > 0) {
           showDismissUndoToast(
-            archived.map((item) => item.id),
-            kind ?? (archived.length > 1 ? 'notDone' : 'single'),
+            archivedReqIds,
+            dismissedHandoffIds,
+            kind ?? (count > 1 ? 'notDone' : 'single'),
           )
         }
       })
@@ -1456,57 +1496,6 @@ function NotDoneDot({ status }: { status: BotRequest['status'] }) {
   return <span className={`kbp-sdot kbp-sdot--${tone}`} aria-hidden="true" />
 }
 
-function dockLeadStatus(items: readonly BotNotDoneItem[]): BotRequest['status'] {
-  if (items.some((item) => item.kind === 'handoff' || item.request.status === 'failed')) {
-    return 'failed'
-  }
-  if (items.some((item) => item.kind === 'request' && item.request.status === 'approval_timeout')) {
-    return 'approval_timeout'
-  }
-  const first = items[0]
-  return first?.kind === 'request' ? first.request.status : 'failed'
-}
-
-function notDoneMetaLine(request: BotRequest, t: T): string {
-  if (request.status === 'approval_timeout') {
-    return `${t('tasks.timeout')} · ${t('tasks.timeoutNote')}`
-  }
-  const err = botErrorOneLine(request)
-  if (request.status === 'expired') {
-    return [t('tasks.expired'), err].filter(Boolean).join(' · ')
-  }
-  if (request.status === 'cancelled') {
-    return [t('tasks.cancelled'), err].filter(Boolean).join(' · ')
-  }
-  return [
-    err ?? t('tasks.failed'),
-    request.attempt && request.attempt > 1
-      ? t('tasks.retried', { count: request.attempt - 1 })
-      : null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-}
-
-function formatNotDoneSummary(items: readonly BotNotDoneItem[], t: T): string | null {
-  const buckets = botNotDoneItemBuckets(items, 3)
-  if (buckets.length === 0) return null
-  if (buckets.length === 1 && buckets[0]!.category === 'failed') {
-    const sample = items
-      .map((item) => (item.kind === 'request' ? botErrorOneLine(item.request) : null))
-      .find(Boolean)
-    return sample ?? null
-  }
-  return buckets
-    .map((bucket) =>
-      t('tasks.reasonBucket', {
-        label: t(`tasks.reasons.${bucket.category}`),
-        count: bucket.count,
-      }),
-    )
-    .join(' · ')
-}
-
 function retryText(request: BotRequest, t: T): string {
   if (interruptedRoutineId(request)) return i18n.t('routines:tip.runAgain')
   return request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')
@@ -1540,6 +1529,7 @@ function NotDoneRow({
   const hasUsableSession = hasUsableBotSession(request)
   const openPrimary = () => (hasUsableSession ? actions.open(request) : onOpen())
   const timeText = endTime(request.releasedAt ?? request.endedAt ?? request.updatedAt, now, t)
+  const rowTitle = request.title
 
   return (
     <div
@@ -1562,8 +1552,8 @@ function NotDoneRow({
       <span className="kbp-row__mk">{!interrupted && <NotDoneDot status={request.status} />}</span>
       <span className="kbp-row__main">
         <span className="kbp-row__top">
-          <span className="kbp-row__title" title={request.title}>
-            {request.title}
+          <span className="kbp-row__title" title={rowTitle}>
+            {rowTitle}
           </span>
           <span className="kbp-row__end">{timeText}</span>
         </span>
@@ -1590,17 +1580,11 @@ function NotDoneRow({
           </Button>
         )}
         {canDismiss && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
+          <NotDoneDismissButton
+            title={rowTitle}
             disabled={busy}
-            aria-label={t('tasks.dismiss')}
-            title={t('tasks.dismiss')}
             onClick={() => actions.archive([request], 'notDone')}
-          >
-            <Glyph icon={Cancel01Icon} size={13} />
-          </Button>
+          />
         )}
       </span>
     </div>
@@ -1632,7 +1616,22 @@ function NotDoneDock({
   if (items.length === 1) {
     const item = items[0]!
     if (item.kind === 'handoff') {
-      return <NotDoneSingleHandoff bot={bot} handoff={item.handoff} now={now} />
+      const canDismissHandoff = !offline && actions.canDismissHandoffs === true
+      const busy =
+        actions.busy === `handoff:${item.handoff.id}` ||
+        actions.busy === 'archive-all' ||
+        actions.busy === 'cleanup-all'
+      return (
+        <NotDoneSingleHandoff
+          bot={bot}
+          handoff={item.handoff}
+          now={now}
+          busy={busy}
+          onDismiss={
+            canDismissHandoff ? () => actions.archive([], 'notDone', [item.handoff]) : undefined
+          }
+        />
+      )
     }
     const request = item.request
     const busy =
@@ -1658,6 +1657,7 @@ function NotDoneDock({
     const sub = interrupted
       ? i18n.t('routines:run.interrupted')
       : `${t('tasks.groups.notDone')} · ${reason}`
+    const rowTitle = request.title
 
     return (
       <div className="kbp-dock" data-single="true">
@@ -1679,8 +1679,8 @@ function NotDoneDock({
         >
           {!interrupted && <NotDoneDot status={request.status} />}
           <span className="kbp-dock__single-copy">
-            <span className="kbp-dock__single-title" title={request.title}>
-              {request.title}
+            <span className="kbp-dock__single-title" title={rowTitle}>
+              {rowTitle}
             </span>
             <span className="kbp-dock__single-sub" title={sub}>
               {sub}
@@ -1703,17 +1703,11 @@ function NotDoneDock({
               </Button>
             )}
             {canDismiss && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
+              <NotDoneDismissButton
+                title={rowTitle}
                 disabled={busy}
-                aria-label={t('tasks.dismiss')}
-                title={t('tasks.dismiss')}
                 onClick={() => actions.archive([request], 'notDone')}
-              >
-                <Glyph icon={Cancel01Icon} size={13} />
-              </Button>
+              />
             )}
           </span>
         </div>
@@ -1724,7 +1718,25 @@ function NotDoneDock({
   const archivable = items.flatMap((item) =>
     item.kind === 'request' && canArchiveBotRequest(item.request) ? [item.request] : [],
   )
-  const busyAll = actions.busy === 'archive-all'
+  const dismissibleHandoffs =
+    actions.canDismissHandoffs === true
+      ? items.flatMap((item) =>
+          item.kind === 'handoff' &&
+          item.handoff.status === 'failed' &&
+          item.handoff.dismissedAt === undefined
+            ? [item.handoff]
+            : [],
+        )
+      : []
+  const canDismissAll = !offline && (archivable.length > 0 || dismissibleHandoffs.length > 0)
+  const busyAll =
+    actions.busy === 'archive-all' ||
+    (archivable.length === 1 &&
+      dismissibleHandoffs.length === 0 &&
+      actions.busy === archivable[0]!.id) ||
+    (archivable.length === 0 &&
+      dismissibleHandoffs.length === 1 &&
+      actions.busy === `handoff:${dismissibleHandoffs[0]!.id}`)
   const others = items.filter(
     (item) => item.kind !== 'request' || !interruptedRoutineId(item.request),
   )
@@ -1750,13 +1762,13 @@ function NotDoneDock({
             <em>{others.length || items.length}</em>
           </span>
           <span className="kbp-dock__sheet-tools">
-            {!offline && archivable.length > 0 && (
+            {canDismissAll && (
               <>
                 <button
                   type="button"
                   className="kbp-link-act"
                   disabled={busyAll}
-                  onClick={() => actions.archive(archivable, 'notDone')}
+                  onClick={() => actions.archive(archivable, 'notDone', dismissibleHandoffs)}
                 >
                   {t('tasks.dismissAll')}
                 </button>
@@ -1791,7 +1803,17 @@ function NotDoneDock({
                 bot={bot}
                 handoff={item.handoff}
                 now={now}
+                busy={
+                  actions.busy === `handoff:${item.handoff.id}` ||
+                  actions.busy === 'archive-all' ||
+                  actions.busy === 'cleanup-all'
+                }
                 onOpen={() => onOpenChange(false)}
+                onDismiss={
+                  !offline && actions.canDismissHandoffs === true
+                    ? () => actions.archive([], 'notDone', [item.handoff])
+                    : undefined
+                }
               />
             ),
           )}
@@ -1822,7 +1844,7 @@ function NotDoneDock({
           {t('tasks.dockInspect')}
           <Glyph icon={ArrowUp01Icon} size={12} />
         </button>
-        {!offline && archivable.length > 0 && (
+        {canDismissAll && (
           <>
             <span className="kbp-vsep" aria-hidden="true" />
             <button
@@ -1831,7 +1853,7 @@ function NotDoneDock({
               disabled={busyAll}
               aria-label={t('tasks.dismissAll')}
               title={t('tasks.dismissAll')}
-              onClick={() => actions.archive(archivable, 'notDone')}
+              onClick={() => actions.archive(archivable, 'notDone', dismissibleHandoffs)}
             >
               <Glyph icon={Cancel01Icon} size={13} />
             </button>
@@ -1955,14 +1977,18 @@ export function TaskRow({
         {!offline &&
           (choosing ? (
             <>
-              {request.delivery?.base && (
+              {(request.delivery?.base || botDeliveryHasPr(request.delivery)) && (
                 <DeliveryMergeButton
                   type="button"
                   size="xs"
                   disabled={busy}
                   onClick={() => actions.deliver(request, 'merge')}
-                  base={request.delivery.base}
-                  label={t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })}
+                  base={request.delivery?.base ?? null}
+                  label={
+                    request.delivery?.base
+                      ? t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })
+                      : t('delivery.mergeAny')
+                  }
                 />
               )}
               <Button
@@ -2208,6 +2234,11 @@ export function TaskRow({
   if (status === 'delivered') {
     tile = <Glyph icon={CheckmarkCircle02Icon} size={15.5} />
     tileTone = 'done'
+    // yuyu: a PR may have closed since the chat summary. Keep retries off the attention list.
+    const retryPr =
+      request.delivery?.passedInChat &&
+      botDeliveryHasPr(request.delivery) &&
+      botDeliveryCanAct(request.delivery)
     when = endTime(request.endedAt ?? request.updatedAt, now, t)
     endNode = <span>{when}</span>
     const lead = deliveryLeadDesc(outcome, request, t)
@@ -2233,6 +2264,17 @@ export function TaskRow({
     )
     quickActs = (
       <>
+        {!offline && retryPr && (
+          <button
+            type="button"
+            className="kbp-q2a"
+            disabled={busy}
+            onClick={() => actions.deliver(request, 'push_pr')}
+          >
+            <Glyph icon={Upload01Icon} size={12} />
+            <span>{t('delivery.pushPr')}</span>
+          </button>
+        )}
         <button type="button" className="kbp-q2a" onClick={onOpen}>
           <Glyph icon={InformationCircleIcon} size={12} />
           <span>{t('tasks.detailShort')}</span>
@@ -2460,20 +2502,23 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
-  const passed = delivery.passedAt !== undefined && !discarded && !merged
+  const passed = (delivery.passedAt !== undefined || delivery.passedInChat) && !discarded && !merged
+  const triaging = delivery.triaging === true && !discarded && !merged && !passed
   const pr = botDeliveryPr(delivery)
   out.push({
     state: discarded
       ? 'bad'
       : passed
         ? 'done'
-        : steps.some((step) => step.state === 'failed')
-          ? 'bad'
-          : steps.length > 0 && steps.every((step) => step.state === 'done')
-            ? 'done'
-            : steps.some((step) => step.state === 'running')
-              ? 'run'
-              : 'todo',
+        : triaging
+          ? 'run'
+          : steps.some((step) => step.state === 'failed')
+            ? 'bad'
+            : steps.length > 0 && steps.every((step) => step.state === 'done')
+              ? 'done'
+              : steps.some((step) => step.state === 'running')
+                ? 'run'
+                : 'todo',
     title: t('tasks.steps.deliver'),
     detail: discarded
       ? t('delivery.outcome.discarded')
@@ -3041,8 +3086,8 @@ function TaskDetail({
 
   return (
     <div className="kbp-td-shell">
-      <div className="kbp-subhead app-region-no-drag">
-        <button type="button" className="kbp-subhead__back" onClick={onBack}>
+      <div className="kbp-subhead">
+        <button type="button" className="kbp-subhead__back app-region-no-drag" onClick={onBack}>
           <Glyph icon={ArrowLeft01Icon} size={14} />
           <span>{t('panel.tasks')}</span>
         </button>
@@ -3209,8 +3254,8 @@ function WorkflowDetail({
   if (!task) {
     return (
       <div className="kbp-td-shell">
-        <div className="kbp-subhead app-region-no-drag">
-          <button type="button" className="kbp-subhead__back" onClick={onBack}>
+        <div className="kbp-subhead">
+          <button type="button" className="kbp-subhead__back app-region-no-drag" onClick={onBack}>
             <Glyph icon={ArrowLeft01Icon} size={14} />
             <span>{t('panel.tasks')}</span>
           </button>
@@ -3240,8 +3285,8 @@ function WorkflowDetail({
 
   return (
     <div className="kbp-td-shell">
-      <div className="kbp-subhead app-region-no-drag">
-        <button type="button" className="kbp-subhead__back" onClick={onBack}>
+      <div className="kbp-subhead">
+        <button type="button" className="kbp-subhead__back app-region-no-drag" onClick={onBack}>
           <Glyph icon={ArrowLeft01Icon} size={14} />
           <span>{t('panel.tasks')}</span>
         </button>

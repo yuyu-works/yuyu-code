@@ -2,9 +2,24 @@
 // read the look and the language, connect to a computer and speak to this module.
 
 import { join } from 'node:path'
-import { BrowserWindow, screen, type WebContents } from 'electron'
+import {
+  BrowserWindow,
+  screen,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from 'electron'
+import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
-import type { ScreenHandover, ScreenWindowState } from '@shared/screen-window'
+import {
+  parseScreenHandover,
+  parseScreenLastFrameDataUrl,
+  parseScreenWindowError,
+  screenHostId,
+  type ScreenHandover,
+  type ScreenWindowError,
+  type ScreenWindowState,
+} from '@shared/screen-window'
 import { broadcast, limitBroadcasts, sendCommand, sendEvent } from '../events'
 import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
@@ -22,6 +37,8 @@ interface Entry {
   window: BrowserWindow
   target: ScreenHandover
   taken: boolean
+  deferred: boolean
+  readyToShow: boolean
 }
 
 export class ScreenWindows {
@@ -32,6 +49,7 @@ export class ScreenWindows {
   list(): ScreenWindowState[] {
     return [...this.byHost.values()].map(({ target, taken }) => ({
       hostId: target.hostId,
+      requestId: target.requestId,
       hostName: target.hostName,
       taken,
     }))
@@ -41,11 +59,19 @@ export class ScreenWindows {
   open(target: ScreenHandover): void {
     const open = this.byHost.get(target.hostId)
     if (open) {
-      this.focus(target.hostId)
+      if (!open.deferred) this.focus(target.hostId)
       return
     }
-    const window = this.create(target)
-    this.byHost.set(target.hostId, { window, target, taken: false })
+    const entry: Entry = {
+      window: null as unknown as BrowserWindow,
+      target,
+      taken: false,
+      deferred: target.deferShow === true,
+      readyToShow: false,
+    }
+    const window = this.create(target, entry)
+    entry.window = window
+    this.byHost.set(target.hostId, entry)
     window.once('closed', () => {
       if (this.byHost.get(target.hostId)?.window !== window) return
       this.byHost.delete(target.hostId)
@@ -65,9 +91,15 @@ export class ScreenWindows {
     window.focus()
   }
 
-  close(hostId: string): void {
-    const window = this.byHost.get(hostId)?.window
-    if (window && !window.isDestroyed()) window.close()
+  close(hostId: string, requestId?: string): void {
+    const entry = this.byHost.get(hostId)
+    if (!entry || (requestId && entry.target.requestId !== requestId)) return
+    if (requestId) {
+      // Retire the sender before its asynchronous close, allowing an immediate retry.
+      this.byHost.delete(hostId)
+      this.changed()
+    }
+    if (!entry.window.isDestroyed()) entry.window.close()
   }
 
   closeAll(): void {
@@ -84,7 +116,36 @@ export class ScreenWindows {
     const entry = this.entryOf(contents)
     if (!entry || entry.taken) return
     entry.taken = true
+    this.reveal(contents)
     this.changed()
+  }
+
+  /** A question needs a visible window, but only a live connection takes over the screen. */
+  reveal(contents: WebContents): void {
+    const entry = this.entryOf(contents)
+    if (!entry?.deferred) return
+    entry.deferred = false
+    if (entry.readyToShow) {
+      entry.window.show()
+      entry.window.focus()
+    }
+  }
+
+  /** Closes a deferred window that failed before going live and reports the failure to the main window. */
+  reportFailed(contents: WebContents, error: ScreenWindowError): void {
+    const entry = this.entryOf(contents)
+    if (!entry || entry.taken) return
+    const hostId = entry.target.hostId
+    broadcast('screen-window:open-failed', { hostId, requestId: entry.target.requestId, error })
+    this.close(hostId, entry.target.requestId)
+  }
+
+  /** Relays the last decoded frame thumbnail in memory to the main window so the hub card shows it. */
+  saveLastFrame(contents: WebContents, dataUrl: string): void {
+    const entry = this.entryOf(contents)
+    if (!entry) return
+    const { hostId, requestId } = entry.target
+    broadcast('screen-window:last-frame', { hostId, requestId, dataUrl })
   }
 
   /** Has the window's page hand its screen back, since only it knows its mode and quality now. */
@@ -98,7 +159,10 @@ export class ScreenWindows {
   giveBack(contents: WebContents, handover: ScreenHandover): void {
     const entry = this.entryOf(contents)
     if (!entry || handover.hostId !== entry.target.hostId) return
-    sendCommand({ kind: 'show-screen', handover })
+    sendCommand({
+      kind: 'show-screen',
+      handover: { ...handover, requestId: entry.target.requestId },
+    })
   }
 
   closeOf(contents: WebContents): void {
@@ -117,7 +181,7 @@ export class ScreenWindows {
     broadcast('screen-windows:changed', this.list())
   }
 
-  private create(target: ScreenHandover): BrowserWindow {
+  private create(target: ScreenHandover, entry: Entry): BrowserWindow {
     const main = currentWindow()
     const { workArea } = main
       ? screen.getDisplayMatching(main.getBounds())
@@ -151,7 +215,66 @@ export class ScreenWindows {
       if (rendererPage(url) !== 'screen') event.preventDefault()
     })
     contents.on('render-process-gone', () => window.destroy())
-    window.once('ready-to-show', () => window.show())
+    window.once('ready-to-show', () => {
+      entry.readyToShow = true
+      if (this.byHost.get(target.hostId) === entry && !entry.deferred) window.show()
+    })
     return window
   }
+}
+
+type ScreenIpcHandle = <C extends IpcInvokeChannel>(
+  channel: C,
+  arity: number,
+  handler: (
+    caller: { event: IpcMainInvokeEvent; window: BrowserWindow | null },
+    ...args: unknown[]
+  ) => IpcInvokeResult<C> | Promise<IpcInvokeResult<C>>,
+) => void
+
+type ScreenIpcOn = <C extends keyof IpcSendContract>(
+  channel: C,
+  listener: (event: IpcMainEvent, ...args: unknown[]) => void,
+) => void
+
+/** Registers all IPC handlers for standalone screen windows. */
+export function registerScreenWindowIpc(
+  handle: ScreenIpcHandle,
+  on: ScreenIpcOn,
+  screenWindows: ScreenWindows,
+): void {
+  handle('screen-windows:list', 0, () => screenWindows.list())
+  handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
+  on('screen-window:open', (_, value) => {
+    const handover = parseScreenHandover(value)
+    if (handover) screenWindows.open(handover)
+  })
+  on('screen-window:focus', (_, value) => {
+    const hostId = screenHostId(value)
+    if (hostId) screenWindows.focus(hostId)
+  })
+  on('screen-window:ask-back', (_, value) => {
+    const hostId = screenHostId(value)
+    if (hostId) screenWindows.askBack(hostId)
+  })
+  on('screen-window:close', (_, value, requestId) => {
+    const hostId = screenHostId(value)
+    if (requestId !== undefined && !screenHostId(requestId)) return
+    if (hostId) screenWindows.close(hostId, requestId as string | undefined)
+  })
+  on('screen-window:needs-consent', (event) => screenWindows.reveal(event.sender))
+  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
+  on('screen-window:failed', (event, value) => {
+    const error = parseScreenWindowError(value)
+    if (error) screenWindows.reportFailed(event.sender, error)
+  })
+  on('screen-window:last-frame', (event, value) => {
+    const dataUrl = parseScreenLastFrameDataUrl(value)
+    if (dataUrl) screenWindows.saveLastFrame(event.sender, dataUrl)
+  })
+  on('screen-window:give-back', (event, value) => {
+    const handover = parseScreenHandover(value)
+    if (handover) screenWindows.giveBack(event.sender, handover)
+  })
+  on('screen-window:close-own', (event) => screenWindows.closeOf(event.sender))
 }

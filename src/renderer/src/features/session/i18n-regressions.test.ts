@@ -51,7 +51,7 @@ import type { SessionWorkspaceModel } from '@renderer/features/session/session-h
 import { SessionWorkspacePopoverContent } from '@renderer/features/session/session-workspace-chip'
 import { ElicitationSettled } from '@renderer/features/session/entries/elicitation-card'
 import { EndedAsk } from '@renderer/features/session/entries/ended-ask'
-import { ListPart } from '@renderer/features/session/composer/usage'
+import { ListPart } from '@renderer/features/session/composer/usage-popover'
 import {
   labelText,
   plainOptionName,

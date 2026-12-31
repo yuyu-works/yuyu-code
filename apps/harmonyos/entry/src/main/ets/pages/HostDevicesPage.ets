@@ -3,7 +3,9 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { deviceOpenMatches, parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { terminalDevicesCopy } from '../theme/TerminalDevicesStrings';
 import { devicePreviewText } from '../yuyu/YuyuDeviceText';
 import { BackArrow } from '../components/BackStep';
@@ -214,15 +216,26 @@ export struct HostDevicesPage {
 
   build() {
     Column() {
-      Row({ space: 10 }) {
-        BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
+      Row({ space: 6 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
+        }
+        .width(48).height(48).borderRadius(24)
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(stringsFor(this.language).back)
+        .onClick((): void => this.onBack());
         Text(devicePreviewText(this.language).devices).fontSize(17).fontWeight(600)
           .fontColor(this.palette.ink).layoutWeight(1);
-        Row() { YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 }); }
-          .width(36).height(36).borderRadius(18).justifyContent(FlexAlign.Center)
-          .backgroundColor(this.palette.subtle).enabled(!this.loading && !this.busy)
-          .onClick((): void => { void this.refreshDevicesList(); });
-      }.width('100%').padding(14);
+        Stack({ alignContent: Alignment.Center }) {
+          Row() { YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 }); }
+            .width(36).height(36).borderRadius(18).justifyContent(FlexAlign.Center)
+            .backgroundColor(this.palette.subtle);
+        }
+        .width(48).height(48).enabled(!this.loading && !this.busy)
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(hostAdminStrings(this.language).refresh)
+        .onClick((): void => { void this.refreshDevicesList(); });
+      }.width('100%').padding({ left: 8, right: 8, top: 6, bottom: 6 }).alignItems(VerticalAlign.Center);
       Scroll() {
         Column({ space: 10 }) {
           if (this.loading || this.busy) {

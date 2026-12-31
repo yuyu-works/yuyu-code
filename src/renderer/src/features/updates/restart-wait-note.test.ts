@@ -7,7 +7,7 @@ import type { DecisionEntry, ThreadEntry, ToolEntry } from '@shared/thread'
 import {
   resetInboxRequestsStore,
   useInboxRequestsStore,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
 import { useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useUpdatesStore } from '@renderer/stores/updates'

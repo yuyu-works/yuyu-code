@@ -1,11 +1,844 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { encodeSyncItemId } from '@shared/config-sync'
+import type { HostSyncSnapshot, SyncUnavailableItem } from '@shared/config-sync-bridge'
+import type { Platform } from '@shared/platform'
+import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
+import type { CustomSkillSyncFsOps } from '../../agent-host/marketplace/skill-sync-files'
+import {
+  MarketSkillsService,
+  type SaveSkill,
+  skillsCatalogFile,
+} from '../../agent-host/marketplace/skills'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
+import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
+import { SettingsStore } from '../settings'
+import { InMemorySyncKeyStore } from './crypto'
+import {
+  DesktopLocalSyncAdapter,
+  readMarkdownDir,
+  readWorkflowsDir,
+  type SyncDirFsOps,
+} from './local-adapter'
+import { ConfigSyncManager } from './manager'
+import { SyncBackupStore } from './merge'
+import { exportPortableWorkspace, MAX_SKILL_FILE_BYTES, type ExportedSyncItems } from './provider'
 import { FakeSyncGateway } from './fake-gateway'
 import { device, manager, removeDevices, type TestDevice } from './test-devices'
+import { FakeVault } from './testing/fakes'
+
+const CAN_TEST_CHMOD = process.platform !== 'win32' && process.getuid?.() !== 0
+const tempDirs: string[] = []
+const lockedPaths: Array<{ path: string; mode: number }> = []
 
 afterEach(removeDevices)
+
+afterEach(async () => {
+  for (const { path, mode } of lockedPaths.splice(0).reverse()) {
+    await chmod(path, mode).catch(() => {})
+  }
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+function errnoError(code: string, message = code): NodeJS.ErrnoException {
+  const err = new Error(message) as NodeJS.ErrnoException
+  err.code = code
+  return err
+}
+
+function lockPath(targetPath: string, restoreMode: number): Promise<void> {
+  lockedPaths.push({ path: targetPath, mode: restoreMode })
+  return chmod(targetPath, 0o000)
+}
+
+async function unlockPath(targetPath: string, restoreMode: number): Promise<void> {
+  await chmod(targetPath, restoreMode)
+  const idx = lockedPaths.findIndex((entry) => entry.path === targetPath)
+  if (idx >= 0) lockedPaths.splice(idx, 1)
+}
+
+type BridgeDeps = ConstructorParameters<typeof AgentHostSyncBridge>[0]
+
+interface SyncDevice {
+  dataDir: string
+  settings: SettingsStore
+  skills: MarketSkillsService
+  adapter: DesktopLocalSyncAdapter
+  manager: ConfigSyncManager
+  setSkillFsOps: (ops: CustomSkillSyncFsOps | undefined) => void
+  setDirFsOps: (ops: SyncDirFsOps | undefined) => void
+  readHostSnapshot: () => Promise<HostSyncSnapshot>
+  commandsDir: string
+  rolesDir: string
+  workflowsDir: string
+}
+
+async function makeDevice(
+  deviceId: string,
+  shared: { vault: FakeVault; keyStore: InMemorySyncKeyStore; now: () => number },
+  existingDir?: string,
+): Promise<SyncDevice> {
+  const dataDir = existingDir ?? (await mkdtemp(join(tmpdir(), `kettu-read-err-${deviceId}-`)))
+  if (!existingDir) tempDirs.push(dataDir)
+  const settings = await SettingsStore.load(dataDir)
+  const log = () => {}
+  const skills = new MarketSkillsService({
+    userDataPath: dataDir,
+    file: skillsCatalogFile(dataDir, log),
+    log,
+    platform: process.platform === 'win32' ? 'win32' : ('darwin' as Platform),
+    home: dataDir,
+    settings: () => settings.get().marketplace.skills,
+    agents: () => [],
+    configFolder: () => null,
+    codexSkills: () => Promise.resolve(null),
+    kettu: () => Promise.reject(new Error('not used')),
+    now: shared.now,
+  })
+
+  let skillFsOps: CustomSkillSyncFsOps | undefined
+  let dirFsOps: SyncDirFsOps | undefined
+  const none = async () => []
+  const bridge = new AgentHostSyncBridge({
+    plugins: {
+      listForSync: none,
+      syncUpsert: async () => ({ status: 'skipped' }),
+      syncRemove: async () => ({ removed: false }),
+    },
+    marketSkills: {
+      exportCustomSkillsForSync: (unavailable: SyncUnavailableItem[]) =>
+        skills.exportCustomSkillsForSync(skillFsOps ?? unavailable),
+      syncUpsertCustomSkill: skills.syncUpsertCustomSkill.bind(skills),
+      syncDeleteCustomSkill: skills.syncDeleteCustomSkill.bind(skills),
+      sync: () => skills.sync(),
+    },
+    bots: {
+      exportPersonasForSync: none,
+      syncUpsertPersona: async () => ({ status: 'skipped' }),
+      syncDeletePersona: async () => false,
+    },
+    routines: {
+      listRawForSync: none,
+      syncUpsertTemplate: async () => ({ status: 'skipped' }),
+      syncDeleteTemplate: async () => false,
+    },
+    providers: {
+      listForSync: none,
+      syncUpsertStructure: async () => ({ status: 'skipped' }),
+      syncRemoveStructure: async () => false,
+    },
+    listProjects: () => [],
+    partBudgetMs: 10_000,
+  } as unknown as BridgeDeps)
+
+  const syncDirFs: SyncDirFsOps = {
+    readdir: (dirPath) => (dirFsOps?.readdir ? dirFsOps.readdir(dirPath) : readdir(dirPath)),
+    readFile: (filePath, encoding) =>
+      dirFsOps?.readFile ? dirFsOps.readFile(filePath, encoding) : readFile(filePath, encoding),
+  }
+
+  const adapter = new DesktopLocalSyncAdapter({
+    userDataPath: dataDir,
+    settings,
+    syncDirFs,
+    agentHost: {
+      readSnapshot: () => bridge.readSnapshot(),
+      applyChanges: (request) => bridge.applyChanges(request),
+    },
+  })
+
+  const manager = new ConfigSyncManager({
+    accountId: 'acc',
+    deviceId,
+    dataDir: join(dataDir, 'sync'),
+    keyStore: shared.keyStore,
+    backend: shared.vault,
+    adapter,
+    enabledDomains: ['skills', 'commands-roles', 'workflows'],
+    requireExecutableGate: false,
+    now: shared.now,
+  })
+
+  return {
+    dataDir,
+    settings,
+    skills,
+    adapter,
+    manager,
+    setSkillFsOps: (ops) => {
+      skillFsOps = ops
+    },
+    setDirFsOps: (ops) => {
+      dirFsOps = ops
+    },
+    readHostSnapshot: () => bridge.readSnapshot(),
+    commandsDir: join(dataDir, USER_COMMANDS_DIR),
+    rolesDir: join(dataDir, USER_ROLES_DIR),
+    workflowsDir: join(dataDir, 'workflows'),
+  }
+}
+
+async function makePair() {
+  const keyStore = new InMemorySyncKeyStore()
+  await keyStore.saveKey('acc', new Uint8Array(32).fill(9))
+  let clock = 1_720_000_000_000 // Match FakeVault tombstone timestamps.
+  const shared = { vault: new FakeVault(), keyStore, now: () => (clock += 100) }
+  const a = await makeDevice('dev-a', shared)
+  const b = await makeDevice('dev-b', shared)
+  const restartA = () => makeDevice('dev-a', shared, a.dataDir)
+  const settle = async (first = a) => {
+    for (let round = 0; round < 3; round++) {
+      expect((await first.manager.sync()).status).toBe('ok')
+      expect((await b.manager.sync()).status).toBe('ok')
+    }
+  }
+  return { a, b, vault: shared.vault, settle, restartA }
+}
+
+function vaultEntry(vault: FakeVault, domain: string, logicalId: string) {
+  const encoded = encodeSyncItemId(logicalId)
+  return (
+    vault.store.get(encoded) ??
+    vault.store.get(logicalId) ??
+    [...vault.store.values()].find(
+      (entry) =>
+        entry.domain === domain && (entry.itemId === encoded || entry.itemId === logicalId),
+    )
+  )
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  return readFile(filePath, 'utf8')
+    .then(() => true)
+    .catch((err: NodeJS.ErrnoException) => err.code !== 'ENOENT')
+}
+
+describe('readMarkdownDir and readWorkflowsDir error classification (#12421)', () => {
+  it('distinguishes ENOENT from EACCES/EPERM/EBUSY for single files and directories', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-dir-read-'))
+    tempDirs.push(dir)
+    const cmdDir = join(dir, 'commands')
+    const wfDir = join(dir, 'workflows')
+    await mkdir(cmdDir, { recursive: true })
+    await mkdir(wfDir, { recursive: true })
+    await writeFile(join(cmdDir, 'ship.md'), 'ship cmd', 'utf8')
+    await writeFile(join(cmdDir, 'deploy.md'), 'deploy cmd', 'utf8')
+    await writeFile(join(wfDir, 'ship.yaml'), 'name: ship\n', 'utf8')
+    await writeFile(join(wfDir, 'ship.yml'), 'name: fallback-yml\n', 'utf8')
+    await writeFile(join(wfDir, 'review.yaml'), 'name: review\n', 'utf8')
+
+    // Missing directories (ENOENT) are NOT unavailable.
+    expect(await readMarkdownDir(join(dir, 'missing-cmds'), 'command')).toEqual({
+      entries: [],
+      unreadable: [],
+      state: 'missing',
+    })
+    expect(await readWorkflowsDir(join(dir, 'missing-wfs'), new Set())).toEqual({
+      entries: [],
+      unreadable: [],
+      state: 'missing',
+    })
+
+    for (const code of ['EACCES', 'EPERM', 'EBUSY'] as const) {
+      // Directory readdir failure marks scope unavailable.
+      const unreadableCmdDir = await readMarkdownDir(cmdDir, 'command', {
+        readdir: async () => {
+          throw errnoError(code)
+        },
+      })
+      expect(unreadableCmdDir.state).toBe('unreadable')
+      expect(unreadableCmdDir.entries).toEqual([])
+
+      const unreadableWfDir = await readWorkflowsDir(wfDir, new Set(), {
+        readdir: async () => {
+          throw errnoError(code)
+        },
+      })
+      expect(unreadableWfDir.state).toBe('unreadable')
+      expect(unreadableWfDir.entries).toEqual([])
+
+      // Single command file failure records unreadable items without dropping healthy siblings.
+      const failedCmd = await readMarkdownDir(cmdDir, 'command', {
+        readFile: async (filePath, encoding) => {
+          if (filePath.endsWith('ship.md')) throw errnoError(code)
+          return readFile(filePath, encoding)
+        },
+      })
+      expect(failedCmd.state).toBe('ok')
+      expect(failedCmd.unreadable.map((item) => item.itemId)).toEqual(['command:ship'])
+      expect(failedCmd.entries.map((item) => item.id)).toEqual(['deploy'])
+
+      // Single workflow file failure blocks lower-priority ship.yml fallback and records unreadable items.
+      const failedWf = await readWorkflowsDir(wfDir, new Set(), {
+        readFile: async (filePath, encoding) => {
+          if (filePath.endsWith('ship.yaml')) throw errnoError(code)
+          return readFile(filePath, encoding)
+        },
+      })
+      expect(failedWf.state).toBe('ok')
+      expect(failedWf.unreadable.map((item) => item.itemId)).toEqual(['ship'])
+      expect(failedWf.entries.map((item) => item.id)).toEqual(['review'])
+    }
+
+    // Mid-read ENOENT on ship.md does NOT record a failed item.
+    const enoentCmd = await readMarkdownDir(cmdDir, 'command', {
+      readFile: async (filePath, encoding) => {
+        if (filePath.endsWith('ship.md')) await rm(filePath)
+        return readFile(filePath, encoding)
+      },
+    })
+    expect(enoentCmd.state).toBe('ok')
+    expect(enoentCmd.unreadable.map((item) => item.itemId)).toEqual([])
+    expect(enoentCmd.entries.map((item) => item.id)).toEqual(['deploy'])
+
+    // Mid-read ENOENT on ship.yaml falls through to ship.yml cleanly without failing.
+    const enoentWf = await readWorkflowsDir(wfDir, new Set(), {
+      readFile: async (filePath, encoding) => {
+        if (filePath.endsWith('ship.yaml')) await rm(filePath)
+        return readFile(filePath, encoding)
+      },
+    })
+    expect(enoentWf.state).toBe('ok')
+    expect(enoentWf.unreadable.map((item) => item.itemId)).toEqual([])
+    expect(enoentWf.entries.find((item) => item.id === 'ship')?.content).toBe(
+      'name: fallback-yml\n',
+    )
+  })
+})
+
+describe('custom skills sync read error isolation (#12438)', () => {
+  async function seedCustomSkill(device: SyncDevice) {
+    const srcDir = join(device.dataDir, 'skill-src', 'my-skill')
+    await mkdir(srcDir, { recursive: true })
+    await writeFile(
+      join(srcDir, 'SKILL.md'),
+      '---\nname: my-skill\ndescription: Custom test skill\n---\nInitial body.\n',
+      'utf8',
+    )
+    await writeFile(join(srcDir, 'notes.md'), 'keep me', 'utf8')
+    const added = await device.skills.add({ kind: 'local', path: srcDir })
+    device.settings.update({
+      marketplace: { skills: [...device.settings.get().marketplace.skills, added] },
+    })
+    await device.settings.flush()
+    return added
+  }
+
+  it('keeps a local skill linked to its source across a pull and a restore', async () => {
+    const { a, b, settle } = await makePair()
+    const own = await seedCustomSkill(a)
+    await settle()
+    const peer = b.settings.get().marketplace.skills[0]!
+    const notes = join(a.skills.managedSkillDir(own), 'notes.md')
+    await writeFile(join(b.skills.managedSkillDir(peer), 'notes.md'), 'updated elsewhere')
+    await b.manager.sync()
+    const { backupCreated } = await a.manager.sync()
+    const local = () => a.settings.get().marketplace.skills.find((entry) => entry.id === own.id)
+    expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+    expect(local()?.origin).toBe(own.origin)
+    await a.manager.rollback(backupCreated!.id)
+    expect(await readFile(notes, 'utf8')).toBe('keep me')
+    expect(local()?.origin).toBe(own.origin)
+  })
+
+  function saveSkill(device: SyncDevice): SaveSkill {
+    return async (skill) => {
+      device.settings.update({ marketplace: { skillsEdit: { put: [skill] } } }, { copies: true })
+      await device.settings.flush()
+    }
+  }
+
+  async function pullEditedSkill(offline = false) {
+    const pair = await makePair()
+    const { a, b, settle } = pair
+    const own = await seedCustomSkill(a)
+    await settle()
+    const peer = b.settings.get().marketplace.skills[0]!
+    const notes = join(a.skills.managedSkillDir(own), 'notes.md')
+    const peerNotes = join(b.skills.managedSkillDir(peer), 'notes.md')
+    await writeFile(peerNotes, 'updated elsewhere')
+    expect((await b.manager.sync()).status).toBe('ok')
+    if (offline) await rename(own.origin, own.origin + '-away')
+    const { backupCreated } = await a.manager.sync()
+    expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+    return { ...pair, own, notes, peerNotes, backupCreated }
+  }
+
+  it('keeps a pulled skill on both computers until the local source changes', async () => {
+    const { a, b, vault, settle, own, notes, peerNotes } = await pullEditedSkill()
+    const { id, origin } = own
+    const local = () => a.settings.get().marketplace.skills[0]!
+    const state = async () => (await a.skills.localSources()).sources[id]
+    const update = () => a.skills.syncLocalSkills([{ id }], saveSkill(a))
+
+    expect(local().origin).toBe(origin)
+    expect(await state()).toEqual({ state: 'same' })
+    const revision = vault.revision
+    expect(await update()).toEqual([{ id, status: 'same' }])
+    expect(local().copy).toBeUndefined()
+    expect(await readFile(join(origin, 'notes.md'), 'utf8')).toBe('keep me')
+    await settle()
+    expect(vault.revision).toBe(revision)
+    expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+    expect(await readFile(peerNotes, 'utf8')).toBe('updated elsewhere')
+
+    // Send an edit while the source record is still beside the installed skill.
+    await writeFile(notes, 'edit in the installed skill')
+    const portable = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const files = [
+      { relativePath: 'notes.md', content: 'edit in the installed skill' },
+      { relativePath: 'SKILL.md', content: await readFile(join(origin, 'SKILL.md'), 'utf8') },
+    ]
+    expect(portable.skills[`custom:${id}`]).toMatchObject({ files })
+    await settle()
+    expect((await b.readHostSnapshot()).customSkills[0]!.files).toEqual(files)
+    expect(await state()).toEqual({ state: 'same' })
+
+    await writeFile(join(origin, 'notes.md'), 'new local edit')
+    expect(await state()).toEqual({ state: 'changed' })
+    expect(await update()).toEqual([{ id, status: 'synced' }])
+    expect(await state()).toEqual({ state: 'same' })
+    expect(await readFile(join(a.skills.managedSkillDir(local()), 'notes.md'), 'utf8')).toBe(
+      'new local edit',
+    )
+    await settle()
+    expect(await readFile(peerNotes, 'utf8')).toBe('new local edit')
+  })
+
+  it.each([
+    ['before', 'check'],
+    ['before', 'update'],
+    ['after', 'check'],
+    ['after', 'update'],
+  ])(
+    'keeps both computers on the pulled version after an offline reload (removed %s pull, %s first)',
+    async (removed, first) => {
+      const pair = await pullEditedSkill(removed === 'before')
+      const { a, own, restartA, settle, peerNotes, vault } = pair
+      const { id, origin } = own
+      if (removed === 'after') await rename(origin, origin + '-away')
+      expect(own.copy).toBeUndefined()
+      await a.skills.reloadSkill(id, saveSkill(a))
+      await rename(origin + '-away', origin)
+
+      const next = await restartA()
+      const local = () => next.settings.get().marketplace.skills[0]!
+      const state = async () => (await next.skills.localSources()).sources[id]
+      const update = () => next.skills.syncLocalSkills([{ id }], saveSkill(next))
+      const notes = () => readFile(join(next.skills.managedSkillDir(local()), 'notes.md'), 'utf8')
+      expect(local().origin).toBe(origin)
+      expect(await readFile(join(origin, 'notes.md'), 'utf8')).toBe('keep me')
+      if (first === 'check') expect(await state()).toEqual({ state: 'same' })
+      expect(await update()).toEqual([{ id, status: 'same' }])
+      expect(await state()).toEqual({ state: 'same' })
+      expect(local().copy).toBeUndefined()
+      const revision = vault.revision
+      await settle(next)
+      expect(vault.revision).toBe(revision)
+      expect(await notes()).toBe('updated elsewhere')
+      expect(await readFile(peerNotes, 'utf8')).toBe('updated elsewhere')
+
+      await writeFile(join(origin, 'notes.md'), 'changed after reconnecting')
+      expect(await state()).toEqual({ state: 'changed' })
+      expect(await update()).toEqual([{ id, status: 'synced' }])
+      expect(await state()).toEqual({ state: 'same' })
+      await settle(next)
+      expect(await notes()).toBe('changed after reconnecting')
+      expect(await readFile(peerNotes, 'utf8')).toBe('changed after reconnecting')
+    },
+  )
+
+  it('restores the original files and source comparison from the pre-pull snapshot', async () => {
+    const { a, own, notes, backupCreated } = await pullEditedSkill()
+    expect((await a.skills.localSources()).sources[own.id]).toEqual({ state: 'same' })
+    await a.manager.rollback(backupCreated!.id)
+    expect(await readFile(notes, 'utf8')).toBe('keep me')
+    expect(a.settings.get().marketplace.skills[0]!.origin).toBe(own.origin)
+    expect((await a.skills.localSources()).sources[own.id]).toEqual({ state: 'same' })
+  })
+
+  it('keeps oversized local notes out of both a pull and a snapshot replacement', async () => {
+    const { a, b, settle } = await makePair()
+    const skill = await seedCustomSkill(a)
+    await settle()
+    const original = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const notes = join(a.skills.managedSkillDir(skill), 'notes.md')
+    const mine = 'x'.repeat(MAX_SKILL_FILE_BYTES + 1)
+    await writeFile(notes, mine)
+    const peer = b.settings.get().marketplace.skills[0]!
+    await writeFile(join(b.skills.managedSkillDir(peer), 'notes.md'), 'peer')
+    await b.manager.sync()
+    await a.manager.sync()
+    expect(await readFile(notes, 'utf8')).toBe(mine)
+    const restore = a.adapter.restoreBackupState(original, { domains: ['skills'] })
+    await expect(restore).rejects.toMatchObject({
+      failed: [{ operation: 'upsert', domain: 'skills', itemId: `custom:${skill.id}` }],
+    })
+    expect(await readFile(notes, 'utf8')).toBe(mine)
+  })
+
+  it.skipIf(!CAN_TEST_CHMOD)(
+    'marks one custom skill unreadable on EACCES (chmod 000) so peer notes.md is never deleted, while ENOENT deletion still syncs',
+    async () => {
+      const { a, b, settle } = await makePair()
+      const skillA = await seedCustomSkill(a)
+      await settle()
+
+      const skillB = b.settings.get().marketplace.skills.find((s) => s.name === 'my-skill')!
+      expect(skillB).toBeDefined()
+      const notesPathA = join(a.skills.managedSkillDir(skillA), 'notes.md')
+      const skillMdPathA = join(a.skills.managedSkillDir(skillA), 'SKILL.md')
+      const notesPathB = join(b.skills.managedSkillDir(skillB), 'notes.md')
+      const skillMdPathB = join(b.skills.managedSkillDir(skillB), 'SKILL.md')
+      expect(await readFile(notesPathB, 'utf8')).toBe('keep me')
+
+      // Update SKILL.md on A and make notes.md unreadable (chmod 000).
+      await writeFile(
+        skillMdPathA,
+        '---\nname: my-skill\ndescription: Custom test skill\n---\nUpdated body.\n',
+        'utf8',
+      )
+      await lockPath(notesPathA, 0o644)
+
+      const snapWhileLocked = await a.readHostSnapshot()
+      expect(snapWhileLocked.unavailableItems).toMatchObject([
+        { domain: 'skills', itemId: `custom:${skillA.id}`, reason: 'read_failed' },
+      ])
+      const syncA = await a.manager.sync()
+      expect(syncA).toMatchObject({ status: 'ok', deleted: 0 })
+      const syncB = await b.manager.sync()
+      expect(syncB).toMatchObject({ status: 'ok', deleted: 0 })
+
+      // Peer's notes.md MUST remain intact.
+      expect(await readFile(notesPathB, 'utf8')).toBe('keep me')
+
+      // Restore permissions -> SKILL.md update reaches peer while notes.md stays intact.
+      await unlockPath(notesPathA, 0o644)
+      await settle()
+      expect(await readFile(skillMdPathB, 'utf8')).toContain('Updated body.')
+      expect(await readFile(notesPathB, 'utf8')).toBe('keep me')
+
+      // Genuine ENOENT deletion of notes.md syncs cleanly to peer.
+      await rm(notesPathA)
+      await settle()
+      expect(await fileExists(notesPathB)).toBe(false)
+      expect(await readFile(skillMdPathB, 'utf8')).toContain('Updated body.')
+    },
+  )
+
+  it('shields custom skills on EPERM without tombstones and still syncs genuine skill deletion', async () => {
+    const { a, b, settle } = await makePair()
+    const skillA = await seedCustomSkill(a)
+    await settle()
+
+    const skillB = b.settings.get().marketplace.skills.find((s) => s.name === 'my-skill')!
+    const notesPathA = join(a.skills.managedSkillDir(skillA), 'notes.md')
+    const notesPathB = join(b.skills.managedSkillDir(skillB), 'notes.md')
+    expect(await readFile(notesPathB, 'utf8')).toBe('keep me')
+
+    a.setSkillFsOps({
+      readFile: async (filePath) => {
+        if (filePath === notesPathA) throw errnoError('EPERM')
+        return readFile(filePath)
+      },
+    })
+    expect((await a.readHostSnapshot()).unavailableScopes).toContain('skills.custom')
+    expect(await a.manager.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+    expect(await b.manager.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+    expect(await readFile(notesPathB, 'utf8')).toBe('keep me')
+
+    // Clear EPERM and genuinely delete the custom skill on A -> deletion syncs to B.
+    a.setSkillFsOps(undefined)
+    a.settings.update({ marketplace: { skills: [] } })
+    await a.settings.flush()
+    await rm(a.skills.managedSkillDir(skillA), { recursive: true, force: true })
+    await settle()
+    expect(b.settings.get().marketplace.skills.find((s) => s.name === 'my-skill')).toBeUndefined()
+    expect(await fileExists(notesPathB)).toBe(false)
+  })
+})
+
+describe('commands-roles and workflows sync read error isolation (#12421)', () => {
+  async function seedFiles(device: SyncDevice) {
+    await mkdir(device.commandsDir, { recursive: true })
+    await mkdir(device.rolesDir, { recursive: true })
+    await mkdir(device.workflowsDir, { recursive: true })
+    await writeFile(join(device.commandsDir, 'ship.md'), '# Ship v1\n', 'utf8')
+    await writeFile(join(device.commandsDir, 'deploy.md'), '# Deploy v1\n', 'utf8')
+    await writeFile(join(device.rolesDir, 'reviewer.md'), '# Reviewer v1\n', 'utf8')
+    await writeFile(join(device.rolesDir, 'writer.md'), '# Writer v1\n', 'utf8')
+    await writeFile(join(device.workflowsDir, 'ship.yaml'), 'name: ship\nsteps: []\n', 'utf8')
+    await writeFile(join(device.workflowsDir, 'review.yaml'), 'name: review\nsteps: []\n', 'utf8')
+  }
+
+  it.each(['commands', 'roles'] as const)(
+    'keeps the missing %s folder when rolling back the other folder',
+    async (missing) => {
+      const { a, b, settle } = await makePair()
+      await seedFiles(a)
+      await settle()
+      const commands = missing === 'commands'
+      const folder = commands ? a.commandsDir : a.rolesDir
+      const changed = (d: SyncDevice) =>
+        commands ? join(d.rolesDir, 'reviewer.md') : join(d.commandsDir, 'ship.md')
+      const original = await readFile(changed(a), 'utf8')
+      const moved = join(a.dataDir, 'offline')
+      await rename(folder, moved)
+      await writeFile(changed(b), 'updated on B')
+      expect((await b.manager.sync()).status).toBe('ok')
+      const { backupCreated } = await a.manager.sync()
+      expect(await readFile(changed(a), 'utf8')).toBe('updated on B')
+      await rename(moved, folder)
+
+      const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync', 'backups'))
+      const snapshot = (await store.readBackup(backupCreated!.id))!
+      const scope = commands ? 'commandsRoles.commands' : 'commandsRoles.roles'
+      expect(snapshot.state.unavailableScopes).toContain(scope)
+      const expectRestored = async () => {
+        expect(await readFile(changed(a), 'utf8')).toBe(original)
+        const names = commands ? ['Ship', 'Deploy'] : ['Reviewer', 'Writer']
+        for (const name of names) {
+          expect(await readFile(join(folder, `${name.toLowerCase()}.md`), 'utf8')).toBe(
+            `# ${name} v1\n`,
+          )
+        }
+      }
+      await a.manager.rollback(backupCreated!.id)
+      await expectRestored()
+
+      // Older snapshots only recorded that the directory was missing.
+      await writeFile(changed(a), 'another change')
+      await a.adapter.restoreBackupState(
+        { ...snapshot.state, unavailableScopes: [], missingScopes: [scope] },
+        { domains: ['commands-roles'] },
+      )
+      await expectRestored()
+    },
+  )
+
+  it('restores readable siblings and retries a busy file only when readable', async () => {
+    const { a } = await makePair()
+    await seedFiles(a)
+    const snapshot = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const command = join(a.commandsDir, 'ship.md')
+    const role = join(a.rolesDir, 'writer.md')
+    await writeFile(command, 'local command')
+    await writeFile(role, 'local role')
+    a.setDirFsOps({
+      readFile: async (path, encoding) => {
+        if (path === command) throw errnoError('EBUSY')
+        return readFile(path, encoding)
+      },
+    })
+    const domains = ['commands-roles'] as const
+    const item = { operation: 'upsert', domain: 'commands-roles', itemId: 'command:ship' } as const
+    const retryItems = [item]
+    await expect(a.adapter.restoreBackupState(snapshot, { domains })).rejects.toMatchObject({
+      failed: retryItems,
+    })
+    expect(await readFile(command, 'utf8')).toBe('local command')
+    expect(await readFile(role, 'utf8')).toBe('# Writer v1\n')
+    a.setDirFsOps(undefined)
+    await writeFile(role, 'another edit')
+    await a.adapter.restoreBackupState(snapshot, { domains, retryItems })
+    expect(await readFile(command, 'utf8')).toBe('# Ship v1\n')
+    expect(await readFile(role, 'utf8')).toBe('another edit')
+  })
+
+  it('rolls back additions to a directory read as empty', async () => {
+    const { a, b, settle } = await makePair()
+    await seedFiles(a)
+    await settle()
+    await rm(join(a.commandsDir, 'ship.md'))
+    await rm(join(a.commandsDir, 'deploy.md'))
+    await writeFile(join(b.rolesDir, 'reviewer.md'), 'updated on B')
+    await b.manager.sync()
+    const { backupCreated } = await a.manager.sync()
+    const later = join(a.commandsDir, 'later.md')
+    await writeFile(later, 'new')
+    await a.manager.rollback(backupCreated!.id)
+    expect(await fileExists(later)).toBe(false)
+    expect(await readFile(join(a.rolesDir, 'reviewer.md'), 'utf8')).toBe('# Reviewer v1\n')
+  })
+
+  it('keeps a conflict open if the file became unreadable before choosing local', async () => {
+    const { a, b } = await makePair()
+    await seedFiles(a)
+    await a.manager.sync()
+    await mkdir(b.commandsDir, { recursive: true })
+    const file = join(b.commandsDir, 'ship.md')
+    await writeFile(file, 'from b')
+    const { conflicts } = await b.manager.sync()
+    const conflict = conflicts.find((item) => item.itemId === 'command:ship')!
+    expect(conflict).toBeDefined()
+    await writeFile(file, 'edited after the conflict')
+    b.setDirFsOps({
+      readFile: async (path, encoding) => {
+        if (path === file) throw errnoError('EPERM')
+        return readFile(path, encoding)
+      },
+    })
+    await expect(b.manager.resolveConflict(conflict.id, 'local')).rejects.toThrow(/cannot be read/)
+    expect(await readFile(file, 'utf8')).toBe('edited after the conflict')
+    b.setDirFsOps(undefined)
+    await b.manager.resolveConflict(conflict.id, 'local')
+    await b.manager.sync()
+    await a.manager.sync()
+    expect(await readFile(join(a.commandsDir, 'ship.md'), 'utf8')).toBe('edited after the conflict')
+  })
+
+  it.skipIf(!CAN_TEST_CHMOD)(
+    'emits zero delete tombstones for chmod 000 command, role, and workflow files while healthy siblings and ENOENT deletions sync cleanly',
+    async () => {
+      const { a, b, vault, settle } = await makePair()
+      await seedFiles(a)
+      await settle()
+
+      const cmdShipA = join(a.commandsDir, 'ship.md')
+      const cmdDeployA = join(a.commandsDir, 'deploy.md')
+      const roleReviewerA = join(a.rolesDir, 'reviewer.md')
+      const wfShipA = join(a.workflowsDir, 'ship.yaml')
+      const wfReviewA = join(a.workflowsDir, 'review.yaml')
+
+      const cmdShipB = join(b.commandsDir, 'ship.md')
+      const cmdDeployB = join(b.commandsDir, 'deploy.md')
+      const roleReviewerB = join(b.rolesDir, 'reviewer.md')
+      const wfShipB = join(b.workflowsDir, 'ship.yaml')
+      const wfReviewB = join(b.workflowsDir, 'review.yaml')
+
+      expect(await readFile(cmdShipB, 'utf8')).toBe('# Ship v1\n')
+      expect(await readFile(roleReviewerB, 'utf8')).toBe('# Reviewer v1\n')
+      expect(await readFile(wfShipB, 'utf8')).toBe('name: ship\nsteps: []\n')
+
+      // Lock ship.md, reviewer.md, and ship.yaml (chmod 000) while modifying/deleting healthy siblings.
+      await lockPath(cmdShipA, 0o644)
+      await lockPath(roleReviewerA, 0o644)
+      await lockPath(wfShipA, 0o644)
+      await writeFile(cmdDeployA, '# Deploy v2\n', 'utf8')
+      await rm(wfReviewA)
+
+      const inputA = await a.adapter.readLocalInput()
+      expect(inputA.unavailableItems).toMatchObject([
+        { domain: 'commands-roles', itemId: 'command:ship' },
+        { domain: 'commands-roles', itemId: 'role:reviewer' },
+        { domain: 'workflows', itemId: 'ship' },
+      ])
+
+      const resA = await a.manager.sync()
+      expect(resA).toMatchObject({ status: 'ok', deleted: 1 }) // Only genuinely removed review.yaml!
+      expect(vaultEntry(vault, 'commands-roles', 'command:ship')?.deleted).toBe(false)
+      expect(vaultEntry(vault, 'commands-roles', 'role:reviewer')?.deleted).toBe(false)
+      expect(vaultEntry(vault, 'workflows', 'ship')?.deleted).toBe(false)
+      expect(vaultEntry(vault, 'workflows', 'review')?.deleted).toBe(true)
+
+      await b.manager.sync()
+      expect(await readFile(cmdShipB, 'utf8')).toBe('# Ship v1\n')
+      expect(await readFile(roleReviewerB, 'utf8')).toBe('# Reviewer v1\n')
+      expect(await readFile(wfShipB, 'utf8')).toBe('name: ship\nsteps: []\n')
+      expect(await readFile(cmdDeployB, 'utf8')).toBe('# Deploy v2\n')
+      expect(await fileExists(wfReviewB)).toBe(false)
+
+      // Restore permissions, then genuinely delete (ENOENT) -> deletions propagate cleanly to B.
+      await unlockPath(cmdShipA, 0o644)
+      await unlockPath(roleReviewerA, 0o644)
+      await unlockPath(wfShipA, 0o644)
+      await rm(cmdShipA)
+      await rm(roleReviewerA)
+      await rm(wfShipA)
+      await settle()
+
+      expect(vaultEntry(vault, 'commands-roles', 'command:ship')?.deleted).toBe(true)
+      expect(vaultEntry(vault, 'commands-roles', 'role:reviewer')?.deleted).toBe(true)
+      expect(vaultEntry(vault, 'workflows', 'ship')?.deleted).toBe(true)
+      expect(await fileExists(cmdShipB)).toBe(false)
+      expect(await fileExists(roleReviewerB)).toBe(false)
+      expect(await fileExists(wfShipB)).toBe(false)
+    },
+  )
+
+  it('emits zero delete tombstones on EPERM/EBUSY file and directory errors and preserves pending remote updates until readable again', async () => {
+    const { a, b, vault, settle } = await makePair()
+    await seedFiles(a)
+    await settle()
+
+    const cmdShipB = join(b.commandsDir, 'ship.md')
+    const roleWriterB = join(b.rolesDir, 'writer.md')
+    const wfShipB = join(b.workflowsDir, 'ship.yaml')
+
+    // 1. Single-file EPERM on ship.md and EBUSY on ship.yaml on A, while B edits both.
+    a.setDirFsOps({
+      readFile: async (filePath, encoding) => {
+        if (filePath.endsWith('ship.md')) throw errnoError('EPERM')
+        if (filePath.endsWith('ship.yaml')) throw errnoError('EBUSY')
+        return readFile(filePath, encoding)
+      },
+    })
+    await writeFile(cmdShipB, '# Ship v2 from B\n', 'utf8')
+    await writeFile(wfShipB, 'name: ship\nsteps:\n  - id: run\n', 'utf8')
+    expect(await b.manager.sync()).toMatchObject({ status: 'ok' })
+
+    const resWhileUnreadable = await a.manager.sync()
+    expect(resWhileUnreadable).toMatchObject({ status: 'ok', deleted: 0 })
+    expect(vaultEntry(vault, 'commands-roles', 'command:ship')?.deleted).toBe(false)
+    expect(vaultEntry(vault, 'workflows', 'ship')?.deleted).toBe(false)
+    // Unreadable local files were not overwritten while unreadable.
+    expect(await readFile(join(a.commandsDir, 'ship.md'), 'utf8')).toBe('# Ship v1\n')
+    expect(await readFile(join(a.workflowsDir, 'ship.yaml'), 'utf8')).toBe(
+      'name: ship\nsteps: []\n',
+    )
+
+    // Once readability recovers, cursor was held back so B's updates apply cleanly to A.
+    a.setDirFsOps(undefined)
+    await settle()
+    expect(await readFile(join(a.commandsDir, 'ship.md'), 'utf8')).toBe('# Ship v2 from B\n')
+    expect(await readFile(join(a.workflowsDir, 'ship.yaml'), 'utf8')).toBe(
+      'name: ship\nsteps:\n  - id: run\n',
+    )
+
+    // 2. Directory-level readdir EACCES on commandsDir & workflowsDir marks scopes unavailable,
+    //    shielding all commands/workflows while rolesDir continues syncing normally.
+    a.setDirFsOps({
+      readdir: async (dirPath) => {
+        if (dirPath === a.commandsDir) throw errnoError('EACCES')
+        if (dirPath === a.workflowsDir) throw errnoError('EPERM')
+        return readdir(dirPath)
+      },
+    })
+    await rm(join(a.rolesDir, 'writer.md'))
+
+    const dirFailedInput = await a.adapter.readLocalInput()
+    expect(dirFailedInput.unavailableScopes).toContain('commandsRoles.commands')
+    expect(dirFailedInput.unavailableScopes).toContain('workflows')
+    expect(dirFailedInput.unavailableScopes).not.toContain('commandsRoles.roles')
+
+    const resDirUnreadable = await a.manager.sync()
+    expect(resDirUnreadable).toMatchObject({ status: 'ok', deleted: 1 }) // Only genuinely deleted writer.md!
+    expect(vaultEntry(vault, 'commands-roles', 'command:ship')?.deleted).toBe(false)
+    expect(vaultEntry(vault, 'commands-roles', 'command:deploy')?.deleted).toBe(false)
+    expect(vaultEntry(vault, 'workflows', 'ship')?.deleted).toBe(false)
+    expect(vaultEntry(vault, 'commands-roles', 'role:writer')?.deleted).toBe(true)
+
+    await b.manager.sync()
+    expect(await fileExists(cmdShipB)).toBe(true)
+    expect(await fileExists(wfShipB)).toBe(true)
+    expect(await fileExists(roleWriterB)).toBe(false)
+
+    // A missing folder might be offline. An empty one confirms deletion.
+    a.setDirFsOps(undefined)
+    await rm(a.commandsDir, { recursive: true, force: true })
+    expect((await a.adapter.readLocalInput()).missingScopes).toContain('commandsRoles.commands')
+    await a.manager.sync()
+    expect(vaultEntry(vault, 'commands-roles', 'command:ship')?.deleted).toBe(false)
+    await mkdir(a.commandsDir)
+    await settle()
+    expect(await fileExists(cmdShipB)).toBe(false)
+    expect(await fileExists(join(b.commandsDir, 'deploy.md'))).toBe(false)
+  })
+})
 
 function folders(d: TestDevice) {
   return {
@@ -34,6 +867,34 @@ describe('dot-prefixed commands, roles, and workflows', () => {
     await writeFile(join(wfDir, '.deploy.md'), '# hidden md\n', 'utf8')
     await writeFile(join(wfDir, '.yaml'), 'name: bare\n', 'utf8')
     await writeFile(join(wfDir, 'deploy.v2.yaml'), 'name: deploy-v2\n', 'utf8')
+
+    const cmds = await readMarkdownDir(cmdDir, 'command')
+    expect(cmds).toEqual({
+      entries: [{ id: 'ship.v2', kind: 'command', name: 'ship.v2', content: 'normal cmd' }],
+      unreadable: [],
+      state: 'ok',
+    })
+
+    const roles = await readMarkdownDir(roleDir, 'role')
+    expect(roles).toEqual({
+      entries: [{ id: 'reviewer', kind: 'role', name: 'reviewer', content: 'normal role' }],
+      unreadable: [],
+      state: 'ok',
+    })
+
+    const wfs = await readWorkflowsDir(wfDir, new Set())
+    expect(wfs).toEqual({
+      entries: [
+        {
+          id: 'deploy.v2',
+          name: 'deploy.v2',
+          content: 'name: deploy-v2\n',
+          source: { kind: 'custom' },
+        },
+      ],
+      unreadable: [],
+      state: 'ok',
+    })
 
     const input = await d.adapter.readLocalInput()
     expect(input.commandsRoles).toEqual([

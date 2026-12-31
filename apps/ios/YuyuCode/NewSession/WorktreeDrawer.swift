@@ -55,7 +55,7 @@ struct WorktreeDrawer: View {
   private enum Page { case main, base, branch }
 
   private var project: Project? { host.projects.first { $0.path == place.project } }
-  private var worktree: Bool { choice.inWorktree(host: place.host, project: place.project) }
+  private var worktree: Bool { choice.inWorktree(host: host, project: place.project) }
 
   var body: some View {
     Group {
@@ -90,7 +90,7 @@ struct WorktreeDrawer: View {
         Segmented(
           selection: Binding(
             get: { worktree },
-            set: { choice.choose(worktree: $0, host: place.host, project: place.project) }),
+            set: { choice.choose(worktree: $0, host: host, project: place.project) }),
           options: [false, true]
         ) { $0 ? Text("New worktree") : Text("Local") }
         .accessibilityLabel("Where it works")

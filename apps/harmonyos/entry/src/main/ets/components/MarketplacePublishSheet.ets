@@ -24,6 +24,18 @@ import { formatFileCount } from '../yuyu/YuyuUiCopy';
 
 type PublishStep = 1 | 2 | 3;
 
+function convertedFolderPath(raw: Object | null | undefined, source: string): string | null {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, Object>;
+  const pathVal: Object | undefined = rec['path'];
+  if (typeof pathVal !== 'string') return null;
+  const trimmed = pathVal.trim();
+  if (trimmed.length === 0 || trimmed === source || /[\r\n\0]/.test(trimmed)) return null;
+  return trimmed;
+}
+
 @Component
 export struct MarketplacePublishSheet {
   @ObjectLink store: AppStore;
@@ -91,19 +103,36 @@ export struct MarketplacePublishSheet {
   }
 
   private async handleConvert(): Promise<void> {
-    if (this.converting || this.folderPath.trim().length === 0) return;
+    const source = this.folderPath.trim();
+    if (this.converting || this.checking || source.length === 0) return;
     this.converting = true;
     this.errorText = '';
     try {
       if (!await this.verifyPublisher(this.revision)) return;
-      await this.store.convertFolderToPlugin(this.hostId, this.folderPath.trim());
+      const converted = await this.store.convertFolderToPlugin(this.hostId, source);
+      const nextPath = convertedFolderPath(converted, source);
+      if (nextPath === null) {
+        this.errorText = this.strings.language === 'zh-CN'
+          ? '未能读取转换后的插件文件夹。'
+          : 'Could not read the converted plugin folder.';
+        return;
+      }
+      this.folderPath = nextPath;
       this.store.showToast(this.ms().publishConvertDone);
-      await this.runCheckFolder(this.folderPath.trim());
+      await this.runCheckFolder(nextPath);
+      if (this.errorText.length > 0) {
+        this.plan = null;
+        this.step = 1;
+      }
     } catch (err) {
       this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.converting = false;
     }
+  }
+
+  private isStep2Busy(): boolean {
+    return this.converting || this.checking || this.publishing;
   }
 
   private canPublish(): boolean {
@@ -341,7 +370,7 @@ export struct MarketplacePublishSheet {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.onFill)
                       .backgroundColor(this.palette.control)
-                      .enabled(!this.converting)
+                      .enabled(!this.converting && !this.checking)
                       .onClick((): void => {
                         void this.handleConvert();
                       });
@@ -516,9 +545,12 @@ export struct MarketplacePublishSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.isStep2Busy() ? this.palette.ink3 : this.palette.control)
               .backgroundColor(this.palette.subtle)
+              .opacity(this.isStep2Busy() ? 0.5 : 1)
+              .enabled(!this.isStep2Busy())
               .onClick((): void => {
+                if (this.isStep2Busy()) return;
                 this.step = 1;
               });
           }

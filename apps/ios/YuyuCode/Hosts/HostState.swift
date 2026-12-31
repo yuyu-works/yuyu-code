@@ -56,7 +56,7 @@ extension HostModel {
 }
 
 extension HostModel {
-  /// Kettu's own update and the harnesses' updates on offer.
+  /// Kettu's own update and the harnesses' unskipped updates on offer.
   var pendingUpdates: Int {
     let kettu: Int =
       if let updates = adminIfCreated?.updates {
@@ -72,6 +72,6 @@ extension HostModel {
       } else {
         0
       }
-    return kettu + harnessStatuses.count { HarnessOffer($0) != nil }
+    return kettu + harnessStatuses.count { HarnessOffer.offered($0) != nil }
   }
 }

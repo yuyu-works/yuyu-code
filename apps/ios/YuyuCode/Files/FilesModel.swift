@@ -22,6 +22,8 @@ final class FilesModel {
   private(set) var failure: String?
   /// Uncommitted changes by project-relative path, deleted files included.
   private(set) var changes: [String: ChangeStatus] = [:]
+  /// Full uncommitted change entries by project-relative path (including rename `oldPath`).
+  private(set) var changedFiles: [String: ChangedFile] = [:]
   var expanded: Set<String> = [] {
     didSet { Self.saved[key]?.expanded = expanded }
   }
@@ -69,6 +71,7 @@ final class FilesModel {
     var list: FileList
     var tree: FileTree
     var changes: [String: ChangeStatus]
+    var changedFiles: [String: ChangedFile]
     var expanded: Set<String>
     var folderReads: [String: FolderList]
     var showHidden: Bool
@@ -86,6 +89,7 @@ final class FilesModel {
     if let saved = Self.saved[key] {
       list = saved.list
       changes = saved.changes
+      changedFiles = saved.changedFiles
       expanded = saved.expanded
       folderReads = saved.folderReads
       if saved.showHidden == showHidden && saved.showIgnored == showIgnored {
@@ -279,6 +283,7 @@ final class FilesModel {
       list: list,
       tree: tree,
       changes: changes,
+      changedFiles: changedFiles,
       expanded: expanded,
       folderReads: folderReads,
       showHidden: showHidden,
@@ -331,7 +336,10 @@ final class FilesModel {
     } catch {
       // The tree shows without the letters when the repository cannot be read; while the host is
       // away it keeps the ones it had.
-      if !offline { changes = [:] }
+      if !offline {
+        changes = [:]
+        changedFiles = [:]
+      }
     }
   }
 
@@ -353,14 +361,20 @@ final class FilesModel {
   private func showChanges(_ status: GitStatus) async throws {
     guard status.repo != nil else {
       changes = [:]
+      changedFiles = [:]
       return
     }
     var changes: [String: ChangeStatus] = [:]
+    var changedFiles: [String: ChangedFile] = [:]
     for file in try await host.client.gitChanges(projectPath) {
-      if let path = status.projectRelative(file.path) { changes[path] = file.status }
+      if let path = status.projectRelative(file.path) {
+        changes[path] = file.status
+        changedFiles[path] = file
+      }
     }
     let hadDeleted = self.changes.values.contains(.deleted) || changes.values.contains(.deleted)
     self.changes = changes
+    self.changedFiles = changedFiles
     if hadDeleted { await rebuildTree() } else { save() }
   }
 
@@ -373,7 +387,10 @@ final class FilesModel {
         await loadList()
         try await showChanges(status)
       } catch {
-        if !offline { changes = [:] }
+        if !offline {
+          changes = [:]
+          changedFiles = [:]
+        }
       }
     }
   }

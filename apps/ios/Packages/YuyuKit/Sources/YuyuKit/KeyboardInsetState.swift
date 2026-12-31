@@ -90,10 +90,28 @@ public struct KeyboardInsetState: Equatable, Sendable {
   /// iPhone 等不支持浮动键盘的设备上允许的底部贴合误差（覆盖 Home 指示条与第三方输入法工具栏微差，同时仍拒绝半空悬浮过渡帧）。
   public static let phoneDockTolerance: Double = 44.0
 
+  /// Classification of a UIKit keyboard notification frame relative to the tracked container.
+  public enum KeyboardFrameReading: Equatable, Sendable {
+    /// Keyboard is docked at the bottom and overlaps the container by `inset` points above the
+    /// hardware bottom safe area.
+    case docked(Double)
+    /// Keyboard is off-screen, dismissed, or belongs to a different horizontal window.
+    case hidden
+    /// Keyboard frame is on-screen above the bottom dock band (for example, a transient split
+    /// candidate or accessory bar notification on compact phones).
+    case undocked
+  }
+
   /// Current additional bottom inset in points above the hardware bottom safe area.
   public private(set) var bottomInset: Double = 0
   /// Whether a docked keyboard is currently considered visible over the container.
   public private(set) var isKeyboardVisible: Bool = false
+  /// Latest authoritative docked inset reported by a UIKit keyboard notification, cleared on hide,
+  /// detach, backgrounding, modal coverage, or loss of editable focus.
+  public private(set) var lastNotificationInset: Double = 0
+  /// Whether `UIKeyboardLayoutGuide` has reported a non-zero overlap since the last keyboard show
+  /// or frame-change notification, distinguishing genuine guide drops from IMEs whose guide stays empty.
+  private var sawNonZeroGuideSinceNotification: Bool = false
   /// Whether the tracked view is currently attached to a window.
   public private(set) var isAttachedToWindow: Bool = false
   /// Whether the hosting scene is in the foreground (`.foregroundActive` or `.foregroundInactive`).
@@ -160,6 +178,49 @@ public struct KeyboardInsetState: Equatable, Sendable {
     return min(windowBottomSafeArea, max(0, penetrated))
   }
 
+  /// Classifies a UIKit keyboard frame in window coordinates as docked, hidden, or undocked.
+  /// On compact phones (`allowsFloatingKeyboard == false`), an on-screen frame above the bottom
+  /// dock band is reported as `.undocked` rather than `.hidden` so split candidate/accessory bar
+  /// frames never falsely dismiss an active keyboard.
+  public static func classifyKeyboardFrame(
+    keyboardFrame: KeyboardRect,
+    containerFrame: KeyboardRect,
+    windowHeight: Double,
+    windowBottomSafeArea: Double,
+    allowsFloatingKeyboard: Bool = true
+  ) -> KeyboardFrameReading {
+    guard keyboardFrame.isFinite, containerFrame.isFinite, windowHeight.isFinite,
+      windowHeight > 0, !keyboardFrame.isEmpty, !containerFrame.isEmpty
+    else {
+      return .hidden
+    }
+    // Off-screen vertically (dismissed below the window or above it).
+    if keyboardFrame.minY >= windowHeight - epsilon || keyboardFrame.maxY <= epsilon {
+      return .hidden
+    }
+    // Keyboard belongs to another horizontal window (e.g. iPad Stage Manager / Split View).
+    if keyboardFrame.maxX <= containerFrame.minX + epsilon
+      || keyboardFrame.minX >= containerFrame.maxX - epsilon
+    {
+      return .hidden
+    }
+    // Reject floating/split keyboards on iPad; on compact phones keep a wider dock tolerance and
+    // treat higher on-screen frames as undocked instead of an authoritative dismissal.
+    let dockTolerance = allowsFloatingKeyboard ? floatingTolerance : max(floatingTolerance, phoneDockTolerance)
+    if keyboardFrame.maxY < windowHeight - dockTolerance {
+      return allowsFloatingKeyboard ? .hidden : .undocked
+    }
+    let rawOverlap = min(containerFrame.height, max(0, containerFrame.maxY - keyboardFrame.minY))
+    guard rawOverlap > epsilon else { return .hidden }
+    let safeBottom = effectiveBottomSafeArea(
+      containerFrame: containerFrame,
+      windowHeight: windowHeight,
+      windowBottomSafeArea: windowBottomSafeArea
+    )
+    let inset = normalize(rawOverlap - safeBottom)
+    return inset > 0 ? .docked(inset) : .hidden
+  }
+
   /// Computes the additional bottom inset (above hardware bottom safe area) required so a bottom
   /// composer sits cleanly on top of a docked keyboard. Returns `0` for off-screen, non-overlapping,
   /// split-window, or floating/undocked keyboards.
@@ -170,34 +231,16 @@ public struct KeyboardInsetState: Equatable, Sendable {
     windowBottomSafeArea: Double,
     allowsFloatingKeyboard: Bool = true
   ) -> Double {
-    guard keyboardFrame.isFinite, containerFrame.isFinite, windowHeight.isFinite,
-      windowHeight > 0, !keyboardFrame.isEmpty, !containerFrame.isEmpty
-    else {
-      return 0
-    }
-    // Off-screen vertically (dismissed below the window or above it).
-    if keyboardFrame.minY >= windowHeight - epsilon || keyboardFrame.maxY <= epsilon {
-      return 0
-    }
-    // Keyboard belongs to another horizontal window (e.g. iPad Stage Manager / Split View).
-    if keyboardFrame.maxX <= containerFrame.minX + epsilon
-      || keyboardFrame.minX >= containerFrame.maxX - epsilon
-    {
-      return 0
-    }
-    // iPad 上拒绝浮动/分离键盘；iPhone 上无浮动键盘，放宽底部贴合容差以避免误杀第三方输入法。
-    let dockTolerance = allowsFloatingKeyboard ? floatingTolerance : max(floatingTolerance, phoneDockTolerance)
-    if keyboardFrame.maxY < windowHeight - dockTolerance {
-      return 0
-    }
-    let rawOverlap = min(containerFrame.height, max(0, containerFrame.maxY - keyboardFrame.minY))
-    guard rawOverlap > epsilon else { return 0 }
-    let safeBottom = effectiveBottomSafeArea(
+    switch classifyKeyboardFrame(
+      keyboardFrame: keyboardFrame,
       containerFrame: containerFrame,
       windowHeight: windowHeight,
-      windowBottomSafeArea: windowBottomSafeArea
-    )
-    return normalize(rawOverlap - safeBottom)
+      windowBottomSafeArea: windowBottomSafeArea,
+      allowsFloatingKeyboard: allowsFloatingKeyboard
+    ) {
+    case .docked(let inset): inset
+    case .hidden, .undocked: 0
+    }
   }
 
   /// Converts a raw bottom overlap height measured from `UIKeyboardLayoutGuide` (with
@@ -273,6 +316,12 @@ public struct KeyboardInsetState: Equatable, Sendable {
     notificationLockUntil.map { now < $0 } ?? false
   }
 
+  /// Remaining milliseconds until the active notification animation lock expires, or `0` when unlocked.
+  public func remainingNotificationLockMilliseconds(at now: Double) -> Int {
+    guard let lockUntil = notificationLockUntil, now.isFinite, lockUntil > now else { return 0 }
+    return Int(((lockUntil - now) * 1000).rounded(.up))
+  }
+
   /// Handles `UIResponder.keyboardWillShowNotification` and `keyboardWillChangeFrameNotification`.
   @discardableResult
   public mutating func keyboardWillChange(
@@ -299,6 +348,9 @@ public struct KeyboardInsetState: Equatable, Sendable {
       return noChange()
     }
 
+    lastNotificationInset = inset
+    sawNonZeroGuideSinceNotification = false
+
     if animation.isAnimated {
       notificationLockUntil = now + animation.duration + Self.transitionLockPadding
     } else {
@@ -319,11 +371,15 @@ public struct KeyboardInsetState: Equatable, Sendable {
     let inset = Self.normalize(rawInset)
 
     if inset == 0 || !isAttachedToWindow || !isSceneInForeground || isCoveredByModal {
+      lastNotificationInset = 0
+      sawNonZeroGuideSinceNotification = false
       return commit(inset: 0, visible: false, animation: .immediate)
     }
     if isLocal == false && !isSceneActive && !hasTextInputFirstResponder {
       return noChange()
     }
+    lastNotificationInset = inset
+    sawNonZeroGuideSinceNotification = false
     return commit(inset: inset, visible: true, animation: .immediate)
   }
 
@@ -340,18 +396,21 @@ public struct KeyboardInsetState: Equatable, Sendable {
   @discardableResult
   public mutating func keyboardDidHide() -> KeyboardInsetUpdate {
     notificationLockUntil = nil
+    lastNotificationInset = 0
+    sawNonZeroGuideSinceNotification = false
     return commit(inset: 0, visible: false, animation: .immediate)
   }
 
   // MARK: Live Guide & Lifecycle Events
 
   /// Handles live layout readings from `UIKeyboardLayoutGuide` (such as frame-by-frame
-  /// interactive scroll dismissal).
+  /// interactive scroll dismissal or candidate/9-key height changes).
   @discardableResult
   public mutating func guideDidUpdate(
     inset rawInset: Double,
     hasTextInputFirstResponder: Bool,
-    now: Double
+    now: Double,
+    allowShrinkBelowNotification: Bool = false
   ) -> KeyboardInsetUpdate {
     if !isAttachedToWindow || !isSceneInForeground || isCoveredByModal {
       return resetImmediately()
@@ -366,13 +425,16 @@ public struct KeyboardInsetState: Equatable, Sendable {
       if !isKeyboardVisible {
         if inset > 0 && hasTextInputFirstResponder {
           notificationLockUntil = nil
-          return commit(inset: inset, visible: true, animation: .immediate)
+          sawNonZeroGuideSinceNotification = true
+          return commit(inset: max(inset, lastNotificationInset), visible: true, animation: .immediate)
         }
         return noChange()
       }
       // If the keyboard already dropped and no responder remains, clear immediately.
       if inset == 0 && !hasTextInputFirstResponder {
         notificationLockUntil = nil
+        lastNotificationInset = 0
+        sawNonZeroGuideSinceNotification = false
         return commit(inset: 0, visible: false, animation: .immediate)
       }
       return noChange()
@@ -381,6 +443,8 @@ public struct KeyboardInsetState: Equatable, Sendable {
     notificationLockUntil = nil
 
     if inset == 0 {
+      lastNotificationInset = 0
+      sawNonZeroGuideSinceNotification = false
       return commit(inset: 0, visible: false, animation: .immediate)
     }
 
@@ -390,7 +454,12 @@ public struct KeyboardInsetState: Equatable, Sendable {
       return noChange()
     }
 
-    return commit(inset: inset, visible: true, animation: .immediate)
+    sawNonZeroGuideSinceNotification = true
+    // Keep the larger of the live guide and the last confirmed notification height unless the user
+    // is interactively dragging the keyboard down, so neither 9-key candidate bars nor lagging
+    // layout guides can clip the bottom composer controls.
+    let resolved = allowShrinkBelowNotification ? inset : max(inset, lastNotificationInset)
+    return commit(inset: resolved, visible: true, animation: .immediate)
   }
 
   /// Records the tracked view entering or leaving a `UIWindow` (e.g. navigation push/pop).
@@ -399,6 +468,8 @@ public struct KeyboardInsetState: Equatable, Sendable {
     isAttachedToWindow = attached
     if !attached {
       notificationLockUntil = nil
+      lastNotificationInset = 0
+      sawNonZeroGuideSinceNotification = false
       return commit(inset: 0, visible: false, animation: .immediate)
     }
     return noChange()
@@ -415,6 +486,8 @@ public struct KeyboardInsetState: Equatable, Sendable {
     isSceneActive = inForeground && isActive
     if !inForeground || !hasTextInputFirstResponder {
       notificationLockUntil = nil
+      lastNotificationInset = 0
+      sawNonZeroGuideSinceNotification = false
       return commit(inset: 0, visible: false, animation: .immediate)
     }
     return noChange()
@@ -426,14 +499,16 @@ public struct KeyboardInsetState: Equatable, Sendable {
     isCoveredByModal = covered
     if covered {
       notificationLockUntil = nil
+      lastNotificationInset = 0
+      sawNonZeroGuideSinceNotification = false
       return commit(inset: 0, visible: false, animation: .immediate)
     }
     return noChange()
   }
 
   /// Authoritative reconciliation run after foregrounding, returning to a window, finishing text
-  /// editing, or settling scroll gestures. Guarantees any stale non-zero inset is cleared when no
-  /// editable first responder remains.
+  /// editing, switching input modes, or settling scroll gestures. Guarantees any stale non-zero
+  /// inset is cleared when no editable first responder remains.
   @discardableResult
   public mutating func reconcile(
     guideInset rawGuideInset: Double,
@@ -444,6 +519,8 @@ public struct KeyboardInsetState: Equatable, Sendable {
     isCoveredByModal = covered
     if !isAttachedToWindow || !isSceneInForeground || covered || !hasTextInputFirstResponder {
       notificationLockUntil = nil
+      lastNotificationInset = 0
+      sawNonZeroGuideSinceNotification = false
       return commit(inset: 0, visible: false, animation: .immediate)
     }
 
@@ -456,7 +533,18 @@ public struct KeyboardInsetState: Equatable, Sendable {
 
     notificationLockUntil = nil
     let guideInset = Self.normalize(rawGuideInset)
-    return commit(inset: guideInset, visible: guideInset > 0, animation: .immediate)
+    if guideInset > 0 {
+      sawNonZeroGuideSinceNotification = true
+      return commit(inset: max(guideInset, lastNotificationInset), visible: true, animation: .immediate)
+    }
+    if sawNonZeroGuideSinceNotification || lastNotificationInset == 0 {
+      lastNotificationInset = 0
+      sawNonZeroGuideSinceNotification = false
+      return commit(inset: 0, visible: false, animation: .immediate)
+    }
+    // Preserve a confirmed notification height when an out-of-process IME keeps focus active
+    // without ever populating UIKeyboardLayoutGuide.
+    return commit(inset: lastNotificationInset, visible: true, animation: .immediate)
   }
 
   // MARK: Internal Helpers
@@ -465,6 +553,8 @@ public struct KeyboardInsetState: Equatable, Sendable {
     animation: KeyboardInsetAnimation,
     now: Double
   ) -> KeyboardInsetUpdate {
+    lastNotificationInset = 0
+    sawNonZeroGuideSinceNotification = false
     if animation.isAnimated {
       notificationLockUntil = now + animation.duration + Self.transitionLockPadding
     } else {
@@ -475,6 +565,8 @@ public struct KeyboardInsetState: Equatable, Sendable {
 
   private mutating func resetImmediately() -> KeyboardInsetUpdate {
     notificationLockUntil = nil
+    lastNotificationInset = 0
+    sawNonZeroGuideSinceNotification = false
     return commit(inset: 0, visible: false, animation: .immediate)
   }
 

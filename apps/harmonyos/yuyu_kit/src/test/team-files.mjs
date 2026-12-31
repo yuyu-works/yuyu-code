@@ -31,8 +31,12 @@ export class MemoryFiles {
 
   async move(from, to) {
     await this.step('move', from);
-    this.all.set(to, this.all.get(from));
-    this.all.delete(from);
+    const names = [...this.all.keys()].filter(path => path === from || path.startsWith(from + '/'));
+    if (!names.length) throw new Error('missing source');
+    for (const name of names) {
+      this.all.set(to + name.slice(from.length), this.all.get(name));
+      this.all.delete(name);
+    }
   }
 
   async remove(path) {

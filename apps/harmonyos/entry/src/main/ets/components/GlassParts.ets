@@ -57,6 +57,9 @@ export struct GlassButton {
     .border(glassEdge(this.palette, this.isDark))
     .shadow(glassShadow(this.isDark, this.palette))
     .opacity(this.pressed ? 0.7 : 1)
+    .responseRegion(this.buttonSize < 48
+      ? { x: -(48 - this.buttonSize) / 2, y: -(48 - this.buttonSize) / 2, width: 48, height: 48 }
+      : { x: 0, y: 0, width: '100%', height: '100%' })
     .enabled(this.usable)
     .accessibilityGroup(true).accessibilityText(this.label)
     .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityDescription(this.spokenState)
@@ -106,6 +109,7 @@ export struct GlassGroupIcon {
     }
     .width(BarSize.button)
     .height(BarSize.button)
+    .responseRegion({ x: 0, y: -2, width: '100%', height: 48 })
     .accessibilityGroup(true).accessibilityText(this.label)
     .accessibilityRole(AccessibilityRoleType.BUTTON);
   }

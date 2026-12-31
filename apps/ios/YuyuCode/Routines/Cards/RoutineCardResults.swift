@@ -189,9 +189,12 @@ private struct RoutineResultCard: View {
       } else if working {
         header
         let summary = run.sessionId.flatMap(host.summary)
-        let activity = summary?.activity?.shownText ?? summary?.plan?.current?.text
-        Text(verbatim: run.status == .running ? activity ?? RoutineFormat.outcome(run) : RoutineFormat.outcome(run))
-          .padding(.top, 4)
+        if run.status == .running {
+          let activity = summary?.activity?.shownText ?? summary?.plan?.current?.text ?? RoutineFormat.outcome(run)
+          HomeCardDetail.activity(activity, in: summary).padding(.top, 4)
+        } else {
+          Text(verbatim: RoutineFormat.outcome(run)).padding(.top, 4)
+        }
         Group {
           if type.isAccessibilitySize {
             VStack(spacing: 8) { runningActions }
@@ -341,11 +344,11 @@ private struct RoutineResultCard: View {
   }
 
   private var failedActions: some View {
-    let fixAction = RoutineCardButtons.Action(title: Text("Ask \(host.agentName(routine.agentId)) to fix it")) {
+    let fixAction = RoutineCardButtons.Action(title: Text("Ask \(host.agentName(host.runAgentId(routine))) to fix it")) {
       app.startNewSession(
         NewSessionTarget(
           hostId: host.id, projectPath: routine.projectPath, noProject: routine.projectPath == nil,
-          agentId: routine.agentId, draft: fix(routine, run)))
+          agentId: host.runAgentId(routine), draft: fix(routine, run)))
     }
     let show = RoutineCardButtons.Action(title: Text("Open this run"), perform: open)
     return RoutineCardButtons(

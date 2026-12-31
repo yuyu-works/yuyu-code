@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.remote.DirectAddress
 import com.anzhiyu.yuyucode.kit.remote.HostRelay
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
+import com.anzhiyu.yuyucode.kit.remote.OwnRelayEndpoint
 import com.anzhiyu.yuyucode.kit.remote.PairingCode
 import com.anzhiyu.yuyucode.kit.remote.PairingException
 import com.anzhiyu.yuyucode.kit.remote.PairingRollbackOutcome
@@ -48,6 +49,12 @@ class ExternalPairingTest {
     private var saved = 0
     private var unlocked = true
     private var session = 0L
+    private var companyProfile: String? = null
+        set(value) {
+            if (field != value) identity = Any()
+            field = value
+        }
+    private var identity = Any()
 
     private fun CoroutineScope.links(
         redeem: suspend (String) -> Result<PairingCode> = {
@@ -65,7 +72,10 @@ class ExternalPairingTest {
             attached++
             Result.success(KnownHost("test", code.hostKey))
         },
-    ) = ExternalPairing(this, { unlocked }, { session }, redeem, pair, { saved++ }) { host, generation ->
+    ) = ExternalPairing(
+        this, { unlocked }, { session }, redeem, pair, { saved++ },
+        companyOwner = { companyProfile?.let { ExternalPairing.CompanyOwner("office", it, identity) } },
+    ) { host, generation ->
         reviews.add(host to generation)
         null
     }
@@ -527,6 +537,33 @@ class ExternalPairingTest {
     }
 
     @Test
+    fun aCompanyProfileChangeInvalidatesAPromptAndTheNumbersAlreadyOnScreen() = runTest {
+        companyProfile = "alice"
+        val links = links()
+        val prompt = links.openCode(longCode)
+        companyProfile = "bob"
+        links.confirm(prompt)
+        testScheduler.runCurrent()
+        assertTrue(reviews.isEmpty())
+        assertCalls(0, 0)
+
+        val host = AccountHost("relay", key, "Work", "linux", listOf(Relay.MAIN))
+        val request = links.discoveryRequest(listOf(host))
+        links.discover(request)
+        links.confirm(request)
+        assertTrue(links.isCurrent(request))
+        var cancelled = 0
+        request.cancellations += { cancelled++ }
+        companyProfile = "carol"
+        companyProfile = "bob"
+        // The tap can precede the UI's status collector, with no new sign-in generation.
+        assertTrue(!links.isCurrent(request))
+        links.invalidateSession()
+        assertEquals(1, cancelled)
+        assertEquals(false, request.accepted.value)
+    }
+
+    @Test
     fun cancelledUnconfirmedCleanupIsStillReported() = runTest {
         val started = CompletableDeferred<Unit>()
         val links = links(pair = { _, _, work ->
@@ -635,6 +672,20 @@ class ExternalPairingTest {
         assertSame(reminder, links.reminder.value)
         links.dismiss(reminder)
         assertNull(links.reminder.value)
+    }
+
+    @Test
+    fun aGroupRechecksTheActualDiscoveryRelayOfEachComputerAtSave() = runTest {
+        val a = "https://a.example.com"
+        val b = "https://b.example.com"
+        val otherKey = ByteArray(32) { 0x72 }
+        val first = AccountHost("first", key, "First", "linux", emptyList(), ownRelay = OwnRelayEndpoint(a))
+        val second = AccountHost("second", otherKey, "Second", "linux", emptyList(), ownRelay = OwnRelayEndpoint(b))
+        val request = links().discoveryRequest(listOf(first, second))
+        val allowed = setOf(a)
+        assertTrue(request.includes(KnownHost("First", key, lastRelay = a), allowed::contains))
+        assertTrue(!request.includes(KnownHost("Second", otherKey, lastRelay = b), allowed::contains))
+        assertTrue(!request.includes(KnownHost("Second", otherKey, lastRelay = a), allowed::contains))
     }
 
     @Test

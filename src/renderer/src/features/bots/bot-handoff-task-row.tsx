@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { localStartOfDay } from '@shared/bot-today-tasks'
 import type { BotHandoffView, BotView } from '@shared/bots'
 import { waitingWords } from '@renderer/lib/host-words'
+import { Button } from '@renderer/components/ui/button'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { clockTime, monthDay, runningFor } from '@renderer/lib/format'
@@ -12,7 +13,7 @@ import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { openBot } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
 import { TaskPart } from './bot-task-part'
-import { isCutOffRequest } from './bot-tasks'
+import { isCutOffRequest, isInteractiveRowTarget } from './bot-tasks'
 import { useJobNote, useMovedTo } from './job-state'
 import { useIsPersonalBot } from './personal-agent'
 import { resolveHandoffEffectiveState } from './personal-deliverables'
@@ -216,15 +217,46 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
   )
 }
 
-/** Single-item "Not done" dock entry for a failed outgoing handoff (no retry/dismiss actions). */
+/** Shared icon button for dismissing an item from the "Not done" dock or sheet. */
+export function NotDoneDismissButton({
+  title,
+  disabled,
+  onClick,
+}: {
+  title: string
+  disabled?: boolean
+  onClick: () => void
+}) {
+  const { t } = useTranslation('bots')
+  const label = title.trim() ? t('tasks.dismissNamed', { title }) : t('tasks.dismiss')
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      disabled={disabled}
+      aria-label={label}
+      title={t('tasks.dismiss')}
+      onClick={onClick}
+    >
+      <Glyph icon={Cancel01Icon} size={13} />
+    </Button>
+  )
+}
+
+/** Single-item "Not done" dock entry for a failed outgoing handoff. */
 export function NotDoneSingleHandoff({
   bot,
   handoff,
   now,
+  busy = false,
+  onDismiss,
 }: {
   bot: BotView
   handoff: BotHandoffView
   now: number
+  busy?: boolean
+  onDismiss?: () => void
 }) {
   const { t, desc, timeText, open } = useHandoffDisplay(bot, handoff, now)
   const sub = `${t('tasks.groups.notDone')} · ${desc}`
@@ -235,7 +267,10 @@ export function NotDoneSingleHandoff({
         role="button"
         tabIndex={0}
         className="kbp-dock__single"
-        onClick={open}
+        onClick={(event) => {
+          if (isInteractiveRowTarget(event.target)) return
+          open()
+        }}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
           if (event.key === 'Enter' || event.key === ' ') {
@@ -253,7 +288,14 @@ export function NotDoneSingleHandoff({
             {sub}
           </span>
         </span>
-        <span className="kbp-row__end pr-1">{timeText}</span>
+        {onDismiss ? (
+          <span className="kbp-dock__single-acts">
+            <span className="kbp-row__end pr-1">{timeText}</span>
+            <NotDoneDismissButton title={handoff.title} disabled={busy} onClick={onDismiss} />
+          </span>
+        ) : (
+          <span className="kbp-row__end pr-1">{timeText}</span>
+        )}
       </div>
     </div>
   )
@@ -264,12 +306,16 @@ export function NotDoneHandoffRow({
   bot,
   handoff,
   now,
+  busy = false,
   onOpen,
+  onDismiss,
 }: {
   bot: BotView
   handoff: BotHandoffView
   now: number
+  busy?: boolean
   onOpen: () => void
+  onDismiss?: () => void
 }) {
   const { t, desc, timeText, open } = useHandoffDisplay(bot, handoff, now)
   const metaText = `${desc} · ${t('handoff.backFailed')}`
@@ -283,7 +329,11 @@ export function NotDoneHandoffRow({
       role="button"
       tabIndex={0}
       className="kbp-row"
-      onClick={activate}
+      data-has-hover-act={onDismiss ? '' : undefined}
+      onClick={(event) => {
+        if (isInteractiveRowTarget(event.target)) return
+        activate()
+      }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
         if (event.key === 'Enter' || event.key === ' ') {
@@ -308,6 +358,11 @@ export function NotDoneHandoffRow({
           </span>
         </span>
       </span>
+      {onDismiss && (
+        <span className="kbp-hover-pill" aria-label={t('tasks.quickActions')}>
+          <NotDoneDismissButton title={handoff.title} disabled={busy} onClick={onDismiss} />
+        </span>
+      )}
     </div>
   )
 }

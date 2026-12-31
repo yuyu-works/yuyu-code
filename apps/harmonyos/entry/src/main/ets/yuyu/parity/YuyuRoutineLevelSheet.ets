@@ -1,15 +1,15 @@
 import type { PermissionScopeLevel, Routine } from '@yuyu/kit';
 import { YuyuIcon } from '../../components/YuyuIcon';
-import { hasRoutineFullAccess } from '../../state/RoutineProtocol';
+import { hasRoutineFullAccess, standaloneRoutinePermissionMode } from '../../state/RoutineProtocol';
 import { routineCopy, routineScopeDetail } from '../../theme/RoutineStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
-import { yuyuRoutineText } from '../YuyuRoutineText';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../YuyuRoutineText';
 import { RoutineCardSize } from './YuyuRoutineCards';
 import { RoutineSheetHeader } from './YuyuRoutineTimeSheet';
 
-export type RoutineLevel = PermissionScopeLevel | 'full';
+export type RoutineLevel = PermissionScopeLevel | 'full' | 'preset';
 
 export function levelTitle(level: string, lang: AppLanguage): string {
   const zh = lang === 'zh-CN';
@@ -33,12 +33,30 @@ export struct YuyuRoutineLevelSheet {
   onSave: (value: RoutineLevel) => void = () => {};
   @State private selected: RoutineLevel | undefined = undefined;
 
+  private preset(): string | undefined {
+    return standaloneRoutinePermissionMode(this.initial);
+  }
+
   aboutToAppear(): void {
-    if (!this.initial.unknownScope) this.selected = hasRoutineFullAccess(this.initial) ? 'full' : this.initial.scope.level;
+    if (this.preset() !== undefined) {
+      this.selected = 'preset';
+    } else if (!this.initial.unknownScope) {
+      this.selected = hasRoutineFullAccess(this.initial) ? 'full' : this.initial.scope.level;
+    }
   }
 
   private levels(): RoutineLevel[] {
-    return this.showFull ? ['read', 'edit', 'commands', 'full'] : ['read', 'edit', 'commands'];
+    const out: RoutineLevel[] = this.showFull ? ['read', 'edit', 'commands', 'full'] : ['read', 'edit', 'commands'];
+    if (this.preset() !== undefined) out.push('preset');
+    return out;
+  }
+
+  private rowTitle(level: RoutineLevel): string {
+    if (level === 'preset') {
+      const mode = this.preset();
+      return routinePermissionModeLabel(mode, this.lang) ?? levelTitle('', this.lang);
+    }
+    return levelTitle(level, this.lang);
   }
 
   private font(n: number): number {
@@ -63,10 +81,12 @@ export struct YuyuRoutineLevelSheet {
               }
               Row({ space: 12 }) {
                 Column({ space: 3 }) {
-                  Text(levelTitle(level, this.lang)).fontSize(this.font(16)).fontWeight(this.selected === level ? 600 : 400)
+                  Text(this.rowTitle(level)).fontSize(this.font(16)).fontWeight(this.selected === level ? 600 : 400)
                     .fontColor(this.selected === level ? this.palette.control : this.palette.ink);
-                  Text(level === 'full' ? yuyuRoutineText(this.lang).fullAccessDetail : routineScopeDetail(level, this.lang))
-                    .fontSize(this.font(13)).fontColor(this.palette.ink3);
+                  if (level !== 'preset') {
+                    Text(level === 'full' ? yuyuRoutineText(this.lang).fullAccessDetail : routineScopeDetail(level, this.lang))
+                      .fontSize(this.font(13)).fontColor(this.palette.ink3);
+                  }
                   if (level === 'full' && this.selected === 'full') {
                     Text(yuyuRoutineText(this.lang).fullAccessWarning).fontSize(this.font(13))
                       .fontColor(this.palette.dangerStrong);
@@ -88,8 +108,15 @@ export struct YuyuRoutineLevelSheet {
             Text(yuyuRoutineText(this.lang).fullAccessLimits).fontSize(this.font(13)).fontColor(this.palette.ink2)
               .width('100%').padding({ left: 8, right: 8 });
           }
-          Text(this.lang === 'zh-CN' ? '除此之外的事，运行时都会先问你。' : 'Anything else needs your approval during the run.')
-            .fontSize(this.font(13)).fontColor(this.palette.ink3).margin({ bottom: 32 });
+          if (this.selected === 'preset' && this.preset() === 'full-access') {
+            Text(yuyuRoutineText(this.lang).fullAccessWarning).fontSize(this.font(13))
+              .fontColor(this.palette.dangerStrong).width('100%').padding({ left: 8, right: 8 });
+            Text(routineCopy(this.lang).sectionLimits).fontSize(this.font(13)).fontColor(this.palette.ink3)
+              .width('100%').padding({ left: 8, right: 8 }).margin({ bottom: 32 });
+          } else {
+            Text(this.lang === 'zh-CN' ? '除此之外的事，运行时都会先问你。' : 'Anything else needs your approval during the run.')
+              .fontSize(this.font(13)).fontColor(this.palette.ink3).margin({ bottom: 32 });
+          }
         }.width('100%');
       }.width('100%').align(Alignment.Top).flexShrink(1);
     }.width('100%').constraintSize({ maxWidth: RoutineCardSize.width }).padding({ top: 6, left: 12, right: 12 });

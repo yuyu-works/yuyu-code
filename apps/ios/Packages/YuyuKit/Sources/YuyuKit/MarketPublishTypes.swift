@@ -346,3 +346,89 @@ public struct PublishPlan: Hashable, Sendable, Decodable {
     }
   }
 }
+
+extension PublishPlan {
+  /// True when checking a standalone `.yaml`/`.yml` workflow file against an older host
+  /// that only accepts folders and `.mcpb` bundles (plus `.json` themes).
+  public func isOlderHostWorkflowFileRefusal(for path: String?) -> Bool {
+    guard ask == nil, let path else { return false }
+    let lower = path.lowercased()
+    guard lower.hasSuffix(".yaml") || lower.hasSuffix(".yml") else { return false }
+    return !problems.isEmpty
+      && problems.allSatisfy { problem in
+        problem.path == nil
+          && (problem.message == "Publish a folder, or an MCP bundle (.mcpb) file."
+            || problem.message == "请发布一个文件夹，或一个 MCP 包（.mcpb）文件。")
+      }
+  }
+}
+
+/// A single workflow `.yaml`/`.yml` file inside a host folder chosen for import.
+public struct MarketFolderWorkflowFile: Equatable, Hashable, Identifiable, Sendable {
+  public var path: String
+  public var name: String
+  public var id: String { path }
+
+  public init(path: String, name: String) {
+    self.path = path
+    self.name = name
+  }
+}
+
+/// What a host folder (or direct file path) holds for unified Marketplace import.
+public enum MarketFolderImportTarget: Equatable, Hashable, Sendable {
+  case skill
+  case plugin
+  case bundle(filePath: String)
+  case workflow(files: [MarketFolderWorkflowFile])
+  case empty
+
+  /// Resolves a direct file path without listing a folder; nil when the path should be listed.
+  public static func direct(for path: String) -> MarketFolderImportTarget? {
+    let lower = path.lowercased()
+    if lower.hasSuffix(".mcpb") {
+      return .bundle(filePath: path)
+    }
+    if lower.hasSuffix(".yaml") || lower.hasSuffix(".yml") {
+      let name = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+      return .workflow(files: [MarketFolderWorkflowFile(path: path, name: name)])
+    }
+    return nil
+  }
+
+  /// Classifies a host folder from its `paths.complete` entries, matching `SkillFolderSheet`.
+  /// When multiple `.yaml`/`.yml` files exist, `workflow.yaml` wins; otherwise all are returned
+  /// sorted so the user can choose.
+  public static func detect(in path: String, listing: PathCompletion) -> MarketFolderImportTarget {
+    let base = listing.folder.isEmpty ? path : listing.folder
+    let names = Set(listing.entries.map(\.name))
+    if names.contains("plugin.json") || names.contains(".kettu-plugin") {
+      return .plugin
+    }
+    if names.contains("SKILL.md") {
+      return .skill
+    }
+    if let mcpb = listing.entries.first(where: { $0.kind == "file" && $0.name.lowercased().hasSuffix(".mcpb") }) {
+      return .bundle(filePath: HostFolderPath.join(base, mcpb.name))
+    }
+    let yamlEntries = listing.entries.filter { entry in
+      guard entry.kind == "file" else { return false }
+      let lower = entry.name.lowercased()
+      return lower.hasSuffix(".yaml") || lower.hasSuffix(".yml")
+    }
+    if !yamlEntries.isEmpty {
+      if let preferred = yamlEntries.first(where: { $0.name == "workflow.yaml" })
+        ?? yamlEntries.first(where: { $0.name.lowercased() == "workflow.yaml" })
+      {
+        return .workflow(files: [
+          MarketFolderWorkflowFile(path: HostFolderPath.join(base, preferred.name), name: preferred.name),
+        ])
+      }
+      let sorted = yamlEntries
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        .map { MarketFolderWorkflowFile(path: HostFolderPath.join(base, $0.name), name: $0.name) }
+      return .workflow(files: sorted)
+    }
+    return .empty
+  }
+}

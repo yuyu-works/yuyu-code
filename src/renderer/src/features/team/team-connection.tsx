@@ -15,12 +15,29 @@ import { useNow } from '@renderer/lib/use-now'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { cancelInstanceSignIn, signInInstance, useInstancesStore } from '@renderer/stores/instances'
 import { syncSingleTeam, useTeamsStore } from '@renderer/stores/teams'
+import { openSettings } from '@renderer/stores/view'
 import { companySignInProblem, ownSignInProblem } from './server-sign-in'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamIcon } from './team-parts'
 import { isKeptSignIn } from './team-status-format'
 
 const ENDS_SOON_MS = 60 * 60_000
+
+export function TeamUpdateNotice() {
+  const { t } = useTeamWorkspaceText()
+  const { t: ty } = useTeamText()
+  return (
+    <div className="yy-team-banner mb-4" data-tone="warn" role="status">
+      <TeamIcon icon={InformationCircleIcon} size={16} />
+      <div className="yy-team-banner__content">
+        {t('teamWorkspace.errors.client_upgrade_required')}
+      </div>
+      <Button size="sm" variant="secondary" onClick={() => openSettings('about')}>
+        {ty('teamInstances.common.checkForUpdates')}
+      </Button>
+    </div>
+  )
+}
 
 /** An hour ahead: when the user has to sign in to a company server again. */
 export function SignInEndsSoon({
@@ -75,12 +92,24 @@ export function TeamConnectionNotice({
   const clientVersion = useInstancesStore((s) => s.snapshot?.clientVersion ?? '')
   const signingIn = (official ? ownStatus : session)?.state === 'signing-in'
 
+  if (summary.updateRequired) return <TeamUpdateNotice />
+
   // Why nothing of the team came has a notice of its own.
   if (connection === 'online' || summary.missingInRestore) {
     return <SignInEndsSoon className="mb-4" instanceId={instanceId} server={server} />
   }
 
   const signedOut = connection === 'signed-out'
+  const signInAgain = () => {
+    // A pending recovery may see a 401 before the account store has noticed the expiry.
+    if (summary.pendingRecovery && official && signedOut && ownStatus?.state === 'signed-in') {
+      openSettings('account')
+    } else if (official) {
+      void signIn()
+    } else {
+      void signInInstance(instanceId)
+    }
+  }
   // Its server can be reached, and signing in again in the browser may be all it takes.
   const unconfirmed = connection === 'offline' && session?.failure === 'sign-in-unconfirmed'
   // So it may where the server only turns every renewal down.
@@ -166,13 +195,7 @@ export function TeamConnectionNotice({
             </Button>
           )}
           {(signedOut || canSignInAgain) && (official || !isWeb) && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={
-                problem?.fix?.run ?? (() => void (official ? signIn() : signInInstance(instanceId)))
-              }
-            >
+            <Button size="sm" variant="secondary" onClick={problem?.fix?.run ?? signInAgain}>
               {problem?.fix?.text ??
                 ty(signedOut ? 'teamInstances.common.signIn' : 'teamInstances.common.signInAgain')}
             </Button>

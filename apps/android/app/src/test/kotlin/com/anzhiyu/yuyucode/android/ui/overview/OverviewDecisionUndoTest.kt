@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -31,11 +32,18 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.AgentInboxStore
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
 import com.anzhiyu.yuyucode.kit.model.AgentInboxChangedPayload
+import com.anzhiyu.yuyucode.kit.model.AgentInboxDone
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.util.concurrent.atomic.AtomicBoolean
@@ -105,8 +113,8 @@ class OverviewDecisionUndoTest {
     }
 
     @Test
-    fun `late replies respect reopened messages and removed computers`() = runTest {
-        for (failed in listOf(false, true)) {
+    fun `late replies respect answers from another device, reopened messages and removed computers`() = runTest {
+        suspend fun checkReply(failed: Boolean, latest: AgentInboxStatus?) {
             val gate = CompletableDeferred<Unit>()
             val channel = FixtureChannel()
                 .handle("agentInbox.list") {
@@ -125,15 +133,172 @@ class OverviewDecisionUndoTest {
                 launch { store.answer(host, "msg", AgentInboxAnswer.Decline) }
                 advanceUntilIdle()
                 assertEquals(AgentInboxStatus.DONE, store.state.value.itemFor(host.id, "msg")?.status)
-                val reopened = original.copy(updatedAt = 3000.0)
-                if (failed) store.removeHost(host.id)
-                else store.receive(host.id, AgentInboxChangedPayload(item = reopened))
+                val expected = when (latest) {
+                    AgentInboxStatus.DONE -> original.copy(
+                        status = AgentInboxStatus.DONE,
+                        unread = false,
+                        updatedAt = 3000.0,
+                        done = AgentInboxDone(AgentInboxAnswer.Response(text = "From the desktop"), at = 3000.0),
+                    )
+                    AgentInboxStatus.OPEN -> original.copy(updatedAt = 3000.0)
+                    null -> null
+                }
+                if (expected == null) store.removeHost(host.id)
+                else store.receive(host.id, AgentInboxChangedPayload(item = expected))
                 gate.complete(Unit)
                 advanceUntilIdle()
-                assertEquals(if (failed) null else reopened, store.state.value.itemFor(host.id, "msg"))
+                assertEquals(expected, store.state.value.itemFor(host.id, "msg"))
             } finally {
                 host.stop()
             }
+        }
+        for (failed in listOf(false, true)) {
+            checkReply(failed, AgentInboxStatus.DONE)
+            checkReply(failed, AgentInboxStatus.OPEN)
+            checkReply(failed, null)
+        }
+    }
+
+    @Test
+    fun `sender removal undo restores only the original missing drafts`() = runTest {
+        val items = buildJsonArray {
+            add(inboxItemJson("one", "open"))
+            add(inboxItemJson("two", "open"))
+        }
+        val channel = FixtureChannel()
+            .handle("agentInbox.list") {
+                buildJsonObject {
+                    put("items", items)
+                    put("muted", buildJsonArray {})
+                }
+            }
+            .handle("agentInbox.removeSender") {
+                buildJsonObject {
+                    put("removedIds", buildJsonArray {
+                        add(JsonPrimitive("one"))
+                        add(JsonPrimitive("two"))
+                    })
+                    put("undoUntil", BASE_NOW_MS + 5_000)
+                }
+            }
+            .handle("agentInbox.restoreSender") { buildJsonObject { put("items", items) } }
+        val host = testHost(channel)
+        try {
+            val store = AgentInboxStore(this)
+            store.load(host)
+            val thread = store.state.value.senderThreads().single()
+            store.editDraft(host.id, "one") { it.copy(text = "First note") }
+            store.editDraft(host.id, "two") { it.copy(text = "Second note") }
+            val saved = store.removeSender(host, thread).getOrThrow()
+            assertTrue(store.state.value.senderThreads().isEmpty())
+            assertEquals("", store.draft(host.id, "one").text)
+            store.editDraft(host.id, "two") { it.copy(text = "Edited during undo") }
+            assertTrue(store.restoreSender(host, thread, saved).isSuccess)
+            assertEquals("First note", store.draft(host.id, "one").text)
+            assertEquals("Edited during undo", store.draft(host.id, "two").text)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a tap during a refresh waits for that card and rejects a replacement`() = runTest {
+        val original = ThreadRequest.Permission(
+            ToolEntry(id = "tool", title = "Read", toolKind = ToolEntry.Kind.READ, rawInput = "one"),
+            PendingPermission("p", options = listOf(PendingPermission.Option("once", "Allow", PermissionKind.ALLOW_ONCE))),
+        )
+        for (same in listOf(true, false)) {
+            val refresh = CompletableDeferred<Boolean>()
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            var current = original
+            val answerer = RequestAnswerer(
+                client = HostClient(channel), scope = this, mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" }, currentRequest = { _, _ -> current },
+            )
+            fun tap() = answerer.answer(
+                sessionId = "s", request = original, decision = "allow_once",
+                awaitCurrent = { refresh.await() },
+                beforeSend = { refresh.isCompleted && matchesInboxRequest(original, listOf(current)) },
+            )
+            assertTrue(tap())
+            testScheduler.runCurrent()
+            assertFalse(tap())
+            assertTrue(channel.recorded.isEmpty())
+            if (!same) current = original.copy(tool = original.tool.copy(rawInput = "two"))
+            refresh.complete(true)
+            advanceUntilIdle()
+            assertEquals(if (same) 1 else 0, channel.recorded.count { it.method == "permissions.respond" })
+            assertEquals(same, answerer.of("s").hides(original))
+        }
+    }
+
+    @Test
+    fun `a changed request cannot be answered on a second computer during a legacy retry`() = runTest {
+        val original = ThreadRequest.Permission(
+            ToolEntry(id = "tool", title = "Read file", toolKind = ToolEntry.Kind.READ),
+            PendingPermission(
+                requestId = "permit", options = listOf(PendingPermission.Option("once", "Allow", PermissionKind.ALLOW_ONCE)),
+            ),
+        )
+        var current = listOf(original)
+        val primary = FixtureChannel().handle("permissions.respond") {
+            current = emptyList()
+            throw HostRpcException("restricted", "Restricted")
+        }
+        val fallback = FixtureChannel().respondOk("permissions.respond")
+        val answerer = RequestAnswerer(
+            client = HostClient(primary), scope = this, mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" }, currentRequest = { _, _ -> original },
+        )
+        assertTrue(answerer.answerWithFallback(
+            trackingSessionId = "work", targetSessionId = "work", request = original,
+            decision = "allow_once", payload = mapOf("optionId" to "once"),
+            fallbackClient = HostClient(fallback), fallbackSessionId = "main",
+            beforeSend = { matchesInboxRequest(original, current) },
+        ))
+        advanceUntilIdle()
+        assertEquals(1, primary.recorded.count { it.method == "permissions.respond" })
+        assertTrue(fallback.recorded.isEmpty())
+        assertFalse(answerer.of("work").hides(original))
+    }
+
+    @Test
+    fun `a pending answer is not a new follow up and undo cannot reopen a different answer`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("agentInbox.list") {
+                buildJsonObject { put("items", buildJsonArray { add(inboxItemJson("msg", "open")) }) }
+            }
+            .handle("agentInbox.answer") {
+                gate.await()
+                buildJsonObject { put("item", inboxItemJson("msg", "done")) }
+            }
+        val host = testHost(channel)
+        try {
+            val store = AgentInboxStore(this)
+            store.load(host)
+            val original = requireNotNull(store.state.value.itemFor(host.id, "msg"))
+            store.editDraft(host.id, "msg") { it.copy(text = "Go ahead") }
+            val draft = store.draft(host.id, "msg")
+            launch { store.answer(host, "msg", AgentInboxAnswer.Response(text = draft.text), reviewed = original) }
+            testScheduler.runCurrent()
+            val optimistic = requireNotNull(store.state.value.itemFor(host.id, "msg"))
+            assertTrue(store.isReplying(host.id, "msg"))
+            assertTrue(store.reopen(host, "msg", reviewed = optimistic).isFailure)
+            assertTrue(store.sendFollowUp(host, optimistic, draft).isFailure)
+            store.receive(host.id, AgentInboxChangedPayload(item = original))
+            assertTrue(store.answer(host, "msg", AgentInboxAnswer.Decline, reviewed = original).isFailure)
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(store.isReplying(host.id, "msg"))
+            assertEquals(1, channel.recorded.count { it.method == "agentInbox.answer" })
+            assertFalse(channel.recorded.any { it.method == "sessions.queue" })
+            store.receive(host.id, AgentInboxChangedPayload(item = optimistic.copy(title = "New decision")))
+            assertTrue(store.reopen(host, "msg", reviewed = optimistic).isFailure)
+            assertFalse(channel.recorded.any { it.method == "agentInbox.reopen" })
+        } finally {
+            gate.complete(Unit)
+            host.stop()
         }
     }
 
@@ -250,7 +415,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.archive(host, "inb-1") },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Archived"),
                 shouldAutoBack = true,
                 isStageStillActive = { stageActive.get() },
@@ -287,7 +452,7 @@ class OverviewDecisionUndoTest {
             assertEquals(1, reopenCalls.size)
             assertEquals("inb-1", reopenCalls.single().params?.jsonObject?.get("id")?.jsonPrimitive?.content)
             assertEquals(AgentInboxStatus.OPEN, store.state.value.itemFor(host.id, "inb-1")?.status)
-            assertEquals("Reopened in Needs review", snackbarHostState.currentSnackbarData?.visuals?.message)
+            assertEquals("Reopened in inbox", snackbarHostState.currentSnackbarData?.visuals?.message)
             assertNull(snackbarHostState.currentSnackbarData?.visuals?.actionLabel)
         } finally {
             stageScope.cancel()
@@ -335,7 +500,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.archive(host, "inb-1") },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Archived"),
                 shouldAutoBack = true,
                 isStageStillActive = { stageActive.get() },
@@ -412,7 +577,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.answer(host, "inb-1", AgentInboxAnswer.Decline) },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Declined"),
                 shouldAutoBack = true,
                 isStageStillActive = { stageActive.get() },
@@ -831,7 +996,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.answer(host, "inb-1", AgentInboxAnswer.Response(text = "Ship it")) },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Sent — it'll take it from here"),
                 shouldAutoBack = false,
                 isStageStillActive = { stageActive.get() },
@@ -856,7 +1021,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.answer(host, "inb-1", AgentInboxAnswer.Response(text = "Ship it")) },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Sent — it'll take it from here"),
                 shouldAutoBack = false,
                 isStageStillActive = { stageActive.get() },
@@ -885,7 +1050,7 @@ class OverviewDecisionUndoTest {
 
             assertEquals(1, channel.recorded.count { it.method == "agentInbox.reopen" })
             assertEquals(AgentInboxStatus.OPEN, store.state.value.itemFor(host.id, "inb-1")?.status)
-            assertEquals("Reopened in Needs review", snackbarHostState.currentSnackbarData?.visuals?.message)
+            assertEquals("Reopened in inbox", snackbarHostState.currentSnackbarData?.visuals?.message)
         } finally {
             stageScope.cancel()
             overviewUiScope.cancel()

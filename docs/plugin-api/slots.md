@@ -311,6 +311,8 @@ A card, a tool's call, a file and a code block are each shown by a view of the p
 
 Overview shows the cards of the computer picked at its top. With all computers shown, a plugin that is on several has a card for each, with the computer's name on it, and each card is drawn by the script on its own computer.
 
+Usage shows the cards of the window's computers, each drawn by the first computer that has the plugin.
+
 - **Cards** are as wide as the page gives them, at most 300 pixels high, and scroll past that.
 - **A file** Kettu can show itself opens Kettu's way, and the user picks the plugin's from the panel's bar. One Kettu cannot show, for its kind or because it is too large, opens in the plugin's view. For one over 1 MB, or 10 MB for HTML, `subject` holds neither `text` nor `base64`: read it in parts with [`files.read`](./files.md). `subject.file.at` names the file as `files.*` take it, `{ session, path }` in a session's own worktree and `{ project, path }` in a project, so `kettu.call('files.read', subject.file.at)` reads the very file the user opened, on the computer it is on. `path` alone does not say which folder it is in. The calls still need `files.read` or `files.write`. `at` is there since Kettu 0.1.103, and left out where the plugin has no name for the folder: one that is in no project, or one the user added to a project, unless the plugin has `projects.paths`. Where several plugins show files of a kind, the one the user chose last opens, and Kettu keeps that choice. The view is given the file on disk, read again when it changes, and never what an agent keeps outside the user's projects.
 - **A code block** is drawn once it is complete, in replies only, up to 200,000 characters. Its source stays one click away.

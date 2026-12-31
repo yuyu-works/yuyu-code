@@ -225,13 +225,15 @@ struct ComputerScope: View {
         .row(String(localized: "Join with invite link…", table: "Yuyu"), icon: .link) {
           app.openInvite()
         })
-      items.append(
-        .row(
-          String(localized: "Add company server menu", defaultValue: "Add company server…", table: "Yuyu"),
-          icon: .plus, value: app.addServerNote, disabled: app.addServerNote != nil
-        ) {
-          AddServerFlow.open(in: app)
-        })
+      if app.companyServersEnabled {
+        items.append(
+          .row(
+            String(localized: "Add company server menu", defaultValue: "Add company server…", table: "Yuyu"),
+            icon: .plus, value: app.addServerNote, disabled: app.addServerNote != nil
+          ) {
+            AddServerFlow.open(in: app)
+          })
+      }
     }
     if !items.isEmpty { items.append(.line) }
     items.append(
@@ -522,30 +524,32 @@ struct ComputerDrawer: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(RowPressStyle())
-          Palette.line.frame(height: 0.5).padding(.leading, 48)
-          Button {
-            putAway()
-            AddServerFlow.open(in: app)
-          } label: {
-            HStack(spacing: 12) {
-              Image(icon: .plus).font(Typography.icon(18)).frame(width: 20)
-              Text(
-                LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu")
-                  .shown
-              )
-              .font(Typography.scaled(16, .medium, relativeTo: .callout))
-              Spacer(minLength: 0)
+          if app.companyServersEnabled {
+            Palette.line.frame(height: 0.5).padding(.leading, 48)
+            Button {
+              putAway()
+              AddServerFlow.open(in: app)
+            } label: {
+              HStack(spacing: 12) {
+                Image(icon: .plus).font(Typography.icon(18)).frame(width: 20)
+                Text(
+                  LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu")
+                    .shown
+                )
+                .font(Typography.scaled(16, .medium, relativeTo: .callout))
+                Spacer(minLength: 0)
+              }
+              .foregroundStyle(Palette.control)
+              .padding(.horizontal, 16)
+              .frame(minHeight: 48)
+              .contentShape(Rectangle())
             }
-            .foregroundStyle(Palette.control)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
+            .buttonStyle(RowPressStyle())
+            .disabled(app.addServerNote != nil)
           }
-          .buttonStyle(RowPressStyle())
-          .disabled(app.addServerNote != nil)
         }
       }
-      if let note = app.addServerNote ?? app.addComputerNote {
+      if let note = (app.companyServersEnabled ? app.addServerNote : nil) ?? app.addComputerNote {
         Text(verbatim: note)
           .font(Typography.facts)
           .foregroundStyle(Palette.ink3)

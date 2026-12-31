@@ -1,5 +1,41 @@
 import Foundation
 
+/// Shared by the windows of one account. An answer stays busy through authentication and the
+/// host's reply, including any fallback to an older host. Failure leaves the request retryable.
+@MainActor public final class InFlightAnswers {
+  public enum Target: Hashable, Sendable {
+    case request(String)
+    case entry(String)
+  }
+
+  private struct Key: Hashable {
+    let host: String
+    let session: String
+    let target: Target
+  }
+
+  private var active: Set<Key> = []
+
+  public init() {}
+
+  public typealias Finish = @MainActor () -> Void
+
+  /// Reserve synchronously before taking a draft or showing notification feedback.
+  public func begin(host: String, session: String, target: Target) -> Finish? {
+    let key = Key(host: host, session: session, target: target)
+    guard active.insert(key).inserted else { return nil }
+    return { self.active.remove(key) }
+  }
+
+  public func submit(
+    host: String, session: String, target: Target, _ send: @MainActor () async throws -> Void
+  ) async rethrows {
+    guard let finish = begin(host: host, session: session, target: target) else { return }
+    defer { finish() }
+    try await send()
+  }
+}
+
 /// Holds a request's answers back for a moment when they have only just come up: a tap or a key meant
 /// for what stood there, or the second tap on what opened them, must not answer.
 ///

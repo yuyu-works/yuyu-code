@@ -34,6 +34,11 @@ import { BlockFiles } from './command-block'
 import { commandTitle, typedTitle } from './command-title'
 import { TerminalDsrResponder } from './dsr'
 import { DeviceFlow, FlowControl } from './flow'
+import {
+  awaitPendingPtyTeardowns,
+  PtyListenerTracker,
+  type PendingPtyTeardown,
+} from './idle-reclaim'
 import * as lineInput from './line-input'
 import { OutputScanner } from './output-scanner'
 import { looksLikePasswordPrompt, readsPassword, type TtyModes } from './password'
@@ -168,13 +173,15 @@ export interface TerminalManagerOptions {
   maxSessionAgentTerminals?: number
   /** 全局允许 Agent 打开的终端上限，测试可覆写。 */
   maxTotalAgentTerminals?: number
+  /** Called whenever the count of open terminals changes, for host idle tracking. */
+  onCountChange?: (count: number) => void
   now?: () => number
 }
 
 const TITLE_CHECK_MS = 100
 const READY_QUIET_MS = 150
-const WINDOWS_BUSY_INITIAL_DELAY_MS = 200
-const WINDOWS_BUSY_POLL_MS = 500
+const WINDOWS_BUSY_INITIAL_DELAY_MS = 400
+const WINDOWS_BUSY_POLL_MS = 1500
 const WINDOWS_BUSY_START_TIMEOUT_MS = 10_000
 // Reading the process table in the background may take longer than a quit can wait for it.
 const WINDOWS_COMMAND_LIST_TIMEOUT_MS = 10_000
@@ -289,13 +296,6 @@ interface PendingCreate {
   terminal: Terminal | null
 }
 
-interface PendingPtyTeardown {
-  /** Resolves once `killWindowsTree` settles and `pty.kill()` has run (never rejects). */
-  done: Promise<void>
-  /** Forces `pty.kill()` immediately (idempotent) when shutdown timeout budget expires. */
-  forceKillPty(): void
-}
-
 /** Owns every pty: spawning, output batching, flow control, replay, titles and exit. */
 export class TerminalManager {
   private readonly terminals = new Map<string, Terminal>()
@@ -305,6 +305,7 @@ export class TerminalManager {
   private readonly opening = new Set<Terminal>()
   private readonly pendingTeardowns = new Set<PendingPtyTeardown>()
   private readonly blockFiles = new BlockFiles()
+  private readonly ptyListeners = new PtyListenerTracker<Terminal>()
   private shellPath: string | null = null
   /** 按当前 shellPath 缓存已解析的 Shell 规格，避免重复扫 PATH 与 Windows 别名探测。 */
   private resolvedShell: Promise<ShellSpec> | null = null
@@ -562,6 +563,7 @@ export class TerminalManager {
       }
       this.opening.delete(terminal)
       this.terminals.set(terminal.info.id, terminal)
+      this.options.onCountChange?.(this.terminals.size)
       this.watchOrphan(terminal)
       this.options.sink.info(this.view(terminal))
       return this.view(terminal)
@@ -1539,6 +1541,7 @@ export class TerminalManager {
     this.stopPty(terminal)
     terminal.sensitive.reset()
     this.terminals.delete(id)
+    this.options.onCountChange?.(this.terminals.size)
     this.controls.forget(id)
     this.options.sink.removed(id)
   }
@@ -1713,6 +1716,7 @@ export class TerminalManager {
       this.stopPty(terminal)
     }
     this.terminals.clear()
+    this.options.onCountChange?.(0)
     this.disposePromise = Promise.all([
       this.awaitPendingTeardowns(),
       this.blockFiles.removeAll(),
@@ -1820,12 +1824,14 @@ export class TerminalManager {
     if (terminal.pty) this.stopPty(terminal)
     const generation = ++terminal.generation
     terminal.pty = pty
-    pty.onData((data) => {
-      if (terminal.generation === generation) this.receive(terminal, data)
-    })
-    pty.onExit(({ exitCode, signal }) => {
-      if (terminal.generation === generation) this.exited(terminal, exitCode, signal)
-    })
+    this.ptyListeners.attach(terminal, [
+      pty.onData((data) => {
+        if (terminal.generation === generation) this.receive(terminal, data)
+      }),
+      pty.onExit(({ exitCode, signal }) => {
+        if (terminal.generation === generation) this.exited(terminal, exitCode, signal)
+      }),
+    ])
     if (terminal.command) {
       terminal.shellStartedAt = this.now()
       terminal.heldLine = null
@@ -2212,6 +2218,7 @@ export class TerminalManager {
     void this.blockFiles.remove(terminal.info.id)
     this.stopWindowsBusyWatch(terminal)
     this.clearTimers(terminal)
+    this.ptyListeners.dispose(terminal)
     terminal.pty = null
     // A shell reports death by signal N as 128 + N.
     terminal.info.exitCode = signal ? 128 + signal : exitCode
@@ -2405,6 +2412,7 @@ export class TerminalManager {
 
   private stopPty(terminal: Terminal): void {
     terminal.generation++
+    this.ptyListeners.dispose(terminal)
     void this.blockFiles.remove(terminal.info.id)
     this.clearTimers(terminal)
     terminal.pending = ''
@@ -2452,39 +2460,11 @@ export class TerminalManager {
   }
 
   private async awaitPendingTeardowns(): Promise<void> {
-    if (this.pendingTeardowns.size === 0) return
-    const timeoutMs = Math.max(
-      0,
+    await awaitPendingPtyTeardowns(
+      this.pendingTeardowns,
       this.options.windowsDisposeTimeoutMs ?? WINDOWS_DISPOSE_TIMEOUT_MS,
+      this.options.warn,
     )
-    let timedOut = false
-    let timer: NodeJS.Timeout | null = null
-    const timeoutPromise = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
-        timedOut = true
-        resolve()
-      }, timeoutMs)
-      timer.unref?.()
-    })
-    try {
-      while (!timedOut && this.pendingTeardowns.size > 0) {
-        const snapshot = [...this.pendingTeardowns]
-        const allDone = Promise.all(snapshot.map((entry) => entry.done)).then(() => undefined)
-        await Promise.race([allDone, timeoutPromise])
-      }
-    } finally {
-      if (timer) clearTimeout(timer)
-    }
-    if (timedOut && this.pendingTeardowns.size > 0) {
-      const remaining = [...this.pendingTeardowns]
-      this.pendingTeardowns.clear()
-      this.options.warn?.(
-        `Timed out waiting ${timeoutMs} ms for ${remaining.length} Windows process tree teardown(s); forcing pty.kill()`,
-      )
-      for (const entry of remaining) {
-        entry.forceKillPty()
-      }
-    }
   }
 }
 

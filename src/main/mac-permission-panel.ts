@@ -46,6 +46,7 @@ interface Request {
 let panel: PermissionPanel | undefined
 let fallback: Request | undefined
 let canControl = () => false
+let panelDesktop: () => RemoteDesktopHostService | null = () => null
 let reduceMotion = () => false
 let refreshScreen: () => Promise<void>
 
@@ -53,6 +54,7 @@ export function permissionHandlers(
   settings: SettingsStore,
   desktop: () => RemoteDesktopHostService | null,
 ) {
+  panelDesktop = desktop
   canControl = () => {
     const file = settings.get()
     if (!file.remote.enabled || !file.remoteDesktop.enabled) return false
@@ -184,6 +186,7 @@ class PermissionPanel {
   private loaded = false
   private height = 0
   private request?: Request
+  private desktop: RemoteDesktopHostService | null = null
   private flow?: PermissionFlow
   private target: BrowserWindow | null = null
   private sampledAt = 0
@@ -293,6 +296,12 @@ class PermissionPanel {
       if (this.flow.state?.stage === 'guide' && !this.opening && current)
         await openPane(current, this.flow.state.permission, true, () => this.request === current)
       return
+    }
+    const desktop = request.remote ? panelDesktop() : null
+    if (desktop !== this.desktop) {
+      this.desktop?.setPermissionPanelOpen(false)
+      this.desktop = desktop
+      desktop?.setPermissionPanelOpen(true)
     }
     this.target = currentWindow()
     this.request = request
@@ -470,6 +479,8 @@ class PermissionPanel {
     if (this.closed) return
     this.closed = true
     if (panel === this) panel = undefined
+    this.desktop?.setPermissionPanelOpen(false)
+    this.desktop = null
     this.request = undefined
     this.flow?.close()
     this.flow = undefined

@@ -868,17 +868,26 @@ export struct DeviceViewerPage {
       if (!this.embedded) {
         Row({ space: 10 }) {
           Row() { BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onClose() }); }
-            .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
-            .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
+            .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
+            .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '返回' : 'Back')
+            .onClick((): void => this.onClose());
           Column({ space: 1 }) {
             Text(this.device.name).fontSize(15.5).fontWeight(600).fontColor(this.palette.ink)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
             Text(`${this.device.platform.toUpperCase()} · ${this.device.kind}${this.device.osVersion ? ' · ' + this.device.osVersion : ''}`)
               .fontSize(11.5).fontColor(this.palette.ink3);
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-          Row() { Text('•••').fontSize(14).fontWeight(600).fontColor(this.palette.ink); }
-            .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
-            .justifyContent(FlexAlign.Center).enabled(this.sameServer()).bindMenu(this.MoreMenu);
+          Row() { Text('•••').fontSize(14).fontWeight(600).fontColor(this.palette.ink).accessibilityLevel('no'); }
+            .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
+            .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '更多' : 'More')
+            .enabled(this.sameServer()).bindMenu(this.MoreMenu);
         }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 10 }).backgroundColor(this.palette.app);
       } else {
         Row({ space: 8 }) {

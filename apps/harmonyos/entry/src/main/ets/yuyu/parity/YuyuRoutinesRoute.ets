@@ -17,6 +17,7 @@ import { openRoutineRequest, performRoutineAction, routineAt, routineChanged, ro
 import { canCopyRoutine } from './YuyuRoutinesModel';
 import type { RoutineAction } from './YuyuRoutinesModel';
 import { RoutineReading, YuyuRoutinesPage } from './YuyuRoutinesPage';
+import { minTouchRegion } from '../../theme/TouchRegion';
 
 type HistoryRead = 'requested' | 'failed';
 
@@ -349,7 +350,7 @@ export struct YuyuRoutinesRoute {
           Button({ type: ButtonType.Normal }) {
             Text(routineCopy(this.language).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle).enabled(!this.deleting)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle).enabled(!this.deleting)
           .onClick((): void => {
             if (!this.deleting && this.pendingDelete?.token === target.token) this.pendingDelete = null;
           });
@@ -357,7 +358,7 @@ export struct YuyuRoutinesRoute {
             Text(this.deleting ? routineCopy(this.language).deleting : routineCopy(this.language).delete)
               .fontSize(14).fontWeight(600).fontColor('#FFFFFF');
           }
-          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.danger).enabled(!this.deleting)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.danger).enabled(!this.deleting)
           .onClick((): void => { void this.act('delete', target.hostId, target.id, false, target); });
         }
         .width('100%').margin({ top: 4 });

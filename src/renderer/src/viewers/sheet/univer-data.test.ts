@@ -31,6 +31,36 @@ function rich(dataStream: string, more: Partial<ICellData> = {}): ICellData {
   return { v: null, p: { id: 'd', documentStyle: {}, body: { dataStream } }, ...more } as ICellData
 }
 
+it('refuses a cell over the workbook limit instead of dropping the last saved value', () => {
+  const width = SHEET_LIMITS.cells / SHEET_LIMITS.rows
+  const row = Object.fromEntries(Array.from({ length: width }, (_, i) => [i, { v: 1 }]))
+  const cellData = Object.fromEntries(Array.from({ length: SHEET_LIMITS.rows }, (_, i) => [i, row]))
+  cellData[0] = { ...row, [width]: { v: 2 } }
+  const data = {
+    id: 'workbook',
+    sheetOrder: ['s'],
+    sheets: { s: { id: 's', name: 'Data', cellData } },
+  } as unknown as IWorkbookData
+  const book = workbookOf(data, {}, FACE, new Map())
+  expect(book.sheets[0]?.cells.T10000).toBe(1)
+  expect(parseWorkbook(workbookText(book))).toHaveProperty('problems')
+})
+
+it('keeps a large named format and the last value when saving an older workbook', () => {
+  const sheet = {
+    name: 'Data',
+    cells: { IV10000: 7 },
+    formats: [{ range: 'A1:IV10000', style: 'b' }],
+  }
+  const book: Workbook = { sheets: [sheet], styles: { b: { bold: true } } }
+  const data = univerData(book, FACE) as IWorkbookData
+  const kept = new Map([[sheetId(0), keptOfSheet(sheet, book)]])
+  const saved = workbookOf(data, book, FACE, kept)
+  expect(values(saved)).toEqual([7])
+  expect(compareWorkbooks(book, saved)).toEqual([])
+  expect(saved.sheets[0]?.formats).toEqual([{ range: 'A1:IV10000', style: { bold: true } }])
+})
+
 describe('a cell the grid keeps as rich text', () => {
   it('is saved with all of its lines', () => {
     expect(values(saved(rich('ONE\rTWO\r\n')))).toEqual(['ONE\nTWO'])
@@ -139,6 +169,73 @@ describe('what the grid does not show', () => {
     })
     expect(again.sheets[0]!.hiddenRows).toEqual(['5:8', '400', '900:1048576'])
     expect(again.sheets[0]!.cells).toMatchObject({ A1: 1.2, A2: { v: 1.5, text: '1.50' } })
+  })
+
+  it('keeps native Excel error flags until the cell is edited', () => {
+    const withErrors: Workbook = {
+      sheets: [
+        {
+          name: 'Data',
+          cells: {
+            A1: { v: '#N/A', error: true },
+            A2: '#N/A',
+            B1: { f: '=1/0', v: '#DIV/0!', error: true },
+          },
+        },
+      ],
+    }
+    const data = univerData(withErrors, FACE) as IWorkbookData
+    const keptMap = new Map(withErrors.sheets.map((sheet, i) => [sheetId(i), keptOfSheet(sheet)]))
+    const untouched = workbookOf(data, withErrors, FACE, keptMap)
+    expect(untouched.sheets[0]!.cells).toEqual(withErrors.sheets[0]!.cells)
+    expect(compareWorkbooks(withErrors, untouched)).toEqual([])
+
+    // Editing A1 to plain text drops the error marker while leaving B1 intact.
+    data.sheets['sheet-0']!.cellData![0]![0]!.v = 'fixed'
+    const edited = workbookOf(data, withErrors, FACE, keptMap)
+    expect(edited.sheets[0]!.cells).toEqual({
+      A1: 'fixed',
+      A2: '#N/A',
+      B1: { f: '=1/0', v: '#DIV/0!', error: true },
+    })
+  })
+
+  it('keeps 255-char filter values intact and omits over-limit filter columns instead of truncating (#13405)', () => {
+    expect(SHEET_LIMITS.filterValue).toBe(255)
+    const long255 = 'a'.repeat(255)
+    const withLongFilter: Workbook = {
+      sheets: [
+        {
+          name: 'Data',
+          cells: { A1: 'Code', A2: long255, A3: '12' },
+          filter: { range: 'A1:A3', columns: { A: { values: ['12', long255] } } },
+        },
+      ],
+    }
+    const data = univerData(withLongFilter, FACE) as IWorkbookData
+    const keptMap = new Map(
+      withLongFilter.sheets.map((sheet, i) => [sheetId(i), keptOfSheet(sheet)]),
+    )
+    const roundTripped = workbookOf(data, withLongFilter, FACE, keptMap)
+    expect(roundTripped.sheets[0]!.filter).toEqual(withLongFilter.sheets[0]!.filter)
+    expect(parseWorkbook(workbookText(roundTripped))).toHaveProperty('book')
+
+    // Over-limit filter values in grid resources omit that column criterion rather than truncating.
+    const tooLong = 'b'.repeat(SHEET_LIMITS.filterValue + 1)
+    const overLimitData = structuredClone(data)
+    overLimitData.resources = [
+      {
+        name: 'SHEET_FILTER_PLUGIN',
+        data: JSON.stringify({
+          'sheet-0': {
+            ref: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 },
+            filterColumns: [{ colId: 0, filters: { filters: ['12', tooLong] } }],
+          },
+        }),
+      },
+    ]
+    const readOverLimit = workbookOf(overLimitData, withLongFilter, FACE, keptMap)
+    expect(readOverLimit.sheets[0]!.filter).toEqual({ range: 'A1:A3' })
   })
 
   it.each([255, 256])('saves a whole filter column or omits it (%i characters)', (length) => {

@@ -90,6 +90,7 @@ class FleetUpdateController internal constructor(
                 currentVersion = hostUi.effectiveVersion,
                 isConnected = isConnected,
                 supportsUpdates = hostUi.hostDetails?.updates,
+                supportsDownloadOnly = hostUi.supportsRemoteDownloadOnly,
                 tracker = hostUi.updateTracker,
                 runningSessions = hostUi.openTurnCount,
                 localError = controllerState.localErrors[host.id],
@@ -102,6 +103,7 @@ class FleetUpdateController internal constructor(
         return FleetUpdateCoordinator.summarize(
             inputs = inputs,
             checkingAll = controllerState.checkingAll,
+            strategy = controllerState.strategy,
             nowMs = nowMs,
         )
     }
@@ -240,14 +242,28 @@ class FleetUpdateController internal constructor(
 
         val currentStatus = host.state.value.updateStatus
         val readyState = currentStatus?.state as? HostUpdateStatus.State.Ready
+        val downloadOnlyBatch = joinBatch && _state.value.strategy == FleetUpdateStrategy.DownloadOnly
         val result = if (readyState != null) {
-            if (_state.value.strategy == FleetUpdateStrategy.DownloadOnly && joinBatch) {
+            if (downloadOnlyBatch) {
                 return
             }
             if (joinBatch) {
                 autoRestartedVersions[host.id] = readyState.version
             }
             host.restartToUpdate()
+        } else if (downloadOnlyBatch) {
+            val phase = currentStatus?.effectivePhase
+            if (currentStatus?.state is HostUpdateStatus.State.Downloading ||
+                phase == HostUpdateStatus.Phase.Downloading ||
+                phase == HostUpdateStatus.Phase.Moving ||
+                phase == HostUpdateStatus.Phase.Accepted
+            ) {
+                return
+            }
+            if (!host.state.value.supportsRemoteDownloadOnly || currentStatus?.readOnly == true) {
+                return
+            }
+            host.downloadUpdateOnly()
         } else {
             host.downloadUpdate()
         }
@@ -380,7 +396,7 @@ class FleetUpdateController internal constructor(
     fun retryFailed(hosts: List<HostModel> = hostsProvider()) {
         bind(hosts)
         val snap = summary(hosts)
-        val failedIds = snap.primaryHosts.filter { it.phase == FleetHostPhase.Failed }.map { it.id }.toSet()
+        val failedIds = snap.primaryHosts.filter { it.phase == FleetHostPhase.Failed && it.canTrigger }.map { it.id }.toSet()
         val targets = hosts.filter { it.id in failedIds }
         if (targets.isEmpty()) return
 
@@ -586,6 +602,7 @@ class FleetUpdateController internal constructor(
 
         if (hostUi.linkVisual != HostLinkVisual.Online) return true
         if (hostUi.hostDetails?.updates == false) return true
+        if (cur.strategy == FleetUpdateStrategy.DownloadOnly && !hostUi.supportsRemoteDownloadOnly) return true
         if (status == null) return true
 
         if (status.state is HostUpdateStatus.State.Error) return true

@@ -307,7 +307,8 @@ export class RemoteWorkReconciler {
     ) {
       return { kind: 'skipped' }
     }
-    if (this.isWithinMissingGrace(request)) return { kind: 'grace' }
+    // A paused session already registered. Read new turns now, but still guard a missing reply.
+    if (request.status !== 'paused' && this.isWithinMissingGrace(request)) return { kind: 'grace' }
     const now = this.host.now()
     if (!options.force) {
       const prev = this.lastProbedAt.get(request.id)

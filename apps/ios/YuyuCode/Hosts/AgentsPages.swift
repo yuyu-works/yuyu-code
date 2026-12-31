@@ -166,7 +166,9 @@ struct AgentsPage: View {
         Button("Move down", image: .arrowDown) { _ = move(group.id, to: groups[index + 1].id, in: groups) }
       }
       if host.canManageAccounts && host.canUseForSessions(group.current) && !host.isDefaultAgent(group.current) {
-        Button(String(localized: "Set as default for new sessions", table: "Yuyu")) { setDefault(group.current) }
+        Button(String(localized: "Set as default for new sessions", table: "Yuyu")) {
+          host.saveDefaultAgent(.use(group.current.id), confirmed: [group.current]) { failure = $0 }
+        }
       }
     }
   }
@@ -188,21 +190,11 @@ struct AgentsPage: View {
     Section {
       SetMenu(
         Text("Default agent"),
-        value: host.sessionDefault.map { Text(verbatim: host.agentName($0)) } ?? Text("Ask each time")
+        value: host.defaultAgentLabel
       ) {
-        let chosen = host.sessionDefault
-        return host.setUpAgents.filter { host.canUseForSessions($0) }.map { agent in
-          PopItem.row(agent.name, art: AgentMark(agent.id, size: 19), on: chosen == agent.id) {
-            setDefault(agent)
-          }
-        } + [
-          .line,
-          .row(String(localized: "Ask each time"), icon: .help, on: chosen == nil) {
-            setDefault(nil)
-          },
-        ]
+        host.defaultAgentMenuItems(includeIcons: true, useRegistrationLabels: false) { failure = $0 }
       }
-      .disabled(!host.canManageAccounts || !settings.general.supportsDefaultAgent)
+      .disabled(!host.canManageAccounts || !host.supportsDefaultAgentSetting)
       if let model = settings.general.lightModel {
         SetMenu(
           Text("Model for lightweight tasks"), note: Text("Titles, summaries, commit messages"),
@@ -258,22 +250,24 @@ struct AgentsPage: View {
 
   @ViewBuilder private func planRunsOut(_ general: HostSettings.General) -> some View {
     if let on = general.continueAfterLimit {
+      let ownAgents = admin.settings?.agentsWithOwnQuotaPolicy(in: host.setUpAgents, id: { $0.id }) ?? []
       Section {
         SetSwitch(
           Text("Carry on once the plan resets"), note: Text("A session that stopped goes on by itself"),
           on: Binding(get: { on }, set: { change(HostSettingsPatch().continueAfterLimit($0)) }))
+          .disabled(!host.state.isConnected)
+        ForEach(ownAgents, id: \.id) { agent in
+          AgentQuotaPolicyRow(host: host, agent: agent)
+        }
       } header: {
         Text("When a plan runs out")
+      } footer: {
+        if !ownAgents.isEmpty {
+          FormFootnoteMark {
+            Text("Agents listed here have their own setting and don’t follow the switch.")
+          }
+        }
       }
-      .disabled(!host.state.isConnected)
-    }
-  }
-
-  private func setDefault(_ agent: AgentStatus?) {
-    Task {
-      do {
-        try await host.changeAccount(.use(agent?.id), confirmed: agent.map { [$0] } ?? [])
-      } catch { failure = error.localizedDescription }
     }
   }
 
@@ -320,6 +314,88 @@ extension HostModel {
 
   /// New sessions start with this agent.
   func isDefaultAgent(_ agent: AgentStatus) -> Bool { sessionDefault == agent.id }
+
+  /// What the computer's Default agent setting currently holds, read from live `hostSettings`.
+  var defaultAgentSetting: DefaultAgentSetting {
+    hostSettings?.general.defaultAgentSetting ?? .ask
+  }
+
+  /// Display text for the Default agent row: agent name (even if disabled), its id when unlisted,
+  /// "Last used", or "Ask each time".
+  var defaultAgentLabel: Text {
+    switch defaultAgentSetting {
+    case .agent(let id):
+      if let name = agents.first(where: { $0.id == id })?.name, !name.isEmpty {
+        return Text(verbatim: name)
+      }
+      return Text(verbatim: id)
+    case .lastUsed:
+      return Text("Last used")
+    case .ask:
+      return Text("Ask each time")
+    }
+  }
+
+  /// Whether this computer reports `defaultAgent` in its live settings.
+  var supportsDefaultAgentSetting: Bool {
+    hostSettings?.general.supportsDefaultAgent == true
+  }
+
+  /// Menu items for picking the computer's Default agent, shared by Agents and New sessions pages.
+  func defaultAgentMenuItems(
+    includeIcons: Bool,
+    useRegistrationLabels: Bool,
+    onFailure: @escaping @MainActor (String) -> Void
+  ) -> [PopItem] {
+    let chosen = defaultAgentSetting
+    let supportsLastUsed = hostSettings?.general.supportsLastUsedDefaultAgent == true
+    let unsetItems: [PopItem] =
+      (supportsLastUsed
+        ? [
+          PopItem.row(
+            String(localized: "Last used"), icon: includeIcons ? ImageResource.history : nil,
+            on: chosen == .lastUsed
+          ) {
+            self.saveDefaultAgent(.useLast, onFailure: onFailure)
+          }
+        ]
+        : [])
+      + [
+        PopItem.row(
+          String(localized: "Ask each time"), icon: includeIcons ? ImageResource.help : nil,
+          on: chosen == .ask
+        ) {
+          self.saveDefaultAgent(.use(nil), onFailure: onFailure)
+        }
+      ]
+    let agentItems: [PopItem] = setUpAgents.filter { canUseForSessions($0) }.map { agent in
+      PopItem.row(
+        useRegistrationLabels ? agent.registrationLabel : agent.name,
+        art: AgentMark(agent.id, size: 19),
+        on: chosen == .agent(agent.id)
+      ) {
+        self.saveDefaultAgent(.use(agent.id), confirmed: [agent], onFailure: onFailure)
+      }
+    }
+    if includeIcons {
+      return (agentItems.isEmpty ? [] : agentItems + [.line]) + unsetItems
+    }
+    return unsetItems + agentItems
+  }
+
+  func saveDefaultAgent(
+    _ change: AccountChange,
+    confirmed: [AgentStatus] = [],
+    onFailure: @escaping @MainActor (String) -> Void
+  ) {
+    Task {
+      do {
+        try await changeAccount(change, confirmed: confirmed)
+      } catch {
+        onFailure(error.localizedDescription)
+      }
+    }
+  }
 }
 
 extension [String] {
@@ -335,7 +411,7 @@ struct AgentQuota: View {
 
   var body: some View {
     let now = Date.now.timeIntervalSince1970 * 1000
-    if let window = host.planLimits(of: agent).tightest(now: now) {
+    if let window = host.planLimits(of: agent).leadTightest(now: now) {
       SetMeter(
         fraction: window.shownShare(in: mode), share: window.formattedPercent(in: mode),
         tone: Palette.limit(window.level)
@@ -379,7 +455,10 @@ private struct StartedSessionsSection: View {
             ]
           }
         }
-        if let idle { release(idle) }
+        if let idle {
+          release(idle)
+          idleCompaction(idle)
+        }
       } header: {
         Text("Sessions agents start")
       } footer: {
@@ -424,6 +503,42 @@ private struct StartedSessionsSection: View {
           PopItem.row(count?.formatted() ?? String(localized: "No limit"), on: idle.limit == count) {
             set(idle) { $0.limit = count }
           }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func idleCompaction(_ idle: HostSettings.IdleSessions) -> some View {
+    if let compact = idle.compact {
+      SetSwitch(
+        Text("Compact context while idle"),
+        note: Text(
+          "Supported on Claude Code (1-hour caches by default; 5-minute caches are skipped unless enabled below). Antigravity\u{2019}s threshold compaction is set on its own agent page and unaffected."
+        ),
+        on: Binding(get: { compact }, set: { apply(HostSettingsPatch().idleCompact($0)) }))
+      if compact {
+        if let minPercent = idle.compactMinPercent {
+          SetMenu(Text("Minimum context usage"), value: Text(verbatim: "\(minPercent)%")) {
+            HostSettings.IdleSessions.compactMinPercents.map { percent in
+              PopItem.row("\(percent)%", on: minPercent == percent) {
+                apply(HostSettingsPatch().idleCompactMinPercent(percent))
+              }
+            }
+          }
+        }
+        if let leadMinutes = idle.compactLeadMinutes {
+          SetMenu(Text("Compact before cache expires"), value: Text(verbatim: Self.minutes(leadMinutes))) {
+            HostSettings.IdleSessions.compactLeadMinutesOptions.map { minutes in
+              PopItem.row(Self.minutes(minutes), on: leadMinutes == minutes) {
+                apply(HostSettingsPatch().idleCompactLeadMinutes(minutes))
+              }
+            }
+          }
+        }
+        if let shortCache = idle.compactShortCache {
+          SetSwitch(
+            Text("Include 5-minute short caches"),
+            on: Binding(get: { shortCache }, set: { apply(HostSettingsPatch().idleCompactShortCache($0)) }))
         }
       }
     }
@@ -617,7 +732,7 @@ struct HostCommandsPage: View {
   }
 }
 
-/// Which Claude Code and Codex agents Auto may pick for a workflow step, and the defaults.
+/// Which agents Auto may pick for a workflow step, and the defaults.
 private struct AutoPickPage: View {
   let host: HostModel
   @Binding var settings: WorkflowSettings?
@@ -630,7 +745,7 @@ private struct AutoPickPage: View {
         Section {
           if settings.agents.isEmpty {
             SetRow(
-              Text("No Claude Code or Codex agent"), note: Text("Steps run on those two. Add one to let Auto pick it."),
+              Text("No enabled agent available"), note: Text("Turn on or add an agent to let Auto pick it."),
               lead: .icon(.robot), noteLines: nil
             ) {}
           }

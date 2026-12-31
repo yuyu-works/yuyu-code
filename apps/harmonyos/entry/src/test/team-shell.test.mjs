@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
+import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { formatCount } from '../main/ets/state/CountWords.ts';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
@@ -41,7 +42,7 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
   pages.store = new Proxy(store, { get: (known, name) => name in known ? known[name] : () => {} });
   const choose = (id, teamId) => { void app.desk.choose(id, teamId); return 'opened'; };
   Object.assign(pages.parts, {
-    IOS_PARITY_UI: false, routineCardsEnabled, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
+    ShellNav, IOS_PARITY_UI: false, accountScopeKey: () => name, routineCardsEnabled, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
     backToMyComputers: () => { choose(OFFICIAL.id, ''); return true; },
     AppStorage: { get() {}, setOrCreate() {} }, HdsTabsController: class { changeIndex() {} applyMiniBarStyle() {} },
     notificationController: {}, updateSessionCard() {}, systemColorMode: new SystemColorMode(),
@@ -61,7 +62,7 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
   pages.load('components/AdaptiveShellLayout.ets', 'AdaptiveShellLayout', 'dispatchHardwareKeyShortcut');
   pages.load('pages/TeamMainView.ets');
   pages.load('pages/Index.ets', 'Index');
-  const getUIContext = () => ({ setKeyboardAvoidMode() {}, getFont: () => ({ registerFont() {} }) });
+  const getUIContext = () => ({ getHostContext: () => ({}), setKeyboardAvoidMode() {}, getFont: () => ({ registerFont() {} }) });
   const page = pages.open('Index', { ...screen, getUIContext });
   pages.pass(100);
   const says = () => look(pages, page).replace(/\s+/g, ' ');
@@ -115,7 +116,7 @@ test('the bar and the home of a team lead to what is about the app, and back is 
     for (let level = 0; level < levels; level++) assert.equal(page.onBackPress(), true, name);
     assert.equal(count('TeamHomePage'), 1, name);
   };
-  await opens('OverviewPage', () => press(page, 'overview'));
+  await opens('YuyuShellPage', () => press(page, 'overview'));
   // The user's picture has no words.
   await opens('SettingsPage', () => controls(page).find(({ label }) => label === '').press());
   assert.ok(isInTeam());
@@ -147,13 +148,13 @@ test('a page goes once this phone may not look into its team any more, and what 
   const { app, page, says, world, chen, count } = await mainPage();
   press(page, '成员与核准');
   page.routeExternalDeepLink({ kind: 'overview' });
-  assert.equal(count('OverviewPage'), 1);
+  assert.equal(count('YuyuShellPage'), 1);
   await app.desk.refresh();
   says();
   assert.deepEqual(page.navStack.map(({ kind }) => kind), ['team_page', 'overview']);
   await world.remove(chen);
   await app.desk.refresh();
-  assert.equal(count('OverviewPage'), 1);
+  assert.equal(count('YuyuShellPage'), 1);
   assert.equal(page.onBackPress(), true);
   has(says(), '你已被移出「支付组」');
 });
@@ -191,7 +192,7 @@ test('the inbox counts the devices that wait with everything else, wherever its 
   for (const [screen, name] of [[PHONE, 'HdsTabs'], [between, 'HomeSessionsTab'], [TABLET, 'HomeSessionsTab']]) {
     let overview;
     const { app, world, chen, page, says, count, pick, store, teamId } = await mainPage({
-      screen, before: ({ pages }) => { pages.parts.OverviewPage = (props) => { overview = props; }; },
+      screen, before: ({ pages }) => { pages.parts.YuyuShellPage = (props) => { overview = props; }; },
     });
     const inbox = () => /(?<=overview)(?: \d+)?/.exec(says())[0];
     assert.equal(inbox(), '');
@@ -206,13 +207,13 @@ test('the inbox counts the devices that wait with everything else, wherever its 
     // The approval opens over the inbox and leaves the underlying computer view in place.
     press(page, 'overview');
     says();
-    overview.onOpenWaiting(teamId, requestId);
+    overview.nav.openWaitingDevice(teamId, requestId);
     assert.equal(page.teamStep?.id, `device ${requestId}`);
     assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
     assert.equal(page.onBackPress(), true);
     assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
     // A device that somebody has seen to is told of among the members, where nothing is to be approved any more.
-    overview.onOpenTeam(teamId);
+    overview.nav.openTeamMembers(teamId);
     assert.equal(page.teamStep, null);
     assert.deepEqual(page.navStack.map(({ kind, teamPage }) => [kind, teamPage]),
       [['overview', undefined], ['team_page', 'members']]);
@@ -557,4 +558,61 @@ test('phone and tablet workbenches open this session’s plugin settings and plu
     assert.equal(page.phoneWorkbenchOpen, false);
     assert.deepEqual([market.hostId, market.initialSpace, market.initialCategory], ['macbook', 'discover', 'plugin']);
   }
+});
+
+test('onboarding waits for sign-in, allows another attempt and resumes only the opened link', async () => {
+  let pending, attempts = 0, previews = 0;
+  const { app, page, pages, store, says, who } = await mainPage({
+    before: async ({ pages, store, app }) => {
+      store.hosts = [];
+      await app.desk.choose(OFFICIAL.id, '');
+      const session = pages.parts.accountSession;
+      session.state = { status: 'signedOut', reading: null };
+      Object.assign(pages.parts, {
+        TEAM_INSTANCES: false, canOpenTeamInvite: () => true, prepareTeamInvite: async () => {},
+        finishTeamInvite() {}, takeTeamInvite() { const link = pending; pending = null; return link; },
+        signInAccount: async () => {
+          if (++attempts === 2) session.state = { status: 'signedIn', reading: { account: { id: who.id } } };
+        },
+      });
+    },
+  });
+  assert.ok(store.showsOnboarding);
+  page.openTeamInvite(null);
+  assert.equal(page.teamStep, null);
+  pending = readTeamInvitation(pages.official.activeInstance.origin + '/team/invite#' + 'A'.repeat(43));
+  app.desk.preview = async () => {
+    previews++;
+    return { teamId: 'team', name: '预览', inviterName: '林晓', projectCode: '', isChecked: true,
+      recovery: { isByCompany: false, fingerprint: '' }, expiresAt: app.now + 60000 };
+  };
+  page.teamInviteArrival = 1;
+  page.consumeTeamInvite();
+  assert.equal(page.teamStep?.id, 'sign-in');
+  has(says(), '登录鱼鱼 Code 账号');
+  for (let i = 0; i < 2; i++) {
+    app.now += 600;
+    page.teamFlows.press('sign-in', '');
+    await calm();
+    if (i === 0) assert.deepEqual([page.teamStep?.id, previews], ['sign-in', 0]);
+  }
+  await until(() => page.teamStep?.id === 'invite-preview');
+  assert.equal(previews, 1);
+  assert.equal(page.teamFlowAccountId, who.id);
+});
+
+test('a list update leaves a partly entered invitation available until the user closes it', async () => {
+  const { app, page, says } = await mainPage();
+  page.openTeamInvite(null);
+  has(says(), '粘贴团队邀请');
+  const part = 'https://example.org/team/invite#part';
+  all(page, 'TextInput').at(-1).onChange[0](part);
+  app.broken = () => ({ status: 426, body: '{"error":"client_upgrade_required"}' });
+  await app.desk.refresh();
+  page.onTeamsChanged();
+  has(says(), '这个团队用到了新版功能，更新鱼鱼 Code 后再打开', '检查更新');
+  assert.equal(page.teamInviteDraft, part);
+  assert.ok(all(page, 'TextInput').some(input => input.maxLength?.[0] === 2048));
+  page.teamFlows.goBack();
+  assert.equal(page.teamInviteDraft, '');
 });

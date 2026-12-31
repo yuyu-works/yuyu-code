@@ -7,6 +7,8 @@ import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { inspectLocalPath } from '../marketplace/inspect'
 import { SkillCopies } from '../marketplace/skill-copies'
 import { pluginSource } from '../validate/marketplace'
+import { packageDigest, sha256Hex, stableJson } from './access'
+import { readPackage, readPackageFolder } from './package'
 import { pluginId } from './plugin-id'
 import { PluginsService, type PluginsDeps } from './service'
 import { emptyPluginsFile, parsePluginsFile } from './store'
@@ -123,7 +125,18 @@ describe('a plugin in a .zip', () => {
     const ofFolder = await plugins.inspect({ kind: 'local', path: folder })
     const archive = await zip('yolo-work-1.0.0.zip', under('yolo-work', pluginFiles('1.0.0')))
     const { plan, plugin } = await add(archive)
-    expect(plan).toEqual({ ...ofFolder, token: plan.token, source: plan.source })
+    // yuyu: Approval has always covered the source. Check both plans against the same
+    // folder bytes and file modes, changing only the source in the inspection digest.
+    const pkg = readPackage(await readPackageFolder(folder), APP)
+    const digestFor = (source: typeof plan.source) =>
+      sha256Hex(stableJson([packageDigest(source, { pkg, revision: null, origin: null }), null]))
+    expect(ofFolder.digest).toBe(digestFor({ kind: 'local', path: folder }))
+    expect(plan).toEqual({
+      ...ofFolder,
+      token: plan.token,
+      source: plan.source,
+      digest: digestFor(plan.source),
+    })
     expect(plan.contents.permissions).toEqual(['network:api.example.com'])
     expect(plan.source).toEqual({ kind: 'local', path: archive, zip: 'yolo-work' })
     expect(plugin).toMatchObject({ development: false, enabled: true, source: plan.source })

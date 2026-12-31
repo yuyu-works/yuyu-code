@@ -1,7 +1,5 @@
-import {
-  groupResolvedByDay, overviewAnswerMatches, permissionAnswerKey, permissionToVerify, resolveBatchPermissionTarget,
-} from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { OpenRequest, OverviewDoneDayGroup } from '../../../../../../yuyu_kit/src/main/ets/index';
+import { overviewAnswerMatches, permissionAnswerKey, permissionToVerify } from '../../../../../../yuyu_kit/src/main/ets/index';
+import type { AgentInboxItem, InboxSenderThread, OpenRequest } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
 import { withSessionChanges } from '../../state/SessionUpdates';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
@@ -38,18 +36,17 @@ export interface NeedReview extends NeedLine {
   kind: 'blocking' | 'bot_delivery' | 'message';
   at: number;
   revision: string;
-  batchEligible: boolean;
   unread: boolean;
   need?: NeedItem;
   messageId?: string;
+  thread?: InboxSenderThread;
+  danger?: boolean;
+  status?: string;
 }
 
-export interface NeedJob extends NeedLine {
-  state: 'running' | 'paused' | 'needs-you' | 'queued';
-}
-
-export interface NeedDone extends NeedLine {
-  kind: 'message' | 'blocking' | 'team';
+export interface NeedReceipt {
+  hostId: string;
+  key: string;
   at: number;
 }
 
@@ -59,8 +56,7 @@ export interface NeedInput {
   readings: NeedRead[];
   teams: TeamOverviewRow[];
   reviews: NeedReview[];
-  jobs: NeedJob[];
-  done: NeedDone[];
+  done: NeedReceipt[];
   pending: Record<string, PendingSessionAskState>;
 }
 
@@ -68,11 +64,6 @@ export interface NeedView {
   teams: TeamOverviewRow[];
   waiting: NeedReview[];
   messages: NeedReview[];
-  running: NeedJob[];
-  paused: NeedJob[];
-  days: OverviewDoneDayGroup<NeedDone>[];
-  handled: NeedDone[];
-  batch: NeedItem[];
   unreadHosts: string[];
   notes: NeedNotice[];
   empty: boolean;
@@ -84,6 +75,22 @@ function scopedKey(hostId: string, key: string): string {
 
 export function needKey(line: NeedLine): string {
   return scopedKey(line.hostId, line.key);
+}
+
+// Only a Bot with no outstanding action can go straight to chat.
+export function inboxRowDetail(thread: InboxSenderThread): AgentInboxItem | undefined {
+  const action = thread.waitingHandOff ?? thread.allItems.find(msg =>
+    msg.status === 'open' && (msg.options?.length ?? 0) > 0 &&
+    (msg.kind === 'default_chosen' || msg.kind === 'failed' || msg.kind === 'report'));
+  if (action) return action;
+  if (thread.sender.kind === 'bot' && !thread.allItems.some(msg => msg.kind === 'hand_off' && msg.status === 'open')) {
+    return undefined;
+  }
+  return thread.latest;
+}
+
+export function inboxReadTarget(thread: InboxSenderThread, item: AgentInboxItem): InboxSenderThread {
+  return withSessionChanges(thread, { latest: item, earlier: [], allItems: [item] });
 }
 
 function requestWithoutGenUiDraft(request: OpenRequest | undefined): OpenRequest | undefined {
@@ -102,7 +109,7 @@ function requestWithoutGenUiDraft(request: OpenRequest | undefined): OpenRequest
 
 // Rebuild the card whenever its send check would reject a replacement.
 export function needCardIdentity(item: NeedItem, activeRequest?: OpenRequest): string {
-  return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.task?.id, item.askedAt,
+  return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.task?.id, item.task?.updatedAt, item.askedAt,
     item.botHomeHostId, item.botId, requestWithoutGenUiDraft(item.request ?? activeRequest)]);
 }
 
@@ -112,13 +119,6 @@ export function batchIdentity(item: NeedItem): string {
   return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.askedAt, item.botId,
     item.botHomeHostId, item.request?.id, req?.entryId, permission?.resolvedOptionId, permission?.options,
     permission ? permissionToVerify(permission, permission.options[0]?.optionId ?? '') : '']);
-}
-
-// A menu item may outlive the requests that were on screen. A changed batch
-// must be reviewed again. In particular a new request may reuse an entry id.
-export function sameBatch(before: string[], current: NeedItem[]): boolean {
-  return before.length > 1 && before.length === current.length &&
-    current.every((item: NeedItem, index: number): boolean => before[index] === batchIdentity(item));
 }
 
 function answered(row: NeedReview, pending: Record<string, PendingSessionAskState>, done: Map<string, number>): boolean {
@@ -133,7 +133,7 @@ function answered(row: NeedReview, pending: Record<string, PendingSessionAskStat
     (id: string): number | undefined => done.get(scopedKey(row.hostId, id)));
 }
 
-export function needView(input: NeedInput, now: number): NeedView {
+export function needView(input: NeedInput): NeedView {
   const notes: NeedNotice[] = [];
   const online = new Set<string>();
   const unavailable = new Map<string, string[]>();
@@ -149,20 +149,12 @@ export function needView(input: NeedInput, now: number): NeedView {
   }
 
   const resolved = new Map<string, number>();
-  const done = input.done.filter((line: NeedDone): boolean =>
-    line.kind !== 'message' || !unavailable.get(line.hostId)?.includes('agentInbox.list'));
-  for (const line of done) {
-    if (line.kind === 'blocking' && line.key.startsWith('blk:')) {
-      const key = scopedKey(line.hostId, line.key.substring(4));
-      resolved.set(key, Math.max(resolved.get(key) ?? 0, line.at));
-    }
+  for (const line of input.done) {
+    const key = scopedKey(line.hostId, line.key);
+    resolved.set(key, Math.max(resolved.get(key) ?? 0, line.at));
   }
-  const handled = done.filter(row => row.kind === 'team');
-  const history = done.filter(row => row.kind !== 'team');
-  const days = groupResolvedByDay<NeedDone>(history, (line: NeedDone): number => line.at, needKey, now);
   const waiting: NeedReview[] = [];
   const messages: NeedReview[] = [];
-  const batch: NeedItem[] = [];
   const unreadHosts: string[] = [];
   for (const row of input.reviews) {
     const missing = unavailable.get(row.hostId) ?? [];
@@ -177,15 +169,30 @@ export function needView(input: NeedInput, now: number): NeedView {
     if (item?.sessionId && missing.includes('sessions.requests')) continue;
     if (answered(row, input.pending, resolved)) continue;
     waiting.push(row);
-    if (!item || !row.batchEligible || !online.has(row.hostId) || item.hostId !== row.hostId) continue;
-    // Use the same target resolver as OverviewPage. Never turn a row without a
-    // session or an actionable permission into a batch candidate.
-    if (resolveBatchPermissionTarget(row.key, item.sessionId, item.request, item.hostOnline,
-      'allow_once', item.kind === 'bot_work') !== undefined) batch.push(item);
   }
-  const running = input.jobs.filter((job: NeedJob): boolean => job.state === 'running');
-  const paused = input.jobs.filter((job: NeedJob): boolean => job.state === 'paused');
   const empty = !input.hostsUnread && notes.length === 0 && input.teams.length === 0 && waiting.length === 0 &&
-    messages.length === 0 && running.length === 0 && paused.length === 0 && days.length === 0 && handled.length === 0;
-  return { teams: input.teams, waiting, messages, running, paused, days, handled, batch, unreadHosts, notes, empty };
+    messages.length === 0;
+  return { teams: input.teams, waiting, messages, unreadHosts, notes, empty };
+}
+
+export interface InboxTarget {
+  hostId: string;
+  key: string;
+}
+
+export interface InboxCandidate extends InboxTarget {
+  aliases: string[];
+}
+
+// Older notifications carry only a request or session ID. Never guess between computers,
+// between two requests on a session, or between a message and a waiting request.
+export function resolveInboxTarget(hostId: string, id: string, candidates: InboxCandidate[]): InboxTarget | null | undefined {
+  if (!id) return undefined;
+  const rows = candidates.filter(row => !hostId || hostId === row.hostId);
+  const exact = rows.filter(row => row.key === id);
+  const matches = exact.length ? exact : rows.filter(row => row.aliases.includes(id));
+  // A missing request can still arrive. An ambiguous link must instead return to the list.
+  if (matches.length === 0) return undefined;
+  if (matches.length > 1) return null;
+  return { hostId: matches[0].hostId, key: matches[0].key };
 }

@@ -148,12 +148,14 @@ function versionKey(agentId: AgentId, version: string | null | undefined): strin
 export class McpBridgeFallback {
   private readonly broken = new Set<string>()
   private readonly sessionTransport = new Map<string, 'http' | 'stdio'>()
+  private readonly disconnectedHttpSessions = new Set<string>()
 
   canUseStdioBridge(
     agentId: AgentId,
     runtime: Pick<AgentRuntime, 'init'> | null | undefined,
   ): boolean {
-    if (!runtime) return false
+    // Profer negotiates resources per connection. Same-version builds can differ.
+    if (!runtime || harnessOf(agentId) === 'profer') return false
     const caps = runtime.init.capabilities
     if (!caps.mcpHttp || !caps.mcpStdio) return false
     return runtime.init.protocolVersion !== undefined || harnessOf(agentId) === 'antigravity'
@@ -200,6 +202,7 @@ export class McpBridgeFallback {
   }
 
   noteHanded(sessionId: string, servers: readonly McpServer[]): void {
+    this.disconnectedHttpSessions.delete(sessionId)
     const kettu = servers.find((server) => server.name === SERVICE_NAME)
     if (!kettu) this.sessionTransport.delete(sessionId)
     else this.sessionTransport.set(sessionId, kettu.type === 'stdio' ? 'stdio' : 'http')
@@ -207,6 +210,13 @@ export class McpBridgeFallback {
 
   forgetSession(sessionId: string): void {
     this.sessionTransport.delete(sessionId)
+    this.disconnectedHttpSessions.delete(sessionId)
+  }
+
+  /** Whether `sessionId` completed a turn over HTTP MCP without connecting and fell back to stdio. */
+  didSessionFallBack(sessionId: string, connected?: boolean | null): boolean {
+    if (connected) this.disconnectedHttpSessions.delete(sessionId)
+    return this.disconnectedHttpSessions.has(sessionId)
   }
 
   /**
@@ -223,11 +233,13 @@ export class McpBridgeFallback {
     log: (level: 'info' | 'warn', message: string) => void
   }): boolean {
     const { sessionId, agentId, runtime, stopReason, hasConnected, hasBridge, log } = params
+    if (hasConnected) this.disconnectedHttpSessions.delete(sessionId)
     if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') return false
     if (hasConnected !== false || !hasBridge || !runtime) return false
     if (this.sessionTransport.get(sessionId) !== 'http') return false
     if (!this.canUseStdioBridge(agentId, runtime)) return false
     if (runtime.connection.kettuMcpDisabled === true) return false
+    this.disconnectedHttpSessions.add(sessionId)
     const key = versionKey(agentId, runtime.init.version)
     if (this.broken.has(key)) return false
     this.broken.add(key)

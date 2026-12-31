@@ -233,7 +233,7 @@
         case "remote.renameDevice", "remote.removeDevice", "remote.measureRelays", "remote.retryRelay",
           "remote.retryDirect", "remote.closePairing", "remote.reset":
           return .null
-        case "updates.status", "updates.check", "updates.download", "updates.install", "updates.restart":
+        case "updates.status", "updates.check", "updates.download", "updates.downloadOnly", "updates.install", "updates.restart":
           if !mac {
             return [
               "current": "0.2.4", "mode": "install", "state": ["kind": "idle", "checkedAt": .double(now - 3_600_000)],

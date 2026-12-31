@@ -111,6 +111,7 @@ import com.anzhiyu.yuyucode.android.app.modelLine
 import com.anzhiyu.yuyucode.android.app.trouble
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.ProviderMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -158,6 +159,8 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.HarnessSearch
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.ModelOrigin
+import com.anzhiyu.yuyucode.kit.model.ModelPickerNoModelsNotice
+import com.anzhiyu.yuyucode.kit.model.resolveModelPickerNoModelsNotice
 import com.anzhiyu.yuyucode.kit.model.ModelRating
 import com.anzhiyu.yuyucode.kit.model.ModelRequestsOverview
 import com.anzhiyu.yuyucode.kit.model.OutputSpeed
@@ -190,7 +193,7 @@ import com.anzhiyu.yuyucode.kit.model.planTier
 import com.anzhiyu.yuyucode.kit.model.rawModelId
 import com.anzhiyu.yuyucode.kit.model.resolveModelOrigins
 import com.anzhiyu.yuyucode.kit.model.switches
-import com.anzhiyu.yuyucode.kit.model.tightest
+import com.anzhiyu.yuyucode.kit.model.leadTightest
 import com.anzhiyu.yuyucode.kit.model.usesModelGroupPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownName
@@ -204,6 +207,16 @@ import kotlin.math.roundToInt
 // ============================================================================
 
 private enum class ModelPickerLevel { Main, More, Agents }
+
+/**
+ * Returns true when tapping an already-checked model row should only dismiss the picker without
+ * invoking the pick callback: only when the model option actually carries a pending switch so
+ * New Session / sub-session / Bot pre-session keep receiving checked-model taps.
+ */
+internal fun shouldDismissPendingModelRepick(
+    chosen: Boolean,
+    modelOption: ConfigOption?,
+): Boolean = chosen && modelOption?.pending != null
 
 private val FloatingMenuCardShape = RoundedCornerShape(20.dp)
 private val FloatingMenuRowShape = RoundedCornerShape(12.dp)
@@ -387,6 +400,7 @@ fun ModelPickerSheet(
     onDismiss: () -> Unit,
     isOnline: Boolean = true,
     loading: Boolean = false,
+    loadError: String? = null,
     footerNote: String? = null,
     activeSwitchSourceAgentId: String? = null,
     switchAgentFooterNote: String? = null,
@@ -759,7 +773,29 @@ fun ModelPickerSheet(
                         val hasMainModels = if (useGroupedMenu) {
                             mainGroupedEntries.isNotEmpty() || moreGroupedTotalCount > 0
                         } else {
-                            shownModels.isNotEmpty()
+                            modelOption != null && shownModels.isNotEmpty()
+                        }
+                        val activeSignedOut = activeAgent?.signIn == "required" &&
+                            boundProviders.isEmpty() &&
+                            !officialDisabled
+                        val hasLoadError = !loadError.isNullOrBlank()
+                        val noModelsNotice = resolveModelPickerNoModelsNotice(
+                            hasModels = hasMainModels,
+                            loading = loading,
+                            isOnline = isOnline,
+                            signedOut = activeSignedOut,
+                            officialDisabled = noModelSources,
+                            loadFailed = hasLoadError,
+                            agentId = agentId,
+                            harnessId = activeAgent?.harnessId,
+                            hostVersion = hostState.effectiveVersion,
+                        )
+                        val noModelsText = when (noModelsNotice) {
+                            ModelPickerNoModelsNotice.UPDATE_HOST ->
+                                YuyuStrings.t("Update Yuyu Code on this computer to pick a model here.")
+                            ModelPickerNoModelsNotice.AGENT_MANAGED ->
+                                YuyuStrings.t("No models to pick here. It uses the one set in the agent itself.")
+                            ModelPickerNoModelsNotice.NONE -> null
                         }
                         val hasControls = hasMainModels ||
                             noModelSources ||
@@ -828,13 +864,19 @@ fun ModelPickerSheet(
                                         )
                                     } else {
                                         Text(
-                                            text = if (!isOnline) {
-                                                YuyuStrings.t("Computer is offline")
-                                            } else {
-                                                YuyuStrings.t("No selectable models are available yet.")
+                                            text = when {
+                                                !isOnline -> YuyuStrings.t("Computer is offline")
+                                                activeSignedOut -> YuyuStrings.t("Sign in to list its models here.")
+                                                hasLoadError -> loadError.orEmpty()
+                                                else -> noModelsText
+                                                    ?: YuyuStrings.t("No models to pick here. It uses the one set in the agent itself.")
                                             },
                                             style = YuyuType.body.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
+                                            color = if (isOnline && !activeSignedOut && hasLoadError) {
+                                                colors.dangerStrong
+                                            } else {
+                                                colors.ink
+                                            },
                                             textAlign = TextAlign.Center,
                                         )
                                         if (!isOnline) {
@@ -846,6 +888,53 @@ fun ModelPickerSheet(
                                             )
                                         }
                                     }
+                                }
+                            } else if (!hasMainModels && !noModelSources) {
+                                if (loading && isOnline) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        DotMatrix(
+                                            size = 14.dp,
+                                            color = colors.ink3,
+                                        )
+                                        Text(
+                                            text = YuyuStrings.t("Loading models…"),
+                                            style = YuyuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                } else if (activeSignedOut && isOnline) {
+                                    Text(
+                                        text = YuyuStrings.t("Sign in to list its models here."),
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                } else if (hasLoadError && isOnline) {
+                                    Text(
+                                        text = loadError.orEmpty(),
+                                        style = YuyuType.facts,
+                                        color = colors.dangerStrong,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                } else if (noModelsText != null) {
+                                    Text(
+                                        text = noModelsText,
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
                                 }
                             }
 
@@ -925,6 +1014,8 @@ fun ModelPickerSheet(
                                                     footHint = YuyuStrings.t("Computer is offline")
                                                 } else if (entry.disabled) {
                                                     footHint = entry.footCaption
+                                                } else if (shouldDismissPendingModelRepick(chosen, modelOption)) {
+                                                    dismissAnimated()
                                                 } else {
                                                     haptics.segmentTick()
                                                     onPickProvider?.invoke(
@@ -1033,6 +1124,8 @@ fun ModelPickerSheet(
                                                 footHint = YuyuStrings.t("Computer is offline")
                                             } else if (modelLocked) {
                                                 footHint = YuyuStrings.t("Changes between turns")
+                                            } else if (shouldDismissPendingModelRepick(chosen, modelOption)) {
+                                                dismissAnimated()
                                             } else {
                                                 haptics.segmentTick()
                                                 onSetOption(modelOption.id, ConfigValue.Text(choice.value))
@@ -1097,7 +1190,15 @@ fun ModelPickerSheet(
                                 effectiveSwitchOptions.isNotEmpty() ||
                                 showCodexSpeedNotice ||
                                 onSwitchAgent != null
-                            if ((hasMainModels || noModelSources) && hasSettingsSection) {
+                            val hasModelArea = hasMainModels ||
+                                noModelSources ||
+                                (hasControls && (
+                                    (loading && isOnline) ||
+                                        (activeSignedOut && isOnline) ||
+                                        (hasLoadError && isOnline) ||
+                                        noModelsText != null
+                                    ))
+                            if (hasModelArea && hasSettingsSection) {
                                 HorizontalDivider(
                                     color = colors.lineSubtle,
                                     thickness = 0.5.dp,
@@ -1453,7 +1554,10 @@ fun ModelPickerSheet(
                                     } else {
                                         filteredSections.forEach { section ->
                                             if (groupedSections.size > 1 || !section.detail.isNullOrBlank()) {
-                                                MoreModelsHeading(section.title, section.detail, section.warn)
+                                                MoreModelsHeading(
+                                                    section.title, section.detail, section.warn,
+                                                    section.entries.firstOrNull()?.provider,
+                                                )
                                             }
                                             section.entries.forEach { entry ->
                                                 val chosen = activeGroupedSelectionId == entry.id
@@ -1476,16 +1580,20 @@ fun ModelPickerSheet(
                                                     chosen = chosen,
                                                     enabled = !entry.disabled,
                                                     onClick = {
-                                                        haptics.segmentTick()
-                                                        onPickProvider?.invoke(
-                                                            ModelPickerProviderSelection(
-                                                                provider = entry.provider,
-                                                                protocol = entry.protocol,
-                                                                modelId = entry.officialChoice?.value ?: entry.rawModelId,
-                                                                modelName = entry.title,
-                                                            ),
-                                                        )
-                                                        dismissAnimated()
+                                                        if (shouldDismissPendingModelRepick(chosen, modelOption)) {
+                                                            dismissAnimated()
+                                                        } else {
+                                                            haptics.segmentTick()
+                                                            onPickProvider?.invoke(
+                                                                ModelPickerProviderSelection(
+                                                                    provider = entry.provider,
+                                                                    protocol = entry.protocol,
+                                                                    modelId = entry.officialChoice?.value ?: entry.rawModelId,
+                                                                    modelName = entry.title,
+                                                                ),
+                                                            )
+                                                            dismissAnimated()
+                                                        }
                                                     },
                                                 )
                                             }
@@ -1560,7 +1668,9 @@ fun ModelPickerSheet(
                                                     chosen = currentModelValue == choice.value,
                                                     enabled = !moreLocked,
                                                     onClick = {
-                                                        if (modelOption != null) {
+                                                        if (shouldDismissPendingModelRepick(currentModelValue == choice.value, modelOption)) {
+                                                            dismissAnimated()
+                                                        } else if (modelOption != null) {
                                                             haptics.segmentTick()
                                                             onSetOption(modelOption.id, ConfigValue.Text(choice.value))
                                                             dismissAnimated()
@@ -1623,7 +1733,7 @@ fun ModelPickerSheet(
                                     val isCurrent = item.id == agentId
                                     val itemOfficialDisabled = hostState.isOfficialDisabled(item.id)
                                     val itemHasBoundProviders = hostState.boundProviders(item.id).isNotEmpty()
-                                    val tightest = if (itemOfficialDisabled) null else item.limits.tightest(nowMs)
+                                    val tightest = if (itemOfficialDisabled) null else item.limits.leadTightest(nowMs)
                                     val warnTag: Pair<String, Boolean>? = when {
                                         itemOfficialDisabled && !itemHasBoundProviders ->
                                             YuyuStrings.t("No sources") to false
@@ -2017,7 +2127,12 @@ fun ModelRatingBars(
 
 /** Names the source of the models under it, with its balance or why none of them can be used. */
 @Composable
-private fun MoreModelsHeading(source: String, detail: String? = null, warn: Boolean = false) {
+private fun MoreModelsHeading(
+    source: String,
+    detail: String? = null,
+    warn: Boolean = false,
+    provider: HostModelProvider? = null,
+) {
     val colors = Palette.colors
     Row(
         modifier = Modifier
@@ -2027,6 +2142,7 @@ private fun MoreModelsHeading(source: String, detail: String? = null, warn: Bool
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (provider != null) ProviderMark(provider, size = 16.dp)
         Text(
             text = source,
             style = YuyuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
@@ -2827,7 +2943,7 @@ fun SessionInfoSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     onDismiss()
-                                    onNavigate(AppRoute.Usage(host.id))
+                                    onNavigate(AppRoute.Usage(host.id, quota = true))
                                 },
                         ) {
                             when (limitsPresentation) {

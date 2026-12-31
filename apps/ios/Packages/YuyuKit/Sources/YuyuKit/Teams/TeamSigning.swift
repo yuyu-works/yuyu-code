@@ -71,8 +71,13 @@ extension TeamRecord {
   /// - Parameter first: the epoch from which on they may.
   func seal(_ keys: [UInt64: TeamSecret], to device: TeamKeys, from first: UInt64) throws -> [TeamSealedKey] {
     guard first <= state.epoch else { return [] }
+    return try seal(keys, to: device, epochs: (first...state.epoch).reversed())
+  }
+
+  func seal(_ keys: [UInt64: TeamSecret], to device: TeamKeys, epochs: some Sequence<UInt64>) throws -> [TeamSealedKey]
+  {
     let id = TeamSuite.deviceID(device)
-    return try (first...state.epoch).reversed().compactMap { epoch in
+    return try epochs.compactMap { epoch in
       guard let key = keys[epoch], let check = keyChecks[epoch] else { return nil }
       let context = TeamEnvelopeContext(scope: state.scope, epoch: epoch, recipient: id, check: check)
       return TeamSealedKey(

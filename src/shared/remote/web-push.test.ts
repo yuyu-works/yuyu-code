@@ -110,6 +110,42 @@ describe("a push's signature", () => {
     return { key, other, hostId, browser, content, keys }
   }
 
+  it('accepts a distinct side chat ID and rejects invalid side chat targets', async () => {
+    const t = await setup()
+    if (t.content.kind !== 'permission') throw new Error('Missing permission')
+    const content = { ...t.content, sideSessionId: 'side' }
+    const read = async (sideSessionId: string) =>
+      openWebPush(
+        await signWebPush({ ...content, sideSessionId }, t.browser, t.key),
+        t.browser,
+        t.keys,
+      )
+    expect(await read('side')).toEqual(content)
+    for (const id of ['s1', '', 'x'.repeat(201)]) expect(await read(id)).toBeNull()
+  })
+
+  it('accepts signed plan alerts with or without a level and rejects invalid alerts', async () => {
+    const t = await setup()
+    const content: PushContent = {
+      v: 1,
+      host: t.hostId,
+      hostName: 'Studio',
+      at: 1,
+      tag: 'tag_1',
+      kind: 'plan-limit',
+      agentId: 'codex',
+    }
+    const read = async (event: PushContent) =>
+      openWebPush(await signWebPush(event, t.browser, t.key), t.browser, t.keys)
+    expect(await read(content)).toEqual(content)
+    for (const limitLevel of ['warning', 'reached', 'reset'] as const) {
+      const alert = { ...content, limitLevel }
+      expect(await read(alert)).toEqual(alert)
+    }
+    expect(await read({ ...content, agentId: '' })).toBeNull()
+    expect(await read({ ...content, limitLevel: 'unknown' } as unknown as PushContent)).toBeNull()
+  })
+
   it('shows what the host it names signed for this browser', async () => {
     const t = await setup()
     const payload = await signWebPush(t.content, t.browser, t.key)

@@ -91,6 +91,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
+import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.common.LocalDustCoordinator
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -111,6 +112,9 @@ import com.anzhiyu.yuyucode.kit.client.memoryOverview
 import com.anzhiyu.yuyucode.kit.client.queryMemory
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
+import com.anzhiyu.yuyucode.kit.model.archivedChatCount
+import com.anzhiyu.yuyucode.kit.model.chatCursor
+import com.anzhiyu.yuyucode.kit.model.openChatCount
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotPausedCall
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
@@ -274,6 +278,29 @@ fun BotPageScreen(
     val defaultChat = remember(bot.chats, bot.defaultChatId, bot.mainSessionId) { bot.defaultChat }
     val activeChats = remember(allChats) { allChats.filterNot { it.archived } }
     val archivedChats = remember(allChats) { allChats.filter { it.archived } }
+    val openTotal = maxOf(bot.openChatCount, activeChats.size)
+    val archivedTotal = maxOf(bot.archivedChatCount, archivedChats.size)
+    val totalChats = openTotal + archivedTotal
+    val openMore = bot.chatCursor(archived = false) != null
+    val archivedMore = bot.chatCursor(archived = true) != null
+    val openLoader = rememberBotChatPagesLoader(
+        host = host,
+        hostState = hostState,
+        bot = bot,
+        archived = false,
+        enabled = true,
+        online = isOnline,
+    )
+    val archivedLoader = rememberBotChatPagesLoader(
+        host = host,
+        hostState = hostState,
+        bot = bot,
+        archived = true,
+        enabled = archivedExpanded,
+        online = isOnline,
+    )
+    val archivedActionEnabled = isOnline && hostState.hasSyncedBots && !LocalAppLocked.current &&
+        host.isPairedBotHomeHost && hostState.isPairedBotHomeHost
 
     val trimmedQuery = searchQuery.trim()
     fun matchesSearch(chat: BotChat): Boolean {
@@ -304,7 +331,7 @@ fun BotPageScreen(
         archivedChats.filter(::matchesSearch).sortedByDescending { it.updatedAt }
     }
 
-    val isSoleEmptyChat = activeChats.size == 1 && activeChats.first().sessionId == null
+    val isSoleEmptyChat = openTotal == 1 && activeChats.size == 1 && activeChats.first().sessionId == null
     fun canDismissChat(chat: BotChat): Boolean = !chat.archived && !(isSoleEmptyChat && chat.id == activeChats.first().id)
     fun canDeleteChat(chat: BotChat): Boolean = !(isSoleEmptyChat && chat.id == activeChats.first().id)
 
@@ -525,7 +552,7 @@ fun BotPageScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = YuyuStrings.tf("Chats (%lld)", activeChats.size.toLong()),
+                                    text = YuyuStrings.tf("Chats (%lld)", openTotal.toLong()),
                                     style = YuyuType.section.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                                     color = colors.ink,
                                 )
@@ -553,12 +580,12 @@ fun BotPageScreen(
                     }
 
                     // Search bar (when 2+ chats exist or query non-empty)
-                    if (allChats.size >= 2 || searchQuery.isNotEmpty()) {
+                    if (totalChats >= 2 || searchQuery.isNotEmpty()) {
                         item(key = "bot_chat_search") {
                             BotPageSearchField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = YuyuStrings.tf("Search %lld chats", allChats.size.toLong()),
+                                placeholder = YuyuStrings.tf("Search %lld chats", totalChats.toLong()),
                                 modifier = Modifier.padding(horizontal = 16.dp),
                             )
                         }
@@ -666,8 +693,25 @@ fun BotPageScreen(
                         }
                     }
 
+                    if (openMore) {
+                        item(key = "open_chats_pages_footer") {
+                            BotChatPagesFooterCard(
+                                listedCount = activeChats.size,
+                                totalCount = openTotal,
+                                state = openLoader,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+
                     // Collapsible Archived chats section
-                    if (visibleArchivedChats.isNotEmpty()) {
+                    val showArchivedSection = if (trimmedQuery.isEmpty()) {
+                        archivedTotal > 0
+                    } else {
+                        visibleArchivedChats.isNotEmpty() || archivedMore
+                    }
+                    if (showArchivedSection) {
+                        val archivedHeaderCount = if (trimmedQuery.isEmpty()) archivedTotal else visibleArchivedChats.size
                         item(key = "section_archived_toggle") {
                             Row(
                                 modifier = Modifier
@@ -683,7 +727,7 @@ fun BotPageScreen(
                                     tint = colors.ink3,
                                 )
                                 Text(
-                                    text = YuyuStrings.tf("Archived chats (%lld)", visibleArchivedChats.size.toLong()),
+                                    text = YuyuStrings.tf("Archived chats (%lld)", archivedHeaderCount.toLong()),
                                     style = YuyuType.section.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                                     color = colors.ink3,
                                 )
@@ -716,6 +760,20 @@ fun BotPageScreen(
                                     },
                                     onDelete = { deletingChat = chat },
                                 )
+                            }
+                            if (archivedMore) {
+                                item(key = "archived_chats_pages_footer") {
+                                    BotChatPagesFooterCard(
+                                        listedCount = archivedChats.size,
+                                        totalCount = archivedTotal,
+                                        state = archivedLoader,
+                                        actionEnabled = if (archivedExpanded) archivedLoader.canLoad else archivedActionEnabled,
+                                        onAction = {
+                                            if (!archivedExpanded) archivedExpanded = true else archivedLoader.retry()
+                                        },
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
                             }
                         }
                     }

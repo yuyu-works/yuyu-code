@@ -8,6 +8,7 @@ import type {
   TeamTaskRunPreview,
   TeamTaskSummary,
 } from '@shared/teams'
+import { watchPolicy } from './store'
 import { ask } from './client'
 
 export interface RunChoice {
@@ -56,6 +57,11 @@ export function useRunPreview(task: TeamTaskSummary, choice: RunChoice | null): 
       over = true
     }
   }, [teamId, projectId, taskId, permission, providerId, modelId, wanted])
+
+  useEffect(() => {
+    if (!permission) return
+    return watchPolicy(teamId, projectId, taskId, check)
+  }, [check, teamId, projectId, taskId, permission])
 
   const preview = answer?.preview ?? null
   const expiresAt = answer?.error ? undefined : preview?.expiresAt

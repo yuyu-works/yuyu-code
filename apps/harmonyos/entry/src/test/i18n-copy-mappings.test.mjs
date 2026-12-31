@@ -541,8 +541,6 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
 
   const strZh = byFile.get('Strings.ets').zh;
   assert.equal(strZh.get('ovModeInbox'), '收件箱');
-  assert.equal(strZh.get('ovModeFlow'), '流程');
-  assert.equal(strZh.get('ovModeTimeline'), '时间线');
 
   // Verify all 21 zh-CN overrides are registered in tools/yuyu/harmonyos-strings.mjs OWN_BY_KEY
   // so upstream syncs preserve them, and Yuyu-only UI copy lives in YuyuUiCopy.ts (outside TABLES).
@@ -569,8 +567,6 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
     'entry/src/main/ets/theme/RoutineStrings.ets:zh:fieldAgent',
     'entry/src/main/ets/theme/SshSessionStrings.ets:zh:prodBadge',
     'entry/src/main/ets/theme/Strings.ets:zh:ovModeInbox',
-    'entry/src/main/ets/theme/Strings.ets:zh:ovModeFlow',
-    'entry/src/main/ets/theme/Strings.ets:zh:ovModeTimeline',
     'entry/src/main/ets/theme/WorkflowStrings.ets:zh:worktreeChipNew',
   ];
   for (const ownKey of expectedOwnKeys) {
@@ -580,7 +576,7 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   const enOwn = yuyuUiCopy('en');
   const zhOwn = yuyuUiCopy('zh-CN');
   assert.deepEqual(Object.keys(enOwn).sort(), Object.keys(zhOwn).sort());
-  assert.equal(Object.keys(enOwn).length, 112);
+  assert.equal(Object.keys(enOwn).length, 116);
   for (const key of Object.keys(enOwn)) {
     const enVal = enOwn[key];
     const zhVal = zhOwn[key];

@@ -38,6 +38,7 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
+import { earlyNames, fitEarly, withoutEarly } from './early-keys'
 import { MarketKeyVersions } from './market-key-version'
 import { MarketReplacementKeys, type DeviceEdit } from './market-replacement-keys'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
@@ -132,6 +133,7 @@ type Targets = Map<string, Map<string, string[]>>
 
 /** What the store holds: input values, and the agent host's opaque OAuth sign-in per server. */
 interface Contents {
+  early?: Record<string, string[]>
   keys: Keys
   targets: Targets
   oauth: Map<string, string>
@@ -269,15 +271,15 @@ function inputsOf(spec: McpSpec): Map<string, boolean> {
   return new Map(specInputs(spec).map((input) => [input.name, spec.type === 'http']))
 }
 
-function parseValues(raw: unknown, limit: number): Keys | null {
+function parseValues(raw: unknown, limit?: number): Keys | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
-  if (entries.length > limit) return null
+  if (limit && entries.length > limit) return null
   const keys: Keys = new Map()
   for (const [id, inputs] of entries) {
     if (id.length === 0 || id.length > MAX_SERVER_ID || !isRecord(inputs)) return null
     const values = Object.entries(inputs)
-    if (values.length > MAX_INPUTS) return null
+    if (limit && values.length > MAX_INPUTS) return null
     const kept = new Map<string, string>()
     for (const [name, value] of values) {
       if (name.length === 0 || name.length > MAX_INPUT_NAME || typeof value !== 'string') {
@@ -376,7 +378,8 @@ function nextTargets(
   const moved = server ? movedInputs(server, previous, before, inputs) : []
   const next = inputTargets(server, inputs, (name, value) => {
     const list = targets?.get(name) ?? []
-    const kept = moved.some((each) => each !== name) ? withoutTargets(list) : list
+    const changed = moved.some((each) => each !== name)
+    const kept = changed && server && inputsOf(server.spec).has(name) ? withoutTargets(list) : list
     return given(name, keys?.get(name) === value ? kept : undefined)
   })
   for (const { value } of server ? fixedKeysOf(server.spec) : []) {
@@ -397,7 +400,7 @@ function listsFrom(
 ): (name: string) => string[] | undefined {
   const declared = server && inputsOf(server.spec)
   if (!declared || [...names].every((name) => declared.has(name))) return lists
-  return (name) => withoutTargets(lists(name) ?? [])
+  return (name) => (declared.has(name) ? withoutTargets(lists(name) ?? []) : lists(name))
 }
 
 /** The entry of `id`, which is left out with nothing in it. */
@@ -490,7 +493,6 @@ function parseChannelSecrets(raw: unknown): Keys | null {
 function parseOAuth(raw: unknown): Map<string, string> | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
-  if (entries.length > MAX_STORED_MCP_SERVERS) return null
   const oauth = new Map<string, string>()
   for (const [id, state] of entries) {
     if (id.length === 0 || id.length > MAX_SERVER_ID || !isOAuthState(state)) return null
@@ -504,29 +506,16 @@ function parseContents(
   raw: unknown,
   version: 1 | 2 | 3,
   servers: readonly MarketServer[] | null,
+  empty: Contents,
 ): Contents | null {
   // Without the servers nothing tells what a value from before the lists was for, so it gets none.
   const first = (keys: Keys): Targets => (servers ? firstTargets(keys, servers) : new Map())
   if (version === 1) {
-    const keys = parseValues(raw, MAX_STORED_MCP_SERVERS)
-    return (
-      keys && {
-        keys,
-        targets: first(keys),
-        oauth: new Map(),
-        agentEnv: new Map(),
-        pluginSecrets: new Map(),
-        botWebhookSecrets: new Map(),
-        botChannelSecrets: new Map(),
-        backupKey: null,
-        providerKeys: new Map(),
-        providerQueries: new Map(),
-        providerKeyAddresses: new Map(),
-      }
-    )
+    const keys = parseValues(raw)
+    return keys && { ...empty, keys, targets: first(keys) }
   }
   if (!isRecord(raw)) return null
-  const keys = parseValues(raw.values, MAX_STORED_MCP_SERVERS)
+  const keys = parseValues(raw.values)
   const oauth = parseOAuth(raw.oauth)
   const agentEnv = version === 3 ? parseValues(raw.agentEnv, MAX_MARKET_SERVERS) : new Map()
   // Added within version 3: a file without it holds none.
@@ -574,6 +563,7 @@ function isBackupKey(value: unknown): value is string {
 }
 
 function contentsObject({
+  early,
   keys,
   targets,
   oauth,
@@ -586,9 +576,12 @@ function contentsObject({
   providerQueries,
   providerKeyAddresses,
 }: Contents): MarketKeysPush {
+  const keyTargets = toObject(targets)
+  for (const [id, names] of Object.entries(early ?? {}))
+    for (const name of names) if (keyTargets[id]?.[name]?.length === 0) delete keyTargets[id]![name]
   return {
     values: toObject(keys),
-    ...(targets.size > 0 ? { keyTargets: toObject(targets) } : {}),
+    ...(targets.size > 0 ? { keyTargets } : {}),
     oauth: Object.fromEntries(oauth),
     agentEnv: toObject(agentEnv),
     pluginSecrets: toObject(pluginSecrets),
@@ -628,39 +621,19 @@ function toObject<T>(byServer: Map<string, Map<string, T>>): Record<string, Reco
  * that the contents were last made for.
  */
 function pruned(
-  {
-    keys,
-    targets,
-    oauth,
-    agentEnv,
-    pluginSecrets,
-    botWebhookSecrets,
-    botChannelSecrets,
-    backupKey,
-    providerKeys,
-    providerQueries,
-    providerKeyAddresses,
-  }: Contents,
+  store: Contents,
   servers: readonly MarketServer[],
   known: ReadonlyMap<string, string> | null,
 ): Contents {
-  const next: Contents = {
-    keys: new Map(),
-    targets: new Map(),
-    oauth: new Map(),
-    agentEnv,
-    pluginSecrets,
-    botWebhookSecrets,
-    botChannelSecrets,
-    backupKey,
-    providerKeys,
-    providerQueries,
-    providerKeyAddresses,
-  }
+  const { keys, targets, oauth } = store
+  const early = earlyNames(store, servers, store.early ?? {})
+  const next: Contents = { ...store, early, keys: new Map(), targets: new Map(), oauth: new Map() }
   for (const server of servers) {
     const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
     const declared = inputsOf(server.spec)
-    const kept = new Map([...(before.keys ?? [])].filter(([name]) => declared.has(name)))
+    const waiting = early[server.id] ?? []
+    const keep = (name: string) => declared.has(name) || waiting.includes(name)
+    const kept = new Map([...(before.keys ?? [])].filter(([name]) => keep(name)))
     const previous = knownSpec(known, server.id)
     // What was here before its server came all at once, so each list holds beside the others.
     const isFirst = known !== null && !previous
@@ -670,12 +643,25 @@ function pruned(
     put(next.keys, server.id, kept)
     put(next.targets, server.id, nextTargets(server, previous, before, kept, given))
     const state = oauth.get(server.id)
-    if (state !== undefined && signsIn(server)) next.oauth.set(server.id, state)
+    if (state !== undefined && (signsIn(server) || waiting.includes('')))
+      next.oauth.set(server.id, state)
   }
+  for (const id of Object.keys(early)) {
+    if (servers.some((server) => server.id === id)) continue
+    if (known?.has(id)) {
+      delete early[id]
+      continue
+    }
+    if (keys.has(id)) next.keys.set(id, keys.get(id)!)
+    if (targets.has(id)) next.targets.set(id, targets.get(id)!)
+    if (oauth.has(id)) next.oauth.set(id, oauth.get(id)!)
+  }
+  fitEarly(next, early, MAX_MARKET_SERVERS, MAX_INPUTS)
   return next
 }
 
 function sameContents(a: Contents, b: Contents): boolean {
+  if (!isDeepStrictEqual(a.early ?? {}, b.early ?? {})) return false
   return JSON.stringify(contentsObject(a)) === JSON.stringify(contentsObject(b))
 }
 
@@ -712,13 +698,6 @@ function parsePatch(raw: unknown): {
     ...(target === undefined ? {} : { target }),
     ...(typedAt === undefined ? {} : { typedAt }),
   }
-}
-
-interface KeysFile {
-  version: typeof VERSION
-  encrypted: boolean
-  /** The system's encryption of the contents' JSON in base64, or the contents themselves. */
-  contents: string | MarketKeysPush
 }
 
 /**
@@ -768,6 +747,8 @@ export interface MarketKeysOptions {
   changed(contents: MarketKeysPush): void
   log: Logger
   now?: () => number
+  /** Tests can exercise the sealed file limit with a small vault. */
+  maxSealedChars?: number
 }
 
 function changedInputs(
@@ -787,7 +768,9 @@ function changedInputs(
     const problem = valueProblem(value, header)
     if (problem) throw invalid(valueProblemText(problem, name))
     if (!inputs.has(name) && inputs.size >= MAX_INPUTS) {
-      throw invalid(`"values" may keep at most ${MAX_INPUTS} inputs`)
+      const extra = [...inputs.keys()].find((key) => !declared.has(key))
+      if (extra) inputs.delete(extra)
+      else throw invalid(`"values" may keep at most ${MAX_INPUTS} inputs`)
     }
     inputs.set(name, value)
   }
@@ -826,7 +809,7 @@ export class MarketKeys {
   ) {}
 
   static async load(options: MarketKeysOptions): Promise<MarketKeys> {
-    const { file, cipher, log } = options
+    const { file, cipher, log, maxSealedChars = MAX_SEALED_CHARS } = options
     const read = await readJsonFile(file)
     let contents: Contents = {
       keys: new Map(),
@@ -846,11 +829,18 @@ export class MarketKeys {
     let resave = false
     let storedClears: unknown
     const parse = (raw: unknown, version: 1 | 2 | 3) => {
-      const parsed = parseContents(raw, version, options.servers())
+      const servers = options.servers()
+      const parsed = parseContents(raw, version, servers, contents)
+      if (parsed) {
+        const saved = version !== 1 && isRecord(raw) ? raw.early : undefined
+        parsed.early = earlyNames(parsed, servers, saved)
+        if (!fitEarly(parsed, parsed.early, MAX_STORED_MCP_SERVERS, MAX_INPUTS)) return null
+        resave = !isDeepStrictEqual(saved ?? {}, parsed.early)
+      }
       if (parsed && version === VERSION && isRecord(raw)) {
         storedClears = raw.clearedPlugins
         // Written down at once: a later start would take a changed address for the one they had.
-        resave = parsed.targets.size > 0 && raw.keyTargets === undefined
+        resave ||= parsed.targets.size > 0 && raw.keyTargets === undefined
       }
       return parsed
     }
@@ -892,7 +882,7 @@ export class MarketKeys {
         // Encrypted from now on where the system can.
         resave ||= parsed !== null && (version !== VERSION || !options.plainTextAllowed)
       } else {
-        const opened = await openSecretJson(cipher, stored, MAX_SEALED_CHARS)
+        const opened = await openSecretJson(cipher, stored, maxSealedChars)
         if (opened.kind === 'unavailable') {
           log.warn('System keyring unavailable. Keeping market-keys.json read-only.')
           readOnly = 'undecryptable'
@@ -972,7 +962,8 @@ export class MarketKeys {
         const held = server
           ? heldKeys(server, givenKeys(inputs, this.contents.targets.get(id)))
           : []
-        return [id, [...inputs.keys()].filter((name) => !held.includes(name))]
+        const hidden = new Set(servers ? [...held, ...(this.contents.early?.[id] ?? [])] : [])
+        return [id, [...inputs.keys()].filter((name) => !hidden.has(name))]
       }),
     )
   }
@@ -1739,6 +1730,8 @@ export class MarketKeys {
         providerQueries: this.contents.providerQueries,
         providerKeyAddresses,
       }
+      const arrival = this.awaitsServers ? undefined : patch
+      next.early = earlyNames(next, this.options.servers(), this.contents.early ?? {}, arrival)
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
       }
@@ -1789,7 +1782,6 @@ export class MarketKeys {
     uninstalled: readonly MarketServer[],
   ): Contents {
     const restored = this.withHeld(servers)
-    if (!uninstalled.length) return restored
     const keys = new Map(restored.keys)
     const targets = new Map(restored.targets)
     const oauth = new Map(restored.oauth)
@@ -1801,7 +1793,9 @@ export class MarketKeys {
       targets.delete(id)
       oauth.delete(id)
     }
-    return { ...restored, keys, targets, oauth }
+    const next = { ...restored, keys, targets, oauth }
+    next.early = earlyNames(next, servers, restored.early ?? {})
+    return next
   }
 
   /** Notes which servers the change of the settings before this prune sent elsewhere. */
@@ -1925,7 +1919,7 @@ export class MarketKeys {
   }
 
   private async save(contents: Contents, clearedPlugin?: string): Promise<void> {
-    const { file, cipher, plainTextAllowed } = this.options
+    const { file, cipher, plainTextAllowed, maxSealedChars = MAX_SEALED_CHARS } = this.options
     const encrypted = await canProtectSecrets(cipher)
     if (!encrypted && !plainTextAllowed) {
       throw new MarketKeysError('unavailable', t('marketKeys.cannotEncrypt'))
@@ -1967,25 +1961,35 @@ export class MarketKeys {
       this.pendingProviderRemovals.clear()
       return
     }
-    const plain = {
-      ...contentsObject(contents),
+    const plain = (value: Contents) => ({
+      ...contentsObject(value),
+      early: value.early ?? {},
       ...(cleared.size
         ? { clearedPlugins: { source: 'user', revision, plugins: [...cleared] } }
         : {}),
+    })
+    const seal = async (value: Contents) =>
+      (await cipher.encrypt(JSON.stringify(plain(value)))).toString('base64')
+    let saved = contents
+    let encoded = encrypted ? await seal(contents) : plain(contents)
+    if (typeof encoded === 'string' && encoded.length > maxSealedChars) {
+      if (this.options.servers() !== null) {
+        saved = withoutEarly(contents)
+        encoded = await seal(saved)
+      }
+      if (encoded.length > maxSealedChars)
+        throw new MarketKeysError('unavailable', 'The encrypted key store is too large')
     }
-    const stored: KeysFile = {
-      version: VERSION,
-      encrypted,
-      contents: encrypted
-        ? (await cipher.encrypt(JSON.stringify(plain))).toString('base64')
-        : plain,
-    }
+    const stored = { version: VERSION, encrypted, contents: encoded }
     await writeFileAtomic(file, `${JSON.stringify(stamped(file, stored), null, 2)}\n`, FILE_MODE)
     this.clearedPlugins = cleared
     this.clearRevision = revision
     // Every successful write includes all pending removals in the serialized queue.
     this.pendingProviderRemovals.clear()
     this.storedPlainText = !encrypted
+    if (saved === contents) return
+    Object.assign(contents, saved)
+    if (contents === this.contents) this.options.changed(this.contentsForHost())
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {

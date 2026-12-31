@@ -28,7 +28,8 @@ Object.assign(parts, load('components/MarkdownText.ets', {
 }));
 const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', parts);
 const { ArtifactCommentsSheet } = load('components/ArtifactSheets.ets', {
-  ...parts, ...load('theme/ArtifactStrings.ets'), scaledFont: size => size,
+  ...parts, ...load('theme/ArtifactStrings.ets'),
+  ...load('theme/BotV2Strings.ets', kit), scaledFont: size => size,
 });
 const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 function button(page, label, index = 0) {
@@ -283,6 +284,37 @@ async function artifactSheet(f, target = 'unrelated') {
   return sheet;
 }
 
+test('the artifact sheet checks the live version once before queueing comments', async () => {
+  for (const change of [null, { version: 3 }, { sessionId: 'moved' }, { project: '/another' }]) {
+    const f = await fixture();
+    const sheet = await artifactSheet(f);
+    f.calls.length = 0;
+    f.readComments = () => {
+      Object.assign(f.doc, change);
+      return f.threads;
+    };
+    await sheet.sendPendingToAgent();
+    assert.equal(queues(f).length, change ? 0 : 1);
+    if (!change) assert.deepEqual(f.calls.slice(0, f.calls.indexOf('sessions.queue')), ['artifacts.comments', 'artifacts.list']);
+  }
+});
+
+test('the artifact sheet keeps comments visible and ready to retry after an offline send', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f);
+  const client = f.store.clients.get('h1');
+  f.store.clients.delete('h1');
+  await press(sheet, 'Send (2)');
+  assert.deepEqual(f.writes, []);
+  assert.match(textOn(sheet), /First note/);
+  assert.match(textOn(sheet), /Second note/);
+
+  f.store.clients.set('h1', client);
+  await press(sheet, 'Send (2)');
+  assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent']);
+  assert.deepEqual(f.writes[1].p.threadIds, ['first', 'second']);
+});
+
 test('the artifact sheet clears only the submitted edit of a comment, even after typing the same words again', async () => {
   const f = await fixture();
   const sheet = await artifactSheet(f);
@@ -382,6 +414,20 @@ test('an incomplete artifact reread keeps the receipt until the computer can ide
   assert.equal(queues(f).length, 2);
   assert.doesNotMatch(queues(f)[1].content[0].text, /First note|Second note/);
   assert.equal(f.disk.size, 0);
+});
+
+test('the artifact sheet sends to the displayed session after the previous target is archived', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f, 'unrelated');
+  assert.match(textOn(sheet), /unrelated/);
+  f.store.sessions = f.store.sessions.map(s => s.id === 'h1/unrelated' ? { ...s, archivedAt: 500 } : s);
+  assert.match(textOn(sheet), /original/);
+  assert.doesNotMatch(textOn(sheet), /unrelated/);
+
+  await press(sheet, 'Send (2)');
+  assert.deepEqual(f.writes.map(w => [w.method, w.p.sessionId]), [
+    ['sessions.queue', 'original'], ['artifacts.markSent', 'original'],
+  ]);
 });
 
 test('the artifact sheet marks only queued comments in the chosen session', async () => {
@@ -1248,6 +1294,23 @@ test('selected words never relocate after the source changes, the version advanc
     assert.deepEqual(f.writes, []);
     assert.match(textOn(f.page), reason);
   }
+});
+
+test('a late edit to a new document comment keeps its passage and draft after submission', async () => {
+  const f = await fixture();
+  select(f.page, 1, 2, 7);
+  typeComment(f.page, 'First note');
+  const edit = all(f.page, 'TextInput')[0].onChange[0];
+  f.beforeWrite = () => edit('Next note');
+  await press(f.page, 'Add comment');
+  assert.equal(f.page.commentText, 'Next note');
+  assert.equal(f.page.showComments, false);
+  f.beforeWrite = undefined;
+  await press(f.page, 'Add comment');
+  assert.deepEqual(f.writes.map(w => w.p.body), ['First note', 'Next note']);
+  assert.deepEqual(f.writes[0].p.anchor, f.writes[1].p.anchor);
+  assert.equal(f.page.commentText, '');
+  assert.equal(f.page.showComments, true);
 });
 
 test('selected words can open the first thread, and refusing it leaves the draft for another attempt', async () => {

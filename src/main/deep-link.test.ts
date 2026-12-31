@@ -472,13 +472,29 @@ describe('team deep links (S1, F1, F4)', () => {
     ])
   })
 
-  it('F1: ignores team server and invite deep links when teamInstancesEnabled is off by default', () => {
+  it('accepts hosted invite links without accepting company server imports', () => {
+    const commands: AppCommand[] = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: () => {},
+      sendCommand: (c) => commands.push(c),
+      log: { info: () => {}, warn: () => {} },
+    })
+    dispatcher.markReady()
+    expect(dispatcher.handle('yuyu://server?origin=https://corp.example')).toBe(false)
+    const link = 'https://example.com/team/invite#hidden-token-123'
+    expect(dispatcher.handle('yuyu://team/invite?url=' + encodeURIComponent(link))).toBe(true)
+    expect(commands).toEqual([{ kind: 'open-team-invite', initialLink: link }])
+  })
+
+  it('F1: ignores team server and invite deep links when both switches are off', () => {
     const secrets: string[] = []
     const commands: AppCommand[] = []
     const dispatcher = createDeepLinkDispatcher({
       isQuitting: () => false,
       registerSecret: (s) => secrets.push(s),
       sendCommand: (c) => commands.push(c),
+      hostedTeamsEnabled: false,
       log: { info: () => {}, warn: () => {} },
     })
     dispatcher.markReady()

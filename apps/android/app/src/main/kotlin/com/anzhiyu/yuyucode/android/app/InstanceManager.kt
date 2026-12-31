@@ -65,6 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /** Process-local external-link egress hook kept in sync with the active server instance policy. */
@@ -83,6 +84,10 @@ data class PendingCertificateChange(
     val previous: CertificateTrustRecord,
     val current: CertificateInfo,
 )
+
+/** A scope's account service keeps the addresses it started with, even when the policy changes. */
+internal fun ServerInstance.hasSameAccountRoutesAs(other: ServerInstance): Boolean =
+    endpoints == other.endpoints && discovery?.oidcProvider?.start == other.discovery?.oidcProvider?.start
 
 /**
  * Isolated runtime container for one server instance (official hosted or a company server).
@@ -147,6 +152,12 @@ class InstanceScope internal constructor(
         pinnedClient?.connectionPool?.evictAll()
     }
 
+    private fun isSignedIn() = account.status.value is AccountStatus.SignedIn
+
+    fun allowsOwnRelay(url: String) = InstanceEgressGuard.check(
+        url, EgressCategory.RELAY, instance, policyProvider(), signedIn = isSignedIn(),
+    ) is EgressDecision.Allowed
+
     /** How a computer paired on this server is reached through relays, while [relayOn] is true. */
     fun relayAccess(relayOn: () -> Boolean = { true }): RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(
         main = regions.main,
@@ -155,8 +166,10 @@ class InstanceScope internal constructor(
         token = { refused -> regions.token(refused) },
         regions = regions,
         allowed = { policyProvider().allowOfficialRelay && relayOn() },
-        isSignedIn = { account.status.value is AccountStatus.SignedIn },
-        open = InstanceEgressGuard.guardRelaySockets({ instance }, policyProvider),
+        isSignedIn = ::isSignedIn,
+        open = InstanceEgressGuard.guardRelaySockets({ instance }, policyProvider, signedIn = ::isSignedIn),
+        companyOwner = { if (instance.isSelfHosted) account.profileIdentities.value else null },
+        allowsOwnRelay = regions.allowsOwnRelay,
     )
 
     /**
@@ -167,7 +180,8 @@ class InstanceScope internal constructor(
      * [keepSignIn] is for a new scope of the same server, which goes on with the same sign-in.
      */
     suspend fun deactivateForSwitch(keepSignIn: Boolean = false, onSignedOut: () -> Unit = {}) {
-        runCatching { regions.setActive(false) }
+        // The account below retires the grant on a server change, but keeps it on a scope rebuild.
+        runCatching { regions.setActive(false, keepRelay = true) }
         runCatching { regions.setForeground(false) }
         runCatching { siteIcons.clear() }
         if (instance.isSelfHosted && !keepSignIn) deviceCache.clearUsage()
@@ -223,6 +237,7 @@ class InstanceManager(
     private val vaultFactory: AndroidInstanceSecretStoreFactory = AndroidInstanceSecretStoreFactory(context),
     /** Without teams no server is asked about any, and nothing is kept of them. */
     private val hasTeams: Boolean = YuyuBrand.TEAM_INSTANCES,
+    private val onSignInPolicy: suspend (String) -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
     /**
@@ -244,12 +259,16 @@ class InstanceManager(
     private val teamsByServer = ConcurrentHashMap<String, ServerTeams>()
 
     init {
-        // The app may have ended before a removed server's data was gone, or written some of it again since.
+        resumeRemovals()
+        forgetUnusedSignIns()
+    }
+
+    private fun resumeRemovals() {
+        // A former address has its own storage key. Only remove addresses explicitly retired.
         for (key in registry.currentState.removedKeys) {
             // What fails, as on a full disk, is tried again at the next start.
             runCatching { if (destroyCompanyInstanceStorage(key)) registry.forgetRemoved(key) }
         }
-        forgetUnusedSignIns()
     }
 
     /**
@@ -319,24 +338,35 @@ class InstanceManager(
         }.getOrDefault(emptyList())
     }
 
+    internal var hostedTeams: HostedTeams? = null
+
     /** The teams on [server], in use or not. Null without teams, and while the saved servers are lost. */
     fun teamsOf(server: ServerInstance): ServerTeams? {
-        if (!hasTeams || server.isRecoveryBlocked) return null
-        return teamsByServer.getOrPut(server.key) {
-            val layout = layoutFor(server.key)
-            ServerTeams(
-                server = server,
-                directory = layout.teamsDir,
-                secrets = vaultFactory.teamStoreFor(layout),
-                model = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
-                nowMs = nowMs,
-                elapsedMs = SystemClock::elapsedRealtime,
-                log = log,
-            )
-        }
+        if (server.isRecoveryBlocked) return null
+        if (!hasTeams) return hostedTeams?.takeIf { server.isOfficial && it.visible }?.active
+        return teamsByServer.getOrPut(server.key) { newHostedTeams(server) }
+    }
+
+    internal fun newHostedTeams(server: ServerInstance): ServerTeams {
+        val layout = layoutFor(server.key)
+        return ServerTeams(
+            server = server,
+            directory = layout.teamsDir,
+            secrets = vaultFactory.teamStoreFor(layout),
+            model = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
+            nowMs = nowMs,
+            elapsedMs = SystemClock::elapsedRealtime,
+            log = log,
+        )
     }
 
     /** Builds a fully isolated [InstanceScope] bound strictly to [instance]. */
+    private val bootCount by lazy {
+        runCatching {
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT)
+        }.getOrNull()
+    }
+
     fun createScope(instance: ServerInstance): InstanceScope {
         val layout = layoutFor(instance.key)
         layout.ensurePrivateDirectories()
@@ -444,7 +474,11 @@ class InstanceManager(
 
         val account = YuyuAccount(
             service = accountService,
-            store = AccountStore(secretStore, voiceSecrets) {
+            store = AccountStore(
+                secretStore,
+                voiceSecrets,
+                relayVault = if (instance.isSelfHosted) null else vaultFactory.relayStoreFor(layout),
+            ) {
                 resetVoiceEngine()
             },
             clientProvider = {
@@ -458,7 +492,16 @@ class InstanceManager(
             nowMs = nowMs,
             instanceKey = instance.key,
             canSignIn = { policyProvider().canSignIn },
+            companyAllowsCloudVoice = { policyProvider().allowOfficialWebLinks },
             discover = { InstanceDiscoveryClient.fetch(immutableInstance.origin, guardedAccountFetcher) },
+            onSignInDiscovery = { answer ->
+                val saved = withContext(Dispatchers.IO) {
+                    checkNotNull(registry.recordAnswer(immutableInstance.key, answer, nowMs()))
+                }
+                onSignInPolicy(saved.key)
+                // The policy update may itself have replaced this scope. Retry with the new service.
+                registry.findByKey(saved.key)?.takeIf { it.hasSameAccountRoutesAs(immutableInstance) }?.discovery
+            },
             company = stores.companySession,
             log = log,
         )
@@ -520,6 +563,7 @@ class InstanceManager(
             category = EgressCategory.RELAY,
             instanceProvider = instanceProvider,
             policyProvider = policyProvider,
+            signedIn = { account.status.value is AccountStatus.SignedIn },
         )
         val relayPrefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
         val desktopPrefs = context.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
@@ -532,15 +576,23 @@ class InstanceManager(
             ),
             file = layout.relayRegionsFile,
             accessToken = { refused -> account.accessToken(refused) },
-            exchangeRelayToken = { account.relayToken(rd = true) },
+            exchangeRelayToken = { account.relayToken() },
+            exchangeRdToken = { account.relayToken(rd = true) },
             fetcher = guardedRelayFetcher,
             rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
             accountSession = { account.sessionGeneration },
+            relayAccount = account,
+            elapsedMs = SystemClock::elapsedRealtime,
+            bootId = { bootCount },
             initialPreference = initialRelayPreferenceProvider(),
             readRelayRest = { relayPrefs.getString("relayRest", null) },
             writeRelayRest = { relayPrefs.edit().putString("relayRest", it).apply() },
             initialOfficialOnly = initialOfficialOnlyProvider(),
             allowActivation = { policyProvider().allowOfficialRelay },
+            allowsOwnRelay = { url ->
+                !immutableInstance.isSelfHosted ||
+                    InstanceEgressGuard.check(url, EgressCategory.RELAY, immutableInstance, policyProvider()) is EgressDecision.Allowed
+            },
         )
 
         return InstanceScope(
@@ -565,7 +617,7 @@ class InstanceManager(
             accountService = accountService,
             account = account,
             regions = regions,
-            teams = teamsOf(instance),
+            teams = if (hasTeams) teamsOf(instance) else null,
             pinnedClient = pinnedOkHttp,
         )
     }
@@ -589,9 +641,14 @@ class InstanceManager(
     }
 
     /** Saves a company server, or what has changed about a saved one. */
+    @Synchronized
     fun save(server: ServerInstance): ServerInstance {
-        // Removed and added again, it starts anew.
-        if (server.key in registry.currentState.removedKeys) destroyCompanyInstanceStorage(server.key)
+        if (registry.recoverForRegistration()) forgetUnusedSignIns()
+        resumeRemovals()
+        // A delayed sign-out can also be clearing this scope. Never let it race the new registration.
+        if (server.key in registry.currentState.removedKeys) {
+            throw IOException("Company storage cleanup is pending")
+        }
         return registry.upsert(server)
     }
 
@@ -599,14 +656,23 @@ class InstanceManager(
      * Destroys the isolated Keystore key, prefs, and disk directories of a removed company server,
      * unless it has been added again. True when nothing is left.
      */
+    @Synchronized
     fun destroyCompanyInstanceStorage(instanceKey: String): Boolean {
         if (instanceKey == ServerInstance.OFFICIAL_KEY || registry.findByKey(instanceKey) != null) return false
         val layout = layoutFor(instanceKey)
-        storesByServer.remove(instanceKey)?.stopWriting()
-        teamsByServer.remove(instanceKey)?.close()
-        vaultFactory.destroyVault(layout)
-        runCatching { context.deleteSharedPreferences(layout.prefsName) }
-        return layout.deleteCompanyData()
+        // Keep the writer available for a retry if closing it failed.
+        try {
+            storesByServer[instanceKey]?.stopWriting()
+            storesByServer.remove(instanceKey)
+            teamsByServer[instanceKey]?.close()
+            teamsByServer.remove(instanceKey)
+        } catch (_: Exception) {
+            return false
+        }
+        val vaultsCleared = runCatching { vaultFactory.destroyVault(layout) }.isSuccess
+        val prefsCleared = runCatching { context.deleteSharedPreferences(layout.prefsName) }.getOrDefault(false)
+        val filesCleared = layout.deleteCompanyData()
+        return vaultsCleared && prefsCleared && filesCleared
     }
 
     companion object {

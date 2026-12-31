@@ -3,6 +3,7 @@
 
 import type { SessionPhase, SessionStatus, SessionSummary } from './DomainModels';
 import type { NotificationSoundScenario } from './ThemePackage';
+import { parseHostMessage, shownLanguage, wordedText } from '../yuyu/HostMessage';
 
 /** What a session left running, as its summary counts it. */
 export interface StillRunning {
@@ -118,6 +119,10 @@ export function repliedText(tasks: number | undefined, language: 'en' | 'zh-CN')
   return tasks === 1 ? 'Replied, 1 background task still running' : `Replied, ${tasks} background tasks still running`;
 }
 
+export function workflowEndedText(language: 'en' | 'zh-CN'): string {
+  return language === 'zh-CN' ? '工作流已结束' : 'Workflow ended';
+}
+
 export function waitingOnBackgroundText(language: 'en' | 'zh-CN'): string {
   return language === 'zh-CN' ? '等待后台任务' : 'Waiting on background tasks';
 }
@@ -136,6 +141,13 @@ export interface HostAttentionNotice {
 
 // Yuyu Code release carrying the Kettu 0.1.109 host changes.
 export const SINCE_KETTU_0_1_109: string = '0.2.18';
+
+/** A workflow that ended, in its computer's words. */
+export interface TaskEndedNotice {
+  taskId: string;
+  title: string;
+  body: string;
+}
 
 function isNotificationSoundScenario(value: unknown): value is NotificationSoundScenario {
   return value === 'approval' || value === 'turnEnded' || value === 'bot' ||
@@ -173,10 +185,32 @@ export function parseHostAttentionEvent(raw: unknown): HostAttentionNotice | nul
 }
 
 /**
+ * A workflow that ended, from a live `attention` event; null for any other. One that waits for the
+ * user is told from the list of what waits.
+ */
+export function parseTaskEndedEvent(raw: unknown): TaskEndedNotice | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const event = raw as Record<string, unknown>;
+  const attention = event.attention;
+  if (event.type !== 'attention' || typeof attention !== 'object' || attention === null || Array.isArray(attention)) return null;
+  const ended = attention as Record<string, unknown>;
+  const taskId = typeof ended.taskId === 'string' ? ended.taskId.trim() : '';
+  if (ended.kind !== 'task-ended' || !taskId) return null;
+  return {
+    taskId,
+    title: wordedText(parseHostMessage(ended.titleTemplate), typeof ended.title === 'string' ? ended.title : '', shownLanguage()),
+    body: wordedText(parseHostMessage(ended.bodyTemplate), typeof ended.body === 'string' ? ended.body : '', shownLanguage()),
+  };
+}
+
+/**
  * An observed event confirms support even on older computers. Other older hosts (or those
  * whose version is not yet known and have never sent an `attention` event) fall back to
  * deriving turn completion alerts from session list transitions.
  */
+// Live `attention` wire events shipped in desktop 0.2.14.
+const SINCE_ATTENTION_EVENTS: string = '0.2.14';
+
 export function hostSupportsAttentionEvents(
   hostVersion?: string,
   sawAttentionEvent: boolean = false,
@@ -185,7 +219,7 @@ export function hostSupportsAttentionEvents(
   if (hostVersion === undefined) return false;
   const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z.-]+)?$/i.exec(hostVersion.trim());
   if (!match) return false;
-  const minimum = SINCE_KETTU_0_1_109.split('.');
+  const minimum = SINCE_ATTENTION_EVENTS.split('.');
   for (let i = 0; i < minimum.length; i++) {
     const part = Number(match[i + 1]);
     if (part !== Number(minimum[i])) return part > Number(minimum[i]);

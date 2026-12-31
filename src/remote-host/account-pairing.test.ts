@@ -826,6 +826,17 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
       ],
     })
 
+    client.setAllowedRelayOrigins([])
+    expect(await client.discover(null)).toEqual({ state: 'signed_out' })
+    client.pairDiscovered(2, relayId, null, 'MacBook Pro')
+    await expect
+      .poll(() => states.at(-1), POLL)
+      .toEqual({
+        state: 'failed',
+        reason: 'relay_not_allowed',
+      })
+    client.setAllowedRelayOrigins(undefined)
+    states.length = 0
     client.pairDiscovered(1, relayId, null, 'MacBook Pro')
     await expect.poll(() => states.at(-1)?.state, POLL).toBe('compare')
     await expect.poll(() => events.length, POLL).toBe(1)

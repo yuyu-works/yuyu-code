@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { load } from './ets-page.mjs';
 import {
   BOT_AVATAR_SVG_MAX_BYTES,
   BotAvatarReads,
+  botAvatarDataUrlBytes,
+  botAvatarEqual,
   botAvatarFile,
+  botAvatarIsContent,
+  botAvatarIsNamedByContent,
   botAvatarKey,
   botAvatarPicture,
   botAvatarTilePalette,
+  isPictureAvatar,
   stillSvg,
 } from '../main/ets/index.ts';
 
@@ -116,4 +122,46 @@ test('an SVG without a size gets the one of its viewBox', () => {
   assert.equal(sized.includes('100%'), false);
   assert.ok(sized.includes('<svg x="1" y="1" viewBox="0 0 5 5"/>'));
   assert.equal(stillSvg(wrap('', '')), null);
+});
+
+test('only a name with the contents 12-hex digest is never out of date', () => {
+  assert.equal(botAvatarIsNamedByContent('avatar.0123456789ab.png'), true);
+  assert.equal(botAvatarIsNamedByContent('avatar-needs_you.abcdef012345.svg'), true);
+  assert.equal(botAvatarIsNamedByContent('avatar.ABCDEF012345.webp'), true);
+  for (const file of ['avatar.png', 'avatar-idle.webp', 'avatar.v2.png', 'avatar.0123456789xy.png', '']) {
+    assert.equal(botAvatarIsNamedByContent(file), false, file);
+  }
+});
+
+test('another picture is not kept under a content-named file', async () => {
+  const data = new Uint8Array(Buffer.from('picture'));
+  const other = new Uint8Array(Buffer.from('other'));
+  assert.equal(await botAvatarIsContent(data, 'avatar.2cea274d0bed.png'), true);
+  assert.equal(await botAvatarIsContent(other, 'avatar.2cea274d0bed.png'), false);
+  assert.equal(await botAvatarIsContent(other, 'avatar.png'), true);
+});
+
+test('botAvatarDataUrlBytes and botAvatarEqual handle valid and corrupt inputs', () => {
+  const bytes = botAvatarDataUrlBytes('data:image/png;base64,iVBORw0KGgo=');
+  assert.ok(bytes !== null && bytes.length === 8);
+  assert.equal(botAvatarDataUrlBytes('data:image/png;base64,****'), null);
+  assert.equal(botAvatarDataUrlBytes('data:text/plain;base64,AAAA'), null);
+  assert.equal(botAvatarPicture('data:image/png;base64,****'), null);
+  assert.equal(botAvatarEqual({ kind: 'image', file: 'a.png' }, { kind: 'image', file: 'a.png' }), true);
+  assert.equal(botAvatarEqual({ kind: 'image', file: 'a.png' }, { kind: 'image', file: 'b.png' }), false);
+});
+
+test('a cached main picture covers the first frame until the native image is ready', () => {
+  const display = { kind: 'loading' };
+  const { BotAvatarView } = load('components/BotAvatarView.ets', {
+    isPictureAvatar, botAvatarImageStore: { resolve: () => display },
+  });
+  const view = Object.assign(new BotAvatarView.struct(), {
+    avatar: { kind: 'image', file: 'avatar.png' }, botHostId: 'h1', botId: 'b1',
+    customImageUrl: 'data:image/png;base64,QUJD',
+  });
+  assert.equal(view.readyCustomImage(), view.customImageUrl);
+  display.kind = 'ready';
+  display.image = {};
+  assert.equal(view.readyCustomImage(), display.image);
 });

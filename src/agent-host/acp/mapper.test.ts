@@ -1744,6 +1744,46 @@ describe('config options', () => {
     ])
   })
 
+  const thought = {
+    id: 'thought_level',
+    name: 'Thought level',
+    category: 'thought_level' as const,
+    type: 'select' as const,
+    currentValue: 'high',
+    options: [
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
+    ],
+  }
+
+  it('omits legacy modes duplicating the thought levels even in another order', () => {
+    const modes = {
+      currentModeId: 'high',
+      availableModes: [
+        { id: 'high', name: 'H' },
+        { id: 'low', name: 'L' },
+      ],
+    }
+    const config = mapConfig([thought], modes)
+    expect(config.map((o) => o.id)).toEqual(['thought_level'])
+    expect(mergeConfig(mapConfig(null, modes), config)).toEqual(config)
+    const updated = run([{ sessionUpdate: 'current_mode_update', currentModeId: 'low' }], {
+      session: { config },
+    })
+    expect(updated.thread.session.config).toEqual(config)
+  })
+
+  it('keeps legacy modes differing from the thought levels by one value', () => {
+    const config = mapConfig([thought], {
+      currentModeId: 'ask',
+      availableModes: [
+        { id: 'ask', name: 'Ask' },
+        { id: 'low', name: 'Low' },
+      ],
+    })
+    expect(config.map((o) => o.id)).toEqual(['__mode', 'thought_level'])
+  })
+
   it('adds a synthetic mode only when no option covers modes', () => {
     const modes = { currentModeId: 'a', availableModes: [{ id: 'a', name: 'A' }] }
     expect(mapConfig(null, modes)[0]).toMatchObject({

@@ -18,6 +18,7 @@ export interface TeamLeaveText {
   message: string;
   action: string;
   cancel: string;
+  dissolve?: string;
 }
 
 export function teamLeaveScope(open: OpenTeam, projectId: string | null): string {
@@ -45,11 +46,20 @@ export function teamLeaveUnconfirmed(language: string): string {
       'Check your membership with a project lead.';
 }
 
-function why(problem: TeamObstacle, zh: boolean, team: boolean): string {
+function why(problem: TeamObstacle, zh: boolean, team: boolean, hosted: boolean, onlyMember: boolean): string {
   switch (problem.reason) {
+    case 'leave-unsupported':
+      if (hosted) return zh ? '暂时无法在手机上退出团队。请在电脑上退出。' : 'You can’t leave from this phone yet. Leave from a computer.';
+      return zh ? '这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。' :
+        'This server doesn’t support leaving a team from your phone yet. ' +
+        'Leave from your computer, or ask an admin to update the server.';
     case 'team-owner':
-      return zh ? '你是团队所有者。请先把团队转让给另一位成员，或解散团队。' :
-        'You own this team. Transfer ownership to another member or dissolve the team first.';
+      if (onlyMember) {
+        return zh ? '团队里只有你一个人，不用转让。到官网「我的账号 › 团队」里解散它就行。' :
+          'You’re the only member of this team. You can dissolve it under My account › Teams on the website without transferring ownership.';
+      }
+      return zh ? '你是团队所有者。先把团队转让给另一位成员；想解散，先移出其他成员，再到官网「我的账号 › 团队」里解散。' :
+        'You own this team. Transfer ownership to another member first. To dissolve the team, remove all other members, then go to My account › Teams on the website.';
     case 'last-member':
       return zh ? '项目里只剩你一人。请先添加其他成员并指定负责人，或退出整个团队。' :
         'You’re the only member. Add another member and make them a lead first, or leave the whole team.';
@@ -87,13 +97,22 @@ function why(problem: TeamObstacle, zh: boolean, team: boolean): string {
 }
 
 export function teamLeaveText(
-  open: OpenTeam, projectId: string | null, step: TeamLeaveStep, language: string
+  open: OpenTeam, projectId: string | null, step: TeamLeaveStep, language: string, hosted: boolean = false
 ): TeamLeaveText {
   const zh = language.toLowerCase().startsWith('zh');
   const action = teamLeaveAction(projectId !== null, language);
   const cancel = zh ? '取消' : 'Cancel';
   if (step.problem !== null) {
-    return { title: action, message: why(step.problem, zh, projectId === null), action: '', cancel: zh ? '返回' : 'Back' };
+    const people = open.team.content?.people;
+    const onlyMember = people?.length === 1 && people[0].accountId === open.server.accountId;
+    const text: TeamLeaveText = {
+      title: action, message: why(step.problem, zh, projectId === null, hosted, onlyMember),
+      action: '', cancel: zh ? '返回' : 'Back',
+    };
+    if (hosted && projectId === null && step.problem.reason === 'team-owner') {
+      text.dissolve = zh ? '去官网解散' : 'Dissolve on the website';
+    }
+    return text;
   }
   if (step.stage === 'waiting') {
     const message = zh ? '请求较多，约一分钟后继续核对成员。' :
@@ -115,8 +134,8 @@ export function teamLeaveText(
     : (zh ? '你仍是团队成员。这台手机只会清除这个项目的密钥和缓存。想再加入，请让项目负责人把你加回来。' :
       'You’ll stay in the team. This phone will clear only this project’s keys and cached data. ' +
       'Ask a project lead to add you back if you want to rejoin.')];
-  lines.push(zh ? '你在其中运行的任务会停止。电脑上未交付的代码会保留，请先在电脑上检查需要交付的改动。' :
-    'Your running tasks there will stop. Undelivered code stays on your computers. Check any changes you need to deliver before leaving.');
+  lines.push(zh ? '电脑上未交付的代码会保留，请先在电脑上检查需要交付的改动。' :
+    'Undelivered code stays on your computers. Check any changes you need to deliver before leaving.');
   if (projectId === null && step.preview !== null) {
     const names = new Map<string, string>();
     open.team.content?.projects.forEach((p: TeamProject): void => {
@@ -138,8 +157,13 @@ export function teamLeaveText(
         `Projects you’ll leave (${step.preview.projects.length}). Member counts include you.`);
     }
     if (empty.length > 0) {
-      lines.push(zh ? '以下项目将没有成员，之后只能用项目恢复码或公司的恢复密钥重新打开。' :
-        'These projects will have no members. Only a project recovery code or company recovery key can reopen them.');
+      if (hosted) {
+        lines.push(zh ? '以下项目将没有成员，之后只能用项目恢复码重新打开。' :
+          'These projects will have no members. Only a project recovery code can reopen them.');
+      } else {
+        lines.push(zh ? '以下项目将没有成员，之后只能用项目恢复码或公司的恢复密钥重新打开。' :
+          'These projects will have no members. Only a project recovery code or company recovery key can reopen them.');
+      }
       lines.push(empty.join('\n'));
     }
     if (others.length > 0) {

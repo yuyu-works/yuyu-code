@@ -5,7 +5,7 @@ import { PlayIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { resolveRoutineBot } from '@shared/routine-bot'
-import type { RoutineRun, RoutineView } from '@shared/routines'
+import { canRunRoutineNow, type RoutineRun, type RoutineView } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -99,7 +99,7 @@ export function FailedRunDetails({
         variant="secondary"
         className="k-run-failure__act"
         icon={<Icon icon={PlayIcon} size={12} />}
-        disabled={starting || routine.activeRun !== null}
+        disabled={starting || !canRunRoutineNow(routine)}
         onClick={runAgain}
       >
         {t('tip.runAgain')}

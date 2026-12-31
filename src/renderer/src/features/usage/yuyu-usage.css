@@ -1,0 +1,39 @@
+@font-face {
+  font-family: Outfit;
+  src: url('./outfit.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --k-u-number-font: Outfit, var(--face-system);
+}
+
+.k-u :is(.k-num, .tabular-nums) {
+  font-variant-numeric: normal;
+}
+
+.k-u
+  :is(
+    .k-u-fig__value,
+    .k-u-pair strong,
+    .k-u-legend__item b,
+    .k-u-bd__sum strong,
+    .k-u-bd__table td.k-num,
+    .k-u-act__stats dd,
+    .k-u-qrow__p,
+    .k-u-plot__label[data-axis='y'],
+    .k-u-plot__peak
+  ),
+.y-usage-number {
+  font-family: var(--k-u-number-font);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.015em;
+  font-variant-numeric: normal;
+  white-space: nowrap;
+}
+
+.k-u .k-u-act__stats dd small {
+  font-family: var(--face-system);
+  letter-spacing: normal;
+}

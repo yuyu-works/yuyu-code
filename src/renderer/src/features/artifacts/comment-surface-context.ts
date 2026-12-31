@@ -37,6 +37,8 @@ export interface CommentSurfaceValue {
   sendOpen: boolean
   /** True when dragging pins to repin is allowed on this host & version. */
   canRepin: boolean
+  /** True when the artifact's host keeps `point`, `area`, and `quote` on comment anchors. */
+  supportsAnchorExtras: boolean
   /** Repins a thread to a new anchor; returns true if accepted. */
   repin: (threadId: string, anchor: CommentAnchor) => Promise<boolean>
   /** Shows the brief bounce-back toast when a dragged pin is dropped off any valid target. */
@@ -76,6 +78,7 @@ const NO_COMMENT_SURFACE: CommentSurfaceValue = {
   showResolved: false,
   sendOpen: false,
   canRepin: false,
+  supportsAnchorExtras: false,
   repin: async () => false,
   warnNowhereToPin: () => {},
   hoveredThreadId: null,

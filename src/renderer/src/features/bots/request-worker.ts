@@ -2,6 +2,7 @@
 
 import type { AgentId } from '@shared/agents'
 import { workerOfSummary } from '@shared/bot-worker'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { useSessionLevelName } from '@renderer/features/session/composer/level-name'
 import { useModelName } from '@renderer/features/sidebar/use-model-name'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
@@ -40,7 +41,8 @@ export function useRequestWorker(
   const agentId = summary?.agentId ?? request.agentId
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId)[agentId])
   const named = useModelName(summary && !summary.provider ? summary : null)
+  const line = useModelLine()
   const kept = agentId === request.agentId ? request.model : null
   const model = named ?? (summary && workerOfSummary(summary).model) ?? kept
-  return { agentId, model: formatBotModelDisplay(model, providers, options), effort }
+  return { agentId, model: formatBotModelDisplay(model, providers, options, line), effort }
 }

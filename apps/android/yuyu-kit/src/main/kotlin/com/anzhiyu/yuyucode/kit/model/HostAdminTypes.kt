@@ -7,6 +7,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
@@ -16,10 +17,12 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.arr
@@ -165,8 +168,10 @@ data class HostSettings(
         val lightModel: LightModel? = null,
         /** Whether the host predicts the next user message after a turn finishes (null on older hosts). */
         val promptSuggestions: Boolean? = null,
-        /** Preferred agent id for new sessions (null follows desktop automatic order). */
+        /** Preferred agent id for new sessions (null follows [defaultAgentUnset] or automatic order). */
         val defaultAgent: String? = null,
+        /** Behavior when [defaultAgent] is null (`"last"` or `"ask"`); null on hosts older than 0.2.14. */
+        val defaultAgentUnset: String? = null,
         /**
          * The use of a plan limit, in percent, that pauses an agent's routines, changed on the
          * computer (null on older hosts, where it is 90).
@@ -187,26 +192,40 @@ data class HostSettings(
         }
     }
 
-    /** 空闲会话进程释放设置。 */
+    /** Idle session process release and auto-compaction settings. */
     @Serializable
     data class IdleSessions(
-        /** `auto`、`custom` 或 `never`。 */
+        /** `auto`, `custom`, or `never`. */
         val release: String,
-        /** 离开视野后多少分钟释放（1, 5, 15, 30, 60）。 */
+        /** Minutes out of view before releasing (1, 5, 15, 30, 60). */
         val outOfView: Int,
-        /** 留在视野内闲置多少分钟释放（5, 15, 30, 60）。 */
+        /** Minutes idle in view before releasing (5, 15, 30, 60). */
         val inView: Int,
-        /** 最多保留的空闲进程数（1, 2, 3, 5）；null 表示不限制。 */
+        /** Max idle processes to keep (1, 2, 3, 5); null means unlimited. */
         val limit: Int? = null,
+        /** Whether to automatically compact idle sessions before their prompt cache expires; null on older hosts. */
+        val compact: Boolean? = null,
+        /** Minimum context usage percent (30..90) required before idle compaction runs; null on older hosts. */
+        val compactMinPercent: Int? = null,
+        /** Minutes before prompt cache expiry (2, 5, 10, 15) to trigger idle compaction; null on older hosts. */
+        val compactLeadMinutes: Int? = null,
+        /** Whether 5-minute short caches are eligible for idle compaction; null on older hosts. */
+        val compactShortCache: Boolean? = null,
     ) {
+        // Older desktops sent compact alone, before the idle and threshold controls split.
+        val supportsIdleCompaction: Boolean
+            get() = compactMinPercent != null || compactLeadMinutes != null || compactShortCache != null
+
         companion object {
             val outOfViewMinutes = listOf(1, 5, 15, 30, 60)
             val inViewMinutes = listOf(5, 15, 30, 60)
             val limits: List<Int?> = listOf(null, 1, 2, 3, 5)
+            val compactMinPercents = listOf(30, 40, 50, 60, 70, 80, 90)
+            val compactLeadMinutesOptions = listOf(2, 5, 10, 15)
         }
     }
 
-    /** 单个 Harness 在主机上的二进制路径、配置目录与开关。 */
+    /** Per-harness binary path, config folder, flags, and host-managed settings. */
     @Serializable
     data class Harness(
         val binaryPath: String? = null,
@@ -214,9 +233,49 @@ data class HostSettings(
         val hidden: Boolean? = null,
         val enabled: Boolean? = null,
         val uninstalled: Boolean? = null,
-        /** Kettu 自行安装的 Harness 是否自动更新；null 视为开启。 */
+        /** Whether Kettu-managed harness updates install automatically; null means enabled. */
         val autoUpdate: Boolean? = null,
-    )
+        /**
+         * Post-turn threshold auto-compaction setting for harnesses configured in Kettu host settings
+         * (e.g. Google Antigravity): `Off` (`false`), `Percent(10..100)`, or `null` (default 85%).
+         */
+        @Serializable(with = NullableAutoCompactThresholdSerializer::class)
+        val autoCompactThreshold: AutoCompactThreshold? = null,
+        /** Whether Kettu-managed permission modes are enabled for this harness (Pi only; null means off). */
+        @Serializable(with = LenientOptionalBooleanSerializer::class)
+        val permissionModes: Boolean? = null,
+    ) {
+        /** Typed representation of `settings.agents[harnessId].autoCompactThreshold`. */
+        @Serializable(with = AutoCompactThresholdSerializer::class)
+        sealed class AutoCompactThreshold {
+            data object Off : AutoCompactThreshold()
+            data class Percent(val percent: Int) : AutoCompactThreshold()
+
+            companion object {
+                const val DEFAULT_PERCENT = 85
+                const val MIN_PERCENT = 10
+                const val MAX_PERCENT = 100
+                const val MIN_HOST_VERSION = "0.1.109"
+                val presetPercents = listOf(50, 60, 70, 75, 80, 85, 90, 95)
+
+                /**
+                 * Returns true when the connected host supports writing `autoCompactThreshold`:
+                 * a dev build, a release supporting it, or a non-null value already reported.
+                 */
+                fun isSupportedByHost(
+                    hostVersion: String?,
+                    currentValue: AutoCompactThreshold? = null,
+                    minimumVersion: String = MIN_HOST_VERSION,
+                ): Boolean {
+                    if (currentValue != null) return true
+                    val trimmed = hostVersion?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+                    val core = trimmed.removePrefix("v").removePrefix("V").substringBefore('-')
+                    if (core == "0.0.0") return true
+                    return FleetUpdateCoordinator.compareVersions(core, minimumVersion) >= 0
+                }
+            }
+        }
+    }
 
     /** 用户在默认 Agent 之外额外添加的多账号 Agent 实例。 */
     @Serializable
@@ -233,7 +292,12 @@ data class HostSettings(
     @Serializable(with = ProxySerializer::class)
     sealed class Proxy {
         data object Environment : Proxy()
-        data class Custom(val url: String, val noProxy: String = "") : Proxy()
+        data object Off : Proxy()
+        data class Custom(
+            val url: String,
+            val noProxy: String = "",
+            val applyToBrowser: Boolean = false,
+        ) : Proxy()
     }
 
     @Serializable
@@ -247,6 +311,8 @@ data class HostSettings(
         val backgroundFetch: Boolean = true,
         /** Worktree 根目录；null 表示放在各项目旁。 */
         val worktreeRoot: String? = null,
+        /** 新会话默认在哪里开：`local`、`worktree` 或 `remember`；null 表示电脑没给。 */
+        val newSessionWorkspace: String? = null,
     )
 
     @Serializable
@@ -359,7 +425,34 @@ data class HostSettings(
         val enabled: Boolean = true,
     )
 
+    /** Match host `startModeView` and `isStartMode`: a session mode is not always a valid default. */
+    fun startModeChoices(entry: AgentOptions, hostVersion: String? = null): List<ConfigOption.Choice> {
+        val choices = entry.config
+            .firstOrNull { it.category == ConfigOption.Category.MODE && it.isSelect }
+            ?.choices
+            ?: return emptyList()
+        return when (entry.agentId.substringBefore('~')) {
+            "qoder", "qoder-cn" -> if (isHostVersionKnownOlderThan(hostVersion, QODER_START_MODE_MIN_HOST_VERSION)) {
+                emptyList()
+            } else {
+                choices.filter { it.value in QODER_START_MODES }
+            }
+            "pi" -> if (agents["pi"]?.permissionModes == true) {
+                choices.filter { it.value.length in 1..START_MODE_CHARS }
+            } else {
+                emptyList()
+            }
+            "claude-code", "codex", "deepseek", "antigravity", "grok", "omp" ->
+                choices.filter { it.value.length in 1..START_MODE_CHARS }
+            else -> emptyList()
+        }
+    }
+
     companion object {
+        private const val QODER_START_MODE_MIN_HOST_VERSION: String = "0.2.18"
+        private val QODER_START_MODES: Set<String> = setOf("default", "acceptEdits", "auto", "yolo")
+        private const val START_MODE_CHARS: Int = 64
+
         /** Normalizes a host `relayOrder` list against configured [ownRelays], preserving valid slots and appending missing ones. */
         fun normalizeRelayOrder(
             order: List<String>?,
@@ -408,6 +501,69 @@ data class HostSettings(
         companion object {
             val workingStepLimits: List<Int> = (1..12).toList()
         }
+    }
+}
+
+private fun parseAutoCompactThreshold(element: JsonElement): HostSettings.Harness.AutoCompactThreshold? {
+    val prim = element as? JsonPrimitive ?: return null
+    if (prim is JsonNull || prim.isString) return null
+    prim.booleanOrNull?.let { flag ->
+        return if (!flag) HostSettings.Harness.AutoCompactThreshold.Off else null
+    }
+    val whole = prim.longOrNull
+        ?: prim.doubleOrNull
+            ?.takeIf {
+                it.isFinite() &&
+                    floor(it) == it &&
+                    it >= Long.MIN_VALUE.toDouble() &&
+                    it <= Long.MAX_VALUE.toDouble()
+            }
+            ?.toLong()
+        ?: return null
+    if (whole < HostSettings.Harness.AutoCompactThreshold.MIN_PERCENT.toLong() ||
+        whole > HostSettings.Harness.AutoCompactThreshold.MAX_PERCENT.toLong()
+    ) {
+        return null
+    }
+    return HostSettings.Harness.AutoCompactThreshold.Percent(whole.toInt())
+}
+
+private fun encodeAutoCompactThreshold(value: HostSettings.Harness.AutoCompactThreshold?): JsonElement = when (value) {
+    null -> JsonNull
+    HostSettings.Harness.AutoCompactThreshold.Off -> JsonPrimitive(false)
+    is HostSettings.Harness.AutoCompactThreshold.Percent -> JsonPrimitive(value.percent)
+}
+
+private object AutoCompactThresholdSerializer : KSerializer<HostSettings.Harness.AutoCompactThreshold> {
+    override val descriptor = buildClassSerialDescriptor("HostSettings.Harness.AutoCompactThreshold")
+
+    override fun serialize(encoder: Encoder, value: HostSettings.Harness.AutoCompactThreshold) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("AutoCompactThreshold only supports JSON encoding")
+        jsonEncoder.encodeJsonElement(encodeAutoCompactThreshold(value))
+    }
+
+    override fun deserialize(decoder: Decoder): HostSettings.Harness.AutoCompactThreshold {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("AutoCompactThreshold only supports JSON decoding")
+        return parseAutoCompactThreshold(jsonDecoder.decodeJsonElement())
+            ?: throw SerializationException("Invalid AutoCompactThreshold value")
+    }
+}
+
+private object NullableAutoCompactThresholdSerializer : KSerializer<HostSettings.Harness.AutoCompactThreshold?> {
+    override val descriptor = buildClassSerialDescriptor("HostSettings.Harness.AutoCompactThreshold").nullable
+
+    override fun serialize(encoder: Encoder, value: HostSettings.Harness.AutoCompactThreshold?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("AutoCompactThreshold only supports JSON encoding")
+        jsonEncoder.encodeJsonElement(encodeAutoCompactThreshold(value))
+    }
+
+    override fun deserialize(decoder: Decoder): HostSettings.Harness.AutoCompactThreshold? {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("AutoCompactThreshold only supports JSON decoding")
+        return parseAutoCompactThreshold(jsonDecoder.decodeJsonElement())
     }
 }
 
@@ -495,10 +651,12 @@ private object ProxySerializer : KSerializer<HostSettings.Proxy> {
         val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("Proxy 仅支持 JSON 编码")
         val obj = when (value) {
             HostSettings.Proxy.Environment -> buildJsonObject { put("mode", "environment") }
+            HostSettings.Proxy.Off -> buildJsonObject { put("mode", "off") }
             is HostSettings.Proxy.Custom -> buildJsonObject {
                 put("mode", "custom")
                 put("url", value.url)
                 put("noProxy", value.noProxy)
+                if (value.applyToBrowser) put("applyToBrowser", true)
             }
         }
         jsonEncoder.encodeJsonElement(obj)
@@ -507,13 +665,16 @@ private object ProxySerializer : KSerializer<HostSettings.Proxy> {
     override fun deserialize(decoder: Decoder): HostSettings.Proxy {
         val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("Proxy 仅支持 JSON 解码")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: throw SerializationException("Proxy 必须是 JSON 对象")
-        return if (obj.str("mode") == "custom") {
-            HostSettings.Proxy.Custom(
+        return when (obj.str("mode")) {
+            "off" -> HostSettings.Proxy.Off
+            "custom" -> HostSettings.Proxy.Custom(
                 url = obj.str("url") ?: throw SerializationException("custom proxy 缺少 url"),
                 noProxy = obj.str("noProxy") ?: "",
+                applyToBrowser = (obj["applyToBrowser"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }
+                    ?.booleanOrNull == true,
             )
-        } else {
-            HostSettings.Proxy.Environment
+            else -> HostSettings.Proxy.Environment
         }
     }
 }
@@ -544,13 +705,28 @@ data class HostSettingsPatch(
     fun lightModel(model: HostSettings.LightModel): HostSettingsPatch =
         setting("general", buildJsonObject { put("lightModel", ModelJson.encodeToJsonElement(model)) })
 
-    fun defaultAgent(agentId: String?): HostSettingsPatch =
-        setting("general", buildJsonObject { put("defaultAgent", agentId?.let { JsonPrimitive(it) } ?: JsonNull) })
+    fun defaultAgent(agentId: String?, unset: String? = null): HostSettingsPatch =
+        setting(
+            "general",
+            buildJsonObject {
+                put("defaultAgent", agentId?.let { JsonPrimitive(it) } ?: JsonNull)
+                if (unset != null) put("defaultAgentUnset", unset)
+            },
+        )
 
     fun autoUpdate(harnessId: String, on: Boolean): HostSettingsPatch =
-        setting("agents", buildJsonObject { put(harnessId, buildJsonObject { put("autoUpdate", on) }) })
+        agent(harnessId, buildJsonObject { put("autoUpdate", on) })
 
-    fun idleSessions(idle: HostSettings.IdleSessions): HostSettingsPatch =
+    /** Partial patch for `agents.<harnessId>.autoCompactThreshold` (`false`, `10..100`, or `null` for default). */
+    fun autoCompactThreshold(
+        harnessId: String,
+        value: HostSettings.Harness.AutoCompactThreshold?,
+    ): HostSettingsPatch = agent(
+        harnessId,
+        buildJsonObject { put("autoCompactThreshold", encodeAutoCompactThreshold(value)) },
+    )
+
+    fun idleSessions(idle: HostSettings.IdleSessions, includeCompaction: Boolean = true): HostSettingsPatch =
         setting(
             "idleSessions",
             buildJsonObject {
@@ -558,8 +734,29 @@ data class HostSettingsPatch(
                 put("outOfView", idle.outOfView)
                 put("inView", idle.inView)
                 put("limit", idle.limit?.let { JsonPrimitive(it) } ?: JsonNull)
+                if (!includeCompaction) return@buildJsonObject
+                idle.compact?.let { put("compact", it) }
+                idle.compactMinPercent?.let { put("compactMinPercent", it) }
+                idle.compactLeadMinutes?.let { put("compactLeadMinutes", it) }
+                idle.compactShortCache?.let { put("compactShortCache", it) }
             },
         )
+
+    /** Partial patch for `idleSessions.compact`. */
+    fun idleCompact(on: Boolean): HostSettingsPatch =
+        setting("idleSessions", buildJsonObject { put("compact", on) })
+
+    /** Partial patch for `idleSessions.compactMinPercent`. */
+    fun idleCompactMinPercent(percent: Int): HostSettingsPatch =
+        setting("idleSessions", buildJsonObject { put("compactMinPercent", percent) })
+
+    /** Partial patch for `idleSessions.compactLeadMinutes`. */
+    fun idleCompactLeadMinutes(minutes: Int): HostSettingsPatch =
+        setting("idleSessions", buildJsonObject { put("compactLeadMinutes", minutes) })
+
+    /** Partial patch for `idleSessions.compactShortCache`. */
+    fun idleCompactShortCache(on: Boolean): HostSettingsPatch =
+        setting("idleSessions", buildJsonObject { put("compactShortCache", on) })
 
     fun maxWorkingSteps(count: Int): HostSettingsPatch =
         setting("workflow", buildJsonObject { put("maxWorkingSteps", count) })
@@ -600,12 +797,14 @@ data class HostSettingsPatch(
 
     fun proxy(proxy: HostSettings.Proxy): HostSettingsPatch = when (proxy) {
         HostSettings.Proxy.Environment -> replacing("proxy", buildJsonObject { put("mode", "environment") })
+        HostSettings.Proxy.Off -> replacing("proxy", buildJsonObject { put("mode", "off") })
         is HostSettings.Proxy.Custom -> replacing(
             "proxy",
             buildJsonObject {
                 put("mode", "custom")
                 put("url", proxy.url)
                 put("noProxy", proxy.noProxy)
+                if (proxy.applyToBrowser) put("applyToBrowser", true)
             },
         )
     }
@@ -699,6 +898,11 @@ data class HostSettingsPatch(
                 )
             },
         )
+
+    private fun agent(harnessId: String, value: JsonObject): HostSettingsPatch {
+        val current = (json["agents"] as? JsonObject)?.get(harnessId) as? JsonObject ?: JsonObject(emptyMap())
+        return setting("agents", buildJsonObject { put(harnessId, current.mergingChanges(value)) })
+    }
 
     private fun remote(value: JsonObject): HostSettingsPatch = setting("remote", value)
 
@@ -1342,6 +1546,8 @@ data class HostDetails(
     val updates: Boolean = false,
     /** Whether the host supports the full remote update lifecycle and `updates.confirm` flow. */
     val remoteUpdateFlow: Boolean? = null,
+    /** Only an explicit true permits `updates.downloadOnly`; older hosts omit it and `updates.download` may install. */
+    val remoteDownloadOnly: Boolean? = null,
     val remoteSwitch: Boolean = false,
     val remoteReset: Boolean = false,
     val ownRelay: Boolean? = null,
@@ -2636,6 +2842,7 @@ data class MemoryOverview(
     val providers: MemoryProvidersConfig? = null,
     val availableBackends: List<PluginMemoryBackendInfo>? = null,
     val layers: Map<String, MemoryLayerBackendStatus>? = null,
+    val botEnabled: Boolean? = null,
 ) {
     val effectiveProviders: MemoryProvidersConfig
         get() = providers ?: MemoryProvidersConfig()
@@ -2880,6 +3087,26 @@ enum class MemoryRefusal(val rawValue: String) {
             val rpc = error as? HostRpcException ?: return null
             return fromRaw(rpc.reason)
         }
+    }
+}
+
+/** What the computer's Default agent setting currently holds, even if that agent is disabled or unlisted. */
+sealed class DefaultAgentSetting {
+    data class Agent(val id: String) : DefaultAgentSetting()
+    data object LastUsed : DefaultAgentSetting()
+    data object Ask : DefaultAgentSetting()
+}
+
+/** Resolves which default-agent setting the computer currently holds. */
+fun resolveDefaultAgentSetting(
+    defaultAgentId: String?,
+    defaultAgentUnset: String?,
+): DefaultAgentSetting {
+    val id = defaultAgentId?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        id != null -> DefaultAgentSetting.Agent(id)
+        defaultAgentUnset?.trim() == "last" -> DefaultAgentSetting.LastUsed
+        else -> DefaultAgentSetting.Ask
     }
 }
 

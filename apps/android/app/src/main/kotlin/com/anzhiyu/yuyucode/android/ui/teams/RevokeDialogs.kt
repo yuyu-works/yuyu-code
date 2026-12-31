@@ -69,7 +69,7 @@ internal fun RevokeDialogs(
             },
         ),
         note = when {
-            progress is TeamProgress.Stuck -> troubleText(progress.trouble)
+            progress is TeamProgress.Stuck -> troubleText(progress.trouble, server.isOfficial)
             else -> when ((progress as? TeamProgress.Running)?.waitsFor) {
                 TeamWait.SERVER ->
                     YuyuTeamStrings.tf("Can’t reach %@. This picks up once you’re back.", server.nameInText)

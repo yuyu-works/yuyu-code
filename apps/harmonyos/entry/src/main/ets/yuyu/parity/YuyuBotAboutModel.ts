@@ -1,5 +1,5 @@
 import {
-  botActiveChannels, botChannelTitle, botSpaceTotalFileCount, botTodayCount, buildBotTaskSections,
+  botActiveChannels, botChannelTakesPrivateChats, botChannelTitle, botSpaceTotalFileCount, botTodayCount, buildBotTaskSections,
   effectiveBotGrants, standardBotCollab, standardBotNotify,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
@@ -125,12 +125,15 @@ export function botAboutFacts(
   const notify = bot.notify ?? standardBotNotify();
   const limits = bot.limits;
   const active = botActiveChannels(bot, channels);
+  const shownChannels = collab.isPrivate
+    ? active.filter((ch: BotChannelView): boolean => botChannelTakesPrivateChats(ch, bot.id))
+    : active;
   return {
     lines: role ? role.split(/\r\n?|\n/).length : 0,
     projects: grants.filter((g: BotGrant): boolean =>
       g.kind === 'computer' || g.kind === 'project' || g.kind === 'folder').length,
     servers: grants.filter((g: BotGrant): boolean => g.kind === 'ssh').length,
-    channels: active.map((ch: BotChannelView): string => botChannelTitle(ch, language))
+    channels: shownChannels.map((ch: BotChannelView): string => botChannelTitle(ch, language))
       .join(language === 'zh-CN' ? '、' : ', '),
     webhooks: bot.webhooks?.length ?? 0,
     routines: routinesRead ? routines.filter((r: Routine): boolean =>

@@ -89,7 +89,9 @@ struct FilesPage: View {
       ToolbarItem(placement: .topBarTrailing) { moreMenu }
     }
     .navigationDestination(item: $opened) { target in
-      FilePreview(host: host, projectPath: model.projectPath, target: target, change: model.changes[target.path])
+      FilePreview(
+        host: host, projectPath: model.projectPath, target: target,
+        change: model.changes[target.path], changedFile: model.changedFiles[target.path])
     }
     .task { await model.load() }
     .task { await model.follow() }

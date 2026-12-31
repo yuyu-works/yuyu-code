@@ -266,11 +266,11 @@ function SyncGateDialogBody({
 function SyncGateDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const items = useConfigSyncStore((s) => s.state?.pendingApprovals)
   const stableItems = items ?? []
-  const selectionKey = stableItems.map((item) => item.id).join(',')
+  // Keep the open dialog mounted so a replacement version starts unchecked.
 
   return (
     <Dialog protected surface="permission" open={open} onOpenChange={(next) => !next && onClose()}>
-      {open && <SyncGateDialogBody key={selectionKey} items={stableItems} onClose={onClose} />}
+      {open && <SyncGateDialogBody items={stableItems} onClose={onClose} />}
     </Dialog>
   )
 }

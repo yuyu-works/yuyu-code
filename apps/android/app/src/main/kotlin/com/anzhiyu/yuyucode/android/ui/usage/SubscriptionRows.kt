@@ -42,12 +42,14 @@ import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.model.*
 import java.time.LocalDate
 
-internal fun PlanReadError.description(): String = t(when (this) {
-    PlanReadError.TIMEOUT -> "Reading limits timed out"
-    PlanReadError.OFFLINE -> "Could not reach the provider"
-    PlanReadError.DENIED -> "Access to limits was denied"
-    PlanReadError.OTHER -> "Could not read plan limits"
-})
+internal fun PlanReadError.description(): String = when (this) {
+    PlanReadError.TIMEOUT -> t("Reading limits timed out")
+    PlanReadError.OFFLINE -> t("Could not reach the provider")
+    PlanReadError.DENIED -> t("Access to limits was denied")
+    PlanReadError.SIGN_IN -> t("Plan: Sign in again")
+    PlanReadError.VERIFY -> words("Verify your account", "要验证账号")
+    PlanReadError.OTHER -> t("Could not read plan limits")
+}
 
 @Composable
 internal fun PlanAttentionSummary(cards: List<PlanCardItem>, today: LocalDate) {
@@ -77,6 +79,7 @@ internal fun SubscriptionRows(
     nowMs: Double,
     mode: PlanLimitDisplayMode,
     open: (PlanCardItem) -> Unit,
+    openResets: (PlanCardItem) -> Unit,
 ) {
     val colors = Palette.colors
     val today = LocalDate.now()
@@ -84,7 +87,7 @@ internal fun SubscriptionRows(
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val groups = listOf(
             t("Plan: Needs your attention") to urgent.sortedBy { it.status.attention(today)?.ordinal },
-            t("Plan: Other accounts") to rest.sortedByDescending { it.limits.tightest(nowMs)?.reached == true },
+            t("Plan: Other accounts") to rest.sortedByDescending { it.limits.leadTightest(nowMs)?.reached == true },
         )
         for ((groupIndex, entry) in groups.withIndex()) {
             val (title, group) = entry
@@ -98,7 +101,7 @@ internal fun SubscriptionRows(
                     if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp),
                         thickness = 0.5.dp, color = colors.lineSubtle)
                     key(card.cardKey) {
-                        SubscriptionRow(app, card, today, nowMs, mode) { open(card) }
+                        SubscriptionRow(app, card, today, nowMs, mode, { open(card) }, { openResets(card) })
                     }
                 }
             }
@@ -118,6 +121,7 @@ private fun SubscriptionRow(
     now: Double,
     mode: PlanLimitDisplayMode,
     open: () -> Unit,
+    openResets: () -> Unit,
 ) {
     val colors = Palette.colors
     val status = card.status
@@ -149,7 +153,7 @@ private fun SubscriptionRow(
                             Text(card.title, style = YuyuType.rowTitle, color = colors.ink)
                             card.planTier?.let { PlanTier(it) }
                         }
-                        if (card.isProvider) card.subtitle?.let { Text(it, style = YuyuType.facts, color = colors.ink2) }
+                        card.listAccountLabel?.let { Text(it, style = YuyuType.facts, color = colors.ink2) }
                         Text(hosts, style = YuyuType.facts, color = colors.ink3)
                     }
                     if (words != null) DueLines(words, status.attention(today))
@@ -181,8 +185,8 @@ private fun SubscriptionRow(
                     balance.expiryNote(now, locale)).joinToString(" · "), style = YuyuType.facts, color = colors.ink2)
             }
             card.resets?.let {
-                Text(if (it.count > 0) tf("Reset credits · %lld", it.count) else t("Reset credits"),
-                    style = YuyuType.facts, color = colors.ink2)
+                PlanButton(if (it.count > 0) tf("Reset credits · %lld", it.count) else t("Reset credits"),
+                    enabled = card.resetSource != null, onClick = openResets)
             }
             if (status.errors.isNotEmpty()) SubscriptionFeedback(card, rememberSubscriptionActions(app))
             words?.hint?.let { hint ->
@@ -246,10 +250,10 @@ private fun WindowLine(group: CardGroup, mode: PlanLimitDisplayMode, now: Double
 }
 
 @Composable
-internal fun PlanWebsiteButton(card: PlanCardItem) {
+internal fun PlanWebsiteButton(card: PlanCardItem, pill: Boolean = false) {
     val url = card.billingUrl ?: return
     val context = LocalContext.current
-    PlanButton(t("Plan: Open website"), external = true) { openExternalUrl(context, url) }
+    PlanButton(t("Plan: Open website"), external = true, pill = pill) { openExternalUrl(context, url) }
 }
 
 @Composable
@@ -258,12 +262,18 @@ internal fun PlanButton(
     enabled: Boolean = true,
     external: Boolean = false,
     loading: Boolean = false,
+    pill: Boolean = false,
     onClick: () -> Unit,
 ) {
+    if (pill) {
+        UsagePill(label, Modifier.fillMaxWidth(), enabled, loading, onClick)
+        return
+    }
     val colors = Palette.colors
     val shape = RoundedCornerShape(8.dp)
-    Row(Modifier.alpha(if (enabled || loading) 1f else 0.5f).clip(shape).background(colors.card)
-        .border(1.dp, colors.lineStrong, shape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    val surface = Modifier.background(colors.card).border(1.dp, colors.lineStrong, shape)
+    Row(Modifier.alpha(if (enabled || loading) 1f else 0.5f).clip(shape).then(surface)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .heightIn(min = 32.dp).padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (loading) DotMatrix(size = 14.dp, color = colors.ink3, animated = true)

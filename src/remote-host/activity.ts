@@ -192,6 +192,35 @@ export class ActivityLog {
     return [...(this.logs.get(deviceId) ?? [])].reverse()
   }
 
+  /** Pauses any pending debounced disk write without discarding dirty events. */
+  pauseScheduledSave(): void {
+    this.file.deferPendingSave()
+  }
+
+  /**
+   * Pauses scheduled writes while `work` runs, waits up to `waitMs` for any `pending` tasks so
+   * quick updates coalesce with shutdown events, and always flushes dirty events on every exit.
+   */
+  async flushAfter(
+    work: () => Promise<void>,
+    pending?: ReadonlySet<Promise<unknown>>,
+    waitMs = 500,
+  ): Promise<void> {
+    this.pauseScheduledSave()
+    try {
+      await work()
+      this.pauseScheduledSave()
+      if (pending?.size) {
+        const deadline = Promise.withResolvers<void>()
+        const timer = setTimeout(deadline.resolve, waitMs)
+        await Promise.race([Promise.allSettled(pending), deadline.promise])
+        clearTimeout(timer)
+      }
+    } finally {
+      await this.flush()
+    }
+  }
+
   /**
    * Writes what is noted. Terminals that ended sessions left open are noted closed first, since no
    * device can open them again once this run ends.

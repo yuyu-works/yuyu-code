@@ -659,4 +659,33 @@ struct BareTexTests {
       #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
     }
   }
+
+  @Test func sharedBareTexEdgeCasesMatchAcrossPlatforms() throws {
+    struct SharedCases: Decodable {
+      let accepted: [String]
+      let rejected: [String]
+    }
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("src/shared/yuyu/bare-tex-edges.json")
+    let fixture = try JSONDecoder().decode(SharedCases.self, from: Data(contentsOf: url))
+    for input in fixture.accepted {
+      #expect(
+        BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$",
+        "shared accepted edge must stay wrapped: \(input)"
+      )
+    }
+    for input in fixture.rejected {
+      #expect(
+        BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input,
+        "shared rejected edge must stay plain text: \(input)"
+      )
+    }
+  }
 }

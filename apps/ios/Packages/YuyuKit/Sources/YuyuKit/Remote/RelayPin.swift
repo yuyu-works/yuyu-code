@@ -77,6 +77,15 @@ public enum RelayPin {
     headers: [String: String] = [:],
     timeout: Duration = .seconds(15)
   ) async throws -> PinnedHTTPResponse {
+    try await get(origin: origin, path: path, pin: pin, headers: headers, timeout: timeout, authorize: nil).response
+  }
+
+  /// Resolve an account credential only after the pinned connection is ready. Return the
+  /// value on the wire so a refusal cannot be applied to a later replacement.
+  static func get(
+    origin: String, path: String, pin: String, headers: [String: String], timeout: Duration,
+    authorize: (@Sendable () async throws -> String)?
+  ) async throws -> (response: PinnedHTTPResponse, sent: String?) {
     guard let target = pinnedTarget(origin: origin),
       path.hasPrefix("/"),
       !path.contains(where: { $0 == "\r" || $0 == "\n" || $0 == " " })
@@ -88,19 +97,6 @@ public enum RelayPin {
     tcp.noDelay = true
     let parameters = NWParameters(tls: tlsOptions(pin: pin, queue: queue), tcp: tcp)
     let connection = NWConnection(host: NWEndpoint.Host(target.host), port: target.port, using: parameters)
-    var lines = [
-      "GET \(path) HTTP/1.1",
-      "Host: \(target.hostHeader)",
-      "Connection: close",
-    ]
-    for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
-      guard !name.isEmpty,
-        !name.contains(where: { $0 == "\r" || $0 == "\n" || $0 == ":" }),
-        !value.contains(where: { $0 == "\r" || $0 == "\n" })
-      else { continue }
-      lines.append("\(name): \(value)")
-    }
-    let request = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
     let deadline = Task {
       try? await Task.sleep(for: timeout)
       connection.cancel()
@@ -110,8 +106,27 @@ public enum RelayPin {
       connection.cancel()
     }
     try await startConnection(connection, queue: queue)
+    let sent = try await authorize?()
+    try Task.checkCancellation()
+    var lines = [
+      "GET \(path) HTTP/1.1",
+      "Host: \(target.hostHeader)",
+      "Connection: close",
+    ]
+    if let sent {
+      guard !sent.contains(where: { $0 == "\r" || $0 == "\n" }) else { throw URLError(.badURL) }
+      lines.append("Authorization: Bearer \(sent)")
+    }
+    for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
+      guard !name.isEmpty,
+        !name.contains(where: { $0 == "\r" || $0 == "\n" || $0 == ":" }),
+        !value.contains(where: { $0 == "\r" || $0 == "\n" })
+      else { continue }
+      lines.append("\(name): \(value)")
+    }
+    let request = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
     var reader = PinnedHTTPReader(connection: connection)
-    return try await reader.exchangeFull(request: request)
+    return (try await reader.exchangeFull(request: request), sent)
   }
 
   /// Time a GET over pinned TLS. Only the initial measurement sends a warm-up request.

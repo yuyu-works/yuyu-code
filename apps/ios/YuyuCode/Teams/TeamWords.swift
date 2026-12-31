@@ -20,11 +20,14 @@ extension TeamDetail {
   }
 
   /// Somebody in a list of people.
-  func listedName(of account: String) -> String { name(of: account) ?? yuyuText("Company account") }
+  func listedName(of account: String, hosted: Bool) -> String {
+    name(of: account) ?? (hosted ? yuyuText("Yuyu Code account") : yuyuText("Company account"))
+  }
 
   /// The most pressing thing about it. Nil while nothing is known yet.
   var status: TeamStatus? {
     switch standing {
+    case .updateRequired: return TeamStatus(text: yuyuText("company.status.update"), tone: .warn)
     case .unreached: return TeamStatus(text: yuyuText("Can’t connect"))
     case .signInNeeded: return TeamStatus(text: yuyuText("company.status.signInAgain"))
     case .ended:
@@ -188,5 +191,74 @@ extension Date {
     let day = Date.FormatStyle.dateTime.month(.abbreviated).day()
     let isThisYear = Calendar.current.isDate(self, equalTo: .now, toGranularity: .year)
     return formatted(isThisYear ? day : day.year()).cjkSpaced
+  }
+}
+
+/// Guidance for teams on the official service.
+nonisolated enum HostedTeamWords {
+  static var retry: String {
+    yuyuText(
+      "Try again later. Ask the team owner if it persists. If that doesn’t help, use “Report a problem”."
+    )
+  }
+  static var mismatch: String {
+    yuyuText(
+      "Nothing was sent. Choose “They don’t match” on the new device, request again and compare the numbers. If they still differ, ask the team owner, then use “Report a problem” if needed."
+    )
+  }
+  static var joinMismatch: String {
+    yuyuText(
+      "This code no longer works. Request again and compare the numbers. If they still differ, ask whoever invited you, then use “Report a problem” if needed."
+    )
+  }
+  static var unproven: String {
+    yuyuText(
+      "The request keys were deleted. Request again and check the security code. If this happens again, ask the team owner, then use “Report a problem” if needed."
+    )
+  }
+  static var changed: String {
+    yuyuText(
+      "Team keys were removed from this phone. Don’t reuse this invite. Ask whoever invited you. If that doesn’t help, use “Report a problem”."
+    )
+  }
+  static var badLink: String {
+    yuyuText(
+      "You haven’t joined. Don’t reuse this link. Ask whoever invited you. If that doesn’t help, use “Report a problem”."
+    )
+  }
+  static var badRecord: String {
+    yuyuText(
+      "You haven’t joined. Ask whoever invited you. If that doesn’t help, use “Report a problem”."
+    )
+  }
+  static var stopped: String {
+    yuyuText(
+      "The server record differs from the one this phone checked. Contact the team owner. If that doesn’t help, use “Report a problem”."
+    )
+  }
+  static var paused: String {
+    yuyuText(
+      "Don’t approve devices for now. Send the details to the team owner. If that doesn’t help, use “Report a problem”."
+    )
+  }
+  static var differs: String {
+    yuyuText(
+      "Not approved. Team actions are paused. Don’t retry. Send the details to the team owner. If that doesn’t help, use “Report a problem”."
+    )
+  }
+  static var notMine: String {
+    yuyuText(
+      "Someone used your Yuyu Code account to add a device. Secure your account and contact the team owner. If you still need help, use “Report a problem”."
+    )
+  }
+  static var ownerHelp: String {
+    yuyuText(
+      "If you didn’t expect this change, contact the team owner. If that doesn’t help, use “Report a problem”."
+    )
+  }
+  static var empty: String {
+    yuyuText(
+      "You’re the only member of these projects. After you leave, only a project recovery code can reopen them."
+    )
   }
 }

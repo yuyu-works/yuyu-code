@@ -327,8 +327,13 @@ export struct HostReportPage {
     return this.store.hosts.filter((h: HostSummary): boolean => this.store.isHostConnected(h.id));
   }
 
+  private computerLabel(name: string): string {
+    // Keep local names distinguishable in the picker without including a network suffix in a report.
+    return safeReportText(name.replace(/^([a-z0-9-]+)\.(?:local|localdomain|lan|internal|home\.arpa)$/i, '$1'));
+  }
+
   private hostName(): string {
-    return safeReportText(this.store.hostById(this.selectedHostId)?.name ?? '');
+    return this.computerLabel(this.store.hostById(this.selectedHostId)?.name ?? '');
   }
 
   private builtReport(): DeviceReport | null {
@@ -1078,7 +1083,7 @@ export struct HostReportPage {
                             iconSize: 14,
                             tint: this.selectedHostId === h.id ? this.palette.onFill : this.palette.ink2,
                           });
-                          Text(safeReportText(h.name))
+                          Text(this.computerLabel(h.name))
                             .fontSize(scaledFont(13, this.store.textSizeIndex))
                             .fontColor(this.selectedHostId === h.id ? this.palette.onFill : this.palette.ink);
                         }
@@ -1090,7 +1095,7 @@ export struct HostReportPage {
                         .onClick((): void => {
                           this.selectHost(h.id);
                         });
-                      }, (h: HostSummary): string => h.id + safeReportText(h.name));
+                      }, (h: HostSummary): string => h.id + this.computerLabel(h.name));
                     }
                   }
                   .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');

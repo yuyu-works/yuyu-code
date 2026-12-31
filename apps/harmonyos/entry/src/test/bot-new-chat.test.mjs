@@ -173,6 +173,7 @@ async function lostFirstReply(t, elapsed, later) {
   const phone = await onPage([EMPTY_MAIN, BLANK], attach);
   phone.show('blank');
   phone.store.checkSend = async () => { throw new Error('offline'); };
+  phone.page.pickedAgentId = 'claude-code';
   phone.page.pickedMode = 'plan';
   phone.type('Hello');
   await phone.send();
@@ -343,6 +344,7 @@ async function restartDuringFirstSend(t, sessionReady, failFirstRead = false, fo
   await phone.newChat();
   const key = firstMessageDraftId('h1', 'bot-busy', 'blank');
   const file = id => ({ id, name: id + '.txt', type: 'text/plain' });
+  phone.page.pickedAgentId = 'claude-code';
   phone.page.pickedMode = 'plan';
   phone.type('One');
   if (sessionReady) phone.page.firstBox.addRecord(file('sent'));
@@ -1154,6 +1156,7 @@ test('first Bot receipt: a late positive reconnect check beats a newer expired r
 test('a dictated first message uses the open chat and keeps its mode', async () => {
   const phone = await onPage();
   await phone.newChat();
+  phone.page.pickedAgentId = 'claude-code';
   phone.page.pickedMode = 'plan';
   phone.page.voice = phone.page.voiceDraft();
   phone.view();

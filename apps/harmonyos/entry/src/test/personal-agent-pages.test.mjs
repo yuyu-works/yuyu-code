@@ -573,8 +573,10 @@ test('a second change in a Bot\'s settings keeps the first', async () => {
   assert.deepEqual([limits.maxConcurrent, limits.maxDaily], [3, 50]);
 
   // The seven switches: the assistant, automatic hand-offs, two of who may call it and three notifications.
+  // Toggle private last because turning private on hides Accept handoffs (7 -> 6 switches).
   assert.equal(switchesOn(page).length, 7);
-  for (let at = 1; at < 7; at++) await switchesOn(page)[at].change(!switchesOn(page)[at].on);
+  for (const at of [1, 2, 4, 5, 6, 3]) await switchesOn(page)[at].change(!switchesOn(page)[at].on);
+  assert.equal(switchesOn(page).length, 6);
   const { routing, collab, notify } = mac.bots.get('bot-writer');
   assert.equal(routing.acceptAutoRoute, false);
   assert.deepEqual([collab.acceptHandoffs, collab.private], [false, true]);

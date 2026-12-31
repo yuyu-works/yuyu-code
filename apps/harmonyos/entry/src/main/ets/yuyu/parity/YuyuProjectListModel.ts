@@ -278,6 +278,15 @@ export function listGroups(rows: ListRow[], nowMs: number, byProject: boolean = 
     (a.kind === 'month' ? (b.monthYear ?? 0) - (a.monthYear ?? 0) || (b.monthIndex ?? 0) - (a.monthIndex ?? 0) : 0));
 }
 
+export function defaultExpandedGroup(groups: ReadonlyArray<ListGroup>): string | undefined {
+  if (!groups.length) return undefined;
+  if (groups.some(group => !group.foldable)) return undefined;
+  if (groups.some(group => group.kind === 'project')) {
+    return groups.length === 1 ? groups[0].key : undefined;
+  }
+  return groups[0].key;
+}
+
 export function projectListView(input: ProjectListInput, query: string, nowMs: number): ListView {
   const home = input.home;
   const hidden = new Set<string>(home.dustHiddenSessionIds ?? []);
