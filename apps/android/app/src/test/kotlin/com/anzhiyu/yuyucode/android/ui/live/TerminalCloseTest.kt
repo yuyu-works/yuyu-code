@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
 import com.anzhiyu.yuyucode.kit.model.TerminalInfo
 import com.anzhiyu.yuyucode.kit.model.TerminalTabs
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -17,9 +18,55 @@ class TerminalCloseTest {
     private val errors = mutableListOf<Throwable>()
     private var connected = true
 
-    private suspend fun close(inSession: Boolean = true) = TerminalClient(channel).closeSessionTerminal(
+    private suspend fun result(inSession: Boolean = true) = TerminalClient(channel).closeSessionTerminal(
         tabs, term, inSession, sameConnection = { connected }, onError = { errors += it },
     )
+
+    private suspend fun close(inSession: Boolean = true) = result(inSession) == TerminalCloseResult.Gone
+
+    @Test
+    fun staleTabRecoversWithoutKillingTheListedShell() = runTest {
+        for (createdAt in listOf(1.0, 2.0)) {
+            tabs.markStale(term.id)
+            channel.respondJson(
+                "terminals.list",
+                """[{"id":"t","projectPath":"/work","shell":"sh","createdAt":$createdAt}]""",
+            )
+            assertEquals(TerminalCloseResult.Restored, result())
+            assertFalse(term.id in tabs.stale)
+            assertEquals(term.copy(createdAt = createdAt, busy = false), tabs.terminals.single())
+            assertEquals(listOf("terminals.list"), channel.recorded.map { it.method })
+            channel.respondOk("terminals.kill")
+            if (createdAt == term.createdAt) {
+                assertTrue(close())
+                assertEquals("terminals.kill", channel.recorded.last().method)
+            } else {
+                assertFalse(close())
+                assertEquals(1, channel.recorded.size)
+            }
+            channel.clearRecorded()
+        }
+    }
+
+    @Test
+    fun repeatedRestartsShareOneCheckAndOneCreation() = runTest {
+        tabs.markStale(term.id)
+        channel.respondJson("terminals.list", "[]")
+        val pending = mutableSetOf<String>()
+        val resume = CompletableDeferred<Unit>()
+        var creations = 0
+        repeat(2) {
+            launchTerminalAction(pending, term.id) {
+                resume.await()
+                if (close()) creations++
+            }
+        }
+        assertTrue(term.id in pending)
+        resume.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, creations)
+        assertTrue(pending.isEmpty())
+    }
 
     @Test
     fun computerTabsCannotSendInputOrClose() = runTest {

@@ -495,39 +495,47 @@ internal fun SurfacesPanelContent(
         }
     }
 
-    val closing = remember(terminalSurface) { mutableSetOf<String>() }
-    fun closeTerminal(term: TerminalInfo) {
-        val inSession = sessionRef != null
-        if (!inSession || !closing.add(term.id)) return
+    val pendingTerminals = remember(terminalSurface) { mutableSetOf<String>() }
+
+    suspend fun terminalGone(term: TerminalInfo, restart: Boolean, stale: Boolean = restart): Boolean {
         val epoch = hostUi.onlineEpoch
-        scope.launch {
-            try {
-                reopenTerminalsIfNeeded()
-                val closed = host.terminals.closeSessionTerminal(
-                    tabs = termTabsState,
-                    term = term,
-                    inSession = inSession,
-                    sameConnection = {
-                        epoch != null && host.state.value.onlineEpoch == epoch && app.hostById(host.id) === host &&
-                            !app.lock.locked.value && !app.lock.isTerminalLocked()
-                    },
-                    onError = ::handleTerminalRpcFailure,
-                )
-                if (!closed) {
-                    app.showToast(YuyuStrings.t("Couldn’t close terminal"))
-                    return@launch
-                }
-                flushJobs.remove(term.id)?.cancel()
-                terminalSurface.remove(term.id)
-                screenRevisions.remove(term.id)
-                scrollOffsets.remove(term.id)
+        val result = host.terminals.closeSessionTerminal(
+            tabs = termTabsState,
+            term = term,
+            inSession = sessionRef != null,
+            sameConnection = {
+                epoch != null && host.state.value.onlineEpoch == epoch && app.hostById(host.id) === host &&
+                    !app.lock.locked.value && !app.lock.isTerminalLocked()
+            },
+            onError = ::handleTerminalRpcFailure,
+            stale = stale || term.id in termTabsState.stale,
+        )
+        when (result) {
+            TerminalCloseResult.Gone -> return true
+            TerminalCloseResult.Restored -> {
                 publishTerminals()
-                if (activeTab == ActiveSurfaceTab.Terminal(term.id)) {
-                    activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
-                        ?: sessionDevices.firstOrNull()?.let { ActiveSurfaceTab.Device(it.id) }
-                }
-            } finally {
-                closing.remove(term.id)
+                attachTerminal(term.id, forceReattach = true)
+            }
+            TerminalCloseResult.Failed ->
+                app.showToast(if (restart) YuyuStrings.t("Restart failed") else YuyuStrings.t("Couldn’t close terminal"))
+        }
+        return false
+    }
+
+    fun closeTerminal(term: TerminalInfo) {
+        if (sessionRef == null) return
+        val stale = term.id in termTabsState.stale
+        scope.launchTerminalAction(pendingTerminals, term.id) {
+            reopenTerminalsIfNeeded()
+            if (!terminalGone(term, restart = false, stale = stale)) return@launchTerminalAction
+            flushJobs.remove(term.id)?.cancel()
+            terminalSurface.remove(term.id)
+            screenRevisions.remove(term.id)
+            scrollOffsets.remove(term.id)
+            publishTerminals()
+            if (activeTab == ActiveSurfaceTab.Terminal(term.id)) {
+                activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
+                    ?: sessionDevices.firstOrNull()?.let { ActiveSurfaceTab.Device(it.id) }
             }
         }
     }
@@ -1228,7 +1236,8 @@ internal fun SurfacesPanelContent(
                 val term = activeTerminal
                 if (!terminalLocked) computer?.FolderNotice(term)
                 val control = terminalControlState(term)
-                val isStale = term.id in staleTerminalIds || term.exitCode != null
+                val disconnected = term.id in staleTerminalIds
+                val isStale = disconnected || term.exitCode != null
                 SurfacesTerminalPane(
                     term = term,
                     inSession = sessionRef != null,
@@ -1285,11 +1294,12 @@ internal fun SurfacesPanelContent(
                         app.showToast(YuyuStrings.t("Copied"))
                     },
                     onRestart = {
-                        scope.launch {
-                            if (sessionRef == null) return@launch
-                            runCatching {
+                        scope.launchTerminalAction(pendingTerminals, term.id) {
+                            if (sessionRef == null) return@launchTerminalAction
+                            runCatchingActive {
                                 reopenTerminalsIfNeeded()
-                                if (term.id in termTabsState.stale) {
+                                if (disconnected || term.id in termTabsState.stale) {
+                                    if (!terminalGone(term, restart = true)) return@launchTerminalAction
                                     val g = viewportGridSize
                                     val created = host.terminals.create(
                                         projectPath = term.projectPath.ifEmpty { projectPath },
