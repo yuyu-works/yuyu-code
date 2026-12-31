@@ -683,20 +683,6 @@ fun TaskScreen(
                                 }
                             },
                         ) {
-                            val unreadable = shown?.unreadableRecordCount ?: 0
-                            if (unreadable > 0) {
-                                Text(
-                                    text = if (unreadable == 1) {
-                                        YuyuStrings.t("One task record couldn’t be read. Check the computer for pending items.")
-                                    } else {
-                                        YuyuStrings.tf("%lld task records couldn’t be read. Check the computer for pending items.", unreadable)
-                                    },
-                                    style = YuyuType.facts,
-                                    color = colors.ink,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-                                        .background(colors.warningTint, RoundedCornerShape(12.dp)).padding(12.dp),
-                                )
-                            }
                             if (chart && shown != null) {
                                 WorkflowChart(
                                     shown, rows, source, hostNow,
