@@ -1,7 +1,8 @@
 import type { HostConnection } from '@shared/remote/hosts'
+import type { RemoteDesktopViewerError } from '@shared/remote-desktop'
 import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
 import { useHostsStore } from './hosts'
-import { remoteDesktopLoss } from './remote-desktop-session-model'
+import { remoteDesktopLoss, type ManagedSession } from './remote-desktop-session-model'
 import { useWebHostStore } from './web-host'
 
 /** No list yet, including a failed read, cannot establish loss of a pairing. */
@@ -17,7 +18,56 @@ export function remoteDesktopStop(hostId: string | null) {
   return status.newlyFolded?.includes(hostId) ? 'other_account' : 'unknown_host'
 }
 
-/** Only the pending delay listens for the computer. Opening a picture cancels both wakeups. */
+function onReturn(hostId: string | null, online: () => void, changed?: () => void) {
+  const check = (before?: HostConnection, next?: HostConnection) => {
+    if (next?.state === 'online' && (before?.state === 'offline' || before?.state === 'connecting'))
+      online()
+  }
+  // A subscription created inside an online notification can receive that same notification.
+  if (hostId === null) {
+    const initial = useWebHostStore.getState()
+    return useWebHostStore.subscribe((next, previous) => {
+      if (next === initial) return
+      if (next.host?.id !== previous.host?.id) return changed?.()
+      check(previous.host?.connection, next.host?.connection)
+    })
+  }
+  const initial = useHostsStore.getState()
+  return useHostsStore.subscribe((next, previous) => {
+    if (next === initial || next.status === previous.status) return
+    check(
+      previous.status?.hosts?.find((h) => h.id === hostId)?.connection,
+      next.status?.hosts?.find((h) => h.id === hostId)?.connection,
+    )
+  })
+}
+
+/** Remember a return without racing the open that is already in progress. */
+export function watchOpening(entry: ManagedSession): void {
+  let returned = false
+  const off = onReturn(
+    entry.hostId,
+    () => {
+      returned = true
+    },
+    () => entry.endOpening?.(),
+  )
+  entry.endOpening = (error?: RemoteDesktopViewerError) => {
+    off()
+    entry.endOpening = undefined
+    if (
+      !returned ||
+      !error ||
+      error.retryAfterMs ||
+      (error.relayReason && error.relayReason !== 'failed')
+    )
+      return false
+    return ['host_offline', 'connect_timeout', 'ice_failed', 'unavailable', 'timeout'].includes(
+      error.errorReason ?? error.code,
+    )
+  }
+}
+
 export function waitForRemoteDesktopReturn(
   hostId: string | null,
   comeback: RemoteDesktopComeback,
@@ -28,27 +78,10 @@ export function waitForRemoteDesktopReturn(
   const delay = comeback.retryAt > now ? comeback.retryAt - now : comeback.nextWait()
   comeback.retryAt = 0
   const deadline = now + delay
-  const check = (before?: HostConnection, next?: HostConnection) => {
-    if (
-      next?.state === 'online' &&
-      (before?.state === 'offline' || before?.state === 'connecting')
-    ) {
-      comeback.retryAt = deadline
-      reopen()
-    }
-  }
-  const off =
-    hostId === null
-      ? useWebHostStore.subscribe(({ host }, previous) => {
-          if (host?.id === previous.host?.id) check(previous.host?.connection, host?.connection)
-        })
-      : useHostsStore.subscribe(({ status }, previous) => {
-          if (status === previous.status) return
-          check(
-            previous.status?.hosts?.find((h) => h.id === hostId)?.connection,
-            status?.hosts?.find((h) => h.id === hostId)?.connection,
-          )
-        })
+  const off = onReturn(hostId, () => {
+    comeback.retryAt = deadline
+    reopen()
+  })
   const timer = setTimeout(reopen, delay)
   return () => {
     off()

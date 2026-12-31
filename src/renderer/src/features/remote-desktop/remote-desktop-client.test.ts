@@ -5086,6 +5086,81 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         expect(vi.getTimerCount()).toBe(0)
       })
 
+      it.each(['desktop', 'web'])(
+        'uses one %s return during an opening after it fails',
+        async (kind) => {
+          const web = kind === 'web'
+          const link = (up: boolean) => {
+            const connection = up ? online : offline
+            if (web) useWebHostStore.setState({ host: { ...home, connection } })
+            else report(connection)
+          }
+          link(true)
+          const t = watch(web ? null : 'host-1')
+          t.live('p2p')
+          await t.picture()
+          link(false)
+          t.drop('p2p')
+          for (const wait of [0, 1000, 2000, 4000, 8000]) {
+            await t.pass(wait)
+            fail(t)
+          }
+          await t.pass(10_000)
+          const count = t.opens.length
+          const pending = t.last()
+          link(true)
+          link(false)
+          link(true)
+          await t.pass(10)
+          expect(t.last()).toBe(pending)
+          fail(t)
+          expect(t.opens).toHaveLength(count + 1)
+          expect(t.opens.filter((o) => !o.isClosed())).toEqual([t.last()])
+          link(true)
+          fail(t)
+          await t.pass(9_999)
+          expect(t.opens).toHaveLength(count + 1)
+          await t.pass(1)
+          expect(t.opens).toHaveLength(count + 2)
+        },
+      )
+
+      it.each(['success', 'stop', 'change screen', 'busy', 'change computer'])(
+        'discards a return during opening on %s',
+        async (end) => {
+          const web = end === 'change computer'
+          if (web) useWebHostStore.setState({ host: { ...home, connection: offline } })
+          else report(offline)
+          const t = watch(web ? null : 'host-1')
+          t.live('p2p')
+          t.drop('p2p')
+          await t.pass(0)
+          if (web) {
+            useWebHostStore.setState({ host: home })
+            useWebHostStore.setState({ host: { ...home, id: 'different' } })
+          } else report(online)
+          if (end === 'success') {
+            t.live('p2p')
+            await t.picture()
+          } else if (end === 'stop') disconnectRemoteDesktopSession('host-1', 'user')
+          else if (end === 'busy') {
+            t.last().emit({ type: 'error', error: { code: 'busy', message: '' } })
+          } else {
+            if (!web) {
+              await selectRemoteDesktopDisplay('host-1', 1)
+              await selectRemoteDesktopDisplay('host-1', 0)
+            }
+            fail(t)
+          }
+          await t.pass(999)
+          expect(t.opens).toHaveLength(2)
+          if (end === 'success' || end === 'stop') {
+            await t.pass(10_000)
+            expect(t.opens).toHaveLength(2)
+          }
+        },
+      )
+
       it('keeps the original deadline when an early return fails', async () => {
         const t = watch()
         t.live('p2p')

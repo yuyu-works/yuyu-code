@@ -13,6 +13,7 @@ import type { HostConnection } from '@shared/remote/hosts'
 import type { ScreenChoice, ScreenHandover } from '@shared/screen-window'
 import {
   closeDecoder,
+  fitCanvas,
   lockedPicture,
   remoteDesktopLoss,
   isRemoteDesktopSessionAlive as isAlive,
@@ -79,7 +80,11 @@ import {
   clearWatchdogs,
   clearIdleTimer,
 } from './remote-desktop-timers'
-import { remoteDesktopStop, waitForRemoteDesktopReturn } from './remote-desktop-return'
+import {
+  remoteDesktopStop,
+  waitForRemoteDesktopReturn,
+  watchOpening,
+} from './remote-desktop-return'
 import { useWebHostStore } from './web-host'
 import { togglePrivacy, updatePrivacy } from './remote-desktop-privacy'
 import {
@@ -787,6 +792,7 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   clearConnectTimer(entry)
   clearWatchdogs(entry)
   clearIdleTimer(entry)
+  entry.endOpening?.()
   entry.cancelReturn?.()
   entry.cancelReturn = null
   entry.jpeg = null
@@ -807,16 +813,8 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   }
 }
 
-/** Sizes a canvas that shows nothing yet; one with a picture takes the size of the next one. */
-function fitCanvas(entry: ManagedSession, width: number, height: number): void {
-  const { hasFirstFrame, heldFrame } = entry.snapshot
-  if (width > 0 && height > 0 && !hasFirstFrame && !heldFrame) {
-    entry.sink?.resizeCanvas(width, height)
-  }
-}
-
 /** Opens a picture again whose line broke. Until it is there, the window keeps the last one. */
-function comeBack(entry: ManagedSession): void {
+function comeBack(entry: ManagedSession, immediate = false): void {
   entry.returning = true
   commitSnapshot(entry, {
     viewerId: null,
@@ -835,6 +833,7 @@ function comeBack(entry: ManagedSession): void {
     capabilities: [],
   })
   const reopen = () => startConnection(entry, { automatic: true })
+  if (immediate) return reopen()
   const now = transport.monotonicMs()
   entry.cancelReturn = waitForRemoteDesktopReturn(entry.hostId, entry.comeback, now, reopen)
 }
@@ -845,10 +844,11 @@ function connectionFailed(
   viewerError: RemoteDesktopViewerError,
   notifyRemoteClose = false,
 ): void {
+  const retry = entry.endOpening?.(viewerError)
   entry.connectEpoch += 1
   teardownTransport(entry, notifyRemoteClose)
   if (entry.returning && entry.snapshot.attached && entry.comeback.possibleAfter(viewerError)) {
-    return comeBack(entry)
+    return comeBack(entry, retry)
   }
   finishSession(entry, viewerError)
   closeOpenActivity(entry)
@@ -946,7 +946,8 @@ function startConnection(
   const previous = options?.automatic ? {} : lastConnectionPatch(entry)
   teardownTransport(entry, true)
   const epoch = ++entry.connectEpoch
-  if (!options?.automatic) {
+  if (options?.automatic) watchOpening(entry)
+  else {
     closeOpenActivity(entry)
     entry.activityId = null
     entry.returning = false
@@ -1104,6 +1105,7 @@ function startConnection(
             .catch(() => {})
           return
         }
+        entry.endOpening?.()
         clearConnectTimer(entry)
         fitCanvas(entry, res.width, res.height)
         commitSnapshot(entry, {
@@ -1269,6 +1271,7 @@ function startConnection(
             commitSnapshot(entry, { routeKind: inbound.routeKind })
           }
           if (inbound.phase === 'live') {
+            entry.endOpening?.()
             clearConnectTimer(entry)
             const keepLive = entry.snapshot.attached || entry.pendingIntent
             const moved = entry.snapshot.phase === 'live' || entry.snapshot.phase === 'paused'
@@ -1894,6 +1897,7 @@ export async function selectRemoteDesktopDisplay(
   if (!entry || entry.snapshot.activeDisplayIndex === index) return
   const { viewerId } = entry.snapshot
   if (!viewerId && !entry.binary) return
+  entry.endOpening?.()
   entry.target.select(index, entry.snapshot.displays)
   commitSnapshot(entry, { activeDisplayIndex: index })
   if (entry.binary) {

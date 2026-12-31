@@ -153,6 +153,7 @@ export interface ManagedSession {
   /** The picture's line broke, and none has come since. */
   returning: boolean
   cancelReturn: (() => void) | null
+  endOpening?: (error?: RemoteDesktopViewerError) => boolean
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
   moves: PointerMoves
@@ -194,6 +195,14 @@ export interface RemoteDesktopAttachOptions extends ScreenChoice {
     watch: (choice: ScreenChoice) => void,
   ) => void
   replaces?: string
+}
+
+/** Sizes a canvas that shows nothing yet; one with a picture takes the size of the next one. */
+export function fitCanvas(entry: ManagedSession, width: number, height: number): void {
+  const { hasFirstFrame, heldFrame } = entry.snapshot
+  if (width > 0 && height > 0 && !hasFirstFrame && !heldFrame) {
+    entry.sink?.resizeCanvas(width, height)
+  }
 }
 
 export function remoteDesktopSessionKey(hostId: string | null): string {
