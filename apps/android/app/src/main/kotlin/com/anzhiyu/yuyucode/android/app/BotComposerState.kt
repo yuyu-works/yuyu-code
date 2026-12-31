@@ -34,6 +34,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatStart
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.BotStartDraft
 import com.anzhiyu.yuyucode.kit.model.BotUnsentStart
@@ -1098,11 +1099,12 @@ class BotComposerController(
                     else -> {
                         val option = live.agentOptions.singleOrNull { it.agentId == agent }?.config
                             ?.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
+                        val limit = if (chat?.isOutsideGroup == true) liveBot.effectiveChatLevel(chat) else BotGrantLevel.FULL
                         val normalized = BotPermissionMode.normalizedPick(agent, mode, live.effectiveVersion)
                         option != null &&
                             (cur.modePick == null || cur.modePick == BotPreSessionState.ModePick(agent, option.id)) &&
                             option.takes(ConfigValue.Text(normalized)) &&
-                            BotPermissionMode.isAllowed(agent, normalized, liveBot.chatCeiling(chat), live.effectiveVersion)
+                            BotPermissionMode.isAllowed(agent, normalized, limit, live.effectiveVersion)
                     }
                 }
                 if (awaiting != null && (awaiting.options != options || !allowed)) {

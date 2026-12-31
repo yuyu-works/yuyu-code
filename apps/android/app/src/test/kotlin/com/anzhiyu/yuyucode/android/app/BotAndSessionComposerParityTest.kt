@@ -366,6 +366,60 @@ class BotAndSessionComposerParityTest {
     }
 
     @Test
+    fun `first send checks the effective level only for outside groups`() = runBlocking {
+        val key = "plugin:tg:bot"
+        val link = BotChatChannel(key, chatId = "g")
+        val group = BotChat(id = "g", kind = BotChatKind.CHANNEL, channel = link, level = BotGrantLevel.READ)
+        val open = group.copy(level = BotGrantLevel.FULL)
+        val bot = BotView(
+            id = "b", name = "Dev", agentId = "codex", chatLevel = BotGrantLevel.READ, chats = listOf(open),
+            channels = mapOf(key to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.FULL)),
+        )
+        val options = listOf(codexOptions())
+        val sent = mutableListOf<JsonObject>()
+        var live = bot
+        val channel = FixtureChannel()
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(live))) }
+            .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
+            .handle("bots.sendChat") {
+                sent.add(it)
+                YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")
+            }
+        val host = sampleHost(channel)
+        try {
+            host.refreshAgentOptions()
+            val direct = group.copy(channel = link.copy(direct = true))
+            val personal = BotChat(id = "g", kind = BotChatKind.USER, level = BotGrantLevel.READ)
+            for (chat in listOf(group, direct, personal, open)) {
+                val controller = BotComposerController(botId = bot.id, host = host)
+                try {
+                    sent.clear()
+                    live = bot
+                    host.refreshBots()
+                    controller.updateDraft("Review")
+                    controller.pickPreSessionOption("mode", ConfigValue.Text("workspace-write"), "codex", options)
+                    live = bot.copy(chats = listOf(chat))
+                    host.refreshBots()
+                    assertEquals(BotGrantLevel.FULL, live.chatCeiling(chat))
+                    var error: String? = null
+                    controller.sendFirstChatMessage(bot, "g", options, onFailure = { error = it })
+                    if (chat == group) {
+                        assertTrue(sent.isEmpty())
+                        assertTrue(error.orEmpty().contains("permission mode"))
+                        assertEquals("Review", controller.state.value.draft)
+                    } else {
+                        assertEquals("workspace-write", sent.single().obj("start").str("mode"))
+                    }
+                } finally {
+                    controller.dispose()
+                }
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun `a changed entry limit and an unanswered first message keep their original drafts`() = runBlocking {
         val key = "plugin:tg:bot"
         val group = BotChat(id = "g", kind = BotChatKind.CHANNEL, channel = BotChatChannel(key, chatId = "g"))

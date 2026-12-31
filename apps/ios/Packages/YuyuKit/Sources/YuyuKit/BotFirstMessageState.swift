@@ -158,14 +158,14 @@ public struct BotFirstMessageState: Equatable, Sendable {
     if awaiting && pending?.options != options { return nil }
     if let mode = start?.mode, !mode.isEmpty {
       let chat = bot.chat(id: target.chatId)
+      let limit = chat?.isOutsideGroup == true ? bot.effectiveChatLevel(for: chat) : .full
       let agent = start?.agentId ?? bot.agentId
       let normalized = BotPermissionMode.normalizedPick(agentId: agent, mode: mode, hostVersion: hostVersion)
       let entries = agentOptions.filter { $0.agentId == agent }
       guard chat != nil || target.chatId == "main", entries.count == 1,
         let option = entries[0].config.first(where: { $0.category == .mode && !$0.isBoolean }),
         option.id == modeOptionId, option.takes(.string(normalized)),
-        BotPermissionMode.isAllowed(
-          agentId: agent, mode: normalized, ceiling: bot.chatCeiling(for: chat), hostVersion: hostVersion)
+        BotPermissionMode.isAllowed(agentId: agent, mode: normalized, ceiling: limit, hostVersion: hostVersion)
       else {
         lastError = awaiting ? nil : ScopedValue(target: target, value: modeError)
         return nil

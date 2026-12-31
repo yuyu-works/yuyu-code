@@ -589,6 +589,30 @@ struct BotFirstMessageStateTests {
     await harness.finishSend(sent, with: .success("s"))
   }
 
+  @Test func firstSendUsesTheEffectiveLevelOnlyForOutsideGroups() {
+    let key = "plugin:tg:bot"
+    let group = BotChat(
+      id: chatBTarget.chatId, kind: .channel, level: .read, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    var direct = group
+    direct.channel?.direct = true
+    var open = group
+    open.level = .full
+    let personal = BotChat(id: chatBTarget.chatId, kind: .user, level: .read)
+    for chat in [group, direct, personal, open] {
+      let bot = BotView(
+        id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .full)],
+        chats: [chat], chatLevel: .read)
+      #expect(bot.chatCeiling(for: chat) == .full)
+      var state = BotFirstMessageState(target: chatBTarget)
+      let sent = state.beginFirstMessage(
+        for: chatBTarget, bot: bot, start: BotChatStart(agentId: "codex", mode: "workspace-write"), hostVersion: nil,
+        agentOptions: [modeOptions("codex", ["workspace-write"])], modeOptionId: "mode",
+        message: "Review", after: nil, modeError: "Choose again")
+      #expect((sent == nil) == (chat == group))
+      #expect(state.sendError(for: chatBTarget) == (chat == group ? "Choose again" : nil))
+    }
+  }
+
   @Test func firstSendUsesLiveCeilingAndKeepsUnansweredRequestIdentity() throws {
     let key = "plugin:tg:bot"
     let group = BotChat(id: chatBTarget.chatId, kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
