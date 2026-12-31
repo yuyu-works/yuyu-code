@@ -82,6 +82,7 @@ import {
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
   offerRemoteDesktopClipboard,
+  remoteDesktopWindowFocus,
   pasteIntoRemoteDesktop,
   reconnectRemoteDesktopSession,
   remoteDesktopRouteCopyKey,
@@ -545,10 +546,19 @@ export function RemoteDesktopViewer({
   // proportionally (both down and up) to fill the stage at any quality tier or window size.
   useEffect(() => {
     if (!sharing) return
-    const offer = (): void => offerRemoteDesktopClipboard(hostId)
+    const away = () => remoteDesktopWindowFocus(hostId, false)
+    const offer = () => {
+      remoteDesktopWindowFocus(hostId, true)
+      offerRemoteDesktopClipboard(hostId)
+    }
     if (document.hasFocus()) offer()
+    else away()
+    window.addEventListener('blur', away)
     window.addEventListener('focus', offer)
-    return () => window.removeEventListener('focus', offer)
+    return () => {
+      window.removeEventListener('blur', away)
+      window.removeEventListener('focus', offer)
+    }
   }, [hostId, sharing])
 
   useLayoutEffect(() => {
@@ -758,9 +768,13 @@ export function RemoteDesktopViewer({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (modeRef.current !== 'control') return
       const text = event.clipboardData.getData('text/plain')
-      if (!text) return
-      event.preventDefault()
-      pasteIntoRemoteDesktop(hostId, text)
+      const image = text
+        ? undefined
+        : Array.from(event.clipboardData.files).find(
+            (file) => file.type === 'image/png' || file.type === 'image/jpeg',
+          )
+      if (text || image) event.preventDefault()
+      pasteIntoRemoteDesktop(hostId, text, image)
     },
     [hostId],
   )

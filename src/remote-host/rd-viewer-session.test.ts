@@ -1122,6 +1122,12 @@ describe('moving a picture from a relay to a better way', () => {
   const frames = (t: Awaited<ReturnType<typeof relayed>>) =>
     t.of('video').map(({ message }) => message.packet)
 
+  it('keeps clipboard negotiation on the replacement control route', async () => {
+    const t = await relayed(6000, { clipboard: true })
+    await passed(6000)
+    expect(t.host.shared).toEqual([true, true])
+    expect(t.of('clip').every(({ message }) => !message.open)).toBe(true)
+  })
   it('waits until it answers steadily, and never leaves a gap in the picture', async () => {
     const t = await relayed(6_000)
     const [node] = t.viewers()
@@ -1439,6 +1445,26 @@ describe('moving a picture from a relay to a better way', () => {
     t.session.control(click)
     await passed(500)
     expect(node.read.filter((m) => m.type === 'input')).toEqual([click])
+  })
+
+  it('lets a fresh paste use the original clipboard after a failed handover', async () => {
+    const t = open(
+      { direct: { failsAt: 50 }, p2p: { at: 3500 }, node: { at: 500 } },
+      { clipboard: true },
+    )
+    t.host.images = true
+    await until(() => frames(t).length === 4)
+    const node = t.viewers()[0]!
+    t.line('p2p')!.drop()
+    await passed(4000)
+    expect(
+      t
+        .of('clip')
+        .filter(({ message }) => message.viewerId === node.id)
+        .map(({ message }) => message.open),
+    ).toEqual([true, false, true])
+    expect(node.read).toContainEqual({ type: 'clipboard.cancel' })
+    await expect(t.session.writeClip(node.id, new Uint8Array(16))).resolves.toBeUndefined()
   })
 
   it('goes back when the new way breaks before it has the control', async () => {

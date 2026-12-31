@@ -39,6 +39,7 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { ViewerClipLane } from '@shared/remote-desktop-clip-lane'
 import { MoveWriter } from '@shared/remote-desktop-moves'
 import {
   READS_REPLACES_FEATURE,
@@ -1697,6 +1698,7 @@ function openWebRemoteDesktopBinaryViewer(
   const moves = new MoveWriter()
   let controlStream: MuxStream | null = null
   let videoStream: MuxStream | null = null
+  let clip: ViewerClipLane | undefined
   let activeRoute: RemoteDesktopRouteKind | undefined
   let receivedServerClose = false
   let closed = false
@@ -1715,6 +1717,7 @@ function openWebRemoteDesktopBinaryViewer(
     if (closed) return
     closed = true
     audio.route()
+    clip?.close()
     aborting.abort(new Error('Viewer closed'))
     queuedInbound.length = 0
     moves.clear()
@@ -1832,6 +1835,12 @@ function openWebRemoteDesktopBinaryViewer(
     controlStream = openedControl.stream
     activeRoute = openedControl.routeKind
 
+    clip = new ViewerClipLane(
+      viewerId,
+      emit,
+      async (target, meta, initWindow) =>
+        (await dataLane.openStream(target, { meta, initWindow, signal: aborting.signal })).stream,
+    )
     const controlDecoder = new RemoteDesktopControlDecoder()
     controlStream.onData((chunk) => {
       controlStream?.consume(chunk.byteLength)
@@ -1849,6 +1858,7 @@ function openWebRemoteDesktopBinaryViewer(
           }
         }
         if (msg.type === 'session.closed') receivedServerClose = true
+        clip?.ready(msg)
         emit({ type: 'control', message: msg })
         // The host has not noticed yet that this window's last viewer lost its line. A newer one
         // hands the control over by itself, unless its owner only lets this window watch.
@@ -1916,6 +1926,7 @@ function openWebRemoteDesktopBinaryViewer(
     })
     videoStream.onClose(streamClosed)
     audioRoute()
+    clip.video()
 
     emit({ type: 'phase', phase: 'live', routeKind: activeRoute, viewerId })
   })()
@@ -1923,6 +1934,10 @@ function openWebRemoteDesktopBinaryViewer(
   return {
     listen(on, requestId) {
       if (!closed) audio.listen(on, requestId)
+    },
+    async writeClip(id, data) {
+      if (!clip) throw new Error('Clipboard lane closed')
+      await clip.write(id, data)
     },
     send(message) {
       writeControl(message)

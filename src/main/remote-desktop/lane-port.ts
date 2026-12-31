@@ -1,3 +1,9 @@
+import { REMOTE_DESKTOP_AUDIO_CHANNEL } from '@shared/remote-desktop-audio'
+import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
+import {
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_CHANNEL,
+} from '@shared/remote-desktop'
 import type { VideoDelivery } from './video-delivery'
 import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
 import type { PortChannel } from '@shared/port-channel'
@@ -7,6 +13,8 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 /** Messages carried over a cross-process binary Data Lane bridge port (`remote-host` <-> `main`). */
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
+  | { type: 'lane.written' }
+  | { type: 'lane.picture'; bytes: number }
   | { type: 'lane.side'; data: Uint8Array }
   | { type: 'lane.backpressure'; bufferedBytes: number; stalled?: boolean; startedSeq?: number }
   | { type: 'lane.limits'; bitrateBps: number; fps: number }
@@ -20,6 +28,7 @@ export type RemoteDesktopLanePortMessage =
 export interface DataLaneOutputSink {
   laneId?: symbol | undefined
   delivery?: VideoDelivery
+  picture?(bytes: number): void
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
   side?(data: Uint8Array): void
@@ -27,6 +36,21 @@ export interface DataLaneOutputSink {
   close(error?: PortError): void
   bufferedBytes?(): number
 }
+
+export const RD_CHANNELS = [
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_CHANNEL,
+  REMOTE_DESKTOP_AUDIO_CHANNEL,
+  CLIP_CHANNEL,
+] as const
+export const isDesktopLane = (name: string): name is (typeof RD_CHANNELS)[number] =>
+  RD_CHANNELS.some((channel) => channel === name)
+export const laneWindow = (channel: string): number =>
+  channel === REMOTE_DESKTOP_VIDEO_CHANNEL
+    ? 1048576
+    : channel === CLIP_CHANNEL
+      ? CLIP_WINDOW
+      : 262144
 
 type Attached = { afterAccept(): void }
 interface MediaControls extends Attached {
@@ -42,9 +66,11 @@ export function viewerCapabilities(
   capabilities: string[],
   sink?: DataLaneOutputSink | null,
   privacy = false,
+  images = false,
 ): string[] {
   const offered = capabilities.filter(
     (name) =>
+      name !== 'clipboard.image' &&
       name !== REMOTE_DESKTOP_PRIVACY_CAPABILITY &&
       name !== 'screen.cover' &&
       name !== 'audio.capture' &&
@@ -52,6 +78,7 @@ export function viewerCapabilities(
       (name !== 'video.rate' || sink?.media),
   )
   if (capabilities.includes('audio.capture')) offered.push('audio.listen')
+  if (sink && images) offered.push('clipboard.image')
   if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
   return offered
 }
@@ -83,6 +110,7 @@ export function connectLanePort(
   ) => Promise<Attached | MediaControls>,
   asError: (error: unknown) => PortError,
   maxBitrateBps?: unknown,
+  waitForWrite = false,
 ): void {
   const ceiling =
     typeof maxBitrateBps === 'number' && Number.isSafeInteger(maxBitrateBps) && maxBitrateBps > 0
@@ -97,6 +125,7 @@ export function connectLanePort(
   const closeListeners = new Set<() => void>()
   let closed = false
   let handshakeAckSent = false
+  const writes: (() => void)[] = []
   let reportedBufferedBytes = 0
   // A replacement lane may see an already running encoder before attach resolves.
   const pending: Uint8Array[] = []
@@ -121,6 +150,7 @@ export function connectLanePort(
       active?.rate({ type: 'video.rate' })
     }
     if (closed) {
+      for (const resolve of writes.splice(0)) resolve()
       sink.delivery?.close()
       active = undefined
     }
@@ -134,6 +164,11 @@ export function connectLanePort(
     write: async (data) => {
       if (closed) return
       if (media && !handshakeAckSent) pending.push(data)
+      else if (waitForWrite)
+        await new Promise<void>((resolve) => {
+          writes.push(resolve)
+          port.send({ type: 'lane.data', data })
+        })
       else port.send({ type: 'lane.data', data })
     },
     close: (error) => {
@@ -152,6 +187,14 @@ export function connectLanePort(
   port.onMessage((raw) => {
     if (closed || !raw || typeof raw !== 'object') return
     const msg = raw as RemoteDesktopLanePortMessage
+    if (msg.type === 'lane.picture') {
+      if (Number.isSafeInteger(msg.bytes) && msg.bytes > 0) sink.picture?.(msg.bytes)
+      return
+    }
+    if (msg.type === 'lane.written') {
+      writes.shift()?.()
+      return
+    }
     if (msg.type === 'lane.side') {
       if (active?.current() && msg.data instanceof Uint8Array) active.side(msg.data)
     } else if (msg.type === 'lane.rate' || msg.type === 'lane.keyframe') {
@@ -188,6 +231,7 @@ export function connectLanePort(
       if (typeof msg.stalled === 'boolean') sink.delivery?.pressure(msg.stalled, msg.startedSeq)
     } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
       notifyClosed()
+      if (waitForWrite && msg.type === 'lane.close') port.close()
     }
   })
   port.onClose(() => {

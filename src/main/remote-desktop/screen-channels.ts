@@ -6,6 +6,7 @@ export const SCREEN_CHANNELS = new Set<string>([
   'themes:read-components',
   'remote-desktop:open-viewer',
   'remote-desktop:read-clipboard',
+  'remote-desktop:clipboard-sequence',
   'remote-desktop:write-clipboard',
   'remote-desktop:system-keys',
   'remote-desktop:open-accessibility',

@@ -14,7 +14,7 @@ import type { SettingsFile } from './settings'
 import {
   parseClipboardPart,
   type RemoteDesktopClipboardPart,
-  type RemoteDesktopOwnClipboard,
+  type PageClipboard,
 } from './remote-desktop-clipboard'
 import { wholeJson } from './whole-text'
 
@@ -465,6 +465,8 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'session.setMode'; mode: RemoteDesktopMode }
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'session.takeOver' }
+  | { type: 'clipboard.target'; id: number }
+  | { type: 'clipboard.cancel' }
   | { type: 'session.ping'; id: number; sentAtMs: number }
   | RemoteDesktopClipboardPart
 
@@ -521,6 +523,7 @@ export type RemoteDesktopHostToViewerControl =
   | RemoteDesktopClipboardPart
   /** Something was copied there that is too long to be carried over. */
   | { type: 'clipboard.long' }
+  | { type: 'clipboard.image'; status: 'large' | 'stored' | 'pasted'; id?: number }
 
 /** Control messages sent from the Remote Desktop program to host over `rd/control`. */
 export type RemoteDesktopPluginToHostControl =
@@ -798,19 +801,13 @@ export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenPa
   nodeDeclined?: boolean
 }
 
+export type { ViewerAudioPacket } from './remote-desktop-audio'
+
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
-export type ViewerAudioPacket = Omit<
-  import('./remote-desktop-audio').RemoteDesktopAudioPacket,
-  'timestampUs'
-> & { timestampUs: number }
 export type RemoteDesktopViewerInbound =
-  | { type: 'audio'; requestId?: number | undefined; packet: ViewerAudioPacket }
-  | { type: 'audio-ended'; requestId?: number | undefined }
-  | {
-      type: 'audio-error'
-      requestId?: number | undefined
-      code: import('./remote-desktop-audio').AudioFailure
-    }
+  | import('./remote-desktop-audio').ViewerAudioEvent
+  | import('./remote-desktop-clip-lane').ClipEvent
+  | { type: 'clip.written'; serial: number; ok: boolean }
   | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'
@@ -835,6 +832,7 @@ export type RemoteDesktopViewerInbound =
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
 export type RemoteDesktopViewerOutbound =
   | { type: 'listen'; requestId?: number | undefined; on: boolean }
+  | { type: 'clip'; viewerId: string; data: Uint8Array; serial: number }
   | { type: 'rd-consent'; allow: boolean }
   | { type: 'control'; message: RemoteDesktopViewerToHostControl }
   | { type: 'close' }
@@ -842,6 +840,7 @@ export type RemoteDesktopViewerOutbound =
 /** Live binary viewer session handle (raw `Uint8Array` frames, zero base64, fire-and-forget input). */
 export interface RemoteDesktopBinaryViewerHandle {
   listen?(on: boolean, requestId?: number): void
+  writeClip?: import('./remote-desktop-clip-lane').ClipWrite
   answerConsent?(allow: boolean): void
   send(message: RemoteDesktopViewerToHostControl): void
   onMessage(listener: (message: RemoteDesktopViewerInbound) => void): () => void
@@ -882,7 +881,7 @@ export interface RemoteDesktopApi {
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
   /** This device's clipboard, which a page in a browser may not read by itself. */
-  clipboard?: RemoteDesktopOwnClipboard
+  clipboard?: PageClipboard
   systemKeys?: SystemKeys
 }
 
@@ -1192,6 +1191,15 @@ export function parseRemoteDesktopViewerControl(
         typeof value.sentAtMs === 'number' &&
         Number.isFinite(value.sentAtMs)
         ? { type: 'session.ping', id: value.id, sentAtMs: value.sentAtMs }
+        : null
+    case 'clipboard.cancel':
+      return { type: 'clipboard.cancel' }
+    case 'clipboard.target':
+      return typeof value.id === 'number' &&
+        Number.isInteger(value.id) &&
+        value.id >= 0 &&
+        value.id <= 0xffffffff
+        ? { type: 'clipboard.target', id: value.id }
         : null
     case 'clipboard':
       return parseClipboardPart(value)
@@ -1719,11 +1727,19 @@ function isModifierFlagActive(
 export function planRemoteDesktopKeyEvent(
   action: 'down' | 'up',
   key: RemoteDesktopKeyboardInputLike,
-  options: { mode: RemoteDesktopMode; captureShortcuts?: boolean },
+  options: { mode: RemoteDesktopMode; captureShortcuts?: boolean; pasteModifier?: 'meta' | 'ctrl' },
 ): RemoteDesktopKeyPlan {
   if (options.mode !== 'control') return { event: null, intercept: false }
   if (key.isComposing || key.keyCode === 229) return { event: null, intercept: false }
 
+  if (
+    options.pasteModifier &&
+    key.code === 'KeyV' &&
+    !key.altKey &&
+    !key.shiftKey &&
+    (options.pasteModifier === 'meta' ? key.metaKey && !key.ctrlKey : key.ctrlKey && !key.metaKey)
+  )
+    return { event: null, intercept: false }
   const captureShortcuts = options.captureShortcuts === true
   const hasSystemMod = key.metaKey || key.ctrlKey || key.altKey
   const isStandaloneSystemMod = REMOTE_DESKTOP_SYSTEM_MODIFIER_CODES.has(key.code)
@@ -1788,7 +1804,11 @@ export class RemoteDesktopKeyTracker {
   plan(
     action: 'down' | 'up',
     key: RemoteDesktopKeyboardInputLike,
-    options: { mode: RemoteDesktopMode; captureShortcuts?: boolean },
+    options: {
+      mode: RemoteDesktopMode
+      captureShortcuts?: boolean
+      pasteModifier?: 'meta' | 'ctrl'
+    },
   ): RemoteDesktopTrackedKeyPlan {
     if (options.mode !== 'control' || key.isComposing || key.keyCode === 229) {
       return { events: [], intercept: false }

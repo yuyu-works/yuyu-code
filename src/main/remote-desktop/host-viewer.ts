@@ -9,9 +9,28 @@ import type {
 } from '@shared/remote-desktop'
 import type { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
 import type { ControlWrites } from './control-writes'
-import type { RemoteDesktopCaller } from './host-service'
 import type { DataLaneOutputSink } from './lane-port'
 import type { RemoteDesktopPluginViewerStreams } from './plugin-bridge'
+
+/** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
+export interface RemoteDesktopCaller {
+  kind: 'local' | 'remote' | 'agent'
+  deviceId: string
+  deviceName: string
+  via: 'direct' | 'p2p' | 'relay' | 'local'
+  /** Opaque, host-only identity of the dedicated socket owning both streams. */
+  rdSessionId?: string
+  /** Caller authorization role; isolated external Bot sessions are always rejected. */
+  role?: 'owner' | 'bot'
+  /** Present when `kind === 'agent'`: identifies the calling Agent & session for overlay/hub provenance. */
+  agent?: {
+    agentId: string
+    agentName: string
+    sourceHostName: string
+    sourceSessionId: string
+    sessionTitle?: string
+  }
+}
 
 export interface ClientPortEntry {
   readonly port: PortChannel
@@ -39,6 +58,7 @@ export interface ViewerRecord {
   readonly cursorImages: boolean
   /** Whether it can take part in sharing the clipboard. */
   clipboard: boolean
+  clip?: import('./clipboard').HostClip
   paused: boolean
   width: number
   height: number

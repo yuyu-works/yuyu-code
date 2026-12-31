@@ -10,13 +10,15 @@ import type {
   RemoteDesktopViewerToHostControl,
   SystemKeys,
 } from '@shared/remote-desktop'
-import type { RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import type { PageClipboard } from '@shared/remote-desktop-clipboard'
 import { invoke, send, subscribe } from './ipc'
 import type { ClientPort } from './port-client'
 
 /** This computer's clipboard, for the pages that show another one's screen. */
-export const ownClipboard: RemoteDesktopOwnClipboard = {
+export const ownClipboard: PageClipboard = {
   read: () => invoke('remote-desktop:read-clipboard'),
+  sequence: () => invoke('remote-desktop:clipboard-sequence'),
+  image: (request) => invoke('remote-desktop:write-clipboard', request),
   write: (text) => invoke('remote-desktop:write-clipboard', text),
 }
 
@@ -78,11 +80,18 @@ export function openRemoteDesktopBinaryViewer(
   const listeners = new Set<(message: RemoteDesktopViewerInbound) => void>()
   const queuedInbound: RemoteDesktopViewerInbound[] = []
   const queuedOutbound: RemoteDesktopViewerToHostControl[] = []
+  let serial = 0
+  const pending = new Map<number, (ok: boolean) => void>()
   let port: ClientPort | null = null
   let closed = false
 
   const deliver = (message: RemoteDesktopViewerInbound): void => {
     if (closed) return
+    if (message.type === 'clip.written') {
+      pending.get(message.serial)?.(message.ok)
+      pending.delete(message.serial)
+      return
+    }
     if (listeners.size === 0) {
       if (queuedInbound.length < 256) queuedInbound.push(message)
       return
@@ -131,6 +140,20 @@ export function openRemoteDesktopBinaryViewer(
       if (!closed && port)
         port.postMessage({ type: 'listen', on, requestId } satisfies RemoteDesktopViewerOutbound)
     },
+    writeClip(viewerId, data) {
+      return new Promise<void>((resolve, reject) => {
+        if (closed || !port) return reject(new Error('Clipboard lane closed'))
+        pending.set(++serial, (ok) =>
+          ok ? resolve() : reject(new Error('Clipboard write failed')),
+        )
+        port.postMessage({
+          type: 'clip',
+          viewerId,
+          data,
+          serial,
+        } satisfies RemoteDesktopViewerOutbound)
+      })
+    },
     answerConsent(allow) {
       if (!closed && port)
         port.postMessage({ type: 'rd-consent', allow } satisfies RemoteDesktopViewerOutbound)
@@ -160,6 +183,8 @@ export function openRemoteDesktopBinaryViewer(
       closed = true
       entry.closed = true
       pendingRdViewerSessions.delete(sessionId)
+      for (const reply of pending.values()) reply(false)
+      pending.clear()
       listeners.clear()
       queuedInbound.length = 0
       queuedOutbound.length = 0

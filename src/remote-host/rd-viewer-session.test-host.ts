@@ -168,6 +168,8 @@ export class Host {
   samples: number[] = []
   rate = false
   privacy = false
+  images = false
+  readonly shared: boolean[] = []
   sound = false
   listeners: { id: string; stream: Stream }[] = []
   /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
@@ -178,9 +180,16 @@ export class Host {
   open(
     stream: Stream,
     channel: string,
-    meta: { viewerId: string; mode: RemoteDesktopMode; replaces?: string; displayIndex?: number },
+    meta: {
+      viewerId: string
+      clipboard?: boolean
+      mode: RemoteDesktopMode
+      replaces?: string
+      displayIndex?: number
+    },
   ): void {
     const id = meta.viewerId
+    if (channel === 'rd/clip') return
     if (channel === 'rd/audio') {
       expect(this.viewers.get(id)?.video).toBeTruthy()
       expect(meta).toMatchObject({ viewerId: id, v: 1 })
@@ -194,6 +203,7 @@ export class Host {
       if (!stream.line.dark) for (const kind of ['config', 'key'] as const) this.frame(id, kind)
       return
     }
+    this.shared.push(meta.clipboard === true)
     const viewer: Viewer = {
       id,
       mode: 'view',
@@ -255,11 +265,13 @@ export class Host {
   /** Said at the start, and again whenever the picture is made another way. */
   ready(viewer: Viewer, codec: RemoteDesktopCodec = 'h264'): void {
     const capabilities: string[] = []
+    if (this.images) capabilities.push('clipboard.image')
     if (this.sound) capabilities.push('audio.listen')
     if (this.rate) capabilities.push('video.rate')
     if (this.privacy) capabilities.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
     this.say(viewer, {
       type: 'session.ready',
+      ...(this.images ? { clipboard: true } : {}),
       viewerId: viewer.id,
       mode: viewer.mode,
       displays: this.displays,

@@ -60,6 +60,8 @@ class Copies {
 
 const barriers = new Set<Control['type']>([
   'clipboard',
+  'clipboard.target',
+  'clipboard.cancel',
   'input.releaseAll',
   'session.setMode',
   'session.takeOver',

@@ -12,7 +12,7 @@ import {
   type RemoteDesktopRouteKind,
   type SystemKeyEvent,
 } from './remote-desktop'
-import type { ClipboardText } from './remote-desktop-clipboard'
+import type { ClipboardText, PageImageRequest } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
@@ -102,7 +102,8 @@ export interface ScreenWindowInvokes {
   'screen-window:target': { args: []; result: ScreenHandover | null }
   /** This computer's clipboard, for a page that shows another one's screen. */
   'remote-desktop:read-clipboard': { args: []; result: ClipboardText }
-  'remote-desktop:write-clipboard': { args: [text: string]; result: void }
+  'remote-desktop:clipboard-sequence': { args: []; result: number | null }
+  'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
   'remote-desktop:open-accessibility': { args: []; result: void }
 }

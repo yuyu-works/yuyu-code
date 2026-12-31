@@ -376,13 +376,14 @@ describe('Paired Remote Desktop relay admission', () => {
       target: LaneTarget,
       ok: boolean,
       viewerId = binding.viewerId,
+      v = 1,
     ) => {
       await lane.send({
         type: 'lane.open',
         target,
         stream,
         initWindow: 262_144,
-        meta: { viewerId, rdSessionId: 'forged', v: 1 },
+        meta: { viewerId, v, rdSessionId: 'forged' },
       })
       await received(lane, expect.objectContaining({ type: 'lane.ack', stream, ok }))
     }
@@ -391,27 +392,42 @@ describe('Paired Remote Desktop relay admission', () => {
     await open(3, { kind: 'plugin', pluginId: 'other', channel: 'rd/control' }, false)
     await open(5, videoTarget, false)
     await open(7, controlTarget, false, 'another')
+    const clip = { ...controlTarget, channel: 'rd/clip' }
+    const audio = { ...controlTarget, channel: 'rd/audio' }
     await open(9, controlTarget, true)
     await open(11, controlTarget, false)
     await open(13, videoTarget, false, 'another')
-    const audio = { ...controlTarget, channel: 'rd/audio' }
-    await open(19, audio, false)
-    await open(15, videoTarget, true)
-    await open(17, videoTarget, false)
+    await open(15, clip, false)
+    await open(17, audio, false)
+    await open(19, videoTarget, true)
+    await open(21, videoTarget, false)
+    await open(23, clip, false, 'another')
+    await open(25, clip, false, binding.viewerId, 2)
+    await open(27, audio, false, 'another')
+    await open(29, clip, true)
+    await open(31, audio, true)
+    await open(33, clip, false)
+    await lane.send({
+      type: 'stream.cancel',
+      stream: 29,
+      error: { code: 'conflict', message: 'Interrupted frame' },
+    })
+    await open(35, clip, true)
+    await lane.send({ type: 'stream.cancel', stream: 31 })
+    await open(37, audio, true)
+    await lane.send({ type: 'stream.end', stream: 37 })
+    await received(lane, expect.objectContaining({ type: 'stream.cancel', stream: 37 }))
+    await open(39, audio, true)
+    await open(41, { ...controlTarget, channel: 'rd/other' }, false)
+    await open(43, clip, false)
     expect(rpc).not.toHaveBeenCalled()
     expect(wildcard).not.toHaveBeenCalled()
-    await open(21, audio, false, 'another')
-    await open(23, audio, true)
-    await lane.send({ type: 'stream.cancel', stream: 23 })
-    await open(25, audio, true)
-    await lane.send({ type: 'stream.end', stream: 25 })
-    await received(lane, expect.objectContaining({ type: 'stream.cancel', stream: 25 }))
-    await open(29, audio, true)
-    await open(27, { ...controlTarget, channel: 'rd/other' }, false)
     expect(env.opens.map((p) => p.channel)).toEqual([
       'rd/control',
       'rd/video',
+      'rd/clip',
       'rd/audio',
+      'rd/clip',
       'rd/audio',
       'rd/audio',
     ])
@@ -421,6 +437,43 @@ describe('Paired Remote Desktop relay admission', () => {
     await lane.send({ type: 'stream.cancel', stream: 9 })
     await lane.closing
     expect(await (await env.connect(true, data)).answered).toBe(false)
+  })
+
+  describe.each(['rd/clip', 'rd/audio'])('%s', (channel) => {
+    it.each(['port', 'ack'])(
+      'leaves the other lane openable and retries after a failed %s',
+      async (failure) => {
+        let attempts = 0
+        const { lane } = await watch({
+          openRemoteDesktopLanePort: async ({ channel: requested }) => {
+            const fail = requested === channel && ++attempts === 1
+            if (fail && failure === 'port') return null
+            const [remote, main] = memoryPorts()
+            main.send({
+              type: 'lane.ack',
+              ok: !fail,
+              ...(fail && { error: { code: 'forbidden', message: 'Unavailable' } }),
+            })
+            return remote
+          },
+        })
+        const other = channel === 'rd/clip' ? 'rd/audio' : 'rd/clip'
+        for (const stream of [5, 7, 9]) {
+          await lane.send({
+            type: 'lane.open',
+            target: { ...controlTarget, channel: stream === 7 ? other : channel },
+            stream,
+            initWindow: 32_768,
+            meta: { viewerId: binding.viewerId, v: 1 },
+          })
+          await received(
+            lane,
+            expect.objectContaining({ type: 'lane.ack', stream, ok: stream !== 5 }),
+          )
+        }
+        expect(attempts).toBe(2)
+      },
+    )
   })
 
   it.each(['logout', 'unpair', 'withdrawal'])('releases on %s', async (cause) => {

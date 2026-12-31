@@ -1,3 +1,4 @@
+import { streamFrameBytes } from '@shared/remote/channel'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortError } from '@shared/port-rpc'
 import { StreamMux, type MuxStream } from '@shared/remote/stream-mux'
@@ -142,8 +143,8 @@ describe('reliable picture backlog', () => {
     async (limit) => {
       vi.useFakeTimers()
       const b = bridge()
-      const control = await b.open('rd/control')
-      const video = await b.open('rd/video')
+      const control = await b.open('rd/control', 'own-relay')
+      const video = await b.open('rd/video', 'own-relay')
       const received: Uint8Array[] = []
       let unfinished = 0
       const mux = new StreamMux({
@@ -202,11 +203,19 @@ describe('reliable picture backlog', () => {
       await vi.advanceTimersByTimeAsync(50)
       expect(unfinished).toBe(0)
       expect(Buffer.concat(received)).toEqual(Buffer.from(first))
+      const credited = () =>
+        b.messages.reduce<number>((total, raw) => {
+          const message = raw as { type: string; bytes: number }
+          return total + (message.type === 'lane.picture' ? message.bytes : 0)
+        }, 0)
+      expect(credited()).toBe(received.reduce((n, b) => n + streamFrameBytes(b.byteLength), 0))
       expect(pressure().at(-1)).toMatchObject({ stalled: false })
       send(frame('delta', 101))
       send(frame('key', 102))
       await vi.advanceTimersByTimeAsync(0)
       expect(Buffer.concat(received)).toEqual(Buffer.concat([first, frame('key', 102)]))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(credited()).toBe(received.reduce((n, b) => n + streamFrameBytes(b.byteLength), 0))
     },
   )
 })

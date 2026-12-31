@@ -1,7 +1,5 @@
 import { DesktopSound } from './sound'
 import { REMOTE_DESKTOP_AUDIO_CHANNEL as AUDIO } from '@shared/remote-desktop-audio'
-type ViewerChannel =
-  typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL | typeof AUDIO
 // Host-side security gate, single-controller mutex, Computer Use coordinator, and dual-path
 // transport (RPC + raw binary Data Lane) for Yuyu Code Remote Desktop (`sh.kettu.remote-desktop`).
 
@@ -10,6 +8,9 @@ import {
   type DataLaneOutputSink,
   type RemoteDesktopLanePortMessage,
   viewerCapabilities,
+  RD_CHANNELS,
+  laneWindow,
+  isDesktopLane,
 } from './lane-port'
 import {
   asRecord,
@@ -71,7 +72,6 @@ import {
   parseRemoteDesktopViewerControl,
   pluginSupportsRemoteDesktopInputReleaseAll,
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
-  REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
@@ -90,7 +90,6 @@ import {
   type RemoteDesktopIndicatorState,
   type RemoteDesktopInputEvent,
   type RemoteDesktopMode,
-  type RemoteDesktopModifier,
   type RemoteDesktopNoticeCode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
@@ -108,7 +107,9 @@ import { deliverDataLaneVideoBytes } from './video-packets'
 import { PictureWrites } from '../../remote-host/rd-picture-writes'
 import { VideoDelivery } from './video-delivery'
 import { ControlWrites } from './control-writes'
-import { ClipboardShare, PASTE_MS, type CameText } from './clipboard'
+import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
+import { CLIP_CHANNEL } from '@shared/remote-desktop-clip'
+import { ClipboardShare, pasteKey, PASTE_MS, type CameText } from './clipboard'
 import {
   LocalRemoteDesktopPluginBridge,
   type RemoteDesktopPluginBridge,
@@ -133,28 +134,9 @@ import type { PrivacyPass } from './privacy-cover'
 import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
 import { AgentPicture } from './agent-picture'
-import type { ClientPortEntry, ViewerRecord } from './host-viewer'
+import type { ClientPortEntry, RemoteDesktopCaller, ViewerRecord } from './host-viewer'
 
-/** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
-export interface RemoteDesktopCaller {
-  kind: 'local' | 'remote' | 'agent'
-  deviceId: string
-  deviceName: string
-  via: 'direct' | 'p2p' | 'relay' | 'local'
-  /** Opaque, host-only identity of the dedicated socket owning both streams. */
-  rdSessionId?: string
-  /** Caller authorization role; isolated external Bot sessions are always rejected. */
-  role?: 'owner' | 'bot'
-  /** Present when `kind === 'agent'`: identifies the calling Agent & session for overlay/hub provenance. */
-  agent?: {
-    agentId: string
-    agentName: string
-    sourceHostName: string
-    sourceSessionId: string
-    sessionTitle?: string
-  }
-}
-
+export type { RemoteDesktopCaller } from './host-viewer'
 export type { RemoteDesktopHostServiceDeps } from './host-system'
 export type { RemoteDesktopLanePortMessage } from './lane-port'
 
@@ -293,7 +275,7 @@ export class RemoteDesktopHostService {
     this.platform = deps.platform ?? process.platform
     this.log = deps.log ?? SILENT_LOG
     this.clipboard = deps.clipboard
-      ? new ClipboardShare(deps.clipboard, (message) => this.log.warn(message))
+      ? new ClipboardShare(deps.clipboard, (message) => this.log.warn(message), this.platform)
       : null
     this.lockScreen = deps.lockScreen ?? (() => lockHostScreen(this.platform))
     this.wakeDisplay = deps.wakeDisplay ?? (() => wakeMacDisplay({ platform: this.platform }))
@@ -1258,27 +1240,13 @@ export class RemoteDesktopHostService {
     })
   }
 
-  /**
-   * Registers `sh.kettu.remote-desktop` channels (`rd/control` and `rd/video`) directly on a
-   * `DataLaneRouter` so Data Lane clients stream raw 24-byte-header video packets with zero base64.
-   */
   registerDataLane(router: DataLaneRouter): () => void {
-    const offControl = router.registerPlugin(
-      REMOTE_DESKTOP_ID,
-      REMOTE_DESKTOP_CONTROL_CHANNEL,
-      (req) => this.handleIncomingLaneRequest(req, REMOTE_DESKTOP_CONTROL_CHANNEL),
+    const off = RD_CHANNELS.map((channel) =>
+      router.registerPlugin(REMOTE_DESKTOP_ID, channel, (req) =>
+        this.handleIncomingLaneRequest(req, channel),
+      ),
     )
-    const offAudio = router.registerPlugin(REMOTE_DESKTOP_ID, AUDIO, (req) =>
-      this.handleIncomingLaneRequest(req, AUDIO),
-    )
-    const offVideo = router.registerPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL, (req) =>
-      this.handleIncomingLaneRequest(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
-    )
-    return () => {
-      offControl()
-      offVideo()
-      offAudio()
-    }
+    return () => off.forEach((dispose) => dispose())
   }
 
   /**
@@ -1291,11 +1259,7 @@ export class RemoteDesktopHostService {
     meta: Record<string, unknown> | undefined,
     port: PortChannel<RemoteDesktopLanePortMessage>,
   ): void {
-    if (
-      channel !== REMOTE_DESKTOP_CONTROL_CHANNEL &&
-      channel !== REMOTE_DESKTOP_VIDEO_CHANNEL &&
-      channel !== AUDIO
-    ) {
+    if (!isDesktopLane(channel)) {
       port.send({
         type: 'lane.ack',
         ok: false,
@@ -1351,6 +1315,7 @@ export class RemoteDesktopHostService {
       },
       toPortError,
       meta?.maxBitrateBps,
+      channel === CLIP_CHANNEL,
     )
   }
 
@@ -1507,6 +1472,7 @@ export class RemoteDesktopHostService {
       // Viewers read the reason in these words when the goodbye got lost on a full line.
       this.sound.stop(viewer)
       viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
+      viewer.clip?.close()
       viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
     }
 
@@ -1881,7 +1847,7 @@ export class RemoteDesktopHostService {
 
   private async handleIncomingLaneRequest(
     request: IncomingLaneRequest,
-    channel: ViewerChannel,
+    channel: (typeof RD_CHANNELS)[number],
   ): Promise<void> {
     const blockedRdRelay =
       request.acceptVia !== undefined
@@ -1939,7 +1905,9 @@ export class RemoteDesktopHostService {
       write: async (data) => {
         if (closed || !acceptedStream || acceptedStream.closed) return
         const stream = acceptedStream
-        if (pictures) pictures.push(data, (part, start) => stream.write(part, { start }))
+        if (pictures)
+          pictures.push(data, (part, start) => stream.write(part, { start, picture: sink.picture }))
+        else if (channel === CLIP_CHANNEL) await writeClipFrame(stream, data)
         else await stream.write(data)
       },
       close: (error) => {
@@ -1956,6 +1924,7 @@ export class RemoteDesktopHostService {
       if (!attached) return
       const { viewer, created } = attached
       attached = null
+      if (channel === CLIP_CHANNEL) viewer.clip?.close()
       if (viewer.dataLaneControl === sink) {
         viewer.dataLaneControl = null
         viewer.inputTarget = {}
@@ -1993,7 +1962,7 @@ export class RemoteDesktopHostService {
         return
       }
       acceptedStream = request.accept({
-        initWindow: channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : 262_144,
+        initWindow: laneWindow(channel),
       })
       if (acceptedStream.closed) {
         closeWrites()
@@ -2022,7 +1991,7 @@ export class RemoteDesktopHostService {
   // scheduled here can run before the caller resumes from awaiting this method.
   private async attachDataLane(
     caller: RemoteDesktopCaller,
-    channel: ViewerChannel,
+    channel: (typeof RD_CHANNELS)[number],
     meta: Record<string, unknown> | undefined,
     sink: DataLaneOutputSink,
     onData: (listener: (chunk: Uint8Array) => void) => void,
@@ -2063,6 +2032,29 @@ export class RemoteDesktopHostService {
         onClose,
         onData,
       )
+    if (channel === CLIP_CHANNEL) {
+      const viewer = this.requireOwnedViewer(caller, requireViewerId(meta ?? {}))
+      if (!this.clipboard || !this.sharesClipboard()) throw viewerNotActive(viewer.viewerId)
+      const clip = this.clipboard.attach(
+        viewer,
+        meta?.v,
+        sink,
+        onData,
+        () =>
+          this.sharesClipboard() &&
+          !this.screenLock.locked &&
+          viewer.viewerId === this.activeControllerId,
+        (current) =>
+          this.sendPluginControl(
+            viewer,
+            { type: 'input', event: pasteKey(this.platform) },
+            this.pauseAgentComputerUseIfNeeded(),
+            current,
+          ),
+      )
+      onLaneClosed = () => clip.close()
+      return { viewer, created: false, afterAccept: () => clip.start() }
+    }
     if (channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
       if (!requestedViewerId) {
         throw new PortRequestError({
@@ -2096,6 +2088,9 @@ export class RemoteDesktopHostService {
           sink.media,
         )
         viewer.dataLaneVideo = Object.assign(sink, { controlId: viewer.dataLaneControl?.id })
+        sink.picture = (bytes) => {
+          if (viewer.dataLaneVideo === sink) viewer.clip?.picture(bytes)
+        }
         if (!wasOnDataLane) {
           viewer.dataLanePacketRemaining = 0
           viewer.dataLaneSkippingPacket = false
@@ -2240,6 +2235,7 @@ export class RemoteDesktopHostService {
       if (laneClosed || targetViewer.closing) return
       accepted = true
       this.sound.stop(targetViewer)
+      targetViewer.clip?.close()
       targetViewer.dataLaneControl?.cursors?.setOpen(false)
       if (targetViewer.dataLaneControl && targetViewer.mode === 'control')
         void this.releaseViewerInputs(targetViewer, true)
@@ -2285,6 +2281,7 @@ export class RemoteDesktopHostService {
           this.pluginState.capabilities,
           sink,
           this.privacy.cover.supported,
+          this.clipboard?.images,
         ),
         clipboard: targetViewer.clipboard && this.sharesClipboard(),
       })
@@ -2312,6 +2309,7 @@ export class RemoteDesktopHostService {
       const wasActiveSink = targetViewer.dataLaneControl === sink
       if (wasActiveSink) {
         this.sound.stop(targetViewer)
+        targetViewer.clip?.close()
         targetViewer.dataLaneControl?.cursors?.setOpen(false)
         targetViewer.dataLaneControl = null
         if (!targetViewer.closing && targetViewer.mode === 'control')
@@ -2345,6 +2343,9 @@ export class RemoteDesktopHostService {
     const target = viewer.inputTarget
     const current = () =>
       viewer.inputTarget === target && !viewer.closing && viewer.mode === 'control'
+    if (parsed.type === 'input.releaseAll' || parsed.type === 'clipboard.cancel')
+      viewer.clip?.blur()
+    if (parsed.type === 'clipboard.cancel') return viewer.clip?.link.cancel()
     if (target.paste && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
       if (!current()) return
       await target.paste
@@ -2359,14 +2360,18 @@ export class RemoteDesktopHostService {
           this.decisionOn(viewer.caller, viewer.viewerId) === 'read-only',
         )
         return
+      case 'clipboard.target':
+        if (!this.pluginState.displays.some((d) => d.index === viewer.displayIndex))
+          return viewer.clip?.blur()
+        return viewer.clip?.aim(parsed.id)
       case 'clipboard': {
         if (viewer.mode !== 'control' || !viewer.clipboard || this.screenLock.locked) return
         this.syncClipboard()
         const came = this.clipboard?.receive(parsed)
         if (!came) return
-        const work = (this.clipboardWork ?? Promise.resolve())
-          .then(() => this.handleClipboardText(viewer, came, current))
-          .catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
+        const work = this.clipboard!.enqueue(() =>
+          this.handleClipboardText(viewer, came, current),
+        ).catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
         target.paste = this.clipboardWork = work
         await work
         if (target.paste === work) target.paste = undefined
@@ -2375,7 +2380,7 @@ export class RemoteDesktopHostService {
       }
       case 'input': {
         if (viewer.mode !== 'control') return
-        if (viewer.clipboard) this.clipboard?.noteInput(parsed.event)
+        if (viewer.clipboard) this.clipboard?.noteInput(parsed.event, viewer.pressedKeys)
         await this.forwardViewerInput(viewer, parsed.event).catch(() => {})
         break
       }
@@ -2883,6 +2888,8 @@ export class RemoteDesktopHostService {
     const id = display?.id
     const known = id !== undefined && Number.isSafeInteger(id) && id >= 0
     const switched = index !== viewer.displayIndex
+    // The no-display notice is debounced, paste safety is immediate.
+    if (!display) viewer.clip?.blur()
     const removed = displays.length > 0 && !display
     if (
       switched ||
@@ -2968,6 +2975,7 @@ export class RemoteDesktopHostService {
               this.pluginState.capabilities,
               viewer.dataLaneControl,
               this.privacy.cover.supported,
+              this.clipboard?.images,
             ),
             clipboard: viewer.clipboard && this.sharesClipboard(),
           })
@@ -3250,6 +3258,7 @@ export class RemoteDesktopHostService {
 
     this.sound.stop(viewer)
     viewer.dataLaneVideo?.close()
+    viewer.clip?.close()
     viewer.dataLaneControl?.close()
     await released
     await viewer.pluginStreams.close().catch(() => {})
@@ -4056,9 +4065,11 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
     message: RemoteDesktopHostToPluginControl,
     after?: Promise<unknown>,
+    current?: () => boolean,
   ): Promise<void> {
     const target = viewer.inputTarget
     const run = (): Promise<void> => {
+      if (current && !current()) return Promise.resolve()
       if (
         message.type === 'session.setMode' &&
         message.mode === 'control' &&
@@ -4492,19 +4503,9 @@ export class RemoteDesktopHostService {
   /** Shares the clipboard with the device that controls this computer now, if it can take part. */
   private syncClipboard(): void {
     const viewer = this.activeControllerId ? this.viewers.get(this.activeControllerId) : undefined
-    const shares =
-      viewer?.clipboard &&
-      viewer.dataLaneControl &&
-      !viewer.paused &&
-      this.screenLock.locked === false &&
-      this.sharesClipboard()
-    this.clipboard?.follow(
-      viewer && shares
-        ? {
-            viewerId: viewer.viewerId,
-            send: (message) => this.sendDataLaneControl(viewer, message),
-          }
-        : null,
+    const enabled = this.screenLock.locked === false && this.sharesClipboard()
+    this.clipboard?.followViewer(enabled ? viewer : undefined, (v, message) =>
+      this.sendDataLaneControl(v, message),
     )
   }
 
@@ -4519,19 +4520,13 @@ export class RemoteDesktopHostService {
     const kept = this.sharesClipboard() && (await this.clipboard.keep(came))
     if (!came.paste || !current() || this.screenLock.locked) return
     await this.pauseAgentComputerUseIfNeeded()
-    const input: RemoteDesktopInputEvent[] = kept
-      ? [{ kind: 'key', code: 'KeyV', action: 'press', modifiers: [this.pasteModifier] }]
-      : typedText(came.text)
+    const input: RemoteDesktopInputEvent[] = kept ? [pasteKey(this.platform)] : typedText(came.text)
     for (const event of input) {
       if (!current() || this.screenLock.locked) return
       await this.sendPluginControl(viewer, { type: 'input', event }).catch(() => {})
     }
     // An app may take a moment to act on the shortcut, and would take an Enter that follows first.
     if (kept) await delay(PASTE_MS)
-  }
-
-  private get pasteModifier(): RemoteDesktopModifier {
-    return this.platform === 'darwin' ? 'meta' : 'ctrl'
   }
 
   private syncIndicator(): void {

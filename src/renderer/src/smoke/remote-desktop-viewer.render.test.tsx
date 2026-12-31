@@ -1,8 +1,12 @@
+import type {
+  RemoteDesktopViewerInbound,
+  RemoteDesktopViewerToHostControl,
+} from '@shared/remote-desktop'
+import { clipFrame, imageInfo } from '@shared/remote-desktop-clip'
 import { readFileSync } from 'node:fs'
 import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import { parseHostStatus, type HostConnection } from '@shared/remote/hosts'
 import type { LinkState } from '@shared/remote/link'
 import { HostPool } from '@renderer/web/host-pool'
@@ -108,6 +112,153 @@ function renderViewerStyles() {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
   render(<style>{read('../features/remote-desktop/remote-desktop-viewer.css')}</style>)
 }
+
+it('routes captured paste events and protects the local copy made after window blur', async () => {
+  vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
+  vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
+  const api = window.kettu.remoteDesktop
+  let stamp = 1
+  const sequence = vi.fn(async () => stamp)
+  const image = vi.fn(async () => {})
+  Object.assign(window.kettu, {
+    remoteDesktop: {
+      ...api,
+      clipboard: { sequence, image, read: async () => ({ kind: 'none' }), write: async () => {} },
+    },
+  })
+  const sent: RemoteDesktopViewerToHostControl[] = []
+  const writeClip = vi.fn(async () => {})
+  let emit!: (event: RemoteDesktopViewerInbound) => void
+  sessions.resetRemoteDesktopSessionsForTest({
+    openBinaryViewer: () => ({
+      send: (m) => {
+        sent.push(m)
+      },
+      writeClip,
+      onMessage: (fn) => {
+        emit = fn
+        return () => {}
+      },
+      close() {},
+    }),
+    supportsWebCodecs: () => false,
+    request: vi.fn().mockResolvedValue({}),
+    subscribe: () => () => {},
+  })
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as never)
+  try {
+    const { container } = render(
+      <TooltipProvider>
+        <RemoteDesktopViewer hostId="studio" name="Studio" routeKind="relay" />
+      </TooltipProvider>,
+    )
+    await act(async () => {
+      emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+      emit({
+        type: 'control',
+        message: {
+          type: 'session.ready',
+          viewerId: 'v',
+          mode: 'control',
+          codec: 'jpeg',
+          hardware: false,
+          width: 800,
+          height: 600,
+          displays: [],
+          activeDisplayIndex: 0,
+          clipboard: true,
+          capabilities: ['clipboard.image'],
+        },
+      })
+      emit({
+        type: 'video',
+        packet: {
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded: false,
+          hardwareEncoded: false,
+          seq: 1,
+          timestampUs: 1,
+          width: 800,
+          height: 600,
+          payload: new Uint8Array([255, 216, 255, 217]),
+        },
+      })
+      await settle()
+    })
+    fireEvent.click(container.querySelector('.k-rd-bar-shortcuts')!)
+    const sink = container.querySelector('textarea.k-rd-ime-sink')!
+    const v = {
+      code: 'KeyV',
+      key: 'v',
+      ...(window.kettu.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }),
+    }
+    const png = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    const photo = new File([png], 'image.png', { type: 'image/png' })
+    const keys = () =>
+      sent.flatMap((m) =>
+        m.type === 'input' && m.event.kind === 'key' && m.event.code === 'KeyV'
+          ? [m.event.action]
+          : [],
+      )
+    const paste = (text: string, files: File[]) => {
+      fireEvent.keyDown(sink, v)
+      fireEvent.paste(sink, { clipboardData: { files, getData: () => text } })
+      fireEvent.keyUp(sink, v)
+    }
+    paste('', [])
+    paste('', [new File(['a'], 'a.zip', { type: 'application/zip' })])
+    paste('text', [photo])
+    fireEvent.keyDown(sink, v)
+    fireEvent.keyUp(sink, v)
+    expect(keys()).toEqual(Array(4).fill(['down', 'up']).flat())
+    paste('', [photo])
+    expect(keys()).toHaveLength(8)
+    fireEvent.pointerLeave(container.querySelector('.k-rd-stage')!)
+    expect(sequence).not.toHaveBeenCalled()
+    act(() => emit({ type: 'clip', viewerId: 'v', open: true }))
+    fireEvent.keyDown(sink, v)
+    fireEvent(window, new Event('blur'))
+    fireEvent.keyUp(sink, v)
+    expect(keys()).toHaveLength(8)
+    expect(sequence).toHaveBeenCalledOnce()
+    stamp++
+    const push = async (data: Uint8Array) =>
+      act(async () => {
+        emit({ type: 'clip', viewerId: 'v', data })
+        await settle()
+      })
+    await push(
+      clipFrame(1, 5, png.length, new TextEncoder().encode(JSON.stringify(imageInfo(png)))),
+    )
+    await push(clipFrame(3, 5, 0, png))
+    expect(image).not.toHaveBeenCalled()
+    const notice = store.getState().byKey[key]?.clipboardNotice
+    expect(notice?.kind).toBe('imageBlocked')
+    fireEvent(window, new Event('focus'))
+    await act(async () => {
+      if (notice?.kind === 'imageBlocked') await notice.retry()
+    })
+    expect(image).toHaveBeenCalledOnce()
+    await push(
+      clipFrame(1, 6, png.length, new TextEncoder().encode(JSON.stringify(imageInfo(png)))),
+    )
+    await push(clipFrame(3, 6, 0, png))
+    expect(image).toHaveBeenCalledTimes(2)
+  } finally {
+    cleanup()
+    sessions.resetRemoteDesktopSessionsForTest()
+    Object.assign(window.kettu, { remoteDesktop: api })
+    vi.unstubAllGlobals()
+  }
+})
 
 it('keeps the same gap from the back divider to the host name when folded', () => {
   const { container } = mount(

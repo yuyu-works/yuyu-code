@@ -62,9 +62,11 @@ export interface ChannelOptions {
 /** 通道发送选项：高优消息（如 ping/pong）可越过尚未开始加密写帧的普通大消息。 */
 export interface ChannelSendOptions {
   priority?: 'high' | 'audio' | 'normal'
+  /** Last check before a queued message starts. Once started, send it whole. */
+  start?(): boolean
 }
 
-interface PendingSend {
+interface PendingSend extends ChannelSendOptions {
   kind: number
   body: Uint8Array
   resolve: () => void
@@ -106,6 +108,10 @@ export function streamBytesWithin(size: number): number {
  * ones. 64 KiB would leave a few bytes for another, which waits its turn at a relay like any other.
  */
 export const STREAM_READ_BYTES = 8 * streamBytesWithin(8 * 1024)
+
+/** Cost of a stream slice after framing, padding and sealing. */
+export const streamFrameBytes = (bytes: number) => paddedSize(HEADER + STREAM_ID + bytes) + TAGLEN
+export const streamBytesForBudget = (budget: number) => streamBytesWithin(budget - TAGLEN)
 
 function checkLength(length: number): void {
   if (length > MAX_MESSAGE) throw new RangeError('Channel message is longer than 32 MiB')
@@ -245,7 +251,7 @@ export class Channel {
           : options?.priority === 'audio'
             ? this.audioQueue
             : this.normalQueue
-      queue.push({ kind, body, resolve, reject })
+      queue.push({ kind, body, resolve, reject, start: options?.start })
       void this.drainSendQueue()
     })
   }
@@ -263,7 +269,7 @@ export class Channel {
           continue
         }
         try {
-          await this.transmit(next.kind, next.body)
+          if (!next.start || next.start()) await this.transmit(next.kind, next.body)
           next.resolve()
         } catch (error) {
           next.reject(error)

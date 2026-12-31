@@ -299,6 +299,12 @@ export class ViewerSession {
     }
   }
 
+  async writeClip(id: string, bytes: Uint8Array): Promise<void> {
+    if (this.over || !this.hands || this.hands !== this.shown || this.hands.viewer.id !== id)
+      throw new Error('Clipboard route changed')
+    await this.hands.viewer.clip.write(id, bytes)
+  }
+
   /** What the window says to the host. */
   control(message: RemoteDesktopViewerToHostControl): void {
     if (this.over) return
@@ -383,6 +389,8 @@ export class ViewerSession {
     } else if (message.type === 'input.releaseAll') {
       this.pressed.clear()
       this.quietWait?.abort()
+    } else if (message.type === 'clipboard.target') {
+      if (stale) return
     } else if (message.type === 'clipboard') {
       // Sync belongs to the computer. Only an explicit paste targets a display.
       if (this.paused || this.mode === 'view' || (message.paste && stale)) return
@@ -506,6 +514,9 @@ export class ViewerSession {
         attempt.viewerId,
         attempt.path!.lane,
         {
+          clip: (event) => {
+            if (this.shown === carrier && this.hands === carrier) this.options.send(event)
+          },
           control: (message) => this.fromHost(carrier, message),
           packet: (packet) => this.fromPicture(carrier, packet),
           closed: () => this.dropped(carrier),
@@ -857,6 +868,13 @@ export class ViewerSession {
     if (!sameDisplay(from.display, to.display)) return this.stay('different display')
     const before = this.route()
     const picturedAt = performance.now()
+    // Cancel the paste, but keep the original stream until control actually moves.
+    if (from.viewer.clip.connected) {
+      // The input route may stay live while a key is held. Revoke the old paste on it now.
+      from.viewer.write({ type: 'clipboard.cancel' })
+      from.viewer.clip.withdraw()
+      this.options.send({ type: 'clip', viewerId: from.viewer.id, open: false })
+    }
     this.show(to)
     if (!(await this.handOver(from, to))) return this.stay('no control there')
     if (this.over) return 'over'
@@ -883,6 +901,8 @@ export class ViewerSession {
       this.selectingDisplay = false
       this.displayReport = undefined
       this.show(from)
+      if (from.viewer.clip.connected)
+        this.options.send({ type: 'clip', viewerId: from.viewer.id, open: true })
       if (from.display && !sameDisplay(this.display, from.display)) {
         this.fromHost(from, {
           type: 'displays.changed',
@@ -936,6 +956,8 @@ export class ViewerSession {
     if (moved) {
       this.hands = to
       this.reportDisplay()
+      if (to.viewer.clip.connected)
+        this.options.send({ type: 'clip', viewerId: to.viewer.id, open: true })
     }
     const waited = this.waiting
     this.waiting = null

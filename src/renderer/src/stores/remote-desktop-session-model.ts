@@ -30,7 +30,8 @@ import type { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cu
 import type { DisplaySleep } from '@renderer/features/remote-desktop/display-sleep'
 import type { FrameMetrics } from '@renderer/features/remote-desktop/frame-metrics'
 import type { attachRemoteWheel } from '@renderer/features/remote-desktop/remote-wheel'
-import type { ClipboardNotice, ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
+import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import type { DesktopClipboard } from './remote-desktop-clipboard'
 import type {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
@@ -154,7 +155,7 @@ export interface ManagedSession {
   pointer: DesktopCursor
   keyTracker: RemoteDesktopKeyTracker
   wheel?: ReturnType<typeof attachRemoteWheel>
-  clipboard: ViewerClipboard
+  clipboard: DesktopClipboard
   snapshot: LiveSnapshot
 }
 
