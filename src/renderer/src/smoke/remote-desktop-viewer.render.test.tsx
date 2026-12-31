@@ -1125,7 +1125,7 @@ it('keeps a web home computer’s stopping notice through failed dials', () => {
   ).toBeTruthy()
 })
 
-it.each(['desktop', 'web'])('shows only measured latency in the %s diagnostics button', (client) => {
+it.each(['desktop', 'web'])('shows only measured latency for %s', (client) => {
   const web = client === 'web'
   const id = web ? sessions.remoteDesktopSessionKey(null) : key
   const initial = { rttMs: null, hostStats: null, decodeMs: 6, fps: 30 }
