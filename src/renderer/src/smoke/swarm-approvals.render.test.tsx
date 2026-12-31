@@ -1285,6 +1285,142 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     },
   )
 
+  function mockInboxReads(localRead: () => unknown, remoteRead: (hostId: string) => unknown) {
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get(known, key) {
+          if (key === 'agents')
+            return {
+              request: (method: string) =>
+                method === 'sessions.requests' ? localRead() : undefined,
+            }
+          if (key === 'hosts')
+            return {
+              ...known.hosts,
+              request: (id: string, method: string) =>
+                method === 'sessions.requests' ? remoteRead(id) : undefined,
+            }
+          return Reflect.get(known, key)
+        },
+      }),
+    })
+  }
+
+  function progress(item: WorkflowSuggestion, answer: WorkflowSuggestion['answer']) {
+    const event = { ...item, answer }
+    act(() => {
+      useSuggestionsStore.getState().receive(event)
+      useInboxRequestsStore.getState().receiveSuggestion(event)
+    })
+  }
+
+  it.each(['with a tool', 'alone'])(
+    'restores a start reconsidered offline %s on reconnect',
+    async (scenario) => {
+      const tool = makeTool({})
+      seedSwarm({ [WORKER_ID]: [tool] })
+      const sessions = useSessionsStore.getState()
+      const remote = {
+        ...sessions.byId[WORKER_ID]!,
+        id: `kettu-host:studio:${WORKER_ID}`,
+        projectPath: 'kettu-host:studio:/project',
+        permissionCount: 2,
+      }
+      sessions.upsert(remote)
+      const waiting = { ...workflowRequest(), sessionId: remote.id }
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({ entries: [tool], suggestions: [waiting] })
+        .mockResolvedValueOnce({ entries: [tool], suggestions: [] })
+        .mockResolvedValue({ entries: scenario === 'alone' ? [] : [tool], suggestions: [waiting] })
+      mockInboxReads(vi.fn(), read)
+      const { result, rerender } = renderHook((summary) => useInboxRequests('en', [summary]), {
+        initialProps: remote,
+      })
+      await settle()
+      expect(result.current).toHaveLength(2)
+      progress(waiting, { kind: 'starting', items: [] })
+      progress(waiting, { kind: 'started', taskId: 'task', items: [] })
+      const remaining = { ...remote, permissionCount: 1 }
+      act(() => {
+        observeInboxSessionSummary(remaining)
+        sessions.upsert(remaining)
+        rerender(remaining)
+      })
+      await settle()
+      expect(result.current).toMatchObject([{ entryId: tool.id }])
+      expect(read).toHaveBeenCalledTimes(2)
+      // The list is restored without replaying the missed waiting event.
+      const restored = scenario === 'alone' ? remaining : remote
+      await act(async () => {
+        sessions.setAll([restored], 'studio')
+        await Promise.resolve()
+        inboxHostOpened('studio')
+        rerender(restored)
+      })
+      await settle()
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(result.current).toContainEqual(
+        expect.objectContaining({ source: 'suggestion', suggestion: waiting }),
+      )
+      expect(result.current).toHaveLength(restored.permissionCount)
+      if (scenario !== 'alone')
+        expect(result.current).toContainEqual(expect.objectContaining({ entryId: tool.id }))
+    },
+  )
+
+  it.each(['another entry', 'the same entry'])(
+    'keeps the current approval on %s when a slow read receives progress',
+    async (scenario) => {
+      const old = makeTool({})
+      const same = scenario === 'the same entry'
+      const fresh = makeTool({
+        id: same ? old.id : 'other',
+        permission: { ...old.permission!, requestId: 'req-2' },
+      })
+      seedSwarm({ [WORKER_ID]: [old] })
+      const summary = useSessionsStore.getState().byId[WORKER_ID]!
+      const slow = Promise.withResolvers<unknown>()
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({ entries: [old] })
+        .mockResolvedValueOnce({ entries: [fresh] })
+        .mockReturnValueOnce(slow.promise)
+        .mockReturnValue(new Promise(() => {}))
+      mockInboxReads(read, vi.fn())
+      const mount = () => renderHook(() => useInboxRequests('en', [summary]))
+      const original = mount()
+      await settle()
+      const prior = original.result.current[0]!
+      if (prior.source !== 'entry') throw new Error('Missing original request')
+      original.unmount()
+      Object.assign(useThreadsStore.getState().replicas[WORKER_ID]!, {
+        status: 'error',
+        error: 'refresh failed',
+        stale: true,
+      })
+      if (same) dismissStaleRequest(WORKER_ID, old.id, old.permission!.requestId)
+      const loaded = mount()
+      await settle()
+      expect(loaded.result.current).toMatchObject([{ entry: fresh }])
+      expect(isCurrentRequest(prior)).toBe(false)
+      loaded.unmount()
+      const { result } = mount()
+      await settle()
+      expect(read).toHaveBeenCalledTimes(3)
+      progress(workflowRequest(), { kind: 'starting', items: [] })
+      await settle()
+      expect(result.current).toMatchObject([{ entry: fresh }])
+      expect(isCurrentRequest(prior)).toBe(false)
+      slow.resolve({ entries: [fresh], suggestions: [workflowRequest()] })
+      await settle()
+      expect.soft(isCurrentRequest(prior)).toBe(false)
+      expect.soft(result.current).toMatchObject([{ entry: fresh }])
+      expect(read).toHaveBeenCalledTimes(3)
+    },
+  )
+
   it.each([1, 7])(
     'keeps the other host reading during seven progress events for %i suggestions',
     async (count) => {
@@ -1303,35 +1439,9 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
         id: `wfs-progress-${i}`,
       }))
       const first = Promise.withResolvers<unknown>()
-      const next = Promise.withResolvers<unknown>()
-      const localRead = vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(next.promise)
+      const localRead = vi.fn().mockReturnValue(first.promise)
       const remoteRead = vi.fn().mockResolvedValue({ entries: [makeTool({ id: 'remote' })] })
-      Object.defineProperty(window, 'kettu', {
-        configurable: true,
-        value: new Proxy(kettu, {
-          get(known, key) {
-            if (key === 'agents')
-              return {
-                request: (method: string) =>
-                  method === 'sessions.requests' ? localRead() : undefined,
-              }
-            if (key === 'hosts')
-              return {
-                ...known.hosts,
-                request: (id: string, method: string) =>
-                  method === 'sessions.requests' ? remoteRead(id) : undefined,
-              }
-            return Reflect.get(known, key)
-          },
-        }),
-      })
-      const progress = (item: WorkflowSuggestion, answer: WorkflowSuggestion['answer']) => {
-        const event = { ...item, answer }
-        act(() => {
-          useSuggestionsStore.getState().receive(event)
-          useInboxRequestsStore.getState().receiveSuggestion(event)
-        })
-      }
+      mockInboxReads(localRead, remoteRead)
       const { result, rerender } = renderHook((sessions) => useInboxRequests('en', sessions), {
         initialProps: [local],
       })
@@ -1345,14 +1455,14 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
       await settle()
       expect.soft(remoteRead).toHaveBeenCalledWith('studio')
       expect.soft(localRead).toHaveBeenCalledOnce()
-      first.resolve({ entries: [], suggestions })
-      await settle()
-      expect.soft(localRead).toHaveBeenCalledTimes(2)
+      expect(result.current).toContainEqual(
+        expect.objectContaining({ sessionId: remote.id, entryId: 'remote' }),
+      )
       for (const item of suggestions) progress(item, { kind: 'started', taskId: 'task', items: [] })
       await settle()
-      next.resolve({ entries: [tool], suggestions })
+      first.resolve({ entries: [tool], suggestions })
       await settle()
-      expect(localRead).toHaveBeenCalledTimes(2)
+      expect(localRead).toHaveBeenCalledOnce()
       expect(remoteRead).toHaveBeenCalledOnce()
       expect(result.current).toHaveLength(2)
       expect(result.current).toEqual(
@@ -1366,7 +1476,7 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     },
   )
 
-  it('rereads the remaining tool when workflow progress cancels the first read', async () => {
+  it('keeps the remaining tool from the first read during workflow progress', async () => {
     const tool = makeTool({})
     seedSwarm({ [WORKER_ID]: [tool] })
     const summary = useSessionsStore.getState().byId[WORKER_ID]!
@@ -1374,18 +1484,8 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     const store = useInboxRequestsStore.getState
     store().invalidateSession(WORKER_ID)
     const first = Promise.withResolvers<unknown>()
-    const read = vi
-      .fn()
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValue({ entries: [tool] })
-    const request = (method: string) =>
-      method === 'sessions.requests' ? read() : new Promise(() => {})
-    Object.defineProperty(window, 'kettu', {
-      configurable: true,
-      value: new Proxy(kettu, {
-        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
-      }),
-    })
+    const read = vi.fn().mockReturnValue(first.promise)
+    mockInboxReads(read, vi.fn())
     const { result } = renderHook(() => useInboxRequests('en', [summary]))
     await settle()
     expect(read).toHaveBeenCalledOnce()
@@ -1395,14 +1495,14 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     }
     act(() => store().receiveSuggestion(started))
     await settle()
-    first.resolve({ entries: [], suggestions: [workflowRequest()] })
+    first.resolve({ entries: [tool], suggestions: [workflowRequest()] })
     await settle()
-    expect(read).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenCalledOnce()
     expect(result.current).toMatchObject([{ entryId: tool.id }])
     expect(store().bySession[WORKER_ID]).toMatchObject({ entries: [tool], suggestions: [] })
     act(() => store().receiveSuggestion(started))
     await settle()
-    expect(read).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenCalledOnce()
   })
 
   it('dismisses only the answered version after the count drops before its receipt', () => {

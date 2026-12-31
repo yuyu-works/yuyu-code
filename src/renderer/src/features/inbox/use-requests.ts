@@ -80,9 +80,7 @@ interface InboxRequestsStore {
 }
 
 let requestQueue = createConcurrencyQueue(6)
-const inFlight = new Map<string, { revision: string; reread: boolean }>()
-// Session keys include the host. Progress for a start can arrive before its first snapshot.
-const departedStarts = new Map<string, Set<string>>()
+const inFlight = new Map<string, { revision: string; departed: Set<string> }>()
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const retryAttempts = new Map<string, number>()
 const optimisticTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -182,9 +180,6 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
       for (const id of inFlight.keys()) {
         if (!keep.has(id)) inFlight.delete(id)
       }
-      for (const id of departedStarts.keys()) {
-        if (!keep.has(id)) departedStarts.delete(id)
-      }
       for (const [id, bucket] of Object.entries(s.bySession)) {
         if (keep.has(id)) next[id] = bucket
         else {
@@ -196,7 +191,6 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
     }),
   invalidateSession: (sessionId, options) => {
     inFlight.delete(sessionId)
-    if (options?.clearBucket) departedStarts.delete(sessionId)
     clearSessionRetry(sessionId)
     const bumpVersion = options?.bumpVersion ?? true
     set((s) => {
@@ -217,7 +211,6 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
     if (sessionIds.length === 0) return
     for (const id of sessionIds) {
       inFlight.delete(id)
-      if (options?.clearBucket) departedStarts.delete(id)
       clearSessionRetry(id)
     }
     set((s) => {
@@ -242,7 +235,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
       const bucket = s.bySession[sessionId]
       const waiting = suggestion.answer.kind === 'waiting'
       if (waiting) {
-        departedStarts.get(sessionId)?.delete(suggestion.id)
+        inFlight.get(sessionId)?.departed.delete(suggestion.id)
         const idx = bucket?.suggestions.findIndex((item) => item.id === suggestion.id) ?? -1
         if (bucket && idx >= 0 && bucket.suggestions[idx]!.answer.kind === 'waiting') {
           const suggestions = [...bucket.suggestions]
@@ -263,14 +256,9 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
           versions: nextVersions,
         }
       }
-      const departed = departedStarts.get(sessionId) ?? new Set<string>()
-      if (departed.has(suggestion.id)) return s
-      departed.add(suggestion.id)
-      departedStarts.set(sessionId, departed)
-      // Dropping the handle would leave the RPC occupying a shared queue slot.
-      // Collect all departures during this read into a single follow-up.
-      const read = inFlight.get(sessionId)
-      if (read) read.reread = true
+      // Only this read may still report the old waiting state. A later read
+      // can legitimately return the same suggestion after reconsideration.
+      inFlight.get(sessionId)?.departed.add(suggestion.id)
       if (!bucket?.suggestions.some((item) => item.id === suggestion.id)) return s
       return {
         bySession: {
@@ -285,7 +273,6 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
   forgetSession: (sessionId) => {
     inFlight.delete(sessionId)
-    departedStarts.delete(sessionId)
     clearSessionRetry(sessionId)
     set((s) => {
       if (!(sessionId in s.bySession) && !(sessionId in s.versions)) return s
@@ -310,9 +297,8 @@ export function fetchSessionRequests(
 ): void {
   // Different mounts can share a read, but a late reply to an invalidated read never wins.
   if (inFlight.get(sessionId)?.revision === revision) return
-  const read = { revision, reread: false }
-  const current = () =>
-    !read.reread && inFlight.get(sessionId) === read && inboxReadCurrent(sessionId, version)
+  const read = { revision, departed: new Set<string>() }
+  const current = () => inFlight.get(sessionId) === read && inboxReadCurrent(sessionId, version)
   inFlight.set(sessionId, read)
   void requestQueue.enqueue(
     async () => {
@@ -321,9 +307,8 @@ export function fetchSessionRequests(
         const result = await host('sessions.requests', { sessionId })
         if (!current()) return
         clearSessionRetry(sessionId)
-        const departed = departedStarts.get(sessionId)
         const suggestions = (result.suggestions ?? []).filter(
-          (item) => !departed?.has(item.id) || item.answer.kind !== 'waiting',
+          (item) => item.answer.kind !== 'waiting' || !read.departed.has(item.id),
         )
         const receive = useSuggestionsStore.getState().receive
         for (const suggestion of suggestions) {
@@ -353,12 +338,7 @@ export function fetchSessionRequests(
         })
         if (current()) scheduleSessionRetry(sessionId, signature)
       } finally {
-        if (inFlight.get(sessionId) === read) {
-          inFlight.delete(sessionId)
-          if (read.reread && inboxReadCurrent(sessionId, version)) {
-            useInboxRequestsStore.getState().invalidateSession(sessionId)
-          }
-        }
+        if (inFlight.get(sessionId) === read) inFlight.delete(sessionId)
       }
     },
     { hasFallback: true, fallback: undefined },
@@ -576,7 +556,6 @@ export function inboxHostOpened(hostId: string | null): void {
 export function resetInboxRequestsStore(): void {
   requestQueue = createConcurrencyQueue(6)
   inFlight.clear()
-  departedStarts.clear()
   for (const timer of retryTimers.values()) clearTimeout(timer)
   retryTimers.clear()
   retryAttempts.clear()
