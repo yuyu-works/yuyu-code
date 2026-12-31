@@ -624,7 +624,7 @@
 .y-row:has(.y-reason) .y-tier {
   z-index: 1;
 }
-.y-row:has(.y-tag) .y-tier {
+.y-row:has(.y-tag):has(.y-reason) .y-tier {
   grid-column: 2/4;
   justify-self: start;
 }
@@ -636,7 +636,13 @@
   display: block;
   max-width: 100%;
 }
-.y-row:has(.y-tag) {
+.y-row:has(.y-failure) {
+  grid-template-columns: minmax(100px, 1.55fr) minmax(46px, 0.6fr) repeat(
+      2,
+      minmax(70px, 1.2fr)
+    ) minmax(94px, 1.08fr) minmax(0, 1fr) auto;
+}
+.y-row:has(.y-tag):has(.y-reason) {
   grid-template-columns: minmax(104px, 1.3fr) 56px 46px minmax(96px, 2fr) 108px 78px 22px;
 }
 .y-row .y-reason {

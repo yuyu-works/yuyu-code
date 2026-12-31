@@ -1,9 +1,10 @@
 import { useRef } from 'react'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { summarizeQuotaCards } from '@shared/plan-quota'
 import { QuotaView } from '@renderer/features/usage/plan-limits'
 import { analyzeCardModel, type PlanQuotaState } from '@renderer/features/usage/use-plan-quota'
-import type { UsageCard } from '@renderer/features/usage/plan-cards'
+import { cardRings, type UsageCard } from '@renderer/features/usage/plan-cards'
 import { useBoard } from '@renderer/features/usage/yuyu-board'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { seedStores } from './fixtures'
@@ -28,7 +29,7 @@ function account(index: number): UsageCard {
     showHostLabel: false,
   }
 }
-function quotaFor(accounts: UsageCard[]) {
+function quotaFor(accounts: UsageCard[]): PlanQuotaState {
   const now = Date.now()
   const cards = accounts.map((card) => analyzeCardModel(card, now))
   return {
@@ -41,7 +42,15 @@ function quotaFor(accounts: UsageCard[]) {
     unreported: [],
     hiddenMergedSources: [],
     externalSections: [],
-  } as PlanQuotaState
+    summary: summarizeQuotaCards(cards, now),
+    readAt: now,
+    reading: false,
+    refreshAll: vi.fn(),
+    retryCard: vi.fn(),
+    retryExternalSource: vi.fn(),
+    toggleExternalInRing: vi.fn(),
+    toggleExternalCollapsed: vi.fn(),
+  }
 }
 
 function View({ quota, mode }: { quota: PlanQuotaState; mode: 'cards' | 'list' }) {
@@ -82,4 +91,41 @@ it.each(['list', 'cards'] as const)('resizes the virtual %s viewport while scrol
   } finally {
     act(() => useSettingsStore.setState({ settings }))
   }
+})
+
+it('keeps the last quota percentages and retry on failed rows with readings', async () => {
+  seedStores()
+  const now = Date.now()
+  const stale: UsageCard = {
+    ...account(0),
+    state: 'failed',
+    limitsError: 'getaddrinfo ENOTFOUND api.example.com',
+    readAt: now,
+    rings: cardRings(
+      ['five_hour', 'seven_day'].map((window, i) => ({
+        window,
+        label: window,
+        usedPercent: i ? 35 : 62,
+        observedAt: now,
+        resetsAt: now + 3600000,
+        state: 'ok',
+      })),
+      now,
+    ),
+  }
+  const quota = quotaFor([stale, { ...stale, key: 'empty', readAt: null, rings: [] }])
+  const { container } = render(<View quota={quota} mode="list" />)
+  const [row, empty] = container.querySelectorAll('.y-row')
+  const numbers = row!.querySelectorAll('.y-bar[data-faded] .k-u-qrow__p')
+  expect(numbers).toHaveLength(2)
+  expect(numbers[0]!.textContent).toMatch(/^(35|65)%$/)
+  expect(numbers[1]!.textContent).toMatch(/^(62|38)%$/)
+  const reason = row!.querySelector('.y-when')!
+  expect(reason.getAttribute('title')).toContain('api.example.com')
+  expect(reason.textContent).toBe(reason.getAttribute('title'))
+  await act(() => vi.dynamicImportSettled())
+  fireEvent.click(row!.querySelector('.k-sub-actions .k-u-qbtn')!)
+  expect(quota.retryCard).toHaveBeenCalledOnce()
+  expect(empty!.querySelector('.y-bar')).toBeNull()
+  expect(empty!.querySelector('.y-reason')?.textContent).toBe(reason.textContent)
 })

@@ -2,6 +2,7 @@ import type { Wallets } from './yuyu-money'
 import { Balances } from './yuyu-balances'
 import { AccountList, LayoutSwitch, Search } from './yuyu-list'
 import { useBoard, type Board, type Account } from './yuyu-board'
+import { lead } from '@shared/yuyu/usage-accounts'
 import { Attention, Dial, RowBars, Preview } from './yuyu-dials'
 // Plan quota view, toolbar, and bar account cards for the Usage page.
 
@@ -994,6 +995,9 @@ function QuotaAccountCard({
     const details = [location, staleAge && t('subscription.age', { ago: staleAge })]
       .filter(Boolean)
       .join(' · ')
+    const stale =
+      mode === 'list' && a && failed && !blocked && (lead(a).length > 0 || unmeasured.length > 0)
+    const canRetry = !away && (stale || (!model.attention && (failed || (a && nothingYet))))
     const controls = (
       <Placeholder value={null}>
         <SubscriptionControls
@@ -1014,7 +1018,7 @@ function QuotaAccountCard({
           onUsage={canJumpUsage ? () => openUsage() : undefined}
           external={!!card.externalSource}
           action={
-            (failed || (a && nothingYet)) && !model.attention && !away ? (
+            canRetry ? (
               <button type="button" className="k-u-qbtn k-u-qbtn--lg" onClick={onRetry}>
                 {t('error.retry')}
               </button>
@@ -1105,12 +1109,18 @@ function QuotaAccountCard({
                   {a.attention ? <Attention a={a} /> : tier}
                   {provenance}
                 </span>
-                {reason || a.attention ? (
+                {!stale && (reason || a.attention) ? (
                   <span className="y-reason" title={reason ?? card.plan ?? undefined}>
                     {reason ?? card.plan ?? tier}
                   </span>
                 ) : (
-                  <RowBars a={a} now={now} dragging={dragging} onOpen={open} />
+                  <RowBars
+                    a={a}
+                    now={now}
+                    dragging={dragging}
+                    onOpen={open}
+                    failure={failure?.summary}
+                  />
                 )}
                 {controls}
               </>

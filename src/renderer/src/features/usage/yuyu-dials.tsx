@@ -138,7 +138,8 @@ export function RowBars({
   now,
   onOpen,
   dragging,
-}: Props & { onOpen?: (w: WindowChoice) => void; dragging: boolean }) {
+  failure,
+}: Props & { onOpen?: (w: WindowChoice) => void; dragging: boolean; failure?: string }) {
   const main = lead(a).sort((x, y) => (y.minutes ?? 0) - (x.minutes ?? 0))
   const { card } = a.model
   const slots = main.length === 1 && main[0]?.minutes === 300 ? [null, main[0]] : [main[0], main[1]]
@@ -164,7 +165,13 @@ export function RowBars({
           )}
         </div>
       ))}
-      <ResetText a={a} now={now} />
+      {failure ? (
+        <span className="y-when y-failure" title={failure}>
+          {failure}
+        </span>
+      ) : (
+        <ResetText a={a} now={now} />
+      )}
     </>
   )
 }
