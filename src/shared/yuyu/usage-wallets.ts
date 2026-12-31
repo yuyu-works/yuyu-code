@@ -1,5 +1,5 @@
 import { deriveProviderOriginBase, type ModelProvider } from '../providers'
-import { balanceSums, money, moneyNeeds, moneyOrder, type UsageProvider } from './usage-accounts'
+import { balanceSums, moneyNeeds, moneyOrder, type UsageProvider } from './usage-accounts'
 
 export interface WalletSource extends UsageProvider {
   name: string
@@ -65,7 +65,7 @@ export function usageWallets<T extends WalletSource>(
   const ordered = moneyOrder(all)
   const visible = ordered.cards.map((id) => index.get(id)!)
   const blind = ordered.none.map((id) => index.get(id)!)
-  const totals = balanceSums(Array.from(accounts.values(), money))
+  const totals = balanceSums(accounts.values())
   const readAt = Math.max(0, ...all.map((w) => w.balance?.fetchedAt ?? 0))
   return { all, visible, blind, totals, readAt, needs: moneyNeeds(all) }
 }

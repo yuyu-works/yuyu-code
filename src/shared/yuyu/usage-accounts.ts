@@ -314,17 +314,28 @@ export interface UsageProvider {
   reader?: string | null
   balance?: ProviderBalance | null
 }
-export function money({ local, reader, balance }: UsageProvider) {
+function readMoney({ local, reader, balance }: UsageProvider) {
   if (local) return { kind: 'local' } as const
   // Older readers can report a cap without indicating the scope.
   const value = apiReading({
     isLocal: false,
     balanceSpec: reader ? { reader } : null,
-    balance: balance?.limit ? { ...balance, scope: 'key' } : (balance ?? null),
+    balance: balance?.limit && !balance.scope ? { ...balance, scope: 'key' } : (balance ?? null),
   })
+  if (
+    value.kind === 'failed' &&
+    reader !== 'auto' &&
+    reader !== 'custom' &&
+    balance?.error?.includes('(HTTP 401)')
+  )
+    return { kind: 'key' } as const
+  return value
+}
+export function money(provider: UsageProvider) {
+  const { balance } = provider
+  const value = readMoney(provider)
+  if (value.kind === 'local' || value.kind === 'key') return value
   if (value.kind === 'failed' && balance) {
-    if (reader !== 'auto' && reader !== 'custom' && balance.error?.includes('(HTTP 401)'))
-      return { kind: 'key' } as const
     return {
       kind: 'failed',
       old: Number.isFinite(balance.total) ? balance.total : null,
@@ -371,14 +382,17 @@ export function moneyOrder(list: readonly UsageProvider[]) {
     none: items.filter(blind).map((x) => x.id),
   }
 }
-export function balanceSums(values: readonly BalanceReading[]) {
+export function balanceSums(providers: Iterable<UsageProvider>) {
   const amounts = new Map<string, number>(),
     keys = new Map<string, number>()
-  for (const v of values) {
+  for (const provider of providers) {
+    const v = readMoney(provider)
     if (v.kind !== 'quota' && v.kind !== 'amount' && v.kind !== 'failed') continue
-    const amount = v.kind === 'quota' ? v.left : v.kind === 'failed' ? v.old : v.amount
-    const group = v.kind === 'quota' ? keys : amounts
-    if (amount !== null && amount > 0) group.set(v.currency, (group.get(v.currency) ?? 0) + amount)
+    const balance = provider.balance
+    if (!balance || balance.total === null || !Number.isFinite(balance.total) || balance.total <= 0)
+      continue
+    const group = v.keyQuota ? keys : amounts
+    group.set(balance.currency, (group.get(balance.currency) ?? 0) + balance.total)
   }
   const rank = (c: string) => (c === 'CNY' ? 0 : c === 'USD' ? 1 : 2)
   const sums = [...(amounts.size ? amounts : keys)]
@@ -392,7 +406,7 @@ export function moneyTitle(list: readonly UsageProvider[]) {
   const key = values.filter((m) => m.kind === 'key').length
   const failed = values.filter((m) => m.kind === 'failed').length
   if (out + key) return { kind: 'need', count: out + key, out, key, failed }
-  const total = balanceSums(values)
+  const total = balanceSums(list)
   if (total.sums.length) return { ...total, failed }
   const has = (kind: string) => values.some((x) => x.kind === kind)
   return {
