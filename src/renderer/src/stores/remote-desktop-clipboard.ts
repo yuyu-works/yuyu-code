@@ -21,6 +21,9 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
   const own = () =>
     typeof window !== 'undefined' ? window.kettu?.remoteDesktop?.clipboard : undefined
   return {
+    get files() {
+      return own()?.files
+    },
     read: () => (own() ?? PAGE_CLIPBOARD).read(),
     write(text, signal) {
       const clipboard = own()
@@ -41,8 +44,9 @@ export async function pasteOnDevice(
     if (shares) await viewer.pasteFiles(files)
     return
   }
+  const focus = viewer.inputTarget
   if (shares && (!text || files.length) && (await viewer.pasteFiles())) return
   if (text) return viewer.paste(text, shares)
   const image = files.find((file) => file.type === 'image/png' || file.type === 'image/jpeg')
-  if (shares && image) await viewer.pasteImage(image)
+  if (shares && image) await viewer.pasteImage(image, focus)
 }

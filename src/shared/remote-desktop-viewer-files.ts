@@ -37,7 +37,8 @@ export class ViewerFiles {
     private readonly active: () => boolean,
   ) {}
   async paste(drop?: unknown[]): Promise<boolean> {
-    const turn = ++this.turn
+    this.dismiss()
+    const turn = this.turn
     const focus = this.focus()
     const selection = await this.call({ op: 'inspect', hostId: this.hostId }, drop).catch(
       () => 'failed' as const,
@@ -52,6 +53,7 @@ export class ViewerFiles {
     this.link().cancel()
     const open = () => {
       if (turn !== this.turn || !this.active()) return
+      this.turn++
       this.asking = false
       this.link().offerFiles(offer, !drop, (id) => {
         this.batch = { id, offer, source, accepted: true, focus }
@@ -65,7 +67,9 @@ export class ViewerFiles {
         count: offer.count,
         total: offer.total,
         accept: open,
-        cancel: () => this.reset(),
+        cancel: () => {
+          if (this.turn === turn) this.dismiss()
+        },
       })
     } else open()
     return true
@@ -154,10 +158,14 @@ export class ViewerFiles {
     if (token) void this.call({ op: 'cancel', token }).catch(() => {})
     this.say(null)
   }
-  reset(): void {
+  dismiss(): void {
     this.turn++
-    if (this.asking) this.say(null)
+    if (!this.asking) return
     this.asking = false
+    this.say(null)
+  }
+  reset(): void {
+    this.dismiss()
     if (this.batch) this.cancel(this.batch.id)
   }
 }

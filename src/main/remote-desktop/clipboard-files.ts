@@ -1,3 +1,4 @@
+import { uriListPaths } from '../attachments'
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, rm, copyFile, readdir, realpath } from 'node:fs/promises'
@@ -16,6 +17,23 @@ import {
 import type { ClipTransfer } from '@shared/remote-desktop-clip'
 import { transfer, type TransferHost } from './clipboard-transfers'
 
+export const URI_LIST = 'text/uri-list'
+export async function localClipboardFiles(
+  clipboard: Partial<Pick<Electron.Clipboard, 'read'>> & Pick<Electron.Clipboard, 'has'>,
+): Promise<string[]> {
+  if (!clipboard.read || !(await clipboard.has(URI_LIST))) return []
+  const paths: string[] = []
+  for (const item of await clipboard.read()) {
+    if (!item.types.includes(URI_LIST)) continue
+    const list = await item.getType(URI_LIST)
+    if (list.size > 1024 * 1024) throw new Error('File list too long')
+    for (const path of uriListPaths(await list.text())) {
+      if (/^[\\/]{2}/.test(path)) throw new Error('Not a local file')
+      paths.push(path)
+    }
+  }
+  return paths
+}
 const day = 86400000
 const nonce = () => randomBytes(16).toString('hex')
 interface FileSystem {
@@ -98,8 +116,8 @@ export class FileShelf {
     const result: string[] = []
     for (const path of paths) {
       if (!current()) throw new Error('Transfer cancelled')
-      await this.system.mark(path)
       if (!download) {
+        await this.system.mark(path)
         result.push(path)
         continue
       }
@@ -112,6 +130,7 @@ export class FileShelf {
           if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
           throw error
         }
+        await this.system.mark(dest)
         result.push(dest)
         break
       }
@@ -318,9 +337,10 @@ export class PageFiles {
         const check = await this.shelf.inspect(paths)
         if (!check || check === 'folder' || check.key !== source.key) return 'failed'
       }
+      const saved = []
       for (const [i, name] of offer.names.entries()) {
         const alias = 'rd-clip:' + r.token + ':' + i
-        await transfer(
+        const reveal = await transfer(
           this.host,
           r.hostId,
           source
@@ -335,10 +355,12 @@ export class PageFiles {
             : { kind: 'pull-file', path: alias, name, destPath: paths[i]! },
           controller.signal,
         )
+        saved.push(reveal)
       }
       if (!source) {
         const downloaded = await this.shelf.finish(paths, offer, true, current)
         if (!current()) return 'failed'
+        for (const [i, path] of downloaded.entries()) saved[i]?.(path)
         await this.shelf.system.write(downloaded)
       }
       return 'done'

@@ -36,6 +36,50 @@ async function fixture() {
   return { root, download, marks, written, opened, shelf, system }
 }
 describe('desktop clipboard files', () => {
+  it('tells the viewer about folders and never starts a transfer', async () => {
+    const say = vi.fn()
+    const client = new ViewerClipboard({
+      own: {
+        read: async () => ({ kind: 'none' }),
+        write: async () => {},
+        files: async () => 'folder',
+      },
+      hostId: 'h',
+      send() {},
+      type() {},
+      fileAction() {},
+      say,
+    })
+    const send = vi.fn(async () => {})
+    client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, send)
+    await client.pasteFiles()
+    expect(say).toHaveBeenCalledWith({ kind: 'folder' })
+    expect(send).not.toHaveBeenCalled()
+  })
+  it('keeps a disconnected job until the transfer list retries it', async () => {
+    const f = await fixture()
+    const file = join(f.root, 'save')
+    await writeFile(file, 'ok')
+    f.system.read = async () => [file]
+    const started = Promise.withResolvers<string>()
+    const page = new PageFiles(f.shelf, {
+      startFileTransfer({ transferId }) {
+        started.resolve(transferId)
+        return true
+      },
+      cancelFileTransfer() {},
+    })
+    const selection = await page.request(1, { op: 'inspect', hostId: 'host' })
+    if (!selection || typeof selection === 'string') throw new Error('No files')
+    const task = page
+      .request(1, { op: 'transfer', hostId: 'host', token: 'e'.repeat(32), ...selection })
+      .catch(() => 'failed')
+    const id = await started.promise
+    reportClipboardTransfer({ id, state: 'error', failure: 'connection_lost' })
+    reportClipboardTransfer({ id, state: 'running' })
+    reportClipboardTransfer({ id, state: 'done' })
+    expect(await task).toBe('done')
+  })
   it('cleans only old owned batches without following links', async () => {
     const { shelf, root } = await fixture()
     const expired = await shelf.batch(),
@@ -78,6 +122,7 @@ describe('desktop clipboard files', () => {
       await writeFile(file, 'data')
       await writeFile(join(f.download, basename(file)), 'old')
       f.system.read = async () => [file]
+      const reveal = vi.fn()
       const jobs: unknown[] = []
       const statuses: FileStatus[] = []
       const notices: (ClipboardNotice | null)[] = []
@@ -101,7 +146,7 @@ describe('desktop clipboard files', () => {
               )
             if (op.kind === 'pull-file')
               await writeFile(op.destPath, await readFile(String(resolved.path)))
-            reportClipboardTransfer({ id: transferId, state: 'done' })
+            reportClipboardTransfer({ id: transferId, state: 'done' }, reveal)
           })
           return true
         },
@@ -181,11 +226,16 @@ describe('desktop clipboard files', () => {
         expect(f.opened).toEqual([])
         if (notice?.kind === 'dropped') notice.show()
         expect(f.opened[0]).toContain(f.download)
+        expect(f.marks).toEqual(f.opened)
         expect(f.written).toEqual([])
       } else {
         await vi.waitFor(() => expect(f.written).toHaveLength(1))
         expect(await readFile(f.written[0]![0]!, 'utf8')).toBe('data')
-        if (mode === 'take') expect(f.written[0]![0]).toContain(f.download)
+        expect(f.marks).toEqual(f.written[0])
+        if (mode === 'take') {
+          expect(f.written[0]![0]).toContain(f.download)
+          expect(reveal).toHaveBeenCalledWith(f.written[0]![0])
+        }
         if (mode === 'moved') expect(statuses.at(-1)?.status).toBe('stored')
       }
       expect(await readFile(join(f.download, basename(file)), 'utf8')).toBe('old')

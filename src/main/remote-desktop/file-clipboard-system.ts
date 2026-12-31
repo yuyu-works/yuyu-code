@@ -1,24 +1,11 @@
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { app, clipboard, ClipboardItem, shell } from 'electron'
 import { readOpenText } from '../clipboard-text'
 import { markDownloaded } from '../../agent-host/plugins/mac-app'
-import { FileShelf, PageFiles } from './clipboard-files'
+import { FileShelf, PageFiles, URI_LIST, localClipboardFiles } from './clipboard-files'
 import type { TransferHost } from './clipboard-transfers'
 import type { SafeIpcHandle } from '../native-plugins/ipc'
 import type { PageFileRequest } from '@shared/remote-desktop-files'
-
-const URI_LIST = 'text/uri-list'
-export function filePaths(text: string): string[] {
-  const paths: string[] = []
-  for (const line of text.split(/\r?\n/)) {
-    if (!line || line.startsWith('#')) continue
-    const url = new URL(line)
-    if (url.protocol !== 'file:' || url.host || url.search || url.hash)
-      throw new Error('Not a local file')
-    paths.push(fileURLToPath(url))
-  }
-  return paths
-}
 
 export const fileShelf = new FileShelf({
   data: () => app.getPath('userData'),
@@ -29,14 +16,7 @@ export const fileShelf = new FileShelf({
       (await readOpenText(process.platform, clipboard)) === null
     )
       return []
-    const items = await clipboard.read()
-    const paths: string[] = []
-    for (const item of items) {
-      if (!item.types.includes(URI_LIST)) continue
-      const list = await item.getType(URI_LIST)
-      if (list.size > 1024 * 1024) throw new Error('File list too long')
-      paths.push(...filePaths(await list.text()))
-    }
+    const paths = await localClipboardFiles(clipboard)
     return (await readOpenText(process.platform, clipboard)) === null ? [] : paths
   },
   write: async (paths) => {

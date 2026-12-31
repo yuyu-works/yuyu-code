@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { deviceClipboard, pasteOnDevice } from '@renderer/stores/remote-desktop-clipboard'
+import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import { afterEach, onTestFinished, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
@@ -5947,4 +5949,87 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       }
     },
   )
+})
+
+describe('clipboard files on the viewing device', () => {
+  it('asks once before sending more than 500 MB and forgets dismissed offers', async () => {
+    const own = deviceClipboard()
+    const say = vi.fn<(notice: ClipboardNotice | null) => void>()
+    const client = new ViewerClipboard({
+      own,
+      hostId: 'remote',
+      send() {},
+      type() {},
+      fileAction() {},
+      say,
+    })
+    const files = vi.fn(async () => ({
+      source: 's',
+      offer: {
+        kind: 'files' as const,
+        count: 1,
+        names: ['large.bin'],
+        total: 500 * 1024 * 1024 + 1,
+      },
+    }))
+    vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard: { files } } } })
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+    const write = vi.fn(async (_id: string, _frame: Uint8Array) => {})
+    client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, write)
+    const request = async () => {
+      await pasteOnDevice(client, true, '', [], false)
+      const n = say.mock.lastCall?.[0]
+      expect(n?.kind).toBe('confirmFiles')
+      if (n?.kind !== 'confirmFiles') throw new Error('Expected confirmation')
+      return n
+    }
+    const first = await request()
+    first.cancel()
+    first.accept()
+    const second = await request()
+    expect(write).not.toHaveBeenCalled()
+    second.accept()
+    second.accept()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls[0]![1][1]).toBe(1)
+  })
+  it('preserves the original image target while checking for files', async () => {
+    const check = Promise.withResolvers<null>()
+    const client = new ViewerClipboard({
+      own: {
+        read: async () => ({ kind: 'none' }),
+        write: async () => {},
+        files: async () => check.promise,
+      },
+      hostId: 'h',
+      send() {},
+      type() {},
+      fileAction() {},
+      say() {},
+    })
+    const sent: Uint8Array[] = []
+    client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, async (_, data) => {
+      sent.push(data)
+    })
+    const png = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    const task = pasteOnDevice(
+      client,
+      true,
+      '',
+      [new File([png], 'image.png', { type: 'image/png' })],
+      false,
+    )
+    client.noteInput({ kind: 'key', code: 'KeyA', action: 'down' })
+    check.resolve(null)
+    await task
+    expect(sent[0]?.[3]).toBe(0)
+    client.reset()
+  })
 })

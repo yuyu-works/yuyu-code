@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { FileShelf } from './clipboard-files'
+import { resolveFiles } from '../../remote-host/clipboard-files'
+import type { PageFileCall } from '@shared/remote-desktop-files'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8538,6 +8541,46 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(client.connected).toBe(false)
     expect(images).toHaveLength(0)
   })
+  it('binds file grants to the controlling desktop and revokes them on lane close', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'rd-file-lane-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const shelf = new FileShelf({
+      data: () => dir,
+      downloads: () => dir,
+      read: async () => [],
+      write: async () => {},
+      mark: async () => {},
+      show() {},
+    })
+    const started = Promise.withResolvers<string>()
+    const finish = Promise.withResolvers<'done'>()
+    const call: PageFileCall = async (r) => {
+      if (r.op === 'inspect')
+        return {
+          source: 'source',
+          offer: { kind: 'files', names: ['note.txt'], count: 1, total: 3 },
+        }
+      if (r.op === 'cancel') return null
+      started.resolve('rd-clip:' + r.token + ':0')
+      return finish.promise
+    }
+    const { client, clip, notices } = await setup('control', false, 'win32', true, true, {
+      shelf,
+      call,
+    })
+    await vi.waitFor(() => expect(client.connected).toBe(true))
+    expect(await client.pasteFiles()).toBe(true)
+    const targetDir = await started.promise
+    const lookup = () =>
+      resolveFiles('paired', { op: 'push-file', targetDir, filename: 'note.txt' })
+    const target = lookup()
+    expect(target?.targetDir).toContain('rd-clipboard')
+    await writeFile(join(String(target!.targetDir), 'note.txt'), 'one')
+    expect(notices.at(-1)?.kind).toBe('fileProgress')
+    await clip.host.cancel()
+    await vi.waitFor(() => expect(lookup()).toBeNull())
+    finish.resolve('done')
+  })
   it('never sends images to a viewer without control', async () => {
     const { client, images } = await setup('view')
     await vi.waitFor(() => expect(client.connected).toBe(true))
@@ -8687,6 +8730,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     platform: NodeJS.Platform = 'win32',
     allowViewer = true,
     allowHost = true,
+    files?: { shelf: FileShelf; call: PageFileCall },
   ) {
     const bridge = new MockPluginBridge()
     bridge.state.version = '1.2.0' // Supports input.releaseAll.
@@ -8713,6 +8757,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       }),
       clipboard: {
         read: async () => ({ kind: 'none' }),
+        ...(files ? { shelf: files.shelf } : {}),
         readImage: async () => held.image,
         writeImage: async (bytes) => {
           held.image = bytes
@@ -8794,7 +8839,10 @@ describe('input and cursor copies across the desktop bridge', () => {
     }
     const shown: RemoteDesktopHostToViewerControl[] = []
     const client = new ViewerClipboard({
+      hostId: 'host',
+      fileAction: (message) => viewer.write(message),
       own: {
+        files: files?.call,
         read: async () => ({ kind: 'none' }),
         write: async () => {},
         writeImage: async (bytes) => {
@@ -8815,6 +8863,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         clip: (event) => client.lane(event, (id, data) => viewer.clip.write(id, data)),
         control: (m) => {
           shown.push(m)
+          if (m.type === 'clipboard.files') client.fileStatus(m)
           if (m.type === 'clipboard.image') client.imageStatus(m.status, m.id)
         },
         warn: (message) => {

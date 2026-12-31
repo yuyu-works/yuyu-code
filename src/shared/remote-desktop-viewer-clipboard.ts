@@ -89,6 +89,7 @@ export class ViewerClipboard {
         active: this.deps.active,
         waitForReceipt: true,
         offered: () => {
+          this.files?.dismiss()
           this.reading++
         },
         write: async (bytes) => write(event.viewerId, bytes),
@@ -158,10 +159,16 @@ export class ViewerClipboard {
     if (this.shown && changed) show()
   }
 
-  async pasteImage(blob: { size: number; arrayBuffer(): Promise<ArrayBuffer> }): Promise<void> {
+  get inputTarget(): number {
+    return this.focus
+  }
+  async pasteImage(
+    blob: { size: number; arrayBuffer(): Promise<ArrayBuffer> },
+    focus = this.focus,
+  ): Promise<void> {
     const link = this.link
     if (!link) return
-    const focus = this.focus
+    this.files?.dismiss()
     const turn = ++this.reading
     if ((await this.held()).kind !== 'none' || turn !== this.reading) return
     if (blob.size > MAX_IMAGE_BYTES) return this.deps.say({ kind: 'large' })
@@ -214,6 +221,7 @@ export class ViewerClipboard {
 
   /** The user pasted `text`. The computer gets it on its clipboard and pastes it, if it `shares`. */
   async paste(text: string, shares: boolean): Promise<void> {
+    this.files?.dismiss()
     this.link?.cancel()
     this.reading++
     const generation = this.generation
@@ -255,6 +263,7 @@ export class ViewerClipboard {
   async receive(part: RemoteDesktopClipboardPart): Promise<void> {
     const text = this.assembler.push(part)
     if (text === null) return
+    this.files?.dismiss()
     this.link?.cancel()
     this.reading++
     this.both = text

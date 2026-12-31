@@ -2714,8 +2714,14 @@ export class RemoteHost {
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {
           if (message.item.state === 'done') this.fileTransfers.delete(message.item.id)
-          reportClipboardTransfer(message.item)
-          this.deps.fileTransferEvent?.(message.item)
+          const item = message.item
+          const clipboard = reportClipboardTransfer(item, (savedPath) =>
+            this.deps.fileTransferEvent?.({ ...item, savedPath, updatedAt: Date.now() }),
+          )
+          // Do not offer to reveal a staged file while the batch is being verified.
+          if (clipboard && item.direction === 'download' && item.state === 'done') {
+            this.deps.fileTransferEvent?.({ ...item, savedPath: undefined })
+          } else this.deps.fileTransferEvent?.(item)
         }
         break
       case 'remote-host:sync-peer-notify':

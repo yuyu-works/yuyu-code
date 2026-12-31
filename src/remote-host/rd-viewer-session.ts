@@ -789,8 +789,7 @@ export class ViewerSession {
     }
     if (back) {
       this.show(from)
-      if (from.viewer.clip.connected)
-        this.options.send({ type: 'clip', viewerId: from.viewer.id, open: true })
+      if (from.viewer.clip.connected) this.options.send(from.viewer.clip.available)
       if (from.display && !sameDisplay(this.display, from.display)) {
         this.fromHost(from, {
           type: 'displays.changed',

@@ -16,6 +16,7 @@ import {
 import type { NetworkInterfaceInfo } from 'node:os'
 import os from 'node:os'
 import path from 'node:path'
+import { grantFiles } from './clipboard-files'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { KeepaliveTimings } from '@shared/remote/keepalive'
@@ -380,6 +381,55 @@ describe('a transfer whose connection is lost', () => {
       expect(env.asked.some(({ op }) => op === 'hash-file')).toBe(true)
     },
   )
+
+  it('resumes clipboard uploads and downloads by grant over a new connection', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2000 * KB } })
+    const content = randomBytes(900 * KB)
+    const name = 'copied.txt'
+    const localPath = path.join(env.local, name)
+    const remotePath = path.join(env.remote, name)
+    const destPath = path.join(env.local, 'received.txt')
+    await writeFile(localPath, content)
+    const token = '4'.repeat(32)
+    const alias = 'rd-clip:' + token + ':0'
+    env.actAs('desktop')
+    const grant = (direction: 'upload' | 'download') =>
+      grantFiles('desktop', { direction, token, paths: [remotePath] })
+    const revoke = grant('upload')
+    const cuts: string[] = []
+    function interrupt(job: string, bytes: number) {
+      if (bytes < 450 * KB || cuts.includes(job)) return
+      cuts.push(job)
+      env.cut()
+    }
+    try {
+      await new FileUpload(env.open, env.host.id, {
+        localPath,
+        filename: name,
+        targetDir: alias,
+      }).run({
+        ...env.run(),
+        onProgress: ({ bytesSent }) => interrupt('upload', bytesSent),
+      })
+    } finally {
+      revoke()
+    }
+    const release = grant('download')
+    try {
+      await new FileDownload(env.open, env.host.id, { path: alias, destPath }).run({
+        ...env.run(),
+        onProgress: ({ bytesReceived }) => interrupt('download', bytesReceived),
+      })
+    } finally {
+      release()
+    }
+    expect(cuts).toEqual(['upload', 'download'])
+    expect(await readFile(destPath)).toEqual(content)
+    expect(env.asked.filter((m) => m.op === 'pull-file').some((m) => Number(m.offset) > 0)).toBe(
+      true,
+    )
+    expect(env.asked.every((m) => !JSON.stringify(m).includes(env.remote))).toBe(true)
+  })
 
   it('starts over when the file changed in between', async () => {
     const env = await setup({ direct: { bytesPerSec: 2_000 * KB } })

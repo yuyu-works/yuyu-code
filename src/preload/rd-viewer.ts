@@ -16,12 +16,17 @@ import type { ClientPort } from './port-client'
 
 /** This computer's clipboard, for the pages that show another one's screen. */
 export const ownClipboard: RemoteDesktopOwnClipboard = {
-  files: (request, drop) =>
-    invoke(
-      'remote-desktop:clip-files',
-      request,
-      drop?.map((file) => webUtils.getPathForFile(file as File)),
-    ),
+  files: async (request, drop) => {
+    if (drop === undefined) return invoke('remote-desktop:clip-files', request, undefined)
+    if (!Array.isArray(drop) || drop.length > 128) return 'failed'
+    const paths: string[] = []
+    for (let i = 0; i < drop.length; i++) {
+      const file = drop[i]
+      if (!(file instanceof File)) return 'failed'
+      paths.push(webUtils.getPathForFile(file))
+    }
+    return invoke('remote-desktop:clip-files', request, paths)
+  },
   read: () => invoke('remote-desktop:read-clipboard'),
   writeImage: (bytes) => invoke('remote-desktop:write-clipboard', bytes),
   write: (text) => invoke('remote-desktop:write-clipboard', text),

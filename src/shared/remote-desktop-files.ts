@@ -22,7 +22,7 @@ export function parseFileOffer(raw: unknown): FileOffer | null {
     names.some((name) => !sanitizeInboxFilename(name))
   )
     return null
-  const offer:FileOffer = { kind, names, count, total }
+  const offer: FileOffer = { kind, names, count, total }
   if (
     new Set(names.map((n) => n.normalize().toLowerCase())).size !== count ||
     new TextEncoder().encode(JSON.stringify(offer)).length > 4096

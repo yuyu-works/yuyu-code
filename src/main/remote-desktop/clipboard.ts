@@ -1,6 +1,6 @@
 // The clipboard's text between this computer and the device that controls it.
 
-import { HostClipboardFiles, type FileShelf } from './clipboard-files'
+import { localClipboardFiles, HostClipboardFiles, type FileShelf } from './clipboard-files'
 import type { FileStatus } from '@shared/remote-desktop-files'
 import { PortRequestError } from '@shared/port-rpc'
 import { createHash } from 'node:crypto'
@@ -75,7 +75,7 @@ export function ownClipboard(
       const held = await readOpenText(platform, clipboard)
       if (held === null) return { kind: 'private' }
       const text = held.replaceAll('\r\n', '\n')
-      if (!text) return { kind: 'none' }
+      if (!text || (await localClipboardFiles(clipboard)).length) return { kind: 'none' }
       return text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS
         ? { kind: 'long' }
         : { kind: 'text', text }

@@ -1811,10 +1811,10 @@ export function pasteIntoRemoteDesktop(
   drop = false,
 ): void {
   const entry = controlled(hostId)
-  if(!entry)return
+  if (!entry) return
   entry.wheel?.finish()
-  const share=!!entry.binary && entry.snapshot.sharesClipboard
-  void pasteOnDevice(entry.clipboard,share,text,files,drop)
+  const share = !!entry.binary && entry.snapshot.sharesClipboard
+  void pasteOnDevice(entry.clipboard, share, text, files, drop)
 }
 
 export function offerRemoteDesktopClipboard(hostId: string | null): void {
