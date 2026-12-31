@@ -128,7 +128,7 @@ private struct LeaveRow: View {
         "You’ll stay in the team and your other projects. This device will clear this project’s keys and saved content. A lead can add you back."
       )
     let work = yuyuText(
-      "Your running tasks here will stop. Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first."
+      "Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first."
     )
     var lines = [scope, work]
     if project == nil {
