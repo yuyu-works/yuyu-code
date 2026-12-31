@@ -15,6 +15,9 @@ struct RemoteDesktopView: View {
   @AppStorage(RemoteDesktopMouseKeysPreference.pointerKey) private var showsPointerMouseKeys = true
   @AppStorage(RemoteDesktopMouseKeysPreference.touchKey) private var showsTouchMouseKeys = false
   @AppStorage("remoteDesktop.latency") private var showsLatency = true
+  @AppStorage("remoteDesktop.shortcuts.portrait") private var portraitShortcuts = true
+  @AppStorage("remoteDesktop.shortcuts.landscape") private var landscapeShortcuts = true
+  @State private var editingShortcuts = false
   @State private var stream: RemoteDesktopStream
   @State private var viewport = RemoteDesktopViewport()
   /// Until the window tells, both sides stay clear of a camera cutout.
@@ -55,6 +58,9 @@ struct RemoteDesktopView: View {
       RemoteDesktopKeyboard(stream: stream, isUp: $typing, top: $keyboardTop)
       RemoteDesktopVoice(stream: stream, isOpen: $dictating)
     }
+    .sheet(isPresented: $editingShortcuts) {
+      RemoteDesktopShortcutEditor(stream: stream)
+    }
     .background(CutoutSide(isRight: $cutoutOnRight))
     .preferredColorScheme(.dark)
     .statusBarHidden(true)
@@ -83,6 +89,7 @@ struct RemoteDesktopView: View {
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.nodePrompt != nil { disconnectAndClose() }
     }
+    .onChange(of: stream.hostIsMacOS) { stream.shortcutPlatformChanged() }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
       stream.stopScrollGlide()
       viewport.reset()
@@ -118,14 +125,21 @@ struct RemoteDesktopView: View {
 
   private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.24) }
 
+  private func shortcutsPreference(for size: CGSize) -> Binding<Bool> {
+    size.width > size.height ? $landscapeShortcuts : $portraitShortcuts
+  }
+
   private func layout(in proxy: GeometryProxy) -> RemoteDesktopLayout {
     let safe = proxy.safeAreaInsets
+    let size = CGSize(
+      width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom)
+    let shortcuts = shortcutsPreference(for: size).wrappedValue && !showsState
+      && stream.shortcutInput.visible(typing: typing, dictating: dictating, panelOpen: panelOpen)
     return RemoteDesktopLayout(
-      size: CGSize(
-        width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom),
+      size: size,
       safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
       video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight,
-      showsLatency: showsLatency)
+      showsLatency: showsLatency, showsShortcuts: shortcuts, viewport: viewport, showsMouseKeys: showsMouseKeys)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
@@ -161,6 +175,11 @@ struct RemoteDesktopView: View {
           .transition(.opacity)
       }
 
+      if let bounds = layout.shortcuts {
+        RemoteDesktopShortcutBar(stream: stream, bounds: bounds, sideways: sideways, editing: $editingShortcuts)
+          .transition(.opacity)
+      }
+
       if panelOpen { panelCloser }
 
       if showsLatency, !showsRouteCard {
@@ -185,7 +204,8 @@ struct RemoteDesktopView: View {
         if panelOpen {
           RemoteDesktopPanel(
             host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
-            showsMouseKeys: showsMouseKeysBinding, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
+            showsMouseKeys: showsMouseKeysBinding, showsLatency: $showsLatency,
+            showsShortcuts: shortcutsPreference(for: layout.size), showsDiagnostics: $showsDiagnostics,
             onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
             onDisconnect: disconnectAndClose, onClose: closePanel
           )

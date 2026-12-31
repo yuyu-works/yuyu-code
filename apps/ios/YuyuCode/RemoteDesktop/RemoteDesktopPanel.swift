@@ -11,6 +11,7 @@ struct RemoteDesktopPanel: View {
   @Binding var pointerSpeed: Double
   @Binding var showsMouseKeys: Bool
   @Binding var showsLatency: Bool
+  @Binding var showsShortcuts: Bool
   @Binding var showsDiagnostics: Bool
   /// Puts a zoomed picture back; nil while it is not zoomed.
   let onFit: (() -> Void)?
@@ -106,7 +107,7 @@ struct RemoteDesktopPanel: View {
       pointerSpeedRow
       toggleRow(Text("Show mouse buttons", tableName: "Yuyu"), isOn: $showsMouseKeys)
       toggleRow(Text("Show latency", tableName: "Yuyu"), isOn: $showsLatency)
-      shortcuts
+      toggleRow(Text("Show shortcuts", tableName: "Yuyu"), isOn: $showsShortcuts)
       quality
     }
     .padding(.horizontal, 16)
@@ -445,36 +446,6 @@ struct RemoteDesktopPanel: View {
     .accessibilityRepresentation {
       Toggle(isOn: isOn) { name }
     }
-  }
-
-  private var shortcuts: some View {
-    HStack(spacing: 8) {
-      shortcut(.copy, Text("Copy"))
-      shortcut(.paste, Text("Paste"))
-      shortcut(.undo, Text("Undo"))
-      shortcut(.switchApp, Text("Switch App", tableName: "Yuyu"))
-    }
-    .disabled(!stream.canControl)
-    .opacity(stream.canControl ? 1 : 0.38)
-  }
-
-  private func shortcut(_ macro: RemoteDesktopMacro, _ name: Text) -> some View {
-    Button {
-      stream.sendMacro(macro)
-    } label: {
-      name
-        .font(.desktop(13.5, .medium))
-        .foregroundStyle(.white)
-        .multilineTextAlignment(.center)
-        .lineLimit(2)
-        .minimumScaleFactor(0.75)
-        .padding(.horizontal, 4)
-        .frame(maxWidth: .infinity)
-        .frame(height: 48)
-        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(RemoteDesktopPressStyle())
   }
 
   private var quality: some View {

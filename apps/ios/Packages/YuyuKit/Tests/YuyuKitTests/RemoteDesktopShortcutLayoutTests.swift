@@ -1,0 +1,136 @@
+import CoreGraphics
+import Testing
+
+@testable import YuyuKit
+
+@Suite struct RemoteDesktopShortcutLayoutTests {
+  typealias Layout = RemoteDesktopControlLayout
+
+  private func checkTargets(_ layout: Layout, in viewport: RemoteDesktopViewport = .init()) throws {
+    let strip = try #require(layout.shortcuts)
+    let screen = CGRect(origin: .zero, size: layout.size)
+    let buttons = [layout.leftKey, layout.rightKey, layout.middleKey].map { Layout.area(around: $0) }
+    let mouse = buttons + [layout.wheelHit]
+    let targets = mouse + [strip, layout.toolbarContent, layout.latency]
+    let cells = layout.form == .sideways ? layout.toolbarContent.height : layout.toolbarContent.width
+    #expect(cells / 4 >= 44)
+    for (index, target) in targets.enumerated() {
+      #expect(screen.contains(target))
+      #expect(target.width >= 44 && target.height >= 44)
+      for other in targets.dropFirst(index + 1) {
+        let overlap = target.intersection(other)
+        #expect(overlap.width < 0.01 || overlap.height < 0.01)
+      }
+    }
+    let picture = layout.picture(in: viewport)
+    #expect(!strip.intersects(picture))
+    #expect(!strip.intersects(layout.toolbar))
+    if layout.form != .sideways, viewport.scale == 1 {
+      for other in mouse + [layout.toolbar] {
+        let overlap = other.intersection(picture)
+        #expect(overlap.width < 0.01 || overlap.height < 0.01)
+      }
+    }
+  }
+
+  @Test func phoneUsesTheGapAboveTheToolbar() throws {
+    let size = CGSize(width: 402, height: 874)
+    let safe = Layout.Insets(top: 62, bottom: 34)
+    let video = CGSize(width: 402, height: 261)
+    let hidden = Layout(size: size, safe: safe, video: video, cutoutOnRight: false, showsLatency: true)
+    let shown = Layout(
+      size: size, safe: safe, video: video, cutoutOnRight: false, showsLatency: true, showsShortcuts: true)
+    #expect(hidden.shortcuts == nil)
+    #expect(shown.shortcuts == CGRect(x: 8, y: 722, width: 386, height: 44))
+    #expect(shown.leftKey == CGPoint(x: 153, y: 664))
+    #expect(shown.rightKey == CGPoint(x: 249, y: 664))
+    #expect(hidden.leftKey.y - shown.leftKey.y == 52)
+    #expect(hidden.rightKey.y - shown.rightKey.y == 52)
+    #expect(hidden.middleKey == shown.middleKey && hidden.wheelHit == shown.wheelHit)
+    #expect(hidden.picture(in: .init()) == shown.picture(in: .init()))
+    #expect(hidden.toolbar == shown.toolbar && hidden.free.maxY == hidden.toolbar.minY)
+    try checkTargets(shown)
+  }
+
+  @Test(arguments: [
+    CGSize(width: 256, height: 544), CGSize(width: 256, height: 844), CGSize(width: 320, height: 568),
+    CGSize(width: 375, height: 667), CGSize(width: 344, height: 882), CGSize(width: 390, height: 844),
+  ])
+  func compactPhoneAndFoldedWindowKeepFullHitAreas(_ size: CGSize) throws {
+    for height: CGFloat in [44, 64, 80] {
+      let layout = Layout(
+        size: size, safe: .init(top: 20, bottom: 20), video: CGSize(width: 1920, height: 1200),
+        cutoutOnRight: false, showsLatency: true, showsShortcuts: true, shortcutHeight: height)
+      let strip = try #require(layout.shortcuts)
+      #expect(layout.form == .upright)
+      #expect(strip.height == height && strip.maxY == layout.toolbar.minY - 10)
+      #expect(strip.minX == 8 && strip.maxX == size.width - 8)
+      #expect(layout.picture(in: .init()).maxY <= strip.minY)
+      try checkTargets(layout)
+    }
+  }
+
+  @Test func sideColumnUsesOnlyTheClearLeftMargin() throws {
+    let wide = Layout(
+      size: CGSize(width: 874, height: 402), safe: .init(left: 59, bottom: 21, right: 59),
+      video: CGSize(width: 619, height: 402), cutoutOnRight: false, showsLatency: true, showsShortcuts: true)
+    let column = try #require(wide.shortcuts)
+    #expect(wide.form == .sideways && column.width == 58)
+    #expect(column.minX == 64 && column.height >= 318)
+    #expect(column.maxY <= wide.size.height - wide.safe.bottom)
+    try checkTargets(wide)
+    let rotated = Layout(
+      size: wide.size, safe: wide.safe, video: wide.video, cutoutOnRight: true, showsLatency: true,
+      showsShortcuts: true)
+    try checkTargets(rotated)
+
+    func landscape(margin: CGFloat, enabled: Bool = true, zoom: Double = 1) -> Layout {
+      Layout(
+        size: CGSize(width: 832, height: 400), safe: .init(),
+        video: CGSize(width: 832 - 2 * margin, height: 400), cutoutOnRight: false, showsLatency: true,
+        showsShortcuts: enabled, viewport: .init(scale: zoom))
+    }
+    #expect(landscape(margin: 65).shortcuts == nil)
+    #expect(landscape(margin: 66).shortcuts?.width == 58)
+    #expect(landscape(margin: 66, enabled: false).shortcuts == nil)
+    #expect(landscape(margin: 66, zoom: 1.1).shortcuts == nil)
+    let zoomed = landscape(margin: 200, zoom: 1.2)
+    try checkTargets(zoomed, in: .init(scale: 1.2))
+    let se = Layout(
+      size: CGSize(width: 667, height: 375), safe: .init(), video: CGSize(width: 1920, height: 1080),
+      cutoutOnRight: false, showsLatency: true, showsShortcuts: true)
+    #expect(se.shortcuts == nil)
+  }
+
+  @Test(arguments: [
+    CGSize(width: 600, height: 660), CGSize(width: 744, height: 1133), CGSize(width: 1024, height: 768),
+    CGSize(width: 1366, height: 1024),
+  ])
+  func tabletSharesTheBottomRowWithoutCoveringLatencyOrMouse(_ size: CGSize) throws {
+    for height: CGFloat in [44, 80] {
+      let layout = Layout(
+        size: size, safe: .init(top: 24, bottom: 20), video: CGSize(width: 1024, height: 768),
+        cutoutOnRight: false, showsLatency: true, showsShortcuts: true, shortcutHeight: height)
+      let strip = try #require(layout.shortcuts)
+      #expect(layout.form == .roomy && strip.height == height)
+      #expect(strip.midY == layout.toolbar.midY && strip.maxX < layout.toolbar.minX)
+      #expect(strip.maxY <= size.height - layout.safe.bottom)
+      try checkTargets(layout)
+    }
+  }
+
+  @Test func hiddenMouseDoesNotReserveSpaceAndZoomDoesNotCoverTheStrip() throws {
+    let size = CGSize(width: 375, height: 667)
+    func layout(_ zoom: Double, mouse: Bool) -> Layout {
+      Layout(
+        size: size, safe: .init(), video: CGSize(width: 1080, height: 1920), cutoutOnRight: false,
+        showsLatency: true, showsShortcuts: true, viewport: .init(scale: zoom), showsMouseKeys: mouse)
+    }
+    let withMouse = layout(1, mouse: true)
+    let withoutMouse = layout(1, mouse: false)
+    #expect(withoutMouse.free.height > withMouse.free.height)
+    let strip = try #require(withoutMouse.shortcuts)
+    #expect(withoutMouse.picture(in: .init()).maxY <= strip.minY)
+    #expect(layout(2, mouse: false).shortcuts == nil)
+  }
+}
