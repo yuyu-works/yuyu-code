@@ -742,16 +742,35 @@ function legacyTargetLine(target: PermissionTarget, legacyTitle: string): string
   return `${line} · ${detailLine(target.detail)}`;
 }
 
+// Count full-width characters and emoji as two columns, including surrogate pairs.
+function overviewColumns(text: string): number {
+  let width = 0;
+  for (let i = 0; i < text.length && width <= TARGET_LINE_UNITS; i++) {
+    const c = text.codePointAt(i) ?? 0;
+    if (c > 0xffff) i++;
+    const wide = (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) ||
+      (c >= 0xa960 && c <= 0xa97f) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
+      (c >= 0xfe10 && c <= 0xfe19) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff01 && c <= 0xff60) ||
+      (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x16fe0 && c <= 0x18dff) || (c >= 0x1aff0 && c <= 0x1b2ff) ||
+      (c >= 0x1f000 && c <= 0x3fffd);
+    width += wide ? 2 : 1;
+  }
+  return width;
+}
+
 /**
  * Whether a place with one line may allow the request: `permissionTargetLine` shows all of it, it is short,
  * and it is one step or one file. The computer has the same rule for the notifications it sends.
  */
 export function permissionFitsLine(
-  permission: PermissionRequest, folder: string = '', layout: 'line' | 'batch' = 'line',
+  permission: PermissionRequest, folder: string = '', layout: 'line' | 'batch' | 'overview' = 'line',
 ): boolean {
   if (permission.mustAsk || permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
   const target = permissionTarget(permission, folder);
   if (target.missing || target.inputMissing) return false;
+  if (layout === 'overview' && (permission.description || permission.summary ||
+    target.detail.length > 0 || target.text.includes(' '.repeat(16)))) return false;
+  const measure = layout === 'overview' ? overviewColumns : widthUnits;
   const text = lineSource(target.text);
   if (target.kind === 'command' && SEVERAL_STEPS.test(text)) return false;
   if (target.kind !== 'tool' && target.detail.length > 0) return false;
@@ -759,15 +778,15 @@ export function permissionFitsLine(
   const raw = permissionTargetLine(target, true, 'raw');
   const limit = layout === 'batch' && target.kind === 'command' && raw === text
     ? BATCH_COMMAND_UNITS : TARGET_LINE_UNITS;
-  if (widthUnits(raw) > limit) return false;
+  if (measure(raw) > limit) return false;
   if (target.legacyTitle !== undefined) {
     // Legacy titles can expand into escape marks. Check the whole spelling before the preview cuts it,
     // then the actual line including its input and any line-count prefix (longer in English).
-    if (widthUnits(visibleText(target.legacyTitle)) > TARGET_LINE_UNITS) return false;
-    if (widthUnits(legacyTargetLine(target, target.legacyTitle)) > TARGET_LINE_UNITS) return false;
+    if (measure(visibleText(target.legacyTitle)) > TARGET_LINE_UNITS) return false;
+    if (measure(legacyTargetLine(target, target.legacyTitle)) > TARGET_LINE_UNITS) return false;
   }
-  if (widthUnits(permissionTargetLine(target, true)) > limit) return false;
-  if (widthUnits(permissionTargetLine(target, false)) > limit) return false;
+  if (measure(permissionTargetLine(target, true)) > limit) return false;
+  if (measure(permissionTargetLine(target, false)) > limit) return false;
   return true;
 }
 

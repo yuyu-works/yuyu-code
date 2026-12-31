@@ -1,6 +1,7 @@
 import {
   AnswerNotShown, KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID, permissionTarget, permissionTargetLine,
-  permissionAnswerKey, permissionHeadline, resolveBatchPermissionTarget,
+  asksForAccess, permissionAnswerKey, permissionDiffs, permissionFitsLine, permissionHeadline, permissionRiskOf,
+  resolveBatchPermissionTarget,
 } from '@yuyu/kit';
 import type { BatchPermissionTarget } from '@yuyu/kit';
 import {
@@ -15,6 +16,8 @@ import { batchIdentity } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
 export interface NeedChoice extends OverviewResolutionTarget {
+  overview?: boolean;
+  connection?: number;
   hostName: string;
   target: BatchPermissionTarget;
   readKey?: string;
@@ -42,6 +45,37 @@ function choiceTarget(item: NeedItem, allow: boolean): BatchPermissionTarget | u
   return target;
 }
 
+// The Overview menu, its list and the last write check share this rule. Routine cards keep their own policy.
+export function overviewAnswerTarget(item: NeedItem, filter: string | null, allow: boolean): BatchPermissionTarget | undefined {
+  const request = item.request;
+  const permission = request?.entry?.permission;
+  const session = item.sessionId;
+  if (!item.hostOnline || !item.hostId || !item.id || !session || !session.startsWith(item.hostId + '/') ||
+    (filter && item.hostId !== filter) || (item.kind !== 'session' && item.kind !== 'routine_run') ||
+    item.session?.origin === 'bot_main' || item.session?.origin === 'bot_work' || item.session?.bot ||
+    item.botId || item.botWork || item.botHomeHostId || item.routine?.botId ||
+    request?.kind !== 'permission' || !request.id || request.asks || request.entry?.botWorkRequest || !permission ||
+    !permission.sessionId || (permission.sessionId !== session && item.hostId + '/' + permission.sessionId !== session) ||
+    !permission.requestId || !permission.requestId.trim() || permission.resolvedOptionId !== undefined ||
+    permission.questionText !== undefined || permission.hasPromptDetails || permission.ownAnswers || permission.askedElicitation ||
+    permission.planVersion !== undefined || permission.reason ||
+    permission.texts?.length || permission.hasOtherContent || permission.rawInputDigest || permission.toolOutput ||
+    permission.commandPreview !== undefined || permission.risky || permissionDiffs(permission).length ||
+    asksForAccess(permission) || permissionRiskOf(permission) !== 'safe' ||
+    !permissionFitsLine(permission, '', 'overview')) return undefined;
+  const grants = permission.options.filter(option => option.kind === 'allow_once');
+  const denials = permission.options.filter(option => option.kind === 'reject_once' && !option.takesNote);
+  const continuing = denials.filter(option => option.optionId !== 'cancel');
+  const deny = denials.find(option => option.optionId === 'decline') ??
+    (continuing.length === 1 ? continuing[0] : denials.length === 1 ? denials[0] : undefined);
+  if (grants.length !== 1 || grants[0].takesNote || !grants[0].optionId?.trim() || !deny || !deny.optionId?.trim() ||
+    new Set<string>(permission.options.map(option => option.optionId)).size !== permission.options.length ||
+    deny.optionId === KETTU_ALLOW_SESSION_OPTION_ID || deny.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return undefined;
+  const grant = grants[0].optionId;
+  if (grant === KETTU_ALLOW_SESSION_OPTION_ID || grant === KETTU_ALLOW_BOT_MCP_OPTION_ID) return undefined;
+  return { id: item.id, sessionId: session, requestId: permission.requestId, optionId: allow ? grant : deny.optionId };
+}
+
 // Rebuild just this answer, including the offered option. A reused list key alone cannot authorize anything.
 function currentChoice(
   store: AppStore, pick: NeedChoice, allow: boolean, phase: 'display' | 'select' | 'send' = 'send',
@@ -62,30 +96,32 @@ function currentChoice(
   const item = rows[0];
   const state = store.pendingAsksBySession[target.sessionId];
   if (state?.failure || state?.readKey === '' || overviewAlreadyAnswered(store, item)) return undefined;
-  const now = choiceTarget(item, allow);
+  const now = pick.overview ? overviewAnswerTarget(item, store.selectedHostId, allow) : choiceTarget(item, allow);
   return now && now.sessionId === target.sessionId && now.requestId === target.requestId &&
     now.optionId === target.optionId ? item : undefined;
 }
 
 export function choosePermissions(
   store: AppStore, items: NeedItem[], allow: boolean, language: AppLanguage, guard: (id: string) => () => boolean,
-  showPrevious: boolean = false, snapshot?: NeedItem[],
+  showPrevious: boolean = false, overviewItems?: NeedItem[],
 ): NeedChoice[] {
   const picked: NeedChoice[] = [];
   const seen = new Set<string>();
   for (const item of items) {
-    const target = choiceTarget(item, allow);
+    const target = overviewItems ? overviewAnswerTarget(item, store.selectedHostId, allow) : choiceTarget(item, allow);
     const permission = (item.request?.asks ?? item.request)?.entry?.permission;
     if (!target || !permission) continue;
     const key = JSON.stringify([target.sessionId, target.requestId]);
     if (seen.has(key)) continue;
     const pick: NeedChoice = {
-      target, hostId: item.hostId, hostName: item.hostName, identity: batchIdentity(item), connected: guard(item.hostId),
+      target, overview: overviewItems !== undefined, hostId: item.hostId, hostName: item.hostName,
+      identity: batchIdentity(item), connected: guard(item.hostId),
+      connection: overviewItems ? store.hostConnectionGeneration(item.hostId) : undefined,
       resolutionScope: store.overviewResolutionScope(item.hostId),
       readKey: store.pendingAsksBySession[target.sessionId]?.readKey,
       title: permissionTargetLine(permissionTarget(permission), language === 'zh-CN'),
     };
-    if (!currentChoice(store, pick, allow, showPrevious ? 'display' : 'select', snapshot)) continue;
+    if (!currentChoice(store, pick, allow, showPrevious ? 'display' : 'select', overviewItems)) continue;
     seen.add(key);
     picked.push(pick);
   }
@@ -106,7 +142,11 @@ export function togetherLabel(language: AppLanguage): string {
 
 export function overviewAnswerRows(store: AppStore, items: NeedItem[], language: AppLanguage): OverviewAnswerRow[] {
   const rows: OverviewAnswerRow[] = [];
-  const guard = (id: string): () => boolean => store.overviewBatchGuard(id);
+  const filter = store.selectedHostId;
+  const guard = (id: string): () => boolean => {
+    const connected = store.overviewBatchGuard(id);
+    return (): boolean => store.selectedHostId === filter && connected();
+  };
   const denials = new Map<string, NeedChoice>();
   for (const deny of choosePermissions(store, items, false, language, guard, false, items)) {
     denials.set(deny.identity, deny);
@@ -136,6 +176,12 @@ function handledElsewhere(store: AppStore, pick: NeedChoice): boolean {
     (request.asks ?? request).entry?.permission?.requestId === pick.target.requestId);
 }
 
+export interface OverviewAnswerIssue {
+  identity: string;
+  message: string;
+  retry: boolean;
+}
+
 function overviewResult(language: AppLanguage, allow: boolean, answered: number, handled: number,
   skipped: number, failed: number): string {
   const zh = language === 'zh-CN';
@@ -149,6 +195,7 @@ function overviewResult(language: AppLanguage, allow: boolean, answered: number,
 export async function answerChoices(
   store: AppStore, picked: NeedChoice[], allow: boolean, language: AppLanguage, active: () => boolean,
   stopOnChange: boolean = false, source: 'batch' | 'routine' | 'overview' = 'batch',
+  report?: (summary: string, issues: OverviewAnswerIssue[]) => void,
 ): Promise<void> {
   const strings = overviewStrings(language);
   const words = needWords(language);
@@ -159,7 +206,7 @@ export async function answerChoices(
   // A single routine choice authenticates in sendPermissionChoice, which also waits for a concurrent reread.
   const verifyAtSend = needsVerification && source === 'routine' && picked.length === 1;
   let verified: VerifiedPermissionBatch | undefined = undefined;
-  const confirmed = (): boolean => securityLock.lockCount === lockCount &&
+  const confirmed = (): boolean => securityLock.lockCount === lockCount && (source !== 'overview' || !securityLock.isLocked) &&
     (!allow || verifyAtSend || verified !== undefined || !store.requiresApprovalVerification());
   const sessions = new Set<string>();
   let failure = '';
@@ -169,20 +216,78 @@ export async function answerChoices(
   let handled = 0;
   let failed = 0;
   const elsewhere = new Set<string>();
+  const issues: OverviewAnswerIssue[] = [];
+  const zh = language === 'zh-CN';
+  const readFailed = zh ? '读不到请求，请重试。' : 'Couldn’t read the request. Try again.';
+  const sendFailed = zh ? '答复发送失败，请重试。' : 'Couldn’t send the answer. Try again.';
+  const issue = (pick: NeedChoice, message: string): void => {
+    issues.push({ identity: pick.identity, message, retry: true });
+    failed++;
+  };
+  const omit = (pick: NeedChoice): void => {
+    if (handledElsewhere(store, pick)) {
+      handled++;
+      return;
+    }
+    const state = store.pendingAsksBySession[pick.target.sessionId];
+    if (pick.connected() && (state?.failure || state?.readKey === '')) {
+      issue(pick, readFailed);
+      return;
+    }
+    const changed = zh ? '请求已变更，请重新查看。' : 'Request changed. Review it again.';
+    const disconnected = zh ? '连接已变化，请重新选择。' : 'Connection changed. Select the request again.';
+    issues.push({ identity: pick.identity, message: pick.connected() ? changed : disconnected, retry: false });
+  };
+  let sending = picked;
   if (needsVerification && !verifyAtSend) {
     try {
-      const current = picked.filter(pick => currentChoice(store, pick, allow) !== undefined);
-      verified = await store.verifyPermissionBatch(current.map(pick => pick.target));
+      if (source === 'overview') {
+        // Finish outstanding reads first. A prompt must cover every surviving request, even
+        // when a background read was in progress when the confirmation arrived.
+        const readErrors = new Set<string>();
+        const ids = new Set<string>();
+        for (const pick of picked) {
+          if (!active()) return;
+          const id = pick.target.sessionId;
+          if (!pick.connected() || ids.has(id)) continue;
+          ids.add(id);
+          const state = store.pendingAsksBySession[id];
+          try {
+            if (!store.readingPendingAsks(id) && (state?.failure || state?.readKey === '')) {
+              store.refreshPendingAsks([id], true);
+            }
+            if (store.readingPendingAsks(id) && await store.waitForPendingAsks(id)) readErrors.add(id);
+          } catch {
+            readErrors.add(id);
+          }
+        }
+        if (!active()) return;
+        sending = [];
+        for (const pick of picked) {
+          if (readErrors.has(pick.target.sessionId)) issue(pick, readFailed);
+          else if (currentChoice(store, pick, allow)) sending.push(pick);
+          else omit(pick);
+        }
+      }
+      const current = source === 'overview' ? sending :
+        picked.filter(pick => currentChoice(store, pick, allow) !== undefined);
+      if (source !== 'overview' || (current.length && !securityLock.isLocked && securityLock.lockCount === lockCount)) {
+        verified = await store.verifyPermissionBatch(current.map(pick => pick.target));
+      }
     } catch (error) {
       const message = error instanceof AnswerNotShown ? words.skipped : (error as Error).message;
       if (active()) store.showToast(message || words.writeFailed, '', undefined, 'alert');
       return;
     }
   }
-  for (const pick of picked) {
+  for (const pick of sending) {
     if (!active()) return;
     if (!confirmed()) {
       skipped = true;
+      if (source === 'overview') {
+        omit(pick);
+        continue;
+      }
       break;
     }
     if (source === 'overview' && pick.connected() && store.isCurrentOverviewResolution(pick)) {
@@ -192,17 +297,17 @@ export async function answerChoices(
         const error = await store.waitForPendingAsks(pick.target.sessionId);
         if (!active()) return;
         if (error) {
-          failed++;
+          issue(pick, readFailed);
           continue;
         }
       } catch {
-        failed++;
+        issue(pick, readFailed);
         continue;
       }
     }
     const item = currentChoice(store, pick, allow);
     if (!item) {
-      if (source === 'overview' && handledElsewhere(store, pick)) handled++;
+      if (source === 'overview') omit(pick);
       skipped = true;
       if (stopOnChange) break;
       continue;
@@ -218,6 +323,7 @@ export async function answerChoices(
         await store.resolveBatchPermission(target.sessionId, target.requestId, target.optionId, valid, active);
       if (!active()) return;
       if (!store.isCurrentOverviewResolution(pick)) {
+        if (source === 'overview') omit(pick);
         skipped = true;
         if (stopOnChange) break;
         continue;
@@ -229,7 +335,7 @@ export async function answerChoices(
         continue;
       }
       if (result.status === 'failed') {
-        failed++;
+        if (source === 'overview') issue(pick, sendFailed);
         if (result.error) failure = result.error;
         else unconfirmed = true;
         if (stopOnChange) break;
@@ -238,7 +344,7 @@ export async function answerChoices(
       answered++;
       // A refresh keeps the previous rows while it reads the new list.
       const state = store.pendingAsksBySession[target.sessionId];
-      if (state && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
+      if (state && (source === 'overview' || state.readKey === pick.readKey) && currentChoice(store, pick, allow)) {
         store.markRequestAnsweredOptimistically(target.sessionId, openId, target.requestId, original);
       }
       store.recordOverviewResolved({
@@ -250,9 +356,11 @@ export async function answerChoices(
       });
     } catch (error) {
       if (!active()) return;
-      if (error instanceof AnswerNotShown) skipped = true;
-      else {
-        failed++;
+      if (error instanceof AnswerNotShown) {
+        skipped = true;
+        if (source === 'overview') omit(pick);
+      } else {
+        if (source === 'overview') issue(pick, sendFailed);
         failure = (error as Error).message || words.writeFailed;
       }
       if (stopOnChange) break;
@@ -267,8 +375,9 @@ export async function answerChoices(
   if (refresh.length) store.refreshPendingAsks(refresh);
   if (source === 'overview') {
     const omitted = picked.length - answered - handled - failed;
-    store.showToast(overviewResult(language, allow, answered, handled, omitted, failed), '', undefined,
-      failed || omitted ? 'alert' : 'check-circle', 3);
+    const summary = overviewResult(language, allow, answered, handled, omitted, failed);
+    report?.(summary, issues);
+    if (!securityLock.isLocked) store.showToast(summary, '', undefined, failed || omitted ? 'alert' : 'check-circle', 3);
     return;
   }
   if (unconfirmed || failure || skipped || elsewhere.size > 0) {

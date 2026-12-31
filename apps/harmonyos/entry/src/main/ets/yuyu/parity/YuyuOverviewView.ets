@@ -14,9 +14,10 @@ import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityL
 import { TEAM_STATE_KEY } from '../../state/TeamState';
 import { teamOverviewRows } from '../YuyuTeamViewText';
 import { answerChoices, overviewAnswerRows, togetherLabel } from './YuyuNeedActions';
-import type { OverviewAnswerRow } from './YuyuNeedActions';
+import type { OverviewAnswerIssue, OverviewAnswerRow } from './YuyuNeedActions';
 import { overviewStrings } from '../../theme/OverviewStrings';
 import { BarSize } from '../../theme/Metrics';
+import { resolveProtectedPalette } from '../../theme/Palette';
 import type { ThemePalette } from '../../theme/Palette';
 import { stringsFor } from '../../theme/Strings';
 import type { AppLanguage } from '../../theme/Strings';
@@ -90,6 +91,8 @@ export struct YuyuOverviewView {
   @State private available: OverviewAnswerRow[] = [];
   @State private answers: OverviewAnswerRow[] = [];
   @State private checked: string[] = [];
+  @State private answerIssues: OverviewAnswerIssue[] = [];
+  @State private answerSummary: string = '';
   @State private folded: string[] = [];
   @State private children: string[] = [];
   @State private initialStep: string = '';
@@ -97,6 +100,7 @@ export struct YuyuOverviewView {
   @State private failures: OverviewBatchFailure[] = [];
   private away: OverviewAwayTracker = new OverviewAwayTracker();
   private owner: string = '';
+  private answerScope: string = '';
   private target: string = '';
   private off?: () => void;
   private lastTap: number = 0;
@@ -133,9 +137,13 @@ export struct YuyuOverviewView {
     const computers = this.store.hosts.map(h => JSON.stringify([h.id, this.store.hostPairingKey(h.id)])).sort();
     const account = JSON.stringify([accountScopeKey(), accountSession.sessionGeneration, this.store.workflowOwner(), computers]);
     const owner = JSON.stringify([account, securityLock.lockCount]);
+    const scope = JSON.stringify([account, this.store.selectedHostId]);
+    if (this.answerScope && this.answerScope !== scope && this.detailId === ANSWER_PAGE) this.close();
+    this.answerScope = scope;
     if (this.owner && this.owner !== owner) {
       this.cancel();
-      this.close();
+      // A lock hides results, but only a scope change discards them.
+      if (this.detailId !== ANSWER_PAGE || (!this.busy && !this.answerSummary)) this.close();
       this.failures = [];
       this.folded = [];
       this.children = [];
@@ -180,6 +188,8 @@ export struct YuyuOverviewView {
   private close(): void {
     this.answers = [];
     this.checked = [];
+    this.answerSummary = '';
+    this.answerIssues = [];
     this.detailId = '';
     this.initialStep = '';
   }
@@ -343,11 +353,21 @@ export struct YuyuOverviewView {
     items.push({ value: togetherLabel(this.language), action: () => {
       if (!this.visible() || this.busy || this.available.length < 2) return;
       this.cancel();
+      this.answerSummary = '';
+      this.answerIssues = [];
       this.answers = this.available.slice();
       this.checked = [];
       this.detailId = ANSWER_PAGE;
     } });
     return items;
+  }
+
+  private issueFor(row: OverviewAnswerRow): OverviewAnswerIssue | undefined {
+    return this.answerIssues.find(issue => issue.identity === row.allow.identity);
+  }
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
   }
 
   private confirmAnswers(allow: boolean): void {
@@ -356,8 +376,11 @@ export struct YuyuOverviewView {
     if (!rows.length) return;
     const visit = this.off;
     const page = this.answers;
-    const live = (): boolean => this.visible() && this.off === visit && this.detailId === ANSWER_PAGE &&
-      this.answers === page;
+    const filter = this.store.selectedHostId;
+    const retained = (): boolean => this.off === visit && this.detailId === ANSWER_PAGE &&
+      this.answers === page && this.store.selectedHostId === filter &&
+      (this.pageVisible || this.security.locked || securityLock.isLocked);
+    const live = (): boolean => this.visible() && retained();
     const strings = overviewStrings(this.language);
     const label = allow ? strings.detailAllowOnce : strings.detailDeny;
     this.busy = true;
@@ -366,69 +389,88 @@ export struct YuyuOverviewView {
       title: label + ' (' + rows.length + ')',
       message: rows.map(row => row.session + ' · ' + row.action).join('\n'),
       primaryButton: { value: this.w().cancel, action: release },
-      secondaryButton: { value: label, fontColor: allow ? this.palette.control : this.palette.dangerStrong, action: () => {
+      secondaryButton: { value: label, fontColor: allow ? this.approvalPalette().control : this.approvalPalette().dangerStrong, action: () => {
         const picks = rows.map(row => allow ? row.allow : row.deny);
-        void answerChoices(this.store, picks, allow, this.language, live, false, 'overview').finally(() => {
-          release();
-          if (live()) this.close();
-        });
+        // Only a new explicit confirmation may rebind a failed item after unlocking.
+        for (const pick of picks) {
+          if (this.answerIssues.some(issue => issue.retry && issue.identity === pick.identity) &&
+            pick.connection === this.store.hostConnectionGeneration(pick.hostId) && this.store.isCurrentOverviewResolution(pick)) {
+            const connected = this.store.overviewBatchGuard(pick.hostId);
+            pick.connected = (): boolean => this.store.selectedHostId === filter && connected();
+          }
+        }
+        void answerChoices(this.store, picks, allow, this.language, retained, false, 'overview',
+          (summary: string, issues: OverviewAnswerIssue[]): void => {
+            if (!retained()) return;
+            this.answerSummary = summary;
+            this.answerIssues = this.answerIssues.filter(issue => !picks.some(pick => pick.identity === issue.identity)).concat(issues);
+            this.checked = rows.filter(row => this.issueFor(row)?.retry).map(row => row.id);
+            this.answers = page.filter(row => !rows.some(sent => sent.id === row.id) || this.issueFor(row) !== undefined);
+          }).finally(release);
       } },
     }, live, release);
   }
 
   @Builder
-  private SelectionMark(selected: () => boolean) {
+  private SelectionMark(selected: () => boolean, palette: ThemePalette) {
     Stack() {
       if (selected()) {
-        YuyuIcon({ icon: 'check', iconSize: 17, tint: this.palette.onFill })
+        YuyuIcon({ icon: 'check', iconSize: 17, tint: palette.onFill })
           .accessibilityLevel('no-hide-descendants');
       }
-    }.width(22).height(22).borderRadius(7).border({ width: 1, color: this.palette.lineStrong })
-    .backgroundColor(selected() ? this.palette.inkFill : this.palette.card);
+    }.width(22).height(22).borderRadius(7).border({ width: 1, color: palette.lineStrong })
+    .backgroundColor(selected() ? palette.inkFill : palette.card);
   }
 
   @Builder
   private AnswerPage() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Text(togetherLabel(this.language)).fontSize(this.font(17)).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
-        this.Chip(() => this.w().close, () => { if (!this.busy) this.close(); });
+        Text(togetherLabel(this.language)).fontSize(this.font(17)).fontWeight(600).fontColor(this.approvalPalette().ink).layoutWeight(1);
+        this.Chip(() => this.w().close, () => { if (!this.busy) this.close(); }, false, this.approvalPalette());
       }.width('100%').padding({ left: LIST_EDGE, right: LIST_EDGE, top: 6 });
+      if (this.answerSummary) {
+        Text(this.answerSummary).fontSize(this.font(14)).fontColor(this.approvalPalette().ink).padding(10);
+      }
       List({ space: 9 }) {
         ForEach(this.answers, (row: OverviewAnswerRow) => {
           ListItem() {
             Row({ space: 9 }) {
-              this.SelectionMark(() => this.checked.includes(row.id));
+              this.SelectionMark(() => this.checked.includes(row.id), this.approvalPalette());
               Column({ space: 8 }) {
-                Text(row.session).fontSize(this.font(16)).fontColor(this.palette.ink).fontWeight(600).wordBreak(WordBreak.BREAK_WORD);
-                Text(row.action).fontSize(this.font(14)).fontColor(this.palette.ink2).wordBreak(WordBreak.BREAK_WORD);
+                Text(row.session).fontSize(this.font(16)).fontColor(this.approvalPalette().ink).fontWeight(600).wordBreak(WordBreak.BREAK_WORD);
+                Text(row.action).fontSize(this.font(14)).fontColor(this.approvalPalette().ink2).wordBreak(WordBreak.BREAK_WORD);
+                if (this.issueFor(row)) {
+                  Text(this.issueFor(row)?.message ?? '').fontSize(this.font(14)).fontColor(this.approvalPalette().dangerStrong);
+                }
               }.alignItems(HorizontalAlign.Start).layoutWeight(1);
             }.width('100%').padding(14).borderRadius(16)
-            .backgroundColor(this.checked.includes(row.id) ? this.palette.selected : this.palette.card)
-            .border({ color: this.palette.lineSubtle, width: 0.5 })
+            .backgroundColor(this.checked.includes(row.id) ? this.approvalPalette().selected : this.approvalPalette().card)
+            .border({ color: this.approvalPalette().lineSubtle, width: 0.5 })
             .constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
-            .accessibilityText(row.session + ', ' + row.action).accessibilitySelected(this.checked.includes(row.id))
+            .accessibilityText([row.session, row.action, this.issueFor(row)?.message ?? ''].filter(value => !!value).join(', ')).accessibilitySelected(this.checked.includes(row.id))
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .onClick(() => { if (!this.busy) this.checked = toggle(this.checked, row.id); });
+            .enabled(this.issueFor(row)?.retry !== false)
+            .onClick(() => { if (!this.busy && this.issueFor(row)?.retry !== false) this.checked = toggle(this.checked, row.id); });
           }
         }, (row: OverviewAnswerRow): string => row.id);
       }.width('100%').layoutWeight(1).padding({ left: LIST_EDGE, right: LIST_EDGE });
       Row({ space: 9 }) {
-        this.Chip(() => overviewStrings(this.language).detailDeny, () => this.confirmAnswers(false));
-        this.Chip(() => overviewStrings(this.language).detailAllowOnce, () => this.confirmAnswers(true), true);
+        this.Chip(() => overviewStrings(this.language).detailDeny, () => this.confirmAnswers(false), false, this.approvalPalette());
+        this.Chip(() => overviewStrings(this.language).detailAllowOnce, () => this.confirmAnswers(true), true, this.approvalPalette());
         if (this.busy) {
-          TurnDots({ color: this.palette.ink, dotGridSize: 24, reduceMotion: this.reduceMotion });
+          TurnDots({ color: this.approvalPalette().ink, dotGridSize: 24, reduceMotion: this.reduceMotion });
         }
-      }.width('100%').padding(12).backgroundColor(this.palette.card).margin({ bottom: this.bottomInset })
+      }.width('100%').padding(12).backgroundColor(this.approvalPalette().card).margin({ bottom: this.bottomInset })
       .enabled(!this.busy && this.checked.length > 0).opacity(this.checked.length ? 1 : 0.5);
-    }.height('100%').layoutWeight(1).constraintSize({ maxWidth: 720 });
+    }.height('100%').layoutWeight(1).backgroundColor(this.approvalPalette().desk).constraintSize({ maxWidth: 720 });
   }
 
   @Builder
-  private Chip(label: () => string, tap: () => void, selected: boolean = false) {
-    Text(label()).fontSize(this.font(14)).fontColor(selected ? this.palette.onFill : this.palette.ink)
+  private Chip(label: () => string, tap: () => void, selected: boolean = false, palette: ThemePalette = this.palette) {
+    Text(label()).fontSize(this.font(14)).fontColor(selected ? palette.onFill : palette.ink)
       .fontWeight(selected ? 600 : 500).padding({ top: 8, bottom: 8, left: 13, right: 13 })
-      .backgroundColor(selected ? this.palette.inkFill : this.palette.subtle).borderRadius(18)
+      .backgroundColor(selected ? palette.inkFill : palette.subtle).borderRadius(18)
       .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
       .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(tap);
   }
@@ -563,7 +605,7 @@ export struct YuyuOverviewView {
     Column({ space: 8 }) {
       Row({ space: 9 }) {
         if (this.editing && this.canSelect(item)) {
-          this.SelectionMark(() => this.selected.includes(item.id));
+          this.SelectionMark(() => this.selected.includes(item.id), this.palette);
         }
         Text(item.title).fontSize(this.font(16)).fontColor(this.palette.ink).fontWeight(600)
           .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
@@ -734,7 +776,9 @@ export struct YuyuOverviewView {
   build() {
     Row() {
       if (this.detailId === ANSWER_PAGE) {
-        this.AnswerPage();
+        if (this.visible()) {
+          this.AnswerPage();
+        }
       } else {
         if (this.isWide || !this.detail()) {
           this.WorkList();
@@ -751,6 +795,6 @@ export struct YuyuOverviewView {
       }
     }.width('100%').height('100%')
     .justifyContent(this.isWide || this.detail() ? FlexAlign.Start : FlexAlign.Center)
-    .padding({ top: this.topInset }).backgroundColor(this.palette.desk);
+    .padding({ top: this.topInset }).backgroundColor(this.detailId === ANSWER_PAGE ? this.approvalPalette().desk : this.palette.desk);
   }
 }
