@@ -22,6 +22,45 @@ class UsageBalanceAccountsTest {
     )
 
     @Test
+    fun differentKeysMayShareAWalletRegardlessOfAmount() {
+        val a = source("a", 1.0, 30.0)
+        for (amount in listOf(30.0, 23.0)) {
+            val b = source("b", 2.0, amount, suffix = "8765")
+            val result = usageBalances(listOf(a, b))
+            assertEquals(2, result.rows.size)
+            assertEquals(emptyList<CurrencySum>(), result.page.totals)
+            assertEquals(0, result.contributingAccounts)
+            assertEquals(listOf(CurrencySum("USD", 10.0)),
+                usageBalances(listOf(a, b, source("c", 1.0, preset = "other"))).page.totals)
+        }
+    }
+
+    @Test
+    fun presetAndCustomKeysCanShareAnEndpointOnAnOlderCopy() {
+        val old = source("a", 1.0, 30.0, url = "https://one.example/v1").let {
+            it.copy(provider = it.provider.copy(endpoints = it.provider.endpoints.copy(responses = "https://API.example.org/")))
+        }
+        val latest = source("b", 2.0, 31.0, url = "https://one.example/v1")
+        val custom = source("c", 2.0, 32.0, preset = null, suffix = "9876", url = "https://api.example.org/v1")
+        val result = usageBalances(listOf(old, latest, custom))
+        assertEquals(2, result.rows.size)
+        assertEquals(emptyList<CurrencySum>(), result.page.totals)
+        assertEquals(true, result.hasSeparateBalances)
+    }
+
+    @Test
+    fun knownWalletsUseTheAccountIdAcrossKeys() {
+        fun wallet(host: String, id: String, amount: Int) = source(host, 1.0, suffix = host).let {
+            val balance = ModelJson.decodeFromString(HostProviderBalance.serializer(),
+                """{"accountId":"$id","total":$amount,"fetchedAt":$amount}""")
+            it.copy(provider = it.provider.copy(balance = balance))
+        }
+        val result = usageBalances(listOf(wallet("a", "same", 30), wallet("b", "same", 31), wallet("c", "other", 7)))
+        assertEquals(2, result.rows.size)
+        assertEquals(listOf(CurrencySum("USD", 38.0)), result.page.totals)
+    }
+
+    @Test
     fun newestSuccessSuppliesTheCardAndOnlineCopyHandlesActions() {
         val old = source("a", 1.0)
         val latest = source("b", 2.0, amount = 24.0, online = false)
@@ -67,7 +106,7 @@ class UsageBalanceAccountsTest {
         )
         val result = usageBalances(sources)
         assertEquals(sources.map { it.hostName }, result.rows.values.map { it.computer })
-        assertEquals(listOf(CurrencySum("CNY", 10.0), CurrencySum("USD", 60.0)), result.page.title.sums)
+        assertEquals(listOf(CurrencySum("CNY", 10.0), CurrencySum("USD", 10.0)), result.page.title.sums)
     }
 
     @Test
