@@ -251,11 +251,17 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
           versions: nextVersions,
         }
       }
-      inFlight.delete(sessionId)
+      // Progress can precede the first snapshot. Replace a cancelled read even
+      // when this suggestion was never cached and the tool count did not change.
+      const cancelled = inFlight.delete(sessionId)
+      const versions = cancelled
+        ? { ...s.versions, [sessionId]: (s.versions[sessionId] ?? 0) + 1 }
+        : s.versions
       if (!bucket || !bucket.suggestions.some((item) => item.id === suggestion.id)) {
-        return s
+        return cancelled ? { versions } : s
       }
       return {
+        versions,
         bySession: {
           ...s.bySession,
           [sessionId]: {

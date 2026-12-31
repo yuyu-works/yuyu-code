@@ -1128,6 +1128,45 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     expect(result.current.approvals).toEqual([])
   })
 
+  it('rereads the remaining tool when workflow progress cancels the first read', async () => {
+    const tool = makeTool({})
+    seedSwarm({ [WORKER_ID]: [tool] })
+    const summary = useSessionsStore.getState().byId[WORKER_ID]!
+    delete useThreadsStore.getState().replicas[WORKER_ID]
+    const store = useInboxRequestsStore.getState
+    store().invalidateSession(WORKER_ID)
+    const first = Promise.withResolvers<unknown>()
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ entries: [tool] })
+    const request = (method: string) =>
+      method === 'sessions.requests' ? read() : new Promise(() => {})
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+    const { result } = renderHook(() => useInboxRequests('en', [summary]))
+    await settle()
+    expect(read).toHaveBeenCalledOnce()
+    const started: WorkflowSuggestion = {
+      ...workflowRequest(),
+      answer: { kind: 'started', taskId: 'task', items: [] },
+    }
+    act(() => store().receiveSuggestion(started))
+    await settle()
+    first.resolve({ entries: [], suggestions: [workflowRequest()] })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(result.current).toMatchObject([{ entryId: tool.id }])
+    expect(store().bySession[WORKER_ID]).toMatchObject({ entries: [tool], suggestions: [] })
+    act(() => store().receiveSuggestion(started))
+    await settle()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   it('dismisses only the answered version after the count drops before its receipt', () => {
     const old = makeTool({})
     const next = makeTool({ id: 'next' })
