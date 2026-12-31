@@ -1585,11 +1585,7 @@ export class SettingsStore {
     return next
   }
 
-  private tell(
-    settings: SettingsFile,
-    changed: Set<SettingsSection>,
-    write?: McpEditWrite,
-  ): void {
+  private tell(settings: SettingsFile, changed: Set<SettingsSection>, write?: McpEditWrite): void {
     const uninstalled = write?.uninstalled
     if (changed.has('marketplace') && this.marketKeys) {
       const inputs = this.marketKeys.prune(uninstalled)

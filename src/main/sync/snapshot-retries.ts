@@ -12,11 +12,10 @@ interface PendingRetry {
   items: (SyncRollbackItemRef & { reason?: string })[]
 }
 
-const keptReason = (why?: string) =>
-  why === 'existing_folder' || why === 'local_change' ? why : undefined
+const keptReason = (why?: string) => (why === 'local_change' ? why : undefined)
 
 function summary({ snapshotId, token, items }: PendingRetry) {
-  const reasons = ['existing_folder', 'local_change', 'unknown'] as const
+  const reasons = ['local_change', 'unknown'] as const
   const kept = reasons.flatMap((reason) => {
     const names = items.flatMap((item) => {
       if (item.domain !== 'commands-roles' || item.operation !== 'delete') return []

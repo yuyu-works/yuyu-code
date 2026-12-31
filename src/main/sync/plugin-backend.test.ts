@@ -348,7 +348,9 @@ it.each([false, true])(
       await a.write('old', 'cloud')
       expect((await writer.sync()).pushed).toBe(1)
       await delay(1)
-      await reader.importRecoveryCode(wrong ? encodeRecoveryCode(generateMasterKey()) : recoveryCode)
+      await reader.importRecoveryCode(
+        wrong ? encodeRecoveryCode(generateMasterKey()) : recoveryCode,
+      )
       await b.write('mine', 'local')
 
       expect(await reader.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
@@ -363,7 +365,10 @@ it.each([false, true])(
       await delay(0)
       if (wrong) {
         expect(await reader.sync()).toMatchObject({ status: 'locked', needsUser: true })
-        expect(await reader.getStatus()).toMatchObject({ state: 'locked', errorCode: 'key_mismatch' })
+        expect(await reader.getStatus()).toMatchObject({
+          state: 'locked',
+          errorCode: 'key_mismatch',
+        })
         expect(await puts()).toHaveLength(1)
         await reader.importRecoveryCode(recoveryCode)
       }
