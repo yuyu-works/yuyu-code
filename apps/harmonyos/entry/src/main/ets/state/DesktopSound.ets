@@ -1,0 +1,274 @@
+import { audio } from '@kit.AudioKit';
+import { call, observer } from '@kit.TelephonyKit';
+import { RemoteDesktopAudioBuffer } from '@yuyu/kit';
+import type { DesktopAudioError, RemoteDesktopAudioPacket } from '@yuyu/kit';
+import { createOpusDecoder, OpusDecoder, supportsOpus } from 'libyuyu_rd_native.so';
+import type { DesktopAudioEvents, DesktopAudioOutput, DesktopAudioPlayer } from './DesktopListening';
+import { desktopSoundKey, loadStoredStringPref, writeAppearancePref, deleteAppearancePref } from './AppearancePrefs';
+import { currentHostStorageScope, LiveHost } from './LiveHost';
+
+function media(): audio.AudioRendererInfo {
+  return { usage: audio.StreamUsage.STREAM_USAGE_MOVIE, rendererFlags: 0 };
+}
+
+function headphones(devices: audio.AudioDeviceDescriptors): boolean {
+  return devices.some((device: audio.AudioDeviceDescriptor): boolean => {
+    const type = device.deviceType;
+    return type === audio.DeviceType.WIRED_HEADSET || type === audio.DeviceType.WIRED_HEADPHONES ||
+      type === audio.DeviceType.USB_HEADSET || type === audio.DeviceType.BLUETOOTH_A2DP ||
+      type === audio.DeviceType.BLUETOOTH_SCO || type === audio.DeviceType.NEARLINK;
+  });
+}
+
+function usingHeadphones(): boolean {
+  const routing = audio.getAudioManager().getRoutingManager();
+  return headphones(routing.getPreferredOutputDeviceForRendererInfoSync(media()));
+}
+
+export class DesktopSound implements DesktopAudioOutput {
+  private readonly scope: string = currentHostStorageScope();
+  private readonly show: (code: DesktopAudioError) => void;
+  private host = '';
+  private pairing = '';
+
+  constructor(show: (code: DesktopAudioError) => void) {
+    this.show = show;
+  }
+
+  supported(): boolean {
+    return canIUse('SystemCapability.Multimedia.Media.AudioCodec') &&
+      canIUse('SystemCapability.Multimedia.Audio.Renderer') && supportsOpus();
+  }
+
+  load(hostId: string): boolean {
+    this.host = hostId;
+    this.pairing = LiveHost.pairingKey(hostId);
+    const key = desktopSoundKey(this.scope, hostId);
+    const saved = loadStoredStringPref(key);
+    if (saved !== 'headphones:' + this.pairing) return saved === 'on:' + this.pairing;
+    // The device may have disconnected while the page was in the background.
+    if (usingHeadphones()) return true;
+    deleteAppearancePref(key);
+    return false;
+  }
+
+  save(hostId: string, on: boolean): void {
+    if (this.pairing !== LiveHost.pairingKey(hostId)) return;
+    const key = desktopSoundKey(this.scope, hostId);
+    if (!on) { deleteAppearancePref(key); return; }
+    try {
+      writeAppearancePref(key, (usingHeadphones() ? 'headphones:' : 'on:') + this.pairing);
+    } catch {
+      // Avoid restoring to a speaker if the original route is unknown.
+      writeAppearancePref(key, 'headphones:' + this.pairing);
+    }
+  }
+
+  notice(code: DesktopAudioError): void { this.show(code); }
+
+  create(events: DesktopAudioEvents): DesktopAudioPlayer {
+    return new DesktopPlayer(events, (): void => {
+      if (this.pairing === LiveHost.pairingKey(this.host)) {
+        writeAppearancePref(desktopSoundKey(this.scope, this.host), 'headphones:' + this.pairing);
+      }
+    });
+  }
+}
+
+// The mix policy belongs to the app. Order activation and release across
+// viewers so that an old asynchronous close cannot deactivate the new player.
+let transition: Promise<void> = Promise.resolve();
+let mixOwner: DesktopPlayer | undefined;
+
+class DesktopPlayer implements DesktopAudioPlayer {
+  private readonly events: DesktopAudioEvents;
+  private readonly privateRoute: () => void;
+  private readonly pcm: RemoteDesktopAudioBuffer = new RemoteDesktopAudioBuffer();
+  private readonly manager: audio.AudioManager = audio.getAudioManager();
+  private readonly routing: audio.AudioRoutingManager = this.manager.getRoutingManager();
+  private readonly focus: audio.AudioSessionManager = this.manager.getSessionManager();
+  private readonly streams: audio.AudioStreamManager = this.manager.getStreamManager();
+  private renderer?: audio.AudioRenderer;
+  private decoder?: OpusDecoder;
+  private epoch: number = 0;
+  private playing: boolean = false;
+  private closed: boolean = false;
+  private calling: boolean = false;
+  private interrupted: boolean = false;
+  private stopped: boolean = false;
+  private external: boolean = false;
+  private watchesCalls: boolean = false;
+
+  constructor(events: DesktopAudioEvents, privateRoute: () => void) {
+    this.events = events;
+    this.privateRoute = privateRoute;
+    try {
+      this.routing.on('deviceChange', audio.DeviceFlag.OUTPUT_DEVICES_FLAG, this.devices);
+      this.external = usingHeadphones();
+      if (this.external) this.privateRoute();
+      if (canIUse('SystemCapability.Telephony.StateRegistry')) {
+        observer.on('callStateChangeEx', this.callChanged);
+        this.watchesCalls = true;
+      }
+    } catch {
+      this.close();
+      throw new Error('Audio route unavailable');
+    }
+  }
+
+  private devices = (change: audio.DeviceChangeAction): void => {
+    if (!this.closed && change.type === audio.DeviceChangeType.DISCONNECT && headphones(change.deviceDescriptors)) {
+      this.events.unplug();
+    }
+  };
+
+  private route = (change: audio.AudioStreamDeviceChangeInfo): void => {
+    if (this.closed) return;
+    if (change.changeReason === audio.AudioStreamDeviceChangeReason.REASON_OLD_DEVICE_UNAVAILABLE) {
+      this.events.unplug();
+    } else if (headphones(change.devices)) {
+      this.external = true;
+      this.privateRoute();
+    }
+  };
+
+  private callChanged = (state: call.TelCallState): void => {
+    if (this.closed) return;
+    this.calling = state > call.TelCallState.TEL_CALL_STATE_IDLE;
+    this.focusChanged();
+  };
+
+  private interrupt = (event: audio.InterruptEvent): void => {
+    if (this.closed) return;
+    switch (event.hintType) {
+      case audio.InterruptHint.INTERRUPT_HINT_STOP:
+        this.stopped = true;
+        break;
+      case audio.InterruptHint.INTERRUPT_HINT_PAUSE:
+      case audio.InterruptHint.INTERRUPT_HINT_MUTE:
+        this.interrupted = true;
+        break;
+      case audio.InterruptHint.INTERRUPT_HINT_RESUME:
+      case audio.InterruptHint.INTERRUPT_HINT_UNMUTE:
+        this.stopped = false;
+        this.interrupted = false;
+        break;
+      default:
+        return;
+    }
+    this.focusChanged();
+  };
+
+  // STOP, unlike PAUSE, does not promise a RESUME notification.
+  private streamsChanged = (): void => {
+    if (this.closed || !this.stopped || this.calling) return;
+    try {
+      if ([audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION, audio.StreamUsage.STREAM_USAGE_VIDEO_COMMUNICATION,
+        audio.StreamUsage.STREAM_USAGE_RINGTONE, audio.StreamUsage.STREAM_USAGE_ALARM,
+        audio.StreamUsage.STREAM_USAGE_MUSIC, audio.StreamUsage.STREAM_USAGE_MOVIE,
+        audio.StreamUsage.STREAM_USAGE_GAME, audio.StreamUsage.STREAM_USAGE_VOICE_ASSISTANT]
+        .some((usage: audio.StreamUsage): boolean => this.streams.isStreamActive(usage))) return;
+      this.stopped = false;
+      this.focusChanged();
+    } catch { /* Wait for a focus notification. */ }
+  };
+
+  private focusChanged(): void {
+    this.events.interrupt(this.calling || this.interrupted || this.stopped);
+  }
+
+  start(): void {
+    if (this.closed) return;
+    if (this.external && !usingHeadphones()) { this.events.unplug(); return; }
+    if (this.watchesCalls && canIUse('SystemCapability.Telephony.CallManager') && call.hasCallSync()) {
+      this.calling = true;
+      this.focusChanged();
+      return;
+    }
+    const id = ++this.epoch;
+    this.decoder = createOpusDecoder((seq: number, flags: number, arrival: number, pcm: Int16Array): void => {
+      if (id !== this.epoch) return;
+      if (pcm.length !== 1920) { this.events.failed(); return; }
+      this.pcm.push(seq, flags, pcm, arrival);
+    });
+    transition = transition.then((): Promise<void> => this.play(id)).catch((): void => {
+      if (id === this.epoch) this.events.failed();
+    });
+  }
+
+  private async play(id: number): Promise<void> {
+    if (id !== this.epoch) return;
+    if (!this.renderer) {
+      this.renderer = await audio.createAudioRenderer({
+        streamInfo: {
+          samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_48000, channels: audio.AudioChannel.CHANNEL_2,
+          sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE, encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW,
+        },
+        rendererInfo: media(), privacyType: audio.AudioPrivacyType.PRIVACY_TYPE_PRIVATE,
+      });
+      if (this.closed) return;
+      this.renderer.on('outputDeviceChangeWithInfo', this.route);
+      this.renderer.on('audioInterrupt', this.interrupt);
+      this.streams.on('audioRendererChange', this.streamsChanged);
+      this.renderer.on('writeData', (buffer: ArrayBuffer): void => {
+        const out = new Int16Array(buffer);
+        if (this.playing) this.pcm.pull(out);
+        else out.fill(0);
+      });
+    }
+    if (id !== this.epoch) return;
+    await this.focus.activateAudioSession({ concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS });
+    mixOwner = this;
+    if (id !== this.epoch) return;
+    if (this.external && !usingHeadphones()) { this.events.unplug(); return; }
+    await this.renderer.start();
+    if (id === this.epoch) this.playing = true;
+  }
+
+  packet(packet: RemoteDesktopAudioPacket, receivedMs: number): void {
+    if (this.decoder && !this.decoder.submit(packet.seq, packet.flags, receivedMs, packet.payload)) this.events.failed();
+  }
+
+  private silence(): void {
+    this.epoch++;
+    this.playing = false;
+    this.pcm.reset();
+    this.decoder?.close();
+    this.decoder = undefined;
+  }
+
+  pause(): Promise<void> {
+    this.silence();
+    transition = transition.then(async (): Promise<void> => {
+      const renderer = this.renderer;
+      if (!renderer) return;
+      if (renderer.state === audio.AudioState.STATE_RUNNING) await renderer.pause();
+      if (renderer.state === audio.AudioState.STATE_PAUSED || renderer.state === audio.AudioState.STATE_STOPPED) {
+        await renderer.flush();
+      }
+    }).catch((): void => { if (!this.closed) this.events.failed(); });
+    return transition;
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.silence();
+    try { this.routing.off('deviceChange', this.devices); } catch { /* Already removed. */ }
+    try { this.streams.off('audioRendererChange', this.streamsChanged); } catch { /* Already removed. */ }
+    if (this.watchesCalls) {
+      try { observer.off('callStateChangeEx', this.callChanged); } catch { /* Service already gone. */ }
+    }
+    transition = transition.then(async (): Promise<void> => {
+      const renderer = this.renderer;
+      this.renderer = undefined;
+      if (renderer) {
+        try { await renderer.release(); } catch { /* Already released. */ }
+      }
+      if (mixOwner === this) {
+        mixOwner = undefined;
+        await this.focus.deactivateAudioSession();
+      }
+    }).catch((): void => {});
+  }
+}
