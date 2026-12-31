@@ -249,12 +249,23 @@ interface Staged {
   timer: ReturnType<typeof setTimeout>
 }
 
+type Registration = Pick<MarketServer, 'id' | 'title' | 'version' | 'spec'>
+
+function registered(server: MarketServer | null, expected: Registration): boolean {
+  return (
+    server?.id === expected.id &&
+    server.version === expected.version &&
+    server.title === expected.title &&
+    isDeepStrictEqual(server.spec, expected.spec)
+  )
+}
+
 export class MarketBundlesService {
   private readonly staged = new Map<string, Staged>()
   /** Folders committed this run, by when, until the settings name their server. */
   private readonly fresh = new Map<string, number>()
   // A reviewed install uses a separate folder until settings point at the new program.
-  private readonly pending = new Map<string, { record: BundleRecord; spec: MarketServer['spec'] }>()
+  private readonly pending = new Map<string, { record: BundleRecord; expected: Registration | null }>()
   private records: BundleRecords | null = null
   private sweeping: Promise<void> = Promise.resolve()
   private readonly now: () => number
@@ -453,7 +464,13 @@ export class MarketBundlesService {
       ...(setup.runtime ? { runtime: setup.runtime } : {}),
     }
     if (staged.reviewed !== undefined) {
-      this.pending.set(final, { record, spec })
+      const expected = { id: serverId, title: meta.title, version: meta.version, spec }
+      // An unchanged command can run without the bundle folder. Identical settings do not
+      // acknowledge a new installation, so keep the original record in that case.
+      this.pending.set(final, {
+        record,
+        expected: registered(staged.reviewed, expected) ? null : expected,
+      })
     } else {
       const records = await this.load()
       records.servers[serverId] = record
@@ -519,9 +536,9 @@ export class MarketBundlesService {
         }
       }
       let changed = false
-      for (const [dir, { record, spec }] of this.pending) {
+      for (const [dir, { record, expected }] of this.pending) {
         const server = servers.find((item) => item.id === record.listingId)
-        if (server && (keep.has(dir) || isDeepStrictEqual(server.spec, spec))) {
+        if (server && expected && registered(server, expected)) {
           records.servers[server.id] = record
           this.pending.delete(dir)
           changed = true

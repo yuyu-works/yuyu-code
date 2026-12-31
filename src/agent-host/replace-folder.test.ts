@@ -187,15 +187,15 @@ describe('what replaces its folders this way', () => {
         servers: () => servers,
       } as unknown as ConstructorParameters<typeof MarketBundlesService>[0])
     const service = make()
-    const prepare = async (body: string, name = 'echo', review = false) => {
+    const prepare = async (body: string, name = 'echo', review = false, fixedVersion?: string) => {
       const zip = new JSZip()
       const server = {
         type: 'node',
         entry_point: 'index.js',
-        mcp_config: { command: 'node', args: ['${__dirname}/index.js'] },
+        mcp_config: { command: 'node', args: fixedVersion ? ['-e', '0'] : ['${__dirname}/index.js'] },
       }
       const author = { name: 'Bea' }
-      const about = { name, version: '1.0.0', description: 'Echo.', author }
+      const about = { name, version: fixedVersion ?? '1.0.0', description: 'Echo.', author }
       zip.file('manifest.json', JSON.stringify({ manifest_version: '0.3', ...about, server }))
       zip.file('index.js', body)
       const file = path.join(root, 'echo.mcpb')
@@ -375,6 +375,62 @@ describe('what replaces its folders this way', () => {
     }
     await service.sweep()
     await service.flush()
+  })
+
+  it('waits for registration when a reviewed bundle runs a fixed command', async () => {
+    const { servers, service, prepare } = localBundle()
+    const fixed = (body: string, version: string, review = true) =>
+      prepare(body, 'echo', review, version)
+    const one = await fixed('original', '1.0.0', false)
+    const { id, title, spec, version } = await service.commit(one.token!, {})
+    const original: MarketServer = {
+      id,
+      name: 'echo',
+      title,
+      spec,
+      version,
+      source: 'manual',
+      agents: 'all',
+      on: true,
+    }
+    servers.push(original)
+    const read = async () => {
+      await service.sweep()
+      await service.flush()
+      return (await bundlesFile(root, () => {}).load()).servers[id]!
+    }
+    const before = await read()
+    const entry = path.join(before.dir, 'index.js')
+    const unchanged = async () => {
+      expect(await read()).toEqual(before)
+      expect(servers).toEqual([original])
+      expect(await readFile(entry, 'utf8')).toBe('original')
+    }
+    const cancelled = await fixed('cancelled', '2.0.0')
+    await service.cancel(cancelled.token!)
+    await unchanged()
+    for (const body of ['same version', 'closed', 'refused']) {
+      const plan = await fixed(body, body === 'same version' ? '1.0.0' : '2.0.0')
+      const committed = await service.commit(plan.token!, {})
+      expect(committed.spec).toEqual(spec)
+      if (body === 'closed') await service.cancel(plan.token!)
+      await unchanged()
+    }
+    const plan = await fixed('accepted', '2.0.0')
+    const made = await service.commit(plan.token!, {})
+    await unchanged()
+    servers[0] = { ...original, version: made.version, title: 'Different' }
+    expect(await read()).toEqual(before)
+    const settings = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: [original] } })
+    const put = [
+      { ...original, title: made.title, spec: made.spec, version: made.version, source: 'registry' },
+    ]
+    const patch = validateSettingsPatch({ marketplace: { mcpEdit: { put } } })
+    servers[0] = mergeSettings(settings, patch).marketplace.mcp[0]!
+    const after = await read()
+    expect(after.version).toBe('2.0.0')
+    expect(await readFile(path.join(after.dir, 'index.js'), 'utf8')).toBe('accepted')
+    await expect(readFile(entry)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('keeps the original bundle and record until a reviewed replacement is registered', async () => {
