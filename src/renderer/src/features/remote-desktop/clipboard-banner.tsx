@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useMemo, type KeyboardEvent, type Ref, type RefObject } from 'react'
 import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { storageBytes } from '@renderer/lib/format'
@@ -14,12 +14,55 @@ import './remote-desktop-viewer.css'
 
 const LONG_SHOWN_MS = 8_000
 
+export function useFileConfirmation(input: RefObject<HTMLTextAreaElement | null>) {
+  return useMemo(() => {
+    let bar: HTMLDivElement | null = null
+    const held = new Set<string>()
+    const focus = () => input.current?.focus({ preventScroll: true })
+    return {
+      bind(next: HTMLDivElement | null) {
+        if (!next && bar?.contains(document.activeElement)) focus()
+        bar = next
+      },
+      contains: (node: Node | null) => !!bar?.contains(node),
+      local(event: KeyboardEvent<HTMLDivElement>) {
+        const { key, code, repeat, target } = event
+        if (event.type === 'keyup') return held.delete(code)
+        if (!repeat) held.delete(code)
+        const onBar = bar?.contains(target as Node)
+        const activate = onBar && (key === 'Enter' || key === ' ')
+        if (!held.has(code) && !(bar && (key === 'Tab' || key === 'Escape' || activate)))
+          return false
+        event.preventDefault()
+        event.stopPropagation()
+        if (repeat || !bar) return true
+        held.add(code)
+        const [accept, cancel] = bar.querySelectorAll('button')
+        if (key === 'Tab') {
+          const toCancel = onBar ? target === accept : event.shiftKey
+          const next = toCancel ? cancel : accept
+          next?.focus()
+        } else {
+          const action = key === 'Escape' ? cancel : (target as HTMLButtonElement)
+          focus()
+          action?.click()
+        }
+        return true
+      },
+    }
+  }, [input])
+}
+
 /** Only the canvas controlling this computer can act on its clipboard. */
 export function ClipboardBanner({
   canvas,
   hostId,
   host,
+  confirmationRef,
+  capturing,
 }: {
+  capturing?: boolean
+  confirmationRef?: Ref<HTMLDivElement>
   canvas: RefObject<HTMLCanvasElement | null>
   hostId: string | null
   host: string
@@ -55,6 +98,8 @@ export function ClipboardBanner({
   // Keep the stage focused. Blurring it cancels the paste before the button click.
   return (
     <div
+      ref={'accept' in notice ? confirmationRef : undefined}
+      data-captures-keys={('accept' in notice && capturing) || undefined}
       className="k-rd-banner"
       role="status"
       onMouseDown={(event) => event.preventDefault()}
@@ -66,7 +111,9 @@ export function ClipboardBanner({
         <Icon icon={InformationCircleIcon} size={15} />
         <span>
           {notice.kind === 'fileRetry' || (notice.kind === 'fileFailed' && notice.failure)
-            ? t(`yuyu:transfers.failure.${notice.failure!}`)
+            ? t('viewer.clipboard.fileFailure', {
+                reason: t(`yuyu:transfers.failure.${notice.failure!}`),
+              })
             : notice.kind === 'progress'
               ? t('viewer.clipboard.progress', { percent: notice.percent })
               : 'count' in notice

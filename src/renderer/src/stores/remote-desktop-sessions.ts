@@ -243,6 +243,7 @@ function commitSnapshot(
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
+  if ('locked' in patch) patch.lockAfterSeq = patch.locked ? entry.afterSeq : undefined
   entry.snapshot = { ...entry.snapshot, ...patch }
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
   else if (options?.confirmingSelection) recoverDisplay(entry, false)

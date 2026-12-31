@@ -4341,7 +4341,7 @@
       },
       "clipboard": {
         "name": "Share the clipboard",
-        "description": "Text copied here or on the device that controls this computer can be pasted on the other. Text a password manager marks as private stays where it is.",
+        "description": "Paste text in either direction, and images on supported devices. You can also paste and drag files between computers. Text a password manager marks as private stays where it is.",
         "keywords": "remote desktop clipboard copy paste text sync"
       },
       "modifiers": {

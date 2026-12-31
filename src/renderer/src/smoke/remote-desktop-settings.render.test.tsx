@@ -108,6 +108,7 @@ it.each(['popover', 'settings'])(
       openSettings('remote')
       render(<Rows />)
       await settle()
+      expect(screen.getByText(/paste and drag files between computers/)).toBeTruthy()
     }
     expect(screen.queryByRole('switch', { name: 'Privacy screen' })).toBeNull()
     expect(request).not.toHaveBeenCalledWith('remoteDesktop.privacyInfo', {})
