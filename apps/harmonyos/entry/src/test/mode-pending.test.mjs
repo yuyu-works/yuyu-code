@@ -2081,7 +2081,7 @@ test('#2391: BotSettingsPage leaves all four chat-level buttons unselected and s
     store: {
       isHostConnected: () => true, botById: () => bot, agentNameForHost: () => 'Claude Code',
       hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1, textSizeIndex: 2,
-      agentOptionsByHost: {},
+      agentOptionsByHost: {}, hasCurrentBotDefaults: () => false,
       ...queuedSettings(),
       updateBot: async (...args) => sent.push(args),
     },
@@ -3149,7 +3149,7 @@ function followSettings(startMode) {
     store: {
       ...queuedSettings(), isHostConnected: () => true, botById: () => bot,
       hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1, textSizeIndex: 2,
-      agentNameForHost: () => 'Claude Code', agentOptionsByHost: { h1: [option] },
+      agentNameForHost: () => 'Claude Code', agentOptionsByHost: { h1: [option] }, hasCurrentBotDefaults: () => true,
       updateBot: async (_host, _id, changes, canSend) => {
         if (!canSend()) return;
         sent.push(changes);
@@ -3167,6 +3167,78 @@ function followSettings(startMode) {
   const follow = () => controls(page).find(item => item.label.includes('Follow agent default'));
   return { lock, page, option, sent, dialogs, bot, follow, picker: () => picker };
 }
+
+test('Follow waits for both lists on this connection and verifies the latest agent event', async () => {
+  const { page, option, bot, follow, picker, dialogs, sent, lock } = followSettings('default');
+  const { store, answers } = openApp();
+  const client = store.clients.get('h1');
+  const connection = store.connections.get('h1');
+  connection.connectionGeneration = 1;
+  bot.avatar = { kind: 'preset', preset: 'fox', palette: 'fox' };
+  bot.chats = [];
+  answers['bots.list'] = { botList: { bots: [bot], requests: [], channels: [] } };
+  const read = client.call.bind(client);
+  let options = async () => ({ agentStartOptions: [option] });
+  client.call = request => request.method === client.wire.listAgentOptions().method ? options() : read(request);
+  const { updateBot, agentNameForHost, textSizeIndex } = page.store;
+  Object.assign(store, queuedSettings(), { updateBot, agentNameForHost, textSizeIndex });
+  page.store = store;
+  await store.refreshBots('h1');
+  const press = follow().press;
+  connection.connectionGeneration++;
+  const pending = Promise.withResolvers();
+  options = () => pending.promise;
+  const listing = store.refreshBots('h1');
+  await setImmediate();
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  assert.equal(follow(), undefined);
+  press();
+  pending.reject(new Error('offline'));
+  await listing;
+  assert.equal(follow(), undefined);
+  press();
+  await setImmediate();
+  assert.deepEqual(sent, []);
+  picker().onSelect('write');
+  await setImmediate();
+  assert.deepEqual(sent.pop(), { chatLevel: 'write' });
+  options = async () => ({ agentStartOptions: [] });
+  await store.refreshAgentOptions('h1');
+  assert.equal(follow(), undefined);
+  options = async () => ({ agentStartOptions: [option] });
+  await store.refreshAgentOptions('h1');
+  assert.ok(follow());
+  options = async () => ({});
+  await store.refreshAgentOptions('h1');
+  assert.equal(follow(), undefined);
+  connection.connectionGeneration++;
+  options = async () => ({ agentStartOptions: [option] });
+  await store.refreshAgentOptions('h1');
+  assert.equal(follow(), undefined);
+  await store.refreshBots('h1');
+  answers['bots.list'] = {};
+  await store.refreshBots('h1');
+  assert.equal(follow(), undefined);
+  answers['bots.list'] = { botList: { bots: [], requests: [], channels: [] } };
+  await store.refreshBots('h1');
+  assert.equal(page.chatDefault(), undefined);
+  answers['bots.list'].botList.bots = [bot];
+  const refresh = store.refreshBots('h1');
+  store.receiveUpdate('h1', { agentOptionChanged: { ...option, startMode: full } });
+  await refresh;
+  follow().press();
+  dialogs.pop().primaryButton.action();
+  follow().press();
+  dialogs.pop().secondaryButton.action();
+  await setImmediate();
+  assert.equal(lock.prompts, 1);
+  assert.deepEqual(sent, []);
+  lock.verified = true;
+  follow().press();
+  dialogs.pop().secondaryButton.action();
+  await setImmediate();
+  assert.deepEqual(sent, [{ chatLevel: null }]);
+});
 
 test('Bot settings clear just the pinned chat level and keep following after switching agents', async () => {
   const { lock, page, bot, option, follow, picker, sent, dialogs } = followSettings('default');

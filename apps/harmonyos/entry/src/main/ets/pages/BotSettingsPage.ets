@@ -1010,8 +1010,11 @@ export struct BotSettingsPage {
 
   private chatDefault(): BotChatDefault | undefined {
     const agentId = this.currentAgentId();
-    const options = this.agentOptionsFor(agentId);
-    return options === undefined ? undefined : botChatDefault(agentId, options.startMode, options.config);
+    if (!agentId || !this.store.hasCurrentBotDefaults(this.hostId)) return undefined;
+    const matches = (this.store.agentOptionsByHost[this.hostId] ?? [])
+      .filter((row: AgentStartOptions): boolean => row.agentId === agentId);
+    if (matches.length !== 1) return undefined;
+    return botChatDefault(agentId, matches[0].startMode, matches[0].config);
   }
 
   private confirmFullChatLevel(follow: boolean = false): void {
