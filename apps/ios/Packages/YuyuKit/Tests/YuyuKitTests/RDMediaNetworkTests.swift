@@ -40,7 +40,8 @@ import Testing
       defer { host.close() }
       try await host.ready()
       #expect(host.control?.meta?["maxBitrateBps"] == nil)
-      #expect(host.video?.meta?["maxBitrateBps"] == (limited ? JSONValue.int(4_000_000) : nil))
+      let expected: JSONValue? = limited ? .int(4_000_000) : .none
+      #expect(host.video?.meta?["maxBitrateBps"] == expected)
       #expect(host.channels == ["rd/control", "rd/video"])
     }
   }

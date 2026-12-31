@@ -13,14 +13,14 @@ private extension RDMediaInputCopies {
 struct RDMediaCopiesTests {
   @Test func sideWireVectors() throws {
     let vectors = try rdMediaVectors()
-    let sides = try #require(vectors["sides"]?.decode(as: [JSONValue].self))
+    let sides = try #require(vectors["sides"]).decode(as: [JSONValue].self)
     for side in sides {
-      let payload = try #require(side["payload"]?.decode(as: Data.self))
+      let payload = try #require(side["payload"]).decode(as: Data.self)
       let encoded = RDMediaSide.encode(payload)
       if side["bytes"] == .null {
         #expect(encoded == nil)
       } else {
-        let expected = try #require(side["bytes"]?.decode(as: Data.self))
+        let expected = try #require(side["bytes"]).decode(as: Data.self)
         #expect(encoded == expected)
         let slice = (Data([0]) + expected).dropFirst()
         #expect(RDMediaSide.decode(slice) == payload)
@@ -33,9 +33,10 @@ struct RDMediaCopiesTests {
   }
 
   @Test func inputVectorsIncludeEachReliableWriteAndRepeat() throws {
-    let inputs = try #require(rdMediaVectors()["inputs"])
-    let steps = try #require(inputs["steps"]?.decode(as: [JSONValue].self))
-    let expected = try #require(inputs["send"]?.decode(as: [JSONValue].self))
+    let vectors = try rdMediaVectors()
+    let inputs = try #require(vectors["inputs"])
+    let steps = try #require(inputs["steps"]).decode(as: [JSONValue].self)
+    let expected = try #require(inputs["send"]).decode(as: [JSONValue].self)
     var copies = RDMediaInputCopies()
     var sent: [JSONValue] = []
     func record(_ data: Data, at: Double) {
@@ -64,7 +65,8 @@ struct RDMediaCopiesTests {
   }
 
   @Test func cursorVectorsShareOneSequence() throws {
-    let steps = try #require(rdMediaVectors()["cursors"]?.decode(as: [JSONValue].self))
+    let vectors = try rdMediaVectors()
+    let steps = try #require(vectors["cursors"]).decode(as: [JSONValue].self)
     var gate = RDMediaCursorGate()
     for step in steps {
       if let id = step["image"]?.stringValue {
@@ -73,7 +75,7 @@ struct RDMediaCopiesTests {
         let accept = gate.reliable(state)
         #expect(accept == step["accept"]?.boolValue)
       } else {
-        let data = try #require(step["copy"]?.decode(as: Data.self))
+        let data = try #require(step["copy"]).decode(as: Data.self)
         let cursor = gate.copy(data)
         #expect((cursor != nil) == step["accept"]?.boolValue)
         if let cursor { #expect(try JSONValue(parsing: data) == cursor) }
@@ -87,6 +89,7 @@ struct RDMediaCopiesTests {
       "session.setMode", "session.takeOver", "session.selectDisplay", "video.pause",
     ]
     let relative = RemoteDesktopViewerToHostControl.input(.mouseMoveRel(dx: 1, dy: 2)).json
+    let expected: JSONValue = ["kind": "mouseMoveRel", "dx": 1, "dy": 2]
     for type in barriers {
       var copies = RDMediaInputCopies()
       let message: JSONValue = ["type": .string(type)]
@@ -99,7 +102,7 @@ struct RDMediaCopiesTests {
       let packet = try #require(copies.take(relative, now: 3).copy)
       let events = try JSONValue(parsing: packet).decode(as: [JSONValue].self)
       #expect(events.map { $0["after"] } == [1, 2])
-      #expect(events.map { $0["event"] } == [relative["event"], relative["event"]])
+      #expect(events.map { $0["event"] } == [expected, expected])
     }
   }
 

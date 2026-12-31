@@ -1492,9 +1492,9 @@ final class RemoteDesktopStream {
       let route = nodeChange.map { RemoteDesktopBinarySession.Route.switching(to: $0.target) } ?? lastRoute
       let session = RemoteDesktopBinarySession.open(
         via: remote, params: params, after: route,
-        networkCost: host.app?.desktopVideoNetwork ?? { (false, false) },
         approveNode: isNodeDeclined ? nil : approveNode,
-        isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false })
+        isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false },
+        networkCost: host.app?.desktopVideoNetwork ?? { (false, false) })
       binarySession = session
       session.setMediaVisible(canResume)
       clipboard.bind(session)
