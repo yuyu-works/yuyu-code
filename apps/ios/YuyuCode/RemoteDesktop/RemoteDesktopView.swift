@@ -16,7 +16,6 @@ struct RemoteDesktopView: View {
   @AppStorage(RemoteDesktopMouseKeysPreference.touchKey) private var showsTouchMouseKeys = false
   @AppStorage("remoteDesktop.latency") private var showsLatency = true
   @State private var stream: RemoteDesktopStream
-  @State private var viewport = RemoteDesktopViewport()
   /// Until the window tells, both sides stay clear of a camera cutout.
   @State private var cutoutOnRight = true
   @State private var panelOpen = false
@@ -63,8 +62,8 @@ struct RemoteDesktopView: View {
     .onAppear {
       OrientationLock.allowLandscape(orientationToken)
       UIApplication.shared.isIdleTimerDisabled = true
+      stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
       stream.start()
-      stream.setSceneActive(scenePhase != .background)
     }
     .onDisappear {
       stream.stop()
@@ -75,24 +74,23 @@ struct RemoteDesktopView: View {
       // Control Center over the app, or a call, takes the hands off the computer, not its picture.
       if next != .active { stream.stopScrollGlide() }
       if next == .inactive { stream.releaseInput() }
-      stream.setSceneActive(next != .background)
+      stream.setSceneActive(next != .background, foreground: next == .active)
     }
+    .onChange(of: host.app?.networkCost) { stream.refreshVideoLimit() }
     .onChange(of: host.app?.networkChanges) { _, _ in
       stream.networkChanged()
+    }
+    .onChange(of: host.app?.lock.canProcessShares) {
+      stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
     }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.nodePrompt != nil { disconnectAndClose() }
     }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
       stream.stopScrollGlide()
-      viewport.reset()
     }
-    .onChange(of: stream.canControl) { _, canControl in
-      if !canControl {
-        stream.stopScrollGlide()
-        typing = false
-      }
-    }
+    .onChange(of: stream.canControl) { if !stream.canControl { stream.stopScrollGlide() } }
+    .onChange(of: stream.canKeepKeyboard) { if !stream.canKeepKeyboard { typing = false } }
     .onChange(of: stream.controllerName) { _, name in
       if name != nil { explain() }
     }
@@ -103,13 +101,18 @@ struct RemoteDesktopView: View {
     }
   }
 
-  private var showsMouseKeys: Bool {
+  private var preferredMouseKeys: Bool {
     touchMode == .direct ? showsTouchMouseKeys : showsPointerMouseKeys
+  }
+
+  private var showsMouseKeys: Bool {
+    RemoteDesktopHardwarePointer.showsKeys(
+      preferredMouseKeys, connected: stream.mouseConnected, native: stream.nativePointer)
   }
 
   private var showsMouseKeysBinding: Binding<Bool> {
     Binding(
-      get: { showsMouseKeys },
+      get: { preferredMouseKeys },
       set: { shown in
         if touchMode == .direct {
           showsTouchMouseKeys = shown
@@ -133,7 +136,17 @@ struct RemoteDesktopView: View {
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
+    let video = RemoteDesktopViewport.Size(width: layout.video.width, height: layout.video.height)
+    let container = RemoteDesktopViewport.Size(width: layout.size.width, height: layout.size.height)
+    let ready = stream.hasCurrentPicture && stream.pictureSize != nil && container.width > 0 && container.height > 0
+    let position = stream.hasRenderedFrame ? stream.position : .init()
+    let viewport = position.viewport(video: video, container: container, covers: layout.covers)
+    let binding = Binding(get: { viewport }, set: { next in
+      if ready && stream.hasCurrentPicture { stream.position.record(next, video: video, container: container) }
+    })
     let sideways = layout.form == .sideways
+    let showsToolbar = !typing && !dictating
+    let safe = layout.safe
     return ZStack(alignment: .topLeading) {
       RemoteDesktopCanvasView(
         stream: stream,
@@ -153,23 +166,28 @@ struct RemoteDesktopView: View {
         countsClicks: stream.countsClicks,
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         showsMouseKeys: showsMouseKeys,
+        pointerEnabled: stream.pointerLive && !showsState && !panelOpen && !dictating,
+        pointerControls: .init(
+          layout: layout.covers, safe: .init(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
+          toolbar: showsToolbar ? layout.toolbar : nil, floating: layout.form == .roomy),
         keyboardTop: keyboardTop,
         covers: layout.covers,
-        viewport: $viewport
+        viewport: binding
       )
+      .onChange(of: ready ? layout : nil, initial: true) { if ready { binding.wrappedValue = viewport } }
 
-      if showsState { stateOverlay(layout) }
+      if showsState { wakeSurface(stateOverlay(layout)) }
 
       if showsMouseKeys, stream.canControl, !showsState, !panelOpen, !typing, !dictating {
         RemoteDesktopMouseKeys(layout: layout, stream: stream)
           .transition(.opacity)
       }
 
-      if panelOpen { panelCloser }
+      if panelOpen { wakeSurface(panelCloser) }
 
       if showsLatency, !showsRouteCard {
         RemoteDesktopLatencyLabel(
-          stream: stream, layout: layout, picture: pictureUnderLatency(layout), onTap: toggleDiagnostics
+          stream: stream, layout: layout, picture: pictureUnderLatency(layout, viewport), onTap: toggleDiagnostics
         )
         .disabled(dictating)
         .offset(x: layout.latency.minX, y: layout.latency.minY)
@@ -177,7 +195,7 @@ struct RemoteDesktopView: View {
         .zIndex(sideways ? 1 : 0)
       }
 
-      if !typing, !dictating {
+      if showsToolbar {
         RemoteDesktopToolbar(
           layout: layout, overPicture: layout.toolbarCoversPicture(in: viewport), canControl: stream.canControl,
           panelOpen: panelOpen, onTap: tap
@@ -190,7 +208,7 @@ struct RemoteDesktopView: View {
           RemoteDesktopPanel(
             host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
             showsMouseKeys: showsMouseKeysBinding, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
-            onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
+            onFit: viewport.scale > 1.01 ? { stream.position = .init() } : nil, onRotate: rotate, onVoice: dictate,
             onDisconnect: disconnectAndClose, onClose: closePanel
           )
           .transition(reduceMotion ? .opacity : .move(edge: layout.form == .upright ? .bottom : .trailing))
@@ -209,7 +227,7 @@ struct RemoteDesktopView: View {
 
   /// Where a finger around the delay is the computer's, from where the delay stands: nowhere while it is
   /// in the toolbar.
-  private func pictureUnderLatency(_ layout: RemoteDesktopLayout) -> CGRect? {
+  private func pictureUnderLatency(_ layout: RemoteDesktopLayout, _ viewport: RemoteDesktopViewport) -> CGRect? {
     var picture = layout.picture(in: viewport)
     if layout.form == .sideways {
       guard typing || dictating else { return nil }
@@ -217,6 +235,17 @@ struct RemoteDesktopView: View {
       picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
     }
     return picture.offsetBy(dx: -layout.latency.minX, dy: -layout.latency.minY)
+  }
+
+  /// The panel can stay open after a display selection. Its dismissal surface then covers the wake card.
+  @ViewBuilder private func wakeSurface<Content: View>(_ surface: Content) -> some View {
+    if stream.canWake {
+      surface
+        .gesture(RemoteDesktopWakeHover(stream: stream))
+        .gesture(RemoteDesktopWakeDrag(stream: stream))
+    } else {
+      surface
+    }
   }
 
   /// The computer's picture closes the panel over it, by a tap or a slide, and hears nothing of it.
@@ -233,6 +262,7 @@ struct RemoteDesktopView: View {
   private func tap(_ item: RemoteDesktopToolbar.Item) {
     stream.stopScrollGlide()
     guard item == .controls || stream.canControl else { return explain() }
+    if item == .keyboard { stream.prepareForKeyboard() }
     if item == .controls, !panelOpen { showsDiagnostics = false }
     withAnimation(motion) {
       panelOpen = item == .controls && !panelOpen
@@ -281,6 +311,8 @@ struct RemoteDesktopView: View {
     let text =
       if stream.isWaitingForHost || stream.viewerId == nil || stream.phase.isEnded {
         RemoteDesktopText.string("Not connected to the computer yet.")
+      } else if stream.waitingWithControl {
+        String(localized: "Waiting for this display's picture…")
       } else if stream.touchLocked {
         RemoteDesktopText.string("View only is on. Turn it off in Controls.")
       } else if let name = stream.controllerName {
@@ -339,6 +371,15 @@ struct RemoteDesktopView: View {
           icon: .alert, tint: Self.warning
         )
         .transition(.move(edge: .top).combined(with: .opacity))
+      }
+
+      if let percent = stream.imageProgress {
+        notice(Text("Transferring image · \(percent)%", tableName: "Yuyu"), icon: .image, tint: Palette.switchOn)
+          .contentShape(Rectangle())
+          .onTapGesture { stream.cancelImageTransfer() }
+          .accessibilityAddTraits(.isButton)
+          .accessibilityHint(Text("Cancel"))
+          .accessibilityAction { stream.cancelImageTransfer() }
       }
 
       if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd || sent.isReturnFailure {
@@ -404,7 +445,7 @@ struct RemoteDesktopView: View {
   // MARK: - Connection / Restriction / Ended Card
 
   private var showsState: Bool {
-    showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting || stream.phase.isEnded
+    stream.canWake || showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting || stream.phase.isEnded
       || stream.isWaitingForHost
   }
 
@@ -435,6 +476,8 @@ struct RemoteDesktopView: View {
   @ViewBuilder private var stateContent: some View {
     if let prompt = stream.nodePrompt {
       nodeConsent(prompt)
+    } else if stream.canWake {
+      cardButton(Text("Wake", tableName: "Yuyu"), prominent: true) { stream.sendWake() }
     } else if stream.isWaitingForHost && !showsRouteCard {
       progress(Text(verbatim: host.statusLabel))
     } else {
@@ -444,7 +487,19 @@ struct RemoteDesktopView: View {
       case .connectingP2p:
         progress(Text("Establishing direct P2P connection to \(host.displayName)…"))
       case .reconnecting:
-        progress(Text("Reconnecting…"))
+        progress(Text("Reconnecting…", tableName: "Yuyu"))
+        if stream.canResume {
+          let online = stream.connectionState.isConnected
+          let update = online || host.desktopStopping ? nil : host.adminIfCreated?.updateTracker
+          TimelineView(.explicit(RemoteDesktopReturn.refreshDates(update))) { tick in
+            if let reason = RemoteDesktopReturn.waiting(
+              for: host.displayName, online: online, stopping: host.desktopStopping, update: update, at: tick.date)
+            {
+              Text(verbatim: reason).font(.desktop(13, .regular)).foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+          }
+        }
       case .paused:
         Image(icon: .pause)
           .font(Typography.icon(24, .medium))

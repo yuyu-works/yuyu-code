@@ -30,6 +30,8 @@ export struct RemoteDesktopKeyRow {
   @Link @Watch('refreshModifiers') stickyRevision: number;
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onClose: () => void = () => {};
+  onPasteKey?: (event: KeyEvent) => boolean;
+  onBeforeModifier: () => void = (): void => {};
   @State private typed: string[] = ['', ''];
   @State private word: string = '';
   @State private active: RemoteDesktopModifier[] = [];
@@ -168,6 +170,7 @@ export struct RemoteDesktopKeyRow {
     .accessibilityDescription(this.copy().modifierHint)
     .onClick((): void => {
       if (!this.canControl) return;
+      this.onBeforeModifier();
       this.sticky.tap(mod, Date.now());
       this.stickyRevision++;
     });
@@ -226,6 +229,7 @@ export struct RemoteDesktopKeyRow {
         return false;
       })
       .onKeyEvent((event: KeyEvent): boolean => {
+        if (this.onPasteKey?.(event)) return true;
         if (harmonyKeyCodeToW3C(event.keyCode) !== 'Backspace') return false;
         if (event.type === KeyType.Down) this.erase('key');
         else if (event.type === KeyType.Up) this.released();

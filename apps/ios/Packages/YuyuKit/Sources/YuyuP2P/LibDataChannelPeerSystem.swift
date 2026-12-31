@@ -18,6 +18,7 @@ private enum LibDataChannelRegistry {
   }()
 
   static let peers = Mutex<[Int32: LibDataChannelPeerConnection]>([:])
+  static let tracks = Mutex<[Int32: @Sendable (RDMediaEvent) -> Void]>([:])
   static let channels = Mutex<[Int32: LibDataChannelDataChannel]>([:])
 }
 
@@ -60,7 +61,7 @@ final class LibDataChannelPeerConnection: PeerConnection {
   private let id: Int32
   private let state = Mutex(State())
 
-  init(iceServers: [String]) throws {
+  init(iceServers: [String], manualOffer: Bool = false) throws {
     let filteredStun = P2PValidation.selectStunServers(iceServers)
     let cStrings: [UnsafeMutablePointer<CChar>?] = filteredStun.map { strdup($0) }
     defer {
@@ -68,7 +69,7 @@ final class LibDataChannelPeerConnection: PeerConnection {
     }
     var config = rtcConfiguration()
     config.iceTransportPolicy = RTC_TRANSPORT_POLICY_ALL
-    config.disableAutoNegotiation = false
+    config.disableAutoNegotiation = manualOffer
     config.maxMessageSize = 262_144
 
     let pcId: Int32 = cStrings.withUnsafeBufferPointer { buffer in
@@ -192,6 +193,21 @@ final class LibDataChannelPeerConnection: PeerConnection {
     if let onDataChannel {
       for ch in flushed.2 { onDataChannel(ch) }
     }
+  }
+
+  func addVideo(ssrc: UInt32) throws -> Int32 {
+    var video = rtcTrackInit()
+    video.direction = RTC_DIRECTION_SENDRECV
+    video.codec = RTC_CODEC_H264
+    video.payloadType = 96
+    video.ssrc = ssrc
+    let track = "v".withCString { mid in
+      video.mid = mid
+      video.name = mid
+      return rtcAddTrackEx(id, &video)
+    }
+    guard track >= 0 else { throw TransportError.closed }
+    return track
   }
 
   func createDataChannel(label: String, ordered: Bool) throws -> any PeerDataChannel {
@@ -544,4 +560,85 @@ final class LibDataChannelDataChannel: PeerDataChannel {
     }
     cb?()
   }
+}
+
+extension LibDataChannelPeerSystem: RDMediaSystem {
+  public func createMediaPeer(
+    iceServers: [String], ssrc: UInt32, emit: @escaping @Sendable (RDMediaEvent) -> Void
+  ) throws -> any RDMediaPeer {
+    try LibDataChannelMediaPeer(iceServers: iceServers, ssrc: ssrc, emit: emit)
+  }
+}
+
+/// A separate peer with a single raw SRTP track. The callback owns its bytes only until it returns.
+private final class LibDataChannelMediaPeer: RDMediaPeer {
+  private let peer: LibDataChannelPeerConnection
+  private let track: Int32
+
+  init(iceServers: [String], ssrc: UInt32, emit: @escaping @Sendable (RDMediaEvent) -> Void) throws {
+    peer = try LibDataChannelPeerConnection(iceServers: iceServers, manualOffer: true)
+    do {
+      track = try peer.addVideo(ssrc: ssrc)
+    } catch {
+      peer.close()
+      throw error
+    }
+    peer.setCallbacks(
+      onLocalDescription: { emit(.offer($0.sdp)) },
+      onIceCandidate: { emit(.candidate($0)) }, onDataChannel: { $0.close() },
+      onConnectionStateChange: { if $0 == .failed || $0 == .closed { emit(.closed) } },
+      onIceStateChange: { if $0 == .failed || $0 == .closed { emit(.closed) } })
+    LibDataChannelRegistry.tracks.withLock { $0[track] = emit }
+    do {
+      guard rtcSetOpenCallback(track, { id, _ in
+        LibDataChannelRegistry.tracks.withLock { $0[id] }?(.open)
+      }) >= 0,
+      rtcSetClosedCallback(track, { id, _ in
+        LibDataChannelRegistry.tracks.withLock { $0[id] }?(.closed)
+      }) >= 0,
+      rtcSetErrorCallback(track, { id, _, _ in
+        LibDataChannelRegistry.tracks.withLock { $0[id] }?(.closed)
+      }) >= 0,
+      rtcSetMessageCallback(track, { id, bytes, size, _ in
+        guard let bytes, size > 12, size <= 1112 else { return }
+        LibDataChannelRegistry.tracks.withLock { $0[id] }?(.packet(Data(bytes: bytes, count: Int(size))))
+      }) >= 0 else { throw TransportError.closed }
+      try peer.setLocalDescription(type: .offer)
+    } catch {
+      close()
+      throw error
+    }
+  }
+
+  var viaNode: Bool {
+    guard let pair = peer.selectedPair else { return false }
+    return [pair.local, pair.remote].contains { $0.split(separator: " ").dropFirst(7).first == "relay" }
+  }
+
+  func answer(_ sdp: String) throws {
+    try peer.setRemoteDescription(.init(type: .answer, sdp: sdp))
+  }
+
+  func add(_ candidate: PeerIceCandidate) throws {
+    try peer.addIceCandidate(candidate)
+  }
+
+  func send(_ packet: Data) -> Bool {
+    guard (13...1112).contains(packet.count), LibDataChannelRegistry.tracks.withLock({ $0[track] != nil })
+    else { return false }
+    return packet.withUnsafeBytes { bytes in
+      rtcSendMessage(track, bytes.baseAddress!.assumingMemoryBound(to: CChar.self), Int32(bytes.count)) >= 0
+    }
+  }
+
+  func close() {
+    guard LibDataChannelRegistry.tracks.withLock({ $0.removeValue(forKey: track) != nil }) else { return }
+    LibDataChannelRegistry.teardownQueue.async { [track] in
+      _ = rtcClose(track)
+      _ = rtcDeleteTrack(track)
+    }
+    peer.close()
+  }
+
+  deinit { close() }
 }

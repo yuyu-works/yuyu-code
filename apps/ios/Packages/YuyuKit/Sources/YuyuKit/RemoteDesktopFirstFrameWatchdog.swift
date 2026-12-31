@@ -31,43 +31,348 @@ public struct RemoteDesktopWatchdogClock: Sendable {
   }()
 }
 
+/// A still desktop may answer only explicit requests. Keep one retry for a rejected recovery
+/// frame, independent of the first-picture timeout (which stays off while the host sleeps).
+@MainActor public final class RemoteDesktopKeyframeRecovery {
+  private let clock: RemoteDesktopWatchdogClock
+  private var last: Duration?
+  private var pending: Task<Void, Never>?
+  var isPending: Bool { pending != nil }
+
+  public init(clock: RemoteDesktopWatchdogClock = .continuous) { self.clock = clock }
+
+  public func reset() {
+    pending?.cancel()
+    pending = nil
+    last = nil
+  }
+
+  public func request(
+    binary: Bool, retryAfter: Duration? = nil,
+    stillWaiting: @escaping @MainActor () -> Bool, send: @escaping @MainActor () -> Void
+  ) {
+    // Check immediate recovery too, before it can spend the next send slot.
+    guard retryAfter == nil || stillWaiting() else { return }
+    let now = clock.now()
+    let gap = binary ? RemoteDesktopBinaryConstants.keyframeRecoveryMinGap : .milliseconds(1200)
+    let ready = (pending == nil || retryAfter == nil) && (last.map { now - $0 >= gap } ?? true)
+    if ready {
+      last = now
+      send()
+    }
+    guard let retryAfter, !ready || retryAfter > .zero, let last else { return }
+    let due = max(now + retryAfter, last + gap)
+    pending?.cancel()
+    pending = Task { [weak self, clock] in
+      let wait = due - clock.now()
+      if wait > .zero {
+        do { try await clock.sleep(wait) } catch { return }
+      }
+      guard let self, !Task.isCancelled else { return }
+      self.pending = nil
+      // Another recovery request may have used the slot while the retry slept.
+      self.request(binary: binary, retryAfter: .zero, stillWaiting: stillWaiting, send: send)
+    }
+  }
+}
+
 /// Host state and rendered frames can arrive before the legacy selection RPC returns.
 /// Only a picture unlocks input. A new selection invalidates any unfinished decodes.
 public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var generation = 0
   public private(set) var awaitingFrame = false
-  private var confirmed = false
+  public private(set) var gotPicture = false
+  public var needsPicture: Bool { awaitingFrame || !gotPicture }
   public private(set) var coveredUntilPicture = false
+  private var hostLocked = false
+  public var canTimeout: Bool { !missing && (!hostLocked || (unavailable == .displayAsleep && wakeSent)) }
+  private(set) var afterSeq: Int?
+  private var pendingReply: Int?
+  private(set) var hasTarget = false
+  public private(set) var missing = false
+  private var selection: Int?
+  /// Only a rendered picture can replace the screen to return to.
+  public var shown: RemoteDesktopDisplay?
+  private(set) var renderedOnPage = false
+  public private(set) var fitGeneration = 0
+  /// The host's condition survives dismissing or replacing the banner.
+  public private(set) var unavailable: RemoteDesktopNoticeCode?
+  /// Duplicate sleep notices invalidate decodes, but not a wake queued for the same wait.
+  public private(set) var wakeGeneration: Int?
+  public var wakeSent: Bool { wakeGeneration != nil }
+  // A list or ready can hide the wake prompt before any fresh picture has arrived.
+  private(set) var lostAtUs: Int64?
+  public private(set) var displays: [RemoteDesktopDisplay] = []
+  public private(set) var activeIndex = 0
+  public var active: RemoteDesktopDisplay? { displays.first { $0.index == activeIndex } }
+  public var canSwitchDisplay: Bool {
+    displays.count > 1 || (!needsPicture && displays.contains { $0.index >= 0 && $0.index != activeIndex })
+  }
 
   public init() {}
 
-  public mutating func begin() {
+  private func unique(_ id: Int?, in list: [RemoteDesktopDisplay]) -> RemoteDesktopDisplay? {
+    guard let id else { return nil }
+    let matches = list.filter { $0.id == id }
+    return matches.count == 1 ? matches.first : nil
+  }
+
+  public func preferred(in list: [RemoteDesktopDisplay]) -> Int? {
+    guard let shown else { return nil }
+    let valid = list.filter { $0.index >= 0 }
+    return (unique(shown.id, in: valid) ?? valid.first(where: \.primary) ?? valid.first)?.index
+  }
+
+  /// Before ready, configuration and video may arrive first. Once known, the index is binding.
+  public func accepts(_ frame: RemoteDesktopFrame) -> Bool {
+    if let afterSeq, frame.seq <= afterSeq { return false }
+    if shown != nil && (!hasTarget || missing) { return !hasTarget && frame.kind == .config }
+    // After sleep or loss of all displays, video itself may be the only recovery signal.
+    return !hasTarget || (frame.displayIndex == activeIndex && (!missing || unavailable != nil))
+  }
+
+  public struct Change: Sendable {
+    public var select: Int?
+    public var coverPicture = false
+    public var clearPicture = false
+    public var releaseInput = false
+    public var armWatchdog = false
+    public var requestPicture = false
+    public var lostPicture = false
+    public var recovered = false
+  }
+
+  public mutating func receive(
+    _ control: RemoteDesktopHostToViewerControl, foreground: Bool, earlyIndices: Set<Int> = [], atUs: Int64 = 0,
+    legacyVideo: Bool = false
+  ) -> Change {
+    switch control {
+    case .sessionReady(_, _, let displays, let index, _, _, _, _, _, _, _, _):
+      return update(displays ?? [], index: index, foreground: foreground, earlyIndices: earlyIndices,
+        atUs: atUs, explicitList: displays != nil, legacyVideo: legacyVideo)
+    case .displaysChanged(let displays, let index):
+      return update(
+        displays, index: index, foreground: foreground, earlyIndices: earlyIndices, atUs: atUs, explicitList: true,
+        legacyVideo: legacyVideo)
+    case .notice(let code, _, _, let afterSeq):
+      return notice(code, afterSeq: afterSeq, foreground: foreground, atUs: atUs)
+    default: return Change()
+    }
+  }
+
+  public mutating func open(_ result: RemoteDesktopOpenResult, foreground: Bool, atUs: Int64 = 0) -> Change {
+    update(result.displays, index: result.activeDisplayIndex, foreground: foreground, atUs: atUs,
+      explicitList: result.hasDisplayList)
+  }
+
+  public mutating func selected(_ result: RemoteDesktopSelectDisplayResult, foreground: Bool, atUs: Int64 = 0) -> Change {
+    guard var display = result.display, display.id != nil || display.width > 0 || display.height > 0 else {
+      return update([], index: result.activeDisplayIndex, foreground: foreground)
+    }
+    var list = displays
+    display.index = result.activeDisplayIndex
+    if let offset = list.firstIndex(where: { $0.index == display.index }) {
+      list[offset] = display
+    } else {
+      list.append(display)
+    }
+    return update(list, index: display.index, foreground: foreground, atUs: atUs)
+  }
+
+  public mutating func receive(_ event: RemoteDesktopEvent, foreground: Bool, atUs: Int64 = 0) -> Change {
+    switch event {
+    case .displays(_, let displays, let index):
+      return update(displays, index: index, foreground: foreground, atUs: atUs, explicitList: true, legacyVideo: true)
+    case .notice(_, let code, _, _, let afterSeq):
+      return notice(code, afterSeq: afterSeq, foreground: foreground, atUs: atUs)
+    default: return Change()
+    }
+  }
+
+  public func canWake(hasControl: Bool, foreground: Bool) -> Bool {
+    foreground && hasControl && unavailable != nil && needsPicture && !wakeSent
+  }
+
+  public mutating func wake(
+    hasControl: Bool, foreground: Bool, motion: RemoteDesktopViewport.Point? = nil
+  ) -> RemoteDesktopInputEvent? {
+    guard canWake(hasControl: hasControl, foreground: foreground) else { return nil }
+    let event: RemoteDesktopInputEvent
+    if let motion {
+      guard motion.x.isFinite, motion.y.isFinite, motion.x != 0 || motion.y != 0 else { return nil }
+      event = .mouseMoveRel(dx: motion.x, dy: motion.y)
+    } else {
+      event = .key(code: "ShiftLeft", action: .press)
+    }
+    wakeGeneration = generation
+    return event
+  }
+
+  /// Invalidate decodes without cancelling a pending display selection or a wake.
+  public mutating func screenLocked(afterSeq: Int? = nil) {
+    hostLocked = true
+    if let afterSeq {
+      self.afterSeq = max(self.afterSeq ?? 0, afterSeq)
+      // A sequenced lock means the display woke. Still-sleeping hosts immediately say so again.
+      if unavailable == .displayAsleep { unavailable = nil }
+    }
+    generation &+= 1
+    coveredUntilPicture = true
+    awaitingFrame = true
+  }
+
+  private mutating func notice(
+    _ code: RemoteDesktopNoticeCode, afterSeq: Int?, foreground: Bool, atUs: Int64
+  ) -> Change {
+    switch code {
+    case .screenLocked:
+      screenLocked(afterSeq: afterSeq)
+      return Change(coverPicture: true, releaseInput: true, armWatchdog: foreground, requestPicture: foreground)
+    case .displayAsleep, .noActiveDisplay:
+      let first = unavailable == nil
+      unavailable = code
+      lostAtUs = max(0, atUs)
+      interrupted()
+      return Change(clearPicture: first, releaseInput: first, lostPicture: true)
+    case .screenUnlocked where hostLocked:
+      hostLocked = false
+      guard needsPicture, !missing, unavailable == nil || unavailable == .displayAsleep else { return Change() }
+      fallthrough
+    case .displayReady where unavailable != nil:
+      endWait()
+      if shown == nil { missing = false }
+      return Change(armWatchdog: foreground, requestPicture: foreground, recovered: true)
+    default: return Change()
+    }
+  }
+
+  private mutating func endWait() {
+    unavailable = nil
+    wakeGeneration = nil
+  }
+
+  /// A general status has no active index. It can offer an initial list, never restore a removed target.
+  public mutating func offer(_ initial: [RemoteDesktopDisplay]) {
+    if !hasTarget && displays.isEmpty { displays = initial }
+  }
+
+  private mutating func update(
+    _ list: [RemoteDesktopDisplay], index: Int, foreground: Bool, earlyIndices: Set<Int> = [],
+    atUs: Int64 = 0, explicitList: Bool = false, legacyVideo: Bool = false
+  ) -> Change {
+    let first = !hasTarget
+    let following =
+      !needsPicture
+      || (coveredUntilPicture && gotPicture && selection == nil && !missing
+        && (shown == nil || shown?.index == activeIndex))
+    let previous = active ?? (legacyVideo && following ? shown : nil)
+    // An older host can keep streaming the current index after omitting it from the menu.
+    let next = list.first { $0.index == index }
+    if legacyVideo, !first, following, index == activeIndex, next == nil, list.contains(where: { $0.index >= 0 }) {
+      let changed = displays != list
+      displays = list
+      return Change(releaseInput: changed)
+    }
+    // An index-only confirmation neither replaces the known list nor recovers a missing screen.
+    if !first, !explicitList, list.isEmpty {
+      if !missing, index == activeIndex, awaitingFrame { hostConfirmed() }
+      return Change()
+    }
+    if let selection, list.contains(where: { $0.index == selection && $0.id == previous?.id }) {
+      guard selection == index else { return Change() }
+    } else {
+      selection = nil
+    }
+    let target = selection ?? preferred(in: list)
+    let correction = target == index ? nil : target
+    if correction == activeIndex, awaitingFrame, !missing, previous?.id == list.first(where: { $0.index == activeIndex })?.id {
+      displays = list
+      return Change()
+    }
+    // Some older viewers get no monitor metadata at open. An explicit removal is different.
+    let removed = next == nil && (explicitList || !list.isEmpty || (!first && (previous != nil || missing)))
+    // An empty list can precede the no-display notice or be the only indication of loss.
+    // Keep the same capture cutoff as sleep until a replacement picture actually renders.
+    let reused = !first && index == activeIndex && previous != nil && next != nil && previous?.id != next?.id
+    if atUs > 0, (removed && !missing) || reused { lostAtUs = atUs }
+    let replaced = correction != nil || (
+      first ? earlyIndices.contains(where: { $0 != index }) || removed
+      : index != activeIndex || previous?.id != next?.id || missing != removed
+        || (!needsPicture && shown?.id != nil && unique(shown?.id, in: list) == nil))
+    let resized =
+      previous?.width != next?.width || previous?.height != next?.height || previous?.scaleFactor != next?.scaleFactor
+    let recovered = unavailable != nil && !list.isEmpty
+    if recovered { endWait() }
+    if replaced { begin() }
+    if awaitingFrame { hostConfirmed() }
+    hasTarget = true
+    missing = removed || correction != nil
+    displays = list
+    activeIndex = index
+    if first && gotPicture && !awaitingFrame { rendered() }
+    return Change(
+      select: correction,
+      clearPicture: replaced, releaseInput: replaced || (!first && resized),
+      armWatchdog: foreground && needsPicture && (first || replaced || recovered),
+      requestPicture: foreground && (replaced || recovered || (first && shown != nil && needsPicture)), recovered: recovered)
+  }
+
+  public mutating func begin(index: Int? = nil, automatic: Bool = false) {
+    if let index {
+      selection = automatic ? nil : index
+      endWait()
+      activeIndex = index
+      hasTarget = true
+      missing = false
+    }
     generation &+= 1
     awaitingFrame = true
-    confirmed = false
+    pendingReply = generation
   }
 
-  public mutating func screenLocked() {
-    begin()
-    confirmed = true
-    coveredUntilPicture = true
-  }
+  public func accepts(_ job: RemoteDesktopFrameGate.Job) -> Bool { job.generation == generation }
 
   public func acceptsReply(_ token: Int) -> Bool {
-    token == generation && awaitingFrame && !confirmed
+    token == pendingReply && awaitingFrame
   }
 
-  public func needsPicture(hasStreamPicture: Bool) -> Bool { awaitingFrame || !hasStreamPicture }
+  public mutating func hostConfirmed() { pendingReply = nil }
 
-  public mutating func hostConfirmed() { confirmed = true }
   public mutating func rendered() {
-    awaitingFrame = false
+    if hasTarget {
+      renderedOnPage = true
+      if shown != nil && unique(shown?.id, in: displays)?.index != activeIndex { fitGeneration &+= 1 }
+      shown = active
+      if unique(shown?.id, in: displays) == nil { shown?.id = nil }
+      selection = nil
+    }
+    lostAtUs = nil
+    endWait()
+    missing = false
+    gotPicture = true
+    pendingReply = nil
     coveredUntilPicture = false
+    awaitingFrame = false
+  }
+
+  /// Invalidate unfinished decodes even when the same viewer resumes on a new connection.
+  public mutating func interrupted() {
+    generation &+= 1
+    gotPicture = false
+    pendingReply = nil
   }
 
   public mutating func reset() {
-    generation &+= 1
+    selection = nil
+    displays = []
+    lostAtUs = nil
+    endWait()
+    interrupted()
+    afterSeq = nil
+    hostLocked = false
     awaitingFrame = coveredUntilPicture
+    hasTarget = false
+    missing = false
   }
 }
 
@@ -240,6 +545,12 @@ public final class RemoteDesktopFirstFrameWatchdog {
 
   public var phase: RemoteDesktopFirstFrameWatchdogState.Phase { state.phase }
   public var isArmed: Bool { state.isArmed }
+
+  /// A resumed display gets its own full deadline, even if Wake already started a timer.
+  public func prepareToArm(for display: RemoteDesktopDisplaySwitch, recovered: Bool = false) -> Bool {
+    if recovered { close() }
+    return display.needsPicture && !display.missing && !isArmed && (display.unavailable == nil || display.wakeSent)
+  }
 
   /// Starts or restarts the first-frame countdown for `(viewerId, generation)`.
   public func arm(
