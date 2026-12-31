@@ -2459,6 +2459,70 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
   }
 
+  async function replaceLockedPicture(change: 'reattach' | 'switch') {
+    const t = lockViewer()
+    t.lock(0)
+    await t.send('jpeg', 2, 10)
+    expect(t.snapshot()).toMatchObject({ locked: 'pictured', hasFirstFrame: true })
+    if (change === 'reattach') {
+      detachRemoteDesktopViewer('pointer')
+      attachRemoteDesktopViewer('pointer', 'Mac', t.sink)
+    } else {
+      await selectRemoteDesktopDisplay('pointer', 1)
+      t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    }
+    expect(t.snapshot()).toMatchObject({ locked: 'pictured', hasFirstFrame: false })
+    return t
+  }
+
+  it.each(['reattach', 'switch'] as const)(
+    'keeps requesting a lock picture after %s and starts the deadline only on unlock',
+    async (change) => {
+      const t = await replaceLockedPicture(change)
+      const initial = t.requests().length
+      t.advance(1_500)
+      expect(t.requests()).toHaveLength(initial + 1)
+      t.advance(2_500)
+      expect(t.requests()).toHaveLength(initial + 2)
+      t.advance(12_000)
+      expect(t.snapshot()).toMatchObject({ phase: 'live', locked: 'pictured' })
+      expect(t.fake.isClosed()).toBe(false)
+
+      t.unlock()
+      expect(t.requests()).toHaveLength(initial + 3)
+      t.advance(1_499)
+      expect(t.requests()).toHaveLength(initial + 3)
+      t.advance(1)
+      expect(t.requests()).toHaveLength(initial + 4)
+      t.advance(2_499)
+      expect(t.requests()).toHaveLength(initial + 4)
+      t.advance(1)
+      expect(t.requests()).toHaveLength(initial + 5)
+      t.advance(10_999)
+      expect(t.snapshot().phase).toBe('live')
+      expect(t.fake.isClosed()).toBe(false)
+      t.advance(1)
+      expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+      expect(t.fake.isClosed()).toBe(true)
+    },
+  )
+
+  it.each(['reattach', 'switch'] as const)(
+    'keeps the lock banner when the replacement picture arrives before unlock after %s',
+    async (change) => {
+      const t = await replaceLockedPicture(change)
+      t.advance(16_000)
+      t.frame(3, false, change === 'switch' ? 1 : 0)
+      await flushMicrotasks()
+      expect(t.snapshot()).toMatchObject({ phase: 'live', locked: 'pictured', hasFirstFrame: true })
+      const count = t.requests().length
+      t.unlock()
+      t.advance(16_000)
+      expect(t.snapshot()).toMatchObject({ phase: 'live', locked: null })
+      expect(t.requests()).toHaveLength(count)
+    },
+  )
+
   it('restarts the first picture deadline on numbered unlock and allows reconnect', async () => {
     const t = lockViewer()
     t.lock(4)

@@ -1,4 +1,5 @@
 import {
+  awaitingUnlockPicture,
   displayUnavailable,
   waitingForPicture,
   type ManagedSession,
@@ -59,6 +60,8 @@ export function watchFirstFrame(entry: ManagedSession, retry: () => void, fail: 
   }
   const timeout = (): void => {
     if (entry.connectEpoch !== epoch || !waitingForPicture(entry)) return
+    // A new canvas or display can need another lock picture. Only unlock starts the deadline.
+    if (entry.snapshot.locked && !awaitingUnlockPicture(entry)) return
     if (displayUnavailable(entry)) {
       entry.watchdogTimers = [setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS)]
       return
