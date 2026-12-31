@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import com.anzhiyu.yuyucode.kit.core.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
@@ -89,6 +90,38 @@ class HostClientMediaDownloadTest {
 
     private fun mediaDirsIn(cacheRoot: File): List<File> =
         cacheRoot.listFiles().orEmpty().filter { it.name.startsWith("kettu-media-") }
+
+    @Test
+    fun `download sticks to the first readable path even if another appears`(@TempDir dir: Path) = runTest {
+        val encoded = "my%20clip.mp4"
+        val decoded = "my clip.mp4"
+        val bytes = byteArrayOf(1, 2, 3)
+        val channel = RecordingHostChannel { _, params ->
+            val offset = params.int("offset")!!
+            val path = params.str("path")
+            if (offset == 0 && path == encoded) buildJsonObject { put("kind", "not_found") }
+            else grantedMediaResponse(decoded, if (path == decoded) bytes else ByteArray(3), offset, params.int("length")!!)
+        }
+        val (file, _) = HostClient(channel).downloadMediaToDir(dir.toFile(), "/p", encoded, "s", 2)
+        assertArrayEquals(bytes, file.readBytes())
+        assertEquals(listOf(encoded, decoded, decoded), channel.requests.map { it.second.str("path") })
+        assertEquals(1, channel.requests.last().second.int("length"))
+        assertTrue(channel.requests.all { it.second.str("sessionId") == "s" })
+    }
+
+    @Test
+    fun `a missing continuation never falls back to a different file`(@TempDir dir: Path) = runTest {
+        val channel = RecordingHostChannel { _, params ->
+            val offset = params.int("offset")!!
+            if (offset > 0 && params.str("path") == "a b.mp4") buildJsonObject { put("kind", "not_found") }
+            else grantedMediaResponse("a b.mp4", ByteArray(4), offset, 2)
+        }
+        val failure = runCatching {
+            HostClient(channel).downloadMediaToDir(dir.toFile(), "/p", "a b.mp4", chunkSize = 2)
+        }.exceptionOrNull()
+        assertTrue(failure is HostRpcException)
+        assertTrue(mediaDirsIn(dir.toFile()).isEmpty())
+    }
 
     @Test
     fun `downloadMediaToDir streams multi-chunk and empty media completely into cache dir`(@TempDir tempDir: Path) = runTest {

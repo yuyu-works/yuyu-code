@@ -380,7 +380,15 @@ suspend fun HostClient.readMediaWithFallback(
     sessionId: String? = null,
     offset: Int? = null,
     length: Int? = null,
-): MediaRead {
+): MediaRead = resolveMediaPath(projectPath, path, sessionId, offset, length).second
+
+private suspend fun HostClient.resolveMediaPath(
+    projectPath: String,
+    path: String,
+    sessionId: String?,
+    offset: Int?,
+    length: Int?,
+): Pair<String, MediaRead> {
     val candidates = MediaReferences.readCandidates(path)
     var bestFailure: MediaRead = MediaRead.NotFound
     for ((index, candidate) in candidates.withIndex()) {
@@ -392,13 +400,13 @@ suspend fun HostClient.readMediaWithFallback(
             length = length,
         )
         when (read) {
-            is MediaRead.Granted -> return read
+            is MediaRead.Granted -> return candidate to read
             MediaRead.NotFound -> bestFailure = MediaRead.NotFound
             MediaRead.Forbidden -> if (index == 0) bestFailure = MediaRead.Forbidden
-            else -> return read
+            else -> return candidate to read
         }
     }
-    return bestFailure
+    return path to bestFailure
 }
 
 private fun MediaRead.requireGranted(): MediaRead.Granted = when (this) {
@@ -427,13 +435,14 @@ suspend fun HostClient.downloadMediaToDir(
     chunkSize: Int = 1024 * 1024,
 ): Pair<File, MediaFile> {
     require(chunkSize > 0) { "chunkSize must be positive: $chunkSize" }
-    val first = readMediaWithFallback(
+    val (resolvedPath, result) = resolveMediaPath(
         projectPath = projectPath,
         path = path,
         sessionId = sessionId,
         offset = 0,
         length = chunkSize,
-    ).requireGranted()
+    )
+    val first = result.requireGranted()
     val media = first.media
     val expectedSize = media.size.toLong()
     if (expectedSize < 0L) {
@@ -467,12 +476,13 @@ suspend fun HostClient.downloadMediaToDir(
                 if (first.bytes.isNotEmpty()) fos.write(first.bytes)
                 while (received < expectedSize) {
                     coroutineContext.ensureActive()
-                    val next = readMediaWithFallback(
+                    // A candidate that appears later may be a different file of the same size.
+                    val next = readMedia(
                         projectPath = projectPath,
-                        path = path,
+                        path = resolvedPath,
                         sessionId = sessionId,
                         offset = received.toInt(),
-                        length = chunkSize,
+                        length = minOf(chunkSize, media.size - received.toInt()),
                     ).requireGranted()
                     if (next.media.size != media.size) {
                         throw IOException(
