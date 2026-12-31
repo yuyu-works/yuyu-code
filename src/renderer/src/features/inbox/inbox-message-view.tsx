@@ -83,12 +83,12 @@ import { useHostName } from '@renderer/stores/window-host'
 import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
 import { InboxOptionsList } from './inbox-options-list'
-import { inboxUndoQueue, useInboxUiStore, type InboxSubItemPick } from './inbox-store'
+import { replyReceipt, inboxUndoQueue, useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, laterPresetLabelKey } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { inboxReplyText, useMessageActions } from './message-actions'
-import { sendInboxNote } from './send-note'
+import { markReplyRead, reportInboxFollowupError, sendInboxNote } from './send-note'
 import {
   isInboxItemSessionArchived,
   useInboxSenders,
@@ -626,7 +626,6 @@ export function InboxMessageView({
   const rawPicks = useInboxUiStore((s) => s.itemPicks[messageKey] ?? EMPTY_PICKS)
   const busy = useInboxUiStore((s) => Boolean(s.busyBySender[sender.key]))
   const setDraft = useInboxUiStore((s) => s.setDraft)
-  const restoreDraftIfEmpty = useInboxUiStore((s) => s.restoreDraftIfEmpty)
   const setItemPick = useInboxUiStore((s) => s.setItemPick)
   const clearItemPicks = useInboxUiStore((s) => s.clearItemPicks)
   const setSenderBusy = useInboxUiStore((s) => s.setSenderBusy)
@@ -1079,6 +1078,7 @@ export function InboxMessageView({
         expectsWork: willWakeSession,
         restored: wasArchived && willWakeSession,
       })
+      const receipt = replyReceipt(selectionSource, draft || trimmedText)
       const finish = trimmedText ? inboxUndoQueue.beginImmediateReply() : undefined
       setDraft(selectionSource, '')
       try {
@@ -1090,20 +1090,21 @@ export function InboxMessageView({
           const fallbackText = trimmedText || optionLabel || ''
           if (fallbackText) {
             await sendInboxNote(sender.sessionId, fallbackText, {
+              onArrived: receipt.arrived,
               unarchive: wasArchived || !sender.session,
             })
           }
         }
       } catch (caught) {
         removeReply(targetSenderKey, targetMessageKey, replyId)
-        restoreDraftIfEmpty(selectionSource, draft || trimmedText)
+        receipt.restore()
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
         return
       } finally {
         finish?.()
         setSenderBusy(targetSenderKey, false)
       }
-      if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+      if (sender.sessionId) markReplyRead(sender.sessionId)
     },
     [
       canSend,
@@ -1116,7 +1117,6 @@ export function InboxMessageView({
       recordReply,
       setDraft,
       removeReply,
-      restoreDraftIfEmpty,
     ],
   )
 
@@ -1150,10 +1150,10 @@ export function InboxMessageView({
           overlay: { kind: 'reminder_done', reminderId: rem.id, sessionId: rem.sessionId },
           savedDraft,
           replyBubble: { itemId: targetMessageKey, text: bubbleText, expectsWork: true },
-          commit: async () => {
-            if (sender.sessionId) await sendInboxNote(sender.sessionId, bubbleText)
-            await completeReminder({ sessionId: rem.sessionId, id: rem.id }, 'done')
-            if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+          commit: async (onArrived) => {
+            if (sender.sessionId) await sendInboxNote(sender.sessionId, bubbleText, onArrived)
+            void completeReminder(rem, 'done').catch(reportInboxFollowupError)
+            if (sender.sessionId) markReplyRead(sender.sessionId)
           },
           onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
         })
@@ -1196,7 +1196,7 @@ export function InboxMessageView({
           await useAgentInboxStore
             .getState()
             .answer(itemId, answer, optionLabel ? clampLabel(optionLabel) : undefined)
-          if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+          if (sender.sessionId) markReplyRead(sender.sessionId)
         },
         onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
       })
@@ -1310,7 +1310,7 @@ export function InboxMessageView({
       savedPicks,
       commit: async () => {
         await useAgentInboxStore.getState().answer(itemId, answer)
-        if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+        if (sender.sessionId) markReplyRead(sender.sessionId)
       },
       onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
     })

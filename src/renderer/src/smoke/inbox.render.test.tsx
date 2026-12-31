@@ -37,6 +37,7 @@ import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useRemindersStore } from '@renderer/stores/reminders'
+import * as sessions from '@renderer/stores/sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -300,6 +301,120 @@ describe('Inbox replies before close', () => {
     ui.setDraft('question-b', '')
     await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
   })
+
+  it.each([0, 2])('drops the input after the answer while mark-read waits (%i)', async (index) => {
+    await applyLanguage('en')
+    const item = ITEMS[index]!
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockResolvedValue(item)
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    const read = Promise.withResolvers<void>()
+    const mark = vi.spyOn(sessions, 'markSessionUnread').mockReturnValue(read.promise)
+    const input = document.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+    const states: boolean[] = []
+    const off = inboxUndoQueue.subscribeWork((_, hasInput) => states.push(hasInput))
+    try {
+      fireEvent.change(input, { target: { value: 'typed' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await act(async () => {
+        void inboxUndoQueue.flushNow()
+      })
+      expect(answer).toHaveBeenCalledOnce()
+      expect(mark).toHaveBeenCalled()
+      expect(states.at(-1)).toBe(false)
+    } finally {
+      read.resolve()
+      await act(async () => {
+        await inboxUndoQueue.flushNow()
+      })
+      off()
+    }
+  })
+
+  it.each(['steer', 'complete', 'late', 'early', 'edited'])(
+    'uses reminder delivery as the end of the reply (%s)',
+    async (mode) => {
+      await applyLanguage('en')
+      const reminder: SessionReminder = {
+        id: 'deploy',
+        sessionId: 'pinned',
+        note: 'Check logs',
+        at: 4000,
+        setAt: 1000,
+        updatedAt: 4000,
+        status: 'due',
+        dueAt: 4000,
+      }
+      useRemindersStore.setState({
+        byId: { deploy: reminder },
+        openBySession: { pinned: reminder },
+      })
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      const steer = Promise.withResolvers<void>()
+      const receipt = Promise.withResolvers<{ sent: boolean }>()
+      const states: boolean[] = []
+      const off = inboxUndoQueue.subscribeWork((_, hasInput) => states.push(hasInput))
+      const agents = window.kettu.agents
+      const request = vi.fn(async (method: string) => {
+        if (method === 'sessions.queue') {
+          if (mode === 'steer' || mode === 'complete') return { itemId: 'queued' }
+          throw Object.assign(new Error('timeout'), { code: 'timeout' })
+        }
+        if (method === 'sessions.steer' && mode === 'steer') return steer.promise
+        if (method === 'sessions.checkSend')
+          return mode === 'early' ? { sent: true } : receipt.promise
+        if (method === 'reminders.complete') throw new Error('completion failed')
+        return {}
+      })
+      Object.assign(window.kettu, { agents: { request } })
+      try {
+        const input = document.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+        fireEvent.change(input, { target: { value: mode } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        await act(async () => {
+          void inboxUndoQueue.flushNow()
+        })
+        await settle()
+        expect(request.mock.calls.map((call) => call[0])).toContain('sessions.queue')
+        if (mode === 'steer') {
+          expect(request.mock.calls.map((call) => call[0])).toContain('sessions.steer')
+          expect(states.at(-1)).toBe(false)
+        } else if (mode === 'late' || mode === 'edited') {
+          const key = Object.keys(useInboxUiStore.getState().drafts)[0]!
+          expect(useInboxUiStore.getState().drafts[key]).toBe(mode)
+          if (mode === 'edited') act(() => useInboxUiStore.getState().setDraft(key, 'newer'))
+          await act(async () => {
+            receipt.resolve({ sent: true })
+          })
+          if (mode === 'edited') {
+            expect(useInboxUiStore.getState().drafts[key]).toBe('newer')
+            await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+            return
+          }
+        }
+        expect(useInboxUiStore.getState().drafts).toEqual({})
+        await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      } finally {
+        steer.resolve()
+        receipt.resolve({ sent: true })
+        await act(async () => {
+          await inboxUndoQueue.flushNow()
+        })
+        off()
+        Object.assign(window.kettu, { agents })
+      }
+    },
+  )
 
   it('waits for immediate replies and tracks the restored text until it is cleared', async () => {
     await applyLanguage('en')
