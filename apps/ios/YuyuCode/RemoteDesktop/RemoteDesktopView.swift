@@ -157,8 +157,9 @@ struct RemoteDesktopView: View {
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         showsMouseKeys: showsMouseKeys,
         pointerEnabled: stream.pointerLive && !showsState && !panelOpen && !dictating,
-        pointerCovers: showsToolbar
-          ? layout.covers : .init(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
+        pointerControls: .init(
+          layout: layout.covers, safe: .init(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
+          toolbar: showsToolbar ? layout.toolbar : nil, floating: layout.form == .roomy),
         keyboardTop: keyboardTop,
         covers: layout.covers,
         viewport: $viewport

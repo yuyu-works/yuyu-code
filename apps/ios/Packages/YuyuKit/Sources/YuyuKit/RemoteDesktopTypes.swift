@@ -1336,6 +1336,7 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
   /// without visibly jittering the local overlay).
   public static let convergenceTolerance: Double = 0.015
 
+  /// Prediction moves the hotspot only. Visibility and shape belong to the last host report.
   public private(set) var cursor: RemoteDesktopCursorState
   public private(set) var isInteracting = false
   public private(set) var hasLocalControl = false
@@ -1406,7 +1407,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     )
     cursor.x = projected.x
     cursor.y = projected.y
-    cursor.visible = true
     hasLocalControl = true
     if now.isFinite { lastLocalInputTime = now }
     pendingRemoteReconciliation = nil
@@ -1425,7 +1425,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     let ny = y.isFinite ? min(1.0, max(0.0, y)) : 0.5
     cursor.x = nx
     cursor.y = ny
-    cursor.visible = true
     hasLocalControl = true
     if now.isFinite { lastLocalInputTime = now }
     pendingRemoteReconciliation = nil

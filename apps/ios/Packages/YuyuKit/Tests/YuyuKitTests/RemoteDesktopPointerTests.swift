@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import YuyuKit
@@ -23,7 +24,8 @@ import Testing
       context.screenWidth = 1920
       context.viewport = .init(scale: 2)
       context.viewport.covers = .init(top: 24, bottom: 84, shrinksVideo: true)
-      context.visibleCovers = .init(top: 24, bottom: 20)
+      context.controls = .init(
+        layout: context.viewport.covers, safe: .init(top: 24, bottom: 20), toolbar: nil, floating: true)
     }
 
     mutating func send(
@@ -82,6 +84,42 @@ import Testing
     #expect(screen.pointer.location == nil)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func mousePredictionPreservesHostVisibilityInBothTouchModes(trackpad: Bool, included: Bool) throws {
+    var screen = Screen()
+    var sync = RemoteDesktopTrackpadCursorSync()
+    let point = Point(x: 100, y: 60)
+    func overlay(enabled: Bool = true) -> RemoteDesktopCursorState? {
+      screen.pointer.overlay(
+        for: sync.cursor, included: included, in: screen.context, localCursorEnabled: enabled, touchSteering: trackpad)
+    }
+    for visible in [false, true] {
+      let host = RemoteDesktopCursorState(x: 0.9, y: 0.8, visible: visible, shape: .ibeam)
+      _ = sync.receiveHostCursor(host, at: 1, rttMs: 50, canControl: true)
+      let target = try #require(screen.context.target(at: point))
+      #expect(screen.send(.hover, at: point) == [.mouseMove(x: target.x, y: target.y)])
+      sync.applyDirectPosition(x: target.x, y: target.y, at: 1.01)
+      for echoed in [false, true] {
+        if echoed { _ = sync.receiveHostCursor(host, at: 1.02, rttMs: 50, canControl: true) }
+        #expect(sync.cursor.visible == visible)
+        let local = overlay()
+        let inFrame = included && visible
+        #expect((local != nil) != inFrame)
+        if !inFrame {
+          #expect(local?.x == target.x && local?.y == target.y && local?.shape == .ibeam)
+        }
+        #expect((overlay(enabled: false) != nil) == !included)
+      }
+      screen.context.canControl = false
+      _ = sync.receiveHostCursor(host, at: 1.03, rttMs: 50, canControl: false)
+      #expect(screen.context.region == nil)
+      #expect(overlay() == (visible && !included ? host : nil))
+      screen.context.canControl = true
+      sync.resetForDisplayChange()
+      #expect(sync.cursor.visible)
+    }
+  }
+
   @Test func hidingToolbarExposesOnlyTheUncoveredPicture() throws {
     var screen = Screen()
     screen.context.viewport = .init(scale: 2)
@@ -89,7 +127,8 @@ import Testing
     let side = Point(x: 370, y: 80)
     let bottom = Point(x: 200, y: 155)
     #expect(screen.send(.hover, at: side).isEmpty && screen.send(.hover, at: bottom).isEmpty)
-    screen.context.visibleCovers = .init(bottom: 10, right: 12)
+    screen.context.controls = .init(
+      layout: screen.context.viewport.covers, safe: .init(bottom: 10, right: 12), toolbar: nil, floating: false)
     let target = try #require(screen.context.target(at: side))
     #expect(screen.send(.hover, at: side) == [.mouseMove(x: target.x, y: target.y)])
     #expect(screen.send(.buttons([.right], taps: 1), at: bottom).count == 1)
@@ -98,6 +137,36 @@ import Testing
     #expect(screen.send(.hover, at: bottom).isEmpty)
     #expect(screen.send(.hover, at: .init(x: 395, y: 80)).isEmpty)
     #expect(screen.send(.hover, at: side) == [.mouseMove(x: target.x, y: target.y)])
+  }
+
+  @Test func floatingToolbarLeavesBothSidesOfTheDesktopInteractive() throws {
+    var screen = Screen()
+    screen.zoomTablet()
+    let bar = CGRect(x: 272, y: 684, width: 480, height: 64)
+    let safe = RemoteDesktopViewport.Covers(top: 24, bottom: 20)
+    let layout = screen.context.viewport.covers
+    screen.context.controls = .init(layout: layout, safe: safe, toolbar: bar, floating: true)
+    #expect(screen.context.region?.height == 724)
+    for x in [124.0, 900.0] {
+      let side = Point(x: x, y: 715)
+      let target = try #require(screen.context.target(at: side))
+      #expect(screen.send(.hover, at: side) == [.mouseMove(x: target.x, y: target.y)])
+      #expect(screen.send(.buttons([.left], taps: 1), at: side).count == 1)
+      #expect(screen.send(.buttons([]), at: side).count == 1)
+      #expect(screen.send(.scroll(dx: 0, dy: 8, discrete: true, began: true), at: side).count == 1)
+      _ = screen.send(.hover, at: .init(x: x, y: 680))
+      #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+      _ = screen.send(.hover, at: .init(x: x, y: 744))
+      #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) != nil)
+    }
+    let middle = Point(x: 500, y: 715)
+    #expect(screen.context.target(at: middle) == nil)
+    #expect(screen.send(.buttons([.left], taps: 1), at: middle).isEmpty)
+    #expect(screen.send(.scroll(dx: 0, dy: 8, discrete: true, began: true), at: middle).isEmpty)
+    screen.context.controls = .init(layout: layout, safe: safe, toolbar: nil, floating: true)
+    #expect(screen.send(.hover, at: middle).count == 1)
+    screen.context.keyboardTop = 400
+    #expect(screen.send(.hover, at: middle).isEmpty)
   }
 
   @Test func chordsAndCountedClicksHaveMatchingReleases() {

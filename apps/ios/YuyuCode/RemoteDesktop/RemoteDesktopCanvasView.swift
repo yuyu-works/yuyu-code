@@ -48,7 +48,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let hasStickyModifiers: Bool
   let showsMouseKeys: Bool
   let pointerEnabled: Bool
-  let pointerCovers: RemoteDesktopViewport.Covers
+  let pointerControls: RemoteDesktopHardwarePointer.Controls
   /// Where the keyboard's keys start, while it is up.
   let keyboardTop: CGFloat?
   let covers: RemoteDesktopViewport.Covers
@@ -80,7 +80,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       hasStickyModifiers: hasStickyModifiers,
       showsMouseKeys: showsMouseKeys,
       pointerEnabled: pointerEnabled,
-      pointerCovers: pointerCovers,
+      pointerControls: pointerControls,
       keyboardTop: keyboardTop,
       covers: covers,
       viewport: viewport
@@ -111,7 +111,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private var hasStickyModifiers = false
   private var showsMouseKeys = true
   private var pointerEnabled = false
-  private var pointerCovers = RemoteDesktopViewport.Covers()
+  private var pointerControls: RemoteDesktopHardwarePointer.Controls?
   private lazy var pointerInput = RemoteDesktopPointerInput(canvas: self)
   private var edgeClock: CADisplayLink?
   private var keyboardTop: CGFloat?
@@ -227,7 +227,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     hasStickyModifiers: Bool,
     showsMouseKeys: Bool,
     pointerEnabled: Bool,
-    pointerCovers: RemoteDesktopViewport.Covers,
+    pointerControls: RemoteDesktopHardwarePointer.Controls,
     keyboardTop: CGFloat?,
     covers: RemoteDesktopViewport.Covers,
     viewport: RemoteDesktopViewport
@@ -287,7 +287,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     self.hasStickyModifiers = hasStickyModifiers
     self.showsMouseKeys = showsMouseKeys
     self.pointerEnabled = pointerEnabled
-    self.pointerCovers = pointerCovers
+    self.pointerControls = pointerControls
     if !pointerEnabled || !hasPicture || !canControl { releasePointer() }
     var viewport = viewport
     viewport.covers = covers
@@ -374,19 +374,16 @@ final class RemoteDesktopCanvasUIView: UIView {
   }
 
   private func updateCursorOverlay() {
-    // The buttons act where the pointer is, so it stays in sight with them.
-    let local = stream.pointer.overlay(for: self.cursor, included: cursorIncluded, in: pointerContext)
-    let cursor = local ?? self.cursor
-    let steering = canControl && (local != nil || touchMode == .trackpad || showsMouseKeys)
-    let byFinger = canControl && !steering
     let videoBounds = videoContainer.bounds
-    // A steered pointer stays visible when Windows hides its own. Never overlay a visible host pointer.
-    let drawLocally = !cursorIncluded || (localCursorEnabled && !cursor.visible)
-    let showPin =
-      hasPicture && !byFinger && drawLocally && cursor.isDrawn(steering: steering, inPicture: cursorIncluded)
-      && videoBounds.width > 0 && videoBounds.height > 0
-    cursorPin.isHidden = !showPin
-    guard showPin else { return }
+    guard hasPicture, videoBounds.width > 0, videoBounds.height > 0,
+      let cursor = stream.pointer.overlay(
+        for: self.cursor, included: cursorIncluded, in: pointerContext, localCursorEnabled: localCursorEnabled,
+        touchSteering: touchMode == .trackpad || showsMouseKeys)
+    else {
+      cursorPin.isHidden = true
+      return
+    }
+    cursorPin.isHidden = false
     // Draw the pointer at its real size relative to how large the desktop is drawn on this device.
     let scale = RemoteDesktopCursorMetrics.scale(
       videoRectWidth: Double(videoBounds.width),
@@ -411,7 +408,7 @@ final class RemoteDesktopCanvasUIView: UIView {
       viewport: viewport, video: video, container: container, lift: lift, keyboardTop: keyboardTop.map { Double($0) },
       canControl: canControl && stream.canControl, hasPicture: hasPicture && !stream.isSwitchingDisplay,
       live: pointerEnabled && stream.pointerLive && window != nil, isMac: hostIsMacOS,
-      screenWidth: activeDisplayScrollWidth, visibleCovers: pointerCovers)
+      screenWidth: activeDisplayScrollWidth, controls: pointerControls)
   }
 
   func mouseChanged(connected: Bool) {

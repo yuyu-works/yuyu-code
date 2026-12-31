@@ -14,6 +14,19 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     case scroll(dx: Double, dy: Double, discrete: Bool, began: Bool)
   }
 
+  /// A floating toolbar owns its buttons, while the desktop is still exposed on each side.
+  public struct Controls: Sendable {
+    fileprivate let covers: RemoteDesktopViewport.Covers
+    fileprivate let floatingToolbar: CGRect?
+
+    public init(
+      layout: RemoteDesktopViewport.Covers, safe: RemoteDesktopViewport.Covers, toolbar: CGRect?, floating: Bool
+    ) {
+      covers = floating || toolbar == nil ? safe : layout
+      floatingToolbar = floating ? toolbar : nil
+    }
+  }
+
   public struct Context: Sendable {
     public var viewport: RemoteDesktopViewport
     public var video: Size
@@ -21,7 +34,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     public var lift: Double
     public var keyboardTop: Double?
     /// Hit testing can expose a hidden toolbar without moving the picture underneath it.
-    public var visibleCovers: RemoteDesktopViewport.Covers?
+    public var controls: Controls?
     public var canControl: Bool
     public var hasPicture: Bool
     public var live: Bool
@@ -31,14 +44,14 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     public init(
       viewport: RemoteDesktopViewport, video: Size, container: Size, lift: Double, keyboardTop: Double?,
       canControl: Bool, hasPicture: Bool, live: Bool, isMac: Bool, screenWidth: Double,
-      visibleCovers: RemoteDesktopViewport.Covers? = nil
+      controls: Controls? = nil
     ) {
       self.viewport = viewport
       self.video = video
       self.container = container
       self.lift = lift
       self.keyboardTop = keyboardTop
-      self.visibleCovers = visibleCovers
+      self.controls = controls
       self.canControl = canControl
       self.hasPicture = hasPicture
       self.live = live
@@ -60,7 +73,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     public var region: RemoteDesktopViewport.Rect? {
       guard canControl, hasPicture, live, video.width > 0, video.height > 0 else { return nil }
       let rect = displayedPicture
-      let covers = visibleCovers ?? viewport.covers
+      let covers = controls?.covers ?? viewport.covers
       let x = max(rect.x, covers.left)
       let y = max(rect.y, covers.top)
       let endX = min(rect.x + rect.width, container.width - covers.right)
@@ -71,7 +84,8 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
     public func target(at point: Point) -> Point? {
       guard let region, point.x >= region.x, point.x <= region.x + region.width,
-        point.y >= region.y, point.y <= region.y + region.height
+        point.y >= region.y, point.y <= region.y + region.height,
+        controls?.floatingToolbar?.contains(CGPoint(x: point.x, y: point.y)) != true
       else { return nil }
       return viewport.normalizedPoint(
         for: .init(x: point.x, y: point.y + lift), videoSize: video, containerSize: container, clampToBounds: false)
@@ -104,11 +118,18 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
   public init() {}
 
-  /// Host echoes can update the shape without moving the local hotspot away from the mouse.
-  public func overlay(for cursor: RemoteDesktopCursorState, included: Bool, in context: Context)
-    -> RemoteDesktopCursorState?
-  {
-    guard !included, let location, let target = context.target(at: location) else { return nil }
+  /// An included cursor can still be hidden by Windows. Decide whether to draw from the
+  /// host report before projecting the local mouse hotspot.
+  public func overlay(
+    for cursor: RemoteDesktopCursorState, included: Bool, in context: Context,
+    localCursorEnabled: Bool = true, touchSteering: Bool = false
+  ) -> RemoteDesktopCursorState? {
+    let target = location.flatMap { context.target(at: $0) }
+    let steering = context.canControl && (target != nil || touchSteering)
+    guard !context.canControl || steering, !included || (localCursorEnabled && !cursor.visible),
+      cursor.isDrawn(steering: steering, inPicture: included)
+    else { return nil }
+    guard let target else { return cursor }
     return .init(x: target.x, y: target.y, shape: cursor.shape)
   }
 
