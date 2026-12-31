@@ -68,6 +68,7 @@ internal data class RemoteDesktopSessionUiState(
     val cursorIncluded: Boolean = false,
     val localCursorPreferred: Boolean = true,
     val routeKind: RemoteDesktopRouteKind? = null,
+    val mediaActive: Boolean = false,
     val rdNodeName: String? = null,
     val previousNode: RdNodeRef? = null,
     val isBinaryDataLane: Boolean = false,

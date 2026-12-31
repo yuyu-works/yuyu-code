@@ -1288,6 +1288,7 @@ internal class InMemoryDataLaneHarness(
 internal suspend fun createInMemoryDataLaneHarness(
     scope: CoroutineScope,
     routeKind: DataLaneRouteKind = DataLaneRouteKind.P2P,
+    media: Boolean = false,
     onIncoming: (MuxIncomingRequest) -> Unit,
 ): InMemoryDataLaneHarness {
     val hostKey = NoiseKeyPair.generate()
@@ -1315,7 +1316,10 @@ internal suspend fun createInMemoryDataLaneHarness(
                     "type" to "welcome",
                     "protocol" to PROTOCOL_VERSION,
                     "host" to jsonObj("name" to "Test Host", "platform" to "darwin", "version" to "1.0.0"),
-                    "features" to JsonArray(listOf(JsonPrimitive(DATA_LANE_FEATURE))),
+                    "features" to JsonArray(buildList {
+                        add(JsonPrimitive(DATA_LANE_FEATURE))
+                        if (media) add(JsonPrimitive("remote-desktop-media"))
+                    }),
                     "terminal" to false,
                     "addresses" to JsonArray(emptyList()),
                 ),

@@ -2,6 +2,8 @@
 
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMediaFactory
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -94,6 +96,14 @@ internal class FakeBinarySession(
     val openParams: RemoteDesktopBinaryOpenParams,
 ) : RemoteDesktopBinarySessionHandle {
     override val audioPath: RemoteDesktopAudioPath? = null
+    var shown = 0
+    var renewVideo = false
+    val mediaRefreshes = mutableListOf<Triple<RemoteDesktopQuality, Boolean, Boolean>>()
+    override fun pictureShown() { shown++ }
+    override fun refreshMedia(quality: RemoteDesktopQuality, metered: Boolean, networkChanged: Boolean): Boolean {
+        mediaRefreshes.add(Triple(quality, metered, networkChanged))
+        return renewVideo
+    }
     private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
     override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = eventChannel
 
@@ -143,6 +153,7 @@ internal class FakeRemoteTransport(
     override val reachState: Flow<HostReach?> get() = reachFlow
 
     override val sessions = MutableStateFlow<Int?>(null)
+    override val networks = MutableStateFlow(0L)
     var readiness = RemoteChannel.DesktopReadiness.READY
     override suspend fun readiness() = readiness
     val openedSessions = CopyOnWriteArrayList<FakeBinarySession>()
@@ -225,6 +236,8 @@ internal fun TestScope.createHarness(
     phoneClipboard: RemoteDesktopPhoneClipboard? = null,
     mainExecutor: (() -> Unit) -> Unit = { it() },
     attachSurface: Boolean = true,
+    media: RemoteDesktopMediaFactory? = null,
+    metered: () -> Boolean = { false },
     confirm: suspend (String) -> Boolean = { false },
 ): ControllerHarness {
     val dispatcher = StandardTestDispatcher(testScheduler)
@@ -247,6 +260,8 @@ internal fun TestScope.createHarness(
         elapsedRealtimeMs = { testScheduler.currentTime },
         elapsedRealtimeNanos = { testScheduler.currentTime * 1_000_000L },
         sound = null,
+        media = media,
+        metered = metered,
         decoderExecutor = InlineDecoderExecutor(),
         codecFactory = codecFactory,
         phoneClipboard = phoneClipboard,

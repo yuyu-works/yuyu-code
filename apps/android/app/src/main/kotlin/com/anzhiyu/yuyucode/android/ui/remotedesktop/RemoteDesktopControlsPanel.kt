@@ -783,7 +783,7 @@ internal fun connectionSummary(session: RemoteDesktopSessionUiState): String {
         when (session.routeKind) {
             null -> null
             RemoteDesktopRouteKind.RD_RELAY -> videoRouteLabel(session.rdNodeName)
-            else -> routeDisplayName(session.routeKind)
+            else -> session.videoTransport()
         },
         session.displayRttMs?.let { "${max(1, it.roundToInt())} ms" },
         session.displayFps?.takeIf { it > 0.0 }?.let { "${it.roundToInt()} fps" },
@@ -791,7 +791,9 @@ internal fun connectionSummary(session: RemoteDesktopSessionUiState): String {
     ).joinToString(" · ").ifEmpty { YuyuStrings.t("Active") }
 }
 
-/** Names the sponsored node that relays the picture, which may see traffic but no content. */
+internal fun RemoteDesktopSessionUiState.videoTransport(): String =
+    if (mediaActive) videoRouteLabel(routeDisplayName(RemoteDesktopRouteKind.P2P)) else routeDisplayName(routeKind)
+
 internal fun videoRouteLabel(node: String?): String =
     YuyuStrings.tf("Video via %@", node ?: YuyuNodes.sponsoredNode())
 
@@ -805,7 +807,7 @@ private fun Diagnostics(
         modifier = Modifier.fillMaxWidth().clip(PanelShape).background(PanelFill).padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (session.routeKind == RemoteDesktopRouteKind.RD_RELAY) {
+        if (session.mediaActive || session.routeKind == RemoteDesktopRouteKind.RD_RELAY) {
             Text(
                 text = YuyuStrings.tf("Session connection · %@", controlRoute),
                 style = YuyuType.facts,
@@ -814,7 +816,7 @@ private fun Diagnostics(
             )
         }
         for ((left, right) in listOf(
-            (YuyuStrings.t("Transport") to routeDisplayName(session.routeKind)) to
+            (YuyuStrings.t("Transport") to session.videoTransport()) to
                 (YuyuStrings.t("E2E RTT") to formatMs(session.displayRttMs)),
             (YuyuStrings.t("Encode") to formatEncode(session)) to
                 (YuyuStrings.t("Decode") to formatMs(session.displayDecodeMs)),

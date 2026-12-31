@@ -637,7 +637,7 @@ sealed class RemoteDesktopViewerToHostControl {
         }
         is VideoAck -> buildJsonObject {
             put("type", "video.ack")
-            put("seq", seq)
+            put("seq", seq.toUInt().toLong())
             if (recvAtUs != null && recvAtUs >= 0L) put("recvAtUs", recvAtUs)
             if (bytes != null && bytes > 0) put("bytes", bytes)
             if (decodeMs != null && decodeMs.isFinite() && decodeMs >= 0.0) put("decodeMs", decodeMs)
@@ -923,6 +923,10 @@ data class RemoteDesktopBinaryOpenParams(
     val trace: RdDesktopTrace? = null,
     /** Null skips the node altogether, including previously approved nodes. */
     val confirmRdRelay: (suspend (String) -> Boolean)? = { false },
+    val media: RemoteDesktopMediaFactory? = null,
+    val metered: () -> Boolean = { false },
+    val mediaChanged: (Boolean) -> Unit = {},
+    val mediaNow: () -> Long = { System.nanoTime() / 1_000_000 },
 )
 
 /** Inbound lifecycle, control, and binary video events emitted by [RemoteDesktopBinarySession]. */
@@ -978,6 +982,19 @@ class RemoteDesktopBinarySession internal constructor(
     private var ownsLane: Boolean = false
     private var controlStream: MuxStream? = null
     private var videoStream: MuxStream? = null
+    private var media: RemoteDesktopMediaPath? = null
+
+    /** Called only for an actual presentation, never a skipped decoder output. */
+    fun pictureShown() { synchronized(lock) { media?.pictureShown() } }
+
+    /** A new video budget travels on rd/video, not the optional signaling stream. */
+    fun refreshMedia(quality: RemoteDesktopQuality, metered: Boolean, networkChanged: Boolean): Boolean =
+        synchronized(lock) {
+            val path = media ?: return@synchronized false
+            if (networkChanged) path.reset()
+            path.capped != mediaBudget(quality,metered)
+        }
+
     private var audioAllowed = false
     private var audio: RemoteDesktopAudioPath? = null
 
@@ -993,7 +1010,7 @@ class RemoteDesktopBinarySession internal constructor(
     private val jobs = ArrayList<Job>()
 
     private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
-    private var outbound: Channel<RemoteDesktopViewerToHostControl>? = null
+    private var outbound: Channel<JsonObject>? = null
     // Kept across close so the page can recover decisions still waiting in its event queue.
     @Volatile var pendingMode: RemoteDesktopMode? = null
         private set
@@ -1020,7 +1037,9 @@ class RemoteDesktopBinarySession internal constructor(
             if (message is RemoteDesktopViewerToHostControl.SessionSetMode) pendingMode = message.mode
             if (message == RemoteDesktopViewerToHostControl.SessionTakeOver) pendingMode = RemoteDesktopMode.CONTROL
             if (videoStream == null && message.isSetting) early.add(message)
-            outbound?.trySend(message)
+            val path = media
+            val json = if (path == null) message.toJson() else path.take(message) ?: return
+            outbound?.trySend(json)
         }
     }
 
@@ -1057,6 +1076,8 @@ class RemoteDesktopBinarySession internal constructor(
         val (path, sound) = synchronized(lock) {
             if (_closed || deciding) return
             deciding = true
+            media?.close()
+            media = null
             (lane ?: return) to audio
         }
         // The host probe can take longer than a sound retry. Retire the old viewer first.
@@ -1083,6 +1104,8 @@ class RemoteDesktopBinarySession internal constructor(
     }
 
     private fun captureTeardownLocked(): Teardown {
+        media?.close()
+        media = null
         val info = Teardown(jobs.toList(), controlStream, videoStream, audio, lane, ownsLane)
         jobs.clear()
         controlStream = null
@@ -1228,15 +1251,19 @@ class RemoteDesktopBinarySession internal constructor(
         // Cancellation can discard a completed child's result at await. Keep the video stream
         // until the session takes ownership, even when this lane belongs to another viewer.
         var pendingVideo: MuxStream? = null
+        val offerMedia = mediaOffered(path, opening)
+        val capped = offerMedia && mediaBudget(opening.quality, runCatching { opening.metered() }.getOrDefault(true))
         try {
             val first = path.openStream(
                 target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.CONTROL_CHANNEL),
                 initWindow = RemoteDesktopBinaryConstants.CONTROL_INIT_WINDOW,
-                meta = buildControlMeta(viewerId, opening),
+                meta = buildControlMeta(viewerId, opening).let {
+                    if (offerMedia) JsonObject(it + ("media" to JsonPrimitive(true))) else it
+                },
             )
             control = first
             params.trace?.step(RdDesktopTrace.Stage.CONTROL)
-            val messages = Channel<RemoteDesktopViewerToHostControl>(Channel.UNLIMITED)
+            val messages = Channel<JsonObject>(Channel.UNLIMITED)
             synchronized(lock) {
                 if (_closed) {
                     first.cancel()
@@ -1244,10 +1271,13 @@ class RemoteDesktopBinarySession internal constructor(
                 }
                 controlStream = first
                 outbound = messages
+                media = if (offerMedia) RemoteDesktopMediaPath(
+                    lock, path, first, viewerId, opening, capped, { messages.trySend(it) }, ::emit,
+                ) else null
                 pendingMode?.takeIf { it != opening.mode }?.let {
-                    messages.trySend(RemoteDesktopViewerToHostControl.SessionSetMode(it))
+                    messages.trySend(RemoteDesktopViewerToHostControl.SessionSetMode(it).toJson())
                 }
-                for (message in early) messages.trySend(message)
+                for (message in early) messages.trySend(media?.take(message) ?: message.toJson())
             }
             // Keep cancellation local to the video open. The lane may be shared, and a
             // transport loss can still leave another candidate for this dial.
@@ -1256,7 +1286,11 @@ class RemoteDesktopBinarySession internal constructor(
                     path.openStream(
                         target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
                         initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
-                        meta = buildJsonObject { put("viewerId", viewerId) },
+                        meta = buildJsonObject {
+                            put("viewerId", viewerId)
+                            if (offerMedia) put("media",true)
+                            if (capped) put("maxBitrateBps",4_000_000)
+                        },
                     ).also { pendingVideo = it }
                 }
                 controlReader = rdBinaryScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -1301,6 +1335,8 @@ class RemoteDesktopBinarySession internal constructor(
                 if (_closed) return true
                 outbound?.close()
                 outbound = null
+                media?.close()
+                media = null
                 controlReader = null
                 controlStream = null
             }
@@ -1361,6 +1397,7 @@ class RemoteDesktopBinarySession internal constructor(
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
                         synchronized(lock) {
                             if (_closed || controlStream !== stream) return
+                            if (media?.receive(json,msg) == false) return@synchronized
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.viewerId == viewerId) {
                                 audioAllowed = "audio.listen" in msg.capabilities
                             }
@@ -1388,10 +1425,10 @@ class RemoteDesktopBinarySession internal constructor(
         }
     }
 
-    private suspend fun writeControlLoop(stream: MuxStream, messages: ReceiveChannel<RemoteDesktopViewerToHostControl>) {
+    private suspend fun writeControlLoop(stream: MuxStream, messages: ReceiveChannel<JsonObject>) {
         for (message in messages) {
             if (isClosed || stream.isClosed) return
-            val encoded = runCatching { RemoteDesktopBinaryCodec.encodeControlMessage(message.toJson()) }.getOrNull()
+            val encoded = runCatching { RemoteDesktopBinaryCodec.encodeControlMessage(message) }.getOrNull()
                 ?: continue
             try {
                 stream.write(encoded)
@@ -1425,7 +1462,12 @@ class RemoteDesktopBinarySession internal constructor(
                     }
                     stream.consume(event.data.size)
                     for (packet in packets) {
-                        emit(RemoteDesktopBinaryInbound.Video(packet))
+                        synchronized(lock) {
+                            if (_closed || deciding || videoStream !== stream) return
+                            val path = media
+                            if (path == null) emit(RemoteDesktopBinaryInbound.Video(packet))
+                            else path.video(packet)
+                        }
                     }
                 }
                 MuxStreamEvent.End -> continue

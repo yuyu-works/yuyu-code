@@ -108,6 +108,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.system.DesktopMediaPeer
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
@@ -236,6 +237,15 @@ fun RemoteDesktopScreen(
             onToast = { message -> app.showToast(message) },
             confirmRdRelay = confirmNode,
             sound = sound,
+            media = DesktopMediaPeer.factory(app),
+            metered = {
+                runCatching {
+                    context.getSystemService(ConnectivityManager::class.java)?.let {
+                        it.isActiveNetworkMetered ||
+                            it.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+                    } ?: true
+                }.getOrDefault(true)
+            },
             newTrace = { automatic ->
                 RdDesktopTrace(automatic, desktopNetwork(context), SystemClock::elapsedRealtime) { line ->
                     Log.i("RemoteDesktop", line)
@@ -268,11 +278,13 @@ fun RemoteDesktopScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, controller) {
+    val locked by app.lock.locked.collectAsState()
+    DisposableEffect(lifecycleOwner, controller, locked) {
+        controller.setLifecyclePaused(locked || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> controller.setLifecyclePaused(true)
-                Lifecycle.Event.ON_START -> controller.setLifecyclePaused(false)
+                Lifecycle.Event.ON_START -> controller.setLifecyclePaused(locked)
                 else -> Unit
             }
         }
