@@ -532,6 +532,7 @@ data class HostUiState(
     // Automatic attempts also report Reconnecting. Waiting settles the first round until foreground or Online.
     val boardRoundPending: Boolean? = null,
     val sessionListPending: Boolean = true,
+    val sessionListReadFailed: Boolean = false,
 ) {
     /** What to say while it is connected, but slow to answer what the user waits for; else null. */
     val slowNotice: String?
@@ -2153,6 +2154,7 @@ class HostModel(
                     else -> cur.boardRoundPending
                 },
                 sessionListPending = shouldRefreshIfOnline || sessionsNeedsBaselineSync,
+                sessionListReadFailed = cur.sessionListReadFailed && !shouldRefreshIfOnline,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
                 agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
                 appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
@@ -3087,6 +3089,7 @@ class HostModel(
             pendingConflictResetGen = resetGen
             conflictRetryAttempt = 0
             refreshCycleHasSuccess = false
+            _state.update { if (it.sessionListReadFailed) it.copy(sessionListReadFailed = false) else it }
             refreshDomainsLocked(
                 domains = EnumSet.allOf(ListDomain::class.java),
                 includeProviders = true,
@@ -3296,6 +3299,8 @@ class HostModel(
                 anyCoreFailed = true
                 if (!allowFallbackMerge) {
                     failedRetryDomains.add(ListDomain.SESSIONS)
+                } else if (sessionsNeedsBaselineSync && sessionsSyncEpoch.get() == startSessionsSyncEpoch) {
+                    _state.update { it.copy(sessionListReadFailed = true) }
                 }
             }
         }
@@ -3812,6 +3817,7 @@ class HostModel(
             it.copy(
                 sessions = hostCache.summaries.values.toList(),
                 sessionListPending = sessionsNeedsBaselineSync,
+                sessionListReadFailed = it.sessionListReadFailed && sessionsNeedsBaselineSync,
                 tasks = hostCache.tasks.values.toList(),
                 bots = orderedBots,
                 hasSyncedBots = hasSyncedBotList,

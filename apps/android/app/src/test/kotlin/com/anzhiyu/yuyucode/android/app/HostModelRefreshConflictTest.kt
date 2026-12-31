@@ -1118,6 +1118,36 @@ class HostModelRefreshConflictTest {
     }
 
     @Test
+    fun `the board offers a manual refresh only after the last session list retry`() = runTest {
+        val channel = ControlledHostChannel().handle("sessions.list") { call, _ ->
+            check(call > 4) { "Session list unavailable" }
+            YuyuJson.encodeToJsonElement(listOf(sampleSession("s-new")))
+        }
+        val host = HostModel(
+            knownHost = testKnownHost(), channel = channel, deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            runCurrent()
+            for (wait in HostModel.CONFLICT_RETRY_BACKOFF_MS) {
+                assertFalse(host.state.value.sessionListReadFailed)
+                advanceTimeBy(wait)
+                runCurrent()
+            }
+            assertEquals(4, channel.count("sessions.list"))
+            assertTrue(host.state.value.sessionListReadFailed)
+            assertTrue(host.sessionsPending)
+            host.refreshAll()
+            runCurrent()
+            assertFalse(host.state.value.sessionListReadFailed)
+            assertFalse(host.sessionsPending)
+            assertEquals("s-new", host.state.value.sessions.single().id)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun `sessions stay pending until their own list is read since the computer connected`() = runTest {
         val channel = ControlledHostChannel()
             .handle("sessions.list") { call, _ ->
