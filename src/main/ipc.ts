@@ -498,8 +498,7 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:host-agents',
 ])
 
-// What the page of a window that shows a computer's screen may call: the look and the language, the
-// connection to a computer, and its own window.
+// A screen window may access its appearance, its connection and its own window.
 const SCREEN_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
@@ -507,6 +506,7 @@ const SCREEN_CHANNELS = new Set<string>([
   'themes:read-components',
   'remote-desktop:open-viewer',
   'remote-desktop:read-clipboard',
+  'remote-desktop:clipboard-sequence',
   'remote-desktop:write-clipboard',
   'remote-desktop:system-keys',
   'remote-desktop:open-accessibility',

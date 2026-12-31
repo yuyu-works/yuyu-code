@@ -14,7 +14,7 @@ import type { SettingsFile } from './settings'
 import {
   parseClipboardPart,
   type RemoteDesktopClipboardPart,
-  type RemoteDesktopOwnClipboard,
+  type PageClipboard,
 } from './remote-desktop-clipboard'
 import { wholeJson } from './whole-text'
 
@@ -872,7 +872,7 @@ export interface RemoteDesktopApi {
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
   /** This device's clipboard, which a page in a browser may not read by itself. */
-  clipboard?: RemoteDesktopOwnClipboard
+  clipboard?: PageClipboard
   systemKeys?: SystemKeys
 }
 

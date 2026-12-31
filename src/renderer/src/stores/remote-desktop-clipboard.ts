@@ -25,13 +25,23 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
     typeof window !== 'undefined' ? window.kettu?.remoteDesktop?.clipboard : undefined
   return {
     read: () => (own() ?? PAGE_CLIPBOARD).read(),
+    sequence: own()?.sequence,
     write(text, signal) {
       const clipboard = own()
       return clipboard ? writesElsewhere(clipboard.write)(text, signal) : PAGE_CLIPBOARD.write(text)
     },
-    writeImage: (bytes, signal) => {
+    async writeImage(bytes, signal, expected = null) {
+      if (signal?.aborted) return
       const desktop = own()
-      return desktop ? desktop.writeImage!(bytes) : PAGE_CLIPBOARD.writeImage!(bytes, signal)
+      if (!desktop?.image) return PAGE_CLIPBOARD.writeImage!(bytes, signal)
+      const token = crypto.randomUUID()
+      const cancel = () => void desktop.image!({ cancel: token }).catch(() => {})
+      signal?.addEventListener('abort', cancel, { once: true })
+      try {
+        await desktop.image({ token, bytes, expected })
+      } finally {
+        signal?.removeEventListener('abort', cancel)
+      }
     },
   }
 }

@@ -72,7 +72,7 @@ export function ownClipboard(
             if ((await readOpenText(platform, clipboard)) !== '') return null
             return blob.size > MAX_IMAGE_BYTES ? 'large' : imageBytes(blob)
           },
-          writeImage: (bytes, signal) =>
+          writeImage: (bytes, signal, expected) =>
             writeInOrder(clipboard, async () => {
               if (signal?.aborted) return
               const info = imageInfo(bytes)
@@ -84,6 +84,8 @@ export function ownClipboard(
                   : await (
                       await import('../browser/png-encoder')
                     ).encodeNativeImageToPng(nativeImage.createFromBuffer(Buffer.from(bytes)))
+              if (expected != null && (await clipboardSequence()) !== expected)
+                throw new Error('Clipboard changed')
               if (signal?.aborted) return
               await clipboard.write!([
                 new ClipboardItem({
@@ -118,12 +120,45 @@ export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextC
   const own = ownClipboard(clipboard)
   const write = clipboardWriter(own)
   handle('remote-desktop:read-clipboard', 0, () => own.read())
-  handle('remote-desktop:write-clipboard', 1, async (_, text) => {
-    if (text instanceof Uint8Array && own.writeImage) return write(text)
-    if (typeof text !== 'string' || text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
-      throw new Error('Not a text for the clipboard')
+  handle('remote-desktop:clipboard-sequence', 0, clipboardSequence)
+  const pending = new Map<unknown, { token: string; stop: AbortController }>()
+  handle('remote-desktop:write-clipboard', 1, async (caller, value) => {
+    if (typeof value === 'string' && value.length <= REMOTE_DESKTOP_CLIPBOARD_CHARS)
+      return write(value)
+    if (!value || typeof value !== 'object') throw new Error('Invalid clipboard content')
+    const window = caller.window
+    const previous = pending.get(window)
+    if ('cancel' in value) {
+      if (previous && previous.token === value.cancel) previous.stop.abort()
+      return
     }
-    await write(text)
+    if (
+      !('bytes' in value && 'token' in value && 'expected' in value) ||
+      typeof value.token !== 'string' ||
+      !value.token ||
+      value.token.length > 64 ||
+      !(value.bytes instanceof Uint8Array) ||
+      value.bytes.length > MAX_IMAGE_BYTES ||
+      (value.expected !== null &&
+        (typeof value.expected !== 'number' ||
+          !Number.isSafeInteger(value.expected) ||
+          value.expected < 0))
+    )
+      throw new Error('Invalid clipboard image')
+    previous?.stop.abort()
+    const item = { token: value.token, stop: new AbortController() }
+    pending.set(window, item)
+    const sender = (caller.event as Electron.IpcMainInvokeEvent | undefined)?.sender
+    const cancel = () => item.stop.abort()
+    sender?.once('destroyed', cancel)
+    sender?.once('did-start-navigation', cancel)
+    try {
+      await write({ bytes: value.bytes, expected: value.expected, signal: item.stop.signal })
+    } finally {
+      sender?.removeListener('destroyed', cancel)
+      sender?.removeListener('did-start-navigation', cancel)
+      if (pending.get(window) === item) pending.delete(window)
+    }
   })
 }
 
@@ -217,6 +252,7 @@ export class ClipboardShare {
       enabled()
     const link = new ClipTransfer({
       active,
+      sequence: () => this.sequence(),
       pace,
       write: async (bytes) => sink.write(bytes),
       failed: () => clip.close(),
@@ -225,8 +261,11 @@ export class ClipboardShare {
         this.enqueue(async () => {
           await this.free()
           if (!offer.current()) return
+          if (offer.stamp === null || (await this.sequence()) !== offer.stamp)
+            throw new Error('Clipboard changed')
+          if (!offer.current()) return
           const writes = ++this.writes
-          const writing = this.clipboard.writeImage!(bytes, offer.signal)
+          const writing = this.clipboard.writeImage!(bytes, offer.signal, offer.stamp)
           this.writing = writing
           try {
             await writing

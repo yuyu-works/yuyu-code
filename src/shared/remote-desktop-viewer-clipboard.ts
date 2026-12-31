@@ -1,6 +1,6 @@
 // The clipboard's text between this device and the computer whose screen it shows and controls.
 
-import { ClipPace, ClipTransfer, MAX_IMAGE_BYTES } from './remote-desktop-clip'
+import { type IncomingClip, ClipPace, ClipTransfer, MAX_IMAGE_BYTES } from './remote-desktop-clip'
 import type { ClipEvent, ClipWrite } from './remote-desktop-clip-lane'
 import type { RemoteDesktopInputEvent } from './remote-desktop'
 import {
@@ -80,30 +80,55 @@ export class ViewerClipboard {
         progress: (part) => this.progress(part),
         large: () => this.deps.say({ kind: 'large' }),
         failed: () => this.disconnect(),
-        image: async (bytes, offer) => {
-          this.progress(null)
-          if (!offer.current()) return
-          const turn = ++this.writes
-          const put = async () => {
-            if (turn !== this.writes || !this.deps.own.writeImage) return
-            try {
-              await this.writeNewest(bytes)
-              if (turn === this.writes) {
-                this.both = null
-                this.deps.say(null)
-              }
-            } catch {
-              if (turn === this.writes) this.deps.say({ kind: 'imageBlocked', retry: put })
-            }
-          }
-          this.writing = put()
-          await this.writing
-        },
+        sequence: this.deps.own.sequence,
+        image: (bytes, offer) => this.acceptImage(bytes, offer),
       })
     } else if (this.laneId === event.viewerId) {
       if (event.open === false) this.disconnect()
       else if (event.data) this.link?.read(event.data)
     }
+  }
+  private async acceptImage(bytes: Uint8Array, offer: IncomingClip): Promise<void> {
+    this.progress(null)
+    if (!offer.current() || !this.deps.own.writeImage) return
+    const turn = ++this.writes
+    const current = () => turn === this.writes && offer.current()
+    const write = async () => {
+      await this.writeNewest({ bytes, expected: offer.stamp, signal: offer.signal })
+      if (current()) {
+        this.both = null
+        this.deps.say(null)
+      }
+    }
+    if (offer.stamp !== null) {
+      const pending = write()
+      this.writing = pending.catch(() => {})
+      await pending
+      return
+    }
+    // No trustworthy system change number. Only this click authorizes a write.
+    await new Promise<void>((resolve) => {
+      let busy = false
+      const retire = () => {
+        if (turn === this.writes) this.deps.say(null)
+        resolve()
+      }
+      offer.signal.addEventListener('abort', retire, { once: true })
+      const retry = async () => {
+        if (busy || !current()) return
+        busy = true
+        try {
+          const pending = write()
+          this.writing = pending.catch(() => {})
+          await pending
+          offer.signal.removeEventListener('abort', retire)
+          resolve()
+        } catch {
+          busy = false
+        }
+      }
+      this.deps.say({ kind: 'imageBlocked', retry })
+    })
   }
   private disconnect(): void {
     const link = this.link

@@ -8774,6 +8774,20 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.viewer.write(key)
     await vi.waitFor(() => expect(s.received).toHaveLength(1))
   })
+  it('preserves a host copy between request and last chunk', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    const local = sample()
+    s.held.image = local
+    hold.resume()
+    await hold.drain()
+    await s.service['clipboard']!.enqueue(async () => {})
+    expect(s.held.image).toBe(local)
+    expect(s.images).toHaveLength(0)
+    expect(pasteKeys(s)).toHaveLength(0)
+  })
   it('does not swallow a screenshot copied 75 ms after a paste', async () => {
     const s = await setup()
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
@@ -9124,6 +9138,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     const shown: RemoteDesktopHostToViewerControl[] = []
     const client = new ViewerClipboard({
       own: {
+        sequence: async () => 1,
         read: async () => ({ kind: 'none' }),
         write: async () => {},
         writeImage: async (bytes) => {

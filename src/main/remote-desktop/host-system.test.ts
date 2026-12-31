@@ -19,6 +19,48 @@ vi.mock('electron', () => ({
   powerSaveBlocker: {},
 }))
 
+it('withdraws an IPC image before the shared clipboard queue releases it', async () => {
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const write = vi.fn(async () => {})
+  const clipboard = {
+    read: async () => [],
+    has: async () => false,
+    readText: async () => '',
+    writeText: async () => {
+      entered.resolve()
+      await gate.promise
+    },
+    write,
+  }
+  const handlers = new Map<string, (caller: unknown, value: unknown) => Promise<void>>()
+  registerPageClipboardIpc(
+    ((channel: string, _arity: number, handler: never) => {
+      handlers.set(channel, handler)
+    }) as unknown as SafeIpcHandle,
+    clipboard,
+  )
+  const page = handlers.get('remote-desktop:write-clipboard')!
+  const caller = { window: {} }
+  const bytes = Uint8Array.from(
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  )
+  const first = ownClipboard(clipboard, 'linux').write('first')
+  await entered.promise
+  const image = page(caller, { bytes, expected: null, token: 'one' })
+  await page(caller, { cancel: 'one' })
+  gate.resolve()
+  await Promise.all([first, image])
+  expect(write).not.toHaveBeenCalled()
+  const next = page(caller, { bytes, expected: null, token: 'two' })
+  await page(caller, { cancel: 'one' })
+  await next
+  expect(write).toHaveBeenCalledOnce()
+})
+
 it('orders a slow page image and host text on the same native clipboard', async () => {
   const started = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
@@ -49,7 +91,11 @@ it('orders a slow page image and host text on the same native clipboard', async 
         'base64',
       ),
     )
-    const image = handlers.get('remote-desktop:write-clipboard')!(undefined as never, bytes)
+    const image = handlers.get('remote-desktop:write-clipboard')!({ window: {} } as never, {
+      bytes,
+      expected: null,
+      token: 'test',
+    })
     await Promise.race([started.promise, image as Promise<void>])
     const text = ownClipboard(clipboard, 'linux').write('latest')
     expect.soft(writes).toEqual([])

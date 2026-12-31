@@ -31,7 +31,7 @@ export interface RemoteDesktopOwnClipboard {
   /** OS change number, or null when automatic replacement cannot be checked. */
   sequence?(): Promise<number | null>
   readImage?(): Promise<Uint8Array | 'large' | null>
-  writeImage?(bytes: Uint8Array, signal?: AbortSignal): Promise<void>
+  writeImage?(bytes: Uint8Array, signal?: AbortSignal, expected?: number | null): Promise<void>
   /**
    * Rejects when the clipboard does not get the text. A write that waits for its turn, or for
    * another program, gives up once `signal` is aborted.
@@ -75,11 +75,28 @@ export function writesNewest<T = string>(
   }
 }
 
+export type ImageWrite = { bytes: Uint8Array; expected: number | null; signal: AbortSignal }
+export type PageImageRequest =
+  { token: string; bytes: Uint8Array; expected: number | null } | { cancel: string }
+export type PageClipboard = Pick<RemoteDesktopOwnClipboard, 'read' | 'write' | 'sequence'> & {
+  image?(request: PageImageRequest): Promise<void>
+}
+
 export function clipboardWriter(own: RemoteDesktopOwnClipboard) {
-  return writesNewest<string | Uint8Array>((value, signal) => {
+  return writesNewest<string | ImageWrite>((value, signal) => {
     if (typeof value === 'string') return own.write(value, signal)
     if (!own.writeImage) throw new Error('Image clipboard unavailable')
-    return own.writeImage(value, signal)
+    const { bytes, expected } = value
+    const current = AbortSignal.any([signal, value.signal])
+    const put = () =>
+      current.aborted ? Promise.resolve() : own.writeImage!(bytes, current, expected)
+    // Keep an explicit browser click synchronous through to Clipboard.write.
+    if (expected === null) return put()
+    return (async () => {
+      if (current.aborted) return
+      if ((await own.sequence?.()) !== expected) throw new Error('Clipboard changed')
+      await put()
+    })()
   })
 }
 

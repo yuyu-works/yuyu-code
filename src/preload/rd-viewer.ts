@@ -10,14 +10,15 @@ import type {
   RemoteDesktopViewerToHostControl,
   SystemKeys,
 } from '@shared/remote-desktop'
-import type { RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import type { PageClipboard } from '@shared/remote-desktop-clipboard'
 import { invoke, send, subscribe } from './ipc'
 import type { ClientPort } from './port-client'
 
 /** This computer's clipboard, for the pages that show another one's screen. */
-export const ownClipboard: RemoteDesktopOwnClipboard = {
+export const ownClipboard: PageClipboard = {
   read: () => invoke('remote-desktop:read-clipboard'),
-  writeImage: (bytes) => invoke('remote-desktop:write-clipboard', bytes),
+  sequence: () => invoke('remote-desktop:clipboard-sequence'),
+  image: (request) => invoke('remote-desktop:write-clipboard', request),
   write: (text) => invoke('remote-desktop:write-clipboard', text),
 }
 

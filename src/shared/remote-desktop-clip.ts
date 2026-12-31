@@ -141,8 +141,10 @@ interface Transfer {
   offset: number
   paste: boolean
   image: ClipImage
+  stamp?: number | null
 }
 export interface IncomingClip {
+  stamp: number | null
   id: number
   paste: boolean
   current(): boolean
@@ -154,6 +156,7 @@ interface ClipOptions {
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
   nextId?(): number
   offered?(id: number): void
+  sequence?(): Promise<number | null>
   aim?(id: number): void
   waitForReceipt?: boolean
   active?(): boolean
@@ -237,9 +240,16 @@ export class ClipTransfer {
         return
       }
       this.options.offered?.(id)
-      this.incoming = { id, offset: 0, bytes: new Uint8Array(value), paste, image }
+      const item: Transfer = { id, offset: 0, bytes: new Uint8Array(value), paste, image }
+      this.incoming = item
+      const want = (stamp: number | null) => {
+        if (this.incoming !== item || !this.active()) return
+        item.stamp = stamp
+        this.send(clipFrame(WANT, id))
+      }
       this.progress(0)
-      this.send(clipFrame(WANT, id))
+      if (this.options.sequence) void this.options.sequence().then(want, () => want(null))
+      else want(null)
       return
     }
     if (kind === CANCEL) {
@@ -258,7 +268,7 @@ export class ClipTransfer {
       return
     }
     const item = this.incoming
-    if (item?.id !== id) return
+    if (item?.id !== id || item.stamp === undefined) return
     if (item.offset !== value || value + data.length > item.bytes.length) return this.cancel()
     item.bytes.set(data, value)
     item.offset += data.length
@@ -278,7 +288,13 @@ export class ClipTransfer {
     const current = () => this.incoming === item && this.active()
     this.committing = new AbortController()
     void this.options
-      .image(item.bytes, { id, paste: item.paste, current, signal: this.committing.signal })
+      .image(item.bytes, {
+        id,
+        stamp: item.stamp,
+        paste: item.paste,
+        current,
+        signal: this.committing.signal,
+      })
       .then(
         () => {
           if (current()) this.clear()
