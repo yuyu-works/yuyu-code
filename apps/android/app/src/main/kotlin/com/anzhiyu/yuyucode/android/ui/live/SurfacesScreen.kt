@@ -208,6 +208,24 @@ internal fun TerminalTabs.canSendTerminalInput(
     return input == TerminalInputKind.Stop || current.control !is SurfaceControl.Agent
 }
 
+internal fun TerminalSurfaceTracker.handleAttachFailure(
+    id: String,
+    coord: TerminalStreamCoordinator,
+    generation: Int,
+    error: Throwable,
+    onRpcFailure: (Throwable) -> Unit,
+    publish: () -> Unit,
+) {
+    if ((error as? HostRpcException)?.code == "host_restarted") {
+        coord.failAttach(generation, retryable = true)
+        onRpcFailure(error)
+    } else {
+        coord.failAttach(generation)
+        tabs.markStale(id)
+        publish()
+    }
+}
+
 private sealed class ActiveSurfaceTab {
     data class Terminal(val id: String) : ActiveSurfaceTab()
     data class Device(val id: String) : ActiveSurfaceTab()
@@ -484,14 +502,7 @@ internal fun SurfacesPanelContent(
             coord.failAttach(gen, retryable = true)
             throw err
         } catch (err: Throwable) {
-            if ((err as? HostRpcException)?.code == "host_restarted") {
-                coord.failAttach(gen, retryable = true)
-                handleTerminalRpcFailure(err)
-            } else {
-                coord.failAttach(gen)
-                termTabsState.markStale(id)
-                publishTerminals()
-            }
+            terminalSurface.handleAttachFailure(id, coord, gen, err, ::handleTerminalRpcFailure, ::publishTerminals)
         }
     }
 
