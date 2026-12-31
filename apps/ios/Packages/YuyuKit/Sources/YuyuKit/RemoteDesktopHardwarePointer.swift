@@ -90,6 +90,8 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   private var mask: Set<Button> = []
   private var scrolling = false
   private var scroll = RemoteDesktopScroll()
+  private var heldModifiers: [RemoteDesktopModifier] = []
+  private var ignoredModifiers: Set<RemoteDesktopModifier> = []
 
   public init() {}
 
@@ -127,8 +129,21 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
   public mutating func release() -> [Event] {
     leave()
+    noteModifiers([])
     mask.removeAll()
     return mouse.releaseAll(at: nil)
+  }
+
+  /// UIKit may keep reporting held modifiers after the software keyboard takes focus.
+  /// Ignore each of those keys until a real keyboard or pointer event sees it up.
+  public mutating func keyboardOpened() {
+    ignoredModifiers = Set(heldModifiers)
+    mouse.endRow()
+  }
+
+  public mutating func noteModifiers(_ keys: [RemoteDesktopModifier]) {
+    heldModifiers = keys
+    ignoredModifiers.formIntersection(keys)
   }
 
   public mutating func fingerButton(
@@ -163,13 +178,15 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   }
 
   public mutating func handle(
-    _ sample: Sample, modifiers: [RemoteDesktopModifier], sticky: inout RemoteDesktopStickyModifiers
+    _ sample: Sample, modifiers: [RemoteDesktopModifier]?, sticky: inout RemoteDesktopStickyModifiers
   ) -> [Event] {
     let context = sample.context
     let point = sample.point
     guard context.region != nil else { return release() }
     var target = sample.target
-    let keys = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: context.isMac)
+    if let modifiers { noteModifiers(modifiers) }
+    let keys = RemoteDesktopModifier.fromKeyboard(
+      heldModifiers.filter { !ignoredModifiers.contains($0) }, hostIsMacOS: context.isMac)
     switch sample.action {
     case .hover:
       guard let target else {

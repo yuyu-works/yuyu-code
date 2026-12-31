@@ -342,6 +342,65 @@ import Testing
     }
   }
 
+  @Test(arguments: [false, true])
+  func keyboardFinishesTapBeforeReverseKeyUps(withMouse: Bool) {
+    var keyboard = RemoteDesktopHardwareKeys()
+    var screen = Screen(countsClicks: false)
+    var touch = RemoteDesktopCanvasTouch()
+    var queue = RemoteDesktopInputQueue()
+    let context = RemoteDesktopCanvasTouch.Context(isTrackpad: false, canControl: true)
+    let finger = RemoteDesktopCanvasTouch.Finger(id: 1, point: .init(x: 200, y: 200))
+    let held: [RemoteDesktopModifier] = [.ctrl, .shift]
+    if withMouse { _ = screen.send(.hover, keys: held) }
+    // The field forwards special keys with flags, never a standalone down for the flags themselves.
+    for usage in [224, 225] {
+      let modifier = keyboard.event(usage: usage, action: .down, modifiers: held, composing: false, canControl: true)
+      #expect(modifier == nil)
+    }
+    for (usage, code) in [(80, "ArrowLeft"), (43, "Tab"), (80, "ArrowLeft")] {
+      let down = keyboard.event(usage: usage, action: .down, special: code, modifiers: held, composing: false, canControl: true)
+      #expect(down == .key(code: code, action: .down, modifiers: held))
+    }
+    _ = touch.touchesBegan([finger], at: 1, in: context)
+    _ = touch.touchesEnded([finger], at: 1.02, in: context)
+    let releases = keyboard.releaseAll {
+      for case .desktopClick(let point) in touch.handOff(in: context) {
+        if let click = screen.pointer.fingerButton(
+          .left, .click, at: point, order: .first, onKey: false, modifiers: &screen.sticky, canControl: true)
+        {
+          queue.add(click)
+        }
+      }
+    }
+    for event in releases { queue.add(event) }
+    #expect(queue.next() == .mouseButton(button: .left, action: .click, x: 0.5, y: 0.5))
+    #expect(queue.next() == .key(code: "Tab", action: .up))
+    #expect(queue.next() == .key(code: "ArrowLeft", action: .up))
+    #expect(queue.isEmpty && keyboard.releaseAll().isEmpty)
+    let late = keyboard.event(usage: 80, action: .up, modifiers: [], composing: false, canControl: true)
+    #expect(late == nil && touch.tick(at: 2, in: context).isEmpty)
+  }
+
+  @Test func keyboardDropsOldModifiersUntilTheyAreReleased() {
+    var screen = Screen(countsClicks: false)
+    let held: [RemoteDesktopModifier] = [.ctrl, .shift]
+    let wheel = Pointer.Action.scroll(dx: 0, dy: 5, discrete: false, began: true)
+    #expect(screen.send(wheel, keys: held).count == 5)
+    screen.pointer.keyboardOpened()
+    #expect(screen.send(.buttons([.left], taps: 1), keys: held) == [
+      .mouseButton(button: .left, action: .down, x: 0.5, y: 0.5)
+    ])
+    #expect(screen.send(.buttons([]), keys: held) == [.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)])
+    #expect(screen.send(wheel, keys: held) == [.wheel(deltaX: 0, deltaY: -10, x: 0.5, y: 0.5)])
+    screen.pointer.noteModifiers([.shift])
+    #expect(screen.send(wheel, keys: held) == [
+      .key(code: "MetaLeft", action: .down), .wheel(deltaX: 0, deltaY: -10, x: 0.5, y: 0.5),
+      .key(code: "MetaLeft", action: .up),
+    ])
+    _ = screen.send(.hover)
+    #expect(screen.send(wheel, keys: held).count == 5)
+  }
+
   @Test func keyboardClickAndWheelUseExistingInputEvents() {
     var screen = Screen()
     screen.context.isMac = false

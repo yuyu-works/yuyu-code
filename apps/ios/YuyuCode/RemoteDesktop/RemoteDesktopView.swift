@@ -245,6 +245,7 @@ struct RemoteDesktopView: View {
   private func tap(_ item: RemoteDesktopToolbar.Item) {
     stream.stopScrollGlide()
     guard item == .controls || stream.canControl else { return explain() }
+    if item == .keyboard { stream.prepareForKeyboard() }
     if item == .controls, !panelOpen { showsDiagnostics = false }
     withAnimation(motion) {
       panelOpen = item == .controls && !panelOpen

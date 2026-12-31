@@ -957,7 +957,7 @@ final class RemoteDesktopStream {
     if flags.contains(.control) { keys.append(.ctrl) }
     if flags.contains(.alternate) { keys.append(.alt) }
     if flags.contains(.shift) { keys.append(.shift) }
-    let events = pointer.handle(sample, modifiers: keys, sticky: &stickyModifiers)
+    let events = pointer.handle(sample, modifiers: panning ? nil : keys, sticky: &stickyModifiers)
     guard !events.isEmpty else { return }
     if pointer.location != nil, let target = sample.target {
       cursorReconcileTask?.cancel()
@@ -1058,6 +1058,7 @@ final class RemoteDesktopStream {
     usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
     modifiers: [RemoteDesktopModifier], composing: Bool
   ) -> Bool {
+    pointer.noteModifiers(modifiers)
     if hardwareKeys.handlesPaste(
       usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: modifiers,
       composing: composing, canControl: canControl, paste: { self.sendMacro(.paste) })
@@ -1071,6 +1072,12 @@ final class RemoteDesktopStream {
     guard case .key(let code, let edge, let held)? = event else { return false }
     sendKey(code: code, action: edge, extraModifiers: held)
     return true
+  }
+
+  func prepareForKeyboard() {
+    let releases = hardwareKeys.releaseAll { finishFingerInput() }
+    for event in releases { enqueueInput(event) }
+    pointer.keyboardOpened()
   }
 
   func releaseKeyboardKeys() {
