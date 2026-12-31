@@ -1608,6 +1608,43 @@ private let png = Data(
     #expect(counts == [1, 1])
   }
 
+  @Test(arguments: ["plain", "toolbar", "physical"], [true, false])
+  func heldVDoesNotStartAnotherPaste(_ first: String, mac: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.board.releaseText(); host.close() }
+    host.mac = mac
+    try await host.open()
+    let primary: RemoteDesktopModifier = mac ? .meta : .ctrl
+    host.board.text = ""
+    host.board.alternate = "once"
+    host.board.holdAlternate = true
+    if first == "toolbar" { host.tapModifier(.shift, at: 1) }
+    host.key(.down, first == "physical" ? [primary, .shift] : [primary])
+    if first == "plain" {
+      try await eventually { host.board.waitingTexts.count == 1 }
+    }
+    // The field keeps the same stream when it gains focus. Shift may no longer be present.
+    host.key(.down, [primary])
+    host.key(.up, [])
+    host.board.releaseText()
+    if first == "plain" {
+      try await eventually { host.messages.contains { $0["text"] == "once" } }
+    }
+    try await host.flushInput()
+    let down = RemoteDesktopInputEvent.key(code: "KeyV", action: .down, modifiers: [primary, .shift])
+    let up = RemoteDesktopInputEvent.key(code: "KeyV", action: .up)
+    #expect(host.keyEvents == (first == "plain" ? [] : [down.json, up.json]))
+    #expect(host.board.textReads == (first == "plain" ? 1 : 0))
+    #expect(host.board.alternateReads == host.board.textReads && !host.sticky.hasActiveModifiers)
+    #expect(host.messages.filter { $0["type"] == "clipboard" }.count == host.board.textReads)
+    host.board.changeCount += 1
+    host.board.text = "next"
+    host.key(.down, [primary])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.messages.filter { $0["text"] == "next" }.count == 1)
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
