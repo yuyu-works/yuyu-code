@@ -219,6 +219,7 @@ struct DesktopStage {
   @State private fullHeight: number = 0;
   @State private plan: DesktopLayout =
     desktopLayout({ width: 390, height: 840, top: 0, bottom: 0, side: 0, aspect: 0 });
+  @State private pinchFree: DesktopRect | undefined = undefined;
   @State private shortcutPlan: DesktopLayout = this.plan;
   @State private shortcutItems: RemoteDesktopShortcut[] = [];
   @State private shortcutOS: ShortcutOS = 'windows';
@@ -573,7 +574,7 @@ struct DesktopStage {
 
   private displayedPlan(): DesktopLayout {
     return this.showsShortcuts() && this.shortcutAccess() && this.chrome && !this.panel && !this.ime &&
-      !this.voiceStep && !this.zoomed && !this.inactive && !this.reconnecting && !this.switchPrompt &&
+      !this.voiceStep && !this.pinchFree && !this.zoomed && !this.inactive && !this.reconnecting && !this.switchPrompt &&
       !this.shortcutStep && (this.shortcutsLoaded || this.shortcutItems.length > 0) ? this.shortcutPlan : this.plan;
   }
 
@@ -1430,7 +1431,7 @@ struct DesktopStage {
         }
       } else {
         RemoteDesktopCanvas({
-          controller: this.video, videoSize: this.videoSize, free: this.displayedPlan().free,
+          controller: this.video, videoSize: this.videoSize, free: this.pinchFree ?? this.displayedPlan().free,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
           canControl: !this.voiceStep && !this.shortcutStep && this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
@@ -1441,6 +1442,10 @@ struct DesktopStage {
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
           onRelease: (): void => this.release(),
           onToggleChrome: (): void => this.toggleChrome(),
+          onPinch: (active: boolean): void => {
+            // Retain the canvas coordinates until lift, even when the strip disappears mid-pinch.
+            this.pinchFree = active && this.showsShortcuts() ? this.displayedPlan().free : undefined;
+          },
           onView: (zoom: number, picture: DesktopRect): void => {
             this.zoom = zoom;
             this.zoomed = zoom > 1;

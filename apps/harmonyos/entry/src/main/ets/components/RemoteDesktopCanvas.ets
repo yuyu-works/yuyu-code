@@ -46,6 +46,7 @@ export struct RemoteDesktopCanvas {
   onRelease: () => void = (): void => {};
   onPasteKey?: (event: KeyEvent) => boolean;
   onToggleChrome: () => void = (): void => {};
+  onPinch: (active: boolean) => void = (): void => {};
   onView: (zoom: number, picture: DesktopRect) => void = (): void => {};
   // The on-screen mouse buttons go through the same gestures.
   onGestures: (gestures: RemoteDesktopGestures) => void = (): void => {};
@@ -61,6 +62,7 @@ export struct RemoteDesktopCanvas {
   private wheelScale: number = 1;
   private canvasReady: boolean = false;
   private dragging: boolean = false;
+  private pinching: boolean = false;
   private fingers: Set<number> = new Set<number>();
   private context2d: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private gestures: RemoteDesktopGestures = new RemoteDesktopGestures({
@@ -82,7 +84,7 @@ export struct RemoteDesktopCanvas {
 
   aboutToDisappear(): void {
     this.canvasReady = false;
-    this.gestures.cancel();
+    this.cancelTouch();
   }
 
   private layoutVideo(): void {
@@ -120,6 +122,10 @@ export struct RemoteDesktopCanvas {
 
   private project(): void {
     const next = this.gestures.viewport;
+    if (!this.pinching && this.fingers.size >= 2 && next.zoom !== this.viewport.zoom) {
+      this.pinching = true;
+      this.onPinch(true);
+    }
     if (next.zoom !== this.viewport.zoom || next.panX !== this.viewport.panX || next.panY !== this.viewport.panY) {
       this.viewport = next;
     }
@@ -223,11 +229,22 @@ export struct RemoteDesktopCanvas {
     ctx.restore();
   }
 
+  private finishPinch(): void {
+    if (!this.pinching) return;
+    this.pinching = false;
+    this.onPinch(false);
+  }
+
+  private cancelTouch(): void {
+    this.fingers.clear();
+    this.gestures.cancel();
+    this.finishPinch();
+  }
+
   private touch(event: TouchEvent): void {
     if (event.source === SourceType.Mouse) return;
     if (event.type === TouchType.Cancel) {
-      this.fingers.clear();
-      this.gestures.cancel();
+      this.cancelTouch();
       return;
     }
     if (event.type !== TouchType.Down && event.type !== TouchType.Move && event.type !== TouchType.Up) return;
@@ -244,6 +261,7 @@ export struct RemoteDesktopCanvas {
     let lifted: TrackpadPoint | undefined = undefined;
     if (event.type === TouchType.Up && up) lifted = { x: up.x, y: up.y };
     this.gestures.touch(active, event.type === TouchType.Down, lifted);
+    if (this.fingers.size === 0) this.finishPinch();
     event.stopPropagation();
   }
 
@@ -321,6 +339,6 @@ export struct RemoteDesktopCanvas {
     .onMouse((event: MouseEvent): void => this.mouse(event))
     .onAxisEvent((event: AxisEvent): void => this.axis(event))
     .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event))
-    .onBlur((): void => this.gestures.cancel())
+    .onBlur((): void => this.cancelTouch())
   }
 }

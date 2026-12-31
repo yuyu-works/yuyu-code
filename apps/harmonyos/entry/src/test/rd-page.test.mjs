@@ -1499,3 +1499,56 @@ test('opening Controls keeps all four toolbar hit targets on phones, folds, tabl
     }
   }
 });
+
+for (const [width, height] of [[390, 844], [874, 402]]) {
+  for (const trackpad of [true, false]) {
+    test('a continuous pinch keeps its focus through strip layout changes ' + width + ' pad=' + trackpad, () => {
+      const f = desktop({ desktopMouseButtons: true, desktopTouchMouseButtons: true });
+      Object.assign(f.stage, { areaWidth: width, windowWidth: width, areaHeight: height, windowHeight: height,
+        trackpad, bottom: 28, videoSize: { width: 1920, height: 1080 } });
+      f.stage.arrange();
+      f.live({ hasPicture: true });
+      const initial = f.see().canvas.free;
+      assert.ok(f.stage.displayedPlan().shortcuts);
+      let releases = 0;
+      const canvas = open(RemoteDesktopCanvas, { ...f.see().canvas, onRelease: () => releases++,
+        getUIContext: () => ({ animateTo: (_, change) => change() }) });
+      const stack = all(canvas, 'Stack')[0];
+      stack.onAreaChange[0]({}, { width, height });
+      function pinch(type, distance) {
+        const fingers = [0, 1].map(id => ({ id, x: width / 2 + (id - 0.5) * distance, y: height === 844 ? 360 : 200 }));
+        stack.onTouch[0]({ type: 'TouchType.' + type, changedTouches: fingers,
+          touches: type === 'Up' ? [] : fingers, stopPropagation() {} });
+        canvas.free = f.see().canvas.free;
+        canvas.layoutVideo();
+      }
+      pinch('Down', 100);
+      pinch('Move', 121);
+      assert.ok(Math.abs(f.stage.zoom - 1.1) < 0.001);
+      assert.equal(f.stage.displayedPlan().shortcuts, undefined);
+      pinch('Move', 220);
+      assert.ok(Math.abs(f.stage.zoom - 2) < 0.001, 'zoom=' + f.stage.zoom);
+      assert.equal(releases, 0);
+      pinch('Up', 220);
+      assert.deepEqual(canvas.free, f.stage.plan.free);
+      pinch('Down', 220);
+      pinch('Move', 150);
+      assert.ok(f.stage.zoom > 1 && f.stage.zoom < 2);
+      pinch('Move', 100);
+      assert.equal(f.stage.zoom, 1);
+      pinch('Move', 150);
+      assert.ok(f.stage.zoom > 1);
+      pinch('Move', 80);
+      pinch('Up', 80);
+      assert.deepEqual(canvas.free, initial);
+      assert.ok(f.stage.displayedPlan().shortcuts);
+      assert.equal(releases, 0);
+      pinch('Down', 100);
+      pinch('Move', 121);
+      assert.deepEqual(canvas.free, initial);
+      pinch('Cancel', 121);
+      assert.deepEqual(canvas.free, f.stage.plan.free);
+      canvas.aboutToDisappear();
+    });
+  }
+}
