@@ -215,7 +215,10 @@ export function QuotaToolbar({
         <button
           type="button"
           className="k-u-ibtn"
-          onClick={toggleNames}
+          onClick={() => {
+            board.update({ query: '' })
+            toggleNames()
+          }}
           aria-pressed={hidden}
           title={y(hidden ? 'usagePage.show' : 'usagePage.hide')}
           aria-label={y(hidden ? 'usagePage.show' : 'usagePage.hide')}
