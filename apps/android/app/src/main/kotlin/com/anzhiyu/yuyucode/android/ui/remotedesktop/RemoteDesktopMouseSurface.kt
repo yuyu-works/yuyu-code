@@ -244,8 +244,12 @@ internal class DesktopMouseSurface(
             val view = viewport()
             if (area.contains(x, y, view)) {
                 scroll.stop()
-                mouse.touch()
-                if (factor != 1f) show(view.applyPinchZoom(factor, (x - area.left) / area.width, (y - area.top) / area.height))
+                mouse.pinch()
+                if (factor != 1f) {
+                    val zoomed = view.applyPinchZoom(factor, (x - area.left) / area.width, (y - area.top) / area.height)
+                    show(zoomed)
+                    if (mouse.pointing) startPan(zoomed)
+                }
             }
             return
         }

@@ -55,7 +55,10 @@ fun desktopWheelUnitsPerDp(display: RemoteDesktopDisplay?, shownWidth: Float, ma
 }
 
 /** Absolute pointer input. Button snapshots include every pressed button, even on a drag. */
-class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
+class RemoteDesktopMouse(
+    private val onPointing: (Boolean) -> Unit = {},
+    private val send: (RemoteDesktopInputEvent) -> Unit,
+) {
     enum class Kind { ENTER, MOVE, BUTTON, SCROLL, EXIT }
 
     private var previous = 0
@@ -64,7 +67,12 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
     var overPicture = false
         private set
     var pointing = false
-        private set
+        private set(value) {
+            if (value != field) {
+                field = value
+                onPointing(value)
+            }
+        }
     var revision = 0L
         private set
     private var x = Float.NaN
@@ -79,6 +87,11 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
 
     fun touch() {
         pointing = false
+        pinch()
+    }
+
+    /** A pinch on an external pad changes zoom without giving the picture back to a finger. */
+    fun pinch() {
         press = null
         clearWheel()
     }

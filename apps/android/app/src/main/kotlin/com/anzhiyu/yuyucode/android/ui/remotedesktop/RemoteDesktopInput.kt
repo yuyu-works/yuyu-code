@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_MAX_CLICKS
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
@@ -71,8 +74,11 @@ internal class RemoteDesktopInput(
 
     private val heldClicks = mutableMapOf<RemoteDesktopMouseButton, Int>()
 
+    var mousePointing by mutableStateOf(false)
+        private set
+
     // The first physical owner presses, the last one releases. A disconnect only retires the mouse.
-    val mouse = RemoteDesktopMouse { event ->
+    val mouse = RemoteDesktopMouse(onPointing = { mousePointing = it }) { event ->
         when {
             event !is RemoteDesktopInputEvent.MouseButton -> ordered(event)
             event.action == RemoteDesktopMouseAction.DOWN ->

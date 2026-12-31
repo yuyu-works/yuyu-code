@@ -16,6 +16,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -418,6 +419,47 @@ class RemoteDesktopMouseSurfaceTest {
         assertEquals(listOf(DOWN, UP), buttons.map { it.action })
         assertEquals(0.95, requireNotNull(buttons.first().x), 0.0001)
         assertEquals(0.5, requireNotNull(buttons.first().y), 0.0001)
+    }
+
+    @Test
+    fun mouseLiftOnlyClampsOnTakeoverZoomAndResizingThenRestoresFingerMargin() {
+        val owner = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        val state = mutableStateOf(TrackpadViewportState(zoom = 2f, cursorY = 0.75f))
+        val window = mutableStateOf(Size(400f, 400f))
+        val pointing = mutableStateOf(false)
+        var lift = -1f
+        try {
+            owner.get().setContent {
+                val size = window.value
+                lift = rememberDesktopKeyboardShift(
+                    pointing.value, state.value, Rect(Offset.Zero, size), size, 0f, 300f, 28f,
+                )
+            }
+            idle(200)
+            assertEquals(128f, lift, 0.001f)
+            pointing.value = true
+            idle()
+            assertEquals(128f, lift, 0.001f)
+            state.value = state.value.copy(panY = 0.75f)
+            idle()
+            // Ordinary edge panning must not change the lift on each frame.
+            assertEquals(128f, lift, 0.001f)
+            state.value = state.value.copy(zoom = 1f, cursorY = 1f)
+            idle()
+            assertEquals(100f, lift, 0.001f)
+            window.value = Size(540f, 340f)
+            idle()
+            assertEquals(40f, lift, 0.001f)
+            window.value = Size(400f, 400f)
+            idle()
+            assertEquals(40f, lift, 0.001f)
+            pointing.value = false
+            state.value = state.value.copy(cursorY = 0.9f)
+            idle()
+            assertEquals(88f, lift, 0.001f)
+        } finally {
+            owner.close()
+        }
     }
 
     @Test

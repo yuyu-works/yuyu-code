@@ -474,21 +474,12 @@ fun RemoteDesktopScreen(
         val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
         val keyboardBottom = max(imeBottom, insetBottom)
         val covered = if (keyboardOpen) keyboardBottom + RemoteDesktopMetrics.KEY_ROW_HEIGHT else imeBottom
-        val lastShift = remember { floatArrayOf(0f) }
-        val shift = if (covered <= 0f) 0f else with(density) {
-            keyboardShift(
-                previous = lastShift[0],
-                picture = viewport.drawn(fittedRect.bounds),
-                pointerY = fittedRect.top + fittedRect.height *
-                    viewport.desktopToViewportNormalized(viewport.cursorX, viewport.cursorY).second,
-                visibleTop = insetTop.dp.toPx(),
-                visibleBottom = containerH - covered.dp.toPx(),
-                // Re-aiming a stationary mouse already puts it at the visible edge. Adding a
-                // finger margin on each re-layout would push the picture up again every frame.
-                margin = if (input.mouse.pointing) 0f else 28.dp.toPx(),
+        val shift = with(density) {
+            rememberDesktopKeyboardShift(
+                input.mousePointing, viewport, fittedRect.bounds, Size(containerW, containerH),
+                insetTop.dp.toPx(), containerH - covered.dp.toPx(), 28.dp.toPx(),
             )
         }
-        SideEffect { lastShift[0] = shift }
         val videoRect = fittedRect.copy(top = fittedRect.top - shift)
         val latestVideoRect = rememberUpdatedState(videoRect)
         val clear = layout.mouseClear(placement, toolbarVisible = !keyboardOpen, covered = covered)

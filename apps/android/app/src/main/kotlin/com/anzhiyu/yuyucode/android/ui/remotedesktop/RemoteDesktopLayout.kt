@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -414,6 +417,36 @@ internal fun panelTileWidth(panelWidth: Float, count: Int, fontScale: Float): Fl
     padding = RemoteDesktopMetrics.PANEL_PADDING,
     change = -4..30,
 )
+
+@Composable
+internal fun rememberDesktopKeyboardShift(
+    mouse: Boolean,
+    view: TrackpadViewportState,
+    fitted: Rect,
+    container: Size,
+    visibleTop: Float,
+    visibleBottom: Float,
+    margin: Float,
+): Float {
+    val last = remember { floatArrayOf(0f) }
+    val shift = when {
+        visibleBottom >= container.height -> 0f
+        // Panning changes the unshifted bottom every frame. Only sample it on takeover or resize.
+        mouse -> remember(view.zoom, container, fitted, visibleTop, visibleBottom) {
+            last[0].coerceIn(0f, max(0f, view.drawn(fitted).bottom - visibleBottom))
+        }
+        else -> keyboardShift(
+            previous = last[0],
+            picture = view.drawn(fitted),
+            pointerY = fitted.top + fitted.height * view.desktopToViewportNormalized(view.cursorX, view.cursorY).second,
+            visibleTop = visibleTop,
+            visibleBottom = visibleBottom,
+            margin = margin,
+        )
+    }
+    SideEffect { last[0] = shift }
+    return shift
+}
 
 /**
  * How far the picture moves up, in the unit of its bounds, so that the keyboard does not cover the
