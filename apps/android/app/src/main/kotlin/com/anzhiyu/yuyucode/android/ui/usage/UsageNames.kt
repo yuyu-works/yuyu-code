@@ -102,7 +102,8 @@ internal fun usageAliases(
 }
 
 internal fun Flow<HostUiState>.usageUpdates(): Flow<HostUiState> = distinctUntilChangedBy { h ->
-    listOf(h.agents, h.agentsEpoch, h.linkVisual, h.providers, h.agentProviders, h.name, h.platform)
+    listOf(h.agents, h.agentsEpoch, h.agentsReadFailed, h.connectionEpoch, h.linkVisual,
+        h.providers, h.agentProviders, h.name, h.platform)
 }
 
 @Composable
