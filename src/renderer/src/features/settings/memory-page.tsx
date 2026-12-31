@@ -26,6 +26,7 @@ import {
   isBotMemoryDraftEqual,
   validateBotMemoryDraft,
 } from '@shared/bot-memory-draft'
+import { memorySyncFingerprint } from '@shared/config-sync-bridge'
 import {
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
@@ -95,6 +96,12 @@ export function MemoryEntryPage({ item }: { item: string }) {
   const { hostId } = useHostScope()
   const parsed = useMemo(() => parseMemoryItem(item), [item])
   const adding = parsed?.id === NEW_MEMORY
+  const [opened, setOpened] = useState<{
+    hostId: string | null
+    item: string
+    entry: MemoryEntry
+    backend: string
+  } | null>(null)
   const overview = useMemoryOverview(true)
   const read = useMemoryEntry(
     parsed && !adding ? parsed.scope : null,
@@ -152,18 +159,35 @@ export function MemoryEntryPage({ item }: { item: string }) {
     }
     return (
       <Page item={item} scope={parsed.scope} layerStatus={layerStatus} backends={backends}>
-        <Editor key={item} scope={parsed.scope} entry={null} onDone={back} />
+        <Editor
+          key={JSON.stringify([hostId, item])}
+          scope={parsed.scope}
+          entry={null}
+          builtin={layerStatus?.backendId === BUILTIN_MEMORY_BACKEND_ID}
+          onDone={back}
+        />
       </Page>
     )
   }
 
-  const entry = read.value?.entry ?? null
+  // A deletion from another device must not unmount an editor containing unsaved text.
+  const editing = opened && opened.item === item && opened.hostId === hostId ? opened : null
+  const entry = read.value?.entry ?? editing?.entry
   if (parsed && entry) {
     return (
       <EntryPage
         item={item}
         scope={parsed.scope}
         entry={entry}
+        editing={editing !== null}
+        unavailable={
+          !!editing && (!read.value?.entry || layerStatus?.backendId !== editing.backend)
+        }
+        setEditing={(next) =>
+          setOpened(
+            next && layerStatus ? { hostId, item, entry, backend: layerStatus.backendId } : null,
+          )
+        }
         layerStatus={layerStatus ?? resolveLayerStatus(null, parsed.scope.layer)}
         globalStatus={globalStatus}
         backends={backends}
@@ -293,6 +317,9 @@ function EntryPage({
   item,
   scope,
   entry,
+  editing,
+  unavailable,
+  setEditing,
   layerStatus,
   globalStatus,
   backends,
@@ -300,6 +327,9 @@ function EntryPage({
   item: string
   scope: MemoryScope
   entry: MemoryEntry
+  editing: boolean
+  unavailable: boolean
+  setEditing: (editing: boolean) => void
   layerStatus: MemoryLayerBackendStatus
   globalStatus: MemoryLayerBackendStatus
   backends?: readonly PluginMemoryBackendInfo[]
@@ -307,7 +337,6 @@ function EntryPage({
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
   const now = useNow()
-  const [editing, setEditing] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
   const who = useWriter(entry, hostId)
@@ -400,8 +429,15 @@ function EntryPage({
       readOnly={showReadOnlyPill}
       actions={actions}
     >
-      {editing && canEdit ? (
-        <Editor key={entry.id} scope={scope} entry={entry} onDone={() => setEditing(false)} />
+      {editing ? (
+        <Editor
+          key={JSON.stringify([hostId, item])}
+          scope={scope}
+          entry={entry}
+          unavailable={unavailable || !canEdit}
+          builtin={layerStatus.backendId === BUILTIN_MEMORY_BACKEND_ID}
+          onDone={() => setEditing(false)}
+        />
       ) : (
         <>
           <h1 className="k-mem__title">{entry.title}</h1>
@@ -515,15 +551,28 @@ function RemoveDialog({
 function Editor({
   scope,
   entry,
+  unavailable = false,
+  builtin,
   onDone,
 }: {
   scope: MemoryScope
   entry: MemoryEntry | null
+  unavailable?: boolean
+  builtin: boolean
   onDone: () => void
 }) {
   const { t } = useTranslation(['settings', 'common', 'bots'])
   const { request } = useHostScope()
   const [savedEntry, setSavedEntry] = useState<MemoryEntry | null>(entry)
+  // The host may normalize whitespace. Compare against its actual answer, while
+  // the dirty check below continues to use what the user submitted.
+  const [base, setBase] = useState({ saved: entry, observed: entry })
+  const stale =
+    unavailable ||
+    (entry !== null &&
+      entry !== base.observed &&
+      base.saved !== null &&
+      !isBotMemoryDraftEqual(entry, base.saved))
   const [title, setTitle] = useState(entry?.title ?? '')
   const [description, setDescription] = useState(entry?.description ?? '')
   const [body, setBody] = useState(entry?.body ?? '')
@@ -591,16 +640,22 @@ function Editor({
     [effectiveMode, activeEntry, draft],
   )
   const validationErrorCode = validateBotMemoryDraft(draft)
-  const validationError = validationErrorCode ? t(`bots:memory.${validationErrorCode}`) : null
-  const ready = canSubmitBotMemory({
-    mode: effectiveMode,
-    loadedEntry: activeEntry !== null,
-    entry: activeEntry,
-    draft,
-    isReadOnly: false,
-    degraded: false,
-    busy,
-  })
+  const validationError = stale
+    ? t('memory.errors.stale')
+    : validationErrorCode
+      ? t(`bots:memory.${validationErrorCode}`)
+      : null
+  const ready =
+    !stale &&
+    canSubmitBotMemory({
+      mode: effectiveMode,
+      loadedEntry: activeEntry !== null,
+      entry: activeEntry,
+      draft,
+      isReadOnly: false,
+      degraded: false,
+      busy,
+    })
 
   const save = useCallback(
     async ({ exitOnSuccess = true }: { exitOnSuccess?: boolean } = {}): Promise<boolean> => {
@@ -618,6 +673,7 @@ function Editor({
           scope,
           id: activeEntryId,
           draft: savedSnapshot,
+          ...(builtin && base.saved && { expectedFingerprint: memorySyncFingerprint(base.saved) }),
         })
         if (!mountedRef.current) return false
         const savedBaseline: MemoryEntry = {
@@ -626,6 +682,7 @@ function Editor({
           description: savedSnapshot.description,
           body: savedSnapshot.body,
         }
+        setBase({ saved, observed: entry })
         setSavedEntry(savedBaseline)
         baselineRef.current = {
           mode: 'edit',
@@ -653,7 +710,7 @@ function Editor({
         submittingRef.current = false
       }
     },
-    [activeEntryId, busy, entry, onDone, ready, request, scope],
+    [activeEntryId, base, builtin, busy, entry, onDone, ready, request, scope],
   )
 
   const requestClose = useCallback(() => {
@@ -747,7 +804,7 @@ function Editor({
       </div>
       <div className="k-mem__savebar">
         <span className="k-mem__keys">{t('memory.editor.keys', { mod: modLabel })}</span>
-        <ControlError error={error} />
+        <ControlError error={stale ? t('memory.errors.stale') : error} wrap />
         <SetButton size="md" variant="ghost" disabled={busy} onClick={requestClose}>
           {t('common:actions.cancel')}
         </SetButton>

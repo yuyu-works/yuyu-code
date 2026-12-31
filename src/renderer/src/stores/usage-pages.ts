@@ -102,18 +102,89 @@ export function unchanged(a: UsagePage, b: UsagePage): boolean {
 }
 
 export class UsagePages {
-  private entries = new Map<string, { page: UsagePage; bytes: number; idle: boolean }>()
+  private entries = new Map<
+    string,
+    { page: UsagePage; bytes: number; idle: boolean; stale: boolean }
+  >()
   private day: number | null = null
   private active: string | null = null
+  private idleFull = false
 
   clear(host?: Host): void {
+    this.idleFull = false
     for (const [key, { page }] of this.entries) {
       if (host === undefined || page.byHost.summaries.has(host)) this.entries.delete(key)
     }
   }
 
+  // A write invalidates the combined result, but other computers may now be offline.
+  invalidate(host: Host): void {
+    for (const entry of this.entries.values()) {
+      if (entry.page.byHost.summaries.has(host)) entry.stale = true
+    }
+  }
+
+  // Never re-read a range on every visit just to evict it immediately. Keep the last
+  // answers of disconnected hosts even when a different computer invalidated the page.
+  canWarm(online: (host: Host) => boolean): boolean {
+    for (const [key, entry] of this.entries) {
+      if (
+        key !== this.active &&
+        entry.stale &&
+        [...entry.page.byHost.summaries.keys()].every(online)
+      ) {
+        this.entries.delete(key)
+        this.idleFull = false
+      }
+    }
+    return !this.idleFull && this.entries.size < MAX_PAGES
+  }
+
   has(key: string): boolean {
-    return this.entries.has(key)
+    return this.entries.get(key)?.stale === false
+  }
+
+  // Visiting a cached page or merging a different computer cannot refresh this answer.
+  private sequence = 0
+  private received = new WeakMap<UsageSummary, number>()
+
+  noteAnswers(page: UsagePage, hosts: readonly Host[]): void {
+    const order = ++this.sequence
+    for (const host of hosts) {
+      const answer = page.byHost.summaries.get(host)
+      if (answer) this.received.set(answer, order)
+    }
+  }
+
+  lastFor(
+    host: Host,
+    filters: UsageFilters,
+    today: number,
+    firstDay: number,
+    current: UsagePage | null,
+  ): UsagePage | null {
+    let latest: UsagePage | null = null
+    let newest = -1
+    for (const page of [current, ...Array.from(this.entries.values(), (entry) => entry.page)]) {
+      if (
+        !page ||
+        page.today !== today ||
+        page.firstDay !== firstDay ||
+        page.filters.scope !== filters.scope ||
+        page.filters.model !== filters.model ||
+        page.filters.project !== filters.project ||
+        !equal(page.filters.range, filters.range)
+      )
+        continue
+      const answer = page.byHost.summaries.get(host)
+      if (!answer) continue
+      const order = this.received.get(answer) ?? 0
+      if (order > newest) {
+        latest = page
+        newest = order
+      }
+    }
+    return latest
   }
 
   private trim(): void {
@@ -128,7 +199,7 @@ export class UsagePages {
   }
 
   get(key: string, filters: UsageFilters, generation: number): UsagePage | null {
-    const entry = this.entries.get(key)
+    const entry = this.has(key) ? this.entries.get(key) : undefined
     this.active = entry ? key : null
     if (!entry) {
       this.trim()
@@ -157,13 +228,22 @@ export class UsagePages {
         }
       }
     }
-    if (this.entries.get(key)?.page === page) return
+    if (this.entries.get(key)?.page === page && this.has(key)) return
     this.entries.delete(key)
-    if (!idle) this.active = key
-    if (!page.missing.length) {
-      const bytes = weight(page) + textBytes(key)
-      if (bytes <= MAX_BYTES) this.entries.set(key, { page, bytes, idle })
+    const bytes = weight(page) + textBytes(key)
+    if (!idle) {
+      this.active = key
+      this.idleFull = false
+    } else {
+      let required = bytes
+      for (const [other, entry] of this.entries) if (other !== this.active) required += entry.bytes
+      if (required > MAX_BYTES || this.entries.size >= MAX_PAGES) {
+        this.idleFull = true
+        return
+      }
     }
+    if (bytes <= MAX_BYTES)
+      this.entries.set(key, { page, bytes, idle, stale: page.missing.length > 0 })
     this.trim()
   }
 }

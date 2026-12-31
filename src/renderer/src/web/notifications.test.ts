@@ -9,6 +9,8 @@ import { encodeRelayBytes, relayHostId } from '@shared/remote/relay'
 import * as webPush from '@shared/remote/web-push'
 import * as pushStore from './push-store'
 import type { PushClick } from './push-store'
+import type { HostPool } from './host-pool'
+import { PoolPush } from './pool-push'
 import { handlePush, type PushWorkerScope } from './push-worker'
 
 const permissionAttention: HostAttention = {
@@ -54,6 +56,98 @@ describe('web notifyAttention', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+
+  it.each(['same', 'other account', 'other host'])(
+    'checks a second computer again after a kept reconnect (%s)',
+    async (resume) => {
+      const key = new Uint8Array(32).fill(2)
+      const id = await relayHostId(key)
+      const subscription = {
+        endpoint: 'https://example.org/push',
+        options: { applicationServerKey: key.buffer },
+        getKey: () => key.buffer,
+      }
+      const pushManager = { getSubscription: async () => subscription }
+      const Notification = { permission: 'granted' }
+      vi.stubGlobal('window', { isSecureContext: true, Notification, PushManager: {} })
+      vi.stubGlobal('Notification', Notification)
+      vi.stubGlobal('navigator', {
+        languages: ['en'],
+        userAgent: 'Test',
+        serviceWorker: { ready: Promise.resolve({ pushManager }) },
+      })
+      vi.spyOn(pushStore, 'loadPushRecord').mockResolvedValue({
+        vapid: { publicKey: encodeRelayBytes(key), privateKey: 'test' },
+        hosts: {},
+        sound: true,
+      })
+      vi.spyOn(pushStore, 'savePushRecord').mockResolvedValue(undefined)
+      const welcome = {
+        features: [webPush.WEB_PUSH_FEATURE],
+        host: { version: '0.2.19' },
+        device: { id: 'browser' },
+        account: 'A',
+      }
+      let state = { kind: 'connected', welcome } as LinkState
+      const listeners = new Set<(next: LinkState) => void>()
+      const move = (next: LinkState) => {
+        state = next
+        for (const listener of listeners) listener(next)
+      }
+      const first = Promise.withResolvers<void>()
+      const reply = { host: { id, key: encodeRelayBytes(key) }, choices: DEFAULT_CHOICES }
+      const request = vi.fn(async (method: string) => {
+        if (method === NOTIFICATIONS_GET && request.mock.calls.length === 1) await first.promise
+        return reply
+      })
+      const link = {
+        get state() {
+          return state
+        },
+        welcomeFeatures: welcome.features,
+        request,
+        onState(listener: (next: LinkState) => void) {
+          listeners.add(listener)
+          listener(state)
+          return () => listeners.delete(listener)
+        },
+      }
+      const host = { relay: { id } }
+      const pool = {
+        api: {
+          onSession: (listener: (id: string, change: { kind: string }) => void) =>
+            listener('second', { kind: 'open' }),
+        },
+        connected: () => (state.kind === 'connected' ? [{ id: 'second', host, link }] : []),
+        linkOf: () => link,
+        relayIdOf: () => host.relay.id,
+      } as unknown as HostPool
+      const push = new PoolPush(pool, () => DEFAULT_SETTINGS)
+      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+      move({ kind: 'reconnecting', kept: true, reason: null })
+      if (resume === 'other host') host.relay.id = 'other'
+      const account = resume === 'other account' ? 'B' : 'A'
+      move({
+        kind: 'connected',
+        welcome: { ...welcome, account, resumed: { request: 1 } },
+      } as LinkState)
+      first.resolve()
+      // Drain the serialized hand-offs, including the resumed read.
+      await syncPush({ state: { kind: 'connecting' } } as HostLink, DEFAULT_SETTINGS, null)
+      if (resume === 'same') {
+        expect(push.active('second')).toBe(true)
+        expect(request.mock.calls.map(([method]) => method)).toEqual([
+          NOTIFICATIONS_GET,
+          NOTIFICATIONS_GET,
+          NOTIFICATIONS_SET,
+        ])
+      } else {
+        expect(request).toHaveBeenCalledOnce()
+        expect(push.active('second')).toBe(false)
+      }
+      move({ kind: 'connecting' } as LinkState)
+    },
+  )
 
   it('only writes plan alerts on request, to connected hosts that offer them', async () => {
     vi.stubGlobal('window', { isSecureContext: false })

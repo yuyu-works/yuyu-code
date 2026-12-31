@@ -5628,6 +5628,7 @@
     "errors": {
       "secret": "This looks like it holds a secret, such as a key or a password. Memory never keeps those.",
       "full": "This memory is full. Delete some entries first.",
+      "stale": "This entry changed or was deleted elsewhere. Copy your draft before reopening the entry.",
       "changed": "The memory changed after this write, so it stays as it is.",
       "gone": "This write can no longer be undone.",
       "off": "Memory is turned off.",

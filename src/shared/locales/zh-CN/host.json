@@ -1166,6 +1166,8 @@
     "previewNotHtml": "{{path}} 不是 HTML 文件"
   },
   "worktree": {
+    "branchOccupied": "另一个工作树正在使用这个分支",
+    "stashKept": "分支 {{branch}} 的暂存内容仍在 {{repo}}，可在该仓库运行 git stash list 查看。",
     "branchDeleteFailed": "无法删除分支 {{branch}}：{{reason}}",
     "unknownPlaceholder": "分支名模板里有未知的占位符：{{placeholder}}",
     "unusableBranch": "分支名 {{name}} 不可用，因为{{reason}}",
@@ -1188,6 +1190,7 @@
     "namesTaken": "从 {{first}} 到 {{last}} 的名称都已被占用",
     "hiddenCommits": "{{path}} 里有尚未推送的提交",
     "hiddenChanges": "{{path}} 有尚未提交的改动",
+    "draftNeedsDesktop": "这个版本无法确认要丢弃的改动，请升级当前客户端，或在运行最新版的电脑上处理。",
     "desktopReview": {
       "changes": "{{changes}} 有尚未提交的改动，删除后可能丢失。请在装了最新版 Kettu 的电脑上删除这个工作树。",
       "commits": "{{commits}} 里有尚未推送的提交，删除后可能丢失。请在装了最新版 Kettu 的电脑上删除这个工作树。",

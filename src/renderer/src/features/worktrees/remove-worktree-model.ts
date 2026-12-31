@@ -273,6 +273,7 @@ export function shownState(inspected: WorktreeInspection): WorktreeInspection {
     uncommitted: part.uncommitted,
     unpushed: part.unpushed,
     merged: part.merged,
+    ...(part.draft ? { draft: part.draft } : {}),
     ...(part.checkout !== undefined ? { checkout: part.checkout } : {}),
     ...(part.unsavedHead ? { unsavedHead: true as const } : {}),
   })

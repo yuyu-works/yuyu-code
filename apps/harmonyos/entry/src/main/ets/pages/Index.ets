@@ -269,6 +269,7 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { SubagentsListOverlay } from '../components/SubagentRows';
 import { NewSubSessionPage } from './NewSubSessionPage';
+import type { SubSessionForm } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
 import type { CarriedDocument, CarriedWork, SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
 import type { ReadingPlace } from '../state/ThreadPlace';
@@ -1919,6 +1920,8 @@ struct Index {
         share: (text: string): Promise<boolean> => this.shareTeamText(text),
         copy: (text: string): void => copyPlainText(text),
         openTeam: (id: string, page: '' | 'devices'): void => this.openFlowTeam(id, page),
+        openUpdates: (): void => this.openUpdates(),
+        listNeedsUpdate: (): boolean => this.teamState?.updateRequired === true,
         hasComputers: (): boolean => this.store.hosts.length > 0,
         showComputers: (): void => {
           this.clearRoutes();
@@ -2964,7 +2967,14 @@ struct Index {
     this.syncActiveMainTab();
   }
 
+  private childForms: Map<number, SubSessionForm> = new Map();
+
   onNavStackChanged(): void {
+    this.childForms.forEach((form: SubSessionForm, id: number): void => {
+      if (this.navStack.some((route: NavRoute): boolean => route.id === id)) return;
+      this.childForms.delete(id);
+      form.discard();
+    });
     if (IOS_PARITY_UI) {
       // Direct stack edits (for example removing an unavailable page) bypass replaceRoutes.
       backSteps.page = this.topRoute()?.id;
@@ -3110,7 +3120,9 @@ struct Index {
   }
 
   onTeamsChanged(): void {
-    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted) this.teamFlows?.close();
+    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted && !this.teamState?.updateRequired) {
+      this.teamFlows?.close();
+    }
     this.teamFlows?.update();
     if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
       // Whoever is in a team is not new here, also without a computer.
@@ -4387,6 +4399,11 @@ struct Index {
         store: this.store, parentId: route.sessionId!, palette: this.palette(),
         strings: this.strings(), isDark: this.isDark(), topInset: 0,
         onBack: (): void => { this.closePage(route); },
+        formForRoute: (initial: SubSessionForm): SubSessionForm => {
+          const form = this.childForms.get(route.id) ?? initial;
+          this.childForms.set(route.id, form);
+          return form;
+        },
         onVisit: (): number => {
           const visit = (route.childVisit ?? 0) + 1;
           route.childVisit = visit;
@@ -4960,6 +4977,7 @@ struct Index {
         },
         onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(
           route.teamId ?? '', page, id, route.teamPage === 'project' ? route.teamItemId ?? '' : ''),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenWaiting: (id: string): void => this.openWaitingDevice(route.teamId ?? '', id),
         onRevoke: (id: string): void => this.openDeviceRevoke(route.teamId ?? '', id),
       });
@@ -5817,6 +5835,10 @@ struct Index {
             },
             onAddComputer: (): void => {
               this.store.openPairingSheet();
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenUpdates: (): void => {
+              this.openUpdates();
               this.dismissDrawerIfCompactSplit();
             },
             onOpenBots: (): void => {
