@@ -900,6 +900,32 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       values: { rules: 'git status', every: false },
     }) as unknown as InstalledYuyuPlugin
 
+  it('round trips global proxy modes through the catalog and confirmation preview', async () => {
+    const h = makeBotSettingsTools({ directAccess: false })
+    const id = 'advanced.proxy'
+    const entry = CATALOG[id]
+    const url = 'http://127.0.0.1:7890'
+    for (const [from, value, mode] of [
+      ['', url, 'custom'],
+      [url, 'off', 'off'],
+      ['off', '', 'environment'],
+    ] as const) {
+      const result = await h.tools.call(caller, CHANGE_SETTINGS, { changes: [{ id, value }] })
+      expect(result.isError).not.toBe(true)
+      expect(h.askSpy.mock.calls.at(-1)![1].items).toMatchObject([
+        { id, from: { value: from }, to: { value } },
+      ])
+      const file = h.readFile()
+      expect(entry.get!(file, null)).toBe(value)
+      expect(entry.patch!(value, file, null).proxy).toEqual(file.proxy)
+      if (mode !== 'custom') expect(file.proxy).toEqual({ mode })
+    }
+    const custom = { mode: 'custom' as const, url: 'http://user:pass@localhost:7890', noProxy: '' }
+    expect(entry.check!(custom.url)).toBe(false)
+    expect(entry.check!('bad url')).toBe(false)
+    expect(entry.get!({ ...h.readFile(), proxy: custom }, null)).toBe('http://•••@localhost:7890')
+  })
+
   it('applies ordinary settings directly with inline Undo when directAccess is true', async () => {
     const h = makeBotSettingsTools({ directAccess: true })
     const res = await h.tools.call(caller, CHANGE_SETTINGS, {

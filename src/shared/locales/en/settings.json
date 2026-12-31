@@ -1668,7 +1668,7 @@
   "advanced": {
     "proxy": {
       "name": "Network proxy",
-      "description": "For agents, npx and updates.",
+      "description": "For agents, npx and updates. Use off for no proxy, leave blank to follow the environment and system, or enter a proxy URL.",
       "keywords": "http https network browser built-in browser system environment",
       "useEnvironment": "Environment & system",
       "off": "No proxy",

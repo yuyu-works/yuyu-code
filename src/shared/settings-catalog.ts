@@ -3960,10 +3960,16 @@ const ENTRIES = {
     chars: 2048,
     // A proxy with a password is set on the page, so none goes through an agent or its thread.
     check: (value) =>
-      value === '' || (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
-    get: (file) => (file.proxy.mode === 'custom' ? redactProxyCredentials(file.proxy.url) : ''),
+      value === '' ||
+      value === 'off' ||
+      (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
+    get: ({ proxy }) => {
+      if (proxy.mode === 'custom') return redactProxyCredentials(proxy.url)
+      return proxy.mode === 'off' ? 'off' : ''
+    },
     patch: (value, file) => {
       const url = typeof value === 'string' ? value.trim() : ''
+      if (url === 'off') return { proxy: { mode: 'off' } }
       if (url === '') return { proxy: { mode: 'environment' } }
       const noProxy = file.proxy.mode === 'custom' ? file.proxy.noProxy : ''
       const applyToBrowser = file.proxy.mode === 'custom' && file.proxy.applyToBrowser === true
