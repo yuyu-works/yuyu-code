@@ -367,6 +367,18 @@ struct HostedTeamGateTests {
     #expect(gate.resumeDelay(hasTeams: false, now: 180) == 600)
   }
 
+  @Test func transientDiscoveryFailureCanRetryOnReconnect() async {
+    let gate = HostedTeamGate()
+    let wire = TestWire(.nothing, .json(404, ""))
+    #expect(gate.begin("a", enabled: true, now: 10))
+    let missing = await wire.server().hostedListing()
+    #expect(!gate.finish("a", answer: missing, cached: false) { _ in Issue.record("No reply") })
+    #expect(gate.begin("a", enabled: true, now: 11))
+    let denied = await wire.server().hostedListing()
+    #expect(!gate.finish("a", answer: denied, cached: false) { _ in })
+    #expect(!gate.begin("a", enabled: true, now: 12))
+  }
+
   @Test func noTeamsUntilAllowed() async {
     let wire = TestWire(.json(404, ""), .json(200, #"{"teams":[]}"#), .nothing, .json(404, ""))
     let gate = HostedTeamGate()

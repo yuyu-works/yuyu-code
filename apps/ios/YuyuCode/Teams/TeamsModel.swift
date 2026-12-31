@@ -169,6 +169,7 @@ final class TeamsModel {
   private var allowedID: String?
   @ObservationIgnored private var owner: PairingAccount?
   @ObservationIgnored private var probe: Task<Void, Never>?
+  @ObservationIgnored private var recoveredDuringProbe = false
   @ObservationIgnored private let gate = HostedTeamGate()
   @ObservationIgnored private var isFollowing = false
 
@@ -218,6 +219,7 @@ final class TeamsModel {
       go(after: all.isEmpty ? 0 : gate.resumeDelay(hasTeams: true))
       return
     }
+    recoveredDuringProbe = false
     probe = Task { [weak self] in
       let answer = await account.hostedListing(id)
       guard let self, !Task.isCancelled, self.owner === current, current.isCurrent else { return }
@@ -230,7 +232,10 @@ final class TeamsModel {
         self.following.apply(answer, for: current)
         self.blockList()
       }
-      guard allowed else { return }
+      guard allowed else {
+        if self.recoveredDuringProbe, !answer.requiresUpdate { self.foregrounded() }
+        return
+      }
       self.allowedID = id
       self.attach(status, first: answer)
     }
@@ -389,6 +394,15 @@ final class TeamsModel {
   private var canRead: Bool {
     guard let app else { return false }
     return isOn && app.isInFront && app.online && app.phase == .main && sync != nil
+  }
+
+  func reconnected() {
+    guard let app, !app.companyServersEnabled, !hostedVisible else { restart(); return }
+    if probe != nil {
+      recoveredDuringProbe = true
+    } else {
+      foregrounded()
+    }
   }
 
   /// Asks now, then again: each minute while there are teams, sooner after a failure.

@@ -6,6 +6,7 @@ import Synchronization
 public final class HostedTeamGate {
   private var account: String?
   private var last: TimeInterval?
+  private var started: TimeInterval?
   private var requiresUpdate = false
   public init() {}
 
@@ -46,7 +47,7 @@ public final class HostedTeamGate {
   ) -> Bool {
     if account != id { account = id; last = nil; lastRead = nil; requiresUpdate = false }
     guard enabled, id != nil, !requiresUpdate, last.map({ now - $0 >= 1800 }) ?? true else { return false }
-    last = now
+    started = now
     return true
   }
 
@@ -55,6 +56,7 @@ public final class HostedTeamGate {
   ) -> Bool {
     guard account == id else { return false }
     if answer.requiresUpdate { requiresUpdate = true }
+    if answer.allowed != nil { last = started }
     if let allowed = answer.allowed, cached != allowed { remember(allowed) }
     return answer.allowed ?? cached
   }

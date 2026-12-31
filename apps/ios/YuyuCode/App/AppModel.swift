@@ -1571,7 +1571,7 @@ final class AppModel {
     defer { lastNetwork = now }
     if availabilityChanged || lastNetwork.map({ $0 != now }) == true {
       companyWatch.restart(refreshingTeams: true)
-      if nowOffline { teams.pause() } else { teams.restart() }
+      if nowOffline { teams.pause() } else { teams.reconnected() }
     }
     // 首次拿到网络路径仅同步“仅蜂窝”标志，不额外触发重连；后续路径改变才通知各主机切网验证与并行重拨。
     guard let lastNetwork else {
