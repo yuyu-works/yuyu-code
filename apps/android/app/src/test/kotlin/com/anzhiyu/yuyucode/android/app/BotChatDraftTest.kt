@@ -90,6 +90,67 @@ class BotChatDraftTest {
         attachBatch(listOf({ Triple("a".toByteArray(), "text/plain", "a.txt") }))
 
     @Test
+    fun starterLeavesTextAndFilesAloneBeforeAndAfterSessionCreation(@TempDir folder: File) {
+        val channel = channel()
+        run(folder, channel) { host ->
+            val composer = host.botComposer(bot.id, "main")
+            val tap = { composer.sendStarter("Recap", null, bot, "main", emptyList()) }
+            composer.updateDraft("Half a thought")
+            tap()
+            assertEquals("Half a thought", composer.state.value.draft)
+            composer.attach()
+            val before = composer.state.value
+            assertEquals(listOf("att-1"), before.attachments.map { it.id })
+            tap()
+            assertEquals(before, composer.state.value)
+            assertTrue(channel.recorded.none { it.method == "bots.sendChat" })
+
+            val session = host.sessionModel("thread")
+            composer.migrateDraftTo(session)
+            composer.sendStarter("Recap", session, bot, "main", emptyList())
+            assertEquals("Half a thought", session.state.value.draft)
+            assertEquals(before.attachments, session.state.value.attachments)
+            assertTrue(channel.recorded.none { it.method == "sessions.prompt" })
+        }
+    }
+
+    @Test
+    fun starterOnlySendsItsTextFromAnEmptyComposer(@TempDir folder: File) {
+        val channel = channel()
+        run(folder, channel) { host ->
+            val composer = host.botComposer(bot.id, "main")
+            composer.updateDraft("  ")
+            composer.sendStarter("Recap", null, bot, "main", emptyList())
+            val sent = channel.recorded.single { it.method == "bots.sendChat" }.params
+            assertEquals("Recap", sent.str("text"))
+            assertEquals(YuyuJson.parseToJsonElement("""[{"type":"text","text":"Recap"}]"""), sent["content"])
+        }
+    }
+
+    @Test
+    fun starterRechecksUploadsAndCompletedAttachmentsAtTapTime(@TempDir folder: File) {
+        val channel = channel()
+        run(folder, channel) { host ->
+            val composer = host.botComposer(bot.id, "main")
+            val gate = CompletableDeferred<Unit>()
+            val tap = { composer.sendStarter("Recap", null, bot, "main", emptyList()) }
+            composer.attachBatch(listOf({
+                gate.await()
+                Triple("a".toByteArray(), "text/plain", "a.txt")
+            }))
+            assertEquals(1, composer.state.value.uploading)
+            tap()
+            assertEquals("", composer.state.value.draft)
+            gate.complete(Unit)
+            assertEquals(0, composer.state.value.uploading)
+            tap()
+            assertEquals("", composer.state.value.draft)
+            assertEquals(listOf("att-1"), composer.state.value.attachments.map { it.id })
+            assertTrue(channel.recorded.none { it.method == "bots.sendChat" })
+        }
+    }
+
+    @Test
     fun `text, attachments and picks are there on the next visit and after a restart`(@TempDir folder: File) {
         val provider = SessionProviderView(providerId = "prov-1", model = "m-1")
         val channel = channel()
