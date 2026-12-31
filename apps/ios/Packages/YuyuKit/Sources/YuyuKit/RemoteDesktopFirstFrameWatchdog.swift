@@ -39,7 +39,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var gotPicture = false
   public var needsPicture: Bool { awaitingFrame || !gotPicture }
   private var confirmed = false
-  private var hasTarget = false
+  private(set) var hasTarget = false
   private var missing = false
   /// The host's condition survives dismissing or replacing the banner.
   public private(set) var unavailable: RemoteDesktopNoticeCode?
@@ -66,12 +66,12 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public mutating func receive(
-    _ control: RemoteDesktopHostToViewerControl, foreground: Bool, lastFrameIndex: Int? = nil
+    _ control: RemoteDesktopHostToViewerControl, foreground: Bool, earlyIndices: Set<Int> = []
   ) -> Change {
     switch control {
     case .sessionReady(_, _, let displays, let index, _, _, _, _, _, _, _, _),
       .displaysChanged(let displays, let index):
-      return update(displays, index: index, foreground: foreground, lastFrameIndex: lastFrameIndex)
+      return update(displays, index: index, foreground: foreground, earlyIndices: earlyIndices)
     case .notice(let code, _, _): return notice(code, foreground: foreground)
     default: return Change()
     }
@@ -139,7 +139,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   private mutating func update(
-    _ list: [RemoteDesktopDisplay], index: Int, foreground: Bool, lastFrameIndex: Int? = nil
+    _ list: [RemoteDesktopDisplay], index: Int, foreground: Bool, earlyIndices: Set<Int> = []
   ) -> Change {
     let first = !hasTarget
     let previous = active
@@ -147,7 +147,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     // Some older viewers get no monitor metadata at open. An explicit removal is different.
     let removed = next == nil && (!list.isEmpty || (!first && (previous != nil || missing)))
     let replaced =
-      first ? (lastFrameIndex.map { $0 != index } ?? false) || removed
+      first ? earlyIndices.contains(where: { $0 != index }) || removed
       : index != activeIndex || previous?.id != next?.id || missing != removed
     let resized =
       previous?.width != next?.width || previous?.height != next?.height || previous?.scaleFactor != next?.scaleFactor
