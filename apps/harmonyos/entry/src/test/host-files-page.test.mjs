@@ -183,8 +183,10 @@ test('trash failure quotes the computer before offering permanent deletion', asy
   }
 });
 
-test('keyboard Done submits a nonempty folder name once, just like the create button', () => {
-  const { HostFilesPage } = load('pages/HostFilesPage.ets', { ...load('theme/GitFilesStrings.ets') });
+test('keyboard Done submits only a single valid folder name once, just like the create button', () => {
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    isValidNewFolderName: kit.isValidNewFolderName, ...load('theme/GitFilesStrings.ets'),
+  });
   const calls = [];
   const page = Object.assign(new HostFilesPage.struct(), {
     palette: {}, strings: { language: 'en' }, naming: true,
@@ -193,9 +195,12 @@ test('keyboard Done submits a nonempty folder name once, just like the create bu
   page.build = () => page.NameSheet();
   const [input] = all(page, 'TextInput');
   assert.deepEqual(input.enterKeyType, ['EnterKeyType.Done']);
-  input.onChange[0]('  ');
-  input.onSubmit[0]();
-  assert.equal(page.naming, true);
+  for (const name of ['  ', 'a/b', 'a\\b', 'a..b', ' . . ']) {
+    input.onChange[0](name);
+    input.onSubmit[0]();
+    assert.equal(page.naming, true);
+    assert.deepEqual(calls, []);
+  }
   input.onChange[0]('New folder');
   input.onSubmit[0]();
   input.onSubmit[0]();
