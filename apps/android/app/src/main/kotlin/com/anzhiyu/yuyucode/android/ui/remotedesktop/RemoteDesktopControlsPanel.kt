@@ -489,7 +489,8 @@ private fun PanelContent(
         }
     }
 
-    Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill)) {
+    val qualityLabel = YuyuStrings.t("Quality (remote desktop)")
+    Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill).semantics { contentDescription = qualityLabel }) {
         Segments(
             width = inner,
             options = listOf(
@@ -499,6 +500,7 @@ private fun PanelContent(
                 RemoteDesktopQuality.NATIVE to YuyuStrings.t("Native"),
             ),
             selected = session.quality,
+            enabled = session.canSelectQuality,
             onSelect = actions.onQuality,
         )
     }
@@ -514,7 +516,8 @@ private fun CellLabel(label: String, width: Float, color: Color) {
 private fun <T> Segments(
     width: Float,
     options: List<Pair<T, String>>,
-    selected: T,
+    selected: T?,
+    enabled: Boolean = true,
     onSelect: (T) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
@@ -525,7 +528,7 @@ private fun <T> Segments(
                     .weight(1f)
                     .fillMaxHeight()
                     .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
-                    .selectable(selected = on, role = Role.RadioButton) { onSelect(value) }
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(value) }
                     // The whole half reacts; the highlight leaves a margin around itself.
                     .padding(4.dp)
                     .clip(RoundedCornerShape(10.dp))

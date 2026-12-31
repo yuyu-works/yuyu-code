@@ -87,6 +87,7 @@ internal class RemoteDesktopSessionController(
     private val metered: () -> Boolean = { false },
     private var pausedByLifecycle: Boolean = false,
     val place: RemoteDesktopReturn = RemoteDesktopReturn(),
+    private val qualityChoice: DesktopQualityChoice? = null,
     private val newTrace: (Boolean) -> RdDesktopTrace? = { null },
 ) {
     private val postToMain: (() -> Unit) -> Unit = mainExecutor ?: run {
@@ -94,7 +95,7 @@ internal class RemoteDesktopSessionController(
         val runner: (() -> Unit) -> Unit = { block -> handler.post(block) }
         runner
     }
-    private val _uiState = MutableStateFlow(RemoteDesktopSessionUiState(quality = place.quality))
+    private val _uiState = MutableStateFlow(RemoteDesktopSessionUiState(quality = qualityChoice?.read()))
     val uiState: StateFlow<RemoteDesktopSessionUiState> = _uiState.asStateFlow()
 
     private var preferredCodec: RemoteDesktopCodec = RemoteDesktopCodec.H264
@@ -560,20 +561,26 @@ internal class RemoteDesktopSessionController(
     private fun longClipboardText(): String =
         YuyuStrings.t("The text you copied is too long to carry over. The limit is a million characters.")
 
+    private val qualityOwnerIsCurrent get() = qualityChoice?.current != false
+
     fun setQuality(quality: RemoteDesktopQuality) {
-        if (stopped) return
-        _uiState.update { it.copy(quality = quality) }
+        val state = _uiState.value
+        if (!canView || !state.canSelectQuality || !qualityOwnerIsCurrent || state.quality == quality) return
+        val vid = state.viewerId ?: return
         val bin = binarySession
-        if (bin != null && !bin.isClosed) {
+        if (bin == null && !usingLegacyRpc) return
+        if (bin != null && (bin.isClosed || bin.viewerId != vid)) return
+        _uiState.update { it.copy(quality = quality) }
+        qualityChoice?.save(quality)
+        if (bin != null) {
             bin.send(RemoteDesktopViewerToHostControl.SessionSetQuality(quality))
             return
         }
-        val vid = _uiState.value.viewerId ?: return
-        if (usingLegacyRpc) {
-            scope.launch {
-                runCatching { host.remoteDesktop.setQuality(vid, quality) }
-                    .onSuccess { applied -> _uiState.update { it.copy(quality = applied) } }
-            }
+        val gen = generation
+        scope.launch {
+            if (!canView || !qualityOwnerIsCurrent || generation != gen || _uiState.value.viewerId != vid) return@launch
+            // A late host reply must never replace a newer local choice.
+            runCatching { host.remoteDesktop.setQuality(vid, quality) }
         }
     }
 
@@ -826,7 +833,7 @@ internal class RemoteDesktopSessionController(
     /** Stops the session permanently, closes remote viewer/Data Lane, and releases the MediaCodec decoder. */
     fun closeAndRelease() {
         if (stopped) return
-        place.leave(_uiState.value.quality)
+        place.leave()
         stopped = true
         changes?.cancel()
         clearLifecycleAndReconnectState()
@@ -914,7 +921,7 @@ internal class RemoteDesktopSessionController(
             lastRoute = lastRoute,
             trace = trace,
             takeOver = false,
-            quality = current.quality,
+            quality = current.quality.takeIf { qualityOwnerIsCurrent },
             codec = preferredCodec,
             displayHint = hint::value,
             mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
@@ -1413,7 +1420,7 @@ internal class RemoteDesktopSessionController(
                         mode = claim.mode,
                         replaces = replaces,
                         takeOver = false,
-                        quality = cur.quality,
+                        quality = cur.quality.takeIf { qualityOwnerIsCurrent },
                         codec = preferredCodec,
                         displayIndex = place.hint.value,
                         mapPrimaryModifier = MAP_PRIMARY_MODIFIER,

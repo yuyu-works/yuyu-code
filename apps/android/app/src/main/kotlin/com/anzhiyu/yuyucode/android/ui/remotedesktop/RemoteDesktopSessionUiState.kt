@@ -53,7 +53,8 @@ internal data class RemoteDesktopSessionUiState(
     val mode: RemoteDesktopMode = RemoteDesktopMode.CONTROL,
     val displays: List<RemoteDesktopDisplay> = emptyList(),
     val activeDisplayIndex: Int = 0,
-    val quality: RemoteDesktopQuality = RemoteDesktopQuality.AUTO,
+    /** Null lets the computer choose its configured default on every open. */
+    val quality: RemoteDesktopQuality? = null,
     val activeCodec: RemoteDesktopCodec = RemoteDesktopCodec.H264,
     val usingJpegFallback: Boolean = false,
     val videoWidth: Int = 1920,
@@ -256,6 +257,8 @@ internal data class RemoteDesktopSessionUiState(
 
     val hasOtherDisplay: Boolean get() = displays.any { it.index != activeDisplayIndex }
     val singleOtherDisplay: RemoteDesktopDisplay? get() = displays.singleOrNull { it.index != activeDisplayIndex }
+
+    val canSelectQuality: Boolean get() = viewerId != null && phase is Phase.Live
 
     val canSelectDisplay: Boolean
         get() = viewerId != null && phase !is Phase.Paused && hasOtherDisplay &&

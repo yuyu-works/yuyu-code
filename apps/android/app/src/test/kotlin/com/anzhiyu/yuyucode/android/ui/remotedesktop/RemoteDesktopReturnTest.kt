@@ -55,11 +55,10 @@ class RemoteDesktopReturnTest {
         page.show()
         page.layout()
         page.viewport.value = zoom
-        page.leave(RemoteDesktopQuality.CRISP)
+        page.leave()
     }
     private fun assertFresh(page: RemoteDesktopReturn) {
         assertNull(page.shown)
-        assertEquals(RemoteDesktopQuality.AUTO, page.quality)
         page.show()
         page.layout()
         assertEquals(TrackpadViewportState(), page.viewport.value)
@@ -218,7 +217,7 @@ class RemoteDesktopReturnTest {
         older.show()
         older.viewport.value = zoom
         enter(owner.copy(host = "other"))
-        older.leave(RemoteDesktopQuality.NATIVE)
+        older.leave()
         assertFresh(enter())
     }
 
@@ -227,12 +226,11 @@ class RemoteDesktopReturnTest {
         for (seconds in listOf(299, 300, 301)) {
             save()
             time += 298_000
-            enter().leave(RemoteDesktopQuality.AUTO)
+            enter().leave()
             time += (seconds - 298) * 1000
             val back = enter()
             if (seconds >= 300) assertFresh(back) else {
                 assertEquals(RemoteDesktopReturn.Screen(side.id, side.index), back.shown)
-                assertEquals(RemoteDesktopQuality.CRISP, back.quality)
                 assertEquals(1f, back.viewport.value.zoom)
                 back.show()
                 back.layout()
@@ -262,7 +260,7 @@ class RemoteDesktopReturnTest {
                 first.show(screen)
                 first.layout()
                 first.viewport.value = zoom
-                first.leave(RemoteDesktopQuality.AUTO)
+                first.leave()
                 val next = enter()
                 val displays = parse(5 - index, duplicate)
                 val (target, _) = next.resolve(displays, 1, true)
@@ -277,7 +275,9 @@ class RemoteDesktopReturnTest {
 
     @Test
     fun actualViewerRestoresAfterTheRenumberedScreenRendersAndOnlyOnce() = runTest {
-        val first = createHarness(place = enter())
+        val saved = mutableMapOf<String, Any?>()
+        fun choice() = RemoteDesktopPrefs(desktopTestSettings(saved), false).qualityChoice("official", owner) { true }
+        val first = createHarness(place = enter(), qualityChoice = choice())
         val initial = first.controller
         try {
             initial.start()
@@ -294,7 +294,7 @@ class RemoteDesktopReturnTest {
         }
         time += 299_000
         val back = enter()
-        val h = createHarness(place = back)
+        val h = createHarness(place = back, qualityChoice = choice())
         try {
             h.controller.start()
             runCurrent()

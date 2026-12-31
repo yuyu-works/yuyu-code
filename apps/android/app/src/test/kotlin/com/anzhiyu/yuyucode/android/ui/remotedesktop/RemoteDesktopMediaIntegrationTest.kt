@@ -207,6 +207,7 @@ class RemoteDesktopMediaIntegrationTest {
                 ui.runCurrent()
                 val first = incoming.receive()
                 assertEquals("rd/control", (first.target as LaneTarget.Plugin).channel)
+                assertFalse("quality" in first.meta.orEmpty())
                 control = first.accept()
                 val second = incoming.receive()
                 assertEquals(4_000_000, second.meta.int("maxBitrateBps"))
@@ -230,6 +231,18 @@ class RemoteDesktopMediaIntegrationTest {
             owner.cancel()
             ui.cancel()
         }
+    }
+
+    @Test fun firstAutoOverridesTheHostOnceWithoutReopeningMeteredVideo() = live(ms = 24) {
+        val viewer = state.viewerId
+        assertNull(state.quality)
+        repeat(2) { controller.setQuality(RemoteDesktopQuality.AUTO) }
+        assertEquals("auto", take("session.setQuality").str("quality"))
+        controller.sendInput(RemoteDesktopInputEvent.Key("KeyB"))
+        assertEquals("KeyB", take("input").obj("event").str("code"))
+        assertNull(withTimeoutOrNull(150) { incoming.receive() })
+        assertEquals(viewer, state.viewerId)
+        assertEquals(1, opened)
     }
 
     private fun changeQuality(ms: Int) = live(ms) {
