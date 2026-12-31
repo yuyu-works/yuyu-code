@@ -145,7 +145,11 @@ describe('a local skill updated by another computer', () => {
     // The copy name predates the next pull. Only edits after that pull should count.
     await put(folder, { 'SKILL.md': md('alpha', 'Two.') })
     await receive(service, 'Later.')
-    expect(await syncOne(service)).toMatchObject({ status: 'same' })
+    await rename(folder, folder + '-away')
+    await service.reloadSkill(kept[0]!.id, save)
+    await rename(folder + '-away', folder)
+    expect(await syncOne(makeService())).toMatchObject({ status: 'same' })
+    expect(kept[0]!.copy).toBe(copy)
     expect(await read(service)).toContain('Later.')
     await put(folder, { 'SKILL.md': md('alpha') })
     expect(await stateOf(service)).toEqual({ state: 'changed' })
@@ -172,19 +176,28 @@ describe('a local skill updated by another computer', () => {
     },
   )
 
-  it('discards the previous record when reinstalling under the same id', async () => {
-    const service = makeService()
-    const folder = await install(service, 'alpha')
-    const { id } = kept[0]!
-    await receive(service)
-    await put(folder, { 'SKILL.md': md('alpha', 'Reinstalled.') })
-    await service.importExternalSkill({ path: folder, conflict: 'replace' }, save)
-    expect(kept[0]!.id).toBe(id)
-    expect(await read(service)).toContain('Reinstalled.')
-    expect(await stateOf(service)).toEqual({ state: 'same' })
-    await put(folder, { 'SKILL.md': md('alpha') })
-    expect(await stateOf(service)).toEqual({ state: 'changed' })
-  })
+  it.each(['reinstall', 'reload'])(
+    'discards the previous record on an explicit %s from the available source',
+    async (action) => {
+      const service = makeService()
+      const folder = await install(service, 'alpha')
+      const { id } = kept[0]!
+      await receive(service)
+      await put(folder, { 'SKILL.md': md('alpha', 'Reinstalled.') })
+      if (action === 'reinstall') {
+        await service.importExternalSkill({ path: folder, conflict: 'replace' }, save)
+      } else {
+        await service.reloadSkill(id, save)
+      }
+      expect(kept[0]!.id).toBe(id)
+      const dir = service.managedSkillDir(kept[0]!)
+      expect(await readdir(path.dirname(dir))).not.toContain('.local-source')
+      expect(await read(service)).toContain('Reinstalled.')
+      expect(await stateOf(service)).toEqual({ state: 'same' })
+      await put(folder, { 'SKILL.md': md('alpha') })
+      expect(await stateOf(service)).toEqual({ state: 'changed' })
+    },
+  )
 
   it('does not overwrite the incoming files when the source record is damaged', async () => {
     const service = makeService()

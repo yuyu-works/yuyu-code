@@ -1166,14 +1166,14 @@ export class MarketSkillsService {
     if (!current) {
       throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
     }
-    const storedDir = this.managedSkillDir(current)
-    if ((await this.sourceState(current)) === 'there') {
+    const state = await this.sourceState(current)
+    if (state === 'there') {
       return this.changeSkill(id, async () => {
         const read = await this.readSource(current)
         return this.replaceCopy(current, read, save)
       })
     }
-    const folder = storedDir
+    const folder = this.managedSkillDir(current)
     await ensureSkillRoot(folder)
     if (current.source === 'catalog' || current.source === 'github') {
       // It may be larger than what is held in memory, so its files are copied on the disk.
@@ -1206,8 +1206,8 @@ export class MarketSkillsService {
       const info = skillInfo(skillText(files), current.name)
       reloaded = { ...current, name: info.name, description: info.description }
     }
-    if (current.copy !== undefined) {
-      // Its files are read from the copy itself, which a running session may use too.
+    if (state === 'missing' || current.copy !== undefined) {
+      // Preserve the source record while offline and any copy in use by a session.
       await this.changeSkill(id, async () => save?.(reloaded))
       return reloaded
     }
