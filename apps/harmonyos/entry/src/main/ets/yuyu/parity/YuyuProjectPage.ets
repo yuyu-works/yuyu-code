@@ -273,18 +273,18 @@ export struct YuyuProjectPage {
   @Builder
   private ProjectChoice(item: PopEntry) {
     Row({ space: BarSize.gap }) {
-      YuyuIcon({ icon: item.icon, iconSize: 18, tint: this.palette.ink2 });
+      YuyuIcon({ icon: item.icon, iconSize: 18, tint: this.palette.ink2 }).accessibilityLevel('no-hide-descendants');
       Text(item.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink)
         .fontWeight(item.on ? FontWeight.Medium : FontWeight.Regular).layoutWeight(1)
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
       Text(item.value).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3);
       if (item.on) {
-        YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.control });
+        YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.control }).accessibilityLevel('no-hide-descendants');
       }
     }.width('100%').constraintSize({ minHeight: BarSize.button }).padding(BarSize.gap)
     .backgroundColor(item.on ? this.palette.controlTint : this.palette.card)
     .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
-    .onClick(() => this.selectProject(item));
+    .accessibilitySelected(item.on).onClick(() => this.selectProject(item));
   }
 
   @Builder
@@ -294,7 +294,7 @@ export struct YuyuProjectPage {
       textSizeIndex: this.store.textSizeIndex, onClose: () => { this.pickingProject = false; } });
     TextInput({ text: this.projectQuery, placeholder: homeNewSessionStrings(this.strings.language).searchProjectsPlaceholder })
       .fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink).placeholderColor(this.palette.ink3)
-      .backgroundColor(this.palette.card).height(BarSize.button)
+      .backgroundColor(this.palette.card).constraintSize({ minHeight: BarSize.button })
       .margin({ bottom: BarSize.gap }).onChange((query: string) => { this.projectQuery = query; });
     if (this.filteredProjects().length === 0) {
       Text(searchWords(this.strings.language).noResults.replace('%@', () => this.projectQuery.trim()))
