@@ -339,17 +339,14 @@ fun selectOpenAgentInboxItems(
     state: AgentInboxStoreState,
     nowMs: Long,
     hostFilter: String? = null,
-    clockOffsetMs: (String) -> Long = { 0L },
 ): List<HostedAgentInboxItem> = state.byKey.values
     .filter { (hostFilter == null || it.hostId == hostFilter) && it.item.status == AgentInboxStatus.OPEN }
     .sortedWith { a, b ->
-        val aOffset = clockOffsetMs(a.hostId)
-        val bOffset = clockOffsetMs(b.hostId)
-        val aDef = isAgentInboxDeferred(a.item, nowMs, aOffset)
-        val bDef = isAgentInboxDeferred(b.item, nowMs, bOffset)
+        val aDef = isAgentInboxDeferred(a.item, nowMs)
+        val bDef = isAgentInboxDeferred(b.item, nowMs)
         when {
             aDef != bDef -> if (aDef) 1 else -1
-            aDef && bDef -> (a.item.laterAt!! + aOffset).compareTo(b.item.laterAt!! + bOffset)
+            aDef && bDef -> (a.item.laterAt ?: 0.0).compareTo(b.item.laterAt ?: 0.0)
                 .let { if (it != 0) it else a.item.updatedAt.compareTo(b.item.updatedAt) }
                 .let { if (it != 0) it else a.compositeKey.compareTo(b.compositeKey) }
             else -> b.item.createdAt.compareTo(a.item.createdAt)

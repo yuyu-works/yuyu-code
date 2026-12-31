@@ -369,7 +369,6 @@ internal fun buildOverviewReviewGroups(
         state = inboxState,
         nowMs = nowMs,
         hostFilter = effectiveHostFilter,
-        clockOffsetMs = { hostsById[it]?.second?.clockOffsetMs ?: 0L },
     )
     for (hosted in openInbox) {
         val (host, state) = hostsById[hosted.hostId] ?: continue
