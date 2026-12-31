@@ -31461,7 +31461,6 @@ export class SessionManager {
       return false
     }
     if (live.record.botTurnRestore) await this.outsideTurns.restoreBotMode(live)
-    while (live.queueMoveWrite) await live.queueMoveWrite
     const cleanup = byUser && this.runRemovals.beforeWrite(sessionId, live, since)
     if (cleanup) await cleanup
     const cancelling = live.turn?.cancelRequested ? live.turn : null
