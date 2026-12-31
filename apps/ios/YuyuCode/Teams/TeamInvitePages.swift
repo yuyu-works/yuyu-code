@@ -310,7 +310,7 @@ struct TeamInvitePages: View {
         notNow
       }
     case .unsupported:
-      TeamStep(reach: .cut, other: .users, title: yuyuText("Company server invites aren’t supported in this version.")) { closeButton }
+      TeamStep(reach: .cut, other: .users, title: yuyuText("This version only supports invites from Yuyu Code.")) { closeButton }
     case .blocked:
       TeamStep(
         reach: .cut, other: .users, title: yuyuText("Your company’s settings don’t allow this invite"),
@@ -506,18 +506,18 @@ struct TeamInvitePages: View {
       case .anotherTeam:
         TeamTrouble(
           title: yuyuText("This invite doesn’t match the team on the server"),
-          text: yuyuText(
+          text: app.activeInstance.isOfficial ? HostedTeamWords.badLink : yuyuText(
             "We stopped, and you haven’t joined. Don’t use this link again. Tell whoever invited you and your company’s IT."
           ))
       case .badRecord:
         TeamTrouble(
           title: yuyuText("The team record on the server didn’t pass the check"),
-          text: yuyuText("We stopped, and you haven’t joined. Tell whoever invited you and your company’s IT."))
+          text: app.activeInstance.isOfficial ? HostedTeamWords.badRecord : yuyuText("We stopped, and you haven’t joined. Tell whoever invited you and your company’s IT."))
       case .refused:
         TeamTrouble(
           title: yuyuText("Something went wrong on the server"),
-          text: yuyuText("Try again in a bit, and ask IT if it keeps happening."))
-      default: obstacle.trouble(in: yuyuText("the team"))
+          text: app.activeInstance.isOfficial ? HostedTeamWords.retry : yuyuText("Try again in a bit, and ask IT if it keeps happening."))
+      default: obstacle.trouble(in: yuyuText("the team"), hosted: app.activeInstance.isOfficial)
       }
     return TeamStep(reach: .cut, other: .users, title: trouble.title, text: trouble.text) {
       switch obstacle {
@@ -546,6 +546,7 @@ extension TeamPreview {
         note: isChecked ? yuyuText("Verified against the team record") : nil),
     ]
     if let project { facts.append(TeamFact(yuyuText("team.invite.project"), project)) }
+    guard !server.isOfficial else { return facts }
     facts.append(
       TeamFact(
         yuyuText("Who can decrypt"),

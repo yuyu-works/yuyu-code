@@ -60,7 +60,7 @@ struct TeamApprovalPages: View {
     let stop =
       team.pause != nil
       ? yuyuText("Team actions are paused for safety")
-      : team.isRestoring ? yuyuText("Your company is restoring the server") : nil
+      : team.isRestoring ? TeamObstacle.restoring.trouble(in: team.title, hosted: app.activeInstance.isOfficial).title : nil
     let holdup = approval.holdup == .signInNeeded ? nil : approval.holdup.map { note($0) }
     if approval.holdup == .signInNeeded || team.reach == .signInNeeded {
       TeamStep(reach: .cut, other: .serverStack, title: app.words(for: .expired).title) {
@@ -612,11 +612,11 @@ private struct TeamApprovalEnd: View {
     case .notMine:
       end(
         .cut, yuyuText("Not approved"),
-        yuyuText(
+        app.activeInstance.isOfficial ? HostedTeamWords.notMine : yuyuText(
           "Someone used your company account to add a device. Change your company password, then tell your IT.")
       ) { gotIt }
     case .mismatch:
-      end(.cut, yuyuText("The numbers don’t match. Not approved."), words?.mismatchText) {
+      end(.cut, yuyuText("The numbers don’t match. Not approved."), app.activeInstance.isOfficial ? HostedTeamWords.mismatch : words?.mismatchText) {
         done(kind: .primary) { go(nil) }
       }
     case .timedOut:
@@ -707,14 +707,14 @@ private struct TeamApprovalEnd: View {
     case .differs:
       end(
         .cut, yuyuText("This device doesn’t match its request"),
-        yuyuText(
+        app.activeInstance.isOfficial ? HostedTeamWords.differs : yuyuText(
           "Not approved, and team actions are paused. Don’t try again. Send the details to your company’s IT.")
       ) {
         if let team, let pause = team.pause { CopyDetailsButton(details: team.details(of: pause), kind: .primary) }
         done { go(nil) }
       }
     case .trouble(let obstacle):
-      let trouble = obstacle.trouble(in: title)
+      let trouble = obstacle.trouble(in: title, hosted: app.activeInstance.isOfficial)
       end(.cut, trouble.title, trouble.text) { gotIt }
     }
   }

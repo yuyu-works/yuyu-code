@@ -263,10 +263,12 @@ struct TeamJoinPages: View {
   private func recoveryCode(in team: TeamDetail) -> some View {
     let words = team.recoveryWords
     return TeamStep(reach: .asking, other: .computer, title: words.title, text: words.text) {
-      PairingNote(
-        text: Text(
-          "If only members can decrypt this team, nobody can recover it. If your company can, ask your IT.",
-          tableName: "Yuyu"))
+      if !app.activeInstance.isOfficial {
+        PairingNote(
+          text: Text(
+            "If only members can decrypt this team, nobody can recover it. If your company can, ask your IT.",
+            tableName: "Yuyu"))
+      }
     } actions: {
       SteadyButton(title: String(localized: "Got it"), kind: .primary, action: later)
     }
@@ -278,7 +280,7 @@ struct TeamJoinPages: View {
       ? TeamTrouble(
         title: yuyuText("5 of your devices are already waiting"),
         text: yuyuText("Withdraw the ones you don’t need, then request again."))
-      : obstacle.trouble(in: team.title)
+      : obstacle.trouble(in: team.title, hosted: app.activeInstance.isOfficial)
     return TeamStep(reach: .cut, title: trouble.title, text: trouble.text, note: nil) {
       switch obstacle {
       case .tooManyWaiting:
@@ -573,10 +575,11 @@ private struct TeamReviewPage: View {
   private var rows: [TeamFact] {
     var rows = [
       TeamFact(yuyuText("Team"), team.title), TeamFact(yuyuText("Server"), app.activeInstance.displayTitle),
-      TeamFact(yuyuText("Owner"), team.listedName(of: facts.owner)),
-      TeamFact(yuyuText("Approved by"), team.listedName(of: facts.approver)),
-      TeamFact(yuyuText("Who can decrypt"), facts.recovery.words),
+      TeamFact(yuyuText("Owner"), team.listedName(of: facts.owner, hosted: app.activeInstance.isOfficial)),
+      TeamFact(yuyuText("Approved by"), team.listedName(of: facts.approver, hosted: app.activeInstance.isOfficial)),
     ]
+    guard !app.activeInstance.isOfficial else { return rows }
+    rows.append(TeamFact(yuyuText("Who can decrypt"), facts.recovery.words))
     if facts.recovery.isByCompany, let fingerprint = facts.recovery.fingerprint {
       rows.append(
         TeamFact(
@@ -624,9 +627,9 @@ private struct TeamJoinEnd: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let words = team.words(on: end)
+    let words = team.words(on: end, hosted: app.activeInstance.isOfficial)
     TeamStep(reach: end == .expired || end == .timedOut ? .late : .cut, title: words.title, text: words.text) {
-      if case .changed(let before, let now) = end {
+      if !app.activeInstance.isOfficial, case .changed(let before, let now) = end {
         TeamFacts(facts: [
           TeamFact(yuyuText("Who can decrypt, before you joined"), before.words),
           TeamFact(yuyuText("Who can decrypt, now"), now.words),
@@ -674,7 +677,7 @@ extension TeamJoining.End {
 
 extension TeamDetail {
   /// How a request ended, for its page and for the card on the team's home.
-  func words(on end: TeamJoining.End) -> TeamTrouble {
+  func words(on end: TeamJoining.End, hosted: Bool) -> TeamTrouble {
     switch end {
     case .expired:
       TeamTrouble(
@@ -700,19 +703,19 @@ extension TeamDetail {
     case .mismatch:
       TeamTrouble(
         title: yuyuText("Stopped. This phone didn’t join."),
-        text: yuyuText(
+        text: hosted ? HostedTeamWords.joinMismatch : yuyuText(
           "These numbers no longer work, and this phone got nothing. Request again and check once more. If they still don’t match, tell your company’s IT."
         ))
     case .unproven:
       TeamTrouble(
         title: yuyuText("Couldn’t confirm which device approved this phone"),
-        text: yuyuText(
+        text: hosted ? HostedTeamWords.unproven : yuyuText(
           "So the approval wasn’t accepted, and the keys of this request were deleted from this phone. Request again and check a security code. If it happens again, contact your company’s IT."
         ))
     case .changed:
       TeamTrouble(
         title: yuyuText("Team details changed since you joined"),
-        text: yuyuText(
+        text: hosted ? HostedTeamWords.changed : yuyuText(
           "We stopped and cleared this phone’s team keys. Don’t use this invite again. Tell whoever invited you and your company’s IT."
         ))
     }

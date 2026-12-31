@@ -89,7 +89,7 @@ struct TeamJoinCard: View {
         TeamTrouble(title: yuyuText("Waiting for \(name(of: checker)) to approve…"))
       }
     case .reviewing(let facts, _): TeamTrouble(title: yuyuText("Confirm this team"), text: facts.why)
-    case .over(let end): team.words(on: end)
+    case .over(let end): team.words(on: end, hosted: app.activeInstance.isOfficial)
     }
   }
 

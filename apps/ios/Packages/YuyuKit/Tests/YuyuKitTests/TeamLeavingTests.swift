@@ -629,6 +629,22 @@ struct TeamLeavingTests {
     let teamText = try #require(TeamResourceRead(sharedPage, text: "Team notes", in: before))
     let projectText = try #require(TeamResourceRead(fromProject, text: "Team notes", in: before))
     #expect(opened.text(in: before) == "Project notes")
+    #expect(opened.copyableText(in: before) == "Project notes")
+    #expect(TeamResourceRead(page, text: nil, in: before)?.copyableText(in: before) == nil)
+    var blocked = before
+    let resourceIndex = try #require(blocked.resources.firstIndex { $0.id == id })
+    blocked.resources[resourceIndex].isWithdrawn = true
+    #expect(opened.copyableText(in: blocked) == nil)
+    blocked = before
+    blocked.pause = TeamPause(.teamMissing, since: .now)
+    #expect(opened.copyableText(in: blocked) == nil)
+    blocked = before
+    let projectIndex = try #require(blocked.projects.firstIndex { $0.id == id.project })
+    blocked.projects[projectIndex].pause = TeamPause(.teamMissing, since: .now)
+    #expect(opened.copyableText(in: blocked) == nil)
+    #expect(projectText.copyableText(in: blocked) == nil)
+    #expect(teamText.copyableText(in: blocked) == "Team notes")
+
 
     resume.continuation.finish()
     if reply == .lost {
@@ -638,6 +654,7 @@ struct TeamLeavingTests {
     }
     let after = try #require(await sync.team)
     #expect(opened.text(in: after) == nil)
+    #expect(opened.copyableText(in: after) == nil)
     #expect(TeamResourceRead(page, text: text, in: after) == nil)
     #expect(projectText.text(in: after) == nil)
     #expect(teamText.text(in: after) == "Team notes")
