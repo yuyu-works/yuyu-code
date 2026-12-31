@@ -2116,6 +2116,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   agentInboxState: AgentInboxStoreState = createEmptyAgentInboxState();
   agentInboxRevision: number = 0;
   private inboxTimer: number = -1;
+  private changingInboxAccount: boolean = false;
   // Each edit gets its own identity, including typing the same words again.
   readonly inboxNotes: Map<string, HomeMessageDraft> = new Map<string, HomeMessageDraft>();
   overviewDeferredAt: Record<string, number> = {};
@@ -3130,6 +3131,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private cancelInboxTimer(): void {
     if (this.inboxTimer !== -1) clearTimeout(this.inboxTimer);
     this.inboxTimer = -1;
+  }
+
+  private refreshInboxAccess(): void {
+    const excluded = new Set<string>();
+    // Offline pairings may have no live link. Signed-out direct access is still allowed.
+    if (this.signedInAccount !== undefined) {
+      this.savedHosts.forEach((host: PairedHost, id: string): void => {
+        if (host.account !== undefined && host.account !== this.signedInAccount) excluded.add(id);
+      });
+    }
+    for (const host of this.hosts) {
+      if (host.connectionReason === 'other_account') excluded.add(host.id);
+    }
+    let inbox = this.agentInboxState;
+    for (const id of excluded) inbox = removeAgentInboxHost(inbox, id);
+    this.agentInboxState = inbox;
+    this.agentInboxChanged();
   }
 
   agentInboxChanged(): void {
@@ -14401,7 +14419,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.draftImageReads.clear();
     this.recentJoins.clear();
-    this.cancelInboxTimer();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
     this.usageFeed?.close();
@@ -14428,7 +14445,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.preferSent.clear();
     this.sponsorPreferSent.clear();
     relayRegions.accountChanged();
-    for (const link of this.connections.values()) link.accountChanged();
+    // Batch synchronous account refusals and schedule the next retained deadline once.
+    this.changingInboxAccount = true;
+    try {
+      for (const link of this.connections.values()) link.accountChanged();
+    } finally {
+      this.changingInboxAccount = false;
+      this.refreshInboxAccess();
+    }
     this.notifyHostConnectionChanged('');
     if (this.usagePageOpen) this.openUsage(this.usageHostId);
     this.syncNotificationsNow();
@@ -18208,6 +18232,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } else {
       this.hosts = this.applyHostOrder(this.hosts.concat([next]));
     }
+    if (reason === 'other_account' && !this.changingInboxAccount) this.refreshInboxAccess();
     if (signal !== 'connected') {
       this.setHostSlow(host.id, false);
     }
