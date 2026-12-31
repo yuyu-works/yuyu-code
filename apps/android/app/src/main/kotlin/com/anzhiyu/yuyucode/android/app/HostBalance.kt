@@ -27,9 +27,8 @@ internal class BalanceRequests(
         provider: HostModelProvider, epoch: Long? = state.value.onlineEpoch, read: suspend () -> HostProviderBalance?,
     ): HostProviderBalance? {
         if (epoch == null || state.value.onlineEpoch != epoch) return null
-        val cached = state.value.providers.firstOrNull { it.id == provider.id }
         val key = provider.balanceRequestKey
-        if (cached != null && cached.balanceRequestKey != key) return null
+        val cached = state.value.providers.firstOrNull { it.id == provider.id && it.balanceRequestKey == key }
         val own = CompletableDeferred<HostProviderBalance?>()
         val request = pending.updateAndGet { if (key in it) it else it + (key to own) }.getValue(key)
         if (request !== own) return request.await()

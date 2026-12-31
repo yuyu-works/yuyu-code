@@ -120,6 +120,23 @@ class BalanceRefreshTest {
     }
 
     @Test
+    fun detailCanReadWithANewKeyWithoutChangingTheOldListEntry() = runTest {
+        val listed = first.copy(key = ProviderKeySummary(set = true, last4 = "1234"))
+        val detail = listed.copy(key = ProviderKeySummary(set = true, last4 = "5678"))
+        val providers = listOf(listed, second)
+        host.value = host.value.copy(providers = providers)
+        var calls = 0
+        val reading = requests.refresh(detail) {
+            calls++
+            HostProviderBalance(total = 7.0)
+        }
+        assertEquals(1, calls)
+        assertEquals(7.0, reading?.total)
+        assertSame(providers, host.value.providers)
+        assertEquals(listOf(listed, second), host.value.providers)
+    }
+
+    @Test
     fun matchingListBroadcastBeforeReplyIsStillASuccess() = runTest {
         val answer = HostProviderBalance(total = 7.0, fetchedAt = 2400.0)
         val notification = CompletableDeferred<HostUiState>()
