@@ -99,6 +99,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   /// Duplicate sleep notices invalidate decodes, but not a wake queued for the same wait.
   public private(set) var wakeGeneration: Int?
   public var wakeSent: Bool { wakeGeneration != nil }
+  private var tappedWake = false
+  public var offersWakeRetry: Bool { tappedWake && !wakeSent && unavailable == .displayAsleep }
   // A list or ready can hide the wake prompt before any fresh picture has arrived.
   private(set) var lostAtUs: Int64?
   public private(set) var displays: [RemoteDesktopDisplay] = []
@@ -188,6 +190,12 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     }
   }
 
+  /// Losing input permission can leave the video running. Keep that warning dismissible.
+  public func pictureNotice(_ code: RemoteDesktopNoticeCode?) -> (card: RemoteDesktopNoticeCode?, banner: String?) {
+    guard code == .permissionLost else { return (unavailable, nil) }
+    return needsPicture ? (code, nil) : (nil, code?.pictureMessage(hasControl: false))
+  }
+
   public func canWake(hasControl: Bool, foreground: Bool) -> Bool {
     foreground && hasControl && unavailable == .displayAsleep && needsPicture && !wakeSent
   }
@@ -205,6 +213,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       guard motion.x.isFinite, motion.y.isFinite, motion.x != 0 || motion.y != 0 else { return nil }
       event = .mouseMoveRel(dx: motion.x, dy: motion.y)
     } else {
+      tappedWake = true
       event = .key(code: "ShiftLeft", action: .press)
     }
     wakeGeneration = generation
@@ -237,7 +246,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       return Change(coverPicture: true, releaseInput: true, armWatchdog: foreground, requestPicture: foreground)
     case .displayAsleep, .noActiveDisplay:
       let first = unavailable == nil || unavailable == .captureFailed
-      if code != .displayAsleep { wakeGeneration = nil }
+      if code != .displayAsleep { endWait() }
       unavailable = code
       lostAtUs = max(0, atUs)
       interrupted()
@@ -253,6 +262,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   private mutating func endWait() {
     unavailable = nil
     wakeGeneration = nil
+    tappedWake = false
   }
 
   /// A general status has no active index. It can offer an initial list, never restore a removed target.

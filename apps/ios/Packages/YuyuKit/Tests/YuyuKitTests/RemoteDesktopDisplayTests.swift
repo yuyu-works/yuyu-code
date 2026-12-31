@@ -523,6 +523,27 @@ import Testing
     #expect(screen.canTimeout && screen.needsPicture)
   }
 
+  @Test(arguments: [false, true])
+  func permissionLossUsesABannerOnlyOverCurrentVideo(legacy: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
+    _ = try notice(.permissionLost, rpc: legacy, screen: &screen)
+    let waiting = screen.pictureNotice(.permissionLost)
+    #expect(waiting.card == .permissionLost && waiting.card?.offersRetry == true && waiting.banner == nil)
+
+    screen.rendered()
+    let change = try notice(.permissionLost, rpc: legacy, screen: &screen)
+    #expect(!change.clearPicture && !screen.needsPicture)
+    let live = screen.pictureNotice(.permissionLost)
+    #expect(live.card == nil && live.banner == HostMessage("rd_permissions_missing").text)
+    let dismissed = screen.pictureNotice(nil)
+    #expect(dismissed.card == nil && dismissed.banner == nil)
+
+    screen.begin(index: 1)
+    _ = try notice(.permissionLost, rpc: legacy, screen: &screen)
+    #expect(screen.pictureNotice(.permissionLost).card == .permissionLost)
+  }
+
   @MainActor @Test(arguments: [false, true])
   func onlyControllerCanRetryWakeAfterFiveSeconds(legacy: Bool) async throws {
     let time = DesktopClock()
@@ -534,6 +555,7 @@ import Testing
     let card = try #require(screen.unavailable)
     #expect(card.pictureMessage(hasControl: true) != card.pictureMessage(hasControl: false))
     #expect(!card.offersRetry && !screen.canWake(hasControl: false, foreground: true))
+    #expect(!screen.offersWakeRetry)
     let first = screen.wake(hasControl: true, foreground: true)
     #expect(first == .key(code: "ShiftLeft", action: .press))
     let token = screen.generation
@@ -544,16 +566,35 @@ import Testing
     _ = screen.receive(try binary("displays.changed", index: 2, id: 12), foreground: true)
     time.skip(.milliseconds(4999))
     #expect(time.isSlept && !screen.canWake(hasControl: true, foreground: true))
+    #expect(!screen.offersWakeRetry)
     time.skip(.milliseconds(1))
     try #require(!time.isSlept)
     await timer.value
+    #expect(screen.canWake(hasControl: true, foreground: true) && screen.offersWakeRetry)
     let second = screen.wake(hasControl: true, foreground: true)
     #expect(second == first)
     _ = try notice(.displayReady, rpc: legacy, screen: &screen)
     _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    #expect(!screen.offersWakeRetry)
     _ = screen.wake(hasControl: true, foreground: true)
     screen.allowWakeRetry(for: token)
     #expect(!screen.canWake(hasControl: true, foreground: true))
+  }
+
+  @Test(arguments: [false, true])
+  func movementAndExpiredWakeTimersDoNotOfferRetry(legacy: Bool) throws {
+    var screen = try shownSide()
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    let motion = screen.wake(hasControl: true, foreground: true, motion: .init(x: 1, y: 0))
+    #expect(motion == .mouseMoveRel(dx: 1, dy: 0))
+    screen.allowWakeRetry(for: screen.generation)
+    #expect(!screen.offersWakeRetry)
+    _ = screen.wake(hasControl: true, foreground: true)
+    let token = screen.generation
+    screen.rendered()
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    screen.allowWakeRetry(for: token)
+    #expect(!screen.offersWakeRetry && screen.canWake(hasControl: true, foreground: true))
   }
 
   @Test(arguments: [false, true])

@@ -447,7 +447,7 @@ struct RemoteDesktopView: View {
   // MARK: - Connection / Restriction / Ended Card
 
   private var showsState: Bool {
-    stream.pictureNotice != nil || showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting
+    stream.pictureNotice.card != nil || showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting
       || stream.phase.isEnded || stream.isWaitingForHost
   }
 
@@ -480,10 +480,15 @@ struct RemoteDesktopView: View {
       nodeConsent(prompt)
     } else if stream.isWaitingForHost && !showsRouteCard {
       progress(Text(verbatim: host.statusLabel))
-    } else if let code = stream.pictureNotice, let text = code.pictureMessage(hasControl: stream.waitingWithControl) {
+    } else if let code = stream.pictureNotice.card, let text = code.pictureMessage(hasControl: stream.waitingWithControl) {
       stateText(Text(verbatim: text))
       if stream.canWake {
-        cardButton(Text("Wake", tableName: "Yuyu"), prominent: true) { stream.sendWake() }
+        HStack(spacing: 12) {
+          cardButton(Text("Wake", tableName: "Yuyu"), prominent: true) { stream.sendWake() }
+          if stream.offersWakeRetry {
+            cardButton(Text("Retry")) { stream.reconnect(bypassBackoff: true) }
+          }
+        }
       } else if code.offersRetry {
         endedButtons(retryLabel: "Retry")
       }
@@ -702,7 +707,9 @@ struct RemoteDesktopView: View {
       return String(
         localized: "An elevated administrator window is blocking remote input on \(host.displayName)."
       )
-    case .permissionLost, .displayAsleep, .noActiveDisplay, .captureFailed:
+    case .permissionLost:
+      return stream.pictureNotice.banner
+    case .displayAsleep, .noActiveDisplay, .captureFailed:
       return nil  // The state card carries the action as well as the message.
     case .encoderFallback:
       return String(localized: "Switched to compatibility video mode.")

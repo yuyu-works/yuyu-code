@@ -315,9 +315,11 @@ final class RemoteDesktopStream {
     hasControl && displaySwitch.needsPicture && (activeController == nil || activeController?.viewerId == viewerId)
   }
 
-  var pictureNotice: RemoteDesktopNoticeCode? {
-    notice?.code == .permissionLost ? .permissionLost : displaySwitch.unavailable
+  var pictureNotice: (card: RemoteDesktopNoticeCode?, banner: String?) {
+    displaySwitch.pictureNotice(notice?.code)
   }
+
+  var offersWakeRetry: Bool { displaySwitch.offersWakeRetry }
 
   var canWake: Bool {
     displaySwitch.canWake(hasControl: waitingWithControl, foreground: foreground)
