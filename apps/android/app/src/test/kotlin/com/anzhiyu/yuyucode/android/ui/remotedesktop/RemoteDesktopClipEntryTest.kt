@@ -257,6 +257,37 @@ class RemoteDesktopClipEntryTest {
     }
 
     @Test
+    fun newCopiesStayOrderedAndOnlyTheSameImageIsCoalesced() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "first"
+        physical()
+        until { blocked.isCompleted }
+        text = "second"
+        phone.stamp++
+        panel()
+        release.complete(Unit)
+        assertEquals("first", nextControl().str("text"))
+        assertEquals("second", nextControl().str("text"))
+        text = ""
+        phone.stamp++
+        loading = CompletableDeferred()
+        physical()
+        until { opens == 1 }
+        panel()
+        phone.stamp++
+        physical()
+        panel()
+        assertEquals(4, reads)
+        loading!!.complete(Unit)
+        expect(clip, 1, 2)
+        assertEquals(2, opens)
+        assertEquals("clipboard.target", nextControl().str("type"))
+    }
+
+    @Test
     fun physicalPasteChecksPrivateCopiesBeforeAndAfterReading() = desktop { request ->
         val clip = requireNotNull(request).accept()
         val key = shortcutKey(RemoteDesktopShortcut.PASTE, false)
@@ -350,7 +381,7 @@ class RemoteDesktopClipEntryTest {
         drain = { blocked.complete(Unit); release.await() }
         text = "queued"
         panel()
-        blocked.await()
+        until { blocked.isCompleted }
         toggleViewOnly()
         toggleViewOnly()
         release.complete(Unit)
