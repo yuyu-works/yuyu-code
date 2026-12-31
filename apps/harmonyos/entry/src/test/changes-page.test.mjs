@@ -907,6 +907,67 @@ function diffPage() {
   return { screen, page, payload, openFile, gaps };
 }
 
+test('commit details retry the chosen revision and ignore earlier reads after reconnect', async () => {
+  const { page, env } = changes();
+  const status = branch(2, 0);
+  page.store.gitFullStatus = async () => status;
+  await page.reloadAll();
+  const reads = [];
+  const late = Promise.withResolvers();
+  page.store.gitCommitDetails = async (_, __, oid) => {
+    reads.push(oid);
+    if (reads.length === 1) throw new Error('private path');
+    if (reads.length === 2) return late.promise;
+    return { oid, files: [], subject: 'Recovered', body: '', authorName: 'Author' };
+  };
+  controls(page).find(c => c.label === 'Local-2!').press();
+  await tick();
+  assert.doesNotMatch(textOn(page), /private path/);
+  controls(page).find(c => c.label === 'Retry').press();
+  await tick();
+  assert.deepEqual(reads, ['0000002', '0000002']);
+  env.online = false;
+  page.checkConnection();
+  env.online = true;
+  page.checkConnection();
+  page.checkConnection();
+  await tick();
+  assert.equal(page.selectedCommit?.subject, 'Recovered');
+  late.resolve({ oid: '0000002', subject: 'Earlier' });
+  await tick();
+  assert.equal(page.selectedCommit.subject, 'Recovered');
+  assert.deepEqual(reads, ['0000002', '0000002', '0000002']);
+  assert.equal(env.writes, 0);
+  page.leaveDetail(false);
+  env.online = false;
+  page.checkConnection();
+  env.online = true;
+  page.checkConnection();
+  await tick();
+  assert.equal(reads.length, 3);
+});
+
+test('commit recovery does not follow a changed repository or pairing', async () => {
+  for (const change of ['repo', 'pairing']) {
+    const { page, env } = changes();
+    const status = branch(1, 0);
+    page.store.gitFullStatus = async () => status;
+    await page.reloadAll();
+    let reads = 0;
+    page.store.gitCommitDetails = async () => { reads++; return null; };
+    await page.openCommit(status.commits[0]);
+    env.online = false;
+    page.checkConnection();
+    if (change === 'repo') status.repo = { root: '/other', gitDir: '/other/.git' };
+    else page.store.hostPairingKey = () => 'new';
+    env.online = true;
+    page.checkConnection();
+    await tick();
+    assert.equal(reads, 1);
+    assert.equal(page.selectedCommit, null);
+  }
+});
+
 test('a docked Changes panel shows the new project instead of the previous commit', async () => {
   const { SessionWorkbenchPanelContent } = load('components/SessionWorkbenchSheet.ets', { ChangesPage });
   const { page } = changes();

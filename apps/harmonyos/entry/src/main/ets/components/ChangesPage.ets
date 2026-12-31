@@ -50,6 +50,12 @@ import { formatFileCount, gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/Yuyu
 import { BackArrow } from './BackStep';
 import { minTouchRegion } from '../theme/TouchRegion';
 
+interface CommitRead {
+  commit: GitCommitSummary;
+  owner: string;
+  repo: string;
+}
+
 interface BranchRow {
   kind: 'commit' | 'incoming' | 'moreLocal' | 'morePushed' | 'push' | 'base';
   text: string;
@@ -98,6 +104,8 @@ export struct ChangesPage {
   @State private selectedDiffList: GitChangedFileItem[] = [];
   @State private selectedDiffRef: string | null = null;
   @State private selectedCommit: GitCommitDetails | null = null;
+  @State private commitRead: CommitRead | null = null;
+  private resumeCommit: CommitRead | null = null;
   @State private localLimit: number = INITIAL_LOCAL;
   @State private pushedLimit: number = INITIAL_PUSHED;
   @State private expandedCommitOids: string[] = [];
@@ -125,6 +133,8 @@ export struct ChangesPage {
   }
 
   aboutToDisappear(): void {
+    this.resumeCommit = null;
+    this.commitRead = null;
     this.target = '';
     this.connection = undefined;
     this.editing = undefined;
@@ -135,12 +145,14 @@ export struct ChangesPage {
     const target = JSON.stringify([this.hostId, this.projectPath]);
     if (this.target === target) return;
     this.target = target;
+    this.resumeCommit = null;
     this.interrupted = undefined;
     this.clearTarget();
     void this.reloadAll();
   }
 
   private clearTarget(): void {
+    this.commitRead = null;
     this.connection = undefined;
     this.detailRead = undefined;
     this.busy = false;
@@ -207,7 +219,26 @@ export struct ChangesPage {
   }
 
   private checkConnection(): void {
-    if (this.connection && !this.connection()) this.requireRefresh();
+    if (this.connection && !this.connection()) {
+      this.resumeCommit = this.commitRead;
+      this.requireRefresh();
+    }
+    if (!this.resumeCommit || this.loading || !this.sameServer() || !this.store.hostOnline(this.hostId)) return;
+    if (!this.resumeCommit.owner || this.resumeCommit.owner !== this.commitOwner()) {
+      this.resumeCommit = null;
+      return;
+    }
+    void this.reloadAll();
+  }
+
+  private commitOwner(): string {
+    const owner = this.store.gitDraftOwner(this.hostId);
+    return owner ? JSON.stringify([this.target, owner, this.store.hostPairingKey(this.hostId)]) : '';
+  }
+
+  private commitRepo(): string {
+    const repo = this.status?.repo;
+    return repo && !this.status?.stale ? JSON.stringify([repo.root, repo.gitDir]) : '';
   }
 
   private owns(version: number): boolean {
@@ -287,6 +318,9 @@ export struct ChangesPage {
   async reloadAll(): Promise<void> {
     if (!this.sameServer() || this.busy) return;
     const version = ++this.version;
+    const resume = this.resumeCommit;
+    this.resumeCommit = null;
+    this.commitRead = null;
     this.loadingCommitOid = '';
     this.closeSheets();
     this.connection = undefined;
@@ -340,12 +374,18 @@ export struct ChangesPage {
     } finally {
       if (this.owns(version)) this.loading = false;
     }
+    // Only repeat a read for the same repository. Never replay a Git action.
+    if (resume && this.owns(version) && this.sameServer() && resume.owner && resume.owner === this.commitOwner() &&
+      resume.repo && resume.repo === this.commitRepo()) {
+      await this.openCommit(resume.commit);
+    }
   }
 
   private async runGitAction(task: (current: () => boolean) => Promise<GitRepoStatus>,
     successMsg: string, version: number = this.version): Promise<void> {
     if (!this.sameServer() || this.busy || !this.ready(version)) return;
     const current = this.listGuard();
+    this.commitRead = null;
     this.busy = true;
     this.errorText = '';
     try {
@@ -396,7 +436,10 @@ export struct ChangesPage {
     if (this.detailRead) this.finishDetail(this.detailRead);
     this.errorText = '';
     if (diff) this.setSelectedDiff(null);
-    else this.selectedCommit = null;
+    else {
+      this.commitRead = null;
+      this.selectedCommit = null;
+    }
   }
 
   private async openDiffAt(index: number, ref: string | null = null, listOverride?: GitChangedFileItem[]): Promise<void> {
@@ -407,6 +450,7 @@ export struct ChangesPage {
     const f = list[index];
     const current = this.beginDetail();
     if (!current) return;
+    if (!this.selectedCommit) this.commitRead = null;
     try {
       const diff = await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref);
       if (!current() || this.detailRead !== current) return;
@@ -424,11 +468,12 @@ export struct ChangesPage {
   private async openCommit(commit: GitCommitSummary): Promise<void> {
     const current = this.beginDetail();
     if (!current) return;
+    this.commitRead = { commit, owner: this.commitOwner(), repo: this.commitRepo() };
     try {
       const cached = this.commitDetailsByOid[commit.oid];
       const details = cached ?? await this.store.gitCommitDetails(this.hostId, this.projectPath, commit.oid);
       if (!current() || this.detailRead !== current) return;
-      if (details === null) {
+      if (details === null || details.oid !== commit.oid) {
         this.errorText = yuyuUiCopy(this.language).gitLoadFailed;
         return;
       }
@@ -1156,6 +1201,14 @@ export struct ChangesPage {
             if (this.errorText.length > 0) {
               Text(this.errorText).fontSize(13).fontColor(this.palette.danger)
                 .padding(10).borderRadius(10).backgroundColor(this.palette.dangerTint).width('100%');
+            }
+
+            if (this.commitRead && this.errorText && !this.busy) {
+              Button(yuyuUiCopy(this.language).githubRetry)
+                .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                .onClick((): void => {
+                  if (this.ready(version) && this.commitRead && !this.busy) void this.openCommit(this.commitRead.commit);
+                });
             }
 
             // Branch Card + 5-step ProgressLine
