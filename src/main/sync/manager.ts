@@ -57,6 +57,7 @@ import {
 } from '../market-keys'
 import { keepSkillChoiceOpen, refreshSkillChoice, settleSkillChange } from './skill-writes'
 import { readJsonFile, UnreadFileError } from '../json-file'
+import type { CommandAdditions, CommandUndo } from './command-rollback'
 import { t } from '../i18n'
 import {
   folderScope,
@@ -285,6 +286,8 @@ const HOST_SCOPES: Partial<
 
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
+  commandWrites?: CommandAdditions
+  undoCommands?: CommandUndo
   settings: Record<string, unknown>
   upserts: Array<{
     domain: Exclude<ConfigSyncDomain, 'settings'>
@@ -585,6 +588,7 @@ export function assertSyncRollbackSucceeded(
 
 /** 快照回滚上下文：显式限定参与回滚的同步域与可选扩展开关，防止误触未启用域。 */
 export interface SyncRestoreContext {
+  undoCommands?: CommandUndo
   domains?: readonly ConfigSyncDomain[]
   optionalDomains?: Partial<SyncOptionalDomains>
   /** Optional item allowlist for retrying failed/deferred items without reapplying applied ones. */
@@ -703,6 +707,8 @@ interface PersistedConflictCopy extends SyncConflictCopy {
 }
 
 export interface PersistedSyncState {
+  /** Local receipts for commands added by a particular snapshot's sync. */
+  commandAdditions?: Record<string, CommandAdditions>
   version: 1
   vaultGeneration: number
   cursor: number
@@ -2626,6 +2632,26 @@ export class ConfigSyncManager {
     return this.backupStore.listBackups()
   }
 
+  /** Tie successful command writes to their own snapshot, including after restarting. */
+  private async withCommandRollback(round: SyncRound, first: LocalRead, incoming: IncomingChanges) {
+    if (!this.enabledDomains.has('commands-roles')) {
+      return this.applyIncoming(round, first, incoming)
+    }
+    const additions: CommandAdditions = {}
+    incoming.batch.commandWrites = additions
+    const latest = await this.applyIncoming(round, first, incoming)
+    for (const id of Object.keys(additions)) {
+      if (Object.hasOwn(first.exported['commands-roles'], id)) delete additions[id]
+    }
+    if (round.backup?.domains.includes('commands-roles')) {
+      const receipts = (round.state.commandAdditions ??= {})
+      receipts[round.backup.id] = additions
+      const kept = new Set((await this.backupStore.listBackups()).map(({ id }) => id))
+      for (const id of Object.keys(receipts)) if (!kept.has(id)) delete receipts[id]
+    }
+    return latest
+  }
+
   /** 一键回滚到指定的本地快照状态。 */
   async rollback(snapshotId: string, options?: SyncRollbackOptions): Promise<SyncBackupSnapshot> {
     return this.runSerialized(async () => {
@@ -2636,6 +2662,13 @@ export class ConfigSyncManager {
         try {
           const result = await this.options.adapter.restoreBackupState(snapshotState, {
             domains: snapshot.domains,
+            ...(snapshot.reason === 'pre-sync-apply' && {
+              undoCommands: {
+                dir: join(this.options.dataDir, 'backups', snapshot.id),
+                added: this.state.commandAdditions?.[snapshot.id],
+                retry: options?.retryItems,
+              },
+            }),
             optionalDomains: snapshot.optionalDomains ?? { ...this.optionalDomains },
             ...(options?.retryItems !== undefined ? { retryItems: options.retryItems } : {}),
           })
@@ -2907,7 +2940,7 @@ export class ConfigSyncManager {
       takeLatestSend(round.state.settingsGroups.general?.fields, incoming.batch.settings)
       this.holdConflictedPreferences(round, incoming)
       const settings = Object.keys(incoming.batch.settings)
-      const latest = await this.applyIncoming(round, first, incoming).catch(
+      const latest = await this.withCommandRollback(round, first, incoming).catch(
         async (error: unknown) => {
           await this.noteNotWritten(round.state, settings).catch(() => {})
           throw error
@@ -2966,11 +2999,13 @@ export class ConfigSyncManager {
       if (round.rerun !== 'write') this.state.lastSyncAt = this.now()
       this.runState = 'idle'
       await this.saveState(masterKey)
-      // A server that still waits for the user needs the keys kept for it.
-      const waits = Object.values(this.state.items).some(
-        ({ record, gated, pendingApply }) =>
-          record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
-      )
+      // Keep inputs for servers waiting for content, approval or a local write.
+      const waits =
+        round.reads.hasPending('mcp') ||
+        Object.values(this.state.items).some(
+          ({ record, gated, pendingApply }) =>
+            record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
+        )
       if (!waits) await this.options.adapter.lostContentReturned?.()
       if (latest.folderIssues.some((issue) => issue.reason === 'folder_restored')) {
         await this.options.onFolderRestore?.()
@@ -6178,6 +6213,8 @@ export class ConfigSyncManager {
    */
   private async pushChanges(round: SyncRound, local: LocalRead): Promise<SyncRunResult | null> {
     const { state } = round
+    // Let the vault confirm the key before sending our changes while its content is pending.
+    if (!state.keyConfirmed && round.reads.hasPending()) return null
     const deletions: PersistedItemState[] = []
     const uploads: PersistedItemState[] = []
     for (const [key, entry] of Object.entries(state.items)) {

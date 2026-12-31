@@ -43,6 +43,10 @@ import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import type { McpProjects } from '@shared/mcp-insight'
 import {
   applyMarketServerChange,
+  MCP_INPUT_SAVE_FAILED,
+  MCP_LIST_SAVE_FAILED,
+  UNINSTALL_HOLD_MS,
+  mcpProjectRevision,
   mcpProjectsEdit,
   type MarketServerChangeResult,
 } from '@shared/mcp-server-edit'
@@ -52,6 +56,7 @@ import { applyListEdit, type ListEdit } from '@shared/settings'
 import { botToolOf, type BotToolItem } from '@shared/bot-tools'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
+import { isAnswerLost } from '@renderer/lib/host-errors'
 import { i18n } from '@renderer/lib/i18n'
 import { olderHostMessage } from '@renderer/lib/older-host'
 import {
@@ -354,8 +359,17 @@ export async function uninstallServer(
 ): Promise<void> {
   const server = keptServers(scope).find((s) => s.id === id)
   if (!server) return
-  await editServers(scope, { remove: [id] })
+  const expiresAt = Date.now() + UNINSTALL_HOLD_MS
+  let saveError: Error | undefined
+  try {
+    await editServers(scope, { remove: [id] })
+  } catch (e) {
+    if (!errorMessage(e).endsWith(MCP_INPUT_SAVE_FAILED)) throw e
+    // The server was removed. Its Bot links must go too, and Undo is still available.
+    saveError = new Error(t('get.uninstall.inputsNotSaved'))
+  }
   const giveBack = await takeFromBots(scope, 'mcp', server)
+  if (options?.quiet && saveError) throw saveError
   if (options?.quiet) return
   const name = () => serverTitle(scope, server)
   if (isLocalBundleId(id)) {
@@ -373,20 +387,55 @@ export async function uninstallServer(
     }),
     {
       label: t('get.ready.undo'),
-      onClick: () =>
-        void editServers(scope, { put: [server] })
-          .then(giveBack)
-          .then(() =>
-            toast(t('market.get.back', { name: name() }), undefined, {
-              tone: 'success',
-            }),
-          )
-          .catch((e: unknown) =>
-            warn(t('get.uninstall.restoreFailed', { name: name(), error: errorMessage(e) })),
-          ),
+      onClick: () => void restoreServer(scope, server, giveBack, expiresAt),
     },
-    { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
+    saveError
+      ? { tone: 'warning', description: saveError.message }
+      : { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
   )
+}
+
+async function restoreServer(
+  scope: HostScope,
+  server: MarketServer,
+  giveBack: () => Promise<void>,
+  expiresAt: number,
+  retry = false,
+): Promise<void> {
+  const name = serverTitle(scope, server)
+  const failed = (error: string) => t('get.uninstall.restoreFailed', { name, error })
+  if (Date.now() >= expiresAt) {
+    warn(failed(t('get.uninstall.undoExpired')))
+    return
+  }
+  const revision = mcpProjectRevision(server)
+  const changed = (required: boolean) => {
+    const current = keptServers(scope).find((s) => s.id === server.id)
+    return current ? mcpProjectRevision(current) !== revision : required
+  }
+  if (changed(retry)) return warn(failed(t('get.uninstall.serverChanged')))
+  try {
+    const mcpEdit = { put: [server] }
+    const { update } = scope.useSettingsStore.getState()
+    await update({ marketplace: { mcpEdit, mcpUndo: true } }).catch((e: unknown) => {
+      if (!/Unknown setting "marketplace\.mcp(Undo|Edit)"/.test(errorMessage(e))) throw e
+      return editServers(scope, mcpEdit)
+    })
+    if (changed(true)) return warn(failed(t('get.uninstall.serverChanged')))
+    await giveBack()
+    toast(t('market.get.back', { name }), undefined, { tone: 'success' })
+  } catch (e) {
+    const message = errorMessage(e)
+    const save = message.endsWith(MCP_INPUT_SAVE_FAILED)
+      ? t('get.uninstall.inputsNotSaved')
+      : message.endsWith(MCP_LIST_SAVE_FAILED)
+        ? t('get.uninstall.listNotSaved')
+        : null
+    const text = failed(save ?? message)
+    if ((save || isAnswerLost(e)) && Date.now() < expiresAt) {
+      warnRetry(text, () => void restoreServer(scope, server, giveBack, expiresAt, retry || !!save))
+    } else warn(text)
+  }
 }
 
 /** The agents a server goes to, for a check against one agent. */

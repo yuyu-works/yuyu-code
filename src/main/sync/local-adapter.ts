@@ -76,6 +76,7 @@ import { SshCredentialSourceConflictError, type SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
 import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
 import { canCopyConflictValue } from './conflict-copy'
+import { planCommandUndo } from './command-rollback'
 import { canonicalJson, computeSyncChecksum } from './merge'
 import { matchesSecretSource } from './plugin-ids'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
@@ -1825,6 +1826,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     // Write commands, roles, and workflow files only after settings validation has isolated any bad fields.
     const workflowsTouched = await applySyncFileOps({
+      commandWrites: batch.commandWrites,
+      undoCommands: batch.undoCommands,
       commandsDir: this.commandsDir,
       rolesDir: this.rolesDir,
       workflowsDir: this.workflowsDir,
@@ -2873,13 +2876,20 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       const currentMap = (currentExported[domain] ?? {}) as Record<string, unknown>
 
       // 1. Delete the items here that the snapshot does not have.
+      const commands = domain === 'commands-roles' && context?.undoCommands
+      if (commands) {
+        const wants = (id: string) => !asked || asked.has(refOf('delete', domain, id))
+        planCommandUndo(commands, snapshotState, currentExported, wants, batch, unread)
+      }
       for (const { operation, domain: of, itemId } of retries ?? []) {
+        if (commands && (decodeSyncItemId(itemId) ?? itemId).startsWith('command:')) continue
         // Nobody can tell whether it is here, so it stays to be deleted.
         if (operation === 'delete' && of === domain && gapsNow.has(domain, itemId)) {
           unread.push({ domain, itemId, status: 'failed', reason: 'not_readable' })
         }
       }
       for (const [itemId, currentVal] of Object.entries(currentMap)) {
+        if (commands && itemId.startsWith('command:')) continue
         if (asked && !asked.has(refOf('delete', domain, itemId))) continue
         if (domain === 'mcp' && itemId === '_kettu-builtin') continue
         if (domain === 'skills' && itemId === '_builtin-disabled') continue
