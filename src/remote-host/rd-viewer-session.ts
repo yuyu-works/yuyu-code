@@ -307,7 +307,9 @@ export class ViewerSession {
   private reportClip(carrier: Carrier, open = carrier.viewer.clip.connected): void {
     if (this.clipOpen === open) return
     this.clipOpen = open
-    this.options.send({ type: 'clip', viewerId: carrier.viewer.id, open })
+    this.options.send(
+      open ? carrier.viewer.clip.available : { type: 'clip', viewerId: carrier.viewer.id, open },
+    )
   }
 
   async writeClip(id: string, bytes: Uint8Array): Promise<void> {
@@ -324,6 +326,9 @@ export class ViewerSession {
       return
     }
     switch (message.type) {
+      case 'clipboard.files':
+      case 'clipboard.cancel':
+        return this.hands?.viewer.write(message)
       case 'clipboard.target':
         if (!this.inputReady || this.selectingDisplay || this.waiting) return
         return this.hands?.viewer.write(message)
@@ -597,7 +602,7 @@ export class ViewerSession {
   private fromHost(carrier: Carrier, message: RemoteDesktopHostToViewerControl): void {
     if (this.over) return
     // Clipboard changes follow control, which can lag behind the picture.
-    if (message.type === 'clipboard.image') {
+    if (message.type === 'clipboard.image' || message.type === 'clipboard.files') {
       if (carrier === this.hands) this.toWindow(message)
       return
     }

@@ -37,6 +37,23 @@ const offer = (id: number, change = {}) =>
     ),
   )
 describe('rd/clip', () => {
+  it.each([
+    [0xfffffffe, 0xffffffff, 1],
+    [0xffffffff, 1, 2],
+    [4, 7, 5],
+  ])('keeps a reverse offer distinct after file number %i', (previous, incoming, expected) => {
+    const files = { offered: vi.fn(), want: vi.fn(), cancel: vi.fn() }
+    const host = new ClipTransfer({ files, write: async () => {}, image: async () => {} })
+    const file = { kind: 'files' as const, total: 1, count: 1, names: ['a'] }
+    host['next'] = previous
+    host.read(clipFrame(1, incoming, 1, new TextEncoder().encode(JSON.stringify(file))))
+    expect(files.offered).toHaveBeenCalledOnce()
+    host.offerFiles(file, false, (id) => expect(id).toBe(expected))
+    host.read(clipFrame(4, incoming))
+    host.read(clipFrame(2, expected))
+    expect(files.want).toHaveBeenCalledExactlyOnceWith(expected)
+    host.close()
+  })
   it.each(['drain', 'credit', 'partial', 'queue'])(
     'withdraws a pending last frame at %s',
     async (stall) => {

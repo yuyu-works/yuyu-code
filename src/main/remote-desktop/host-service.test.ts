@@ -2,7 +2,10 @@ import { env } from 'node:process'
 import { encodeBgraToPng } from '../browser/png-codec'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { FileShelf } from './clipboard-files'
+import { resolveFiles } from '../../remote-host/clipboard-files'
+import type { PageFileCall } from '@shared/remote-desktop-files'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,7 +27,7 @@ import { createComputerLiveGate } from '@shared/remote/computer-live-port'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { PairedDevice } from '@shared/remote/device'
 import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
-import type { MuxStream } from '@shared/remote/stream-mux'
+import { StreamMux, type MuxStream, type StreamMuxTransport } from '@shared/remote/stream-mux'
 import {
   REMOTE_DESKTOP_ID,
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
@@ -8749,6 +8752,243 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(client.connected).toBe(false)
     expect(images).toHaveLength(0)
   })
+  it.each(['normal', 'blur', 'click', 'select', 'read-only', 'takeover', 'write', 'copy'] as const)(
+    'checks the original paste target for files during %s at final delivery',
+    async (change) => {
+      const dir = await mkdtemp(join(tmpdir(), 'rd-file-finish-'))
+      onTestFinished(() => rm(dir, { recursive: true, force: true }))
+      const entered = Promise.withResolvers<void>(),
+        resume = Promise.withResolvers<void>()
+      const delay = () => {
+        entered.resolve()
+        return resume.promise
+      }
+      const written: string[][] = []
+      const shelf = new FileShelf({
+        data: () => dir,
+        downloads: () => dir,
+        read: async () => written.at(-1) ?? [],
+        mark: async () => {
+          if (change !== 'write') await delay()
+        },
+        write: async (paths) => {
+          if (change === 'write') await delay()
+          written.push(paths)
+          s.held.image = null
+        },
+        show() {},
+      })
+      const call: PageFileCall = async (r) => {
+        if (r.op === 'inspect')
+          return {
+            source: 'source',
+            offer: { kind: 'files', names: ['note.txt'], count: 1, total: 3 },
+          }
+        if (r.op !== 'transfer') return null
+        const target = resolveFiles('paired', {
+          op: 'push-file',
+          targetDir: 'rd-clip:' + r.token + ':0',
+          filename: 'note.txt',
+        })
+        await writeFile(join(String(target?.targetDir), 'note.txt'), 'one')
+        return 'done'
+      }
+      const s = await setup('control', false, 'win32', true, true, { shelf, call })
+      await vi.waitFor(() => expect(s.client.connected).toBe(true))
+      await s.client.pasteFiles()
+      await entered.promise
+      try {
+        if (change === 'copy') s.held.image = sample()
+        if (change === 'blur' || change === 'write' || change === 'select') s.client.cancelInput()
+        if (change === 'blur' || change === 'write') s.viewer.write({ type: 'input.releaseAll' })
+        if (change === 'click') s.viewer.write(down)
+        if (change === 'select') s.viewer.write({ type: 'session.selectDisplay', displayIndex: 1 })
+        if (change === 'read-only') s.viewer.write({ type: 'session.setMode', mode: 'view' })
+        if (change === 'takeover') {
+          const other = createMemoryPortPair()
+          s.service.connectDataLanePort(
+            { deviceId: 'other', deviceName: 'Other', via: 'p2p', role: 'owner' },
+            'rd/control',
+            { viewerId: 'rd_other', mode: 'control', takeOver: true },
+            other.host,
+          )
+          await vi.waitFor(() =>
+            expect(s.service.getStatus().activeController?.viewerId).toBe('rd_other'),
+          )
+        } else expect(await s.viewer.readUp(1000)).toBe(true)
+      } finally {
+        resume.resolve()
+      }
+      if (change === 'read-only' || change === 'takeover') {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        expect(written).toEqual([])
+      } else {
+        const status = change === 'normal' ? 'done' : change === 'copy' ? 'failed' : 'stored'
+        const receipt = expect.objectContaining({ type: 'clipboard.files', status })
+        await vi.waitFor(() => expect(s.shown).toContainEqual(receipt))
+        expect(written).toHaveLength(change === 'copy' ? 0 : 1)
+        if (status === 'stored') expect(s.notices).toContainEqual({ kind: 'fileStored' })
+      }
+      expect(
+        s.inputs().filter((m) => m.event.kind === 'key' && m.event.code === 'KeyV'),
+      ).toHaveLength(change === 'normal' ? 1 : 0)
+      if (change === 'normal') {
+        const reads = s.held.read.mock.calls.length
+        s.viewer.write({
+          type: 'input',
+          event: { kind: 'key', code: 'KeyC', action: 'press', modifiers: ['ctrl'] },
+        })
+        await vi.waitFor(() => expect(s.held.read.mock.calls.length).toBeGreaterThan(reads + 1))
+        expect(s.notices.some((n) => n?.kind === 'files')).toBe(false)
+      }
+    },
+  )
+  it('binds file grants to the controlling desktop and revokes them on lane close', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'rd-file-lane-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const shelf = new FileShelf({
+      data: () => dir,
+      downloads: () => dir,
+      read: async () => [],
+      write: async () => {},
+      mark: async () => {},
+      show() {},
+    })
+    const started = Promise.withResolvers<string>()
+    const finish = Promise.withResolvers<'done'>()
+    const call: PageFileCall = async (r) => {
+      if (r.op === 'inspect')
+        return {
+          source: 'source',
+          offer: { kind: 'files', names: ['note.txt'], count: 1, total: 3 },
+        }
+      if (r.op === 'cancel') return null
+      started.resolve('rd-clip:' + r.token + ':0')
+      return finish.promise
+    }
+    const { client, clip, notices } = await setup('control', false, 'win32', true, true, {
+      shelf,
+      call,
+    })
+    await vi.waitFor(() => expect(client.connected).toBe(true))
+    expect(await client.pasteFiles()).toBe(true)
+    const targetDir = await started.promise
+    const lookup = () =>
+      resolveFiles('paired', { op: 'push-file', targetDir, filename: 'note.txt' })
+    const target = lookup()
+    expect(target?.targetDir).toContain('rd-clipboard')
+    await writeFile(join(String(target!.targetDir), 'note.txt'), 'one')
+    expect(notices.at(-1)?.kind).toBe('fileProgress')
+    await clip.host.cancel()
+    await vi.waitFor(() => expect(lookup()).toBeNull())
+    finish.resolve('done')
+  })
+  it.each(['file', 'image'])(
+    'keeps sound after a file cancellation and loss of control during a %s transfer',
+    async (kind) => {
+      const dir = await makeTempDir()
+      const shelf = new FileShelf({
+        data: () => dir,
+        downloads: () => dir,
+        read: async () => [],
+        write: vi.fn(),
+        mark: async () => {},
+        show() {},
+      })
+      const pending = new Map<string, () => void>()
+      const call: PageFileCall = async (r) => {
+        if (r.op === 'inspect')
+          return {
+            source: 'source',
+            offer: { kind: 'files', names: ['note.txt'], count: 1, total: 3 },
+          }
+        if (r.op === 'transfer')
+          return new Promise<'cancelled'>((resolve) => {
+            pending.set(r.token, () => resolve('cancelled'))
+          })
+        if (r.op === 'cancel') {
+          pending.get(r.token)?.()
+          pending.delete(r.token)
+        }
+        return null
+      }
+      const s = await setup('control', false, 'win32', true, true, { shelf, call, mux: true })
+      await vi.waitFor(() => expect(s.client.filesConnected).toBe(true))
+      expect(s.shown).toContainEqual(
+        expect.objectContaining({
+          type: 'session.ready',
+          capabilities: expect.arrayContaining([
+            'audio.listen',
+            'clipboard.image',
+            'clipboard.files',
+          ]),
+        }),
+      )
+      const startFile = async () => {
+        expect(await s.client.pasteFiles()).toBe(true)
+        await vi.waitFor(() => expect(pending.size).toBe(1))
+        const [token] = pending.keys()
+        const targetDir = 'rd-clip:' + token + ':0'
+        const lookup = () =>
+          resolveFiles('paired', { op: 'push-file', targetDir, filename: 'note.txt' })
+        expect(lookup()?.targetDir).toContain('rd-clipboard')
+        return lookup
+      }
+      const first = await startFile()
+      const tap = signals()
+      s.bridge.openAudio = async () => tap.host
+      const audio = await s.viewer.openAudio(s.viewer.signal)
+      const heard: number[] = []
+      audio.onData((packet) =>
+        heard.push(new DataView(packet.buffer, packet.byteOffset).getUint32(4)),
+      )
+      const listen = async (seq: number) => {
+        tap.host.push(Buffer.from('01000003000000000000000000000000fcfffe', 'hex'))
+        await vi.waitFor(() => expect(heard.at(-1)).toBe(seq))
+      }
+      await listen(0)
+      const progress = s.notices.at(-1)
+      if (progress?.kind !== 'fileProgress' || !progress.cancel) throw new Error('No transfer')
+      progress.cancel()
+      await vi.waitFor(() => expect(first()).toBeNull())
+      expect(pending.size).toBe(0)
+      const paste = () => s.client.pasteImage(new Blob([sample()]))
+      await paste()
+      await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+      await listen(1)
+
+      const chunk = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      onTestFinished(() => resume.resolve())
+      const write = s.viewer.clip.write.bind(s.viewer.clip)
+      s.viewer.clip.write = async (id, bytes) => {
+        if (bytes[1] === 3) {
+          chunk.resolve()
+          await resume.promise
+        }
+        await write(id, bytes)
+      }
+      const lookup = kind === 'file' ? await startFile() : first
+      if (kind === 'image') {
+        await paste()
+        await chunk.promise
+      }
+      const arrivals = vi.spyOn(s.client, 'lane')
+      await s.service.demoteActiveControllerToReadOnly()
+      await vi.waitFor(() =>
+        expect(arrivals.mock.calls.some(([event]) => event.data?.[1] === 4)).toBe(true),
+      )
+      resume.resolve()
+      await listen(2)
+      expect(lookup()).toBeNull()
+      expect(pending.size).toBe(0)
+      expect(shelf.system.write).not.toHaveBeenCalled()
+      expect(s.images).toHaveLength(1)
+      expect(pasteKeys(s)).toHaveLength(1)
+      expect(heard).toEqual([0, 1, 2])
+      expect(audio.closed).toBe(false)
+    },
+  )
   it('never sends images to a viewer without control', async () => {
     const { client, images } = await setup('view')
     await vi.waitFor(() => expect(client.connected).toBe(true))
@@ -9371,16 +9611,43 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(capture.sentControls).toContainEqual(key))
   })
 
+  function multiplex(router: DataLaneRouter, device: PairedDevice): ViewerLane['openStream'] {
+    const laneId = Symbol()
+    const transport = (peer: () => StreamMux): StreamMuxTransport => ({
+      sendJson: async (message) => {
+        peer().handleJson(message)
+      },
+      sendBytes: async (id, bytes, start) => {
+        if (!start || start()) peer().handleBytes(id, bytes)
+      },
+    })
+    const client: StreamMux = new StreamMux({ role: 'initiator', transport: transport(() => host) })
+    const host: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: transport(() => client),
+      onIncoming: (request) =>
+        router.dispatch({ ...request, device, laneId, via: 'direct', acceptVia: 'p2p' }),
+    })
+    onTestFinished(() => {
+      client.close()
+      host.close()
+    })
+    return (target, meta, options) =>
+      client.openStream(target, { ...options, ...(meta && { meta }) })
+  }
+
   async function setup(
     mode: 'control' | 'view' = 'control',
     rpc = false,
     platform: NodeJS.Platform = 'win32',
     allowViewer = true,
     allowHost = true,
+    files?: { shelf: FileShelf; call: PageFileCall; mux?: boolean },
   ) {
     const bridge = new MockPluginBridge()
     bridge.state.version = '1.2.0' // Supports input.releaseAll.
     bridge.state.capabilities = ['video.rate', 'cursor.image']
+    if (files?.mux) bridge.state.capabilities.push('audio.capture')
     const images: Uint8Array[] = []
     const received: Uint8Array[] = []
     const notices: (ClipboardNotice | null)[] = []
@@ -9425,6 +9692,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         autoLockOnDisconnect: false,
       }),
       clipboard: {
+        ...(files ? { shelf: files.shelf } : {}),
         read: held.read,
         sequence: held.sequence,
         readImage: held.readImage,
@@ -9482,6 +9750,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     const video = signals()
     const clip = signals()
     let media = signals()
+    const device = { id: caller.deviceId, name: caller.deviceName, kind: 'desktop' } as PairedDevice
     const lane: ViewerLane = {
       routeKind: 'p2p',
       closed: false,
@@ -9500,7 +9769,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         await router.dispatch({
           streamId: 1,
           initWindow: 262_144,
-          device: { id: caller.deviceId, name: caller.deviceName, kind: 'desktop' } as PairedDevice,
+          device,
           via: 'direct',
           acceptVia: 'p2p',
           target,
@@ -9513,10 +9782,14 @@ describe('input and cursor copies across the desktop bridge', () => {
         return pair.viewer as unknown as MuxStream
       },
     }
+    if (files?.mux) lane.openStream = multiplex(router, device)
     const shown: RemoteDesktopHostToViewerControl[] = []
     const local = { text: '', stamp: 1 }
     const client = new ViewerClipboard({
+      hostId: 'host',
+      fileAction: (message) => viewer.write(message),
       own: {
+        files: files?.call,
         sequence: async () => local.stamp,
         read: async () => (local.text ? { kind: 'text', text: local.text } : { kind: 'none' }),
         write: async () => {},
@@ -9538,6 +9811,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         clip: (event) => client.lane(event, (id, data) => viewer.clip.write(id, data)),
         control: (m) => {
           shown.push(m)
+          if (m.type === 'clipboard.files') client.fileStatus(m)
           if (m.type === 'clipboard.image') client.imageStatus(m.status, m.id)
         },
         warn: (message) => {
@@ -9583,7 +9857,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     resume()
     const capture = bridge.viewerHandles.get(id)!
     inbound.length = 0
-    shown.length = 0
+    if (!files?.mux) shown.length = 0
 
     async function connect() {
       const network = path(timer)

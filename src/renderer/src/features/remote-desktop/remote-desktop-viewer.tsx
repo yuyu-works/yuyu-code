@@ -82,7 +82,7 @@ import {
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
   offerRemoteDesktopClipboard,
-  remoteDesktopWindowFocus,
+  canDropRemoteDesktopFiles,
   pasteIntoRemoteDesktop,
   reconnectRemoteDesktopSession,
   remoteDesktopRouteCopyKey,
@@ -546,11 +546,8 @@ export function RemoteDesktopViewer({
   // proportionally (both down and up) to fill the stage at any quality tier or window size.
   useEffect(() => {
     if (!sharing) return
-    const away = () => remoteDesktopWindowFocus(hostId, false)
-    const offer = () => {
-      remoteDesktopWindowFocus(hostId, true)
-      offerRemoteDesktopClipboard(hostId)
-    }
+    const away = () => offerRemoteDesktopClipboard(hostId, false)
+    const offer = () => offerRemoteDesktopClipboard(hostId, true)
     if (document.hasFocus()) offer()
     else away()
     window.addEventListener('blur', away)
@@ -768,13 +765,9 @@ export function RemoteDesktopViewer({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (modeRef.current !== 'control') return
       const text = event.clipboardData.getData('text/plain')
-      const image = text
-        ? undefined
-        : Array.from(event.clipboardData.files).find(
-            (file) => file.type === 'image/png' || file.type === 'image/jpeg',
-          )
-      if (text || image) event.preventDefault()
-      pasteIntoRemoteDesktop(hostId, text, image)
+      const files = Array.from(event.clipboardData.files)
+      event.preventDefault()
+      pasteIntoRemoteDesktop(hostId, text, files)
     },
     [hostId],
   )
@@ -1616,6 +1609,30 @@ export function RemoteDesktopViewer({
         <div
           ref={stageRef}
           className="k-rd-stage"
+          onDragOver={(event) => {
+            if (
+              !isWeb &&
+              sharing &&
+              canDropRemoteDesktopFiles(hostId) &&
+              event.dataTransfer.types.includes('Files')
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+              event.dataTransfer.dropEffect = 'copy'
+            }
+          }}
+          onDrop={(event) => {
+            if (
+              !isWeb &&
+              sharing &&
+              canDropRemoteDesktopFiles(hostId) &&
+              event.dataTransfer.files.length
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+              pasteIntoRemoteDesktop(hostId, '', Array.from(event.dataTransfer.files), true)
+            }
+          }}
           tabIndex={-1}
           data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
           onKeyDown={handleKeyDown}

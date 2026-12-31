@@ -1,6 +1,6 @@
 // Opens viewers of other computers' screens over a port of their own, for each page that shows one.
 
-import { ipcRenderer } from 'electron'
+import { ipcRenderer, webUtils } from 'electron'
 import type {
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopBinaryViewerOpenParams,
@@ -15,7 +15,33 @@ import { invoke, send, subscribe } from './ipc'
 import type { ClientPort } from './port-client'
 
 /** This computer's clipboard, for the pages that show another one's screen. */
+const onFileProgress = subscribe('remote-desktop:clip-progress')
 export const ownClipboard: PageClipboard = {
+  files: async (request, drop, progress) => {
+    if (request.op === 'transfer' && progress) {
+      const off = onFileProgress((event) => {
+        if (event.token === request.token) progress(event.retry)
+      })
+      try {
+        return await invoke('remote-desktop:clip-files', request, undefined)
+      } finally {
+        off()
+      }
+    }
+    if (drop === undefined) return invoke('remote-desktop:clip-files', request, undefined)
+    if (!Array.isArray(drop) || drop.length > 128) return 'failed'
+    const paths: string[] = []
+    for (let i = 0; i < drop.length; i++) {
+      const file = drop[i]
+      if (!(file instanceof File)) return 'failed'
+      const path = webUtils.getPathForFile(file)
+      if (path) paths.push(path)
+    }
+    if (request.op === 'inspect' && request.paste && !paths.length)
+      return invoke('remote-desktop:clip-files', request, undefined)
+    if (paths.length !== drop.length) return 'failed'
+    return invoke('remote-desktop:clip-files', request, paths)
+  },
   read: () => invoke('remote-desktop:read-clipboard'),
   sequence: () => invoke('remote-desktop:clipboard-sequence'),
   image: (request) => invoke('remote-desktop:write-clipboard', request),

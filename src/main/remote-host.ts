@@ -3,6 +3,11 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import {
+  reportClipboardTransfer,
+  ignoreClipboardCancel,
+  clipboardTransferEvent,
+} from './remote-desktop/clipboard-transfers'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -848,6 +853,8 @@ export class RemoteHost {
 
   /** 取消正在进行的内置文件/目录传输任务。 */
   cancelFileTransfer(transferId: string): void {
+    if (ignoreClipboardCancel(transferId)) return
+    reportClipboardTransfer({ id: transferId, state: 'cancelled' })
     this.fileTransfers.delete(transferId)
     this.host?.post({ type: 'remote-host:file-transfer-cancel', transferId })
   }
@@ -2726,8 +2733,16 @@ export class RemoteHost {
         break
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {
-          if (message.item.state === 'done') this.fileTransfers.delete(message.item.id)
-          this.deps.fileTransferEvent?.(message.item)
+          const item = message.item
+          if (item.state === 'done') this.fileTransfers.delete(item.id)
+          if (
+            !clipboardTransferEvent(item, (update) => {
+              if (update.retryable === false || update.state === 'cancelled')
+                this.fileTransfers.delete(update.id)
+              this.deps.fileTransferEvent?.(update)
+            })
+          )
+            this.deps.fileTransferEvent?.(item)
         }
         break
       case 'remote-host:sync-peer-notify':

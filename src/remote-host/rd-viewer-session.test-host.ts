@@ -171,6 +171,7 @@ export class Host {
   rate = false
   privacy = false
   images = false
+  files = false
   readonly shared: boolean[] = []
   sound = false
   listeners: { id: string; stream: Stream }[] = []
@@ -271,6 +272,7 @@ export class Host {
   ready(viewer: Viewer, codec: RemoteDesktopCodec = 'h264'): void {
     const capabilities: string[] = []
     if (this.images) capabilities.push('clipboard.image')
+    if (this.files) capabilities.push('clipboard.files')
     if (this.sound) capabilities.push('audio.listen')
     if (this.rate) capabilities.push('video.rate')
     if (this.privacy) capabilities.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)

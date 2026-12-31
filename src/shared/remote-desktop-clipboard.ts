@@ -28,6 +28,7 @@ export type ClipboardText = { kind: 'text'; text: string } | { kind: 'none' | 'p
 /** This device's own clipboard, as a page that shows another computer's screen may use it. */
 export interface RemoteDesktopOwnClipboard {
   read(): Promise<ClipboardText>
+  files?: import('./remote-desktop-files').PageFileCall
   /** OS change number, or null when automatic replacement cannot be checked. */
   sequence?(): Promise<number | null>
   readImage?(): Promise<Uint8Array | 'large' | null>
@@ -83,7 +84,10 @@ export function writesNewest<T = string>(
 export type ImageWrite = { bytes: Uint8Array; expected: number | null; signal: AbortSignal }
 export type PageImageRequest =
   { token: string; bytes: Uint8Array; expected: number | null } | { cancel: string }
-export type PageClipboard = Pick<RemoteDesktopOwnClipboard, 'read' | 'write' | 'sequence'> & {
+export type PageClipboard = Pick<
+  RemoteDesktopOwnClipboard,
+  'read' | 'write' | 'sequence' | 'files'
+> & {
   image?(request: PageImageRequest): Promise<void>
 }
 

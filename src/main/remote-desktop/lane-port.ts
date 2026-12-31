@@ -1,4 +1,5 @@
 import { REMOTE_DESKTOP_AUDIO_CHANNEL } from '@shared/remote-desktop-audio'
+import { FILE_CAPABILITY, type FileGrant } from '@shared/remote-desktop-files'
 import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -14,6 +15,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
   | { type: 'lane.written' }
+  | { type: 'lane.files'; grant?: FileGrant }
   | { type: 'lane.picture'; bytes: number }
   | { type: 'lane.side'; data: Uint8Array }
   | { type: 'lane.backpressure'; bufferedBytes: number; stalled?: boolean; startedSeq?: number }
@@ -27,6 +29,8 @@ export type RemoteDesktopLanePortMessage =
 
 export interface DataLaneOutputSink {
   laneId?: symbol | undefined
+  files?: boolean
+  grant?(grant?: FileGrant): void
   delivery?: VideoDelivery
   picture?(bytes: number): void
   media?: boolean
@@ -70,6 +74,7 @@ export function viewerCapabilities(
 ): string[] {
   const offered = capabilities.filter(
     (name) =>
+      name !== FILE_CAPABILITY &&
       name !== 'clipboard.image' &&
       name !== REMOTE_DESKTOP_PRIVACY_CAPABILITY &&
       name !== 'screen.cover' &&
@@ -78,6 +83,7 @@ export function viewerCapabilities(
       (name !== 'video.rate' || sink?.media),
   )
   if (capabilities.includes('audio.capture')) offered.push('audio.listen')
+  if (sink?.files && images) offered.push(FILE_CAPABILITY)
   if (sink && images) offered.push('clipboard.image')
   if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
   return offered
@@ -111,6 +117,7 @@ export function connectLanePort(
   asError: (error: unknown) => PortError,
   maxBitrateBps?: unknown,
   waitForWrite = false,
+  files = false,
 ): void {
   const ceiling =
     typeof maxBitrateBps === 'number' && Number.isSafeInteger(maxBitrateBps) && maxBitrateBps > 0
@@ -157,6 +164,10 @@ export function connectLanePort(
   }
   const sendSide = (data: Uint8Array) => port.send({ type: 'lane.side', data })
   const sink: DataLaneOutputSink = {
+    files,
+    grant: (grant) => {
+      if (!closed) port.send({ type: 'lane.files', grant })
+    },
     get side() {
       return pacing === 'media' && active?.current() ? sendSide : undefined
     },

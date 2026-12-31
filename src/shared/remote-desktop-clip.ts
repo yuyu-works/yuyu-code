@@ -1,3 +1,4 @@
+import { parseFileOffer, type FileOffer, type ClipFileHandler } from './remote-desktop-files'
 import { streamBytesForBudget, streamFrameBytes } from './remote/channel'
 import { iconSize, iconType } from './image-header'
 
@@ -148,6 +149,7 @@ export interface IncomingClip {
 }
 
 interface ClipOptions {
+  files?: ClipFileHandler
   write(bytes: Uint8Array): Promise<void>
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
   nextId?(): number
@@ -162,10 +164,13 @@ interface ClipOptions {
   failed?(): void
 }
 
+const nextNumber = (id: number) => (id + 1) >>> 0 || 1
+
 export class ClipTransfer {
   private readonly decoder = new ClipDecoder()
   private incoming?: Transfer
   private outgoing?: Transfer
+  private files?: { id: number; incoming: boolean }
   private next = 0
   private idle?: ReturnType<typeof setTimeout>
   private committing?: AbortController
@@ -173,6 +178,33 @@ export class ClipTransfer {
   constructor(private readonly options: ClipOptions) {}
   private active(): boolean {
     return !this.closed && (this.options.active?.() ?? true)
+  }
+  offerFiles(offer: FileOffer, paste: boolean, begin: (id: number) => void): void {
+    if (!this.active() || !this.options.files || !parseFileOffer(offer)) return
+    this.cancel()
+    const id = this.nextId()
+    this.files = { id, incoming: false }
+    begin(id)
+    if (this.files?.id !== id || !this.active()) return
+    this.send(
+      clipFrame(
+        OFFER,
+        id,
+        Math.min(offer.total, 0xffffffff),
+        new TextEncoder().encode(JSON.stringify(offer)),
+        paste,
+      ),
+    )
+  }
+  wantFiles(id: number): void {
+    if (this.active() && this.files?.incoming && this.files.id === id)
+      this.send(clipFrame(WANT, id))
+  }
+  filesDone(id: number): void {
+    if (this.files?.id === id) this.files = undefined
+  }
+  private nextId(): number {
+    return this.options.nextId?.() ?? (this.next = nextNumber(this.next))
   }
   get sending(): Uint8Array | undefined {
     return this.outgoing?.bytes
@@ -185,7 +217,7 @@ export class ClipTransfer {
       return
     }
     this.cancel()
-    const id = this.options.nextId?.() ?? (this.next = (this.next + 1) >>> 0)
+    const id = this.nextId()
     this.outgoing = { id, bytes, offset: 0, paste, image }
     this.progress(0)
     if (this.outgoing?.id !== id || !this.active()) return
@@ -219,7 +251,17 @@ export class ClipTransfer {
       } catch {
         return
       }
-      if (image?.kind !== 'image') return
+      if (image?.kind !== 'image') {
+        const offer = parseFileOffer(image)
+        if (offer && this.options.files && Math.min(offer.total, 0xffffffff) === value) {
+          // The viewer can still cancel this offer as the host starts a reverse transfer.
+          if (!this.options.nextId && nextNumber(this.next) === id) this.next = id
+          this.options.offered?.(id)
+          this.files = { id, incoming: true }
+          this.options.files.offered(offer, id, paste)
+        }
+        return
+      }
       const { width, height, mime } = image
       if (
         (mime !== 'image/png' && mime !== 'image/jpeg') ||
@@ -248,10 +290,12 @@ export class ClipTransfer {
       return
     }
     if (kind === CANCEL) {
-      if (this.incoming?.id === id || this.outgoing?.id === id) this.clear()
+      if (this.incoming?.id === id || this.outgoing?.id === id || this.files?.id === id)
+        this.clear()
       return
     }
     if (kind === WANT) {
+      if (this.files?.id === id && !this.files.incoming) this.options.files?.want(id)
       const out = this.outgoing
       if (out?.id === id && out.offset === 0) {
         out.offset = -1
@@ -332,15 +376,20 @@ export class ClipTransfer {
   private clear(): void {
     const notify = this.incoming || this.outgoing
     this.incoming = this.outgoing = undefined
+    const files = this.files
+    this.files = undefined
     clearTimeout(this.idle)
     this.idle = undefined
     const committing = this.committing
     this.committing = undefined
     committing?.abort()
     if (notify) this.options.progress?.(null)
+    if (files) this.options.files?.cancel(files.id)
   }
   cancel(): void {
-    const item = this.incoming ?? this.outgoing
+    // A stale file ID must not send a cancellation ahead of its final control message.
+    if (this.files && this.options.files?.activeBatch === false) this.files = undefined
+    const item = this.incoming ?? this.outgoing ?? this.files
     this.clear()
     if (item && !this.closed) this.send(clipFrame(CANCEL, item.id))
   }

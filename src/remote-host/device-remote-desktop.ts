@@ -2,6 +2,7 @@ import { REMOTE_DESKTOP_AUDIO_CHANNEL as AUDIO } from '@shared/remote-desktop-au
 // Bridges a paired remote device's `remoteDesktop.*` RPC requests and `sh.kettu.remote-desktop`
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
+import { grantFiles } from './clipboard-files'
 import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
 import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
 import { desktopReason } from '@shared/message-templates'
@@ -425,8 +426,10 @@ export function bridgeRemoteDesktopDataLane(
     const key =
       !extra && request.meta?.media === true && mediaConnection?.() ? keyOf(request) : undefined
     // An opt-in cannot override the paired device kind or the route policy.
-    const meta =
+    const files = request.device.kind === 'desktop' && (!!dedicated || request.via !== 'relay')
+    let meta =
       !key && request.meta?.media === true ? { ...request.meta, media: false } : request.meta
+    if (meta?.clipboardFiles === true && !files) meta = { ...meta, clipboardFiles: false }
     log('info', `${stage} opening`)
     const port = await openLanePort({
       device: { id: request.device.id, name: request.device.name },
@@ -451,6 +454,7 @@ export function bridgeRemoteDesktopDataLane(
       let settled = false
       let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
       let media: MediaHost | undefined
+      let revoke: (() => void) | undefined
       let ended = false
       // One report per short interval, even for a burst of small media packets.
       let report: ReturnType<typeof setTimeout> | undefined
@@ -469,6 +473,8 @@ export function bridgeRemoteDesktopDataLane(
           : undefined
       const closeMedia = (): void => {
         active.delete(request)
+        revoke?.()
+        revoke = undefined
         ended = true
         clearTimeout(report)
         pictures?.close()
@@ -631,7 +637,7 @@ export function bridgeRemoteDesktopDataLane(
             if (audio) return void stream?.cancel().catch(() => {})
             // The peer only closed its sending half. Main can still have replies in transit.
             active.delete(request)
-            if (media) closeMedia()
+            if (media || extra) closeMedia()
             port.send({ type: 'lane.end' })
             if (!extra) dedicated?.release('device')
           })
@@ -645,7 +651,11 @@ export function bridgeRemoteDesktopDataLane(
           return
         }
 
-        if (msg.type === 'lane.side') {
+        if (msg.type === 'lane.files') {
+          if (!clip || ended || !files) return
+          revoke?.()
+          revoke = msg.grant ? grantFiles(request.device.id, msg.grant) : undefined
+        } else if (msg.type === 'lane.side') {
           if (!ended && msg.data instanceof Uint8Array) media?.sendSide(msg.data)
         } else if (msg.type === 'lane.limits') {
           limits(msg.bitrateBps, msg.fps)

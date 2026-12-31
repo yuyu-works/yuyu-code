@@ -25,6 +25,9 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
   const own = () =>
     typeof window !== 'undefined' ? window.kettu?.remoteDesktop?.clipboard : undefined
   return {
+    get files() {
+      return own()?.files
+    },
     read: () => (own() ?? PAGE_CLIPBOARD).read(),
     sequence: own()?.sequence,
     write(text, signal) {
@@ -91,14 +94,39 @@ export class DesktopClipboard extends ViewerClipboard {
     this.captured = undefined
     super.cancelInput(all)
   }
-  fromEvent(tracker: RemoteDesktopKeyTracker, shares: boolean, text: string, image?: File) {
+  fromEvent(
+    tracker: RemoteDesktopKeyTracker,
+    shares: boolean,
+    text: string,
+    files: File[] = [],
+    drop = false,
+  ) {
     const key = this.captured
     this.captured = undefined
-    if (!text && image) {
-      if (shares && this.supportsImages) void this.pasteImage(image)
-    } else if (key) {
+    if (drop) {
+      if (shares) void this.pasteFiles(files)
+      return []
+    }
+    const image = files.find(isImage)
+    const file = shares && this.filesConnected && files.length > 0 && !image
+    if (key && !file && (text || !image))
       return tracker.plan('down', key, { mode: 'control', captureShortcuts: true }).events
-    } else if (text) void this.paste(text, shares)
+    void pasteOnDevice(this, shares, text, files)
     return []
   }
+}
+
+const isImage = (file: File) => file.type === 'image/png' || file.type === 'image/jpeg'
+
+export async function pasteOnDevice(
+  viewer: ViewerClipboard,
+  shares: boolean,
+  text: string,
+  files: File[],
+): Promise<void> {
+  const image = files.find(isImage)
+  if (text && (image || !files.length)) return viewer.paste(text, shares)
+  if (shares && viewer.filesConnected) return viewer.paste(text, shares, files, image)
+  if (text) return viewer.paste(text, shares)
+  if (shares && image && viewer.supportsImages) await viewer.pasteImage(image)
 }

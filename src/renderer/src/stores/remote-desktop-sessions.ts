@@ -458,9 +458,11 @@ function sendReleaseAllToEntry(entry: ManagedSession): void {
   void transport.request(entry.hostId, 'remoteDesktop.releaseAll', { viewerId: id }).catch(() => {})
 }
 
-function clipboardOf(entry: () => ManagedSession): DesktopClipboard {
+function clipboardOf(entry: () => ManagedSession, hostId: string | null): DesktopClipboard {
   return new DesktopClipboard({
     own: deviceClipboard(),
+    hostId,
+    fileAction: (m) => entry().binary?.send(m),
     active: () => entry().snapshot.mode === 'control' && entry().snapshot.sharesClipboard,
     aim: (id) => entry().binary?.send({ type: 'clipboard.target', id }),
     send: (part) => entry().binary?.send(part),
@@ -1204,6 +1206,8 @@ function startConnection(
       case 'clipboard':
         void entry.clipboard.receive(msg)
         break
+      case 'clipboard.files':
+        return entry.clipboard.fileStatus(msg)
       case 'clipboard.image':
         return entry.clipboard.imageStatus(msg.status, msg.id)
       case 'clipboard.long':
@@ -1393,7 +1397,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     moves: new PointerMoves(() => transport.monotonicMs()),
     pointer: new DesktopCursor(),
     keyTracker: new RemoteDesktopKeyTracker(),
-    clipboard: clipboardOf(() => entry),
+    clipboard: clipboardOf(() => entry, hostId),
     snapshot: { ...initial, phase: 'closed', lastConnection: null },
   }
   managed.set(key, entry)
@@ -1816,26 +1820,33 @@ function controlled(
   return hasFirstFrame ? entry : null
 }
 
-export function pasteIntoRemoteDesktop(hostId: string | null, text: string, image?: File): void {
+export function canDropRemoteDesktopFiles(hostId: string | null): boolean {
+  const entry = controlled(hostId)
+  if (!entry?.binary || entry.snapshot.locked) return false
+  return entry.snapshot.sharesClipboard && entry.clipboard.filesConnected
+}
+
+export function pasteIntoRemoteDesktop(
+  hostId: string | null,
+  text: string,
+  files: File[] = [],
+  drop = false,
+): void {
   const entry = controlled(hostId)
   if (!entry) return
   entry.wheel?.finish()
   const shares = !!entry.binary && entry.snapshot.sharesClipboard
-  const events = entry.clipboard.fromEvent(entry.keyTracker, shares, text, image)
+  const events = entry.clipboard.fromEvent(entry.keyTracker, shares, text, files, drop)
   for (const event of events) sendInputToEntry(entry, event)
 }
 
-export function remoteDesktopWindowFocus(hostId: string | null, focused: boolean): void {
-  managed.get(remoteDesktopSessionKey(hostId))?.clipboard.windowFocus(focused)
-}
-
-/** The user turned to the computer's screen, perhaps with something copied elsewhere before. */
-export function offerRemoteDesktopClipboard(hostId: string | null): void {
-  const entry = controlled(hostId)
+export function offerRemoteDesktopClipboard(id: string | null, focused?: boolean): void {
+  if (focused != null) managed.get(remoteDesktopSessionKey(id))?.clipboard.windowFocus(focused)
+  if (focused === false) return
+  const entry = controlled(id)
   if (entry?.binary && entry.snapshot.sharesClipboard) void entry.clipboard.offer()
 }
 
-/** Puts a text of the computer's on this device's clipboard, now that the user clicked. */
 export function copyRemoteDesktopText(hostId: string | null, text: string): void {
   void managed.get(remoteDesktopSessionKey(hostId))?.clipboard.write(text)
 }

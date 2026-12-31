@@ -1,6 +1,15 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { ClipTransfer, clipFrame } from '@shared/remote-desktop-clip'
+import { FileShelf, HostClipboardFiles, PageFiles, URI_LIST } from './clipboard-files'
+import { reportClipboardTransfer } from './clipboard-transfers'
+import { fileShelf } from './file-clipboard-system'
+import { clipboardSequence } from './clipboard-sequence'
 import type { SafeIpcHandle } from '../native-plugins/ipc'
-import { ownClipboard, registerPageClipboardIpc } from './clipboard'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ClipboardShare, ownClipboard, registerPageClipboardIpc } from './clipboard'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   buildWindowsScreenLockScript,
   isWindowsScreenLocked,
@@ -11,8 +20,17 @@ import {
 } from './host-system'
 import { LOCK_RECHECK_MS, ScreenLockNotices, type ScreenLockViewer } from './screen-lock-notices'
 
+vi.mock('../events', () => ({ sendEvent: vi.fn() }))
+vi.mock('../../agent-host/plugins/mac-app', () => ({ markDownloaded: vi.fn() }))
+vi.mock('./clipboard-sequence', () => ({ clipboardSequence: vi.fn(async () => 7) }))
 vi.mock('electron', () => ({
-  clipboard: {},
+  clipboard: {
+    has: vi.fn(async (type: string) => type === 'text/uri-list'),
+    read: vi.fn(),
+    readText: vi.fn(async () => ''),
+    write: vi.fn(async () => {}),
+    writeText: vi.fn(async () => {}),
+  },
   ClipboardItem: class {},
   nativeImage: {},
   powerMonitor: {},
@@ -30,6 +48,179 @@ function clipboardPage(clipboard: Parameters<typeof registerPageClipboardIpc>[1]
   return handlers.get('remote-desktop:write-clipboard')!
 }
 
+it.each([
+  'smb',
+  'cifs',
+  'scp',
+  'sftp',
+  'ftp',
+  'nfs',
+  'afp',
+  'dav',
+  'davs',
+  'webdav',
+  'file',
+  'mixed',
+  'incomplete',
+  'http',
+  'https',
+  'myapp',
+  'busy',
+])('handles %s URI lists at the system clipboard before granting a file', async (mode) => {
+  const { clipboard } = await import('electron')
+  const dir = await mkdtemp(join(tmpdir(), 'rd-uri-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const a = join(dir, 'a.txt'),
+    b = join(dir, 'b.txt')
+  await Promise.all([writeFile(a, 'a'), writeFile(b, 'b')])
+  let stamp = 1,
+    list = ''
+  const sequence = async () => stamp
+  const getType = vi.fn(async (_type: string) => new Blob([list]))
+  vi.mocked(clipboard.readText).mockResolvedValue('')
+  vi.mocked(clipboard.read).mockResolvedValue([
+    { types: [URI_LIST], getType },
+  ] as unknown as Electron.ClipboardItem[])
+  const status = vi.fn(),
+    grant = vi.fn(),
+    send = vi.fn()
+  const files = new HostClipboardFiles(fileShelf, {
+    active: () => true,
+    sequence,
+    grant,
+    status,
+    deliver: vi.fn(),
+  })
+  const frames: number[] = []
+  const link = new ClipTransfer({
+    files,
+    image: async () => {},
+    write: async (data) => {
+      frames.push(data[1]!)
+    },
+  })
+  const clip = { link, files, aim() {}, start() {}, close() {}, picture() {}, blur() {} }
+  const share = new ClipboardShare({ ...ownClipboard(clipboard), sequence }, vi.fn())
+  const peer = { viewerId: 'v', clip: () => clip, send }
+  const poll = () => share['look'](peer, true)
+  onTestFinished(() => {
+    share.follow(null)
+    link.close()
+    vi.mocked(clipboard.read).mockReset()
+    vi.mocked(clipboard.readText).mockReset()
+  })
+  share.follow(peer)
+  await poll()
+  stamp++
+  list = '# first\r\n\r\n' + pathToFileURL(a).href
+  await poll()
+  expect(frames).toEqual([1])
+  expect(getType).toHaveBeenCalledWith(URI_LIST)
+  stamp++
+  const local = pathToFileURL(b).href
+  if (mode === 'busy') {
+    list = local
+    getType.mockRejectedValueOnce(new Error('busy'))
+    await poll()
+    expect(frames).toEqual([1])
+    expect(status).not.toHaveBeenCalled()
+  } else if (mode === 'http' || mode === 'https' || mode === 'myapp') {
+    list = mode + '://example.test/news'
+    vi.mocked(clipboard.readText).mockResolvedValue(list)
+    await poll()
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'clipboard', text: list }))
+    expect(status).not.toHaveBeenCalled()
+    vi.mocked(clipboard.readText).mockResolvedValue('')
+    stamp++
+  } else {
+    list =
+      mode === 'mixed'
+        ? local + '\r\nsmb://server/share/c.txt'
+        : mode === 'incomplete'
+          ? local + '\nbad entry'
+          : mode + '://server/share/c.txt'
+    for (let n = 0; n < 4; n++) await poll()
+    link.read(clipFrame(2, 1))
+    expect.soft(frames).toEqual([1, 4])
+    expect.soft(status).toHaveBeenCalledTimes(1)
+    expect.soft(status).toHaveBeenCalledWith(expect.objectContaining({ id: 0, status: 'failed' }))
+    expect(grant).not.toHaveBeenCalledWith(expect.objectContaining({ paths: [a] }))
+    stamp++
+  }
+  list = '# smb://ignored\r\n\r\n' + local + '\r\n'
+  await poll()
+  expect(frames).toEqual([1, 4, 1])
+  link.read(clipFrame(2, 2))
+  expect(grant).toHaveBeenCalledWith(expect.objectContaining({ paths: [b] }))
+})
+
+it.each(['none', 'changed', 'stable'])(
+  'delivers the download independently of the native clipboard (%s)',
+  async (mode) => {
+    const { clipboard } = await import('electron')
+    const dir = await mkdtemp(join(tmpdir(), 'rd-download-'))
+    const dest = join(dir, 'out')
+    const shelf = new FileShelf({
+      ...fileShelf.system,
+      data: () => dir,
+      downloads: () => dest,
+      mark: async () => {},
+    })
+    const saved = vi.fn()
+    const page = new PageFiles(shelf, {
+      startFileTransfer({ op, transferId }) {
+        if (op.kind !== 'pull-file') throw Error('Unexpected operation')
+        void writeFile(op.destPath, 'x').then(() =>
+          reportClipboardTransfer({ id: transferId, state: 'done' }, saved),
+        )
+        return true
+      },
+      cancelFileTransfer() {},
+    })
+    vi.mocked(clipboard.write).mockClear()
+    vi.mocked(clipboardSequence).mockResolvedValueOnce(mode === 'none' ? null : 7)
+    if (mode === 'changed') vi.mocked(clipboardSequence).mockResolvedValueOnce(8)
+    try {
+      const result = await page.request(1, {
+        op: 'transfer',
+        hostId: 'host',
+        token: 'e'.repeat(32),
+        offer: { kind: 'files', count: 1, names: ['asset'], total: 1 },
+      })
+      expect(result).toBe(mode === 'stable' ? 'done' : 'downloaded')
+      expect(clipboard.write).toHaveBeenCalledTimes(mode === 'stable' ? 1 : 0)
+      expect(saved).toHaveBeenCalledWith(join(dest, 'asset'), undefined)
+      expect(await readFile(join(dest, 'asset'), 'utf8')).toBe('x')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+)
+it.each(['copy', 'cancel', 'normal'])(
+  'rechecks a queued file write behind text on %s',
+  async (why) => {
+    const { clipboard } = await import('electron')
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    vi.mocked(clipboard.writeText).mockImplementationOnce(async () => {
+      started.resolve()
+      await gate.promise
+    })
+    vi.mocked(clipboard.write).mockClear()
+    const first = ownClipboard(clipboard, 'linux').write('first')
+    await started.promise
+    let current = true
+    const file = fileShelf.system.write(['/fake/asset'], () => current, 7)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect.soft(clipboard.write).not.toHaveBeenCalled()
+    if (why === 'copy') vi.mocked(clipboardSequence).mockResolvedValueOnce(8)
+    if (why === 'cancel') current = false
+    gate.resolve()
+    const result = await Promise.allSettled([first, file])
+    expect(result[1]?.status).toBe(why === 'normal' ? 'fulfilled' : 'rejected')
+    expect(clipboard.write).toHaveBeenCalledTimes(why === 'normal' ? 1 : 0)
+  },
+)
 it('withdraws an IPC image before the shared clipboard queue releases it', async () => {
   const gate = Promise.withResolvers<void>()
   const entered = Promise.withResolvers<void>()

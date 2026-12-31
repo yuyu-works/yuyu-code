@@ -8,6 +8,7 @@ import { streamFrameBytes } from '@shared/remote/channel'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { CLIP_WINDOW, ClipTransfer, clipFrame } from '@shared/remote-desktop-clip'
 import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
+import type { FileOffer, PageFileCall } from '@shared/remote-desktop-files'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { HostViewer } from './rd-viewer-lane'
 import type { MediaConnection, BackReason } from './rd-media/line'
@@ -1165,8 +1166,11 @@ describe('moving a picture from a relay to a better way', () => {
       { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel: 'rd/clip' },
       { initWindow: CLIP_WINDOW },
     )
-    return { viewer, sender: host.getStream(viewer.id)!, arrivals }
+    return { viewer, sender: host.getStream(viewer.id)!, arrivals, client, host }
   }
+
+  const note: FileOffer = { kind: 'files', names: ['note.txt'], count: 1, total: 4 }
+  const token = 'a'.repeat(32)
 
   async function movingImages(clicks = 1, relayLink?: Awaited<ReturnType<typeof limitedClip>>) {
     const received: Uint8Array[] = []
@@ -1186,14 +1190,41 @@ describe('moving a picture from a relay to a better way', () => {
         onClip: (event) => viewer.lane(event, (id, data) => t.session.writeClip(id, data)),
         onControl: (message) => {
           if (message.type === 'clipboard.image') viewer.imageStatus(message.status, message.id)
+          if (message.type === 'clipboard.files') viewer.fileStatus(message)
         },
       },
     )
     t.host.images = true
+    t.host.files = !!relayLink
     t.host.sound = true
+    const files = vi.fn<PageFileCall>(async (request) => {
+      if (request.op === 'inspect') return { offer: note, source: 'local' }
+      if (request.op !== 'transfer' || !relayLink) return null
+      const upload = !!request.source
+      const alias = 'rd-clip:' + request.token + ':0'
+      const stream = await relayLink.client.openStream(
+        { kind: 'core', service: 'file-transfer' },
+        {
+          meta: upload
+            ? { op: 'push-file', targetDir: alias, filename: 'note.txt', sizeBytes: 4 }
+            : { op: 'pull-file', path: alias },
+        },
+      )
+      const peer = relayLink.host.getStream(stream.id)!
+      const received = new Promise<string>((resolve) =>
+        (upload ? peer : stream).onData((bytes) => resolve(new TextDecoder().decode(bytes))),
+      )
+      await (upload ? stream : peer).write(new TextEncoder().encode('note'))
+      expect(await received).toBe('note')
+      return 'done'
+    })
+    const cancelled = vi.fn()
     const viewer = new ViewerClipboard({
+      hostId: 'host',
+      fileAction: (m) => t.session.control(m),
       active: () => panel.active,
       own: {
+        files,
         read: async () => ({ kind: 'none' }),
         write: async () => {},
         sequence: async () => 1,
@@ -1222,7 +1253,10 @@ describe('moving a picture from a relay to a better way', () => {
     const connect = (v: typeof old, link?: typeof relayLink) => {
       const stream = v.clip!
       let target: number | undefined
+      const ready = (id: number) =>
+        t.host.say(v, { type: 'clipboard.files', status: 'ready', id, token })
       const peer = new ClipTransfer({
+        files: { offered: (_, id) => ready(id), want: ready, cancel: (id) => cancelled(v.id, id) },
         write: async (data) => (link ? writeClipFrame(link.sender, data) : stream.send(data)),
         image: async (bytes, offer) => {
           expect(bytes).toEqual(png)
@@ -1239,6 +1273,11 @@ describe('moving a picture from a relay to a better way', () => {
       v.control.read = (message) => {
         read(message)
         if (message.type === 'clipboard.target') target = Number(message.id)
+        if (message.type === 'clipboard.files' && message.action === 'done') {
+          const id = Number(message.id)
+          peer.filesDone(id)
+          t.host.say(v, { type: 'clipboard.files', status: 'done', id })
+        }
         if (message.type === 'clipboard.cancel') {
           target = undefined
           peer.cancel()
@@ -1270,8 +1309,69 @@ describe('moving a picture from a relay to a better way', () => {
     const paste = () => viewer.pasteImage(new Blob([png]))
     const notices = () =>
       t.of('clip').flatMap(({ message: m }) => (m.open === undefined ? [] : [[m.viewerId, m.open]]))
-    return { ...t, old, next, relay, direct, paste, notices, received, pasted, png, viewer, panel }
+    return {
+      ...t,
+      old,
+      next,
+      relay,
+      direct,
+      paste,
+      notices,
+      received,
+      pasted,
+      png,
+      viewer,
+      panel,
+      files,
+      cancelled,
+    }
   }
+
+  it.each(['move', 'rollback', 'cancel'])(
+    'keeps file offers, retrieval and cancellation on the input route while queued (%s)',
+    async (way) => {
+      const t = await movingImages(1, await limitedClip())
+      t.host.samples.push(800)
+      await passed(1100)
+      expect(t.old.read).toContainEqual({ type: 'clipboard.cancel' })
+      expect(t.viewer.filesConnected).toBe(true)
+      let id = 0
+      t.relay.offerFiles(note, false, (n) => {
+        id = n
+      })
+      await passed(60)
+      const prompt = t.panel.say.mock.calls.at(-1)![0]
+      expect(prompt).toMatchObject({ kind: 'files', count: 1, total: 4 })
+      if (way === 'cancel') prompt.cancel()
+      else prompt.accept()
+      t.host.say(t.next, { type: 'clipboard.files', status: 'ready', id, token: 'b'.repeat(32) })
+      await passed(350)
+      const actions = () => t.old.read.filter((m) => m.type === 'clipboard.files')
+      if (way === 'cancel') {
+        expect(t.cancelled).toHaveBeenCalledExactlyOnceWith(t.old.id, id)
+        expect(t.files).not.toHaveBeenCalled()
+      } else {
+        expect(t.files).toHaveBeenCalledOnce()
+        expect(t.files.mock.calls[0]![0]).toMatchObject({ op: 'transfer', token, offer: note })
+        expect(actions()).toEqual([{ type: 'clipboard.files', id, action: 'done' }])
+      }
+      expect(t.notices()).toEqual([[t.old.id, true]])
+      if (way === 'rollback') t.line('p2p')!.drop()
+      await passed(600)
+      expect(t.next.read.filter((m) => m.type === 'clipboard.files')).toEqual([])
+      expect(actions()).toHaveLength(way === 'cancel' ? 0 : 1)
+      expect(t.notices()).toEqual(
+        way === 'rollback'
+          ? [[t.old.id, true]]
+          : [
+              [t.old.id, true],
+              [t.old.id, false],
+              [t.next.id, true],
+            ],
+      )
+      expect(t.viewer.filesConnected).toBe(true)
+    },
+  )
 
   it.each(['click', 'continuous clicks', 'rollback'])(
     'keeps images on the input route while a better picture is visible (%s)',

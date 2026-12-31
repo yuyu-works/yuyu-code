@@ -1189,6 +1189,7 @@ describe('mayUse', () => {
       'remote-desktop:read-clipboard',
       'remote-desktop:clipboard-sequence',
       'remote-desktop:write-clipboard',
+      'remote-desktop:clip-files',
       'remote-desktop:system-keys',
       'remote-desktop:open-accessibility',
       'screen-window:target',

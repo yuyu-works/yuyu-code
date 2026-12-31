@@ -17,8 +17,12 @@ import {
   parseRdRelayPrepared,
   type RdRelayBinding,
 } from '@shared/remote/rd-relay'
-import type { IncomingLaneRequest } from './data-lane'
-import { FAREWELL_MS } from './device-remote-desktop'
+import { DataLaneRouter, type IncomingLaneRequest } from './data-lane'
+import {
+  bridgeRemoteDesktopDataLane,
+  FAREWELL_MS,
+  type OpenRemoteDesktopLanePort,
+} from './device-remote-desktop'
 import type { MediaConnection } from './rd-media/line'
 import { RdRelayPreparations } from './rd-relay-preparations'
 import type { AcceptVia, RemoteServerOptions } from './server'
@@ -126,6 +130,40 @@ describe('Paired Remote Desktop relay admission', () => {
     stun: [],
     register: async () => null,
   }
+
+  it.each([
+    ['desktop', 'direct', true, true, true],
+    ['desktop', 'direct', false, false, true],
+    ['android', 'direct', true, true, false],
+    ['ios', 'direct', false, false, false],
+    ['desktop', 'own-relay', true, false, false],
+    ['harmonyos', 'official-relay', true, false, false],
+  ] as const)(
+    'filters simultaneous media and files requests for %s on %s with media available %s',
+    async (kind, acceptVia, available, capture, files) => {
+      const router = new DataLaneRouter()
+      const open = vi.fn<OpenRemoteDesktopLanePort>(async () => null)
+      const off = bridgeRemoteDesktopDataLane(router, open, vi.fn(), undefined, () =>
+        available ? media : null,
+      )
+      const meta = { viewerId: binding.viewerId, media: true, clipboardFiles: true }
+      await router.dispatch({
+        streamId: 1,
+        target: controlTarget,
+        device: { id: 'paired', name: 'Viewer', kind } as IncomingLaneRequest['device'],
+        via: acceptVia === 'direct' ? 'direct' : 'relay',
+        acceptVia,
+        initWindow: 262_144,
+        meta,
+        accept: vi.fn(),
+        reject: vi.fn(),
+      })
+      off()
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ meta: { ...meta, media: capture, clipboardFiles: files } }),
+      )
+    },
+  )
 
   it.each([
     [true, true],

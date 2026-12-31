@@ -230,6 +230,7 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
+import { registerFileClipboard } from './remote-desktop/file-clipboard-system'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import { SCREEN_CHANNELS } from './remote-desktop/screen-channels'
 import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
@@ -2265,7 +2266,6 @@ export function registerIpcHandlers({
     }
     return inspectLocalSshKeyFile(filePath)
   })
-
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
   const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
@@ -3225,6 +3225,7 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
+  registerFileClipboard(handle, remoteHost)
   const keys = new SystemKeyCapture(
     process.platform,
     () => launchSystemKeys(app),

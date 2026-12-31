@@ -1316,6 +1316,7 @@ export class RemoteDesktopHostService {
       toPortError,
       meta?.maxBitrateBps,
       channel === CLIP_CHANNEL,
+      meta?.clipboardFiles === true,
     )
   }
 
@@ -2360,6 +2361,8 @@ export class RemoteDesktopHostService {
           this.decisionOn(viewer.caller, viewer.viewerId) === 'read-only',
         )
         return
+      case 'clipboard.files':
+        return viewer.clip?.files?.action(parsed)
       case 'clipboard.target':
         if (!this.pluginState.displays.some((d) => d.index === viewer.displayIndex))
           return viewer.clip?.blur()

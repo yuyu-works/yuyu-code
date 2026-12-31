@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import { storageBytes } from '@renderer/lib/format'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   copyRemoteDesktopText,
@@ -20,9 +21,24 @@ export function ClipboardBanner({
   host: string
   notice: ClipboardNotice
 }) {
-  const { t } = useTranslation(['remoteDesktop', 'common'])
+  const { t } = useTranslation(['remoteDesktop', 'common', 'yuyu'])
   useEffect(() => {
-    if (!['long', 'large', 'stored', 'imageUnavailable'].includes(notice.kind)) return
+    if (
+      ![
+        'long',
+        'large',
+        'stored',
+        'imageUnavailable',
+        'folder',
+        'fileFailed',
+        'fileStored',
+        'pasteAgain',
+        'downloaded',
+        'unsupportedFiles',
+        'dropped',
+      ].includes(notice.kind)
+    )
+      return
     const timer = setTimeout(() => dismissRemoteDesktopClipboardNotice(hostId), LONG_SHOWN_MS)
     return () => clearTimeout(timer)
   }, [hostId, notice])
@@ -33,12 +49,34 @@ export function ClipboardBanner({
       <span className="k-rd-banner__lead">
         <Icon icon={InformationCircleIcon} size={15} />
         <span>
-          {notice.kind === 'progress'
-            ? t('viewer.clipboard.progress', { percent: notice.percent })
-            : t(`viewer.clipboard.${notice.kind}`, { host })}
+          {notice.kind === 'fileRetry' || (notice.kind === 'fileFailed' && notice.failure)
+            ? t(`yuyu:transfers.failure.${notice.failure!}`)
+            : notice.kind === 'progress'
+              ? t('viewer.clipboard.progress', { percent: notice.percent })
+              : 'count' in notice
+                ? t(`viewer.clipboard.${notice.kind}`, {
+                    count: notice.count,
+                    size: storageBytes(notice.total),
+                  })
+                : t(`viewer.clipboard.${notice.kind}`, { host })}
         </span>
       </span>
-      {notice.kind === 'progress' && (
+      {notice.kind === 'fileRetry' && (
+        <button type="button" className="k-rd-btn" data-v="primary" onClick={notice.retry}>
+          {t('yuyu:transfers.retry')}
+        </button>
+      )}
+      {notice.kind === 'dropped' && (
+        <button type="button" className="k-rd-btn" data-v="primary" onClick={notice.show}>
+          {t('viewer.clipboard.show')}
+        </button>
+      )}
+      {'accept' in notice && (
+        <button type="button" className="k-rd-btn" data-v="primary" onClick={notice.accept}>
+          {t(notice.kind === 'files' ? 'viewer.clipboard.take' : 'viewer.clipboard.send')}
+        </button>
+      )}
+      {'cancel' in notice && (
         <button type="button" className="k-rd-btn" onClick={notice.cancel}>
           {t('common:actions.cancel')}
         </button>

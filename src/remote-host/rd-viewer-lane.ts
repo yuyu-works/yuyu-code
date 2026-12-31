@@ -156,7 +156,12 @@ export class HostViewer {
         pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       },
-      { viewerId: this.id, ...params, ...(this.media ? { media: true } : {}) },
+      {
+        viewerId: this.id,
+        ...params,
+        ...(params.clipboard ? { clipboardFiles: true } : {}),
+        ...(this.media ? { media: true } : {}),
+      },
       { signal, initWindow: 262_144 },
     )
     if (this.over) return void stream.cancel().catch(() => {})

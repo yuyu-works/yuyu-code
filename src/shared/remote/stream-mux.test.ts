@@ -10,7 +10,7 @@ import { PictureWrites } from '../../remote-host/rd-picture-writes'
 // Data Lane 线缆消息严格校验器与 StreamMux 单流信用流控多路复用器单元测试。
 
 import { describe, expect, it, vi } from 'vitest'
-import { BYTES_PER_FRAME } from './channel'
+import { BYTES_PER_FRAME, STREAM_READ_BYTES } from './channel'
 import {
   DEFAULT_STREAM_WINDOW_BYTES,
   MAX_LANE_META_BYTES,
@@ -1462,6 +1462,20 @@ describe('desktop sound on a rate-limited link', () => {
     })
   }
 
+  function keyFrame() {
+    return encodeRemoteDesktopVideoFrame({
+      kind: 'key',
+      seq: 1,
+      displayIndex: 0,
+      width: 1920,
+      height: 1080,
+      timestampUs: 0,
+      cursorIncluded: false,
+      hardwareEncoded: false,
+      payload: new Uint8Array(100_000 - REMOTE_DESKTOP_VIDEO_HEADER_BYTES),
+    })
+  }
+
   it.each(
     [2, 10].flatMap((mbps) => [
       { mbps, kib: 4096, immediate: true },
@@ -1548,17 +1562,7 @@ describe('desktop sound on a rate-limited link', () => {
         image.set(Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001', 'hex'))
         download.offer(image)
         if (immediate) download.read(clipFrame(2, 1))
-        const key = encodeRemoteDesktopVideoFrame({
-          kind: 'key',
-          seq: 1,
-          displayIndex: 0,
-          width: 1920,
-          height: 1080,
-          timestampUs: 0,
-          cursorIncluded: false,
-          hardwareEncoded: false,
-          payload: new Uint8Array(100_000 - REMOTE_DESKTOP_VIDEO_HEADER_BYTES),
-        })
+        const key = keyFrame()
         for (let tick = 0; tick < 200; tick++) {
           void sound.write(soundPacket(tick))
           if (tick === 16) pictures.push(key, (data, start) => picture.write(data, { start }))
@@ -1664,6 +1668,109 @@ describe('desktop sound on a rate-limited link', () => {
       responder.close()
     }
   })
+
+  it.each(['pull-file', 'push-file'])(
+    'keeps sound continuous across a key frame when listening starts during clipboard %s',
+    async (op) => {
+      vi.useFakeTimers()
+      const { initiator, responder } = createLinkedMuxes({
+        responderOnIncoming: (request) => void request.accept(),
+      })
+      const writes: Promise<void>[] = []
+      let stalls = 0
+      const pictures = new PictureWrites(
+        () => responder.transport.buffered!(),
+        (_, stalled) => {
+          if (stalled) stalls++
+        },
+      )
+      try {
+        const open = (channel: string) =>
+          initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+        await open('rd/control')
+        const video = await open('rd/video')
+        await open('rd/clip')
+        const bytes = fillPattern(160 * STREAM_READ_BYTES, 17)
+        const alias = 'rd-clip:' + 'a'.repeat(32) + ':0'
+        const upload = op === 'push-file'
+        const file = await initiator.openStream(
+          { kind: 'core', service: 'file-transfer' },
+          {
+            meta: upload
+              ? { op, targetDir: alias, filename: 'sample.bin', sizeBytes: bytes.length }
+              : { op, path: alias },
+          },
+        )
+        const peer = responder.getStream(file.id)!
+        const receiver = upload ? peer : file
+        const pieces: Uint8Array[] = []
+        receiver.onData((part) => {
+          pieces.push(part)
+          receiver.consume(part.length)
+        })
+        // Saturate the file direction on a duplex 50 Mbps link, including the audio open/ack.
+        limit(initiator, responder, 6250)
+        limit(responder, initiator, 6250)
+        writes.push(download(upload ? file : peer, bytes, [STREAM_READ_BYTES], 1))
+        await vi.advanceTimersByTimeAsync(100)
+        expect(pieces.length).toBeGreaterThan(0)
+        expect((upload ? initiator : responder).recentBulk).toBe(true)
+        const joining = open('rd/audio')
+        await vi.advanceTimersByTimeAsync(100)
+        const audio = await joining
+        const sound = responder.getStream(audio.id)!
+        const picture = responder.getStream(video.id)!
+        const heard: number[] = []
+        let previous = performance.now()
+        let gap = 0
+        audio.onData((packet) => {
+          const now = performance.now()
+          gap = Math.max(gap, now - previous)
+          previous = now
+          heard.push(new DataView(packet.buffer, packet.byteOffset).getUint32(4))
+          audio.consume(packet.length)
+        })
+        const key = keyFrame()
+        const parts: Uint8Array[] = []
+        let sent = 0
+        let first = Infinity
+        let complete = Infinity
+        video.onData((part) => {
+          if (!parts.length) first = performance.now() - sent
+          parts.push(part)
+          complete = performance.now() - sent
+          video.consume(part.length)
+        })
+        const before = pieces.length
+        for (let tick = 0; tick < 50; tick++) {
+          writes.push(sound.write(soundPacket(tick)))
+          if (tick === 16) {
+            sent = performance.now()
+            pictures.push(key, (data, start) => picture.write(data, { start }))
+          }
+          await vi.advanceTimersByTimeAsync(20)
+        }
+        expect(pieces.length).toBeGreaterThan(before)
+        expect(receiver.remoteEnded).toBe(false)
+        expect(first).toBeLessThan(100)
+        expect(complete).toBeLessThan(130)
+        expect(Buffer.from(concatBytes(parts)).equals(key)).toBe(true)
+        expect(stalls).toBe(0)
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(heard).toEqual(Array.from({ length: 50 }, (_, i) => i))
+        expect(gap).toBeLessThanOrEqual(100)
+        expect(receiver.remoteEnded).toBe(true)
+        await Promise.all(writes)
+        expect(Buffer.from(concatBytes(pieces)).equals(bytes)).toBe(true)
+      } finally {
+        void Promise.allSettled(writes)
+        pictures.close()
+        responder.close()
+        initiator.close()
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it.each([false, true])(
     'keeps pictures moving during a 10 Mbps download (listening: %s)',

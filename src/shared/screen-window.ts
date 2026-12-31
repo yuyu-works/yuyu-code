@@ -12,6 +12,7 @@ import {
   type RemoteDesktopRouteKind,
   type SystemKeyEvent,
 } from './remote-desktop'
+import type { PageFileRequest, FileResult } from './remote-desktop-files'
 import type { ClipboardText, PageImageRequest } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
@@ -101,6 +102,10 @@ export interface ScreenWindowInvokes {
   /** What the calling window, one that shows a computer's screen, is to show. */
   'screen-window:target': { args: []; result: ScreenHandover | null }
   /** This computer's clipboard, for a page that shows another one's screen. */
+  'remote-desktop:clip-files': {
+    args: [request: PageFileRequest, drop: string[] | undefined]
+    result: FileResult
+  }
   'remote-desktop:read-clipboard': { args: []; result: ClipboardText }
   'remote-desktop:clipboard-sequence': { args: []; result: number | null }
   'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
@@ -116,6 +121,7 @@ export interface ScreenWindowEvents {
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
   'screen-window:mark-hand-back': { id: string; cancel: boolean }
+  'remote-desktop:clip-progress': { token: string; retry: 'connection_lost' | 'unreachable' | null }
   'remote-desktop:system-key': { id: number; event: SystemKeyEvent }
 }
 
