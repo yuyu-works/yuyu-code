@@ -22,7 +22,7 @@ import {
   type RemoteDesktopSessionSnapshot,
 } from './remote-desktop-sessions'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
-import { useScreenWindowsStore, type ScreenReturn } from './screen-window-list'
+import { smallScreens, useScreenWindowsStore, type ScreenReturn } from './screen-window-list'
 import { runWithoutUnsavedGuard } from './unsaved-guard'
 import { guardViewChange, openRemoteDesktop, openRemoteDesktopHub, useViewStore } from './view'
 
@@ -268,6 +268,8 @@ export function openScreenInOwnWindow(
   const api = window.kettu.screenWindows
   if (!api) return
   const existingWin = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
+  const small = smallScreens.getState()[hostId]
+  if (small) return small.focus()
   if (existingWin?.taken) {
     showScreenWindow(hostId)
     return

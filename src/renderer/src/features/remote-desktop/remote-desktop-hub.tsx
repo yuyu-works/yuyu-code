@@ -54,6 +54,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import {
   useScreenWindow,
+  useSmallScreen,
   useScreenWindowOpening,
   useScreenWindowsStore,
 } from '@renderer/stores/screen-window-list'
@@ -676,8 +677,9 @@ function ComputerCard({
   const { t } = useTranslation(['remoteDesktop', 'common'])
   const metaId = useId()
   const ownWin = useScreenWindow(item.hostId)
+  const small = useSmallScreen(item.hostId)
   const openingWindow = useScreenWindowOpening(item.hostId)
-  const inWindow = ownWin?.taken === true
+  const inWindow = !!small || ownWin?.taken === true
   const session = item.session
   const sessionPhase = session?.phase ?? null
 
@@ -856,7 +858,12 @@ function ComputerCard({
               </button>
             </>
           ) : inWindow ? (
-            <button type="button" className="k-rd-btn" data-v="primary" onClick={onConnect}>
+            <button
+              type="button"
+              className="k-rd-btn"
+              data-v="primary"
+              onClick={small?.focus ?? onConnect}
+            >
               {t('viewer.ownWindow.show')}
             </button>
           ) : isError ? (

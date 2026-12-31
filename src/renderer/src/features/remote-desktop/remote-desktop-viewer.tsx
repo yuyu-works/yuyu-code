@@ -1344,7 +1344,7 @@ export function RemoteDesktopViewer({
                       type="button"
                       className="k-rd-t k-rd-i"
                       aria-label={t('viewer.smallWindow.shrink')}
-                      disabled={phase !== 'live' || !hasFirstFrame || switching}
+                      disabled={phase !== 'live' || !hasFirstFrame || switching || move?.busy}
                       onClick={async () => {
                         if (!session || !canvasRef.current) return
                         const source = canvasRef.current
@@ -1375,7 +1375,7 @@ export function RemoteDesktopViewer({
                       aria-label={move.label}
                       aria-busy={move.busy || undefined}
                       data-busy={move.busy ? '' : undefined}
-                      disabled={move.disabled || move.busy}
+                      disabled={move.disabled || move.busy || switching}
                       onClick={() => void moveScreen()}
                     />
                   }

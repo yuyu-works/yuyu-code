@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { create } from 'zustand'
+import { fitRemoteDesktopViewport } from '@shared/remote-desktop'
+import { smallScreens, useScreenWindowsStore } from '@renderer/stores/screen-window-list'
 import { useTranslation } from 'react-i18next'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -11,7 +12,6 @@ import {
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
-  remoteDesktopSessionKey,
   sendRemoteDesktopKeyEvent,
   setRemoteDesktopCanvasInteractive,
   useRemoteDesktopSessionsStore,
@@ -22,15 +22,8 @@ import { ViewerCursor } from './watched-cursor'
 import './small-screen.css'
 
 export interface SmallScreenOrigin {
-  restore: (show: () => void) => void
+  restore: (show: () => boolean) => void
   close: () => void
-}
-
-type SmallScreen = { restore: () => void }
-const screens = create<Record<string, SmallScreen>>(() => ({}))
-
-export function useSmallScreen(hostId: string | null) {
-  return screens((s) => s[remoteDesktopSessionKey(hostId)])
 }
 
 function SmallPicture({
@@ -59,13 +52,22 @@ function SmallPicture({
   const { phase, mode, locked, notice, activeController, displays, activeDisplayIndex } = current
   const display = displays.find((d) => d.index === activeDisplayIndex)
   const name = display?.name?.trim() || t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
+  const size = () => ({ width: child.innerWidth, height: child.innerHeight })
+  const [stage, setStage] = useState(size)
+  const viewport = fitRemoteDesktopViewport(stage, current.resolution) ?? stage
   const status = () => {
     if (current.relayConsent) return t('viewer.smallWindow.restore')
     if (phase === 'error' || phase === 'closed') return t('viewer.disconnected')
     if (phase !== 'live') return t('viewer.reconnecting')
     if (locked) return t('viewer.locked.title')
     if (notice?.code === 'screen_saver_protected') return t('viewer.smallWindow.password')
-    if (notice) return notice.message
+    if (notice?.code === 'permission_lost') return t('viewer.permissionLostBanner')
+    if (notice?.code === 'uipi_blocked') return t('viewer.uipiBanner')
+    if (notice?.code === 'display_asleep') return t('viewer.displayAsleep.title')
+    if (notice?.code === 'no_active_display') return t('viewer.noActiveDisplay.title')
+    if (notice?.code === 'display_waiting') return t('yuyu:remoteDesktop.displayWaiting')
+    if (notice?.code === 'screen_saver_active' || notice?.code === 'screen_saver_view_only')
+      return t('viewer.screenSaver.title')
     if (mode === 'view')
       return activeController ? t('viewer.smallWindow.taken') : t('viewer.readOnly')
     if (!current.hasFirstFrame) return t('viewer.waitingFrame')
@@ -96,15 +98,22 @@ function SmallPicture({
       small: true,
       interactive: false,
       resizeCanvas,
-      drawFrame,
+      drawFrame(frame, width, height) {
+        const drawn = drawFrame(frame, width, height)
+        smallScreens.getState()[key]?.mirror?.(frame, width, height)
+        return drawn
+      },
     })
-  }, [hostId, initial, source])
+  }, [hostId, initial, source, key])
   useEffect(() => {
+    const resize = () => setStage({ width: child.innerWidth, height: child.innerHeight })
+    child.addEventListener('resize', resize)
     const blur = () => setFocused(false)
     const focus = () => setFocused(true)
     child.addEventListener('blur', blur)
     child.addEventListener('focus', focus)
     return () => {
+      child.removeEventListener('resize', resize)
       child.removeEventListener('blur', blur)
       child.removeEventListener('focus', focus)
     }
@@ -134,49 +143,55 @@ function SmallPicture({
   }
 
   return (
-    <main
-      className="k-rd-page k-rd-small"
-      data-active={control || undefined}
-      data-status={!!message || undefined}
-    >
-      <canvas
-        ref={canvas}
-        tabIndex={control ? 0 : -1}
-        aria-label={initial.hostName}
-        {...pointer.handlers}
-        onPointerDown={down}
-        onPointerMove={(e) => {
-          if (drag.current) child.moveTo(e.screenX - drag.current.x, e.screenY - drag.current.y)
-          else pointer.handlers.onPointerMove?.(e)
-        }}
-        onPointerUp={(e) => {
-          drag.current = null
-          pointer.handlers.onPointerUp?.(e)
-        }}
-        onLostPointerCapture={(e) => {
-          drag.current = null
-          pointer.handlers.onLostPointerCapture?.(e)
-        }}
-        onDoubleClick={restore}
-        onContextMenu={(e) => e.preventDefault()}
-        onKeyDown={(e) => {
-          if (active && e.key !== 'Tab' && sendRemoteDesktopKeyEvent(hostId, 'down', e.nativeEvent))
-            e.preventDefault()
-        }}
-        onKeyUp={(e) => {
-          if (active && e.key !== 'Tab' && sendRemoteDesktopKeyEvent(hostId, 'up', e.nativeEvent))
-            e.preventDefault()
-        }}
-      />
-      {phase === 'live' && mode === 'view' && !current.cursorIncluded && current.cursor.visible && (
-        <ViewerCursor
-          cursor={current.cursor}
-          platform={platform}
-          width={child.innerWidth}
-          display={display}
-          frameWidth={current.resolution?.width}
+    <main className="k-rd-page k-rd-small" data-active={control || undefined}>
+      <div className="k-rd-small-picture" style={viewport} hidden={locked === 'dark'}>
+        <canvas
+          onBlur={active ? pointer.blur : undefined}
+          ref={canvas}
+          tabIndex={control ? 0 : -1}
+          aria-label={initial.hostName}
+          {...pointer.handlers}
+          onPointerDown={down}
+          onPointerMove={(e) => {
+            if (drag.current) child.moveTo(e.screenX - drag.current.x, e.screenY - drag.current.y)
+            else pointer.handlers.onPointerMove?.(e)
+          }}
+          onPointerUp={(e) => {
+            drag.current = null
+            pointer.handlers.onPointerUp?.(e)
+          }}
+          onLostPointerCapture={(e) => {
+            drag.current = null
+            pointer.handlers.onLostPointerCapture?.(e)
+          }}
+          onDoubleClick={restore}
+          onContextMenu={(e) => e.preventDefault()}
+          onKeyDown={(e) => {
+            if (
+              active &&
+              e.key !== 'Tab' &&
+              sendRemoteDesktopKeyEvent(hostId, 'down', e.nativeEvent)
+            )
+              e.preventDefault()
+          }}
+          onKeyUp={(e) => {
+            if (active && e.key !== 'Tab' && sendRemoteDesktopKeyEvent(hostId, 'up', e.nativeEvent))
+              e.preventDefault()
+          }}
         />
-      )}
+        {phase === 'live' &&
+          mode === 'view' &&
+          !current.cursorIncluded &&
+          current.cursor.visible && (
+            <ViewerCursor
+              cursor={current.cursor}
+              platform={platform}
+              width={viewport.width}
+              display={display}
+              frameWidth={current.resolution?.width}
+            />
+          )}
+      </div>
       <header>
         <span>
           {initial.hostName}
@@ -221,7 +236,8 @@ export async function shrinkScreen(
     !source.isConnected ||
     current?.phase !== 'live' ||
     current.viewerId !== initial.viewerId ||
-    screens.getState()[key]
+    (hostId && useScreenWindowsStore.getState().opening[hostId]) ||
+    smallScreens.getState()[key]
   )
     return
   const child = window.open('about:blank', name)
@@ -240,7 +256,7 @@ export async function shrinkScreen(
   const root = createRoot(doc.body)
   let done = false
   function finish(restore: boolean) {
-    if (done) return
+    if (done) return false
     done = true
     observer.disconnect()
     child!.removeEventListener('pagehide', close)
@@ -249,7 +265,7 @@ export async function shrinkScreen(
       detachRemoteDesktopViewer(hostId)
       origin.close()
     }
-    screens.setState((s) => {
+    smallScreens.setState((s) => {
       const next = { ...s }
       delete next[key]
       return next
@@ -257,6 +273,7 @@ export async function shrinkScreen(
     root.unmount()
     if (!child!.closed) child!.close()
     if (restore) window.focus()
+    return true
   }
   const restore = () => origin.restore(() => finish(true))
   const close = () => finish(false)
@@ -273,5 +290,5 @@ export async function shrinkScreen(
       />,
     ),
   )
-  screens.setState({ [key]: { restore } })
+  smallScreens.setState({ [key]: { restore, focus: () => child.focus() } })
 }

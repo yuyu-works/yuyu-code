@@ -130,12 +130,17 @@ export function openSmallWindow(
         if (!win.isDestroyed()) win.destroy()
       }
       owner.once('closed', close)
-      source.once('did-start-loading', close)
+      const navigate = (
+        event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+      ) => {
+        if (event.isMainFrame && !event.isSameDocument) close()
+      }
+      source.on('did-start-navigation', navigate)
       const throttled = source.getBackgroundThrottling?.()
       if (throttled) source.setBackgroundThrottling(false)
       win.once('closed', () => {
         owner.off('closed', close)
-        source.off('did-start-loading', close)
+        source.off('did-start-navigation', navigate)
         screen.off('display-removed', reposition)
         screen.off('display-metrics-changed', reposition)
         if (throttled) liveContents(owner)?.setBackgroundThrottling(true)

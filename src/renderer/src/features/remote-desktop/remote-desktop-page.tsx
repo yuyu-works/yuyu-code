@@ -28,6 +28,7 @@ import {
   useScreenReturn,
   useScreenWindow,
   useScreenWindowOpening,
+  useSmallScreen,
 } from '@renderer/stores/screen-window-list'
 import {
   guardViewChange,
@@ -35,7 +36,7 @@ import {
   openRemoteDesktopHub,
   useViewStore,
 } from '@renderer/stores/view'
-import { useSmallScreen } from './small-screen'
+import { runWithoutUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { RemoteDesktopViewer } from './remote-desktop-viewer'
 import { preloadRemoteDesktopViews, transitionRemoteDesktopScreen } from './screen-transition'
@@ -255,14 +256,13 @@ export function RemoteDesktopPage({
         restore(show) {
           window.kettu.screenWindows?.showMain()
           guardViewChange(() => {
-            openRemoteDesktop(hostId, displayName)
-            show()
+            if (show()) runWithoutUnsavedGuard(() => openRemoteDesktop(hostId, displayName))
           })
         },
         close() {
           const { main } = useViewStore.getState()
           if (main.kind === 'remote-desktop' && main.hostId === hostId)
-            openRemoteDesktopHub({ forceList: true })
+            useViewStore.setState({ main: { kind: 'remote-desktop-hub' } })
         },
       }}
     />

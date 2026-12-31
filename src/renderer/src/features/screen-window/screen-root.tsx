@@ -11,7 +11,7 @@ import {
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { screenApi } from './api'
-import { useSmallScreen } from '@renderer/features/remote-desktop/small-screen'
+import { useSmallScreen } from '@renderer/stores/screen-window-list'
 
 export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const { t } = useTranslation('remoteDesktop')

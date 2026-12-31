@@ -65,6 +65,7 @@ import {
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useSmallScreen } from '@renderer/stores/screen-window-list'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openRemoteDesktop, panelSession } from '@renderer/stores/view'
 import './computer-pane.css'
@@ -277,6 +278,7 @@ function RemoteScreenWatch({
   const { t } = useTranslation(['session', 'yuyu'])
   const { t: trd } = useTranslation(['remoteDesktop', 'yuyu'])
   const sessionKey = remoteDesktopSessionKey(hostId)
+  const small = useSmallScreen(hostId)
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey] ?? null)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -289,6 +291,7 @@ function RemoteScreenWatch({
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null)
 
   const interactive =
+    !small &&
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
@@ -389,6 +392,12 @@ function RemoteScreenWatch({
   // Attach to (or start) the global keep-alive Remote Desktop session on mount.
   useEffect(() => {
     drawnCanvasRef.current = null
+    if (small) {
+      small.mirror = drawFrameToCanvas
+      return () => {
+        if (small.mirror === drawFrameToCanvas) delete small.mirror
+      }
+    }
     const sink = {
       // Retry replaces the canvas without remounting this pane.
       get canvas() {
@@ -403,7 +412,7 @@ function RemoteScreenWatch({
       const thumbnail = captureCanvasThumbnail(drawnCanvasRef.current)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
-  }, [hostId, hostName, drawFrameToCanvas, resizeCanvas])
+  }, [hostId, hostName, drawFrameToCanvas, resizeCanvas, small])
 
   // Pause video delivery while the window is hidden.
   useEffect(() => {
@@ -417,7 +426,7 @@ function RemoteScreenWatch({
   useEffect(() => {
     const prev = prevControlKindRef.current
     prevControlKindRef.current = control.kind
-    if (!session || session.phase !== 'live') return
+    if (small || !session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
       alignComputerPane(
         hostId,
@@ -429,7 +438,7 @@ function RemoteScreenWatch({
     } else if (control.kind === 'agent' && prev !== 'agent') {
       void setRemoteDesktopMode(hostId, 'view')
     }
-  }, [control, hostId, pointer.id, readOnly, session, turn])
+  }, [control, hostId, pointer.id, readOnly, session, turn, small])
 
   const resolutionWidth = session?.resolution?.width ?? intrinsicSize?.width ?? 1600
   const resolutionHeight = session?.resolution?.height ?? intrinsicSize?.height ?? 1000
@@ -700,6 +709,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const rdSession = useRemoteDesktopSessionsStore((s) =>
     remoteHost ? (s.byKey[remoteDesktopSessionKey(remoteHost.hostId)] ?? null) : null,
   )
+  const small = useSmallScreen(remoteHost?.hostId ?? null)
 
   const control = (method: 'computer.takeOver' | 'computer.handBack') => {
     if (!sessionId || readOnly) return
@@ -973,7 +983,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
           <p className="kp-cnote">
             <PaneIcon icon={ViewIcon} size={13} />
             {remoteHost
-              ? !readOnly && paused && rdSession?.mode === 'control'
+              ? !small && !readOnly && paused && rdSession?.mode === 'control'
                 ? t('computerPane.remoteInteractiveNote', { host: remoteHost.hostName })
                 : t('computerPane.remoteWatchNote', { host: remoteHost.hostName })
               : t('computerPane.note', { agent })}

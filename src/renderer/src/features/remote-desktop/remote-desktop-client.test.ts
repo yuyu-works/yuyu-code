@@ -3564,9 +3564,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     remote: Platform = 'darwin',
     zoom = 1,
     hostId = 'pointer',
+    child?: EventTarget,
   ) {
     vi.stubGlobal('window', new EventTarget())
     const canvas = Object.assign(new EventTarget(), {
+      ownerDocument: { defaultView: child },
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 100 }),
     }) as unknown as HTMLCanvasElement
     vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16))
@@ -3653,6 +3655,20 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   const command = { ...ctrl, ctrlKey: false, metaKey: true }
   const physicalCtrl = () => window.dispatchEvent(Object.assign(new Event('keydown'), ctrl))
+
+  it('tracks physical Ctrl on the small window that owns the canvas', async () => {
+    const t = await paintedSession()
+    const small = new EventTarget()
+    const wheel = wheelCanvas('darwin', 'darwin', 1, 'pointer', small)
+    small.dispatchEvent(Object.assign(new Event('keydown'), ctrl))
+    wheel(12, ctrl)
+    frame()
+    expect(t.inputs()).toContainEqual(expect.objectContaining({ kind: 'wheel', deltaY: 12 }))
+    small.dispatchEvent(new Event('blur'))
+    wheel(12, ctrl)
+    frame()
+    expect(t.inputs().filter((i) => i.kind === 'wheel')).toHaveLength(1)
+  })
 
   it('keeps a plain glide scrolling when Command goes down', async () => {
     const t = await paintedSession()

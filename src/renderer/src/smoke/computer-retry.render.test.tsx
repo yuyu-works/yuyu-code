@@ -32,6 +32,7 @@ import { useViewStore, guardViewChange } from '@renderer/stores/view'
 import { useScreenWindowsStore } from '@renderer/stores/screen-window-list'
 import {
   initScreenWindows,
+  openScreenInOwnWindow,
   takeScreenBack,
   resetScreenWindowsForTest,
 } from '@renderer/stores/screen-windows'
@@ -719,6 +720,7 @@ function windowBridge(standalone = false) {
     update([{ ...target, taken: true, watchOnly, choiceAt }])
   const screenWindows = {
     showMain: vi.fn(),
+    open: vi.fn(),
     list: async () => [],
     onChanged: (listener: typeof update) => {
       update = listener
@@ -1044,6 +1046,14 @@ it.each([
   'main',
   'standalone',
   'standalone close',
+  'switch focus',
+  'resize',
+  'wheel',
+  'mirror',
+  'permission_lost',
+  'open from card',
+  'close with settings',
+  'cancel restore',
   'fullscreen',
   'read only',
   'close',
@@ -1067,9 +1077,7 @@ it.each([
   Object.defineProperty(child, 'moveTo', { value: move })
   const open = vi.spyOn(window, 'open').mockReturnValue(child)
   vi.spyOn(child, 'close').mockImplementation(() => {})
-  vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-    drawImage: vi.fn(),
-  } as never)
+  const childDraw = vi.fn()
   const original = Object.getOwnPropertyDescriptor(document, 'fullscreenElement')
   const originalExit = Object.getOwnPropertyDescriptor(document, 'exitFullscreen')
   const full = (value: Element | null) => {
@@ -1086,6 +1094,12 @@ it.each([
       {stand ? <ScreenRoot target={target} /> : <SmallWindowPage />}
     </TooltipProvider>,
   )
+  // happy-dom may share the canvas prototype between windows. Track the actual paint target.
+  vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return { drawImage: this.ownerDocument === child.document ? childDraw : t.drawImage } as never
+  })
   try {
     if (!stand)
       act(() =>
@@ -1153,6 +1167,59 @@ it.each([
     fireEvent.wheel(picture, { deltaY: 5 })
     expect(move).toHaveBeenCalledOnce()
     expect(t.send).not.toHaveBeenCalled()
+    if (kind === 'mirror') {
+      t.view.rerender(pane)
+      childDraw.mockClear()
+      t.drawImage.mockClear()
+      await t.live()
+      expect(t.drawImage).toHaveBeenCalledOnce()
+      expect(childDraw).toHaveBeenCalledOnce()
+      expect(t.canvas().className).not.toContain('interactive')
+      t.setControl('agent')
+      expect(t.modes()).toEqual([])
+      expect(t.opens).toHaveLength(1)
+      t.view.rerender(<></>)
+      t.drawImage.mockClear()
+      await t.live()
+      expect(t.drawImage).not.toHaveBeenCalled()
+      expect(childDraw).toHaveBeenCalledTimes(2)
+      return
+    }
+    if (kind === 'open from card') {
+      const focus = vi.spyOn(child, 'focus')
+      act(() => openScreenInOwnWindow('host', 'Remote'))
+      expect(focus).toHaveBeenCalledOnce()
+      expect(window.kettu.screenWindows!.open).not.toHaveBeenCalled()
+      return
+    }
+    if (kind === 'cancel restore') {
+      act(() => useViewStore.setState({ main: { kind: 'remote-desktop-hub' } }))
+      t.view.rerender(<ReturnPage dirty />)
+      fireEvent.click(mini.getByRole('button', { name: 'Back to large window' }))
+      expect(getUnsavedGuardSnapshot().pending).toBeTruthy()
+      fireEvent.click(mini.getByRole('button', { name: 'Close remote desktop' }))
+      await act(async () => {
+        fireEvent.click(t.view.getByRole('button', { name: 'Don’t save' }))
+      })
+      expect(useViewStore.getState().main.kind).toBe('remote-desktop-hub')
+      return
+    }
+    if (kind === 'close with settings') {
+      act(() => useViewStore.setState((s) => ({ settings: { ...s.settings, open: true } })))
+      fireEvent.click(mini.getByRole('button', { name: 'Close remote desktop' }))
+      expect(useViewStore.getState().settings.open).toBe(true)
+      expect(useViewStore.getState().main.kind).toBe('remote-desktop-hub')
+      return
+    }
+    if (kind === 'resize') {
+      Object.defineProperties(child, { innerWidth: { value: 500 }, innerHeight: { value: 200 } })
+      act(() => {
+        child.dispatchEvent(new Event('resize'))
+      })
+      expect(picture.parentElement!.style.width).toBe('400px')
+      expect(picture.parentElement!.style.height).toBe('200px')
+      return
+    }
     if (kind.endsWith('close')) {
       fireEvent.click(mini.getByRole('button', { name: 'Close remote desktop' }))
       expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('closed')
@@ -1163,7 +1230,7 @@ it.each([
     if (kind === 'lost')
       act(() => t.emit({ type: 'error', error: { code: 'unavailable', message: 'Offline' } }))
     if (kind === 'reconnecting') act(() => t.emit({ type: 'phase', phase: 'connecting' }))
-    if (kind === 'screen_locked' || kind === 'screen_saver_protected')
+    if (kind === 'screen_locked' || kind === 'screen_saver_protected' || kind === 'permission_lost')
       act(() =>
         t.emit({ type: 'control', message: { type: 'notice', code: kind, message: 'Test' } }),
       )
@@ -1175,15 +1242,40 @@ it.each([
         'reconnecting',
         'screen_locked',
         'screen_saver_protected',
+        'permission_lost',
       ].includes(kind)
     ) {
       expect(mini.queryByRole('button', { name: 'Control here' })).toBeNull()
+      if (kind === 'screen_locked') expect(picture.parentElement!.hidden).toBe(true)
       expect(mini.getByRole('status').textContent).toBeTruthy()
       expect(mini.getByRole('status').textContent).not.toBe('Test')
     } else {
       fireEvent.click(mini.getByRole('button', { name: 'Control here' }))
+      if (kind === 'wheel') {
+        fireEvent.keyDown(picture, { code: 'ControlLeft', key: 'Control', ctrlKey: true })
+        fireEvent.wheel(picture, { ctrlKey: true, deltaY: 40 })
+        fireEvent.keyUp(picture, { code: 'ControlLeft', key: 'Control' })
+        expect(t.send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'input',
+            event: expect.objectContaining({ kind: 'wheel' }),
+          }),
+        )
+        return
+      }
       press()
       expect(t.send.mock.calls.some(([m]) => m.type === 'input')).toBe(true)
+      if (kind === 'switch focus') {
+        t.send.mockClear()
+        act(() => mini.getByRole('button', { name: 'Read-only' }).focus())
+        expect(t.send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'input',
+            event: expect.objectContaining({ code: 'ArrowLeft', action: 'up' }),
+          }),
+        )
+        return
+      }
       act(() => {
         child.dispatchEvent(new Event('blur'))
       })

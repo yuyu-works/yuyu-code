@@ -3,6 +3,22 @@
 import { create } from 'zustand'
 import type { ScreenWindowState } from '@shared/screen-window'
 import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
+import {
+  remoteDesktopSessionKey,
+  type RemoteDesktopCanvasSink,
+} from './remote-desktop-session-model'
+
+interface SmallScreen {
+  restore(): void
+  focus(): void
+  mirror?: RemoteDesktopCanvasSink['drawFrame']
+}
+
+export const smallScreens = create<Record<string, SmallScreen>>(() => ({}))
+
+export function useSmallScreen(hostId: string | null) {
+  return smallScreens((s) => s[remoteDesktopSessionKey(hostId)])
+}
 
 export interface ScreenReturn extends RemoteDesktopAttachOptions {
   stop(): void

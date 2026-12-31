@@ -3,9 +3,16 @@
   inset: 0;
   overflow: hidden;
   isolation: isolate;
+  align-items: center;
+  justify-content: center;
   background: var(--night);
   border-radius: var(--radius-xl);
   user-select: none;
+}
+.k-rd-small-picture {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
 }
 .k-rd-small canvas {
   width: 100%;
@@ -37,7 +44,7 @@
   bottom: 10px;
   justify-content: center;
 }
-.k-rd-small:is(:hover, :has(:focus-visible), [data-status]) :is(header, footer) {
+.k-rd-small:is(:hover, :has(button:focus-visible)) :is(header, footer) {
   opacity: 1;
   transition-delay: 0ms;
 }

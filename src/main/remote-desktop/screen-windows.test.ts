@@ -232,6 +232,7 @@ it('keeps a small window on screen and restores the original standalone window',
   const child = Object.assign(new EventEmitter(), {
     webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
     isDestroyed: () => false,
+    destroy: vi.fn(),
     setAlwaysOnTop: vi.fn(),
     setVisibleOnAllWorkspaces: vi.fn(),
     setAspectRatio: vi.fn(),
@@ -255,6 +256,10 @@ it('keeps a small window on screen and restores the original standalone window',
     true,
     expect.objectContaining({ visibleOnFullScreen: true }),
   )
+  contents.emit('did-start-loading')
+  contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+  contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+  expect(child.destroy).not.toHaveBeenCalled()
   expect(owner.hide).toHaveBeenCalledOnce()
   expect(windows.list()[0]?.small).toBe(true)
   rect = { x: 1240, y: 100, width: 560, height: 280 }
@@ -278,5 +283,7 @@ it('keeps a small window on screen and restores the original standalone window',
   fake.screen.emit('display-metrics-changed')
   expect(rect.x + rect.width).toBeLessThanOrEqual(800)
   expect(rect.y + rect.height).toBeLessThanOrEqual(450)
+  contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  expect(child.destroy).toHaveBeenCalledOnce()
   child.emit('closed')
 })
