@@ -2,7 +2,7 @@
 // `<memoryRoot>/{global,projects/<dir>,bots/<botId>}` with a generated `MEMORY.md` index per layer.
 
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { SYNC_TOMBSTONE_TTL_MS } from '@shared/config-sync'
@@ -248,7 +248,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     this.deps.log('warn', `Memory passes over ${file}: ${reason}`)
   }
 
-  private async readEntryWithRaw(
+  async readEntryWithRaw(
     layer: BuiltinLayer,
     id: string,
   ): Promise<{ entry: MemoryEntry; raw: string } | null> {
@@ -468,6 +468,62 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     return { entries, existing, before }
   }
 
+  /** Runs under the layer turn. Never depend on a second write of the original on a full disk. */
+  async writeIndexed(
+    layer: BuiltinLayer,
+    entries: MemoryEntry[],
+    entry: MemoryEntry,
+    before: string | null,
+    text = formatEntry(entry),
+  ): Promise<void> {
+    const file = path.join(layer.dir, `${entry.id}.md`)
+    const next = [...entries.filter((other) => other.id !== entry.id), entry]
+    await this.prepare(layer)
+    if (before === null) {
+      await this.writeNewEntry(file, text)
+      return this.indexCreated(layer, next, entry, text)
+    }
+
+    // The index is derived. Publish it first so a failed index write leaves the user's
+    // file (including its timestamp and any independent edits) entirely untouched.
+    await this.writeIndex(layer, next)
+    try {
+      await writeFileAtomic(file, text, undefined, async (publish) => {
+        if ((await readText(file)) !== before) {
+          throw new MemoryError('conflict', 'The entry changed while it was being saved.')
+        }
+        await publish()
+      })
+    } catch (error) {
+      try {
+        await this.writeIndex(layer, await this.readLayer(layer))
+      } catch (rollback) {
+        this.deps.log('warn', `Could not restore the memory index: ${(rollback as Error).message}`)
+      }
+      throw error
+    }
+  }
+
+  private async indexCreated(
+    layer: BuiltinLayer,
+    entries: MemoryEntry[],
+    entry: MemoryEntry,
+    text: string,
+  ): Promise<void> {
+    try {
+      await this.writeIndex(layer, entries)
+    } catch (error) {
+      const file = path.join(layer.dir, `${entry.id}.md`)
+      try {
+        // Never remove another writer's edit when rolling back our own creation.
+        if ((await readText(file)) === text) await this.unlinkEntry(file)
+      } catch (left) {
+        this.deps.log('warn', `Could not remove ${file}: ${(left as Error).message}`)
+      }
+      throw error
+    }
+  }
+
   /** Saves a new or existing entry and returns the raw before/after Markdown text for v1 undo. */
   saveWithRaw(
     layer: BuiltinLayer,
@@ -487,26 +543,8 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
           updatedAt: now,
           source: { agentId: source.agentId, sessionId: source.sessionId },
         }
-        const file = path.join(layer.dir, `${entry.id}.md`)
         const text = formatEntry(entry)
-        await this.prepare(layer)
-        await writeFileAtomic(file, text)
-        try {
-          await this.writeIndex(layer, [...entries.filter((other) => other.id !== entry.id), entry])
-        } catch (error) {
-          try {
-            await writeFileAtomic(file, before)
-            // Hand-edited entries use the file time for either missing date.
-            const { created, updated } = parseEntry(entry.id, before)
-            if (created === null || updated === null) {
-              const modified = created === null ? existing.createdAt : existing.updatedAt
-              await utimes(file, new Date(), modified / 1000)
-            }
-          } catch (rollback) {
-            this.deps.log('warn', `Could not restore ${file}: ${(rollback as Error).message}`)
-          }
-          throw error
-        }
+        await this.writeIndexed(layer, entries, entry, before, text)
         return { entry, existing: true, before, after: text }
       }
       const taken = await this.occupiedIds(layer)
@@ -515,16 +553,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       const dated = at !== undefined && Math.abs(at) <= 8.64e15
       const dates = dated ? { createdAt: at, updatedAt: at } : undefined
       const { entry, text } = await this.createEntryFile(layer, draft, source, taken, dates)
-      try {
-        await this.writeIndex(layer, [...entries, entry])
-      } catch (error) {
-        // The save is reported as failed, so the entry must not stay listed.
-        const file = path.join(layer.dir, `${entry.id}.md`)
-        await this.unlinkEntry(file).catch((left: unknown) => {
-          this.deps.log('warn', `Could not remove ${file}: ${(left as Error).message}`)
-        })
-        throw error
-      }
+      await this.indexCreated(layer, [...entries, entry], entry, text)
       return { entry, existing: false, before: null, after: text }
     })
   }
@@ -599,12 +628,12 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       }
       const taken = await this.occupiedIds(layer)
       for (const other of entries) taken.add(other.id)
-      const { entry } = await this.createEntryFile(layer, draft, source, taken, {
+      const { entry, text } = await this.createEntryFile(layer, draft, source, taken, {
         preferredId,
         createdAt: timestamps?.createdAt,
         updatedAt: timestamps?.updatedAt,
       })
-      await this.writeIndex(layer, [...entries, entry])
+      await this.indexCreated(layer, [...entries, entry], entry, text)
       return entry
     })
   }

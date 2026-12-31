@@ -248,6 +248,51 @@ describe('MemoryService store', () => {
     expect(changed).not.toHaveBeenCalled()
   })
 
+  it('does not publish a sync write or copy when the index fails', async () => {
+    const memory = service()
+    const file = path.join(root, 'global', 'note.md')
+    await mkdir(path.join(root, 'global', 'MEMORY.md'), { recursive: true })
+    await writeFile(file, 'Original.')
+    const value = { ...draft('Release'), source: USER, updatedAt: now }
+    await expect(memory.syncUpsert(GLOBAL, { ...value, id: 'note' })).rejects.toThrow()
+    await expect(memory.syncUpsert(GLOBAL, { ...value, id: 'other' })).rejects.toThrow()
+    await expect(memory.syncAddCopy(GLOBAL, value)).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe('Original.')
+    expect((await memory.list(GLOBAL)).map((entry) => entry.id)).toEqual(['note'])
+  })
+
+  it.each([null, 'note'])('preserves a concurrent edit on index failure (%s)', async (id) => {
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: vi.fn(),
+      projects: () => projects,
+      now: () => now,
+    })
+    const layer = driver.globalLayer()
+    const file = path.join(layer.dir, 'note.md')
+    if (id) await driver.saveWithRaw(layer, null, draft('Note'), USER)
+    vi.spyOn(driver, 'writeIndex').mockImplementationOnce(async () => {
+      await writeFile(file, 'Independent edit.')
+      throw new Error('disk full')
+    })
+    await expect(driver.saveWithRaw(layer, id, draft('Note'), USER)).rejects.toThrow('disk full')
+    expect(await readFile(file, 'utf8')).toBe('Independent edit.')
+  })
+
+  it('keeps an undo retryable if the index cannot be updated', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Note', 'First.'), USER)
+    const { undo } = await memory.save(GLOBAL, 'note', draft('Note', 'Second.'), USER)
+    const index = path.join(root, 'global', 'MEMORY.md')
+    await rm(index)
+    await mkdir(index)
+    await expect(memory.undo(undo)).rejects.toThrow()
+    expect((await memory.get(GLOBAL, 'note'))?.body).toBe('Second.')
+    await rm(index, { recursive: true })
+    expect(await memory.undo(undo)).toBe('undone')
+    expect((await memory.get(GLOBAL, 'note'))?.body).toBe('First.')
+  })
+
   it('gives unique ids per layer, and random ones for titles without ASCII', async () => {
     const memory = service()
     const a = await memory.save(scopeOf(), null, draft('Build: fast'), BY)

@@ -2345,7 +2345,7 @@ describe('a Bot memory too long for one entry', () => {
     expect(split.bodies).toEqual(['y'.repeat(8_000), 'y'])
   })
 
-  it('makes no part of only a heading, or of only white space', async () => {
+  it('keeps headings but makes no part of only white space', async () => {
     const long = await importMemories({
       'MEMORY.md': `# Memory\n${note}\n- ${'z'.repeat(9_000)}`,
     })
@@ -2356,7 +2356,7 @@ describe('a Bot memory too long for one entry', () => {
     expect(gap.entries.map((entry) => entry.title)).toEqual(['MEMORY (1)', 'MEMORY (2)'])
     const bare = await importMemories({ 'MEMORY.md': `# A\n${'\n'.repeat(8_000)}# B` })
     expect(bare.receipt.warnings).toEqual([])
-    expect(bare.bodies).toEqual(['# A\u2026'])
+    expect(bare.bodies).toEqual(['# A', '# B'])
   })
 
   it('takes no line break into a part, also a Windows one', async () => {
@@ -2367,10 +2367,16 @@ describe('a Bot memory too long for one entry', () => {
     }
   })
 
-  it('drops a heading with nothing under it at a split', async () => {
+  it('keeps a final heading even when it occupies a part of its own', async () => {
     const fact = `- ${'z'.repeat(7_998)}`
     const { bodies } = await importMemories({ 'MEMORY.md': `${fact}\n## Empty section` })
-    expect(bodies).toEqual([fact])
+    expect(bodies).toEqual([fact, '## Empty section'])
+  })
+
+  it('preserves the space between words at a hard split', async () => {
+    const line = 'a'.repeat(7_999) + ' next word'
+    const { bodies } = await importMemories({ 'MEMORY.md': line })
+    expect(bodies.join('')).toBe(line)
   })
 
   it('keeps what only looks like a heading after a split within a line', async () => {
@@ -2392,12 +2398,31 @@ describe('a Bot memory too long for one entry', () => {
     expect(bare.entries.map((entry) => entry.description)).toEqual(['A fact.'])
   })
 
-  it("leaves a long file with an entry header as one entry", async () => {
+  it('keeps the whole body and metadata of a hand-extended entry', async () => {
     const header = '---\ntitle: Kept\ndescription: As it was\nagent: null\nsession: null\n---\n'
-    const { entries } = await importMemories({ 'memory/kept.md': header + facts(100) })
+    const { entries, bodies } = await importMemories({ 'memory/kept.md': header + facts(100) })
     expect(entries.map(({ title, description }) => [title, description])).toEqual([
-      ['Kept', 'As it was'],
+      ['Kept (1)', 'As it was'],
+      ['Kept (2)', 'As it was'],
     ])
+    expect(bodies.join('\n')).toBe(facts(100))
+  })
+
+  it('applies a repeated confirmation of the same Bot preview only once', async () => {
+    const folder = await botFolder(await realpath(await makeTempDir()), 'repeat', {})
+    await writeFile(path.join(folder, 'MEMORY.md'), 'a'.repeat(8_001))
+    const saveBotMemory = vi.fn(async () => ({}))
+    const { service, bots } = testService(folder, { saveBotMemory })
+    const preview = await service.inspectOffline({ scanId: 'repeat', targetPath: folder })
+    const apply = () => service.apply({ ...preview, options: BOTS_ONLY })
+    const both = await Promise.allSettled([apply(), apply()])
+    expect(both.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+    await expect(apply()).rejects.toMatchObject({ code: 'not_found' })
+    const restarted = testService(folder, { saveBotMemory })
+    const replay = restarted.service.apply({ ...preview, options: BOTS_ONLY })
+    await expect(replay).rejects.toMatchObject({ code: 'not_found' })
+    expect(bots).toHaveLength(1)
+    expect(saveBotMemory).toHaveBeenCalledTimes(2)
   })
 
   it('takes no part of a file whose secret lies across a split', async () => {

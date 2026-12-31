@@ -59,7 +59,7 @@ import { pathKey } from '../paths'
 import { buildPortableProjectIdentities, resolvePortableProjectKey } from '../portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
 import type { InstalledMemoryBackend } from '../plugins/service'
-import { corruptName, writeFileAtomic, writeFileAtomicExclusive, type LogFn } from '../storage'
+import { corruptName, writeFileAtomic, type LogFn } from '../storage'
 import {
   BuiltinMarkdownDriver,
   contentKey,
@@ -83,13 +83,7 @@ import type {
   MemoryListOptions,
   MemoryListPage,
 } from './driver'
-import {
-  formatEntry,
-  isValidBuiltinMemoryId,
-  normalizeBody,
-  oneLine,
-  parseEntry,
-} from './entry-file'
+import { isValidBuiltinMemoryId, normalizeBody, oneLine, parseEntry } from './entry-file'
 import { MemoryError } from './errors'
 import { inLayerTurn } from './layer-turns'
 import {
@@ -1329,7 +1323,7 @@ export class MemoryService {
     await this.exclusive(async () => {
       await inLayerTurn(layer, async () => {
         const entries = await this.builtin.readLayer(layer)
-        const existing = await this.builtin.readEntry(layer, input.id)
+        const existing = await this.builtin.readEntryWithRaw(layer, input.id)
         if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
           throw new MemoryError(
             'full',
@@ -1339,24 +1333,14 @@ export class MemoryService {
         const entry: MemoryEntry = {
           id: input.id,
           ...clean,
-          createdAt: existing?.createdAt ?? input.updatedAt,
+          createdAt: existing?.entry.createdAt ?? input.updatedAt,
           updatedAt: input.updatedAt,
           source: {
             agentId: input.source?.agentId ?? null,
             sessionId: input.source?.sessionId ?? null,
           },
         }
-        const file = path.join(layer.dir, `${entry.id}.md`)
-        await this.builtin.prepare(layer)
-        if (existing) {
-          await writeFileAtomic(file, formatEntry(entry))
-        } else {
-          await writeFileAtomicExclusive(file, formatEntry(entry))
-        }
-        await this.builtin.writeIndex(layer, [
-          ...entries.filter((other) => other.id !== entry.id),
-          entry,
-        ])
+        await this.builtin.writeIndexed(layer, entries, entry, existing?.raw ?? null)
       })
       this.changed(scope)
     })
@@ -1711,10 +1695,8 @@ export class MemoryService {
         )
       }
       // Parsing omits frontmatter comments and extra fields, so scan the raw file too.
-      const restoredTitle = this.clean(
-        parseEntry(record.memoryId, record.before).entry,
-        record.before,
-      ).title
+      const parsed = parseEntry(record.memoryId, record.before)
+      const restoredTitle = this.clean(parsed.entry, record.before).title
       const currentTitle =
         current === null ? null : parseEntry(record.memoryId, current).entry.title
       const twin = findTitleConflict(entries, record.memoryId, currentTitle, restoredTitle)
@@ -1724,18 +1706,18 @@ export class MemoryService {
           params: { id: twin.id },
         })
       }
-      await this.builtin.prepare(layer)
-      if (current === null) {
-        try {
-          await writeFileAtomicExclusive(file, record.before)
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
-          throw error
-        }
-      } else {
-        await writeFileAtomic(file, record.before)
+      const now = this.now()
+      const restored = {
+        ...parsed.entry,
+        createdAt: parsed.created ?? now,
+        updatedAt: parsed.updated ?? now,
       }
-      await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
+      try {
+        await this.builtin.writeIndexed(layer, entries, restored, current, record.before)
+      } catch (error) {
+        if (current === null && (error as NodeJS.ErrnoException).code === 'EEXIST') return false
+        throw error
+      }
     }
     return true
   }

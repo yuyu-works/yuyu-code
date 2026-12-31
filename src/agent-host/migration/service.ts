@@ -229,14 +229,35 @@ function buildRoleWithSkills(bot: MigratedBot): string {
   return base ? `${base}\n\n${section}\n` : `${section}\n`
 }
 
-// A part ends at a line break in its second half, or else at the limit, so that none is only
-// a few lines, such as a heading before one very long fact. Line breaks there are not counted.
-const MEMORY_PART = new RegExp(
-  `[^]{${MEMORY_BODY_CHARS / 2},${MEMORY_BODY_CHARS}}(?:\\n+|$)|[^]{1,${MEMORY_BODY_CHARS}}`,
-  'gu',
-)
-/** A part that is one heading and nothing under it. */
-const LONE_HEADING = /^#{1,6}[ \t][^\n]{0,200}$/
+// Prefer a line break in the second half of a part. At a hard split leave spaces with
+// the following word, since saving a Markdown entry trims the end of its body.
+function memoryParts(body: string): string[] {
+  const chars = Array.from(body)
+  const parts: string[] = []
+  let start = 0
+  while (start < chars.length) {
+    const limit = Math.min(start + MEMORY_BODY_CHARS, chars.length)
+    let end = limit
+    if (limit < chars.length) {
+      for (let i = limit; i >= start + MEMORY_BODY_CHARS / 2; i--) {
+        if (chars[i] === '\n') {
+          end = i
+          break
+        }
+      }
+      if (end === limit && chars[end] !== '\n') {
+        while (end > start && /\s/u.test(chars[end - 1]!)) end--
+        if (end === start) end = limit
+      }
+    }
+    const part = chars.slice(start, end).join('')
+    if (part.trim()) parts.push(part)
+    start = end
+    while (chars[start] === '\n') start++
+  }
+  return parts
+}
+
 /** Headings and the instruction line of an Orca `MEMORY.md` say nothing about what a file holds. */
 const NOT_A_DESCRIPTION = /^(#|One line per fact, newest first\.)/
 
@@ -255,7 +276,7 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
     return {
       title: cut(title, MEMORY_TITLE_CHARS),
       description: cut(description, MEMORY_DESCRIPTION_CHARS),
-      body: cut(body, MEMORY_BODY_CHARS),
+      body,
     }
   }
   const headingMatch = /^#\s+(.+)$/m.exec(content)
@@ -264,8 +285,7 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   return {
     title,
     description: cut(oneLine(firstLine), MEMORY_DESCRIPTION_CHARS),
-    // Cut for a file that is too long and has no part to keep, only headings and white space.
-    body: cut(content.trim(), MEMORY_BODY_CHARS),
+    body: normalizeBody(content),
   }
 }
 
@@ -295,23 +315,17 @@ function memoryDraftsFromFile(
   const whole = memoryDraftFromFile(file.filename, file.content)
   // Cut once here, so that numbering works on a short text however long the heading is.
   const name = cut(whole.title, MEMORY_TITLE_CHARS)
-  // A file with an entry header is an entry already.
-  const source = hasEntryHeader(file.content) ? '' : normalizeBody(file.content)
-  const parts = Array.from(source.matchAll(MEMORY_PART))
-    .filter(({ 0: part, index }) => {
-      const text = part.trim()
-      // A split within a line can leave a part that only looks like a heading.
-      const startsLine = index === 0 || source[index - 1] === '\n'
-      return text !== '' && !(startsLine && LONE_HEADING.test(text))
-    })
-    .map(([part]) => part)
-  if (parts.length === 0) return [{ ...whole, title: freeTitle(name, false) }]
-  const numbered = parts.length > 1
+  const parts = memoryParts(whole.body)
+  if (parts.length <= 1) {
+    return [{ ...whole, title: freeTitle(name, false), body: parts[0] ?? whole.body }]
+  }
+  const keepDescription = hasEntryHeader(file.content)
   return parts.map((body, index) => {
-    const description = index
-      ? cut(oneLine(firstFact(body) ?? name), MEMORY_DESCRIPTION_CHARS)
-      : whole.description
-    return { title: freeTitle(name, numbered), description, body }
+    const description =
+      index === 0 || keepDescription
+        ? whole.description
+        : cut(oneLine(firstFact(body) ?? name), MEMORY_DESCRIPTION_CHARS)
+    return { title: freeTitle(name, true), description, body }
   })
 }
 
@@ -471,7 +485,9 @@ export class MigrationService {
       const plan = withoutUnreadWorkspaces(inspected.plan, source)
       const summary = await this.buildSummary(plan)
       const offlineHandle =
-        source && plan.bots.some(needsOfflinePackage) ? this.rememberOfflineSource(source) : null
+        source && plan.bots.some((bot) => needsOfflinePackage(bot) || bot.memories.length > 0)
+          ? this.rememberOfflineSource(source)
+          : null
       this.deps.onProgress?.({
         scanId: params.scanId,
         source: 'offline',
@@ -748,7 +764,11 @@ export class MigrationService {
       ? new Set(options.botOverrides.map((entry) => entry.botId))
       : null
     const waiting = options.importBots
-      ? plan.bots.filter((bot) => needsOfflinePackage(bot) && (chosenIds?.has(bot.id) ?? true))
+      ? plan.bots.filter(
+          (bot) =>
+            (needsOfflinePackage(bot) || (params.offlineHandle && bot.memories.length > 0)) &&
+            (chosenIds?.has(bot.id) ?? true),
+        )
       : []
     if (waiting.length === 0) return this.applyPlan(plan, options, null)
     const source = this.takeOfflineSource(params.offlineHandle)
@@ -1078,8 +1098,9 @@ export class MigrationService {
             })
             botsCreated += 1
             createdBotIds.push(created.id)
+            // Even a memory-only package must not be applied twice from the same preview.
+            offlinePackage?.onRestored()
             if (workspace) {
-              offlinePackage?.onRestored()
               const seen = new Set(
                 skippedItems.map((item) =>
                   item.path && item.label.includes('/space/')
