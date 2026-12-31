@@ -59,7 +59,6 @@ export interface TeamCreatePageProps {
 }
 
 export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProps) {
-  const { t } = useTeamWorkspaceText()
   const { t: ty, i18n } = useTeamText()
   const { t: ts } = useTranslation('settings')
   const instancesSnap = useInstancesStore((s) => s.snapshot)
@@ -123,6 +122,8 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     () => signedInServers.find((s) => s.id === selectedServerId) ?? signedInServers[0] ?? null,
     [selectedServerId, signedInServers],
   )
+  const hosted = !TEAM_INSTANCES || currentServer?.id === OFFICIAL_INSTANCE_ID
+  const { t } = useTeamWorkspaceText(hosted)
   const { companyOrigin, companyKeyFp } = currentServer ?? {}
   const effectiveRecoveryMode: TeamRecoveryMode = companyKeyFp ? recoveryMode : 'members-only'
   const itFpDigits = companyFingerprintDigits(itFp)
@@ -248,6 +249,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         <TeamMarks
           items={[
             { kind: 'info', text: t('teamWorkspace.create.asideServerSees1') },
+            { kind: 'info', text: t('teamWorkspace.create.asideServerSees3') },
             { kind: 'info', text: t('teamWorkspace.create.asideServerSees2') },
           ]}
         />
@@ -519,41 +521,45 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
           )}
         </TeamLine>
 
-        <TeamLine title={t('teamWorkspace.create.recoveryLabel')} />
-        <div className="yy-team-radio-group" role="radiogroup">
-          <label
-            className="yy-team-radio-option"
-            data-checked={effectiveRecoveryMode === 'members-only'}
-          >
-            <input
-              type="radio"
-              name="team-recovery-mode"
-              checked={effectiveRecoveryMode === 'members-only'}
-              onChange={() => setRecoveryMode('members-only')}
-            />
-            <span className="yy-team-radio-option__text">
-              <b>{t('teamWorkspace.create.recoveryMembersTitle')}</b>
-              <small>{t('teamWorkspace.create.recoveryMembersNote')}</small>
-            </span>
-          </label>
-          {companyKeyFp && (
-            <label
-              className="yy-team-radio-option"
-              data-checked={effectiveRecoveryMode === 'company'}
-            >
-              <input
-                type="radio"
-                name="team-recovery-mode"
-                checked={effectiveRecoveryMode === 'company'}
-                onChange={() => setRecoveryMode('company')}
-              />
-              <span className="yy-team-radio-option__text">
-                <b>{t('teamWorkspace.create.recoveryCompanyTitle')}</b>
-                <small>{t('teamWorkspace.create.recoveryCompanyNote')}</small>
-              </span>
-            </label>
-          )}
-        </div>
+        {!hosted && (
+          <>
+            <TeamLine title={t('teamWorkspace.create.recoveryLabel')} />
+            <div className="yy-team-radio-group" role="radiogroup">
+              <label
+                className="yy-team-radio-option"
+                data-checked={effectiveRecoveryMode === 'members-only'}
+              >
+                <input
+                  type="radio"
+                  name="team-recovery-mode"
+                  checked={effectiveRecoveryMode === 'members-only'}
+                  onChange={() => setRecoveryMode('members-only')}
+                />
+                <span className="yy-team-radio-option__text">
+                  <b>{t('teamWorkspace.create.recoveryMembersTitle')}</b>
+                  <small>{t('teamWorkspace.create.recoveryMembersNote')}</small>
+                </span>
+              </label>
+              {companyKeyFp && (
+                <label
+                  className="yy-team-radio-option"
+                  data-checked={effectiveRecoveryMode === 'company'}
+                >
+                  <input
+                    type="radio"
+                    name="team-recovery-mode"
+                    checked={effectiveRecoveryMode === 'company'}
+                    onChange={() => setRecoveryMode('company')}
+                  />
+                  <span className="yy-team-radio-option__text">
+                    <b>{t('teamWorkspace.create.recoveryCompanyTitle')}</b>
+                    <small>{t('teamWorkspace.create.recoveryCompanyNote')}</small>
+                  </span>
+                </label>
+              )}
+            </div>
+          </>
+        )}
         {effectiveRecoveryMode === 'company' && (
           <div className="k-row">
             <ItFingerprintField

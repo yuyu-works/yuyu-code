@@ -196,8 +196,6 @@ export default function InvitePage(props: InvitePageProps) {
 }
 
 function InviteFlow({ initialLink }: InvitePageProps) {
-  const { t, i18n } = useTeamText()
-  const { t: tw } = useTeamWorkspaceText()
   const { t: ts } = useTranslation('settings')
   const [link, setLink] = useState(initialLink ?? '')
   const [explicitServerId, setExplicitServerId] = useState<string>('')
@@ -214,6 +212,14 @@ function InviteFlow({ initialLink }: InvitePageProps) {
   const awaitingSignInIdRef = useRef<string | null>(null)
   // A code names no server, so it goes to the one the page shows and to no other.
   const codeServerId = explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID
+
+  const hosted =
+    !TEAM_INSTANCES ||
+    (preview?.instanceId ??
+      ('instanceId' in flow ? flow.instanceId : undefined) ??
+      codeServerId) === OFFICIAL_INSTANCE_ID
+  const { t, i18n } = useTeamText(hosted)
+  const { t: tw } = useTeamWorkspaceText(hosted)
 
   const leave = useCallback(() => {
     if (useViewStore.getState().history.back.length > 0) {
@@ -1142,7 +1148,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
                 </span>
               </TeamLine>
             )}
-            {flow.preview.recovery !== null && (
+            {!hosted && flow.preview.recovery !== null && (
               <TeamLine
                 title={t('teamInstances.invite.recoveryLabel')}
                 note={

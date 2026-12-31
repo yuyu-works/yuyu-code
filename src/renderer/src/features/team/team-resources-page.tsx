@@ -55,9 +55,9 @@ function utf8Bytes(text: string): number {
 }
 
 export default function TeamResourcesPage({ teamId, initialProjectId }: TeamResourcesPageProps) {
-  const { t } = useTeamWorkspaceText()
   const loaded = useTeamsStore((s) => s.loaded)
   const detail = useTeamDetail(teamId)
+  const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
   const now = useNow()
 
