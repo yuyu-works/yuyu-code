@@ -9,6 +9,7 @@ export interface DesktopAudioEvents {
 }
 
 export interface DesktopAudioPlayer {
+  suspend?(held: boolean): void;
   start(): void;
   packet(packet: RemoteDesktopAudioPacket, receivedMs: number, done: () => void): void;
   pause(): Promise<void>;
@@ -17,6 +18,9 @@ export interface DesktopAudioPlayer {
 
 export interface DesktopAudioOutput {
   supported(): boolean;
+  watchScreen?(sync: () => void): () => void;
+  screenBlocked?(): boolean;
+  visibilityChanged?(): void;
   load(hostId: string): boolean;
   save(hostId: string, enabled: boolean): void;
   notice(code: DesktopAudioError): void;
@@ -38,6 +42,7 @@ export class DesktopListening {
   private voice = false;
   private silencing?: Promise<void>;
   private interrupted = false;
+  private unwatchScreen?: () => void;
   private receiving = false;
   private generation = 0;
 
@@ -76,7 +81,14 @@ export class DesktopListening {
 
   private sync(): void {
     if (!this.wanted || this.retry !== undefined || !this.session.canListen) return;
-    if (this.voice || this.interrupted) {
+    if (!this.unwatchScreen && this.output.watchScreen) {
+      try { this.unwatchScreen = this.output.watchScreen(() => this.sync()); }
+      catch { this.ended('audio_failed'); return; }
+    }
+    // A silent local probe can be running even when the audio lane is closed.
+    const held = this.voice || !!this.output.screenBlocked?.();
+    this.player?.suspend?.(held);
+    if (held || this.interrupted) {
       if (this.receiving) {
         this.receiving = false;
         this.session.listen();
@@ -118,7 +130,9 @@ export class DesktopListening {
   }
 
   private playbackFailed(): void {
-    if (this.receiving) this.ended('audio_failed');
+    if ((this.receiving || this.interrupted) && !this.voice && !this.output.screenBlocked?.()) {
+      this.ended('audio_failed');
+    }
   }
 
   private ended(code?: DesktopAudioError): void {
@@ -132,7 +146,7 @@ export class DesktopListening {
       }, 1000);
       return;
     }
-    this.wanted = false;
+    this.stopWatching();
     this.publish();
     // A clean end changes this viewer only. The next viewer restores the user's choice.
     if (!code) return;
@@ -149,8 +163,14 @@ export class DesktopListening {
     this.player = undefined;
   }
 
-  close(): void {
+  private stopWatching(): void {
     this.wanted = false;
+    this.unwatchScreen?.();
+    this.unwatchScreen = undefined;
+  }
+
+  close(): void {
+    this.stopWatching();
     clearTimeout(this.retry);
     this.retry = undefined;
     this.release();

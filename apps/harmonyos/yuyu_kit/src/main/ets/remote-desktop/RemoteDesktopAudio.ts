@@ -65,7 +65,7 @@ const FADE_PAIRS = 48 * 3;
 function quietPacket(pcm: Int16Array | undefined): boolean {
   if (!pcm) return true;
   for (let i = 0; i < pcm.length; i++) {
-    if (Math.abs(pcm[i]) > 256) return false;
+    if (Math.abs(pcm[i]) >= 164) return false;
   }
   return true;
 }
