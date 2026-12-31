@@ -156,7 +156,11 @@ class RemoteDesktopMediaVectorsTest {
             }
             now = step.at()
             step.bool("open")?.let(writer::open)
-            (step["message"] as? JsonObject)?.let { assertEquals(step["reliable"], writer.take(it, now)) }
+            (step["message"] as? JsonObject)?.let {
+                val next = writer.prepare(it)
+                assertEquals(step["reliable"], next)
+                writer.written(next, now)
+            }
         }
         assertEquals(inputs.rows("send").map { it.at() to it.str("bytes")!! }, sent)
         val gate = MediaCursor()

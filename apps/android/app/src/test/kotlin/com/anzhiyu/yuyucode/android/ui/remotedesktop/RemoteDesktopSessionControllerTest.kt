@@ -543,7 +543,7 @@ class RemoteDesktopSessionControllerTest {
     @Test
     fun `the display in the picture is the one the computer or this device last chose`() = runTest {
         fun display(index: Int, width: Int) =
-            RemoteDesktopDisplay(id = index + 7, index = index, name = "", width = width, height = 1080, scaleFactor = 2.0)
+            RemoteDesktopDisplay(id = index + 7L, index = index, name = "", width = width, height = 1080, scaleFactor = 2.0)
         val h = createHarness()
         fun shown() = h.controller.uiState.value.activeDisplay?.width
         try {
@@ -1188,6 +1188,51 @@ class RemoteDesktopSessionControllerTest {
             assertEquals(RemoteDesktopSessionUiState.Phase.Reconnecting, h.controller.uiState.value.phase)
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun onlineGenerationWakesOnlyAnInterruptedViewerEvenAfterFiveMinutes() = runTest {
+        for (seconds in listOf(59L, 61L, 120L, 301L)) for (mainFirst in listOf(true, false)) {
+            val h = createHarness()
+            try {
+                val transport = requireNotNull(h.transport)
+                val sessions = transport.openedSessions
+                transport.sessions.value = 1
+                h.controller.start()
+                runCurrent()
+                val first = sessions.single()
+                bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(first)
+                transport.sessions.value = 2 // A resumed main connection can skip the offline event.
+                runCurrent()
+                assertEquals(1, sessions.size)
+                transport.readiness = RemoteChannel.DesktopReadiness.WAITING
+                if (mainFirst) transport.sessions.value = null
+                runCurrent()
+                first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                if (!mainFirst) transport.sessions.value = null
+                advanceTimeBy(seconds * 1_000)
+                assertEquals(1, sessions.size)
+                transport.readiness = RemoteChannel.DesktopReadiness.READY
+                transport.sessions.value = 3
+                runCurrent()
+                assertEquals(2, sessions.size)
+                transport.sessions.value = 4
+                runCurrent()
+                bringToLive(sessions[1], RemoteDesktopRouteKind.DIRECT)
+                renderVideo(sessions[1])
+                advanceTimeBy(2_000)
+                assertEquals(2, sessions.size)
+                assertTrue(h.controller.uiState.value.hasCurrentPicture)
+                h.controller.closeAndRelease()
+                transport.sessions.value = 5
+                advanceTimeBy(10_001)
+                assertEquals(2, sessions.size)
+            } finally {
+                h.tearDown()
+            }
         }
     }
 

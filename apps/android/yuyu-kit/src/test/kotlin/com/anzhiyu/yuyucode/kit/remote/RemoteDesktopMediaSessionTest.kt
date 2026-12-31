@@ -36,7 +36,7 @@ class RemoteDesktopMediaSessionTest {
 
     private fun exercise(
         feature: Boolean = true, metered: Boolean = true, quality: RemoteDesktopQuality = RemoteDesktopQuality.AUTO,
-        codec: String = "h264", rate: Boolean = true,
+        codec: String = "h264", rate: Boolean = true, images: Boolean = false,
         route: DataLaneRouteKind = DataLaneRouteKind.P2P,
         block: suspend () -> Unit,
     ): Unit = runBlocking {
@@ -48,7 +48,7 @@ class RemoteDesktopMediaSessionTest {
             withTimeout(8000) {
                 session = RemoteDesktopBinarySession.attach(h.lane, RemoteDesktopBinaryOpenParams(
                     quality = quality, media = factory, metered = { expensive }, mediaNow = time::get,
-                    mediaChanged = { active.trySend(it) },
+                    mediaChanged = { active.trySend(it) }, clipboard = images,
                 ))
                 val first = incoming.receive()
                 assertEquals("rd/control", (first.target as LaneTarget.Plugin).channel)
@@ -62,7 +62,10 @@ class RemoteDesktopMediaSessionTest {
                     second.meta.int("maxBitrateBps"))
                 control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
                     "type" to "session.ready","viewerId" to session.viewerId,"codec" to codec,
-                    "capabilities" to JsonArray(if (rate) listOf(JsonPrimitive("video.rate")) else emptyList())
+                    "clipboard" to images, "capabilities" to JsonArray(buildList {
+                        if (rate) add(JsonPrimitive("video.rate"))
+                        if (images) add(JsonPrimitive("clipboard.image"))
+                    })
                 )))
                 assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.Control)
                 video = second.accept()
@@ -164,11 +167,18 @@ class RemoteDesktopMediaSessionTest {
         assertEquals(jsonObj("type" to "video.ack","seq" to 4,"decodeMs" to 3.5), read(control))
         session.send(Control.SessionTakeOver)
         assertEquals(1, read(control).int("n"))
+        val queue = RemoteDesktopQueuedInput()
+        val withdrawn = queue.message(RemoteDesktopInputEvent.Key("KeyX", RemoteDesktopKeyAction.DOWN))
+        queue.withdrawUnsentKeys()
+        session.send(withdrawn)
         session.send(Control.Input(RemoteDesktopInputEvent.MouseMove(0.5, 0.25)))
         assertEquals(2, read(control).int("n"))
         var packet = sent.receive()
         while (packet[12].toInt() != 4) packet = sent.receive()
-        assertEquals(2, Json.parseToJsonElement(packet.copyOfRange(13, packet.size).decodeToString()).jsonArray.single().int("n"))
+        val copy = Json.parseToJsonElement(packet.copyOfRange(13, packet.size).decodeToString()).jsonArray.single()
+        assertEquals(2, copy.int("n"))
+        assertEquals("mouseMove", copy.obj("event").str("kind"))
+        assertTrue(requireNotNull(withdrawn.delivery).written.isCancelled)
         events.failed()
         closed.await()
         assertFalse(active.receive())
@@ -312,6 +322,28 @@ class RemoteDesktopMediaSessionTest {
         assertEquals("session.takeOver", read(control).str("type"))
         video = next.accept()
         reliable(4)
+        assertFalse(control.isClosed)
+    }
+
+    @Test fun clipboardStaysWithTheViewerWhenTheVideoStreamChanges() = exercise(images = true) {
+        val request = incoming.receive()
+        assertEquals("rd/clip", (request.target as LaneTarget.Plugin).channel)
+        val images = request.accept()
+        val clip = requireNotNull(session.clipPath)
+        assertTrue(clip.awaitReady())
+        switch()
+        session.send(Control.SessionSetQuality(RemoteDesktopQuality.CRISP))
+        closed.await()
+        assertEquals("session.setQuality", read(control).str("type"))
+        val next = incoming.receive()
+        assertEquals("rd/video", (next.target as LaneTarget.Plugin).channel)
+        video.cancel()
+        assertTrue(clip.awaitReady())
+        video = next.accept()
+        reliable(4)
+        assertSame(clip, session.clipPath)
+        assertTrue(clip.awaitReady())
+        assertFalse(images.isClosed)
         assertFalse(control.isClosed)
     }
 

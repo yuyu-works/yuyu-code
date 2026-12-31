@@ -8,7 +8,12 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 internal data class RemoteKey(
     val code: String,
     val modifiers: List<RemoteDesktopModifier> = emptyList(),
-)
+) {
+    fun withArmed(armed: List<RemoteDesktopModifier>) =
+        if (armed.isEmpty()) this else copy(modifiers = (armed + modifiers).distinct())
+
+    fun press() = RemoteDesktopInputEvent.Key(code, modifiers = modifiers)
+}
 
 internal enum class RemoteDesktopShortcut { ALL_WINDOWS, DESKTOP, COPY, PASTE, UNDO, SWITCH_APP }
 

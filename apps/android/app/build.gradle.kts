@@ -23,8 +23,6 @@ val appVersionCode: Int = run {
 android {
     namespace = "com.anzhiyu.yuyucode.android"
     compileSdk = 36
-    // Exercise the controller with the same in-memory lane as the protocol tests.
-    sourceSets.getByName("test").java.srcDir("../yuyu-kit/src/test/kotlin/fixtures")
     ndkVersion = "27.2.12479018"
 
     externalNativeBuild {
@@ -98,6 +96,8 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
+
+    sourceSets.getByName("test").java.srcDir("../yuyu-kit/src/test/kotlin/fixtures")
 
     testOptions {
         unitTests.isReturnDefaultValues = true

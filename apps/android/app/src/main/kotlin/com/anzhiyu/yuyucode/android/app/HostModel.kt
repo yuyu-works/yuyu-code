@@ -419,6 +419,7 @@ data class HostUiState(
     val failureReason: ConnectionFailure? = null,
     /** 主机主动关闭连接时的终止原因（如已移除、需升级版本等）。 */
     val closingReason: ClosingReason? = null,
+    val desktopStopping: Boolean = false,
     val lastOnlineMs: Long? = null,
     /** Timestamp (epoch ms) when this host last lost its connection, used for live reconnect elapsed minutes. */
     val disconnectedAtMs: Long? = null,
@@ -526,6 +527,9 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
     private val answersSlowly: Boolean = false,
+    // Automatic attempts also report Reconnecting. Waiting settles the first round until foreground or Online.
+    val boardRoundPending: Boolean? = null,
+    val sessionListPending: Boolean = true,
 ) {
     /** What to say while it is connected, but slow to answer what the user waits for; else null. */
     val slowNotice: String?
@@ -956,6 +960,15 @@ data class HostUiState(
     fun isActivelyRestartingForUpdate(nowMs: Long = System.currentTimeMillis()): Boolean =
         updateTracker.isRestarting && !updateTracker.isRestartTimedOut(nowMs)
 
+    internal fun desktopWait(zh: Boolean, nowMs: Long): String? = when {
+        linkVisual == HostLinkVisual.Online -> null
+        desktopStopping -> if (zh) "${name} 上的鱼鱼 Code 正在退出或重启，回来后会自动接上"
+            else "Yuyu Code is quitting or restarting on $name. Remote Desktop will reconnect automatically when it’s back."
+        isActivelyRestartingForUpdate(nowMs) -> if (zh) "${name} 正在更新鱼鱼 Code，装好后会自动接上"
+            else "$name is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes."
+        else -> if (zh) "${name} 离线了，上线后会自动接上" else "$name is offline. Remote Desktop will reconnect automatically when it’s back online."
+    }
+
     /** 主机是否支持新版远程更新生命周期与时机确认协议（旧版主机回退本地兼容逻辑）。 */
     val supportsRemoteUpdateFlow: Boolean
         get() = hostDetails?.remoteUpdateFlow == true || updateStatus?.phase != null
@@ -1123,6 +1136,19 @@ data class HostUiState(
     val isPairedBotHomeHost: Boolean
         get() = com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(closingReason)
 
+    internal fun closingNotice(): String? = when (closingReason) {
+        ClosingReason.REMOVED -> YuyuStrings.t("Removed on this computer")
+        ClosingReason.REJECTED -> YuyuStrings.t("Pairing was declined on this computer")
+        ClosingReason.UPDATE_CLIENT -> YuyuStrings.t("Update Kettu on this device to connect")
+        ClosingReason.UPDATE_HOST -> YuyuStrings.t("Update Kettu on this computer to connect")
+        ClosingReason.REMOTE_OFF -> YuyuStrings.t("Remote access is off on this computer")
+        ClosingReason.OTHER_ACCOUNT -> YuyuStrings.t("Signed in to another Kettu account")
+        ClosingReason.STOPPING -> YuyuStrings.t("Kettu is restarting on this computer")
+        ClosingReason.UNAVAILABLE -> YuyuStrings.t("Kettu on this computer is temporarily unavailable")
+        ClosingReason.INVALID -> YuyuStrings.t("Connection rejected by this computer")
+        null -> null
+    }
+
     /**
      * Produces a clear, specific explanation when the computer is offline or reconnection fails.
      */
@@ -1130,18 +1156,7 @@ data class HostUiState(
         if (linkVisual != HostLinkVisual.Online && isActivelyRestartingForUpdate()) {
             return YuyuStrings.t("Restarting to install update…")
         }
-        when (closingReason) {
-            ClosingReason.REMOVED -> return YuyuStrings.t("Removed on this computer")
-            ClosingReason.REJECTED -> return YuyuStrings.t("Pairing was declined on this computer")
-            ClosingReason.UPDATE_CLIENT -> return YuyuStrings.t("Update Kettu on this device to connect")
-            ClosingReason.UPDATE_HOST -> return YuyuStrings.t("Update Kettu on this computer to connect")
-            ClosingReason.REMOTE_OFF -> return YuyuStrings.t("Remote access is off on this computer")
-            ClosingReason.OTHER_ACCOUNT -> return YuyuStrings.t("Signed in to another Kettu account")
-            ClosingReason.STOPPING -> return YuyuStrings.t("Kettu is restarting on this computer")
-            ClosingReason.UNAVAILABLE -> return YuyuStrings.t("Kettu on this computer is temporarily unavailable")
-            ClosingReason.INVALID -> return YuyuStrings.t("Connection rejected by this computer")
-            null -> Unit
-        }
+        closingNotice()?.let { return it }
         val ownName = ownRelayName
         when (failureReason) {
             ConnectionFailure.COMPANY_RELAY_DENIED -> return YuyuStrings.t("Your company hasn't allowed this relay.")
@@ -1229,6 +1244,7 @@ class HostModel(
     }
 
     val id: String = knownHost.id
+    internal val desktopPairing = Any() // A new HostModel replaces this token on re-pair, even with the same ID.
     /** Test-only override for [AppModel.fileEditorDrafts] when [app] is null. */
     internal var fileEditorDraftsOverride: FileEditorDraftStore? = null
     /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */
@@ -1936,6 +1952,9 @@ class HostModel(
      * 若连接一直在线未中断且列表数据仍在保鲜窗口内（且未要求强制校准流体云），则跳过冗余的全量刷新。
      */
     fun onEnterForeground(forceRefresh: Boolean = false) {
+        if (!isAppForeground && remote != null && !isOnline) {
+            _state.update { it.copy(boardRoundPending = true) }
+        }
         isAppForeground = true
         readAhead?.update()
         remote?.setForeground(true)
@@ -2138,6 +2157,12 @@ class HostModel(
             }
             val updated = cur.copy(
                 linkVisual = visual,
+                boardRoundPending = when (st) {
+                    is ConnectionState.Online, is ConnectionState.Connecting -> null
+                    is ConnectionState.Reconnecting -> cur.boardRoundPending ?: true
+                    else -> cur.boardRoundPending
+                },
+                sessionListPending = shouldRefreshIfOnline || sessionsNeedsBaselineSync,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
                 agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
                 appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
@@ -2146,6 +2171,7 @@ class HostModel(
                 disconnectedAtMs = nextDisconnectedAt,
                 retryAttempt = if (st is ConnectionState.Online) 0 else cur.retryAttempt,
                 retryUntilMs = if (st is ConnectionState.Online) 0L else cur.retryUntilMs,
+                desktopStopping = st !is ConnectionState.Online && (cur.desktopStopping || nextClosing == ClosingReason.STOPPING),
                 closingReason = nextClosing,
                 missedProblem = nextProblem,
                 failureReason = nextFailure,
@@ -2204,7 +2230,8 @@ class HostModel(
                     scope.launch { refreshHostSettings() }
                 }
                 if (botOrderUnsent) settleBotOrder()
-                resumePendingConflictRetryIfNeeded()
+                // A failure can invalidate the list even when the host resumes the same session.
+                if (sessionsNeedsBaselineSync) scheduleRefresh() else resumePendingConflictRetryIfNeeded()
                 if (pendingBotReplyCatchUp) {
                     resumedCatchUpJob?.cancel()
                     resumedCatchUpJob = scope.launch {
@@ -2448,13 +2475,15 @@ class HostModel(
                 _terminalsRestarted.tryEmit(msg.ids)
             }
             is ChannelMessage.Waiting -> _state.update {
-                it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs)
+                it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs, boardRoundPending = false)
             }
             is ChannelMessage.Closing -> {
                 val clearPairedLinks = !com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(msg.reason)
                 _state.update { cur ->
                     val updated = cur.copy(
+                        desktopStopping = cur.desktopStopping || msg.reason == ClosingReason.STOPPING,
                         closingReason = msg.reason,
+                        boardRoundPending = false,
                         pairedDeviceHostIds = if (clearPairedLinks) emptyMap() else cur.pairedDeviceHostIds,
                     )
                     updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), currentRelayMain()))
@@ -2528,7 +2557,7 @@ class HostModel(
                 pendingBotReplyCatchUp = true
                 sessionsSyncEpoch.incrementAndGet()
                 sessionOutputsCache.invalidateStamps()
-                _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L) }
+                _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L, sessionListPending = true) }
                 scheduleRefresh()
                 sessionModels.values.toList().forEach { model ->
                     runCatching { model.resync() }
@@ -3788,6 +3817,7 @@ class HostModel(
         _state.update {
             it.copy(
                 sessions = hostCache.summaries.values.toList(),
+                sessionListPending = sessionsNeedsBaselineSync,
                 tasks = hostCache.tasks.values.toList(),
                 bots = orderedBots,
                 hasSyncedBots = hasSyncedBotList,

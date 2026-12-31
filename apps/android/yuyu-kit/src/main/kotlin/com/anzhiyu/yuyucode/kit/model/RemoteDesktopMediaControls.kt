@@ -35,9 +35,18 @@ internal class MediaInputs(private val send: (ByteArray) -> Unit) {
         if (!value) payload = null
     }
 
-    fun take(message: JsonObject, now: Long): JsonObject {
+    // The single control writer previews one number at a time. A withdrawn
+    // frame never advances the sequence or sends a side copy.
+    fun prepare(message: JsonObject): JsonObject {
+        val n = number ?: return message
         val type = message.str("type")
         if (type != "input" && type !in barriers) return message
+        return JsonObject(message + ("n" to JsonPrimitive(n + 1)))
+    }
+
+    fun written(message: JsonObject, now: Long) {
+        val type = message.str("type")
+        if (type != "input" && type !in barriers) return
         val event = if (type == "input") message.obj("event") else null
         val kind = event.str("kind")
         if (type == "input.releaseAll") buttons.clear()
@@ -48,7 +57,7 @@ internal class MediaInputs(private val send: (ByteArray) -> Unit) {
                 else -> Unit
             }
         }
-        val n = (number ?: return message) + 1
+        val n = message.long("n") ?: return
         number = n
         val previous = after
         val move = kind == "mouseMove"
@@ -74,7 +83,6 @@ internal class MediaInputs(private val send: (ByteArray) -> Unit) {
                 recent.removeFirst()
             }
         }
-        return JsonObject(message + ("n" to JsonPrimitive(n)))
     }
 
     fun repeat(now: Long) {

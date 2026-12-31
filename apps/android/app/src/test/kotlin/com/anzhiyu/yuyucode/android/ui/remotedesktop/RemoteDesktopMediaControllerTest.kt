@@ -2,6 +2,7 @@
 
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMediaFactory
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
@@ -58,6 +59,26 @@ class RemoteDesktopMediaControllerTest {
             assertSame(viewer, transport.openedSessions.single())
             assertFalse(viewer.isClosed)
             assertTrue(viewer.sentMessages.contains(RemoteDesktopViewerToHostControl.SessionSetQuality(RemoteDesktopQuality.CRISP)))
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test fun lostVideoRejectsScreenSelectionBeforeItReachesMedia() = runTest {
+        val h = createHarness(media = factory)
+        try {
+            h.controller.start()
+            runCurrent()
+            val viewer = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(viewer, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(viewer.viewerId).withSideDisplay())
+            renderVideo(viewer)
+            assertTrue(h.controller.uiState.value.canSelectDisplay)
+            viewer.emit(RemoteDesktopBinaryInbound.Asking)
+            runCurrent()
+            h.controller.selectDisplay(1)
+            assertFalse(h.controller.uiState.value.canSelectDisplay)
+            assertNull(h.controller.place.manual)
+            assertTrue(viewer.sentMessages.none { it is RemoteDesktopViewerToHostControl.SessionSelectDisplay })
         } finally {
             h.tearDown()
         }

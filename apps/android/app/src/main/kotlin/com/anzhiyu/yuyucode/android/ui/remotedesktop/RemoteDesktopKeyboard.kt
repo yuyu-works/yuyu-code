@@ -126,9 +126,11 @@ internal fun RemoteDesktopKeyboard(
     insetRight: Float,
     mac: Boolean,
     modifiers: StickyModifierState,
+    beforeModifier: () -> StickyModifierState,
     onModifiersChange: (StickyModifierState) -> Unit,
     onKey: (String, List<RemoteDesktopModifier>) -> Unit,
     onText: (String) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
     onHide: () -> Unit,
 ) {
     val haptics = rememberYuyuHaptics()
@@ -171,6 +173,7 @@ internal fun RemoteDesktopKeyboard(
         modifier = Modifier.takeOfferedKeys(),
         suggestions = false,
         onComposingChange = { typing.letters = it },
+        onFocusChanged = onFocusChanged,
     )
 
     // A key that is held goes on with the modifiers it began with, though its first press uses them up.
@@ -227,7 +230,7 @@ internal fun RemoteDesktopKeyboard(
                 for ((modifier, face) in modifierKeys) {
                     ModifierKey(face, keyWidth, mode = modifiers.modeOf(modifier)) {
                         val now = SystemClock.uptimeMillis()
-                        val (next, locked) = modifiers.onTimedTap(modifier, now, lastTapMs[modifier])
+                        val (next, locked) = beforeModifier().onTimedTap(modifier, now, lastTapMs[modifier])
                         lastTapMs[modifier] = if (locked) 0L else now
                         haptics.toggle(next.isActive(modifier))
                         onModifiersChange(next)
@@ -398,11 +401,14 @@ private fun KeyCap(face: KeyFace, width: Float, active: Boolean, locked: Boolean
  * The computer's key for a press on an external keyboard, or null when it came from the keyboard on
  * screen or stays with this device.
  */
-internal fun externalKey(event: KeyEvent, mac: Boolean): RemoteKey? {
+internal fun externalKey(event: KeyEvent, mac: Boolean, modifierDown: () -> Unit = {}): RemoteKey? {
     val external = event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD &&
         event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 &&
         event.source and InputDevice.SOURCE_KEYBOARD == InputDevice.SOURCE_KEYBOARD
     if (!external) return null
+    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && KeyEvent.isModifierKey(event.keyCode)) {
+        modifierDown()
+    }
     val code = externalKeyCode(event.keyCode) ?: return null
     return RemoteKey(
         code = code,

@@ -81,15 +81,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -104,15 +104,14 @@ import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.system.DesktopMediaPeer
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -189,7 +188,7 @@ fun RemoteDesktopScreen(
     val scope = rememberCoroutineScope()
     val haptics = rememberYuyuHaptics()
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val view = LocalView.current
     val configuration = LocalConfiguration.current
 
     val isTablet = configuration.smallestScreenWidthDp >= 600
@@ -206,32 +205,35 @@ fun RemoteDesktopScreen(
     var touchMode by remember(host.id) { mutableStateOf(prefs.touchMode) }
     var pointerSpeed by remember(host.id) { mutableFloatStateOf(prefs.pointerSpeed) }
     var mouseKeysShown by remember(host.id, touchMode) { mutableStateOf(prefs.mouseKeysShown(touchMode)) }
-    var localTouchLocked by remember(host.id) { mutableStateOf(false) }
     var showsLatency by remember(host.id) { mutableStateOf(prefs.showsLatency) }
     var panelOpen by remember(host.id) { mutableStateOf(false) }
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
 
-    var viewport by remember(host.id) { mutableStateOf(TrackpadViewportState()) }
+    val account by app.account.status.collectAsState()
+    val owner = DesktopOwner(account.accountOrNull?.profile?.id, host.desktopPairing, host.id)
+    val place = remember(host.id) {
+        RemoteDesktopReturn(owner, currentAccount = { app.account.status.value.accountOrNull?.profile?.id })
+    }
+    var viewport by place.viewport
+    var mouseOnPicture by remember(host.id) { mutableStateOf(false) }
     var isLocalDragging by remember(host.id) { mutableStateOf(false) }
     var lastTouchEndMs by remember(host.id) { mutableLongStateOf(0L) }
     var stickyModifiers by remember(host.id) { mutableStateOf(StickyModifierState()) }
 
     var soundSelected by remember(host.id) { mutableStateOf<Boolean?>(null) }
-    val sound = rememberDesktopSound(host.id, prefs, app.lock, { app.showToast(it) }) { soundSelected = it }
+    val sound = rememberDesktopSound(host.id, prefs, { app.showToast(it) }) { soundSelected = it }
     val confirmNode = rememberRelayConsent(host.id)
-    val controller = remember(host.id) {
+    val controller = remember(place) {
         RemoteDesktopSessionController(
             host = host,
             scope = scope,
+            place = place,
+            pausedByLifecycle = true,
             onRemoteCursorUpdate = { cursor ->
                 // What the computer says while a finger moves the pointer, and just after, is where it was.
                 val echo = SystemClock.uptimeMillis() - lastTouchEndMs < CURSOR_ECHO_MS
-                if (!isLocalDragging && !echo) {
-                    viewport = viewport.withRemoteCursor(
-                        x = cursor.x.toFloat(),
-                        y = cursor.y.toFloat(),
-                        edgeFollow = touchMode == RemoteDesktopTouchMode.TRACKPAD,
-                    )
+                if (!mouseOnPicture && !isLocalDragging && !echo) {
+                    place.cursor(cursor, touchMode == RemoteDesktopTouchMode.TRACKPAD)
                 }
             },
             onToast = { message -> app.showToast(message) },
@@ -251,45 +253,37 @@ fun RemoteDesktopScreen(
                     Log.i("RemoteDesktop", line)
                 }
             },
-            phoneClipboard = AndroidPhoneClipboard(context.applicationContext),
+            phoneClipboard = AndroidPhoneClipboard(context.applicationContext, view::hasWindowFocus),
         )
     }
+    if (owner != place.owner) SideEffect {
+        panelOpen = false
+        controller.checkOwner(owner)
+    }
+    WatchDesktopSound(sound, app.lock, controller)
+    controller.clipboardAccess.WatchFocus(view)
     val session by controller.uiState.collectAsState()
-    val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
+    val zoomed by remember(place) { derivedStateOf { viewport.zoom > ZOOMED } }
 
+    val localTouchLocked = controller.clipboardAccess.viewOnly
     val canControl = session.canControl && !localTouchLocked
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
 
     val latestCanControl = rememberUpdatedState(canControl)
     val latestIsMac = rememberUpdatedState(isMacHost)
-    val input = remember(controller) {
-        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendInput)
-    }
+    val input = controller.screenInput
     // It slows down like the lists of this device. That goes by dp, so it takes no density.
     val scroll = remember(controller) { RemoteDesktopScroll(SplineBasedFloatDecayAnimationSpec(Density(1f))) }
 
-    LaunchedEffect(controller) {
-        controller.start()
-    }
-
     DisposableEffect(controller) {
+        input.onReset = {
+            scroll.stop()
+            stickyModifiers = StickyModifierState()
+        }
         onDispose {
+            input.onReset = {}
             controller.closeAndRelease()
         }
-    }
-
-    val locked by app.lock.locked.collectAsState()
-    DisposableEffect(lifecycleOwner, controller, locked) {
-        controller.setLifecyclePaused(locked || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> controller.setLifecyclePaused(true)
-                Lifecycle.Event.ON_START -> controller.setLifecyclePaused(locked)
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     var voicePreview by remember(session.viewerId, canControl) { mutableStateOf<String?>(null) }
@@ -343,9 +337,7 @@ fun RemoteDesktopScreen(
     fun sendKey(key: RemoteKey, withArmed: Boolean = true) {
         scroll.stop()
         val armed = if (withArmed) stickyModifiers.activeModifiers() else emptyList()
-        input.send(
-            RemoteDesktopInputEvent.Key(code = key.code, modifiers = (armed + key.modifiers).distinct()),
-        )
+        input.send(key.withArmed(armed).press())
         if (withArmed) stickyModifiers = stickyModifiers.consumeOneShot()
     }
 
@@ -385,7 +377,7 @@ fun RemoteDesktopScreen(
             else -> {
                 voice.cancel()
                 voicePreview = null
-                keyboardOpen = true
+                controller.openKeyboard { keyboardOpen = true }
             }
         }
     }
@@ -398,9 +390,10 @@ fun RemoteDesktopScreen(
             .onPreviewKeyEvent { event ->
                 // Text dictated for the computer is still being edited here.
                 if (!canControl || voiceShown) return@onPreviewKeyEvent false
-                val key = externalKey(event.nativeKeyEvent, isMacHost) ?: return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyDown) sendKey(key)
-                true
+                controller.externalKeyEvent(event.nativeKeyEvent, isMacHost, { stickyModifiers }) {
+                    scroll.stop()
+                    stickyModifiers = it
+                }
             }
             .focusRequester(screenFocus)
             .focusable()
@@ -453,21 +446,11 @@ fun RemoteDesktopScreen(
                 height = layout.picture.height.dp.toPx(),
             )
         }
-        SideEffect {
-            val area = layout.viewportArea
-            if (viewport.area != area) {
-                viewport = viewport.copy(area = area).withRemoteCursor(
-                    x = viewport.cursorX,
-                    y = viewport.cursorY,
-                    edgeFollow = touchMode == RemoteDesktopTouchMode.TRACKPAD,
-                )
-            }
-        }
         // These change far less often than what they come from, which does with every motion.
-        val toolbarOnPicture by remember(host.id, layout) {
+        val toolbarOnPicture by remember(place, layout) {
             derivedStateOf { layout.toolbarCovers(viewport.drawn(layout.picture)) }
         }
-        val floatingKeys by remember(host.id, layout) {
+        val floatingKeys by remember(place, layout) {
             derivedStateOf { layout.floating(viewport.drawn(layout.picture)) }
         }
         // What the toolbar takes from the right, or else from the bottom.
@@ -478,23 +461,44 @@ fun RemoteDesktopScreen(
         val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
         val keyboardBottom = max(imeBottom, insetBottom)
         val covered = if (keyboardOpen) keyboardBottom + RemoteDesktopMetrics.KEY_ROW_HEIGHT else imeBottom
-        val lastShift = remember { floatArrayOf(0f) }
-        val shift = if (covered <= 0f) 0f else with(density) {
-            keyboardShift(
-                previous = lastShift[0],
-                picture = viewport.drawn(fittedRect.bounds),
-                pointerY = fittedRect.top + fittedRect.height *
-                    viewport.desktopToViewportNormalized(viewport.cursorX, viewport.cursorY).second,
-                visibleTop = insetTop.dp.toPx(),
-                visibleBottom = containerH - covered.dp.toPx(),
-                margin = 28.dp.toPx(),
+        val keyboard = with(density) {
+            rememberDesktopKeyboardShift(
+                input.mousePointing, viewport, fittedRect.bounds, Size(containerW, containerH),
+                insetTop.dp.toPx(), containerH - covered.dp.toPx(), 28.dp.toPx(),
             )
         }
-        SideEffect { lastShift[0] = shift }
+        SideEffect {
+            if (session.hasCurrentPicture && fittedRect.width > 0 && fittedRect.height > 0)
+                place.layout(keyboard, layout.viewportArea, touchMode == RemoteDesktopTouchMode.TRACKPAD)
+        }
+        val shift = keyboard.shift
         val videoRect = fittedRect.copy(top = fittedRect.top - shift)
         val latestVideoRect = rememberUpdatedState(videoRect)
+        val mouse = rememberDesktopMouse(
+            input, scroll,
+            area = layout.mouseArea(
+                placement, !keyboardOpen, covered, layout.picture.translate(0f, -shift / density.density),
+                session.activeDisplay, isMacHost,
+            ),
+            enabled = canControl && !panelOpen && !voiceShown,
+            wake = if (session.canWake(localTouchLocked) && !panelOpen && !voiceShown) {
+                { move -> if (!app.lock.locked.value) controller.wakeDisplay(localTouchLocked, move) }
+            } else null,
+            viewerId = session.viewerId,
+            display = session.activeDisplayIndex,
+            canControl = { controller.acceptsPointer && !localTouchLocked && !panelOpen && !app.lock.locked.value },
+            viewport = { viewport },
+            show = {
+                viewport = it
+                lastTouchEndMs = SystemClock.uptimeMillis()
+            },
+            sticky = { stickyModifiers },
+            consume = { stickyModifiers = stickyModifiers.consumeOneShot() },
+        )
+        SideEffect { mouseOnPicture = mouse.overPicture }
+        val showKeys = mouseKeysVisible(mouseKeysShown, mouse.connected)
 
-        RemoteDesktopPicture(
+        if (owner == place.owner && session.phase != accountChanged) RemoteDesktopPicture(
             session = session,
             controller = controller,
             hostName = hostUi.name,
@@ -504,7 +508,8 @@ fun RemoteDesktopScreen(
                 hasPicture = session.hasCurrentPicture && session.phase is RemoteDesktopSessionUiState.Phase.Live,
                 mode = touchMode,
                 canControl = canControl,
-                mouseKeysShown = mouseKeysShown,
+                mouseKeysShown = showKeys,
+                mouseOver = mouse.overPicture,
                 hostShowsPointer = session.cursorVisible,
                 pointerInPicture = session.cursorIncluded,
             ),
@@ -514,6 +519,7 @@ fun RemoteDesktopScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .desktopMouse(mouse)
                 .pointerInput(controller) {
                     detectRemoteDesktopGestures(
                         coroutineScope = scope,
@@ -528,8 +534,8 @@ fun RemoteDesktopScreen(
                         getDisplay = { controller.uiState.value.activeDisplay },
                         isMac = { latestIsMac.value },
                         getActiveModifiers = { stickyModifiers.activeModifiers() },
-                        onConsumeOneShotModifiers = {
-                            stickyModifiers = stickyModifiers.consumeOneShot()
+                        onConsumeOneShotModifiers = { used ->
+                            stickyModifiers = stickyModifiers.consumeOneShot(used)
                         },
                         onSetLocalDragging = { dragging ->
                             if (isLocalDragging && !dragging) lastTouchEndMs = SystemClock.uptimeMillis()
@@ -553,7 +559,7 @@ fun RemoteDesktopScreen(
 
             // 2. Mouse keys, out of the way of whatever else opens at the bottom.
             ChromeVisibility(
-                canControl && mouseKeysShown && !panelOpen && !keyboardOpen && !voiceShown,
+                canControl && showKeys && !panelOpen && !keyboardOpen && !voiceShown,
             ) {
                 RemoteDesktopMouseKeys(
                     layout = layout,
@@ -576,7 +582,7 @@ fun RemoteDesktopScreen(
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
             val delayText = when {
-                session.reconnecting -> YuyuStrings.t("Reconnecting…")
+                session.reconnecting -> desktopReconnectTitle(YuyuStrings.isChinese())
                 showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
                     (session.overlayLatencyMs ?: session.displayRttMs)?.let { value ->
                         val key = if (session.poorNetwork) "Poor network, %@ ms" else "%@ ms"
@@ -584,21 +590,31 @@ fun RemoteDesktopScreen(
                     }
                 else -> null
             }
+            var labelHeight by remember { mutableStateOf(48.dp) }
             if (delayText != null && !panelOpen) {
                 val poor = session.poorNetwork && !session.reconnecting
-                Text(
-                    text = delayText,
-                    color = if (poor) Color(0xFF4B3200) else HudInk,
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    modifier = Modifier
+                Column(Modifier.onSizeChanged { labelHeight = with(density) { it.height.toDp() } }
                         .align(AbsoluteAlignment.TopLeft)
                         .absolutePadding(left = (placement.insetLeft + 8).dp, top = (insetTop + 8).dp)
                         .widthIn(max = 212.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
-                        .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                )
+                        .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg),
+                ) {
+                    Text(delayText, color = if (poor) Color(0xFF4B3200) else HudInk,
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium), modifier = Modifier
+                            .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
+                            .padding(horizontal = 10.dp, vertical = 8.dp))
+                    if (session.reconnecting) {
+                        val end = hostUi.updateRestartSession?.let { it.startedAtMs + HostUpdateTracker.DEFAULT_RESTART_TIMEOUT_MS }
+                        var expiry by remember(end) { mutableLongStateOf(0L) }
+                        if (end != null) LaunchedEffect(end) {
+                            delay(end - System.currentTimeMillis())
+                            expiry = end
+                        }
+                        val reason = hostUi.desktopWait(YuyuStrings.isChinese(), maxOf(expiry, System.currentTimeMillis()))
+                        if (reason != null) Text(reason, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp), color = HudInk, style = YuyuType.tag)
+                    }
+                }
             }
             val banners = bannerBounds(placement, layout, panelOpen)
             Banners(
@@ -618,16 +634,16 @@ fun RemoteDesktopScreen(
                     },
                 ),
                 onDismissNotice = { controller.dismissNotice() },
+                onCancelImage = controller::cancelImage,
                 modifier = Modifier
                     .align(AbsoluteAlignment.TopLeft)
                     .absoluteOffset(x = banners.left.dp)
                     .width(banners.width.dp)
-                    .padding(top = if (delayText == null || panelOpen) 0.dp else 48.dp),
+                    .padding(top = if (delayText == null || panelOpen) 0.dp else maxOf(48.dp, labelHeight)),
             )
 
             val region by app.regionSnapshot.collectAsState()
             val settings by app.state.collectAsState()
-            val account by app.account.status.collectAsState()
             val nodes = if ((panelOpen || session.previousNode != null) &&
                 account is AccountStatus.SignedIn && !settings.localMode && settings.relayEnabled &&
                 !settings.officialNodesOnly && controller.allowsNodes()
@@ -644,7 +660,7 @@ fun RemoteDesktopScreen(
                 PhaseOverlay(
                     app = app,
                     session = session,
-                    hostName = hostUi.name,
+                    hostUi = hostUi,
                     onClose = ::closeSessionAndExit,
                     onReconnect = { controller.reconnect(bypassBackoff = true) },
                     onWake = if (session.canWake(localTouchLocked)) {
@@ -726,18 +742,9 @@ fun RemoteDesktopScreen(
                         }
                     },
                     onTogglePrivacy = controller::togglePrivacy,
-                    onToggleViewOnly = {
-                        val watching = session.mode == RemoteDesktopMode.VIEW
-                        if (watching && otherController != null && !localTouchLocked) {
-                            sayWhyNoControl()
-                        } else {
-                            localTouchLocked = !localTouchLocked && !watching
-                            haptics.toggle(localTouchLocked)
-                            if (watching && otherController == null) controller.requestControl()
-                        }
-                    },
+                    onToggleViewOnly = { controller.onToggleViewOnly(::sayWhyNoControl, haptics::toggle) },
                     onTakeOver = {
-                        localTouchLocked = false
+                        controller.clipboardAccess.setLocalViewOnly(false)
                         if (otherController != null) controller.takeOver() else controller.requestControl()
                     },
                     onSound = sound::toggle,
@@ -745,7 +752,7 @@ fun RemoteDesktopScreen(
                         panelOpen = false
                         voice.startOrAsk(context)
                     },
-                    onFitScreen = { viewport = viewport.resetZoom() },
+                    onFitScreen = place::fit,
                     onSelectNode = { id ->
                         panelOpen = false
                         val regions = app.regions
@@ -762,7 +769,6 @@ fun RemoteDesktopScreen(
                     onSelectDisplay = { index ->
                         panelOpen = false
                         controller.selectDisplay(index)
-                        viewport = viewport.resetZoom()
                     },
                     onTouchMode = { mode ->
                         if (mode != touchMode) haptics.segmentTick()
@@ -784,9 +790,7 @@ fun RemoteDesktopScreen(
                         prefs.showsLatency = shown
                     },
                     onShortcut = { shortcut ->
-                        if (shortcut != RemoteDesktopShortcut.PASTE || !controller.pasteFromPhone()) {
-                            sendKey(shortcutKey(shortcut, isMacHost))
-                        }
+                        controller.panelShortcut(shortcut, isMacHost) { sendKey(it) }
                     },
                     onQuality = { controller.setQuality(it) },
                     onLocalCursor = { enabled ->
@@ -816,6 +820,7 @@ fun RemoteDesktopScreen(
                     insetRight = placement.insetRight,
                     mac = isMacHost,
                     modifiers = stickyModifiers,
+                    beforeModifier = { input.beforeModifier { stickyModifiers } },
                     onModifiersChange = { stickyModifiers = it },
                     onKey = { code, held -> sendKey(RemoteKey(code, held)) },
                     onText = { text ->
@@ -827,6 +832,7 @@ fun RemoteDesktopScreen(
                             stickyModifiers = stickyModifiers.consumeOneShot()
                         }
                     },
+                    onFocusChanged = controller::onKeyboardFocusChanged,
                     onHide = { keyboardOpen = false },
                 )
             }
@@ -1031,6 +1037,7 @@ private fun Banners(
     hintsShown: Boolean,
     hints: List<String>,
     onDismissNotice: () -> Unit,
+    onCancelImage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1040,6 +1047,19 @@ private fun Banners(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        session.imageProgress?.let { percent ->
+            Text(
+                text = YuyuStrings.tf("Transferring image · %lld%%", percent),
+                style = YuyuType.buttonSmall,
+                color = HudInk,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(HudGlassBg)
+                    .border(0.75.dp, SkyBannerBorder, RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Cancel"), onClick = onCancelImage)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+        }
         for (hint in hints) {
             key(hint) {
                 var shown by remember { mutableStateOf(true) }
@@ -1138,12 +1158,13 @@ private fun PhaseOverlay(
     app: AppModel,
     onWake: (() -> Unit)?,
     session: RemoteDesktopSessionUiState,
-    hostName: String,
+    hostUi: HostUiState,
     onClose: () -> Unit,
     onReconnect: () -> Unit,
     switchFailure: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hostName = hostUi.name
     Box(modifier, contentAlignment = Alignment.Center) {
         when (val phase = session.phase) {
             is RemoteDesktopSessionUiState.Phase.Connecting ->
@@ -1213,9 +1234,9 @@ private fun PhaseOverlay(
                 SessionEndedCard(
                     isClosed = true,
                     headline = YuyuStrings.t("Remote desktop disconnected"),
-                    detail = localizedClosedReason(phase.reason, hostName),
+                    detail = localizedClosedReason(phase.reason, hostUi),
                     onClose = onClose,
-                    onReconnect = onReconnect,
+                    onReconnect = onReconnect.takeUnless { phase == accountChanged },
                     switchFailure = switchFailure,
                 )
 
@@ -1395,7 +1416,7 @@ private fun OfficialRelayRestrictedCard(
 }
 
 @Composable
-private fun CardButtons(onClose: () -> Unit, action: String, onAction: () -> Unit) {
+private fun CardButtons(onClose: () -> Unit, action: String, onAction: (() -> Unit)?) {
     val target = Modifier.sizeIn(
         minWidth = RemoteDesktopMetrics.MIN_TARGET.dp,
         minHeight = RemoteDesktopMetrics.MIN_TARGET.dp,
@@ -1407,7 +1428,7 @@ private fun CardButtons(onClose: () -> Unit, action: String, onAction: () -> Uni
             modifier = target,
             onClick = onClose,
         )
-        YuyuButton(text = action, icon = YuyuIcon.Refresh, modifier = target, onClick = onAction)
+        if (onAction != null) YuyuButton(text = action, icon = YuyuIcon.Refresh, modifier = target, onClick = onAction)
     }
 }
 
@@ -1438,7 +1459,7 @@ private fun SessionEndedCard(
     headline: String,
     detail: String,
     onClose: () -> Unit,
-    onReconnect: () -> Unit,
+    onReconnect: (() -> Unit)?,
     switchFailure: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1687,15 +1708,18 @@ internal fun localizedNoticeMessage(code: String, hostName: String): String = wh
     )
 }
 
+internal fun desktopReconnectTitle(zh: Boolean) = if (zh) "正在重新连接" else "Reconnecting…"
+
 private fun localizedWithChineseFallback(key: String, zhFallback: String): String {
     val translated = YuyuStrings.t(key)
     return if (YuyuStrings.isChinese() && translated == key) zhFallback else translated
 }
 
-private fun localizedClosedReason(reason: String, hostName: String): String = when (reason) {
-    "rd_owner_disconnected" -> HostMessage(reason).text ?: YuyuStrings.tf("Disconnected from the computer on %@.", hostName)
-    "kicked_by_owner" -> YuyuStrings.tf("Disconnected from the computer on %@.", hostName)
-    "disabled" -> YuyuStrings.tf("Remote Desktop was turned off on %@.", hostName)
-    "plugin_stopped" -> YuyuStrings.tf("The Remote Desktop service stopped on %@.", hostName)
-    else -> YuyuStrings.tf("Connection to %@ ended.", hostName)
+internal fun localizedClosedReason(reason: String, host: HostUiState): String = when (reason) {
+    "rd_owner_disconnected" -> HostMessage(reason).text ?: YuyuStrings.tf("Disconnected from the computer on %@.", host.name)
+    "kicked_by_owner" -> YuyuStrings.tf("Disconnected from the computer on %@.", host.name)
+    "disabled" -> YuyuStrings.tf("Remote Desktop was turned off on %@.", host.name)
+    "plugin_stopped" -> YuyuStrings.tf("The Remote Desktop service stopped on %@.", host.name)
+    else -> host.takeIf { reason == "host_disconnected" && it.closingReason?.reconnects == false }
+        ?.closingNotice() ?: YuyuStrings.tf("Connection to %@ ended.", host.name)
 }

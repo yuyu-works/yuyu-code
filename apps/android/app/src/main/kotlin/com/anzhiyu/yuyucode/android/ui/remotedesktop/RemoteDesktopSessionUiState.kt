@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_CLICKS_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAgentOperator
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
@@ -14,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPrivacy
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSessionStats
+import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEndsWithPicture
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
@@ -87,6 +89,7 @@ internal data class RemoteDesktopSessionUiState(
     val capabilities: List<String> = emptyList(),
     val privacy: RemoteDesktopPrivacy = RemoteDesktopPrivacy(),
     val sharesClipboard: Boolean = false,
+    val imageProgress: Int? = null,
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -140,6 +143,10 @@ internal data class RemoteDesktopSessionUiState(
             noticeMessage = noticeMessage.takeUnless { ends },
         )
     }
+
+    fun noticeEffect(code: String, message: String): RemoteDesktopNoticeEffect =
+        if (code == "display_waiting" && hostWait.active) RemoteDesktopNoticeEffect.KEEP
+        else remoteDesktopNoticeEffect(shown = noticeCode, code = code, message = message, hasPicture = hasCurrentPicture)
 
     /** With what the computer says now, or without what it says is over. */
     fun withNotice(code: String, effect: RemoteDesktopNoticeEffect, hostName: String): RemoteDesktopSessionUiState {
@@ -205,7 +212,7 @@ internal data class RemoteDesktopSessionUiState(
         get() = phase is Phase.Live && viewerId != null
 
     val needsFirstFrame: Boolean
-        get() = waitingForPicture && !hostWait.active
+        get() = waitingForPicture && activeDisplayIndex >= 0 && !hostWait.active
 
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL
@@ -214,22 +221,24 @@ internal data class RemoteDesktopSessionUiState(
     val canControl: Boolean
         get() = controlsSession && hasCurrentPicture
 
+    // Control and the sleep notice can both precede the live video phase.
     fun canWake(localTouchLocked: Boolean): Boolean =
-        controlsSession && !localTouchLocked && waitingForPicture && hostWait.display == "display_asleep" && !wakeRequested
+        viewerId != null && mode == RemoteDesktopMode.CONTROL && !localTouchLocked &&
+            (activeController == null || activeController.viewerId == viewerId) &&
+            hostWait.display == "display_asleep" && !wakeRequested
+
+    val canSelectDisplay: Boolean
+        get() = viewerId != null && phase !is Phase.Paused && displays.size > 1 &&
+            displays.all { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }
 
     val takesClicks: Boolean
         get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities
 
-    fun changesDisplay(next: List<RemoteDesktopDisplay>, index: Int): Boolean {
-        if (index != activeDisplayIndex) return true
-        val previous = activeDisplay ?: return hasCurrentPicture && next.isNotEmpty()
-        val replacement = next.firstOrNull { it.index == index } ?: return true
-        return previous.id >= 0 && replacement.id >= 0 && previous.id != replacement.id
-    }
-
     // Configuration can precede the ready message. Once selected, keep rejecting other screens
     // even after the first frame, since control and video travel independently.
-    fun acceptsFrame(index: Int): Boolean = viewerId == null || index == activeDisplayIndex
+    fun acceptsFrame(index: Int): Boolean =
+        (displays.isNotEmpty() || hostWait.display != "no_active_display") &&
+            (viewerId == null || (index >= 0 && index == activeDisplayIndex))
 
     /** The one that is in the picture, or null when the computer has not told of it. */
     val activeDisplay: RemoteDesktopDisplay?

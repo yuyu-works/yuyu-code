@@ -24,6 +24,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioPath
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipPath
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
@@ -104,6 +105,7 @@ internal class FakeBinarySession(
     var mediaRefreshes = 0
     override fun pictureShown() { shown++ }
     override fun networkChanged() { mediaRefreshes++ }
+    override val clipPath: RemoteDesktopClipPath? = null
     private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
     override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = eventChannel
 
@@ -156,6 +158,7 @@ internal class FakeRemoteTransport(
     override val networks = MutableStateFlow(0L)
     var readiness = RemoteChannel.DesktopReadiness.READY
     override suspend fun readiness() = readiness
+    var openSession: ((RemoteDesktopBinaryOpenParams) -> RemoteDesktopBinarySessionHandle)? = null
     val openedSessions = CopyOnWriteArrayList<FakeBinarySession>()
     val closeP2pCount = AtomicInteger(0)
     private val nextSessionIndex = AtomicInteger(1)
@@ -166,9 +169,8 @@ internal class FakeRemoteTransport(
         closeP2pCount.incrementAndGet()
     }
 
-    var openReal: ((RemoteDesktopBinaryOpenParams) -> RemoteDesktopBinarySessionHandle)? = null
     override fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle {
-        openReal?.let { return it(params) }
+        openSession?.let { return it(params) }
         val idx = nextSessionIndex.getAndIncrement()
         return FakeBinarySession(viewerId = "rd_test_$idx", openParams = params).also {
             openedSessions.add(it)
@@ -236,11 +238,14 @@ internal fun TestScope.createHarness(
         RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024)
     },
     phoneClipboard: RemoteDesktopPhoneClipboard? = null,
+    onToast: (String) -> Unit = {},
     mainExecutor: (() -> Unit) -> Unit = { it() },
     attachSurface: Boolean = true,
     decoderExecutor: DecoderExecutor = InlineDecoderExecutor(),
     media: RemoteDesktopMediaFactory? = null,
     metered: () -> Boolean = { false },
+    paused: Boolean = false,
+    place: RemoteDesktopReturn = RemoteDesktopReturn(),
     confirm: suspend (String) -> Boolean = { false },
 ): ControllerHarness {
     val dispatcher = StandardTestDispatcher(testScheduler)
@@ -255,8 +260,10 @@ internal fun TestScope.createHarness(
     val controller = RemoteDesktopSessionController(
         host = host,
         scope = controllerScope,
-        onRemoteCursorUpdate = {},
-        onToast = {},
+        onRemoteCursorUpdate = { place.cursor(it, trackpad = true) },
+        onToast = onToast,
+        pausedByLifecycle = paused,
+        place = place,
         confirmRdRelay = confirm,
         remoteTransport = transport,
         mainExecutor = mainExecutor,
@@ -300,6 +307,9 @@ internal fun sampleSessionReady(
         capabilities = capabilities,
     )
 
+internal fun RemoteDesktopHostToViewerControl.SessionReady.withSideDisplay() =
+    copy(displays = displays + displays.single().copy(id = 2, index = 1, primary = false))
+
 internal fun TestScope.bringToLive(
     session: FakeBinarySession,
     routeKind: RemoteDesktopRouteKind,
@@ -335,6 +345,7 @@ internal fun TestScope.sendVideoPacket(
     seq: UInt,
     display: Int = 0,
     included: Boolean = false,
+    capturedUs: Long = testScheduler.currentTime * 1_000 + seq.toLong(),
 ) {
     val payload = when (kind) {
         RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
@@ -343,7 +354,7 @@ internal fun TestScope.sendVideoPacket(
     }
     session.emit(RemoteDesktopBinaryInbound.Video(RemoteDesktopVideoPacket(
         kind = kind, displayIndex = display, cursorIncluded = included, hardwareEncoded = true,
-        seq = seq, timestampUs = seq.toULong(), width = 1920, height = 1080, payload = payload,
+        seq = seq, timestampUs = capturedUs.toULong(), width = 1920, height = 1080, payload = payload,
     )))
     runCurrent()
 }

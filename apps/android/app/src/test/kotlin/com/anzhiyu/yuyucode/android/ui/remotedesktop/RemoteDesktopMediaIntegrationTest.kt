@@ -85,25 +85,28 @@ class RemoteDesktopMediaIntegrationTest {
         }
     }
 
-    private suspend fun displays(type: String = "session.ready", id: Int? = 1, index: Int = 0) {
+    private suspend fun displays(type: String = "session.ready", id: Long? = 1L, index: Int = 0, dual: Boolean = false) {
         control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
             "type" to type, "viewerId" to session.viewerId, "codec" to "h264", "mode" to "control",
             "capabilities" to JsonArray(listOf(JsonPrimitive("video.rate"))), "activeDisplayIndex" to index,
-            "displays" to JsonArray(listOfNotNull(id?.let {
-                jsonObj("id" to it, "index" to index, "width" to 1920, "height" to 1080)
-            })),
+            "displays" to JsonArray(buildList {
+                if (id != null) add(jsonObj("id" to id, "index" to index, "width" to 1920, "height" to 1080))
+                if (dual) add(jsonObj("id" to 2L, "index" to 1, "width" to 1920, "height" to 1080))
+            }),
         )))
     }
 
-    private fun wire(kind: RemoteDesktopFrameKind, size: Int = 64, screen: Int = 0): ByteArray {
+    private fun wire(kind: RemoteDesktopFrameKind, size: Int = 64, screen: Int = 0, capturedUs: Long? = null): ByteArray {
         val payload = when (kind) {
             RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
             RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(size, nalHeader = 0x41)
             else -> buildAvccAccessUnit(64)
         }
         sequence++
+        // Capture time keeps moving even if a new video stream restarts its sequence.
+        val stamp = capturedUs ?: (ui.testScheduler.currentTime * 1_000L + sequence)
         return RemoteDesktopBinaryCodec.encodeVideoPacket(RemoteDesktopVideoPacket(
-            kind, screen, false, true, sequence.toUInt(), sequence.toULong(), 1920, 1080, payload,
+            kind, screen, false, true, sequence.toUInt(), stamp.toULong(), 1920, 1080, payload,
         ))
     }
 
@@ -113,8 +116,11 @@ class RemoteDesktopMediaIntegrationTest {
         video.write(data)
     }
 
-    private fun media(key: Boolean, size: Int = 64, deliver: (ByteArray) -> Unit = events::packet) {
-        val data = if (key) wire(RemoteDesktopFrameKind.CONFIG) + wire(RemoteDesktopFrameKind.KEY)
+    private fun media(
+        key: Boolean, size: Int = 64, capturedUs: Long? = null,
+        deliver: (ByteArray) -> Unit = events::packet,
+    ) {
+        val data = if (key) wire(RemoteDesktopFrameKind.CONFIG) + wire(RemoteDesktopFrameKind.KEY, capturedUs = capturedUs)
             else wire(RemoteDesktopFrameKind.DELTA, size)
         val shards = (data.size + 1059) / 1060
         val blocks = (shards + 47) / 48
@@ -165,9 +171,12 @@ class RemoteDesktopMediaIntegrationTest {
         pump { state.mediaActive && rendered.get() == before + 1 }
     }
 
-    private fun live(ms: Int = 25, startSeq: Int = 0, test: suspend () -> Unit): Unit = runBlocking {
+    private fun live(
+        ms: Int = 25, startSeq: Int = 0, dual: Boolean = false,
+        route: DataLaneRouteKind = DataLaneRouteKind.P2P, test: suspend () -> Unit,
+    ): Unit = runBlocking {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val path = createInMemoryDataLaneHarness(owner, media = true) { incoming.trySend(it) }
+        val path = createInMemoryDataLaneHarness(owner, routeKind = route, media = true) { incoming.trySend(it) }
         val h = ui.createHarness(
             media = factory, metered = { expensive }, decoderExecutor = decoder,
             codecFactory = VideoCodecFactory { _, config ->
@@ -177,7 +186,7 @@ class RemoteDesktopMediaIntegrationTest {
             },
         )
         controller = h.controller
-        requireNotNull(h.transport).openReal = { params ->
+        requireNotNull(h.transport).openSession = { params ->
             opened++
             session = RemoteDesktopBinarySession.attach(path.lane, params.copy(
                 mediaNow = time::get,
@@ -199,7 +208,7 @@ class RemoteDesktopMediaIntegrationTest {
                 control = first.accept()
                 val second = incoming.receive()
                 assertEquals(4_000_000, second.meta.int("maxBitrateBps"))
-                displays()
+                displays(dual = dual)
                 pump { state.viewerId == session.viewerId }
                 video = second.accept()
                 pump { state.phase is RemoteDesktopSessionUiState.Phase.Live }
@@ -379,7 +388,7 @@ class RemoteDesktopMediaIntegrationTest {
 
     private enum class Order { BEFORE_TAP, BEFORE_LIST, AFTER_LIST }
 
-    private fun switchWithFullWindow(order: Order) = live(ms = 24, startSeq = 8) {
+    private fun switchWithFullWindow(order: Order) = live(ms = 24, startSeq = 8, dual = true) {
         holdKey()
         val host = FourFrameHost()
         host.capture()
@@ -388,7 +397,7 @@ class RemoteDesktopMediaIntegrationTest {
         controller.selectDisplay(1)
         if (order == Order.BEFORE_LIST) host.deliver()
         displays("displays.changed", 2, index = 1)
-        pump { state.activeDisplay?.id == 2 }
+        pump { state.activeDisplay?.id == 2L }
         if (order == Order.AFTER_LIST) host.deliver()
         host.newPicture()
         checkKeys(releasedBySwitch = true)
@@ -418,7 +427,7 @@ class RemoteDesktopMediaIntegrationTest {
         displays("displays.changed", 2, index = 1)
         displays("displays.changed", 2, index = 1)
         acceptReplacement()
-        pump { state.activeDisplayIndex == 1 && state.activeDisplay?.id == 2 }
+        pump { state.activeDisplayIndex == 1 && state.activeDisplay?.id == 2L }
         assertTrue(controller.isFirstFrameWatchdogActive)
         ui.advanceTimeBy(14999)
         ui.runCurrent()
@@ -540,7 +549,7 @@ class RemoteDesktopMediaIntegrationTest {
         assertNull(withTimeoutOrNull(100) { incoming.receive() })
     }
 
-    private fun switchDisplay(type: String, replacement: Int?) = live {
+    private fun switchDisplay(type: String, replacement: Long?) = live {
         holdKey()
         displays(type, 1)
         cursor("ibeam")
@@ -565,21 +574,71 @@ class RemoteDesktopMediaIntegrationTest {
             displays("displays.changed", 2)
             acceptReplacement()
         }
-        pump { state.activeDisplay?.id == 2 }
+        pump { state.activeDisplay?.id == (replacement ?: 2L) }
         assertFalse(state.canControl)
         assertEquals(before, rendered.get())
         checkKeys(releasedBySwitch = true)
         video.write(wire(RemoteDesktopFrameKind.KEY))
+        video.write(wire(RemoteDesktopFrameKind.CONFIG) + wire(RemoteDesktopFrameKind.KEY, capturedUs = 1L))
+        while (receipts().none { it.int("seq") == sequence }) {
+            ui.runCurrent()
+            withTimeoutOrNull(10) { read(control) }
+        }
+        assertFalse(state.canControl)
+        assertEquals(before, rendered.get())
         reliable()
         pump { state.canControl }
         assertEquals(before + 1, rendered.get())
         probe(25)
-        assertEquals("rd/media", (incoming.receive().target as LaneTarget.Plugin).channel)
+        openTrack()
         old.failed()
+        // Even the new peer must respect the same capture boundary as rd/video.
+        val active = rendered.get()
+        media(key = true, capturedUs = 1L)
+        media(key = true)
+        pump { codec.queuedInputs.lastOrNull()?.presentationTimeUs == sequence.toLong() }
+        assertEquals(active + 1, rendered.get())
         assertTrue(state.canControl)
     }
 
-    @Test fun changedDisplayIdRetiresOldTrackBeforeInput() = switchDisplay("displays.changed", 2)
+    @Test fun appCoverRetiresDirectMediaUntilANewReliablePicture() = live(route = DataLaneRouteKind.DIRECT) {
+        holdKey()
+        val before = rendered.get()
+        controller.visibilityChanged(true) { true }
+        closed.await()
+        pump { !state.mediaActive }
+        assertFalse(session.isClosed)
+        assertFalse(state.canControl)
+        checkKeys(releasedBySwitch = true)
+        controller.visibilityChanged(false) { false }
+        assertEquals(false, take("video.pause").bool("paused"))
+        assertTrue(incoming.tryReceive().isFailure)
+        reliable()
+        pump { rendered.get() == before + 1 }
+        probe(25)
+        openTrack()
+        assertTrue(state.canControl)
+        assertEquals(1, opened)
+    }
+
+    @Test fun appCoverRetiresThePeerAndItsQueuedPictures() = live {
+        val before = rendered.get()
+        decoder.blocked = true
+        media(key = false)
+        pump { controller.decoder.pendingDecodeCount == 1 }
+        controller.visibilityChanged(true) { true }
+        closed.await()
+        media(key = true)
+        decoder.blocked = false
+        ui.runCurrent()
+        assertTrue(session.isClosed)
+        assertFalse(state.canControl)
+        assertEquals(before, rendered.get())
+        assertEquals(1, peerCloses)
+        assertTrue(incoming.tryReceive().isFailure)
+    }
+
+    @Test fun changedDisplayIdRetiresOldTrackBeforeInput() = switchDisplay("displays.changed", 4_294_967_295L)
     @Test fun repeatedReadyWithNewIdRetiresOldTrackBeforeInput() = switchDisplay("session.ready", 2)
     @Test fun unpluggedDisplayStopsOldTrackUntilReliablePicture() = switchDisplay("displays.changed", null)
     @Test fun emptyReadyStopsOldTrackUntilReliablePicture() = switchDisplay("session.ready", null)

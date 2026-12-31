@@ -40,7 +40,7 @@ internal class RemoteDesktopMediaPath(
     private val control: MuxStream,
     private val viewerId: String,
     private val params: RemoteDesktopBinaryOpenParams,
-    private val write: (JsonObject) -> Unit,
+    private val write: (Control) -> Unit,
     private val emit: (RemoteDesktopBinaryInbound) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -62,7 +62,7 @@ internal class RemoteDesktopMediaPath(
     private var mode: RemoteDesktopMode? = null
     private var controller: String? = null
     private var screen: Int? = null
-    private var screenId: Int? = null
+    private var screens = emptyList<RemoteDesktopDisplay>()
     private var present = false
     var displayWait: CompletableDeferred<Unit>? = null
         private set
@@ -95,7 +95,7 @@ internal class RemoteDesktopMediaPath(
         // Mux credit covers bytes. The encoder also needs frame receipts,
         // even when this viewer cannot present the old display.
         if (switched == null) {
-            write(Control.VideoAck(packet.seq.toInt(), clock() * 1000L, packet.wireByteCount).toJson())
+            write(Control.VideoAck(packet.seq.toInt(), clock() * 1000L, packet.wireByteCount))
         }
     }
 
@@ -108,33 +108,32 @@ internal class RemoteDesktopMediaPath(
     }
 
     private fun updateScreen(displays: List<RemoteDesktopDisplay>, index: Int) {
-        val selected = displays.firstOrNull { it.index == index }
-        val id = selected?.id?.takeIf { it >= 0 }
-        val changed = screen != null && (screen != index || present != (selected != null) ||
-            screenId != null && id != null && screenId != id)
+        val available = displays.any { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }
+        val changed = screen != null && (screen != index || present != available ||
+            RemoteDesktopDisplay.lostIdentity(screens, screen, displays))
         if (changed) {
             reset()
             display.restart()
         }
         // Legacy ready messages may omit the list. Only a previously known
         // display going missing proves that there is no picture to accept.
-        if (selected == null && present) {
+        if (!available && present) {
             videoRevision++
             displayWait = CompletableDeferred()
-        } else if (selected != null) {
+        } else if (available) {
             displayWait?.complete(Unit)
             displayWait = null
         }
-        present = selected != null
+        present = available
         screen = index
-        screenId = id ?: screenId.takeUnless { changed }
+        screens = displays
     }
 
     fun receive(json: JsonObject, message: Message): Boolean {
         when (message) {
             is Message.SessionReady -> if (message.viewerId == viewerId) {
                 val capable = json.str("codec") == "h264" && "video.rate" in message.capabilities
-                updateScreen(message.displays, message.activeDisplayIndex)
+                updateScreen(if (message.displaysKnown) message.displays else screens, message.activeDisplayIndex)
                 if (ready && (!capable || mode != message.mode ||
                         controller != message.activeController?.viewerId)) reset()
                 controller = message.activeController?.viewerId
@@ -159,7 +158,7 @@ internal class RemoteDesktopMediaPath(
         return true
     }
 
-    fun take(message: Control): JsonObject? {
+    fun take(message: Control): Control? {
         when (message) {
             is Control.VideoPause -> if (paused != message.paused) {
                 paused = message.paused
@@ -169,7 +168,6 @@ internal class RemoteDesktopMediaPath(
                 reset()
                 display.restart()
                 screen = message.displayIndex
-                screenId = null
             }
             is Control.SessionSetQuality -> {
                 quality = message.quality
@@ -180,12 +178,18 @@ internal class RemoteDesktopMediaPath(
                 if (message.decodeMs?.let { it.isFinite() && it >= 0 } != true ||
                     lastAck?.let { now - it < 500 } == true) return null
                 lastAck = now
-                return message.copy(bytes = null, recvAtUs = null).toJson()
+                return message.copy(bytes = null, recvAtUs = null)
             }
             else -> Unit
         }
-        val reliable = copies.take(message.toJson(), clock())
-        if (message is Control.Input && copies.due != Long.MAX_VALUE) {
+        return message
+    }
+
+    fun prepare(message: JsonObject) = copies.prepare(message)
+
+    fun written(message: JsonObject) {
+        copies.written(message, clock())
+        if (message.str("type") == "input" && copies.due != Long.MAX_VALUE) {
             repeats?.cancel()
             repeats = scope.launch {
                 while (isActive) {
@@ -196,7 +200,6 @@ internal class RemoteDesktopMediaPath(
                 }
             }
         }
-        return reliable
     }
 
     private fun detach() {
@@ -240,7 +243,7 @@ internal class RemoteDesktopMediaPath(
                     if (!live || generation != epoch) return@launch
                     pong = reply
                     val start = clock()
-                    write(Control.SessionPing(--ping, 0L).toJson())
+                    write(Control.SessionPing(--ping, 0L))
                     start
                 }
                 withTimeoutOrNull(2000) { reply.await() }?.let { best = minOf(best, it-before) }
@@ -294,7 +297,7 @@ internal class RemoteDesktopMediaPath(
                                     recovery = CompletableDeferred()
                                     display.restart()
                                     emit(RemoteDesktopBinaryInbound.ResetDecoder)
-                                    write(Control.VideoRequestKeyframe.toJson())
+                                    write(Control.VideoRequestKeyframe)
                                 } else if (switched == null) {
                                     switched = clock()
                                     params.mediaChanged(true)
