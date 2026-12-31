@@ -100,7 +100,6 @@ data class HostSettings(
     val agentOrder: List<String> = emptyList(),
     @kotlinx.serialization.Transient val reportsDefaultAgent: Boolean = false,
     @kotlinx.serialization.Transient val reportsDisabledAgents: Boolean = false,
-    @kotlinx.serialization.Transient val reportsAgentTools: Boolean = false,
     val atLimit: JsonObject? = null,
 ) {
     /** Effective host cloud availability, defaulting to true when older hosts omit `cloud`. */
@@ -3120,6 +3119,5 @@ internal fun decodeHostSettings(raw: JsonElement): HostSettings {
     return ModelJson.decodeFromJsonElement<HostSettings>(raw).copy(
         reportsDefaultAgent = (json["general"] as? JsonObject)?.containsKey("defaultAgent") == true,
         reportsDisabledAgents = json["disabledAgents"] is JsonArray,
-        reportsAgentTools = ((json["mcp"] as? JsonObject)?.get("kettu") as? JsonObject)?.get("off") is JsonArray,
     )
 }
