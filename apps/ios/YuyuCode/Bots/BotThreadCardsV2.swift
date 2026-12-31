@@ -362,6 +362,7 @@ struct BotTargetAccessCard: View {
       } else {
         // A lower level than the one asked for can be given, never a higher one.
         let preview = entry.projectGrantPreview(at: chosenLevel)
+        let projectLevel = preview?.level ?? chosenLevel
         if let preview { BotProjectGrantNote(preview: preview) }
         let levels = entry.registerProjectOnly ? [] : BotGrantLevel.upTo(entry.requestedLevel)
         if levels.count > 1 {
@@ -390,7 +391,7 @@ struct BotTargetAccessCard: View {
               answer(.allowPermanent, registerProject: true, preview: preview)
             } label: {
               Label {
-                Text("Register (\(BotV2Labels.grantLevelTitle(chosenLevel)))", tableName: "Yuyu")
+                Text("Register (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu")
               } icon: {
                 Image(icon: .check)
               }
@@ -406,7 +407,7 @@ struct BotTargetAccessCard: View {
             answer(.allowPermanent, preview: preview)
           } label: {
             Label {
-              Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosenLevel))
+              Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosenLevel, preview: preview))
             } icon: {
               Image(icon: .checkDouble)
             }
@@ -418,7 +419,7 @@ struct BotTargetAccessCard: View {
             answer(.allowPermanent, registerProject: true, preview: preview)
           } label: {
             Label {
-              Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(chosenLevel)))", tableName: "Yuyu")
+              Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu")
                 .fixedSize(horizontal: false, vertical: true)
             } icon: {
               Image(icon: .folderAdd)

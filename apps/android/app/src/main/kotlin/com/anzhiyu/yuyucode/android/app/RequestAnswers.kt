@@ -170,7 +170,7 @@ class RequestAnswerer(
     private val currentHost: () -> HostUiState? = { null },
     private val openLink: (String) -> Unit = {},
     private val linkOrigin: (String) -> (() -> Boolean) = { { true } },
-    private val refreshLinks: (String) -> Unit = {},
+    private val refreshRequests: (String) -> Unit = {},
     private val genUiDrafts: () -> GenUiStateDraftStore? = { null },
 ) {
     constructor(
@@ -588,7 +588,7 @@ class RequestAnswerer(
                         key, request, linkTarget ?: LinkDestination(client, sessionId), linkFallback,
                         linkDecision, payload, call = { call(client) }, retry = fallbackOnRestricted,
                         stillCurrent = { isActive && origin() && !changedWhileWaiting() && beforeSend?.invoke() != false },
-                        refresh = { refreshLinks(sessionId) },
+                        refresh = { refreshRequests(sessionId) },
                         lateReceipt = {
                             edit(sessionId) {
                                 it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId)
@@ -679,6 +679,11 @@ class RequestAnswerer(
                         else -> failureWords(e, computerName())
                     }
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
+                    if (e is HostRpcException && e.code == "conflict" && request is ThreadRequest.BotTargetAccess &&
+                        request.entry.handoff == null && !request.entry.unregisterProjectOnly
+                    ) {
+                        refreshRequests(sessionId)
+                    }
                     onFailed(words)
                     return@launch
                 }

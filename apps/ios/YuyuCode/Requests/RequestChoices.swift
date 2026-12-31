@@ -204,6 +204,7 @@ extension OpenRequest {
       let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
       let paths: [String]? = e.requestedProjectPath.map { [$0] }
       let level = drafts?.botTargetLevel(for: e) ?? e.requestedLevel
+      let projectLevel = preview?.level ?? level
       func answer(_ decision: BotTargetAccessDecision, register: Bool? = nil) {
         guard decision != .decline else { return answerer.botTargetAccess(e.id, decision: .decline) }
         answerer.botTargetAccess(
@@ -219,12 +220,12 @@ extension OpenRequest {
       if e.registerProjectOnly {
         return [
           decline("decline", Text("Deny")) { answer(.decline) },
-          main("register", Text("Register (\(BotV2Labels.grantLevelTitle(level)))", tableName: "Yuyu")) {
+          main("register", Text("Register (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu")) {
             answer(.allowPermanent, register: true)
           },
         ]
       }
-      let always = Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: e, level: level))
+      let always = Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: e, level: level, preview: preview))
       var items: [RequestAnswer] = [
         decline("decline", Text("Deny")) { answer(.decline) },
         main("once", Text("Allow once")) { answer(.allowOnce) },
@@ -234,7 +235,8 @@ extension OpenRequest {
         items.append(
           RequestAnswer(
             id: "promote",
-            title: Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(level)))", tableName: "Yuyu"),
+            title: Text(
+              "Add as project & always allow (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu"),
             icon: .folderAdd, role: .extra, allows: true
           ) {
             answer(.allowPermanent, register: true)

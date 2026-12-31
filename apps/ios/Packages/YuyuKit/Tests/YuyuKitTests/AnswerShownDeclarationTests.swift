@@ -83,6 +83,38 @@ struct AnswerShownDeclarationTests {
     }
   }
 
+  @Test func projectActionKeepsTheSelectedLevelAcrossGrantChanges() async throws {
+    let channel = ShownRecordingChannel()
+    let client = HostClient(channel: channel)
+    for folder in [true, false] {
+      var card = BotTargetAccessEntry(
+        id: "target", botId: "b", botName: "Bot", botHandle: "bot", requestedProjectPath: "/repo",
+        requestedFolder: folder, level: .commands, grantsChecked: true, existingFolderGrantLevel: .write)
+      for revision in 1...3 {
+        card.grantRevision = revision
+        card.existingComputerGrantLevel = revision == 2 ? .full : nil
+        let preview = try #require(card.projectGrantPreview(at: .read))
+        #expect(preview.level == (revision == 2 ? .full : .write))
+        #expect(preview.computer == (revision == 2))
+        #expect(preview.pathGrant == (revision != 2))
+        for decision in [BotTargetAccessDecision.allowOnce, .allowPermanent] {
+          for register in folder && decision == .allowPermanent ? [true, false] : [false] {
+            try await client.answerBotTargetAccess(
+              "s", entryId: card.id, decision: decision, projectMode: .selectedProjects,
+              projectPaths: ["/repo"], level: .read, registerProject: register, reviewed: card, preview: preview)
+            let params = try #require(channel.last?.params)
+            #expect(params["level"] == .string("read"))
+            #expect(params["grantRevision"] == .int(revision))
+            #expect(params["registerProject"] == (register ? .bool(true) : nil))
+            let project = decision == .allowPermanent && (register || !folder)
+            let shown: JSONValue = project ? ["handoff", "grantOutcome"] : ["handoff"]
+            #expect(params["shown"] == shown)
+          }
+        }
+      }
+    }
+  }
+
   @Test func targetGrantPreviewBindsSourceLevelAndRevision() async throws {
     let channel = ShownRecordingChannel()
     let client = HostClient(channel: channel)

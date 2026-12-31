@@ -354,7 +354,7 @@ private struct BotPlaceAsk: View {
           answer(.allowPermanent, chosen, preview)
         } label: {
           Label {
-            Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosen))
+            Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosen, preview: preview))
               .fixedSize(horizontal: false, vertical: true)
           } icon: {
             Image(icon: .checkDouble)

@@ -1691,7 +1691,7 @@ class HostModel(
             }
             visible
         },
-        refreshLinks = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
+        refreshRequests = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
         openLink = { url ->
             val owner = app
             if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {

@@ -142,6 +142,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
+import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
 import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
 import com.anzhiyu.yuyucode.kit.model.ControlSurface
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
@@ -4197,6 +4198,10 @@ internal fun permissionKindLabelKey(kind: PermissionKind): String = when (kind) 
 }
 
 @Composable
+internal fun rememberTargetGrantLevel(entry: BotTargetAccessEntry) =
+    remember(entry) { mutableStateOf(entry.requestedLevel) }
+
+@Composable
 private fun BotTargetAccessRequestBody(
     request: ThreadRequest.BotTargetAccess,
     compact: Boolean,
@@ -4204,7 +4209,7 @@ private fun BotTargetAccessRequestBody(
 ) {
     val colors = Palette.colors
     val entry = request.entry
-    var selectedLevel by remember(entry) { mutableStateOf(entry.requestedLevel) }
+    var selectedLevel by rememberTargetGrantLevel(entry)
     val summary = remember(entry, selectedLevel) { buildBotTargetAccessCardSummary(entry, selectedLevel) }
     if (summary.isHandoff) {
         val review = remember(entry) { HandoffReview(entry) }

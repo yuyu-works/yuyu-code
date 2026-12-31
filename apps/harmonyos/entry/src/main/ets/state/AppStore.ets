@@ -9419,21 +9419,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const card = this.cardCurrent(check, entryId);
     const guard: HostSendCheck | undefined = card ?
       (retry?: boolean): boolean => card() && (!canSend || canSend(retry)) : canSend;
-    await target.client.call(
-      target.client.wire.answerBotTargetAccess(
-        target.id,
-        entryId,
-        decision,
-        projectMode,
-        projectPaths,
-        level,
-        registerProject,
-        shown,
-        grantRevision,
-      ),
-      undefined, guard, guard ? 'noReplay' : undefined, undefined,
-      canSend ? VERIFIED_BOT_TARGET : undefined,
-    );
+    try {
+      await target.client.call(
+        target.client.wire.answerBotTargetAccess(
+          target.id,
+          entryId,
+          decision,
+          projectMode,
+          projectPaths,
+          level,
+          registerProject,
+          shown,
+          grantRevision,
+        ),
+        undefined, guard, guard ? 'noReplay' : undefined, undefined,
+        canSend ? VERIFIED_BOT_TARGET : undefined,
+      );
+    } catch (error) {
+      if ((error as HostCallError)?.code === 'conflict' && entry?.handoff === undefined &&
+        !entry?.unregisterProjectOnly && this.sameSessionConnection(fullSessionId, target)) {
+        this.requestsMayDiffer(fullSessionId);
+      }
+      throw error as Error;
+    }
   }
 
   async answerBotSshAccess(
