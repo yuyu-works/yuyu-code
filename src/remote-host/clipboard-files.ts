@@ -1,3 +1,4 @@
+import type { PushFileDone } from './file-transfer'
 import { basename, dirname } from 'node:path'
 import { lstat } from 'node:fs/promises'
 import { matchesVersion, type FileGrant, type FileVersion } from '@shared/remote-desktop-files'
@@ -41,4 +42,21 @@ export async function fileStillSelected(meta: Record<string, unknown>): Promise<
   if (!meta.expected || meta.op === 'push-file') return true
   const info = await lstat(String(meta.path)).catch(() => null)
   return !!info && info.isFile() && matchesVersion(info, meta.expected as FileVersion)
+}
+
+export const FILE_CHANGED = {
+  code: 'forbidden',
+  message: 'The selected file changed',
+  data: { reason: 'changed' },
+} as const
+
+export type UploadReceipt = Omit<PushFileDone, 'savedPath'> & { savedPath?: string }
+
+export function receipt(
+  meta: Record<string, unknown> | undefined,
+  done: PushFileDone,
+): UploadReceipt {
+  if (!isClipboardRequest(meta)) return done
+  const { savedName, bytesWritten, sha256 } = done
+  return { done: true, savedName, bytesWritten, sha256 }
 }

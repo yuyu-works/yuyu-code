@@ -13,6 +13,9 @@
 import { matchesVersion, type FileVersion } from '@shared/remote-desktop-files'
 import {
   resolveFiles,
+  receipt,
+  type UploadReceipt,
+  FILE_CHANGED,
   isClipboardRequest,
   fileStillSelected,
   clipboardPath,
@@ -169,14 +172,6 @@ export interface PushFileDone {
   savedName: string
   bytesWritten: number
   sha256: string
-}
-
-type UploadReceipt = Omit<PushFileDone, 'savedPath'> & { savedPath?: string }
-
-function receipt(meta: Record<string, unknown> | undefined, done: PushFileDone): UploadReceipt {
-  if (!isClipboardRequest(meta)) return done
-  const { savedName, bytesWritten, sha256 } = done
-  return { done: true, savedName, bytesWritten, sha256 }
 }
 
 export interface TransferErrorFrame {
@@ -398,11 +393,7 @@ export class HostFileTransferService {
       return
     }
     if (meta !== request.meta && !(await fileStillSelected(meta))) {
-      request.reject({
-        code: 'forbidden',
-        message: 'The selected file changed',
-        data: { reason: 'changed' },
-      })
+      request.reject(FILE_CHANGED)
       return
     }
     switch (meta.op) {
@@ -489,6 +480,14 @@ export class HostFileTransferService {
       return
     }
 
+    if (meta !== request.meta && meta.expected) {
+      const opened = await handle.stat().catch(() => null)
+      if (!opened || !opened.isFile() || !matchesVersion(opened, meta.expected as FileVersion)) {
+        await handle.close().catch(() => {})
+        request.reject(FILE_CHANGED)
+        return
+      }
+    }
     const stream = request.accept()
     let cancelled = false
     stream.onClose(() => {

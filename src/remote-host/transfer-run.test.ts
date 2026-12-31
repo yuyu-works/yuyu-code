@@ -16,7 +16,7 @@ import {
 import type { NetworkInterfaceInfo } from 'node:os'
 import os from 'node:os'
 import path from 'node:path'
-import { grantFiles } from './clipboard-files'
+import * as fileGrants from './clipboard-files'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { KeepaliveTimings } from '@shared/remote/keepalive'
@@ -397,7 +397,7 @@ describe('a transfer whose connection is lost', () => {
     const alias = 'rd-clip:' + token + ':0'
     env.actAs('desktop')
     const grant = (direction: 'upload' | 'download') =>
-      grantFiles('desktop', { direction, token, paths: [remotePath] })
+      fileGrants.grantFiles('desktop', { direction, token, paths: [remotePath] })
     const revoke = grant('upload')
     const cuts: string[] = []
     function interrupt(job: string, bytes: number) {
@@ -453,7 +453,7 @@ describe('a transfer whose connection is lost', () => {
       timing,
     })
     const grant = (direction: 'upload' | 'download') =>
-      grantFiles('desktop', { token, paths: [staged], direction })
+      fileGrants.grantFiles('desktop', { token, paths: [staged], direction })
     const revoke = grant('upload')
     try {
       await jobs.start({
@@ -486,49 +486,62 @@ describe('a transfer whose connection is lost', () => {
     }
   })
 
-  it('rejects a changed download at its grant without exposing the source', async () => {
-    const env = await setup({})
-    env.actAs('desktop')
-    const name = 'copy.txt',
-      file = path.join(env.remote, name)
-    await writeFile(file, 'before')
-    const { size, mtimeMs } = await stat(file)
-    const token = 'a'.repeat(32)
-    const release = grantFiles('desktop', {
-      token,
-      direction: 'download',
-      paths: [file],
-      versions: [{ size, mtimeMs }],
-    })
-    const items: RemoteTransferItem[] = []
-    const jobs = new TransferJobs({
-      open: env.open,
-      readyRelay: async () => {},
-      routeOf: () => null,
-      changed: (item) => items.push(item),
-      log: () => {},
-      timing,
-    })
-    try {
-      await appendFile(file, ' after')
-      await jobs.start({
-        type: 'remote-host:file-transfer-start',
-        hostId: env.host.id,
-        transferId: 'pull',
-        op: {
-          kind: 'pull-file',
-          name,
-          path: 'rd-clip:' + token + ':0',
-          destPath: path.join(env.local, 'stage'),
-        },
+  it.each(['selection', 'open'])(
+    'rejects a changed download at its grant without exposing the source (%s)',
+    async (when) => {
+      const env = await setup({})
+      env.actAs('desktop')
+      const name = 'copy.txt',
+        file = path.join(env.remote, name)
+      await writeFile(file, 'before')
+      const { size, mtimeMs } = await stat(file)
+      const token = 'a'.repeat(32)
+      const release = fileGrants.grantFiles('desktop', {
+        token,
+        direction: 'download',
+        paths: [file],
+        versions: [{ size, mtimeMs }],
       })
-      expect(items.at(-1)).toMatchObject({ state: 'error', failure: 'changed' })
-      expect(JSON.stringify(items)).not.toContain(env.remote)
-    } finally {
-      release()
-      await jobs.stop()
-    }
-  })
+      const items: RemoteTransferItem[] = []
+      const jobs = new TransferJobs({
+        open: env.open,
+        readyRelay: async () => {},
+        routeOf: () => null,
+        changed: (item) => items.push(item),
+        log: () => {},
+        timing,
+      })
+      const check = fileGrants.fileStillSelected
+      const inspect = vi.spyOn(fileGrants, 'fileStillSelected')
+      try {
+        if (when === 'selection') await appendFile(file, ' after')
+        else
+          inspect.mockImplementationOnce(async (meta) => {
+            const selected = await check(meta)
+            await appendFile(file, ' after')
+            return selected
+          })
+        await jobs.start({
+          type: 'remote-host:file-transfer-start',
+          hostId: env.host.id,
+          transferId: 'pull',
+          op: {
+            kind: 'pull-file',
+            name,
+            path: 'rd-clip:' + token + ':0',
+            destPath: path.join(env.local, 'stage'),
+          },
+        })
+        expect(items.at(-1)).toMatchObject({ state: 'error', failure: 'changed' })
+        expect(JSON.stringify(items)).not.toContain(env.remote)
+        expect(inspect).toHaveBeenCalled()
+      } finally {
+        inspect.mockRestore()
+        release()
+        await jobs.stop()
+      }
+    },
+  )
 
   it('does not restart a clipboard upload with a changed file on reconnect', async () => {
     const env = await setup({ direct: { bytesPerSec: 2000 * KB } })
@@ -538,7 +551,7 @@ describe('a transfer whose connection is lost', () => {
     await writeFile(localPath, randomBytes(900 * KB))
     const { size, mtimeMs } = await stat(localPath)
     const token = 'd'.repeat(32)
-    const revoke = grantFiles('desktop', {
+    const revoke = fileGrants.grantFiles('desktop', {
       token,
       paths: [path.join(env.remote, name)],
       direction: 'upload',

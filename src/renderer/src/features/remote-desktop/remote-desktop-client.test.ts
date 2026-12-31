@@ -2209,7 +2209,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
   })
 
-  it.each(['image', 'file', 'switch'] as const)(
+  it.each(['image', 'file', 'click', 'switch'] as const)(
     'orders a mixed %s paste and following input at the session entry',
     async (kind) => {
       const check = Promise.withResolvers<null>()
@@ -2236,7 +2236,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       pasteIntoRemoteDesktop('pointer', 'A', [
         new File(['x'], image ? 'p.png' : 'f.txt', { type: image ? 'image/png' : 'text/plain' }),
       ])
-      sendRemoteDesktopInput('pointer', enter)
+      const next = kind === 'click' ? click : enter
+      sendRemoteDesktopInput('pointer', next)
       await vi.advanceTimersByTimeAsync(0)
       if (image) expect.soft(files).not.toHaveBeenCalled()
       else {
@@ -2251,7 +2252,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       }
       check.resolve(null)
       await vi.advanceTimersByTimeAsync(0)
-      expect(t.inputs()).toEqual(kind === 'switch' ? [] : [{ kind: 'text', text: 'A' }, enter])
+      expect(t.inputs()).toEqual(kind === 'switch' ? [] : [{ kind: 'text', text: 'A' }, next])
     },
   )
   const imageSharing = {

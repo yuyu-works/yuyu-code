@@ -522,14 +522,15 @@ describe('desktop clipboard files', () => {
         cancelFileTransfer: vi.fn(),
       }
       const page = new PageFiles(f.shelf, remote)
+      const sendText = vi.fn()
       const client = new ViewerClipboard({
         own: {
-          read: async () => ({ kind: 'none' }),
+          read: async () => ({ kind: 'text', text: 'A' }),
           write: async () => {},
           files: async (request, drop) => page.request(1, request, drop as string[]),
         },
         hostId: 'host',
-        send() {},
+        send: sendText,
         type() {},
         say: (n) => notices.push(n),
         fileAction: (m) => host.action(m),
@@ -570,6 +571,9 @@ describe('desktop clipboard files', () => {
         wire.read(data)
       }
       client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, send)
+      await client.offer()
+      await client.offer()
+      expect(sendText).toHaveBeenCalledOnce()
       if (mode === 'take' || mode === 'changed') {
         host.offer(wire, (await host.read())!)
         expect(jobs).toEqual([])
@@ -637,6 +641,8 @@ describe('desktop clipboard files', () => {
       }
       expect(await readFile(join(f.download, basename(file)), 'utf8')).toBe('old')
       expect(pastes).toBe(mode === 'paste' ? 1 : 0)
+      await client.offer()
+      expect(sendText).toHaveBeenCalledTimes(mode === 'drop' ? 1 : 2)
       wire.close()
     },
   )
