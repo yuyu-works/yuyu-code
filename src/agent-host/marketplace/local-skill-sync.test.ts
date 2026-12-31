@@ -226,6 +226,48 @@ describe('a local skill updated by another computer', () => {
     },
   )
 
+  it.for(['empty', 'denied'])(
+    'blocks updates with a readable folder but a main file that is %s',
+    async (damage, context) => {
+      if (damage === 'denied' && (process.platform === 'win32' || process.getuid?.() === 0)) {
+        context.skip()
+      }
+      const service = makeService()
+      const origin = await install(service, 'alpha')
+      await rename(origin, origin + '-away')
+      await receive(service, 'Peer.', [{ relativePath: 'notes.txt', content: 'Only here' }])
+      await rename(origin + '-away', origin)
+      const dir = service.managedSkillDir(kept[0]!)
+      const main = path.join(dir, 'SKILL.md')
+      const record = () => readFile(path.join(path.dirname(dir), '.local-source'), 'utf8')
+      for (const stage of ['pending', 'recorded']) {
+        const before = await record()
+        if (stage === 'recorded') await put(origin, { 'SKILL.md': md('alpha', 'New.') })
+        if (damage === 'denied') await chmod(main, 0)
+        else await writeFile(main, '')
+        try {
+          expect.soft(await stateOf(service)).toMatchObject({
+            state: 'unreadable',
+            problem: expect.stringContaining('SKILL.md'),
+          })
+          expect.soft(await syncOne(service)).toMatchObject({
+            status: 'failed',
+            reason: expect.stringContaining('SKILL.md'),
+          })
+          expect.soft(await record()).toBe(before)
+          expect(await read(service, 'notes.txt')).toBe('Only here')
+        } finally {
+          await chmod(main, 0o600)
+        }
+        await writeFile(main, md('alpha', 'Fixed.'))
+        if (stage === 'pending') expect(await stateOf(service)).toEqual({ state: 'same' })
+      }
+      await rm(dir, { recursive: true })
+      expect(await syncOne(service)).toMatchObject({ status: 'synced' })
+      expect(await read(service)).toContain('New.')
+    },
+  )
+
   it.each(['missing', 'linked'])(
     'preserves pulled attachments when the managed SKILL.md is %s',
     async (damage) => {

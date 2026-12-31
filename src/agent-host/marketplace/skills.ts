@@ -7,7 +7,6 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   lstat,
   mkdir,
-  open,
   readdir,
   readFile,
   readlink,
@@ -123,7 +122,7 @@ import {
   type SkillsCatalogFile,
 } from './skill-catalog-file'
 import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
-import { matchesSyncedSource, saveSourceDigest, sourceState } from './skill-source'
+import { matchesSyncedSource, readText, saveSourceDigest, sourceState } from './skill-source'
 import {
   SkillDownloads,
   copyFolder,
@@ -3304,22 +3303,6 @@ async function readSkillFolders(
   }
   for (const root of roots) await visit(root, 1)
   return out
-}
-
-/** The start of a file, which holds a SKILL.md's frontmatter; null when it is no file. */
-async function readText(file: string): Promise<string | null> {
-  let handle
-  try {
-    handle = await open(file, 'r')
-    if (!(await handle.stat()).isFile()) return null
-    const buffer = Buffer.alloc(SKILL_MD_BYTES)
-    const { bytesRead } = await handle.read(buffer, 0, SKILL_MD_BYTES, 0)
-    return buffer.subarray(0, bytesRead).toString('utf8')
-  } catch {
-    return null
-  } finally {
-    await handle?.close()
-  }
 }
 
 /**
