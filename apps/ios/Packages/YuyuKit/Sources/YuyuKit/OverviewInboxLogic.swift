@@ -544,9 +544,13 @@ public struct InboxReadCache {
     "\(item.updatedAt).\(PendingSend.fingerprint(item.answerTarget))"
   }
 
+  public func discard(_ id: String) {
+    if saved[id] != nil { saved[id] = nil }
+  }
+
   public func received(_ event: AgentInboxChangedEvent) {
     if event.allRead == true { saved = [:] }
-    if let id = event.removedId ?? event.item.flatMap({ $0.unread ? nil : $0.id }), saved[id] != nil { saved[id] = nil }
+    if let id = event.removedId ?? event.item.flatMap({ $0.unread ? nil : $0.id }) { discard(id) }
   }
 }
 

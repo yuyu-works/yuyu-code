@@ -42,6 +42,8 @@ fi
     /^  func applyEvent(hostId:/,/^  }/p
     /^  func removeHost(/,/^  }/p
     /^  func syncClocks(/,/^  }/p
+    /^  func markRead(host:/,/^  }/p
+    /^  func isSending(/,/^  }/p
     /^  func refresh(hosts:/,/^  \/\/ MARK: - Read State Actions/p
   ' YuyuCode/Overview/AgentInboxStore.swift
   echo '}'

@@ -22,6 +22,7 @@ extension ConnectionState {
   var page: (Int) throws -> JSONValue = { _ in ["items": []] }
 
   init(_ id: String) { self.id = id }
+  func words(for error: any Error) -> String? { nil }
 
   nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
 
@@ -66,8 +67,15 @@ final class NotificationsModel {
   var sentReplies = [String: String]()
   var drafts = [InboxDetailRoute: String]()
   func owns(_ host: HostModel) -> Bool { true }
-  func offlineReads(_ id: String) -> InboxReadCache? { nil }
-  func sendRead(host: HostModel, item: AgentInboxItem, unread: Bool) {}
+  var defaults: UserDefaults?
+  var account = "one"
+  var sent: [String] = []
+  func offlineReads(_ id: String) -> InboxReadCache? {
+    defaults.map { InboxReadCache(site: "site", account: account, hostId: id, defaults: $0) }
+  }
+  func sendRead(host: HostModel, item: AgentInboxItem, unread: Bool) {
+    sent.append("\(host.id)/\(item.id)/\(unread)")
+  }
 }
 
 private func message(_ id: String, later: Double? = nil, unread: Bool = false) -> AgentInboxItem {
@@ -126,4 +134,64 @@ func newClockSampleReschedulesOnlyItsInbox(offset: Double, listFirst: Bool) asyn
     mac.clock.read(hostNow: due, at: Date(timeIntervalSince1970: due / 1000))
     #expect(store.state.clockOffsets[mac.id] == nil)
   }
+}
+
+extension AgentInboxStore {
+  fileprivate func readOffline(_ item: AgentInboxItem, on host: HostModel) {
+    let snapshot = ScopedAgentInboxItem(hostId: host.id, item: item)
+    applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: item))
+    state.markRead(snapshot)
+    state.deferRead(snapshot, offline: offlineReads(host.id))
+  }
+}
+
+@Test(arguments: [true, false], [true, false])
+func manualUnreadCancelsOnlyItsSavedRead(listFailed: Bool, replyFirst: Bool) async throws {
+  let suite = UUID().uuidString
+  let disk = try #require(UserDefaults(suiteName: suite))
+  defer { disk.removePersistentDomain(forName: suite) }
+  let mac = HostModel("mac")
+  let pc = HostModel("pc")
+  let a = message("a", unread: true)
+  let b = message("b", unread: true)
+  let store = AgentInboxStore()
+  store.defaults = disk
+  store.readOffline(a, on: mac)
+  store.readOffline(b, on: mac)
+  store.readOffline(a, on: pc)
+  let other = AgentInboxStore()
+  other.defaults = disk
+  other.account = "two"
+  other.readOffline(a, on: mac)
+  let current = try #require(store.state.items["mac/a"]?.item)
+  // An unchanged unread broadcast is not an explicit user action.
+  store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(item: b))
+  func acceptReply() { store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(item: a)) }
+  func markUnread() {
+    store.markRead(host: mac, item: current, unread: true)
+    if replyFirst { acceptReply() }
+  }
+  if listFailed {
+    mac.page = { _ in throw URLError(.timedOut) }
+    await store.refresh(hosts: [mac])
+    markUnread()
+  }
+  mac.page = { _ in
+    if !listFailed { markUnread() }
+    return try list([a, b])
+  }
+  await store.refresh(hosts: [mac])
+  if !replyFirst { acceptReply() }
+  #expect(store.sent.sorted() == ["mac/a/true", "mac/b/false"])
+  #expect(store.state.items["mac/a"]?.item == a)
+
+  let restart = AgentInboxStore()
+  restart.defaults = disk
+  mac.page = { _ in try list([a, b]) }
+  pc.page = { _ in try list([a]) }
+  await restart.refresh(hosts: [mac, pc])
+  #expect(restart.sent.sorted() == ["mac/b/false", "pc/a/false"])
+  #expect(restart.state.items["mac/a"]?.item == a)
+  await other.refresh(hosts: [mac])
+  #expect(other.sent == ["mac/a/false"])
 }

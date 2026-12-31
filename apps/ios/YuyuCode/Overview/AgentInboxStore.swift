@@ -324,6 +324,7 @@ final class AgentInboxStore {
       }
       var changed = item
       changed.unread = true
+      offlineReads(host.id)?.discard(item.id)
       state.finishRead(ScopedAgentInboxItem(hostId: host.id, item: changed))
       state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: changed))
     } else {
