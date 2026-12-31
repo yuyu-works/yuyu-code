@@ -78,6 +78,7 @@ struct RemoteDesktopView: View {
       stream.setSceneActive(next != .background, foreground: next == .active)
     }
     .onChange(of: host.app?.lock.locked) { stream.updateMediaVisibility() }
+    .onChange(of: host.app?.networkCost) { stream.refreshVideoLimit() }
     .onChange(of: host.app?.networkChanges) { _, _ in
       stream.networkChanged()
     }

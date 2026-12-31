@@ -106,6 +106,32 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
   private(set) var channels = [String]()
   private(set) var control: MuxStream?
   private(set) var video: MuxStream?
+  private(set) var videos = [MuxStream]()
+  private(set) var pendingVideo: MuxIncomingRequest?
+  private(set) var pendingControl: MuxIncomingRequest?
+  var holdVideo = false
+  var holdControl = false
+  private(set) var endedVideo = 0
+  private final class Cost: Sendable {
+    let value = Mutex((false, false))
+  }
+  private let cost = Cost()
+  func setCost(expensive: Bool = false, constrained: Bool = false, notify: Bool = true) {
+    cost.value.withLock { $0 = (expensive, constrained) }
+    if notify { session.refreshVideoLimit() }
+  }
+  func acceptVideo() throws {
+    let request = try #require(pendingVideo)
+    pendingVideo = nil
+    video = request.accept()
+    if let video { videos.append(video) }
+  }
+  func acceptControl() throws {
+    let request = try #require(pendingControl)
+    pendingControl = nil
+    holdControl = false
+    accept(request)
+  }
   private(set) var media = [MuxStream]()
   private(set) var messages = [JSONValue]()
   private(set) var finished = Set<UInt32>()
@@ -122,7 +148,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
 
   init(
     route: DataLaneRouteKind = .direct, advertised: Bool = true, native: Bool = true, viaNode: Bool = false,
-    params: RemoteDesktopBinaryOpenParams = .init()
+    params: RemoteDesktopBinaryOpenParams = .init(), expensive: Bool = false, constrained: Bool = false
   ) throws {
     let (device, computer) = MemoryTransport.pair()
     let ciphers = try connectedCiphers()
@@ -139,12 +165,14 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
       lane.restrictDesktop(to: path.viewerId)
     }
     system = MediaPeers(viaNode: viaNode)
+    cost.value.withLock { $0 = (expensive, constrained) }
     session = RemoteDesktopBinarySession.attach(
       on: path, params: params, ownsLane: route == .rdRelay, mediaSystem: native ? system : nil,
-      mediaClock: time.clock)
+      mediaClock: time.clock, networkCost: { [cost] in cost.value.withLock { $0 } })
     Task { [weak self, session] in
       for await event in session.events {
         switch event {
+        case .videoEnded: self?.endedVideo += 1
         case .mediaRoute(let route): self?.routes.append(route)
         case .video(let packet): self?.pictures.append(packet)
         case .control(let control): self?.controls.append(control)
@@ -177,6 +205,10 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
       Issue.record("Unexpected stream target")
       return request.reject()
     }
+    if channel == "rd/control" && holdControl {
+      pendingControl = request
+      return
+    }
     channels.append(channel)
     let stream: MuxStream
     switch channel {
@@ -185,7 +217,10 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
       control = stream
     case "rd/video":
       #expect(request.meta?["viewerId"] == viewer)
-      video = request.accept()
+      if holdVideo { pendingVideo = request; return }
+      let accepted = request.accept()
+      video = accepted
+      videos.append(accepted)
       return
     case "rd/media":
       #expect(request.meta == ["viewerId": viewer])

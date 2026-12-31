@@ -138,6 +138,7 @@ import Testing
     let host = try RDMediaDesktop()
     defer { host.close() }
     let peer = try await host.start()
+    let originalVideo = try #require(host.video)
     try peer.picture(2)
     try await waitForMedia { host.pictures.last?.seq == 2 }
     switch change {
@@ -161,11 +162,16 @@ import Testing
     try peer.picture(100, frame: 2)
     host.time.skip(.seconds(60))
     try await host.barrier()
-    #expect(host.channels.count == 3)
+    #expect(host.media.count == 1)
     if change == "endVideo" { return }
     if change == "removed" {
       try await host.say(["type": "displays.changed", "activeDisplayIndex": 0, "displays": [["id": 2, "index": 0]]])
       try await host.barrier()
+    }
+    if change == "replaced" || change == "removed" {
+      try await waitForMedia { originalVideo.isClosed && host.videos.count == 2 }
+      #expect(host.pictures.map(\.seq) == [1, 2])
+      #expect(host.control?.isClosed == false)
     }
     if change == "pause" {
       host.session.send(.videoPause(paused: false))

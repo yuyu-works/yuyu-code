@@ -503,6 +503,8 @@ final class RemoteDesktopStream {
     openStream(bypassBackoff: bypassBackoff)
   }
 
+  func refreshVideoLimit() { binarySession?.refreshVideoLimit() }
+
   /// This iPhone is on another network, where a picture that is on its way back may come at once.
   func networkChanged() {
     lastRoute = nil
@@ -1328,7 +1330,6 @@ final class RemoteDesktopStream {
     // Prefer the binary Data Lane (`rd/control` + `rd/video`) with strict `.noCommunity` QoS policy.
     if let remote = host.remote {
       usingLegacyRpc = false
-      let cost = host.app?.networkCost
       let params = RemoteDesktopBinaryOpenParams(
         mode: desiredMode,
         takeOver: false,
@@ -1339,16 +1340,16 @@ final class RemoteDesktopStream {
         mapPrimaryModifier: false,
         localCursor: localCursorEnabled,
         clipboard: true,
-        bypassP2pBackoff: bypassBackoff,
-        isExpensive: cost?.isExpensive == true,
-        isConstrained: cost?.isConstrained == true
+        bypassP2pBackoff: bypassBackoff
       )
       let approveNode: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
         await self?.approveNode(node, generation: gen) ?? false
       }
       let route = nodeChange.map { RemoteDesktopBinarySession.Route.switching(to: $0.target) } ?? lastRoute
       let session = RemoteDesktopBinarySession.open(
-        via: remote, params: params, after: route, approveNode: isNodeDeclined ? nil : approveNode,
+        via: remote, params: params, after: route,
+        networkCost: host.app?.desktopVideoNetwork ?? { (false, false) },
+        approveNode: isNodeDeclined ? nil : approveNode,
         isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false })
       binarySession = session
       updateMediaVisibility()

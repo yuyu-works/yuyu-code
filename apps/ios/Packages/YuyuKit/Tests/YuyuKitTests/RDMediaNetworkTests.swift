@@ -12,12 +12,95 @@ import Testing
     ] {
       let host = try RDMediaDesktop(
         advertised: advertised,
-        params: .init(quality: quality, isExpensive: expensive, isConstrained: constrained))
+        params: .init(quality: quality), expensive: expensive, constrained: constrained)
       defer { host.close() }
       try await host.ready()
       #expect(host.control?.meta?["maxBitrateBps"] == nil)
       #expect(host.video?.meta?["maxBitrateBps"] == (limited ? JSONValue.int(4_000_000) : nil))
       #expect(host.channels == ["rd/control", "rd/video"])
+    }
+  }
+
+  @Test func qualityBeforeControlAndCostDuringVideoOpenAreResampled() async throws {
+    let host = try RDMediaDesktop(params: .init(quality: .crisp), expensive: true)
+    defer { host.close() }
+    host.holdControl = true
+    host.holdVideo = true
+    try await waitForMedia { host.pendingControl != nil }
+    host.session.send(.sessionSetQuality(.auto))
+    try host.acceptControl()
+    try await waitForMedia { host.pendingVideo != nil }
+    #expect(host.pendingVideo?.meta?["maxBitrateBps"] == 4_000_000)
+    // No notification between the request and reply. Admission itself must re-read the path.
+    host.setCost(notify: false)
+    try host.acceptVideo()
+    try await waitForMedia { host.pendingVideo != nil }
+    #expect(host.pendingVideo?.meta?["maxBitrateBps"] == nil)
+    host.setCost(constrained: true)
+    try host.acceptVideo()
+    try await waitForMedia { host.pendingVideo != nil }
+    #expect(host.pendingVideo?.meta?["maxBitrateBps"] == 4_000_000)
+    host.session.send(.sessionSetQuality(.native))
+    host.holdVideo = false
+    try host.acceptVideo()
+    try await waitForMedia { host.videos.count == 4 && host.lane.activeStreams == 2 }
+    #expect(host.video?.meta?["maxBitrateBps"] == nil)
+    #expect(host.channels.filter { $0 == "rd/control" }.count == 1)
+    try await host.ready()
+    try await host.picture(1)
+    try await waitForMedia { host.pictures.count == 1 }
+  }
+
+  @Test(arguments: [DataLaneRouteKind.direct, .lanDirect, .p2p])
+  func changingLimitOnlyReplacesTheVideoPort(_ route: DataLaneRouteKind) async throws {
+    let host = try RDMediaDesktop(route: route, params: .init(quality: .auto), expensive: true)
+    defer { host.close() }
+    let first = try await host.start()
+    let control = try #require(host.control)
+    let original = try #require(host.video)
+    let down = RemoteDesktopViewerToHostControl.input(.key(code: "ShiftLeft", action: .down))
+    let up = RemoteDesktopViewerToHostControl.input(.key(code: "ShiftLeft", action: .up))
+    host.session.send(down)
+    try await waitForMedia { host.messages.last?["n"] == 1 }
+    host.holdVideo = true
+    host.session.send(.sessionSetQuality(.crisp))
+    try await waitForMedia { host.pendingVideo != nil && first.closed }
+    #expect(host.pendingVideo?.meta?["maxBitrateBps"] == nil)
+    // The host closes the old video while the new one still awaits acknowledgement.
+    try await original.end()
+    host.holdVideo = false
+    try host.acceptVideo()
+    try await host.picture(2)
+    try await host.probe(start: 4)
+    let current = try await host.openTrack(attempt: 2)
+    try current.picture(3)
+    try await waitForMedia { host.pictures.last?.seq == 3 }
+    host.session.send(up)
+    try await waitForMedia { host.messages.last?["n"] == 2 }
+    #expect(host.messages.filter { $0["type"] == "input" }.compactMap { $0["event"] } == [down.json["event"], up.json["event"]].compactMap { $0 })
+    #expect(host.control === control && !control.isClosed && !current.closed)
+    #expect(host.endedVideo == 0)
+    host.session.send(.sessionSetQuality(.native))
+    host.session.send(.sessionSetQuality(.auto))
+    try await waitForMedia { host.videos.count == 3 && host.video?.meta?["maxBitrateBps"] == 4_000_000 }
+    host.setCost()
+    try await waitForMedia { host.videos.count == 4 && host.video?.meta?["maxBitrateBps"] == nil }
+    #expect(host.channels.filter { $0 == "rd/control" }.count == 1)
+    #expect(host.videos.allSatisfy { $0.meta?["viewerId"] == host.viewer })
+    #expect(!host.session.isClosed && !control.isClosed)
+  }
+
+  @Test func dedicatedOrLegacyViewerNeverCancelsItsOnlyVideo() async throws {
+    for route in [DataLaneRouteKind.rdRelay, .direct] {
+      let host = try RDMediaDesktop(route: route, advertised: route == .rdRelay, params: .init(quality: .auto), expensive: true)
+      defer { host.close() }
+      try await host.ready()
+      host.session.send(.sessionSetQuality(.crisp))
+      try await waitForMedia { host.messages.contains { $0["quality"] == "crisp" } }
+      try await host.picture(1)
+      try await waitForMedia { host.pictures.count == 1 }
+      #expect(host.channels == ["rd/control", "rd/video"])
+      #expect(host.pings.isEmpty && !host.lane.isClosed)
     }
   }
 

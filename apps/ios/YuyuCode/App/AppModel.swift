@@ -153,7 +153,7 @@ final class AppModel {
     @ObservationIgnored var lastNetwork: [String]?
     var networkChanges = 0
     @ObservationIgnored var cellularOnly = false
-    @ObservationIgnored var networkCost: ThreadReadAhead.Network?
+    var networkCost: ThreadReadAhead.Network?
     @ObservationIgnored var foreground = false
     @ObservationIgnored var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
@@ -845,6 +845,15 @@ final class AppModel {
     get { core.cellularOnly }
     set { core.cellularOnly = newValue }
   }
+  /// Sample the live path at video open and again when its acknowledgement arrives.
+  var desktopVideoNetwork: RemoteDesktopBinarySession.NetworkCost {
+    let monitor = core.network
+    return {
+      let path = monitor.currentPath
+      return (path.isExpensive, path.isConstrained)
+    }
+  }
+
   /// What the network costs, by which the hosts read sessions ahead; nil until the system says.
   private(set) var networkCost: ThreadReadAhead.Network? {
     get { core.networkCost }

@@ -690,8 +690,6 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   /// This device can take part in sharing the clipboard.
   public var clipboard: Bool
   public var bypassP2pBackoff: Bool
-  public var isExpensive: Bool
-  public var isConstrained: Bool
 
   public init(
     mode: RemoteDesktopMode = .control,
@@ -703,9 +701,7 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
     mapPrimaryModifier: Bool = false,
     localCursor: Bool? = true,
     clipboard: Bool = false,
-    bypassP2pBackoff: Bool = false,
-    isExpensive: Bool = false,
-    isConstrained: Bool = false
+    bypassP2pBackoff: Bool = false
   ) {
     self.mode = mode
     self.takeOver = takeOver
@@ -717,8 +713,6 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
     self.localCursor = localCursor
     self.clipboard = clipboard
     self.bypassP2pBackoff = bypassP2pBackoff
-    self.isExpensive = isExpensive
-    self.isConstrained = isConstrained
   }
 }
 
@@ -768,6 +762,11 @@ public final class RemoteDesktopBinarySession: Sendable {
   }
 
   /// The computer's viewer for this session, on one of the ways there.
+  private struct VideoBinding: Equatable {
+    var limited: Bool
+    var displayGeneration: Int
+  }
+
   private struct Viewer {
     let path: RDViewerDial.Path
     let ownsLane: Bool
@@ -775,6 +774,10 @@ public final class RemoteDesktopBinarySession: Sendable {
     let mode: RemoteDesktopMode
     var control: MuxStream?
     var video: MuxStream?
+    var videoBinding: VideoBinding?
+    var displayGeneration = 0
+    var replacingVideo: Task<Void, Never>?
+    var readingVideo: Task<Void, Never>?
     var offersAudio = false
     var audio: MuxStream?
     /// What goes to the computer, in order.
@@ -792,6 +795,8 @@ public final class RemoteDesktopBinarySession: Sendable {
 
     func close() {
       media?.stop()
+      replacingVideo?.cancel()
+      readingVideo?.cancel()
       outbound?.finish()
       audio?.cancel()
       video?.cancel()
@@ -845,6 +850,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var begun: Set<ClientDataLane.DialStage> = []
     var viewer: Viewer?
     var mediaVisible = true
+    var quality: RemoteDesktopQuality?
     var viewerIds: [String] = []
     /// Those of them the computer was told such a viewer for.
     var replacing: Set<String> = []
@@ -868,13 +874,17 @@ public final class RemoteDesktopBinarySession: Sendable {
   private let log: @Sendable (TraceLine) -> Void
   private let state = Mutex(State())
 
+  public typealias NetworkCost = @Sendable () -> (isExpensive: Bool, isConstrained: Bool)
+  private let networkCost: NetworkCost
+
   private let mediaSystem: (any RDMediaSystem)?
   private let mediaClock: RemoteDesktopWatchdogClock
 
   private init(
     log: @escaping @Sendable (TraceLine) -> Void, mediaSystem: (any RDMediaSystem)?,
-    mediaClock: RemoteDesktopWatchdogClock = .continuous
+    mediaClock: RemoteDesktopWatchdogClock = .continuous, networkCost: @escaping NetworkCost = { (false, false) }
   ) {
+    self.networkCost = networkCost
     self.mediaSystem = mediaSystem
     self.mediaClock = mediaClock
     (self.events, self.eventContinuation) = AsyncStream.makeStream(of: RemoteDesktopBinaryInbound.self)
@@ -932,12 +942,13 @@ public final class RemoteDesktopBinarySession: Sendable {
     via remote: RemoteChannel,
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
     after last: Route? = nil,
+    networkCost: @escaping NetworkCost = { (false, false) },
     approveNode: (@Sendable (RDNode) async -> Bool)? = nil,
     isNodeApproved: @escaping @Sendable (RDNode) async -> Bool = { _ in false }
   ) -> RemoteDesktopBinarySession {
     open(
       via: remote, params: params, after: last, approvalTimeout: RDViewerBinding.approvalTimeout,
-      approveNode: approveNode, isNodeApproved: isNodeApproved)
+      networkCost: networkCost, approveNode: approveNode, isNodeApproved: isNodeApproved)
   }
 
   static func open(
@@ -946,11 +957,12 @@ public final class RemoteDesktopBinarySession: Sendable {
     after last: Route? = nil,
     approvalTimeout: Duration,
     keepalive: ClientDataLane.Keepalive = .desktop,
+    networkCost: @escaping NetworkCost = { (false, false) },
     approveNode: (@Sendable (RDNode) async -> Bool)? = nil,
     isNodeApproved: @escaping @Sendable (RDNode) async -> Bool = { _ in false },
     log: @escaping @Sendable (TraceLine) -> Void = { $0.write() }
   ) -> RemoteDesktopBinarySession {
-    let session = RemoteDesktopBinarySession(log: log, mediaSystem: remote.desktopMedia)
+    let session = RemoteDesktopBinarySession(log: log, mediaSystem: remote.desktopMedia, networkCost: networkCost)
     let consent = approveNode.map {
       RDNodeWay.Consent(isGiven: isNodeApproved, ask: $0, timeout: approvalTimeout)
     }
@@ -975,9 +987,9 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   static func attach(
     on path: RDViewerDial.Path, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool,
-    mediaSystem: (any RDMediaSystem)?, mediaClock: RemoteDesktopWatchdogClock
+    mediaSystem: (any RDMediaSystem)?, mediaClock: RemoteDesktopWatchdogClock, networkCost: @escaping NetworkCost = { (false, false) }
   ) -> RemoteDesktopBinarySession {
-    let session = RemoteDesktopBinarySession(log: { $0.write() }, mediaSystem: mediaSystem, mediaClock: mediaClock)
+    let session = RemoteDesktopBinarySession(log: { $0.write() }, mediaSystem: mediaSystem, mediaClock: mediaClock, networkCost: networkCost)
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
       do {
@@ -1006,6 +1018,7 @@ public final class RemoteDesktopBinarySession: Sendable {
   public func send(_ message: RemoteDesktopViewerToHostControl) {
     state.withLock { state in
       guard !state.closed else { return }
+      if case .sessionSetQuality(let value) = message { state.quality = value }
       state.viewer?.send(message)
       guard state.viewer?.isLive != true else { return }
       if case .sessionSetMode(let mode) = message {
@@ -1014,6 +1027,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         state.early.append(message)
       }
     }
+    if case .sessionSetQuality = message { refreshVideoLimit() }
   }
 
   /// A ready message can precede the video acknowledgement or come from a losing route.
@@ -1200,6 +1214,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     let (messages, outbound) = AsyncStream.makeStream(of: JSONValue.self)
     let media = RDMediaSession(
       on: path, system: mediaSystem, clock: mediaClock, writer: outbound,
+      replaceDisplay: { [weak self] in self?.refreshVideo(forDisplayOf: path.viewerId) },
       emit: { [weak self] event in
         guard let self else { return }
         self.state.withLock { state in
@@ -1219,6 +1234,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     var params = params
     let isWanted = state.withLock { state -> Bool in
       guard !state.closed else { return false }
+      state.quality = state.quality ?? params.quality
+      params.quality = state.quality
       params.mode = state.mode ?? params.mode
       params.replaces = state.readsReplaces ? state.toReplace : nil
       if params.replaces != nil {
@@ -1240,14 +1257,7 @@ public final class RemoteDesktopBinarySession: Sendable {
 
     do {
       var controlMeta = Self.buildControlMeta(viewerId: path.viewerId, params: params)
-      var videoMeta: JSONObject = ["viewerId": .string(path.viewerId)]
-      if media != nil {
-        controlMeta["media"] = true
-        videoMeta["media"] = true
-        if params.quality == .auto && (params.isExpensive || params.isConstrained) {
-          videoMeta["maxBitrateBps"] = 4_000_000
-        }
-      }
+      if media != nil { controlMeta["media"] = true }
       // 1. Open `rd/control` FIRST (`initWindow: 262_144`).
       let control = try await lane.openStream(
         target: .plugin(
@@ -1260,15 +1270,10 @@ public final class RemoteDesktopBinarySession: Sendable {
       registerTask(Task { [weak self] in await self?.write(messages, to: control) })
 
       // 2. Open `rd/video` SECOND on the exact same Data Lane (`initWindow: 1_048_576`).
-      let video = try await lane.openStream(
-        target: .plugin(
-          pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.videoChannel),
-        initWindow: RemoteDesktopBinaryConstants.videoInitWindow,
-        meta: videoMeta)
-      try goLive(with: video)
+      let video = try await openVideo(on: path, media: media)
       onLive()
       emit(.phase(.live, routeKind: viewerRoute))
-      registerTask(Task { [weak self] in await self?.readVideoLoop(video, media: media) })
+      readVideo(video, media: media)
     } catch let closing as Closing {
       throw closing
     } catch is CancellationError {
@@ -1299,19 +1304,106 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
   }
 
-  private func goLive(with video: MuxStream) throws {
-    let closing = state.withLock { state -> (any Error)? in
-      guard !state.closed, state.viewer != nil else { return CancellationError() }
-      if let closing = state.viewer?.closing { return closing }
-      state.viewer?.video = video
-      state.viewer?.isLive = true
-      state.toReplace = state.viewer?.path.viewerId
-      state.early = []
-      return nil
+  /// The control stream, held keys and input numbering outlive any number of video ports.
+  public func refreshVideoLimit() { refreshVideo(forDisplayOf: nil) }
+
+  private func binding(_ state: State) -> VideoBinding {
+    let cost = networkCost()
+    let limited = state.viewer?.media != nil && state.quality == .auto && (cost.isExpensive || cost.isConstrained)
+    return VideoBinding(limited: limited, displayGeneration: state.viewer?.displayGeneration ?? 0)
+  }
+
+  private func refreshVideo(forDisplayOf viewerId: String?) {
+    state.withLock { state in
+      guard !state.closed, !state.receivedServerClose, let viewer = state.viewer,
+        let media = viewer.media, viewer.closing == nil else { return }
+      if let viewerId {
+        guard viewer.path.viewerId == viewerId else { return }
+        state.viewer?.displayGeneration += 1
+      }
+      // A pending open checks again before publishing its stream.
+      guard viewer.isLive, viewer.replacingVideo == nil else { return }
+      let next = binding(state)
+      let path = viewer.path
+      if path.node != nil {
+        // A dedicated socket allows exactly one video port. Cancelling it releases control too.
+        media.allowTrack(viewer.videoBinding?.limited == next.limited)
+        return
+      }
+      guard next != viewer.videoBinding else { return }
+      media.allowTrack(false)
+      state.viewer?.replacingVideo = Task { [weak self] in
+        guard let self else { return }
+        do {
+          let video = try await self.openVideo(on: path, media: media)
+          self.readVideo(video, media: media)
+        } catch {
+          // A rejected optional change must never end control or unlock a stale display.
+          self.state.withLock { state in
+            guard !state.closed, state.viewer?.path.viewerId == path.viewerId else { return }
+            state.viewer?.replacingVideo = nil
+            if let old = state.viewer?.video, !old.isClosed, !old.isRemoteEnded {
+              media.bindVideo(old.id, allowTrack: state.viewer?.videoBinding == self.binding(state))
+              state.viewer?.send(.videoRequestKeyframe)
+            }
+          }
+        }
+      }
     }
-    if let closing {
-      video.cancel()
-      throw closing
+  }
+
+  private func openVideo(on path: RDViewerDial.Path, media: RDMediaSession?) async throws -> MuxStream {
+    while !Task.isCancelled {
+      let requested = try state.withLock { state -> VideoBinding in
+        guard !state.closed, state.viewer?.path.viewerId == path.viewerId else { throw CancellationError() }
+        if let closing = state.viewer?.closing { throw closing }
+        return binding(state)
+      }
+      var meta: JSONObject = ["viewerId": .string(path.viewerId)]
+      if media != nil { meta["media"] = true }
+      if requested.limited { meta["maxBitrateBps"] = 4_000_000 }
+      let video = try await path.lane.openStream(
+        target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.videoChannel),
+        initWindow: RemoteDesktopBinaryConstants.videoInitWindow, meta: meta)
+      var old: MuxStream?
+      do {
+        let accepted = try state.withLock { state -> Bool in
+          guard !Task.isCancelled, !state.closed, state.viewer?.path.viewerId == path.viewerId else {
+            throw CancellationError()
+          }
+          if let closing = state.viewer?.closing { throw closing }
+          let latest = binding(state)
+          guard requested == latest || path.node != nil else { return false }
+          old = state.viewer?.video
+          state.viewer?.readingVideo?.cancel()
+          state.viewer?.video = video
+          state.viewer?.videoBinding = requested
+          state.viewer?.replacingVideo = nil
+          state.viewer?.isLive = true
+          state.toReplace = path.viewerId
+          state.early = []
+          media?.bindVideo(video.id, allowTrack: requested.limited == latest.limited)
+          return true
+        }
+        if accepted {
+          old?.cancel()
+          return video
+        }
+        video.cancel()
+      } catch {
+        video.cancel()
+        throw error
+      }
+    }
+    throw CancellationError()
+  }
+
+  private func readVideo(_ stream: MuxStream, media: RDMediaSession?) {
+    state.withLock { state in
+      guard !state.closed, state.viewer?.video === stream else { return }
+      state.viewer?.readingVideo = Task { [weak self] in
+        await self?.readVideoLoop(stream, media: media)
+      }
     }
   }
 
@@ -1421,11 +1513,12 @@ public final class RemoteDesktopBinarySession: Sendable {
     var decoder = RemoteDesktopVideoStreamDecoder()
     var hasPicture = false
     for await event in stream.events {
-      if isClosed { return }
+      guard state.withLock({ !$0.closed && $0.viewer?.video === stream }) else { return }
       switch event {
       case .data(let chunk):
         stream.consume(chunk.count)
         guard let packets = try? decoder.push(chunk) else {
+          guard state.withLock({ $0.viewer?.video === stream && $0.viewer?.replacingVideo == nil }) else { return }
           return end(.error(HostRequestError(code: "internal", message: "Malformed rd/video binary packet")))
         }
         for packet in packets {
@@ -1433,12 +1526,13 @@ public final class RemoteDesktopBinarySession: Sendable {
             hasPicture = true
             tracePicture()
           }
-          if let media { media.video(packet) } else { emit(.video(packet)) }
+          if let media { media.video(packet, from: stream.id) } else { emit(.video(packet)) }
         }
       case .end, .closed:
-        media?.stop()
-        if state.withLock({ $0.viewer?.video === stream && $0.viewer?.offersAudio == true }) {
-          emit(.videoEnded)
+        state.withLock { state in
+          guard !state.closed, state.viewer?.video === stream, state.viewer?.replacingVideo == nil else { return }
+          media?.stop()
+          if state.viewer?.offersAudio == true { eventContinuation.yield(.videoEnded) }
         }
         return
       }

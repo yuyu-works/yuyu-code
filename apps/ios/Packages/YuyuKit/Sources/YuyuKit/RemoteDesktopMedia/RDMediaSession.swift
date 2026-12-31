@@ -9,6 +9,7 @@ final class RDMediaSession: @unchecked Sendable {
   private let clock: RemoteDesktopWatchdogClock
   private let path: RDViewerDial.Path
   private let writer: AsyncStream<JSONValue>.Continuation
+  private let replaceDisplay: @Sendable () -> Void
   private let emit: @Sendable (RemoteDesktopBinaryInbound) -> Void
   private let route: @Sendable (RemoteDesktopRouteKind?) -> Void
   private let viewer = RDMediaViewer()
@@ -17,6 +18,9 @@ final class RDMediaSession: @unchecked Sendable {
   private var cursors = RDMediaCursorGate()
   private var connection: RDMediaConnection?
   private var canSetRate = false
+  private var trackAllowed = true
+  private var videoPort: UInt32?
+  private var needsConfig = false
   private var hasPicture = false
   private let stopping = Mutex(false)
   private var stopped: Bool { stopping.withLock { $0 } }
@@ -35,7 +39,7 @@ final class RDMediaSession: @unchecked Sendable {
 
   init?(
     on path: RDViewerDial.Path, system: (any RDMediaSystem)?, clock: RemoteDesktopWatchdogClock,
-    writer: AsyncStream<JSONValue>.Continuation, emit: @escaping @Sendable (RemoteDesktopBinaryInbound) -> Void,
+    writer: AsyncStream<JSONValue>.Continuation, replaceDisplay: @escaping @Sendable () -> Void, emit: @escaping @Sendable (RemoteDesktopBinaryInbound) -> Void,
     route: @escaping @Sendable (RemoteDesktopRouteKind?) -> Void
   ) {
     guard let system, path.lane.welcomeFeatures.contains(RemoteDesktopBinaryConstants.mediaFeature) else { return nil }
@@ -48,6 +52,7 @@ final class RDMediaSession: @unchecked Sendable {
     self.path = path
     self.clock = clock
     self.writer = writer
+    self.replaceDisplay = replaceDisplay
     self.emit = emit
     self.route = route
   }
@@ -79,9 +84,32 @@ final class RDMediaSession: @unchecked Sendable {
     }
   }
 
-  func video(_ packet: RemoteDesktopVideoPacket) {
+  func bindVideo(_ id: UInt32, allowTrack: Bool) {
     queue.async { [self] in
-      guard !paused, displays.accepts(packet.asFrame(viewerId: path.viewerId)) else { return }
+      if videoPort != id {
+        viewer.forgetDisplay()
+        changed()
+      }
+      videoPort = id
+      trackAllowed = allowTrack
+    }
+  }
+
+  func allowTrack(_ value: Bool) {
+    queue.async { [self] in
+      guard trackAllowed != value else { return }
+      trackAllowed = value
+      if value { tryMedia() } else { changed() }
+    }
+  }
+
+  func video(_ packet: RemoteDesktopVideoPacket, from port: UInt32) {
+    queue.async { [self] in
+      guard videoPort == port, !paused, displays.accepts(packet.asFrame(viewerId: path.viewerId)) else { return }
+      if needsConfig {
+        guard packet.kind == .config || packet.kind == .jpeg else { return }
+        needsConfig = false
+      }
       let accepted = viewer.video(packet)
       for frame in accepted { emit(.video(frame)) }
       if visible && !hasPicture && !accepted.isEmpty {
@@ -138,10 +166,22 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   private func updateDisplays(_ message: RemoteDesktopHostToViewerControl) {
+    let previous = displays.activeIndex
+    let known = displays.hasTarget
     let change = displays.receive(message, foreground: visible)
     if change.clearPicture || change.lostPicture {
       viewer.forgetDisplay()
       changed()
+      // A recycled index cannot distinguish late packets from the removed monitor.
+      if change.clearPicture, known, previous == displays.activeIndex {
+        if path.node == nil {
+          videoPort = nil
+          if displays.active != nil { replaceDisplay() }
+        } else {
+          needsConfig = true
+          writer.yield(RemoteDesktopViewerToHostControl.videoRequestKeyframe.json)
+        }
+      }
     }
   }
 
@@ -163,7 +203,7 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   private func tryMedia() {
-    guard !stopped, visible, !paused, canSetRate, hasPicture else { return }
+    guard !stopped, trackAllowed, visible, !paused, canSetRate, hasPicture else { return }
     perform(policy.start(now: now))
   }
 
