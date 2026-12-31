@@ -154,6 +154,7 @@ final class RemoteDesktopStream {
   }
   /// Local sticky modifiers (`meta`, `ctrl`, `alt`, `shift`) applied to the next click or key.
   var stickyModifiers = RemoteDesktopStickyModifiers()
+  @ObservationIgnored private var hardwareKeys = RemoteDesktopHardwareKeys()
   /// View only, chosen on this phone (separate from another device holding control).
   private(set) var touchLocked = false
 
@@ -483,6 +484,7 @@ final class RemoteDesktopStream {
     stopScrollGlide()
     inputs.clear()
     releaseHeldButtons()
+    sendReleases(hardwareKeys.releaseAll())
     stickyModifiers.clear()
     releaseLocalCursorControl()
     // A request waits for the one before, so a key that just went up may be among what was dropped.
@@ -932,13 +934,22 @@ final class RemoteDesktopStream {
     enqueueInput(.key(code: code, action: action, modifiers: merged))
   }
 
-  /// Sends a key of an external keyboard, whose shortcut key becomes the computer's.
-  func sendKeyboardKey(
-    code: String, action: RemoteDesktopInputEvent.KeyAction, modifiers: [RemoteDesktopModifier]
-  ) {
-    sendKey(
-      code: code, action: action,
-      extraModifiers: RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS))
+  /// Returns false for keys that belong to the text field.
+  func forwardKeyboardKey(
+    usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
+    modifiers: [RemoteDesktopModifier], composing: Bool
+  ) -> Bool {
+    let event = hardwareKeys.event(
+      usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
+      modifiers: RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS),
+      composing: composing, canControl: canControl)
+    guard case .key(let code, let edge, let held)? = event else { return false }
+    sendKey(code: code, action: edge, extraModifiers: held)
+    return true
+  }
+
+  func releaseKeyboardKeys() {
+    for event in hardwareKeys.releaseAll() { enqueueInput(event) }
   }
 
   /// Sends atomic Unicode text (e.g. multi-character IME sentences or dictation) via `.text`.
@@ -1069,6 +1080,11 @@ final class RemoteDesktopStream {
   func releaseHeldButtons() {
     let events = mouseButtons.releaseAll(at: .init(x: cursor.x, y: cursor.y))
     forgetHeldButtons()
+    sendReleases(events)
+  }
+
+  /// Send on the current viewer even if its input queue is about to be torn down.
+  private func sendReleases(_ events: [RemoteDesktopInputEvent]) {
     guard mode == .control, !events.isEmpty else { return }
     if let session = binarySession {
       flushPendingBinaryInputs()
@@ -1401,13 +1417,7 @@ final class RemoteDesktopStream {
       handleHostCursorState(nextCursor)
 
     case .modeChanged(_, let nextMode, let controller):
-      if mode == .control && nextMode == .view {
-        stopScrollGlide()
-        forgetHeldButtons()
-        inputs.clear()
-        stickyModifiers.clear()
-        releaseLocalCursorControl()
-      }
+      if mode == .control && nextMode == .view { releaseInput() }
       mode = nextMode
       activeController = controller
       claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
@@ -1636,10 +1646,7 @@ final class RemoteDesktopStream {
       connectionState = state
       guard state == .connected else {
         cancelNodeSwitch()
-        if usingLegacyRpc {
-          releaseHeldButtons()
-          inputs.clear()
-        }
+        if usingLegacyRpc { releaseInput() }
         return
       }
       let resumed = resumingConnection
@@ -1724,13 +1731,7 @@ final class RemoteDesktopStream {
 
     case .modeChanged(let eventViewerId, let nextMode, let controller):
       guard eventViewerId == viewerId else { return }
-      if mode == .control && nextMode == .view {
-        stopScrollGlide()
-        forgetHeldButtons()
-        inputs.clear()
-        stickyModifiers.clear()
-        releaseLocalCursorControl()
-      }
+      if mode == .control && nextMode == .view { releaseInput() }
       mode = nextMode
       activeController = controller
       claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)

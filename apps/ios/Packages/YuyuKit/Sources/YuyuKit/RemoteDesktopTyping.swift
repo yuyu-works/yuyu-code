@@ -42,3 +42,31 @@ public final class RemoteDesktopTyping {
     }
   }
 }
+
+/// A physical key belongs to the computer only if its down went there. The field gets the rest.
+public struct RemoteDesktopHardwareKeys: Sendable {
+  private var held: [Int: String] = [:]
+
+  public init() {}
+
+  public mutating func event(
+    usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String? = nil, letterOrDigit: String? = nil,
+    modifiers: [RemoteDesktopModifier], composing: Bool, canControl: Bool
+  ) -> RemoteDesktopInputEvent? {
+    // The modifier may already be up, or a new composition may have started.
+    if action == .up {
+      guard let code = held.removeValue(forKey: usage) else { return nil }
+      return .key(code: code, action: .up)
+    }
+    guard action == .down, !composing, canControl else { return nil }
+    let shortcut = modifiers.contains(.meta) || modifiers.contains(.ctrl)
+    guard let code = special ?? (shortcut ? letterOrDigit : nil) else { return nil }
+    held[usage] = code
+    return .key(code: code, action: .down, modifiers: modifiers)
+  }
+
+  public mutating func releaseAll() -> [RemoteDesktopInputEvent] {
+    defer { held.removeAll() }
+    return held.values.map { .key(code: $0, action: .up) }
+  }
+}
