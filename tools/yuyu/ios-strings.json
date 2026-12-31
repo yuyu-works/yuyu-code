@@ -454,7 +454,9 @@
     "Uses the proxy %@’s environment or system sets, if any": "用 %@ 的环境变量或系统里设的代理，没设就直接连",
     "No proxy": "不使用代理",
     "Agents, npx and updates connect directly": "智能体、npx 和更新都直接连",
-    "Last used": "上次使用的"
+    "Last used": "上次使用的",
+    "Runs at the higher of the chat level and the project’s grant.": "按对话权限和项目授权中较高的一个执行。",
+    "In a Git project, its changes go on a branch of their own, away from your checkout.": "在 Git 项目里，它的改动放在单独的分支上，不影响你的工作目录。"
   },
   "YuyuWidgets/Localizable.xcstrings": {
     "Kettu": "鱼鱼 Code",

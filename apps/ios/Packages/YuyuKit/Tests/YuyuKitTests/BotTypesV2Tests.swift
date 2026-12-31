@@ -2001,6 +2001,26 @@ struct BotTypesV2Tests {
     #expect(patchJson["access"] == nil)
     #expect(patchJson["chatAccess"] == nil)
   }
+
+  @Test func permissionCapInfoOnlyBlocksDispatchWhenPausedNotAtDailyLimit() {
+    let limited = BotView(
+      id: "b-limit", name: "Dev", handle: "dev",
+      limits: BotLimits(maxConcurrent: 2, maxDaily: 20, timeLimitMinutes: 30),
+      paused: false, todayCount: 20)
+    let limitCap = BotPermissionCapInfo(bot: limited)
+    #expect(limitCap.isDailyLimitReached)
+    #expect(limitCap.remainingDailyDispatches == 0)
+    #expect(limitCap.dispatchBlocker == nil)
+    #expect(limitCap.canDispatch)
+
+    let paused = BotView(
+      id: "b-paused", name: "Dev", handle: "dev",
+      limits: BotLimits(maxDaily: 20),
+      paused: true, todayCount: 0)
+    let pausedCap = BotPermissionCapInfo(bot: paused)
+    #expect(pausedCap.dispatchBlocker == .paused)
+    #expect(!pausedCap.canDispatch)
+  }
 }
 
 private struct V2RecordingChannel: HostChannel {

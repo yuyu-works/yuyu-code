@@ -1597,4 +1597,31 @@ class BotTypesV2Test {
         assertEquals(BotChannelReplyModes.AUTO, unset.replyMode ?: autoChannel.defaultReplyMode)
         assertEquals(BotChannelReplyModes.REVIEW_FIRST, unset.replyMode ?: reviewChannel.defaultReplyMode)
     }
+
+    @Test
+    fun `BotPermissionCapInfo only blocks dispatch when paused and not at daily limit`() {
+        val limited = BotView(
+            id = "b-limit",
+            name = "Dev",
+            limits = BotLimits(maxConcurrent = 2, maxDaily = 20, timeLimitMinutes = 30),
+            paused = false,
+            todayCount = 20,
+        )
+        val limitCap = BotPermissionCapInfo(limited)
+        assertTrue(limitCap.isDailyLimitReached)
+        assertEquals(0, limitCap.remainingDailyDispatches)
+        assertNull(limitCap.dispatchBlocker)
+        assertTrue(limitCap.canDispatch)
+
+        val paused = BotView(
+            id = "b-paused",
+            name = "Dev",
+            limits = BotLimits(maxDaily = 20),
+            paused = true,
+            todayCount = 0,
+        )
+        val pausedCap = BotPermissionCapInfo(paused)
+        assertEquals(BotPermissionCapInfo.DispatchBlocker.Paused, pausedCap.dispatchBlocker)
+        assertFalse(pausedCap.canDispatch)
+    }
 }

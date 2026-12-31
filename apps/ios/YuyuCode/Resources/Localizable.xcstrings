@@ -120449,6 +120449,26 @@
           }
         }
       }
+    },
+    "Runs at the higher of the chat level and the project’s grant.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按对话权限和项目授权中较高的一个执行。"
+          }
+        }
+      }
+    },
+    "In a Git project, its changes go on a branch of their own, away from your checkout.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Git 项目里，它的改动放在单独的分支上，不影响你的工作目录。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

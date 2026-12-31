@@ -10,6 +10,14 @@ const TEXT = [
   ],
   ['Access level unknown. Check on that computer.', '档位未知，请到那台电脑上看'],
   ['%lld of %lld chats listed', '已列出 %1$lld 个，共 %2$lld 个'],
+  [
+    'Runs at the higher of the chat level and the project’s grant.',
+    '按对话权限和项目授权中较高的一个执行。',
+  ],
+  [
+    'In a Git project, its changes go on a branch of their own, away from your checkout.',
+    '在 Git 项目里，它的改动放在单独的分支上，不影响你的工作目录。',
+  ],
 ]
 
 /** Each key with its English and its Chinese. */

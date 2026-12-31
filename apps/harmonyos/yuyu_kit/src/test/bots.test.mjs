@@ -243,9 +243,8 @@ test('derivedBotTaskTitle, permission cap info, detach eligibility, handle slugg
   const limitCap = botPermissionCapInfo(makeBot({ todayCount: 20, limits: { ...standardBotLimits(), maxDaily: 20 } }));
   assert.equal(limitCap.isDailyLimitReached, true);
   assert.equal(limitCap.remainingDailyDispatches, 0);
-  assert.equal(limitCap.canDispatch, false);
-  assert.equal(limitCap.dispatchBlocker?.kind, 'daily_limit_reached');
-  assert.equal(limitCap.dispatchBlocker?.limit, 20);
+  assert.equal(limitCap.canDispatch, true);
+  assert.equal(limitCap.dispatchBlocker, null);
 
   const underCap = botPermissionCapInfo(makeBot({ todayCount: 5, limits: { ...standardBotLimits(), maxDaily: 20 } }));
   assert.equal(underCap.isDailyLimitReached, false);
