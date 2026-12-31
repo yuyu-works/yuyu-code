@@ -1,7 +1,12 @@
 import { EditorState } from '@tiptap/pm/state'
 import type { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { describe, expect, it, vi } from 'vitest'
-import { codeHighlight, DocMarks, NO_MARKS, type Marks } from '@renderer/viewers/document/doc-plugins'
+import {
+  codeHighlight,
+  DocMarks,
+  NO_MARKS,
+  type Marks,
+} from '@renderer/viewers/document/doc-plugins'
 import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
 
 const codec = new DocumentCodec()
