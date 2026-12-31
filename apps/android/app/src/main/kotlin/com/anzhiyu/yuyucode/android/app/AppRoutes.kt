@@ -284,6 +284,7 @@ sealed interface AppRoute {
         val agentId: String? = null,
         val planKey: String? = null,
         val subscriptionTag: String? = null,
+        val quota: Boolean? = null,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "PlanLimits")
     @Serializable data class PlanLimits(val hostId: String, val cardKey: String) : AppRoute

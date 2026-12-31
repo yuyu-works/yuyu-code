@@ -749,6 +749,7 @@ fun SecondaryRouteHost(
                 androidx.compose.runtime.key(route.subscriptionTag) {
                     UsageTabScreen(
                         app = app,
+                        initialQuota = route.quota,
                         accountAgentId = route.agentId,
                         accountPlanKey = route.planKey,
                         hostIdFilter = route.hostId,

@@ -1186,7 +1186,8 @@ private fun PhoneUnifiedTopBar(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
         ) {
-            ComputerScopeCapsule(
+            val usageTitle = LocalUsageTopBarRefreshState.current?.title
+            if (section == AppSection.Usage && usageTitle != null) usageTitle() else ComputerScopeCapsule(
                 app = app,
                 onNavigate = onNavigate,
             )
@@ -1217,15 +1218,7 @@ private fun PhoneUnifiedTopBar(
                         iconSize = 18.dp,
                     )
                     AppSection.Usage -> {
-                        val usageRefresh = LocalUsageTopBarRefreshState.current
-                        YuyuGlassIconButton(
-                            icon = YuyuIcon.Refresh,
-                            contentDescription = YuyuStrings.t("Refresh"),
-                            onClick = { usageRefresh?.onRefresh?.invoke() },
-                            enabled = usageRefresh?.enabled == true,
-                            loading = usageRefresh?.busy == true,
-                            iconSize = 18.dp,
-                        )
+                        LocalUsageTopBarRefreshState.current?.actions?.invoke()
                     }
                     AppSection.Artifacts -> Spacer(Modifier.size(0.dp))
                 }
@@ -2436,13 +2429,16 @@ private fun TabletPrimaryTopBar(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                ComputerScopeCapsule(
+                val usageTitle = LocalUsageTopBarRefreshState.current?.title
+                if (section == AppSection.Usage && usageTitle != null) usageTitle() else ComputerScopeCapsule(
                     app = app,
                     onNavigate = onNavigate,
                 )
             }
         } else {
-            Spacer(Modifier.weight(1f))
+            Box(Modifier.weight(1f)) {
+                if (section == AppSection.Usage) LocalUsageTopBarRefreshState.current?.title?.invoke()
+            }
         }
 
         Row(
@@ -2458,15 +2454,7 @@ private fun TabletPrimaryTopBar(
                     iconSize = 18.dp,
                 )
                 AppSection.Usage -> {
-                    val usageRefresh = LocalUsageTopBarRefreshState.current
-                    YuyuGlassIconButton(
-                        icon = YuyuIcon.Refresh,
-                        contentDescription = YuyuStrings.t("Refresh"),
-                        onClick = { usageRefresh?.onRefresh?.invoke() },
-                        enabled = usageRefresh?.enabled == true,
-                        loading = usageRefresh?.busy == true,
-                        iconSize = 18.dp,
-                    )
+                    LocalUsageTopBarRefreshState.current?.actions?.invoke()
                 }
                 AppSection.Artifacts -> Unit
             }

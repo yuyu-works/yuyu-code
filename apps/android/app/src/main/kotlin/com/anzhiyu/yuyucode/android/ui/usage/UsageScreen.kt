@@ -46,6 +46,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -296,7 +298,7 @@ internal fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
 // 1. Usage Tab Screen (Hello + Plan Limits + 6-Segment Range Bar + Overview + Trend + Breakdown + Time of Day + Heatmap)
 // ============================================================================
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun UsageTabScreen(
     app: AppModel,
@@ -304,6 +306,7 @@ fun UsageTabScreen(
     accountAgentId: String? = null,
     accountPlanKey: String? = null,
     fromSubscription: Boolean = false,
+    initialQuota: Boolean? = null,
     onBack: (() -> Unit)? = null,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -316,8 +319,7 @@ fun UsageTabScreen(
     val cal = remember(zone) { UsageCalendar(zoneId = zone) }
 
     // Filter state: computer, agent, scope, time range, metric (persisted across visits)
-    var localHostFilter by remember(hostIdFilter) { mutableStateOf(hostIdFilter) }
-    val effectiveHostId = hostIdFilter ?: localHostFilter ?: appState.hostFilter
+    val effectiveHostId = hostIdFilter ?: appState.hostFilter
     // An earlier login can have cached usage for the same host ID.
     val usageCache = if (fromSubscription) remember(app.usageCache) { UsageSessionCacheStore() } else app.usageCache
     val allHosts = if (fromSubscription) appState.hosts.filter { it.id == hostIdFilter } else appState.hosts
@@ -555,15 +557,6 @@ fun UsageTabScreen(
         (if (metric != UsageMetric.TOKENS) 1 else 0) +
         (if (hostIdFilter == null && effectiveHostId != null) 1 else 0)
 
-    val onlineTodayTotals = remember(targetHosts, hostStatesKey, todayByHost, todayMs) {
-        targetHosts.filter { it.isOnline }.mapNotNull { host ->
-            todayByHost[host.id]?.takeIf { it.dayMs == todayMs }?.total
-        }
-    }
-    val todayTokenSum = remember(onlineTodayTotals, pinnedAgent) {
-        onlineTodayTotals.sumOf { if (pinnedAgent == null) it.total else it.byAgent[pinnedAgent] ?: 0L }
-    }
-
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
         if (online.isEmpty() || syncing) return
@@ -597,125 +590,77 @@ fun UsageTabScreen(
     val reportTopBarScrolled = if (onBack == null) LocalTopBarScrollReporter.current else null
     val topBarRefresh = if (onBack == null) LocalUsageTopBarRefreshState.current else null
     val isPrimaryPhoneTab = onBack == null && topBarRefresh != null
-    val canManualSync = !syncing && targetHosts.any { it.isOnline }
-    val latestTriggerSync by rememberUpdatedState(::triggerManualSync)
-    val registeredRefreshAction = remember { { latestTriggerSync() } }
-
-    if (topBarRefresh != null) {
-        SideEffect {
-            topBarRefresh.busy = syncing
-            topBarRefresh.enabled = canManualSync
-            topBarRefresh.onRefresh = registeredRefreshAction
-        }
-        DisposableEffect(topBarRefresh) {
-            onDispose {
-                if (topBarRefresh.onRefresh === registeredRefreshAction) {
-                    topBarRefresh.busy = false
-                    topBarRefresh.enabled = false
-                    topBarRefresh.onRefresh = null
-                }
-            }
-        }
+    val prefs = remember(app) { app.context.getSharedPreferences("usage", 0) }
+    var quota by rememberSaveable(initialQuota, pinnedAgent, fromSubscription) {
+        mutableStateOf(initialQuota ?: when {
+            fromSubscription -> true
+            pinnedAgent != null -> false
+            else -> prefs.getBoolean("quota", false)
+        })
     }
-
-    val listState = rememberLazyListState()
+    LaunchedEffect(quota) { prefs.edit().putBoolean("quota", quota).apply() }
+    var hidden by remember { mutableStateOf(prefs.getBoolean("usageHideAccountNames", false)) }
+    val toggle = {
+        hidden = !hidden
+        prefs.edit().putBoolean("usageHideAccountNames", hidden).apply()
+    }
+    val statsList = rememberLazyListState()
+    val quotaList = rememberLazyListState()
+    val listState = if (quota) quotaList else statsList
     val listScrolled by rememberLazyListScrolledState(listState)
-    LaunchedEffect(allHosts.isNotEmpty(), listScrolled, reportTopBarScrolled) {
-        reportTopBarScrolled?.invoke(allHosts.isNotEmpty() && listScrolled)
+    val pastTabs by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    LaunchedEffect(listScrolled, reportTopBarScrolled) { reportTopBarScrolled?.invoke(listScrolled) }
+    val balanceOnly = planCards.isEmpty() && targetHosts.isNotEmpty() && targetHosts.all { it.hasAuthoritativeAgents }
+    val tabs = listOf(words("Usage statistics", "用量统计"),
+        if (balanceOnly) words("Balance", "余额") else words("Plan quota", "套餐额度"))
+    val tabIndex = if (quota) 1 else 0
+    val lastRead = if (quota) planCards.mapNotNull { it.readAt }.maxOrNull()
+        else pageState.cachedAt.values.maxOrNull() ?: statuses.mapNotNull { it.syncedAt }.maxOrNull()
+    val subtitle = listOfNotNull(
+        if (!quota && usageRange !in UsageRange.segments) formatDayRangeLabel(activeDayRange, isZh) else null,
+        lastRead?.let {
+            if (anyOnline && nowMs - it < 60_000) words("Just now", "刚刚") else readClock.lastRead(it, !anyOnline)
+        },
+    ).joinToString("") { " · $it" }
+    val title: @Composable () -> Unit = {
+        UsageTitle(app, onNavigate, if (pastTabs) tabs[tabIndex] else YuyuStrings.t("Usage"),
+            targetHosts.singleOrNull()?.state?.value?.name?.takeIf { effectiveHostId != null }
+                ?: words("All computers", "所有电脑"), hostIdFilter != null, subtitle) {
+            scope.launch { listState.animateScrollToItem(0) }
+        }
     }
-
-    val usageSubtitle = buildUsageSubtitle(
-        hosts = targetHosts,
-        effectiveHostId = effectiveHostId,
-        agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
-        scope = selectedScope,
-        isZh = isZh,
-    )
-
-    val standaloneHeaderBlock: @Composable () -> Unit = {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.app)
-                    .padding(
-                        start = if (onBack != null) 8.dp else 16.dp,
-                        end = 16.dp,
-                        top = 10.dp,
-                        bottom = 10.dp,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (onBack != null) {
-                    YuyuGlassIconButton(
-                        icon = YuyuIcon.Back,
-                        contentDescription = YuyuStrings.t("Back"),
-                        onClick = onBack,
-                        hazeState = null,
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = YuyuStrings.t("Usage"),
-                        style = if (onBack != null) YuyuType.navTitle else YuyuType.pageTitle,
-                        color = colors.ink,
-                    )
-                    if (usageSubtitle.isNotBlank()) {
-                        Text(
-                            text = usageSubtitle,
-                            style = YuyuType.facts.tabular,
-                            color = colors.ink3,
-                            maxLines = usageLineLimit,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                // Filter button
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (activeFilterCount > 0) colors.primaryBg else colors.subtle)
-                        .clickable { showFilterSheet = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    YuyuIconView(
-                        YuyuIcon.Filter,
-                        size = 17.dp,
-                        tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
-                    )
-                }
-
-                // Manual sync button (for pushed secondary route or tablet layout)
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .clickable(enabled = canManualSync) { triggerManualSync() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (syncing) {
-                        DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
-                    } else {
-                        YuyuIconView(YuyuIcon.Refresh, size = 17.dp, tint = colors.ink2)
-                    }
+    val actions: @Composable () -> Unit = {
+        UsageButtons(quota, balanceOnly, hidden, activeFilterCount > 0, toggle,
+            { showFilterSheet = true }, anyOnline && !syncing, syncing, ::triggerManualSync)
+    }
+    if (topBarRefresh != null) {
+        val currentTitle by rememberUpdatedState(title)
+        val currentActions by rememberUpdatedState(actions)
+        DisposableEffect(topBarRefresh) {
+            val showTitle: @Composable () -> Unit = { currentTitle() }
+            topBarRefresh.title = showTitle
+            topBarRefresh.actions = { currentActions() }
+            onDispose {
+                if (topBarRefresh.title === showTitle) {
+                    topBarRefresh.actions = null
+                    topBarRefresh.title = null
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
         }
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.app)
-            .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier),
+        modifier = Modifier.fillMaxSize().background(usageColors.page)
+            .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier.padding(top = topBarOverlayPad)),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (!isPrimaryPhoneTab) {
-            standaloneHeaderBlock()
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                if (onBack != null) YuyuGlassIconButton(icon = YuyuIcon.Back,
+                    contentDescription = YuyuStrings.t("Back"), onClick = onBack, hazeState = null)
+                Box(Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 80.dp)) { title() }
+                Box(Modifier.align(Alignment.CenterEnd)) { actions() }
+            }
         }
 
         if (pinnedAgent != null && pinnedAccount == null) {
@@ -726,7 +671,7 @@ fun UsageTabScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
-                        top = if (isPrimaryPhoneTab) topBarOverlayPad + 24.dp else 24.dp,
+                        top = 24.dp,
                         start = 24.dp,
                         end = 24.dp,
                         bottom = if (isPrimaryPhoneTab) 112.dp else 24.dp,
@@ -772,29 +717,26 @@ fun UsageTabScreen(
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.widthIn(max = 900.dp).fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = if (isPrimaryPhoneTab) topBarOverlayPad + 8.dp else 12.dp,
+                    top = 6.dp,
                     bottom = bottomClearance,
                 ),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // 0. Usage greeting (today's tokens / offline notice + tightest plan limit) & offline host lines
-                item(key = "usage_tab_intro") {
-                    UsageHelloHeader(
-                        anyOnline = anyOnline,
-                        hasTodayTotals = onlineTodayTotals.isNotEmpty(),
-                        todayTokens = todayTokenSum,
-                        planCards = planCards,
-                        nowMs = nowMs,
-                        displayMode = appState.planLimitDisplayMode,
-                        hosts = targetHosts,
-                        pageState = pageState,
-                        readClock = readClock,
-                        isZh = isZh,
-                    )
+                item(key = "usage_tabs") {
+                    UsageSegments(tabs, tabIndex, Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
+                        tabs = true, badge = planCards.count { it.status.attention(LocalDate.now()) != null }) {
+                        quota = it == 1
+                    }
                 }
-
+                if (!quota) stickyHeader(key = "usage_range") {
+                    UsageRangeBar(usageRange, { usageRange = it }, { showCustomRangeSheet = true })
+                }
+                item(key = "usage_host_status") {
+                    UsageHostStatus(targetHosts, pageState, readClock)
+                }
+                if (quota) {
                 // 1. Plan limits section (with Used / Left switch and last-read timestamp)
                 if (planCards.isNotEmpty()) {
                     item(key = "plan_limits_section") {
@@ -837,114 +779,12 @@ fun UsageTabScreen(
                     }
                 }
 
-                // 2. Full-width 6-segment range bar (Today · 7d · 30d · 90d · 1y · All) + calendar + filter
-                if (targetHosts.isNotEmpty()) {
-                    item(key = "range_controls") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            UsageSixSegmentRangeRow(
-                                selectedRange = usageRange,
-                                activeFilterCount = activeFilterCount,
-                                onSelectRange = { picked ->
-                                    if (picked == usageRange && !loading) reloadNonce++ else usageRange = picked
-                                },
-                                onOpenRangeSheet = { showCustomRangeSheet = true },
-                                onOpenFilterSheet = { showFilterSheet = true },
-                            )
-
-                            // Compact filter summary & sync status line
-                            UsageRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                val filterLine = remember(
-                                    behind,
-                                    selectedScope,
-                                    selectedAgentFilter,
-                                    agentNameMap,
-                                    usageScope,
-                                    fromComputer,
-                                    metric,
-                                    usageRange,
-                                    activeDayRange,
-                                    isZh,
-                                ) {
-                                    val source = if (usageScope == UsageScope.COMPUTER) {
-                                        YuyuStrings.t("This computer")
-                                    } else YuyuStrings.t("Only Kettu")
-                                    if (behind) {
-                                        val dates = formatDayRangeLabel(activeDayRange, isZh)
-                                        return@remember if (selectedScope == usageScope) dates else "$dates · $source"
-                                    }
-                                    val parts = mutableListOf<String>()
-                                    parts.add(
-                                        selectedAgentFilter?.let { agentNameMap[it] ?: it }
-                                            ?: YuyuStrings.t("All agents"),
-                                    )
-                                    if (fromComputer) parts.add(source)
-                                    parts.add(formatUsageMetricName(metric, usageScope))
-                                    if (usageRange !in UsageRange.segments) {
-                                        parts.add(formatDayRangeLabel(activeDayRange, isZh))
-                                    }
-                                    parts.joinToString(" · ")
-                                }
-                                Text(
-                                    text = filterLine,
-                                    style = YuyuType.facts.tabular,
-                                    color = colors.ink3,
-                                    maxLines = if (behind) Int.MAX_VALUE else usageLineLimit,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                val scanning = statuses.firstOrNull { it.scanning != null }?.scanning
-                                val lastSynced = statuses.mapNotNull { it.syncedAt }.maxOrNull()
-                                if (scanning != null) {
-                                    Text(
-                                        text = YuyuStrings.tf(
-                                            "Scanning %lld/%lld…",
-                                            scanning.doneFiles,
-                                            scanning.files,
-                                        ),
-                                        style = YuyuType.facts.tabular,
-                                        color = colors.ink3,
-                                    )
-                                } else if (behind || loading ||
-                                    (selectedAgentFilter != null && activeSnapshot == null && loadError == null)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        DotMatrix(size = 11.dp, color = colors.ink3, animated = true)
-                                        Text(
-                                            text = YuyuStrings.t("Loading…"),
-                                            style = YuyuType.facts.tabular,
-                                            color = colors.ink3,
-                                        )
-                                    }
-                                } else if (lastSynced != null) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        YuyuIconView(YuyuIcon.Refresh, size = 12.dp, tint = colors.ink3)
-                                        Text(
-                                            text = YuyuStrings.tf("Synced %@", formatUsageClockShort(lastSynced)),
-                                            style = YuyuType.facts.tabular,
-                                            color = colors.ink3,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                } else {
+                val scanning = statuses.firstOrNull { it.scanning != null }?.scanning
+                if (scanning != null || behind || loading) item(key = "usage_loading") {
+                    Text(if (scanning != null) YuyuStrings.tf("Scanning %lld/%lld…", scanning.doneFiles, scanning.files)
+                        else YuyuStrings.t("Loading…"), Modifier.padding(horizontal = 20.dp),
+                        style = YuyuType.facts, color = colors.ink3)
                 }
 
                 // Error banner
@@ -1131,6 +971,7 @@ fun UsageTabScreen(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -1160,7 +1001,6 @@ fun UsageTabScreen(
             hostLocked = hostIdFilter != null,
             selectedHostId = effectiveHostId,
             onSelectHost = { id ->
-                localHostFilter = id
                 if (hostIdFilter == null) app.setHostFilter(id)
             },
             agents = if (pinnedAgent == null) agentOrder else emptyList(),
@@ -1201,111 +1041,9 @@ fun UsageTabScreen(
 // ============================================================================
 
 @Composable
-private fun UsageHelloHeader(
-    anyOnline: Boolean,
-    hasTodayTotals: Boolean,
-    todayTokens: Long,
-    planCards: List<PlanCardItem>,
-    nowMs: Double,
-    displayMode: PlanLimitDisplayMode,
-    hosts: List<HostModel>,
-    pageState: UsagePageUiState,
-    readClock: UsageReadClock,
-    isZh: Boolean,
-) {
+private fun UsageHostStatus(hosts: List<HostModel>, pageState: UsagePageUiState, readClock: UsageReadClock) {
     val colors = Palette.colors
-    val headlineText = when {
-        !anyOnline -> YuyuStrings.t("No computer is online")
-        !hasTodayTotals -> YuyuStrings.t("Reading today's usage…")
-        todayTokens == 0L -> YuyuStrings.t("Nothing used today")
-        else -> YuyuStrings.tf("%@ tokens today", formatCompactNumber(todayTokens.toDouble()))
-    }
-    val headlineMuted = !anyOnline || !hasTodayTotals
-
-    val fullest = remember(planCards, nowMs) {
-        val weekMs = 7.0 * 86_400_000.0
-        fun pick(selector: (PlanCardItem) -> CardWindow?): Pair<PlanCardItem, CardWindow>? =
-            planCards.mapNotNull { c -> selector(c)?.let { c to it } }
-                .maxWithOrNull { a, b ->
-                    if (a.second.reached != b.second.reached) {
-                        if (a.second.reached) 1 else -1
-                    } else {
-                        a.second.percent.compareTo(b.second.percent)
-                    }
-                }
-        pick { it.limits.leadTightest(nowMs, weekMs) } ?: pick { it.limits.leadTightest(nowMs) }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = headlineText,
-            style = YuyuType.hello,
-            color = if (headlineMuted) colors.ink3 else colors.ink,
-            maxLines = if (largeUsageText) Int.MAX_VALUE else 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val today = LocalDate.now()
-        if (subscriptionPlansEnabled && planCards.any { it.status.attention(today) != null }) {
-            PlanAttentionSummary(planCards, today)
-        } else if (fullest != null) {
-            val (card, window) = fullest
-            val pools = card.limits.planSummary(nowMs)?.pools.orEmpty()
-            val shownPct = window.shownPercent(displayMode)
-            val scope = window.limit.scope.takeIf { pools.size <= 1 }
-            val subject = scope?.let { "${card.title} · $it" } ?: card.title
-            val prefix = if (displayMode == PlanLimitDisplayMode.LEFT) {
-                YuyuStrings.tf("Plan limit hello left", subject)
-            } else {
-                YuyuStrings.tf("%@ is at", subject)
-            }
-            val periodLabel = shortWindowLabel(window.limit, isZh)
-            val suffix = if (displayMode == PlanLimitDisplayMode.LEFT) {
-                trU(isZh, "$shownPct% left ($periodLabel)", "$periodLabel $shownPct%")
-            } else {
-                trU(isZh, "$shownPct% of $periodLabel", "$periodLabel $shownPct%")
-            }
-            UsageRow(
-                largeItemsPerRow = 2,
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                AgentMark(agentId = card.agentId, size = 16.dp)
-                Text(
-                    text = prefix,
-                    style = YuyuType.facts,
-                    color = colors.ink2,
-                    maxLines = usageLineLimit,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val shown = if (pools.size > 1) {
-                    // The number first: with large text the end of each is cut off.
-                    pools.map { it.window to "${it.window.formattedPercent(displayMode)} ${it.name}" }
-                } else {
-                    listOf(window to suffix)
-                }
-                shown.forEach { (reading, text) ->
-                    ConcentricLimitRings(
-                        ratios = listOf(reading.percent / 100f),
-                        size = 15.dp,
-                        strokeWidth = 2.dp,
-                        showRemaining = displayMode.showsRemaining,
-                    )
-                    Text(
-                        text = text,
-                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
-                        color = colors.ink,
-                        maxLines = usageLineLimit,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-            }
-        }
+    Column(Modifier.padding(horizontal = 20.dp)) {
         hosts.forEach { host ->
             val pending = host.id in pageState.readingHosts
             val error = pageState.hostErrors[host.id]
@@ -1389,139 +1127,7 @@ private fun PlanLimitsHeaderRow(
  * Full-width 6-segment range bar (`Today · 7d · 30d · 90d · 1y · All`) with balanced slot weights
  * so neither English nor Chinese labels wrap or crowd, paired with Calendar and Filter buttons.
  */
-@Composable
-private fun UsageSixSegmentRangeRow(
-    selectedRange: UsageRange,
-    activeFilterCount: Int,
-    onSelectRange: (UsageRange) -> Unit,
-    onOpenRangeSheet: () -> Unit,
-    onOpenFilterSheet: () -> Unit,
-) {
-    val colors = Palette.colors
-    val haptics = rememberYuyuHaptics()
-    val segments = UsageRange.segments
-    val isOtherRange = selectedRange !in segments
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        // 6-segment equal/balanced bar
-        UsageRow(
-            largeItemsPerRow = 3,
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(colors.subtle)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(1.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            segments.forEach { range ->
-                val selected = !isOtherRange && selectedRange == range
-                val weight = when (range) {
-                    UsageRange.Days(1) -> 1.24f
-                    UsageRange.Days(30), UsageRange.Days(90) -> 1.0f
-                    else -> 0.92f
-                }
-                val label = usageRangeShortLabel(range)
-                Box(
-                    modifier = Modifier
-                        .weight(weight)
-                        .heightIn(min = 34.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .then(
-                            if (selected) {
-                                Modifier
-                                    .background(colors.card, RoundedCornerShape(9.dp))
-                                    .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(9.dp))
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .clickable {
-                            if (selectedRange != range) {
-                                haptics.segmentTick()
-                                onSelectRange(range)
-                            }
-                        }
-                        .padding(horizontal = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = YuyuType.tag.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ).tabular,
-                        color = if (selected) colors.ink else colors.ink2,
-                        maxLines = usageLineLimit,
-                        softWrap = largeUsageText,
-                        overflow = TextOverflow.Clip,
-                    )
-                }
-            }
-        }
-
-        // Calendar (Time range sheet) button
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (isOtherRange) colors.primaryBg else colors.subtle)
-                .clickable(onClick = onOpenRangeSheet),
-            contentAlignment = Alignment.Center,
-        ) {
-            YuyuIconView(
-                icon = YuyuIcon.Calendar,
-                size = 18.dp,
-                tint = if (isOtherRange) colors.primaryInk else colors.ink2,
-            )
-        }
-
-        // Filter button with numeric badge
-        Box(modifier = Modifier.size(40.dp)) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (activeFilterCount > 0) colors.primaryBg else colors.subtle)
-                    .clickable(onClick = onOpenFilterSheet),
-                contentAlignment = Alignment.Center,
-            ) {
-                YuyuIconView(
-                    icon = YuyuIcon.Filter,
-                    size = 18.dp,
-                    tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
-                )
-            }
-            if (activeFilterCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 3.dp, y = (-3).dp)
-                        .widthIn(min = 17.dp)
-                        .heightIn(min = 17.dp)
-                        .clip(CircleShape)
-                        .background(colors.control)
-                        .border(1.5.dp, colors.app, CircleShape)
-                        .padding(horizontal = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = activeFilterCount.toString(),
-                        style = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold).tabular,
-                        color = colors.onFill,
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun usageRangeShortLabel(range: UsageRange): String = when (range) {
+internal fun usageRangeShortLabel(range: UsageRange): String = when (range) {
     UsageRange.Days(1) -> YuyuStrings.t("Today")
     UsageRange.Days(365) -> YuyuStrings.t("1y")
     is UsageRange.Days -> YuyuStrings.tf("%lldd", range.count)

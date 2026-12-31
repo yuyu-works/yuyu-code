@@ -73,6 +73,7 @@ class MainActivity : AppCompatActivity() {
 
         /** Deep-link extras used by Glance widgets and shortcuts. */
         const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_USAGE_QUOTA = "usage_quota"
         const val EXTRA_OPEN_USAGE_HOST_ID = "open_usage_host_id"
         const val EXTRA_OPEN_ROUTINES_HOST_ID = "open_routines_host_id"
         const val EXTRA_OPEN_NEW_SESSION = "open_new_session"
@@ -243,6 +244,10 @@ class MainActivity : AppCompatActivity() {
                 if (intent.action == notice.tag) appModel.openSubscriptionNotice(notice)
                 return
             }
+            if (notice?.kind == PushNotice.Kind.PLAN_LIMIT) {
+                appModel.openExternalUsage(notice.host, quota = true)
+                return
+            }
             if (notice?.kind == PushNotice.Kind.DISCOVERY_REQUEST) {
                 appModel.openDiscoveryRequest(notice.host)
                 return
@@ -308,7 +313,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (intent.hasExtra(EXTRA_OPEN_USAGE_HOST_ID)) {
             val usageHostId = intent.getStringExtra(EXTRA_OPEN_USAGE_HOST_ID)?.takeIf { it.isNotBlank() }
-            appModel.openExternalUsage(usageHostId)
+            appModel.openExternalUsage(usageHostId, intent.getBooleanExtra(EXTRA_USAGE_QUOTA, false).takeIf { intent.hasExtra(EXTRA_USAGE_QUOTA) })
             return
         }
         if (intent.hasExtra(EXTRA_OPEN_ROUTINES_HOST_ID)) {

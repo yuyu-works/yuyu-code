@@ -803,7 +803,7 @@ fun HostsListScreen(
                         HostTopBarIconButton(
                             icon = YuyuIcon.Usage,
                             contentDescription = YuyuStrings.t("Usage"),
-                            onClick = { onNavigate(AppRoute.Usage()) },
+                            onClick = { onNavigate(AppRoute.Usage(quota = true)) },
                         )
                     }
                     if (onlineHosts.isNotEmpty()) {

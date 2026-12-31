@@ -3254,8 +3254,8 @@ class AppModel(val context: Context) {
         }
         if (!alerts.isCurrent(subscriptionLogin())) return
         val hostId = alerts.target(notice, subscriptionHosts()) ?: return
-        val route = AppRoute.Usage(hostId, subscriptionTag = notice.tag)
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Computers, stack = listOf(route))
+        val route = AppRoute.Usage(hostId, subscriptionTag = notice.tag, quota = true)
+        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = listOf(route))
     }
 
     // A tap can wait behind the app lock or come back in a restored navigation stack.
@@ -3267,13 +3267,13 @@ class AppModel(val context: Context) {
     }
 
     /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
-    fun openExternalUsage(hostId: String? = null) {
+    fun openExternalUsage(hostId: String? = null, quota: Boolean? = null) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
         _externalNavQueue.value = ExternalNavCommand(
-            section = AppSection.Computers,
-            stack = listOf(AppRoute.Usage(hostId)),
+            section = AppSection.Usage,
+            stack = listOf(AppRoute.Usage(hostId, quota = quota)),
         )
     }
 
@@ -3717,7 +3717,7 @@ class AppModel(val context: Context) {
     private fun applyExternalShortcutPlan(plan: ExternalShortcutPlan) {
         when (val dest = plan.destination) {
             is ExternalShortcutDestination.Usage -> {
-                openExternalUsage(dest.hostId)
+                openExternalUsage(dest.hostId, dest.quota)
             }
             ExternalShortcutDestination.ScanPairingCode -> {
                 if (_state.value.phase == AppPhase.Welcome) {

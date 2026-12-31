@@ -2514,7 +2514,7 @@ fun BotChatScreen(
                                             actionBusy = sessionState.noticeActionBusy,
                                             onRetry = { sessionModel?.retryTurn(failure = sessionState.retryFailure) },
                                             onResume = { sessionModel?.resumeTurn() },
-                                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id, quota = true)) },
                                             onLinkClick = { url -> handleBotLink(url) },
                                             onOpenMcpServer = { serverId -> onNavigate(AppRoute.McpServerDetail(host.id, serverId)) },
                                         )
