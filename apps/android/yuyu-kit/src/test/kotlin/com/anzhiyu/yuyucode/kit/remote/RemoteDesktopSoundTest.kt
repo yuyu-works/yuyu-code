@@ -220,6 +220,58 @@ class RemoteDesktopSoundTest {
     }
 
     @Test
+    fun unrecognizedErrorsNotifyOnceWithoutReopeningOrStoppingThePair() = exercise {
+        open()
+        for (step in 0..2) {
+            sound.toggle()
+            val request = audioRequest()
+            when (step) {
+                0 -> request.reject(HostRpcException("timeout", "Open timed out"))
+                1 -> request.accept().cancel(HostRpcException("unavailable", "Stream ended"))
+                else -> {
+                    val stream = request.accept()
+                    awaitCondition { outputCount.get() == 1 }
+                    stream.cancel(HostRpcException("another_error", "Unknown stream error"))
+                }
+            }
+            awaitCondition { !sound.selected }
+            assertFalse(sound.selected)
+            assertFalse(saved)
+            assertEquals(List(step + 1) { RemoteDesktopAudioFailure.FAILED }, failures)
+            assertPair()
+            assertTrue(incoming.tryReceive().isFailure)
+        }
+        delay(1100)
+        assertTrue(incoming.tryReceive().isFailure)
+        assertEquals(3, failures.size)
+    }
+
+    @Test
+    fun cleanCancelKeepsPreferenceWithoutErrorOrRetry() = exercise(enabled = true) {
+        open()
+        val stream = audioRequest().accept()
+        awaitCondition { outputCount.get() == 1 }
+        stream.cancel()
+        awaitCondition { !sound.selected }
+        assertPair()
+        delay(1100)
+        assertTrue(saved)
+        assertTrue(failures.isEmpty())
+        assertTrue(incoming.tryReceive().isFailure)
+    }
+
+    @Test
+    fun laneLossWhileOpeningDoesNotReportAnAudioError() = exercise(enabled = true) {
+        open()
+        audioRequest()
+        connection.close()
+        awaitCondition { session.isClosed }
+        sound.awaitQuiet()
+        assertTrue(saved)
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test
     fun closingDuringRetryCannotReopenTheOldViewer() = exercise(enabled = true) {
         open()
         val old = session.viewerId
