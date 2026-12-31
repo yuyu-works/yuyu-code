@@ -220,7 +220,7 @@ export struct WelcomeView {
     this.scanBannerError = '';
   }
 
-  private selectedAccount: string | undefined;
+  private selectedAccount?: string;
 
   private accountChanged(): void {
     // AppStore discovers computers on account changes. Discovery failures also publish account state.
