@@ -33,6 +33,7 @@ final class AgentInboxStore {
     foregroundTask = Task { [weak self] in
       for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
         guard let self else { return }
+        for host in app?.hosts ?? [] { host.readLaterClock() }
         deferrals.reschedule()
       }
     }
@@ -244,6 +245,7 @@ final class AgentInboxStore {
       if host.welcomeGeneration != generation { continue }
       guard let response else { return }
       state.applyRefresh(hostId: id, response: response, since: start)
+      host.readLaterClock()
       // Never replay a batch. Only the original unread versions confirmed by this list qualify.
       for item in state.takeDeferredReads(hostId: id) { sendRead(host: host, item: item, unread: false) }
       return

@@ -1318,6 +1318,20 @@ private func sampleInboxItemJSON(
     #expect(mutedThread.opensBotPage == false)
   }
 
+  @Test @MainActor func idleLaterSamplesOncePerConnection() {
+    let clock = HostClock()
+    var inbox = AgentInboxReducerState()
+    inbox.applyList(hostId: "other", items: [makeItem(id: "x", laterAt: 40)], muted: [])
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == nil)
+    let item = makeItem(id: "later", sessionId: "idle", laterAt: 75)
+    inbox.applyList(hostId: "mac", items: [makeItem(id: "plain"), item], muted: [])
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == "idle")
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == nil)
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 2) == "idle")
+    clock.read(hostNow: 1000, at: Date(timeIntervalSince1970: 1))
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 3) == nil)
+  }
+
   @Test @MainActor func laterUsesEachHostClockForWakeBadgeAndRoute() throws {
     let local = 100_000.0
     let now = Date(timeIntervalSince1970: local / 1000)

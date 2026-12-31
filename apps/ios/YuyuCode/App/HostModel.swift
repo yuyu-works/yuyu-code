@@ -420,9 +420,20 @@ final class HostModel: Identifiable {
     guard clockReading == nil, state.isConnected, reportsRunState, !clock.isFresh,
       let running = summaries.values.first(where: { $0.status.isRunning && !clockAsked.contains($0.id) })
     else { return }
-    clockAsked.insert(running.id)
+    sampleClock(running.id)
+  }
+
+  func readLaterClock() {
+    guard state.isConnected, clockReading == nil, let inbox = app?.agentInbox.state,
+      let session = clock.laterSession(in: inbox, hostId: id, connection: welcomeGeneration)
+    else { return }
+    sampleClock(session)
+  }
+
+  private func sampleClock(_ session: String) {
+    clockAsked.insert(session)
     clockReading = Task {
-      try? await client.readClock(running.id)
+      try? await client.readClock(session)
       clockReading = nil
     }
   }
@@ -2683,6 +2694,7 @@ final class HostModel: Identifiable {
         nextTry = nil
         clock.reconnected()
         clockAsked = []
+        readLaterClock()
         requestsMayDiffer()
         followers.values.forEach { $0.yield(resuming ? .resumed : .connected) }
         references.connected()
@@ -2770,6 +2782,7 @@ final class HostModel: Identifiable {
       if state.isConnected {
         refreshSidebarPins()
         refreshBotsAfterWelcome()
+        readLaterClock()
         if !connectionRecovery.needsReload {
           readResumedSettings()
           app?.agentInbox.refreshDeferredReads(on: self)
