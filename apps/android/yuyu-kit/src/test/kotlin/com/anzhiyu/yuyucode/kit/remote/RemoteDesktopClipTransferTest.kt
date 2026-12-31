@@ -94,7 +94,8 @@ class RemoteDesktopClipTransferTest {
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
         override val revision get() = if (readable) RemoteDesktopPhoneClipboard.Revision(stamp.takeUnless { empty }) else null
-        override fun read() = RemoteDesktopPhoneClipboard.Held(text, sensitive) { reads++; load() }
+        override fun read(images: Boolean, physical: Boolean) =
+            RemoteDesktopPhoneClipboard.Held(stamp, text, sensitive) { reads++; load() }
         override fun write(text: String) = true
         override suspend fun writeImage(
             image: ClipImage,

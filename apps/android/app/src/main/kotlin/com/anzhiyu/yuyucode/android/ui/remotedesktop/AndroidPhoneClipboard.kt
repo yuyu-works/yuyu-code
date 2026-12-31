@@ -19,7 +19,7 @@ internal class AndroidPhoneClipboard(
     private val manager = context.getSystemService(ClipboardManager::class.java)
     private val files = RemoteDesktopImageFiles(context.cacheDir)
 
-    override val stamp: Long? get() = pasteStamp(images = true)
+    override val stamp: Long? get() = description(images = true, physical = false)?.timestamp
 
     override val revision: RemoteDesktopPhoneClipboard.Revision?
         get() = runCatching {
@@ -33,13 +33,14 @@ internal class AndroidPhoneClipboard(
             }
         }.getOrNull()
 
-    override fun pasteStamp(images: Boolean, physical: Boolean): Long? = runCatching {
-        manager?.primaryClipDescription?.takeIf { it.allowsPaste(images, physical) }?.timestamp
+    private fun description(images: Boolean, physical: Boolean) = runCatching {
+        manager?.primaryClipDescription?.takeIf { it.allowsPaste(images, physical) }
     }.getOrNull()
 
-    override fun read(): RemoteDesktopPhoneClipboard.Held? {
+    override fun read(images: Boolean, physical: Boolean): RemoteDesktopPhoneClipboard.Held? {
+        val metadata = description(images, physical) ?: return null
         val clip = runCatching { manager?.primaryClip }.getOrNull() ?: return null
-        return clip.forRemotePaste { uri ->
+        return clip.forRemotePaste(metadata.timestamp, metadata.sensitive) { uri ->
             files.read(AndroidClipPhotoCodec) { context.contentResolver.openInputStream(uri) }
         }
     }
@@ -68,17 +69,25 @@ internal class AndroidPhoneClipboard(
     }
 }
 
-internal fun ClipData.forRemotePaste(load: suspend (Uri) -> ByteArray?): RemoteDesktopPhoneClipboard.Held? {
+internal fun ClipData.forRemotePaste(
+    stamp: Long,
+    privateCopy: Boolean,
+    load: suspend (Uri) -> ByteArray?,
+): RemoteDesktopPhoneClipboard.Held? {
+    // Only the explicit panel action can type private text, and only from the first item.
+    if (privateCopy || description.sensitive) {
+        val first = getItemAt(0).text?.takeIf { it.isNotEmpty() } ?: return null
+        return RemoteDesktopPhoneClipboard.Held(stamp, first.toString(), true)
+    }
     // All Item.text alternatives come in the same snapshot. Never coerce a URI to a text or open
     // a provider on the input thread while looking for another representation.
     val items = 0 until itemCount
     val text = items.firstNotNullOfOrNull { getItemAt(it).text?.takeIf { value -> value.isNotEmpty() } }
-    if (text != null) return RemoteDesktopPhoneClipboard.Held(text.toString(), description.sensitive)
-    if (description.sensitive) return null
+    if (text != null) return RemoteDesktopPhoneClipboard.Held(stamp, text.toString(), false)
     val uri = items.firstNotNullOfOrNull {
         getItemAt(it).uri?.takeIf { address -> address.scheme == ContentResolver.SCHEME_CONTENT }
     } ?: return null
-    return RemoteDesktopPhoneClipboard.Held("", false) { load(uri) }
+    return RemoteDesktopPhoneClipboard.Held(stamp, "", false) { load(uri) }
 }
 
 private val ClipDescription.sensitive: Boolean

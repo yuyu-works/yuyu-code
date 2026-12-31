@@ -91,15 +91,14 @@ class RemoteDesktopClipEntryTest {
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
         override val revision get() = RemoteDesktopPhoneClipboard.Revision(stamp)
-        override fun pasteStamp(images: Boolean, physical: Boolean): Long? {
+        override fun read(images: Boolean, physical: Boolean): RemoteDesktopPhoneClipboard.Held? {
             inspections++
             val types = listOfNotNull("image/png".takeIf { image }, "text/plain".takeIf { text.isNotEmpty() })
             val metadata = ClipDescription("sample", types.toTypedArray()).apply {
                 extras = PersistableBundle().apply { putBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE, privateCopy) }
             }
-            return stamp.takeIf { metadata.allowsPaste(images, physical) }
-        }
-        override fun read(): RemoteDesktopPhoneClipboard.Held? {
+            if (!metadata.allowsPaste(images, physical)) return null
+            val version = stamp
             reads++
             duringRead()
             if (denied) return null
@@ -108,8 +107,8 @@ class RemoteDesktopClipEntryTest {
                 withContext(NonCancellable) { loading?.await() }
                 png.takeUnless { unavailableImage }
             } else null
-            snapshot?.let { clip -> return requireNotNull(clip.forRemotePaste { requireNotNull(load).invoke() }) }
-            return RemoteDesktopPhoneClipboard.Held(text, privateCopy || privateOnRead, load)
+            snapshot?.let { clip -> return clip.forRemotePaste(version, privateCopy) { requireNotNull(load).invoke() } }
+            return RemoteDesktopPhoneClipboard.Held(version, text, privateCopy || privateOnRead, load)
         }
         override fun write(text: String): Boolean {
             texts++
@@ -371,21 +370,54 @@ class RemoteDesktopClipEntryTest {
         assertTrue(clip.events.tryReceive().isFailure)
     }
 
+    private fun mixedCopy(alternate: String, first: String = "", sensitive: Boolean = false) = ClipData(
+        ClipDescription("sample", arrayOf("text/plain", "image/png")).apply {
+            extras = PersistableBundle().apply { putBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE, sensitive) }
+        },
+        ClipData.Item(first),
+    ).apply {
+        addItem(ClipData.Item(Uri.parse("content://sample/picture")))
+        addItem(ClipData.Item(alternate))
+    }
+
+    @Test
+    fun privateMixedCopyOnlyTypesTheFirstItemFromThePanel() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val paste = shortcutKey(RemoteDesktopShortcut.PASTE, false).press()
+        text = "alternate"
+        for ((before, after) in listOf(true to true, false to true, true to false)) {
+            privateCopy = before
+            phone.stamp++
+            snapshot = mixedCopy(text, sensitive = after)
+            panel()
+            expectInput(paste)
+            physical()
+            expectInput(paste)
+            phone.stamp++
+            snapshot = mixedCopy(text, first = "explicit", sensitive = after)
+            panel()
+            expectInput(RemoteDesktopInputEvent.Text("explicit"))
+            physical()
+            expectInput(paste)
+        }
+        privateCopy = false
+        phone.stamp++
+        snapshot = mixedCopy(text)
+        panel()
+        assertEquals(text, nextControl().str("text"))
+        assertEquals(0, opens)
+        assertTrue(clip.events.tryReceive().isFailure)
+    }
+
     @Test
     fun emptyPrimaryUsesOtherTextOrStartsTheImageWithoutHoldingInput() = desktop { request ->
         val clip = requireNotNull(request).accept()
-        fun copy(alternate: String) = ClipData(
-            ClipDescription("sample", arrayOf("text/plain", "image/png")), ClipData.Item(""),
-        ).apply {
-            addItem(ClipData.Item(Uri.parse("content://sample/picture")))
-            addItem(ClipData.Item(alternate))
-        }
-        snapshot = copy("second item")
+        snapshot = mixedCopy("second item")
         physical()
         assertEquals("second item", nextControl().str("text"))
         assertEquals(0, opens)
         phone.stamp++
-        snapshot = copy("")
+        snapshot = mixedCopy("")
         loading = CompletableDeferred()
         val start = ui.testScheduler.currentTime
         panel()

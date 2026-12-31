@@ -92,9 +92,7 @@ interface RemoteDesktopPhoneClipboard {
     val revision: Revision? get() = null
 
     /** A text-only host should not cause a system clipboard read for an image. */
-    fun pasteStamp(images: Boolean, physical: Boolean = false): Long? = stamp
-
-    fun read(): Held?
+    fun read(images: Boolean, physical: Boolean): Held?
 
     /** False when it does not take the text. */
     fun write(text: String): Boolean
@@ -108,7 +106,7 @@ interface RemoteDesktopPhoneClipboard {
     ): Boolean = false
 
     /** The image is opened only for a user paste, after checking text, sensitivity and the viewer. */
-    data class Held(val text: String, val sensitive: Boolean, val image: (suspend () -> ByteArray?)? = null)
+    data class Held(val stamp: Long, val text: String, val sensitive: Boolean, val image: (suspend () -> ByteArray?)? = null)
 }
 
 /**
@@ -237,12 +235,12 @@ class RemoteDesktopClipboardShare(
         if (!active()) return false
         val started = interval
         val target = focus
-        val stamp = phone.pasteStamp(canPasteImages, physical)
         // A gesture grants access to this snapshot now. Only an image can join a pending transfer.
-        val held = if (stamp != null) phone.read() else null
+        val held = phone.read(canPasteImages, physical)
         if (started != interval || !active()) return true
         val here = target == focus
-        if (stamp == null || held == null || physical && held.sensitive) return !here
+        if (held == null || physical && held.sensitive) return !here
+        val stamp = held.stamp
         if (held.text.isEmpty()) {
             if (held.sensitive || !canPasteImages || stamp == both) return !here
             val load = held.image ?: return !here

@@ -16,10 +16,10 @@ class RemoteDesktopClipboardTest {
 
         fun copy(text: String, sensitive: Boolean = false) {
             stamp = (stamp ?: 0) + 1
-            held = RemoteDesktopPhoneClipboard.Held(text, sensitive)
+            held = RemoteDesktopPhoneClipboard.Held(requireNotNull(stamp), text, sensitive)
         }
 
-        override fun read() = held.also { reads += 1 }
+        override fun read(images: Boolean, physical: Boolean) = held?.also { reads += 1 }
 
         override fun write(text: String): Boolean {
             if (takes) copy(text)

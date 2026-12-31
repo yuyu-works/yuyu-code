@@ -827,7 +827,7 @@ class RemoteDesktopPictureTest {
     fun `only releases and an explicit wake reach a sleeping display before its first picture`() = runTest {
         val clipboard = object : RemoteDesktopPhoneClipboard {
             override val stamp = 1L
-            override fun read() = RemoteDesktopPhoneClipboard.Held("phone", false)
+            override fun read(images: Boolean, physical: Boolean) = RemoteDesktopPhoneClipboard.Held(stamp, "phone", false)
             override fun write(text: String) = true
         }
         for (stage in listOf("first", "reconnect", "switch")) {
