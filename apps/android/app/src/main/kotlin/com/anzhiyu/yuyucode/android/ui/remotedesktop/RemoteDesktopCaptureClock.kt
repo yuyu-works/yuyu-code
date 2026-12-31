@@ -14,9 +14,13 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
 
     fun interrupted(code: String): Boolean {
         if (code != "display_asleep" && code != "no_active_display") return false
+        interrupted()
+        return true
+    }
+
+    fun interrupted() {
         // A ready notice or the return of the same display does not make an in-flight picture fresh.
         afterUs = offsetUs?.let { nowUs() - it }
-        return true
     }
 
     fun accepts(kind: RemoteDesktopFrameKind, capturedUs: Long): Boolean {

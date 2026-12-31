@@ -621,6 +621,7 @@ internal class RemoteDesktopSessionController(
 
     private fun updateDisplays(displays: List<RemoteDesktopDisplay>, activeIndex: Int) {
         val before = _uiState.value
+        if (before.activeDisplay != null && displays.isEmpty()) captures.interrupted()
         if (before.viewerId != null && before.changesDisplay(displays, activeIndex)) {
             beginDisplaySwitch(activeIndex, displays, immediate = true)
         } else {
