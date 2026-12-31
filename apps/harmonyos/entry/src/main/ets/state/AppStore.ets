@@ -22679,7 +22679,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       await this.requestHost(change.hostId, 'settings.update', params, undefined,
         (): boolean => current() && !this.isAppLocked(), 'noReplay');
     } catch (err) {
-      if (!(err instanceof HostCallError) || (!this.mcpWriteNotApplied(err) && err.code !== 'conflict')) {
+      if (!(err instanceof HostCallError) || (!this.mcpWriteNotApplied(err as Error) && err.code !== 'conflict')) {
         throw err as Error;
       }
       if (!current()) return;
