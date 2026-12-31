@@ -1,7 +1,7 @@
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { backSteps } from '../state/BackSteps';
-import { holdDesktopPlayback } from '../state/DesktopSound';
+import { holdDesktopPlayback, lockDesktopPlayback } from '../state/DesktopSound';
 import type { DesktopPlaybackHold } from '../state/DesktopSound';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
@@ -232,7 +232,10 @@ export struct VoiceRecordingBar {
       this.screens = commonEventManager.createSubscriberSync({
         events: [commonEventManager.Support.COMMON_EVENT_SCREEN_OFF, commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED],
       });
-      commonEventManager.subscribe(this.screens, (): void => {
+      const screens = this.screens;
+      commonEventManager.subscribe(screens, (): void => {
+        if (this.screens !== screens) return;
+        lockDesktopPlayback();
         this.screenLocked = true;
         this.controller.interrupt('locked');
       });

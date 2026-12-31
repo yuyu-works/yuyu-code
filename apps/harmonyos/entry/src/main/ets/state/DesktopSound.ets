@@ -1,4 +1,5 @@
 import { audio } from '@kit.AudioKit';
+import { commonEventManager } from '@kit.BasicServicesKit';
 import { call, observer } from '@kit.TelephonyKit';
 import { RemoteDesktopAudioBuffer } from '@yuyu/kit';
 import type { DesktopAudioError, RemoteDesktopAudioPacket } from '@yuyu/kit';
@@ -26,16 +27,75 @@ function usingHeadphones(): boolean {
   return headphones(routing.getPreferredOutputDeviceForRendererInfoSync(media()));
 }
 
+// The recording bar and the player receive separate screen notifications.
+// Whichever arrives first must block reopening the stream before a microphone exits.
+const screenObservers = new Set<() => void>();
+let screenSubscription: commonEventManager.CommonEventSubscriber | undefined;
+let physicalLock = false;
+
+export function lockDesktopPlayback(): void {
+  if (!screenSubscription || physicalLock) return;
+  physicalLock = true;
+  screenObservers.forEach(sync => sync());
+}
+
+function stopScreenWatch(): void {
+  // A backgrounded viewer is destroyed. Keep only the unlock subscription,
+  // without retaining its page, until a subsequent viewer can safely listen.
+  if (screenObservers.size || physicalLock || !screenSubscription) return;
+  const subscription = screenSubscription;
+  screenSubscription = undefined;
+  try { commonEventManager.unsubscribe(subscription); } catch { /* Already removed. */ }
+}
+
+function watchPhysicalLock(): void {
+  if (screenSubscription) return;
+  const subscription = commonEventManager.createSubscriberSync({
+    events: [commonEventManager.Support.COMMON_EVENT_SCREEN_OFF, commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED,
+      commonEventManager.Support.COMMON_EVENT_SCREEN_UNLOCKED],
+  });
+  commonEventManager.subscribe(subscription, (error, data): void => {
+    if (subscription !== screenSubscription || (error && error.code !== 0)) return;
+    if (data.event !== commonEventManager.Support.COMMON_EVENT_SCREEN_UNLOCKED) {
+      lockDesktopPlayback();
+      return;
+    }
+    if (!physicalLock) return;
+    physicalLock = false;
+    screenObservers.forEach(sync => sync());
+    stopScreenWatch();
+  });
+  screenSubscription = subscription;
+}
+
 export class DesktopSound implements DesktopAudioOutput {
   private readonly scope: string = currentHostStorageScope();
   private readonly show: (code: DesktopAudioError) => void;
+  private readonly visible: () => boolean;
+  private changed?: () => void;
   private host = '';
   private pairing = '';
   private headphonesOnly = false;
 
-  constructor(show: (code: DesktopAudioError) => void) {
+  constructor(show: (code: DesktopAudioError) => void, visible: () => boolean = (): boolean => true) {
     this.show = show;
+    this.visible = visible;
   }
+
+  watchScreen(sync: () => void): () => void {
+    watchPhysicalLock();
+    this.changed = sync;
+    screenObservers.add(sync);
+    return (): void => {
+      if (this.changed === sync) this.changed = undefined;
+      screenObservers.delete(sync);
+      stopScreenWatch();
+    };
+  }
+
+  screenBlocked(): boolean { return physicalLock || !this.visible(); }
+
+  visibilityChanged(): void { this.changed?.(); }
 
   supported(): boolean {
     return canIUse('SystemCapability.Multimedia.Media.AudioCodec') &&

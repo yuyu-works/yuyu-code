@@ -275,6 +275,7 @@ struct DesktopStage {
   private openViewer(retry: boolean): void {
     this.streamed = false;
     this.cursorShape = 'arrow';
+    const hostId = this.hostId;
     const output: DesktopOutput = {
       network: desktopNetwork(),
       audio: new DesktopSound((code: DesktopAudioError): void => {
@@ -282,7 +283,12 @@ struct DesktopStage {
         const copy = desktopControlsStrings(this.language);
         showAppToast(code === 'audio_denied' ? copy.audioDenied :
           code === 'audio_unsupported' ? copy.audioUnsupported : copy.audioFailed);
-      }),
+      }, (): boolean => this.visible && this.desktopOutput === output && this.hostId === hostId &&
+        this.foreground && !this.inactive && !this.security.locked && this.choices.allowed?.() !== false &&
+        // The bar may observe a visibility change before the stage gets its own update.
+        AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
+        AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
+        AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false),
       writeClipboard: (text: string): Promise<void> => {
         const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
         return pasteboard.getSystemPasteboard().setData(data);
@@ -394,6 +400,7 @@ struct DesktopStage {
   }
 
   private checkVisibility(): void {
+    this.desktopOutput?.audio?.visibilityChanged?.();
     if (this.security.locked || !this.foreground || this.inactive) this.answerSwitch?.(false);
     if (this.security.locked || !this.foreground) this.pause();
     else if (this.inactive) {

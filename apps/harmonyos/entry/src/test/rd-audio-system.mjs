@@ -14,6 +14,22 @@ export function soundSystem() {
     busy: 0, unplugged: 0, interrupted: [], disk, prefs,
   };
   const listeners = new Map();
+  const screens = new Map();
+  const commonEventManager = {
+    Support: { COMMON_EVENT_SCREEN_OFF: 'off', COMMON_EVENT_SCREEN_LOCKED: 'lock', COMMON_EVENT_SCREEN_UNLOCKED: 'unlock' },
+    createSubscriberSync: settings => settings,
+    subscribe(subscriber, receive) { screens.set(subscriber, receive); },
+    unsubscribe(subscriber) { screens.delete(subscriber); },
+  };
+  f.commonEventManager = commonEventManager;
+  f.screen = (event, target) => {
+    for (const [subscriber, receive] of [...screens]) {
+      const desktop = subscriber.events.includes('unlock');
+      if (target && (target === 'desktop') !== desktop) continue;
+      if (subscriber.events.includes(event)) receive(null, { event });
+    }
+  };
+  f.screens = screens;
   function on(type, ...args) { listeners.set(type, args.at(-1)); }
   function off(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); }
   const manager = {
@@ -80,7 +96,8 @@ export function soundSystem() {
       return renderer;
     },
   };
-  const { DesktopSound, holdDesktopPlayback } = load('state/DesktopSound.ets', {
+  const { DesktopSound, holdDesktopPlayback, lockDesktopPlayback } = load('state/DesktopSound.ets', {
+    commonEventManager,
     ...prefs, audio, RemoteDesktopAudioBuffer, currentHostStorageScope: () => f.scope,
     LiveHost: { pairingKey: id => JSON.stringify([f.scope, id, f.pairing]) },
     canIUse: () => true, supportsOpus: () => !f.unsupported,
@@ -101,6 +118,7 @@ export function soundSystem() {
   f.output = () => new DesktopSound(code => f.errors.push(code));
   f.DesktopSound = DesktopSound;
   f.holdDesktopPlayback = holdDesktopPlayback;
+  f.lockDesktopPlayback = lockDesktopPlayback;
   f.emit = (key, event) => listeners.get(key)?.(event);
   f.listeners = listeners;
   return f;

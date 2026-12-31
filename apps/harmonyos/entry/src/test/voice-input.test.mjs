@@ -363,6 +363,7 @@ function recordingBar(t, options = {}) {
   const { VoiceRecordingBar } = load('components/VoiceRecordingBar.ets', {
     backSteps: options.backSteps ?? new BackSteps(),
     commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
+    lockDesktopPlayback() {},
     holdDesktopPlayback: () => ({ ready: Promise.resolve(), release() {} }),
     VOLCENGINE_SELECTED: 'cloud', voiceVault: options.accountVault ?? { watchAccount: () => () => {}, suspend() {}, ...options.vault },
     VolcengineVoiceInput: options.cloudEngine,

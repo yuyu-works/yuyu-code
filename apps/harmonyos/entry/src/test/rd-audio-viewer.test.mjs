@@ -177,6 +177,8 @@ async function desktop(t, {
     const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
       ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
+      AppStorage: { get: key => ({ foreground: true, inactive: false, security: { locked: false } })[key] },
+      HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
       DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
       RemoteDesktopVideoController: class {
         submit(packet) { view.video(packet); }
@@ -836,7 +838,7 @@ function recording(system, cloud) {
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
     VOLCENGINE_SELECTED: 'cloud', emptySecuritySnapshot: () => storage.security, $r: name => name,
     holdDesktopPlayback: system.holdDesktopPlayback, requestMicrophone: async () => true,
-    commonEventManager: { Support: {}, createSubscriberSync: () => ({}), subscribe() {}, unsubscribe() {} },
+    commonEventManager: system.commonEventManager, lockDesktopPlayback: system.lockDesktopPlayback,
     canIUse: () => false, supportsVoiceInput: () => true, TransitionEffect: { translate: () => ({ animation() {} }) },
     createVoiceEngine: load('state/SystemVoiceInput.ets', {
       speechRecognizer: {
@@ -1237,6 +1239,128 @@ test('Sound follows Voice input and all three errors use one localized desktop t
       await f.checkInput();
     }
   }
+});
+
+for (const order of ['voice first', 'desktop first', 'inactive first', 'bar inactive first', 'unlock while inactive', 'background', 'leave']) {
+  test(`physical screen lock and dictation cannot restart a hidden or old desktop: ${order}`, async t => {
+    const system = soundSystem();
+    const voice = recording(system, order === 'desktop first' || order === 'background');
+    const f = await desktop(t, { system, voice });
+    const { stage } = f;
+    const starts = () => system.calls.filter(c => c === 'start').length;
+    const opens = () => f.channels().filter(c => c === 'rd/audio').length;
+    stage.openPanel();
+    soundTile(stage).onClick[0]();
+    await setImmediate();
+    soundTile(stage, 'Voice input').onClick[0]();
+    textOn(stage);
+    await setImmediate();
+    assert.equal(voice.starts.length, 1);
+    assert.ok(f.sound.closed);
+    const bar = mountedComponent(stage, voice.parts.VoiceRecordingBar);
+    if (order === 'inactive first' || order === 'bar inactive first') {
+      voice.storage.inactive = bar.inactive = true;
+      if (order === 'inactive first') {
+        stage.inactive = true;
+        stage.checkVisibility();
+      }
+      bar.visibilityChanged();
+      await setImmediate();
+      assert.equal(opens(), 1);
+      stage.inactive = true;
+      stage.checkVisibility();
+    }
+    if (order === 'desktop first' || stage.inactive) system.screen('off', 'desktop');
+    system.screen('lock', 'voice');
+    await setImmediate();
+    assert.equal(stage.voiceStep, 0);
+    assert.equal(opens(), 1);
+    assert.equal(starts(), 1);
+    system.screen('lock', 'desktop');
+    if (order === 'background') {
+      voice.storage.foreground = stage.foreground = false;
+      stage.checkVisibility();
+    } else if (order === 'leave') stage.aboutToDisappear();
+    else if (order === 'unlock while inactive') {
+      voice.storage.inactive = stage.inactive = true;
+      stage.checkVisibility();
+    } else if (stage.inactive) {
+      voice.storage.inactive = stage.inactive = false;
+      stage.checkVisibility();
+    }
+    await setImmediate();
+    assert.equal(opens(), 1);
+    system.screen('unlock');
+    await setImmediate();
+    if (order === 'unlock while inactive') {
+      assert.equal(starts(), 1);
+      assert.equal(opens(), 1);
+      voice.storage.inactive = stage.inactive = false;
+      stage.checkVisibility();
+    }
+    system.screen('unlock');
+    await setImmediate();
+    const expected = order === 'background' || order === 'leave' ? 1 : 2;
+    assert.equal(starts(), expected);
+    assert.equal(opens(), expected);
+    assert.equal(system.calls.filter(c => c[0] === 'mix').length, expected);
+    assert.equal(system.output().load('one'), true);
+    assert.deepEqual(f.notices, []);
+    stage.aboutToDisappear();
+    assert.equal(system.screens.size, 0);
+  });
+}
+
+test('a replaced viewer stays silent through unlock and a new viewer uses its own preference', async t => {
+  const system = soundSystem();
+  const old = await desktop(t, { system });
+  await old.tap();
+  system.screen('lock');
+  old.stage.foreground = false;
+  old.stage.checkVisibility();
+  assert.ok(old.sound.closed);
+  const other = await desktop(t, { system, hostId: 'two' });
+  system.screen('unlock');
+  await setImmediate();
+  assert.deepEqual(old.channels(), [...pair, 'rd/audio']);
+  assert.deepEqual(other.channels(), pair);
+  assert.equal(system.calls.filter(c => c === 'start').length, 1);
+  await other.checkInput();
+  other.stage.aboutToDisappear();
+  const next = await desktop(t, { system });
+  assert.deepEqual(next.channels(), [...pair, 'rd/audio']);
+  assert.notEqual(old.id, next.id);
+  assert.equal(next.opens[2].meta.viewerId, next.id);
+  assert.equal(system.calls.filter(c => c === 'start').length, 2);
+});
+
+test('screen off without a recording also blocks a pending retry until the same viewer is unlocked', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const system = soundSystem();
+  const f = await desktop(t, { system });
+  await f.tap();
+  system.screen('off');
+  assert.ok(f.sound.closed);
+  await f.draw();
+  await f.checkInput();
+  system.screen('unlock');
+  await setImmediate();
+  assert.ok(!f.sound.closed);
+  await f.sound.cancel(reason('audio_failed'));
+  system.screen('lock');
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(f.channels().length, 4);
+  system.screen('unlock');
+  await setImmediate();
+  assert.equal(f.channels().length, 5);
+  assert.equal(system.calls.filter(c => c === 'start').length, 3);
+  system.screen('lock');
+  await f.tap();
+  system.screen('unlock');
+  await setImmediate();
+  assert.equal(f.channels().length, 5);
+  assert.equal(system.output().load('one'), false);
 });
 
 test('background, local lock and leaving the real page stop sound and release the renderer', async t => {
