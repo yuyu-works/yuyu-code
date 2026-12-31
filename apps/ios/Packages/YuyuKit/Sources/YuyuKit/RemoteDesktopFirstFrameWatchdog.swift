@@ -38,6 +38,10 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var awaitingFrame = false
   public private(set) var gotPicture = false
   public var needsPicture: Bool { awaitingFrame || !gotPicture }
+  // The lock screen can deliver live pictures and accept ordinary unlock input.
+  private var screenLocked = false
+  private var permissionLost = false
+  public var allowsShortcuts: Bool { !needsPicture && !screenLocked && !permissionLost }
   private var confirmed = false
   private(set) var hasTarget = false
   private var missing = false
@@ -116,6 +120,16 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   private mutating func notice(_ code: RemoteDesktopNoticeCode, foreground: Bool, atUs: Int64) -> Change {
     switch code {
+    case .screenLocked:
+      let first = !screenLocked
+      screenLocked = true
+      return Change(releaseInput: first)
+    case .screenUnlocked:
+      screenLocked = false
+      return Change()
+    case .permissionLost:
+      permissionLost = true
+      return Change(releaseInput: true)
     case .displayAsleep, .noActiveDisplay:
       let first = unavailable == nil
       unavailable = code
@@ -201,6 +215,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public mutating func reset() {
+    screenLocked = false
+    permissionLost = false
     lostAtUs = nil
     endWait()
     interrupted()

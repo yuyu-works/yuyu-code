@@ -1093,6 +1093,53 @@ private let png = Data(
     #expect(delivered < host.offers[0].value)
   }
 
+  @Test(arguments: ["lock", "view", "video", "permission", "wrongViewer"])
+  func shortcutAndTrialCheckTheLiveViewerBeforeReadingClipboard(_ reason: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: host.session)
+    let save = try #require(RemoteDesktopShortcut(id: "save"))
+    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
+    #expect(input.enabled)
+    switch reason {
+    case "lock": try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
+    case "view": try await host.say(["type": "mode.changed", "viewerId": host.viewer, "mode": "view"])
+    case "permission": try await host.say(["type": "notice", "code": "permission_lost", "message": "unavailable"])
+    case "wrongViewer": try await host.say(["type": "session.ready", "viewerId": "another", "mode": "control"])
+    default:
+      let video = try #require(host.video)
+      try await video.end()
+      try await eventually { host.session.clipboardViewer == nil }
+    }
+    let before = host.session.clipboardFocus
+    var pasteAttempts = 0
+    host.board.text = "sample"
+    func press(_ item: RemoteDesktopShortcut) -> Bool {
+      input.send(
+        item, isMac: true,
+        paste: {
+          pasteAttempts += 1
+          return host.phone.paste()
+        },
+        legacy: { _ in Issue.record("Unexpected RPC") })
+    }
+    #expect(!input.visible(typing: false, dictating: false, panelOpen: false))
+    #expect(!press(save))
+    #expect(!press(paste))
+    let trial = input.send(save.key(isMac: true)) { _ in Issue.record("Unexpected RPC") }
+    #expect(!trial && pasteAttempts == 0 && host.session.clipboardFocus == before)
+    #expect(host.offers.isEmpty && host.keyEvents.isEmpty && host.board.imageReads == 0)
+    if reason == "lock" {
+      try await host.say(["type": "notice", "code": "screen_unlocked", "message": "unlocked"])
+      #expect(press(save))
+      let events = save.key(isMac: true).events
+      try await eventually { host.keyEvents.count >= events.count }
+      #expect(host.keyEvents == events.map(\.json))
+    }
+  }
+
   @Test func repeatedPasteShortcutOffersOneImageAndRespectsLaterInput() async throws {
     let host = try ClipDesktop()
     defer { host.close() }

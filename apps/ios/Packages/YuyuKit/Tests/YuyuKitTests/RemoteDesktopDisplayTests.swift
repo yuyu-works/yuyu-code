@@ -178,6 +178,39 @@ import Testing
     return screen.receive(control, foreground: true, atUs: atUs)
   }
 
+  @Test(arguments: [true, false])
+  func lockSurvivesTheBannerAndFurtherPictures(rpc: Bool) throws {
+    var display = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    let ready = try binary("session.ready", index: 0, id: 1)
+    _ = display.receive(ready, foreground: true)
+    #expect(!display.allowsShortcuts)
+    for locked in [false, true] {
+      if locked {
+        let update = try notice(.screenLocked, rpc: rpc, screen: &display)
+        #expect(update.releaseInput && !update.lostPicture)
+        // Replacing or dismissing the banner does not grant access.
+        _ = try notice(.displayReady, rpc: rpc, screen: &display)
+        _ = display.receive(ready, foreground: true)
+      }
+      let work = gate.receive(try frame(0, rpc: rpc), display: display, showingJPEG: false)
+      let job = try #require(work)
+      #expect(display.accepts(job))
+      display.rendered()
+      #expect(display.gotPicture && display.allowsShortcuts == !locked)
+      let input = RemoteDesktopShortcutInput(
+        canControl: display.allowsShortcuts, connection: .connected, foreground: true, session: nil)
+      var events: [RemoteDesktopInputEvent] = []
+      let sent = input.send(.init(code: "KeyK")) { events.append($0) }
+      #expect(sent == !locked && events.count == (locked ? 0 : 2))
+    }
+    _ = try notice(.screenUnlocked, rpc: rpc, screen: &display)
+    #expect(display.allowsShortcuts)
+    _ = try notice(.permissionLost, rpc: rpc, screen: &display)
+    _ = try notice(.screenUnlocked, rpc: rpc, screen: &display)
+    #expect(!display.allowsShortcuts)
+  }
+
   @Test(arguments: [RemoteDesktopNoticeCode.displayAsleep, .noActiveDisplay], [false, true])
   func onlyOneWakeWhileWaitingForTheDisplay(_ code: RemoteDesktopNoticeCode, rpc legacy: Bool) throws {
     for path in ["first", "reconnect", "switch"] {

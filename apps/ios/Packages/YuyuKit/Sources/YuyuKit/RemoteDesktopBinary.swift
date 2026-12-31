@@ -792,6 +792,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     var images = false
     var controls = false
     var locked = false
+    var permissionLost = false
+    var acceptsShortcuts: Bool { controls && !locked && !permissionLost }
     var focus = 0
     /// What goes to the computer, in order.
     var outbound: AsyncStream<Outbound>.Continuation?
@@ -1007,6 +1009,26 @@ public final class RemoteDesktopBinarySession: Sendable {
       } else if message.isSetting, state.early.count < Self.maxEarly {
         state.early.append(message)
       }
+    }
+  }
+
+  /// The reader can learn about a lock or a loss of control before the UI handles its notice.
+  var canSendShortcuts: Bool {
+    guard let id = clipboardViewer else { return false }
+    return state.withLock { $0.viewer?.path.viewerId == id && $0.viewer?.acceptsShortcuts == true }
+  }
+
+  /// Queue all edges for one viewer together, including the releases. Like other new input,
+  /// a shortcut prevents a pending image from pasting at a later focus.
+  func sendShortcut(_ events: [RemoteDesktopInputEvent]) -> Bool {
+    guard let id = clipboardViewer else { return false }
+    return state.withLock { state in
+      guard !state.closed, !state.receivedServerClose, let viewer = state.viewer,
+        viewer.path.viewerId == id, viewer.acceptsShortcuts, viewer.closing == nil, let outbound = viewer.outbound
+      else { return false }
+      state.viewer?.focus &+= 1
+      for event in events { outbound.yield(Outbound(message: .input(event))) }
+      return true
     }
   }
 
@@ -1377,7 +1399,7 @@ public final class RemoteDesktopBinarySession: Sendable {
             state.withLock { state in
               guard state.viewer?.path.viewerId == path.viewerId else { return }
               state.viewer?.images = id == path.viewerId && shares && capabilities.names.contains("clipboard.image")
-              state.viewer?.controls = mode == .control
+              state.viewer?.controls = id == path.viewerId && mode == .control
               state.viewer?.offersAudio =
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioListen)
             }
@@ -1385,9 +1407,15 @@ public final class RemoteDesktopBinarySession: Sendable {
           if case .modeChanged(let id, let mode, _) = msg, id == path.viewerId {
             state.withLock { if $0.viewer?.path.viewerId == id { $0.viewer?.controls = mode == .control } }
           }
-          if case .notice(let code, _, _) = msg, code == .screenLocked || code == .screenUnlocked {
+          if case .notice(let code, _, _) = msg {
             state.withLock {
-              if $0.viewer?.path.viewerId == path.viewerId { $0.viewer?.locked = code == .screenLocked }
+              guard $0.viewer?.path.viewerId == path.viewerId else { return }
+              switch code {
+              case .screenLocked: $0.viewer?.locked = true
+              case .screenUnlocked: $0.viewer?.locked = false
+              case .permissionLost: $0.viewer?.permissionLost = true
+              default: break
+              }
             }
           }
           if case .sessionClosed(_, let reason, _) = msg {

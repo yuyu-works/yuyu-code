@@ -43,7 +43,7 @@ struct RemoteDesktopShortcutEditor: View {
     .presentationDragIndicator(.visible)
     .presentationDetents([.fraction(0.88), .large])
     .presentationCompactAdaptation(.sheet)
-    .onChange(of: stream.canControl) { if !stream.canControl { dismiss() } }
+    .onChange(of: stream.shortcutInput.enabled) { if !stream.shortcutInput.enabled { dismiss() } }
     .onChange(of: stream.connectionState) { if !stream.connectionState.isConnected { dismiss() } }
     .onChange(of: mac) { dismiss() }
   }

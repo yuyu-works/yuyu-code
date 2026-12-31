@@ -79,7 +79,8 @@ final class RemoteDesktopStream {
 
   var shortcutInput: RemoteDesktopShortcutInput {
     RemoteDesktopShortcutInput(
-      canControl: canControl, connection: connectionState, foreground: foreground, session: binarySession)
+      canControl: hasControl && displaySwitch.allowsShortcuts && phase == .live && !isAskingHost,
+      connection: connectionState, foreground: foreground, session: binarySession)
   }
   @ObservationIgnored let decoder = DeviceDecoder()
   /// Stops any in-flight two-finger scroll glide on the canvas.
@@ -2331,7 +2332,10 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplayNotice(_ update: RemoteDesktopDisplaySwitch.Change) {
-    guard update.lostPicture || update.recovered else { return }
+    guard update.lostPicture || update.recovered else {
+      if update.releaseInput { releaseInput() }
+      return
+    }
     applyDisplaysUpdate(update)
   }
 

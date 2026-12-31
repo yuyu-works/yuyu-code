@@ -8,7 +8,7 @@ public struct RemoteDesktopShortcutInput: Sendable {
     self.session = session
   }
 
-  public var enabled: Bool { allowed && session?.isClosed != true }
+  public var enabled: Bool { allowed && (session?.canSendShortcuts ?? true) }
 
   public func visible(typing: Bool, dictating: Bool, panelOpen: Bool) -> Bool {
     enabled && !typing && !dictating && !panelOpen
@@ -28,9 +28,10 @@ public struct RemoteDesktopShortcutInput: Sendable {
   @discardableResult
   public func send(_ key: RemoteDesktopShortcut.Key, legacy: (RemoteDesktopInputEvent) -> Void) -> Bool {
     guard enabled else { return false }
-    for event in key.events {
-      if let session { session.send(.input(event)) } else { legacy(event) }
-    }
+    let events = key.events
+    guard !events.isEmpty else { return false }
+    if let session { return session.sendShortcut(events) }
+    for event in events { legacy(event) }
     return true
   }
 }
