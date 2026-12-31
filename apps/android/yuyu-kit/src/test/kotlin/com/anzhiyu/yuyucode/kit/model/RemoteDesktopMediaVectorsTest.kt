@@ -26,6 +26,10 @@ class RemoteDesktopMediaVectorsTest {
     @Test fun packetsAndParity() {
         for (row in vectors.rows("shards")) {
             val s = MediaShard.parse(row.bytes())
+            val rtp = ByteArray(12) + row.bytes()
+            val fromTrack = MediaShard.parse(rtp, 12)
+            assertEquals(s?.sequence, fromTrack?.sequence)
+            if (s != null) assertArrayEquals(s.payload, fromTrack!!.payload)
             val expected = row["shard"] as? JsonObject
             assertEquals(expected == null, s == null)
             if (s != null && expected != null) {
@@ -63,7 +67,7 @@ class RemoteDesktopMediaVectorsTest {
             val f = row["feedback"] as? JsonObject ?: continue // Only the host decodes reports.
             fun triples(key: String) = f.getValue(key).jsonArray.map {
                 val (id, block, index) = it.jsonArray
-                MediaRequest(id.jsonPrimitive.long.toInt(),block.jsonPrimitive.int,index.jsonPrimitive.int)
+                MediaRequest(id.jsonPrimitive.long.toInt(), block.jsonPrimitive.int, index.jsonPrimitive.int)
             }
             val samples = f.rows("samples").map {
                 MediaSample(it.int("segment")!!, it.int("count")!!, it.int("bytes")!!,
@@ -78,11 +82,11 @@ class RemoteDesktopMediaVectorsTest {
     @Test fun picturesAndConfig() {
         for (row in vectors.rows("pictures")) {
             val picture = MediaPicture.decode(row.bytes())
-            assertEquals((row["frame"] as? JsonObject)?.let(::packet),picture?.frame)
-            assertEquals((row["config"] as? JsonObject)?.let(::packet),picture?.config)
+            assertEquals((row["frame"] as? JsonObject)?.let(::packet), picture?.frame)
+            assertEquals((row["config"] as? JsonObject)?.let(::packet), picture?.config)
         }
         for (row in vectors.rows("matchesConfig")) {
-            assertEquals(row.bool("matches"), mediaMatches(packet(row.getValue("config").jsonObject),packet(row.getValue("frame").jsonObject)))
+            assertEquals(row.bool("matches"), mediaMatches(packet(row.getValue("config").jsonObject), packet(row.getValue("frame").jsonObject)))
         }
     }
 
@@ -96,7 +100,7 @@ class RemoteDesktopMediaVectorsTest {
     @Test fun receiverTraces() {
         for (trace in vectors.rows("traces")) {
             val sent = mutableListOf<String>()
-            val shown = mutableListOf<Pair<String,Double>>()
+            val shown = mutableListOf<Pair<String, Double>>()
             val rx = MediaReceiver({ sent.add(it.b64()) }) { p, time -> shown.add(p.wire().b64() to time) }
             for (step in trace.rows("steps")) {
                 val now = step.at().toDouble()
@@ -105,8 +109,8 @@ class RemoteDesktopMediaVectorsTest {
                 val id = trace.str("name") + " at " + now
                 assertEquals(step.getValue("send").jsonArray.map { it.jsonPrimitive.content }, sent, id)
                 assertEquals(step.rows("show").map { it.str("bytes")!! to it.double("captured")!! }, shown, id)
-                assertEquals(step.double("waitingSince"),rx.waitingSince,id)
-                assertEquals(step.double("lastReceived"),rx.lastReceived,id)
+                assertEquals(step.double("waitingSince"), rx.waitingSince, id)
+                assertEquals(step.double("lastReceived"), rx.lastReceived, id)
                 sent.clear()
                 shown.clear()
             }
@@ -118,9 +122,9 @@ class RemoteDesktopMediaVectorsTest {
     @Test fun viewerTraces() {
         for (trace in vectors.rows("viewers")) {
             var now = 0L
-            val sent = mutableListOf<Pair<Long,String>>()
-            val shown = mutableListOf<Pair<Long,String>>()
-            val back = mutableListOf<Pair<Long,String>>()
+            val sent = mutableListOf<Pair<Long, String>>()
+            val shown = mutableListOf<Pair<Long, String>>()
+            val back = mutableListOf<Pair<Long, String>>()
             val display = MediaDisplay { shown.add(now to it.wire().b64()) }
             val viewer = MediaViewer(0, { sent.add(now to it.b64()) }, { display.media(it) })
             for (step in trace.rows("steps")) {
@@ -129,21 +133,21 @@ class RemoteDesktopMediaVectorsTest {
                     viewer.tick(now)?.let { back.add(now to it) }
                 }
                 now = step.at()
-                step.bool("hidden")?.let { viewer.hidden(it,now) }
+                step.bool("hidden")?.let { viewer.hidden(it, now) }
                 step.str("video")?.let { display.video(RemoteDesktopBinaryCodec.decodeVideoPacket(it.bytes())) }
                 step.str("packet")?.let { viewer.receive(it.bytes(), now) }
             }
-            fun expected(key:String) = trace.rows(key).map { it.at() to it.str(if (key=="back") "reason" else "bytes")!! }
-            assertEquals(expected("show"),shown,trace.str("name"))
-            assertEquals(expected("send"),sent,trace.str("name"))
-            assertEquals(expected("back"),back,trace.str("name"))
+            fun expected(key: String) = trace.rows(key).map { it.at() to it.str(if (key=="back") "reason" else "bytes")!! }
+            assertEquals(expected("show"), shown, trace.str("name"))
+            assertEquals(expected("send"), sent, trace.str("name"))
+            assertEquals(expected("back"), back, trace.str("name"))
         }
     }
 
     @Test fun inputAndCursorOrdering() {
         val inputs = vectors.getValue("inputs")
         var now = 0L
-        val sent = mutableListOf<Pair<Long,String>>()
+        val sent = mutableListOf<Pair<Long, String>>()
         val writer = MediaInputs { sent.add(now to it.b64()) }
         for (step in inputs.rows("steps")) {
             while (writer.due <= step.at()) {
@@ -152,14 +156,14 @@ class RemoteDesktopMediaVectorsTest {
             }
             now = step.at()
             step.bool("open")?.let(writer::open)
-            (step["message"] as? JsonObject)?.let { assertEquals(step["reliable"],writer.take(it,now)) }
+            (step["message"] as? JsonObject)?.let { assertEquals(step["reliable"], writer.take(it, now)) }
         }
-        assertEquals(inputs.rows("send").map { it.at() to it.str("bytes")!! },sent)
+        assertEquals(inputs.rows("send").map { it.at() to it.str("bytes")!! }, sent)
         val gate = MediaCursor()
         for (step in vectors.rows("cursors")) {
             step.str("image")?.let(gate::image)
-            step.str("copy")?.let { assertEquals(step.bool("accept"),gate.copy(it.bytes()) != null) }
-            (step["reliable"] as? JsonObject)?.let { assertEquals(step.bool("accept"),gate.reliable(it)) }
+            step.str("copy")?.let { assertEquals(step.bool("accept"), gate.copy(it.bytes()) != null) }
+            (step["reliable"] as? JsonObject)?.let { assertEquals(step.bool("accept"), gate.reliable(it)) }
         }
     }
 }

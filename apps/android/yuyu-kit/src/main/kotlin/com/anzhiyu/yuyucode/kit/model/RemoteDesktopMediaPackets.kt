@@ -10,8 +10,8 @@ internal fun newerMedia(a: Int, b: Int) = a - b > 0
 internal fun mediaCount(bytes: Int) = (bytes + 1059) / 1060
 internal fun mediaStart(count: Int, blocks: Int, block: Int) = count * block / blocks
 
-internal fun mediaPing(p: ByteArray): Int? =
-    if (p.size == 5 && p[0].toInt() == 3) ByteBuffer.wrap(p).getInt(1) else null
+internal fun mediaPing(p: ByteArray, offset: Int = 0): Int? =
+    if (p.size - offset == 5 && p[offset].toInt() == 3) ByteBuffer.wrap(p).getInt(offset + 1) else null
 
 internal fun mediaSide(data: ByteArray): ByteArray? =
     if (data.size < MEDIA_MTU) byteArrayOf(4) + data else null
@@ -23,9 +23,10 @@ internal data class MediaShard(
     val sent: Double, val rtt: Int,
 ) {
     companion object {
-        fun parse(p: ByteArray): MediaShard? {
-            if (p.size !in 41..MEDIA_MTU || p[0].toInt() != 1) return null
-            fun u(i: Int) = p[i].toInt() and 255
+        fun parse(p: ByteArray, offset: Int = 0): MediaShard? {
+            val length = p.size - offset
+            if (offset < 0 || length !in 41..MEDIA_MTU || p[offset].toInt() != 1) return null
+            fun u(i: Int) = p[offset + i].toInt() and 255
             val flags = u(1)
             val block = u(2)
             val blocks = u(3)
@@ -33,18 +34,18 @@ internal data class MediaShard(
             val parity = u(5)
             val index = u(6)
             if (flags > 3 || u(7) != 0 || block >= blocks || parity > 127 || index >= data + parity) return null
-            val b = ByteBuffer.wrap(p)
+            val b = ByteBuffer.wrap(p, offset, length).slice()
             val bytes = b.getInt(16)
             if (bytes !in 24..MEDIA_MAX_FRAME) return null
             val count = mediaCount(bytes)
-            if ((count + MEDIA_BLOCK - 1) / MEDIA_BLOCK != blocks || (bytes + count - 1) / count != p.size - 40 ||
+            if ((count + MEDIA_BLOCK - 1) / MEDIA_BLOCK != blocks || (bytes + count - 1) / count != length - 40 ||
                 data != mediaStart(count, blocks, block + 1) - mediaStart(count, blocks, block)) return null
             val captured = b.getDouble(20)
             val sent = b.getDouble(28)
             val rtt = b.getShort(36).toInt() and 65535
             if (captured !in 0.0..9007199254740991.0 || sent !in captured..9007199254740991.0 || rtt > 10000) return null
             return MediaShard(b.getInt(12), bytes, flags and 1 != 0, captured, blocks, block, data, parity, index,
-                p.copyOfRange(40,p.size), b.getInt(8), b.getShort(38).toInt() and 65535, flags and 2 != 0, sent, rtt)
+                p.copyOfRange(offset + 40, p.size), b.getInt(8), b.getShort(38).toInt() and 65535, flags and 2 != 0, sent, rtt)
         }
     }
 }
@@ -71,7 +72,7 @@ internal object MediaParity {
         for (i in out.indices) out[i] = (out[i].toInt() xor table[bytes[i].toInt() and 255]).toByte()
     }
 
-    fun repair(shards: MutableMap<Int,ByteArray>, count: Int): Boolean {
+    fun repair(shards: MutableMap<Int, ByteArray>, count: Int): Boolean {
         if (shards.size < count) return false
         val missing = (0 until count).filter { it !in shards }
         if (missing.isEmpty()) return true
@@ -90,7 +91,7 @@ internal object MediaParity {
             for (k in rows.indices) {
                 if (k == i) continue
                 val factor = matrix[k][i]
-                add(values[k],value,factor)
+                add(values[k], value, factor)
                 for (j in rows.indices) matrix[k][j] = matrix[k][j] xor products[factor][matrix[i][j]]
             }
         }
@@ -124,9 +125,11 @@ internal fun mediaFeedback(
 
 internal class MediaAccounting {
     private class Arrival(val shard: MediaShard, val indices: MutableSet<Int> = mutableSetOf())
-    private class Observed(val sample: MediaSample, val delays: MutableList<Double> = mutableListOf())
+    private class Observed(val sample: MediaSample, val delays: MutableList<Double> = mutableListOf()) {
+        var reported: MediaSample? = null
+    }
     private val segments = mutableListOf<Observed>()
-    private val arrivals = linkedMapOf<Long,Arrival>()
+    private val arrivals = linkedMapOf<Long, Arrival>()
     private val delays = mutableListOf<Double>()
     private val sequences = LongArray(8192) { -1L }
     private var lastSent: Double? = null
@@ -145,7 +148,7 @@ internal class MediaAccounting {
             val latest = segments.lastOrNull()?.sample?.segment ?: s.segment
             val age = (latest - s.segment) and 65535
             if (age in 4..32768) return true
-            val added = Observed(MediaSample(s.segment,0,0,now,now,s.sent,s.sent,0.0,0.0))
+            val added = Observed(MediaSample(s.segment, 0, 0, now, now, s.sent, s.sent, 0.0, 0.0))
             segments.add(added)
             if (age in 1..3) segments.sortByDescending { (latest - it.sample.segment) and 65535 }
             if (segments.size > 4) segments.removeAt(0)
@@ -155,12 +158,13 @@ internal class MediaAccounting {
         if (sample.count < 8192) {
             if (sample.count > 0) {
                 sample.bytes += 40 + s.payload.size
-                sample.idle = maxOf(sample.idle,now-sample.last)
+                sample.idle = maxOf(sample.idle, now-sample.last)
             }
             sample.count++
             sample.last = now
             sample.lastSent = s.sent
-            entry.delays.add(now-s.sent)
+            entry.delays.add(now - s.sent)
+            entry.reported = null
         }
         if (!s.resent) {
             val id = (s.frame.toLong() shl 8) + s.block
@@ -180,8 +184,8 @@ internal class MediaAccounting {
         while (latest != null && iter.hasNext() && losses.size < 40) {
             val g = iter.next()
             val s = g.shard
-            if (newerMedia(latest.frame,s.frame) || latest.frame == s.frame && latest.block > s.block) {
-                losses.add(MediaRequest(s.frame,s.block,s.data+s.parity-g.indices.size))
+            if (newerMedia(latest.frame, s.frame) || latest.frame == s.frame && latest.block > s.block) {
+                losses.add(MediaRequest(s.frame, s.block, s.data+s.parity-g.indices.size))
                 iter.remove()
             }
         }
@@ -189,7 +193,10 @@ internal class MediaAccounting {
         val delay = if (delays.isEmpty()) null else low(delays)
         delays.clear()
         lastSent = null
-        val samples = segments.map { it.sample.copy(delay = low(it.delays)) }
-        return mediaFeedback(++sequence,key,echo,if (echo == null) 0.0 else now-lastAt,delay,samples,requests,losses)
+        // A steady desktop still reports liveness. Sort only changed segments.
+        val samples = segments.map { segment ->
+            segment.reported ?: segment.sample.copy(delay = low(segment.delays)).also { segment.reported = it }
+        }
+        return mediaFeedback(++sequence, key, echo, if (echo == null) 0.0 else now-lastAt, delay, samples, requests, losses)
     }
 }

@@ -24,7 +24,7 @@ internal fun mediaCandidate(candidate: String, mid: String?): Boolean {
     if (mid != "v" || candidate.length > 512 || candidate.any { it !in ' '..'~' }) return false
     val f = candidate.split(spaces)
     return f.size >= 8 && f.size % 2 == 0 && foundation.matches(f[0]) && f[1] == "1" &&
-        (f[2].equals("tcp",true) || f[2].equals("udp",true)) &&
+        (f[2].equals("tcp", true) || f[2].equals("udp", true)) &&
         numeric.matches(f[3]) && f[3].toUIntOrNull() != null &&
         (numericAddress(f[4]) || mdns.matches(f[4])) && numeric.matches(f[5]) &&
         (f[5].toIntOrNull() ?: 0) in 1..65535 && f[6] == "typ" && f[7] in candidateTypes
@@ -54,7 +54,7 @@ internal fun mediaSdp(sdp: String): Int? {
                 mid = true
             }
             line.startsWith("a=rtpmap:") -> {
-                if (codec || !media || !line.equals("a=rtpmap:96 H264/90000",true)) return null
+                if (codec || !media || !line.equals("a=rtpmap:96 H264/90000", true)) return null
                 codec = true
             }
             line.startsWith("a=candidate:") -> {

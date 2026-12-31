@@ -112,7 +112,7 @@ internal class MediaLine(
             }
             "media.candidate" -> {
                 val value = checkNotNull(msg.str("candidate"))
-                check(answered && mediaCandidate(value,msg.str("mid")) && ++remote <= 32)
+                check(answered && mediaCandidate(value, msg.str("mid")) && ++remote <= 32)
                 peer?.candidate(value)
             }
             "media.back" -> {
@@ -164,14 +164,14 @@ internal class MediaLine(
                     if (offered) write(value) else pending.add(value)
                 }
                 Event.Open -> if (rx == null && answered) {
-                    viewer = MediaViewer(clock(),::send,show)
+                    viewer = MediaViewer(clock(), ::send, show)
                     opened()
                 }
                 is Event.Side -> if (rx != null) mediaSide(event.value)?.let(::send)
                 is Event.Packet -> if (rx != null) {
                     val p = event.value
-                    if (p[12].toInt() == 4) cursor(p.copyOfRange(13,p.size))
-                    else rx.receive(p.copyOfRange(12,p.size),clock())
+                    if (p[12].toInt() == 4) cursor(p.copyOfRange(13, p.size))
+                    else rx.receive(p, clock(), offset = 12)
                 }
             }
         }
@@ -189,7 +189,7 @@ internal class MediaLine(
         try {
             val deadline = clock() + 10000
             val ready = withTimeoutOrNull(10000) {
-                peer = factory.create(this@MediaLine,ssrc)
+                peer = factory.create(this@MediaLine, ssrc)
                 true
             }
             back = if (ready == true) exchange(deadline) else "failed"

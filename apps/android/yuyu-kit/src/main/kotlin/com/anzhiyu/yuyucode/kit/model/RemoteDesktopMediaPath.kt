@@ -24,7 +24,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
 private val supported = setOf(DataLaneRouteKind.DIRECT, DataLaneRouteKind.LAN_DIRECT, DataLaneRouteKind.P2P)
-private val retryDelays = longArrayOf(30000,60000,120000,300000)
+private val retryDelays = longArrayOf(30000, 60000, 120000, 300000)
 
 internal fun mediaOffered(lane: ClientDataLane, params: RemoteDesktopBinaryOpenParams) =
     params.media != null && lane.routeKind in supported && "remote-desktop-media" in lane.welcomeFeatures
@@ -122,18 +122,18 @@ internal class RemoteDesktopMediaPath(
                 if (message.decodeMs?.let { it.isFinite() && it >= 0 } != true ||
                     lastAck?.let { now - it < 500 } == true) return null
                 lastAck = now
-                return message.copy(bytes = null,recvAtUs = null).toJson()
+                return message.copy(bytes = null, recvAtUs = null).toJson()
             }
             else -> Unit
         }
-        val reliable = copies.take(message.toJson(),clock())
+        val reliable = copies.take(message.toJson(), clock())
         if (message is Control.Input && copies.due != Long.MAX_VALUE) {
             repeats?.cancel()
             repeats = scope.launch {
                 while (isActive) {
                     val due = synchronized(lock) { copies.due }
                     if (due == Long.MAX_VALUE) break
-                    delay(maxOf(1L,due-clock()))
+                    delay(maxOf(1L, due-clock()))
                     synchronized(lock) { if (isActive) copies.repeat(clock()) }
                 }
             }
@@ -180,10 +180,10 @@ internal class RemoteDesktopMediaPath(
                     if (!live || generation != epoch) return@launch
                     pong = reply
                     val start = clock()
-                    write(Control.SessionPing(--ping,0L).toJson())
+                    write(Control.SessionPing(--ping, 0L).toJson())
                     start
                 }
-                withTimeoutOrNull(2000) { reply.await() }?.let { best = minOf(best,it-before) }
+                withTimeoutOrNull(2000) { reply.await() }?.let { best = minOf(best, it-before) }
             }
             if (best < 25) return@launch
             var short = 0
@@ -194,7 +194,7 @@ internal class RemoteDesktopMediaPath(
                     short = 0
                     failures = 0
                 } else short++
-                delay(if (ran >= 10000 && short < 3) 3000L else retryDelays[minOf(failures++,3)])
+                delay(if (ran >= 10000 && short < 3) 3000L else retryDelays[minOf(failures++, 3)])
             }
         }
     }
@@ -211,7 +211,7 @@ internal class RemoteDesktopMediaPath(
             currentCoroutineContext().ensureActive()
             lateinit var current: MediaLine
             fun valid() = live && generation == epoch && line === current && !opened.isClosed
-            current = MediaLine(opened,clock,
+            current = MediaLine(opened, clock,
                 opened = { synchronized(lock) { if (valid()) copies.open(true) } },
                 show = { picture ->
                     synchronized(lock) {

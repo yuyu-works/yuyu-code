@@ -49,13 +49,13 @@ class RemoteDesktopMediaSessionTest {
                     mediaChanged = { active.trySend(it) },
                 ))
                 val first = incoming.receive()
-                assertEquals("rd/control",(first.target as LaneTarget.Plugin).channel)
-                assertEquals(enabled.takeIf { it },first.meta.bool("media"))
+                assertEquals("rd/control", (first.target as LaneTarget.Plugin).channel)
+                assertEquals(enabled.takeIf { it }, first.meta.bool("media"))
                 assertFalse("maxBitrateBps" in first.meta.orEmpty())
                 control = first.accept()
                 val second = incoming.receive()
-                assertEquals("rd/video",(second.target as LaneTarget.Plugin).channel)
-                assertEquals(enabled.takeIf { it },second.meta.bool("media"))
+                assertEquals("rd/video", (second.target as LaneTarget.Plugin).channel)
+                assertEquals(enabled.takeIf { it }, second.meta.bool("media"))
                 assertEquals(4_000_000.takeIf { enabled && metered && quality == RemoteDesktopQuality.AUTO },
                     second.meta.int("maxBitrateBps"))
                 control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
@@ -78,9 +78,9 @@ class RemoteDesktopMediaSessionTest {
     }
 
     private suspend fun reliable(seq: Int) {
-        val frame = RemoteDesktopVideoPacket(RemoteDesktopFrameKind.KEY,1,false,true,seq.toUInt(),1uL,1280,720,byteArrayOf(1))
+        val frame = RemoteDesktopVideoPacket(RemoteDesktopFrameKind.KEY, 1, false, true, seq.toUInt(), 1uL, 1280, 720, byteArrayOf(1))
         video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(frame))
-        assertEquals(frame,(session.events.receive() as RemoteDesktopBinaryInbound.Video).packet)
+        assertEquals(frame, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet)
     }
 
     private suspend fun read(stream: MuxStream): JsonObject {
@@ -92,7 +92,7 @@ class RemoteDesktopMediaSessionTest {
     private suspend fun probes(fast: Boolean = false) {
         repeat(3) {
             val request = read(control)
-            assertEquals("session.ping",request.str("type"))
+            assertEquals("session.ping", request.str("type"))
             time.addAndGet(if (fast && it == 1) 24 else 25)
             control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
                 "type" to "session.pong","id" to request.int("id")!!
@@ -103,11 +103,11 @@ class RemoteDesktopMediaSessionTest {
     private suspend fun offer(): MuxStream {
         probes()
         val request = incoming.receive()
-        assertEquals("rd/media",(request.target as LaneTarget.Plugin).channel)
-        assertEquals(jsonObj("viewerId" to session.viewerId),request.meta)
+        assertEquals("rd/media", (request.target as LaneTarget.Plugin).channel)
+        assertEquals(jsonObj("viewerId" to session.viewerId), request.meta)
         assertEquals(262144, request.initWindow)
         val stream = request.accept()
-        assertEquals("media.offer",read(stream).str("type"))
+        assertEquals("media.offer", read(stream).str("type"))
         return stream
     }
 
@@ -116,15 +116,15 @@ class RemoteDesktopMediaSessionTest {
         reliable(1)
         stream.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj("type" to "media.answer","sdp" to sdp)))
         val feedback = sent.receive()
-        assertEquals(128,feedback[0].toInt() and 255)
-        assertEquals(96,feedback[1].toInt())
-        assertEquals(2,feedback[12].toInt())
+        assertEquals(128, feedback[0].toInt() and 255)
+        assertEquals(96, feedback[1].toInt())
+        assertEquals(2, feedback[12].toInt())
         val vectors = Json.parseToJsonElement(checkNotNull(javaClass.getResourceAsStream("/rd-media-vectors.json"))
             .bufferedReader().use { it.readText() })
         val first = Base64.getDecoder().decode(vectors.arr("shards")!!.first().str("bytes")!!)
         events.packet(feedback.copyOf(12) + first)
-        for (seq in listOf(1u,2u))
-            assertEquals(seq,(session.events.receive() as RemoteDesktopBinaryInbound.Video).packet.seq)
+        for (seq in listOf(1u, 2u))
+            assertEquals(seq, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet.seq)
         assertTrue(active.receive())
         return stream
     }
@@ -132,16 +132,16 @@ class RemoteDesktopMediaSessionTest {
     @Test fun oldHostAndUnsupportedEncodersStayReliable() {
         exercise(feature = false) { noProbe() }
         exercise(route = DataLaneRouteKind.OWN_RELAY) { noProbe() }
-        exercise(codec = "jpeg",metered = false) { noProbe() }
-        exercise(quality = RemoteDesktopQuality.CRISP,rate = false) { noProbe() }
-        exercise(quality = RemoteDesktopQuality.NATIVE,rate = false) { noProbe() }
+        exercise(codec = "jpeg", metered = false) { noProbe() }
+        exercise(quality = RemoteDesktopQuality.CRISP, rate = false) { noProbe() }
+        exercise(quality = RemoteDesktopQuality.NATIVE, rate = false) { noProbe() }
     }
 
     private suspend fun noProbe() {
         assertNull(withTimeoutOrNull(80) { control.events.receive() })
         assertTrue(incoming.tryReceive().isFailure)
-        session.send(Control.VideoAck(7,8,9))
-        assertEquals(9,read(control).int("bytes"))
+        session.send(Control.VideoAck(7, 8, 9))
+        assertEquals(9, read(control).int("bytes"))
     }
 
     @Test fun oneFastRoundTripKeepsVideoOnThePair() = exercise(route = DataLaneRouteKind.LAN_DIRECT) {
@@ -152,27 +152,27 @@ class RemoteDesktopMediaSessionTest {
 
     @Test fun mediaAcksCopiesAndFailureLeaveBothReliableStreamsRunning() = exercise {
         switch()
-        session.send(Control.VideoAck(2,0,25))
-        session.send(Control.VideoAck(2,0,25,1.5))
+        session.send(Control.VideoAck(2, 0, 25))
+        session.send(Control.VideoAck(2, 0, 25, 1.5))
         assertEquals(jsonObj("type" to "video.ack","seq" to 2,"decodeMs" to 1.5), read(control))
         time.addAndGet(499)
-        session.send(Control.VideoAck(3,decodeMs = 2.5))
+        session.send(Control.VideoAck(3, decodeMs = 2.5))
         time.incrementAndGet()
-        session.send(Control.VideoAck(4,decodeMs = 3.5))
+        session.send(Control.VideoAck(4, decodeMs = 3.5))
         assertEquals(jsonObj("type" to "video.ack","seq" to 4,"decodeMs" to 3.5), read(control))
         session.send(Control.SessionTakeOver)
-        assertEquals(1,read(control).int("n"))
-        session.send(Control.Input(RemoteDesktopInputEvent.MouseMove(0.5,0.25)))
-        assertEquals(2,read(control).int("n"))
+        assertEquals(1, read(control).int("n"))
+        session.send(Control.Input(RemoteDesktopInputEvent.MouseMove(0.5, 0.25)))
+        assertEquals(2, read(control).int("n"))
         var packet = sent.receive()
         while (packet[12].toInt() != 4) packet = sent.receive()
-        assertEquals(2,Json.parseToJsonElement(packet.copyOfRange(13,packet.size).decodeToString()).jsonArray.single().int("n"))
+        assertEquals(2, Json.parseToJsonElement(packet.copyOfRange(13, packet.size).decodeToString()).jsonArray.single().int("n"))
         events.failed()
         closed.await()
         assertFalse(active.receive())
         reliable(4)
-        session.send(Control.VideoAck(4,1,100))
-        assertEquals(100,read(control).int("bytes"))
+        session.send(Control.VideoAck(4, 1, 100))
+        assertEquals(100, read(control).int("bytes"))
         assertFalse(session.isClosed)
     }
 
@@ -193,6 +193,45 @@ class RemoteDesktopMediaSessionTest {
         closed.await()
         while (!stream.isClosed) delay(5)
         reliable(3)
+    }
+
+    @Test fun cursorCopiesRaceTheReliableStreamWithoutRepeatingOlderPositions() = exercise {
+        switch()
+        fun state(n: Int) = jsonObj(
+            "type" to "cursor.state", "shape" to "arrow", "x" to n * 0.125,
+            "y" to 0.5, "visible" to true, "n" to n,
+        )
+        fun copy(n: Int) {
+            val header = ByteArray(12)
+            header[0] = 0x80.toByte()
+            header[1] = 96
+            events.packet(header + byteArrayOf(4) + state(n).toString().encodeToByteArray())
+        }
+        suspend fun position(): Double {
+            val message = (session.events.receive() as RemoteDesktopBinaryInbound.Control).message
+            return (message as RemoteDesktopHostToViewerControl.CursorState).cursor.x
+        }
+        copy(2)
+        assertEquals(0.25, position())
+        for (n in 1..3) control.write(RemoteDesktopBinaryCodec.encodeControlMessage(state(n)))
+        assertEquals(0.375, position())
+        copy(3)
+        copy(4)
+        assertEquals(0.5, position())
+    }
+
+    @Test fun stableMediaRetriesWithoutOpeningAnotherControlOrVideo() = exercise {
+        switch()
+        time.addAndGet(10001)
+        closed.await()
+        assertFalse(active.receive())
+        reliable(4)
+        val retry = incoming.receive()
+        assertEquals("rd/media", (retry.target as LaneTarget.Plugin).channel)
+        assertEquals(jsonObj("viewerId" to session.viewerId), retry.meta)
+        retry.reject()
+        reliable(5)
+        assertFalse(session.isClosed)
     }
 
     @Test fun idleMediaReturnsToReliableWithoutDisconnecting() = exercise {
@@ -259,9 +298,9 @@ class RemoteDesktopMediaSessionTest {
         session.send(Control.VideoPause(true))
         closed.await()
         while (!stream.isClosed) delay(5)
-        assertEquals("video.pause",read(control).str("type"))
+        assertEquals("video.pause", read(control).str("type"))
         session.send(Control.VideoPause(false))
-        assertEquals("video.pause",read(control).str("type"))
+        assertEquals("video.pause", read(control).str("type"))
         assertNull(withTimeoutOrNull(50) { control.events.receive() })
         reliable(5)
         assertTrue(incoming.tryReceive().isFailure)

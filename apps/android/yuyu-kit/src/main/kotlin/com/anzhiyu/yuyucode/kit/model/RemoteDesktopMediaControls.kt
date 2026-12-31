@@ -13,7 +13,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 private val barriers = setOf("clipboard","input.releaseAll","session.setMode","session.takeOver","session.selectDisplay","video.pause")
-private val retryAt = longArrayOf(20,50,100)
+private val retryAt = longArrayOf(20, 50, 100)
 
 // Keep the sequence on the reliable stream across media retries. The first
 // numbered write fences any unnumbered inputs still in flight.
@@ -56,9 +56,9 @@ internal class MediaInputs(private val send: (ByteArray) -> Unit) {
         if (event != null && n > 1 && active) {
             recent.removeAll { now - it.at >= 100 || move && buttons.isEmpty() && it.move }
             recent.addLast(Entry(now, move, buildJsonObject {
-                put("n",n)
-                put("after",previous)
-                put("event",event)
+                put("n", n)
+                put("after", previous)
+                put("event", event)
             }))
             if (recent.size > 8) recent.removeFirst()
             payload = null

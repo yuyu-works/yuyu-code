@@ -20,13 +20,13 @@ internal class MediaPicture(val frame: RemoteDesktopVideoPacket, val config: Rem
             fun next(): RemoteDesktopVideoPacket? {
                 if (size - at < 24) return null
                 val h = try {
-                    RemoteDesktopBinaryCodec.parseVideoHeader(read(at,24), 0, 24)
+                    RemoteDesktopBinaryCodec.parseVideoHeader(read(at, 24), 0, 24)
                 } catch (_: RemoteDesktopBinaryException) {
                     return null
                 }
                 at += 24
                 if (h.payloadLen > size - at || h.timestampUs > 9007199254740991uL) return null
-                val payload = read(at,h.payloadLen)
+                val payload = read(at, h.payloadLen)
                 at += h.payloadLen
                 return RemoteDesktopVideoPacket(h.kind, h.displayIndex, h.cursorIncluded, h.hardwareEncoded,
                     h.seq, h.timestampUs, h.width, h.height, payload)
@@ -35,8 +35,8 @@ internal class MediaPicture(val frame: RemoteDesktopVideoPacket, val config: Rem
             if (first.kind == RemoteDesktopFrameKind.JPEG) return null
             if (first.kind != RemoteDesktopFrameKind.CONFIG) return if (at == size) MediaPicture(first) else null
             val second = next() ?: return null
-            return if (at == size && second.kind == RemoteDesktopFrameKind.KEY && mediaMatches(first,second))
-                MediaPicture(second,first) else null
+            return if (at == size && second.kind == RemoteDesktopFrameKind.KEY && mediaMatches(first, second))
+                MediaPicture(second, first) else null
         }
     }
 }
@@ -46,8 +46,8 @@ internal class MediaReceiver(
     private val show: (MediaPicture, Double) -> Unit,
 ) {
     private class Group(val data: Int, val parity: Int) {
-        val shards = linkedMapOf<Int,ByteArray>()
-        val asked = mutableMapOf<Int,Double>()
+        val shards = linkedMapOf<Int, ByteArray>()
+        val asked = mutableMapOf<Int, Double>()
         var rounds = 0
         var done = false
     }
@@ -65,7 +65,10 @@ internal class MediaReceiver(
         fun assemble(): MediaPicture? {
             val count = mediaCount(bytes)
             val size = (bytes + count - 1) / count
-            val parts = groups.flatMap { g -> List(g!!.data) { g.shards.getValue(it) } }
+            val parts = groups.flatMap { group ->
+                val complete = checkNotNull(group)
+                List(complete.data) { complete.shards.getValue(it) }
+            }
             val picture = MediaPicture.decode(bytes) { start, length ->
                 val out = ByteArray(length)
                 var written = 0
@@ -83,8 +86,8 @@ internal class MediaReceiver(
     }
 
     private val accounting = MediaAccounting()
-    private val frames = mutableMapOf<Int,Frame>()
-    private val gaps = mutableMapOf<Int,Gap>()
+    private val frames = mutableMapOf<Int, Frame>()
+    private val gaps = mutableMapOf<Int, Gap>()
     private var groups = 0
     private var next = 1
     private var highest = 0
@@ -98,24 +101,24 @@ internal class MediaReceiver(
     var waitingSince: Double? = null
         private set
 
-    fun receive(bytes: ByteArray, now: Double) {
-        mediaPing(bytes)?.let { id ->
+    fun receive(bytes: ByteArray, now: Double, offset: Int = 0) {
+        mediaPing(bytes, offset)?.let { id ->
             lastReceived = now
-            if (needKey != null || id != next && !newerMedia(id,next)) return
+            if (needKey != null || id != next && !newerMedia(id, next)) return
             if (waitingSince == null) waitingSince = now
             if (id - next >= WINDOW) abandon(id)
-            else if (newerMedia(id,highest)) {
+            else if (newerMedia(id, highest)) {
                 highest = id
                 lastBlock = -1
             }
             return
         }
-        val s = MediaShard.parse(bytes) ?: return
-        if (!accounting.record(s,now)) return
+        val s = MediaShard.parse(bytes, offset) ?: return
+        if (!accounting.record(s, now)) return
         lastReceived = now
         if (s.rtt != 0) rtt = s.rtt
         val id = s.frame
-        if (id != next && !newerMedia(id,next)) return
+        if (id != next && !newerMedia(id, next)) return
         if (waitingSince == null) waitingSince = now
         if (needKey != null && !s.key) return
         if (needKey != null || id - next >= WINDOW || id !in frames && groups + s.blocks > 192) {
@@ -125,22 +128,22 @@ internal class MediaReceiver(
             }
             reset(id)
         }
-        if (!s.resent && newerMedia(id,highest)) {
+        if (!s.resent && newerMedia(id, highest)) {
             highest = id
             lastBlock = s.block
-        } else if (!s.resent && id == highest) lastBlock = maxOf(lastBlock,s.block)
+        } else if (!s.resent && id == highest) lastBlock = maxOf(lastBlock, s.block)
 
         val f = frames.getOrPut(id) {
             gaps.remove(id)
             groups += s.blocks
-            Frame(s,now)
+            Frame(s, now)
         }
         if (f.complete != null || f.key != s.key || f.bytes != s.bytes || f.captured != s.captured) return
-        val g = f.groups[s.block] ?: Group(s.data,s.parity).also { f.groups[s.block] = it }
+        val g = f.groups[s.block] ?: Group(s.data, s.parity).also { f.groups[s.block] = it }
         if (g.done || g.parity != s.parity || s.index in g.shards) return
         g.shards[s.index] = s.payload
         f.progress = now
-        if (g.shards.size < g.data || !MediaParity.repair(g.shards,g.data)) return
+        if (g.shards.size < g.data || !MediaParity.repair(g.shards, g.data)) return
         g.done = true
         if (--f.left != 0) return
         f.complete = f.assemble() ?: return abandon(id)
@@ -148,7 +151,7 @@ internal class MediaReceiver(
         if (f.key && id != next) {
             next = id
             needKey = null
-            frames.values.filter { newerMedia(id,it.id) }.forEach(::remove)
+            frames.values.filter { newerMedia(id, it.id) }.forEach(::remove)
             gaps.clear()
             repeat = emptyList()
         }
@@ -157,7 +160,7 @@ internal class MediaReceiver(
             val picture = ready.complete ?: break
             remove(ready)
             next++
-            waitingSince = if (frames.isNotEmpty() || newerMedia(highest,ready.id)) now else null
+            waitingSince = if (frames.isNotEmpty() || newerMedia(highest, ready.id)) now else null
             show(picture, ready.captured)
         }
     }
@@ -188,10 +191,10 @@ internal class MediaReceiver(
         val timeout = maxOf(600.0, 2.5 * rtt + 150)
         val retry = rtt + 25
         var from = next
-        for (f in frames.values) if (f.key && newerMedia(f.id,from)) from = f.id
+        for (f in frames.values) if (f.key && newerMedia(f.id, from)) from = f.id
         for (offset in 0 until WINDOW) {
             val id = from + offset
-            if (requests.size >= MAX_REQUESTS || id != highest && !newerMedia(highest,id)) break
+            if (requests.size >= MAX_REQUESTS || id != highest && !newerMedia(highest, id)) break
             val f = frames[id]
             if (f?.complete != null) continue
             val status = f ?: gaps.getOrPut(id) { Gap(now) }
@@ -202,7 +205,7 @@ internal class MediaReceiver(
             }
             if (f == null) {
                 if (now - status.asked > retry) {
-                    requests.add(MediaRequest(id,WHOLE,0))
+                    requests.add(MediaRequest(id, WHOLE, 0))
                     status.asked = now
                 }
                 continue
@@ -213,7 +216,7 @@ internal class MediaReceiver(
                 if (g?.done == true || id == highest && b >= lastBlock && now - f.progress <= 20) continue
                 if (g == null) {
                     if (now - f.asked > retry) {
-                        requests.add(MediaRequest(id,b,WHOLE))
+                        requests.add(MediaRequest(id, b, WHOLE))
                         f.asked = now
                     }
                     continue
@@ -225,7 +228,7 @@ internal class MediaReceiver(
                 for (i in 0 until g.data + g.parity) {
                     if (requests.size >= MAX_REQUESTS || need <= 0) break
                     if (i in g.shards || i in g.asked) continue
-                    requests.add(MediaRequest(id,b,i))
+                    requests.add(MediaRequest(id, b, i))
                     g.asked[i] = now
                     need--
                 }
@@ -241,7 +244,7 @@ internal class MediaReceiver(
         val requests = (wanted + repeat).take(MAX_REQUESTS)
         repeat = wanted
         lastReport = now
-        send(accounting.report(now,needKey,requests))
+        send(accounting.report(now, needKey, requests))
     }
 }
 
@@ -258,19 +261,19 @@ internal class MediaDisplay(private val show: (RemoteDesktopVideoPacket) -> Unit
         }
         val c = config.takeIf { packet.kind == RemoteDesktopFrameKind.KEY }
         config = null
-        display(false,packet,c)
+        display(false, packet, c)
     }
 
-    fun media(p: MediaPicture) = display(true,p.frame,p.config)
+    fun media(p: MediaPicture) = display(true, p.frame, p.config)
 
     fun back() {
         if (media == true) media = null
     }
 
     private fun display(source: Boolean, frame: RemoteDesktopVideoPacket, c: RemoteDesktopVideoPacket?): Boolean {
-        if (last?.let { !newerMedia(frame.seq.toInt(),it) } == true) return false
+        if (last?.let { !newerMedia(frame.seq.toInt(), it) } == true) return false
         if (frame.kind == RemoteDesktopFrameKind.DELTA && source != media) return false
-        if (c != null && !mediaMatches(c,frame)) return false
+        if (c != null && !mediaMatches(c, frame)) return false
         last = frame.seq.toInt()
         media = source
         if (c != null) show(c)
@@ -308,9 +311,9 @@ internal class MediaViewer(
         hidden = value
     }
 
-    fun receive(bytes: ByteArray, now: Long) {
-        rx.receive(bytes, now.toDouble())
-        if (bytes.size > 40 || !hidden && rx.waitingSince != null) wake(now)
+    fun receive(bytes: ByteArray, now: Long, offset: Int = 0) {
+        rx.receive(bytes, now.toDouble(), offset)
+        if (bytes.size - offset > 40 || !hidden && rx.waitingSince != null) wake(now)
     }
 
     fun tick(now: Long): String? {

@@ -12,7 +12,7 @@ internal class DesktopMediaPeer private constructor(
     servers: Array<String>,
     ssrc: Long,
 ) : RemoteDesktopMediaPeer {
-    private var handle = createPeer(servers,ssrc).also { check(it != 0L) }
+    private var handle = createPeer(servers, ssrc).also { check(it != 0L) }
 
     private external fun createPeer(servers: Array<String>, ssrc: Long): Long
     private external fun describe(peer: Long, text: String, candidate: Boolean): Boolean
@@ -30,9 +30,9 @@ internal class DesktopMediaPeer private constructor(
         }
     }
 
-    override fun answer(sdp: String) { check(describe(handle,sdp,false)) }
-    override fun candidate(value: String) { check(describe(handle,value,true)) }
-    override fun send(packet: ByteArray) { check(transmit(handle,packet)) }
+    override fun answer(sdp: String) { check(describe(handle, sdp, false)) }
+    override fun candidate(value: String) { check(describe(handle, value, true)) }
+    override fun send(packet: ByteArray) { check(transmit(handle, packet)) }
     override fun close() {
         val peer = handle
         handle = 0
@@ -44,7 +44,7 @@ internal class DesktopMediaPeer private constructor(
             val servers = if (app.currentInstancePolicy().allowPublicStun)
                 P2PValidation.selectStunServers(app.regions.stunServers()) else emptyList()
             System.loadLibrary("yuyu_rd_media")
-            DesktopMediaPeer(events,servers.toTypedArray(),ssrc)
+            DesktopMediaPeer(events, servers.toTypedArray(), ssrc)
         }
     }
 }
