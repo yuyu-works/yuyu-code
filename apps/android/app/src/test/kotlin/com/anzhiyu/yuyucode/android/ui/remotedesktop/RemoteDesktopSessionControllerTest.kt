@@ -1192,6 +1192,51 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun onlineGenerationWakesOnlyAnInterruptedViewerEvenAfterFiveMinutes() = runTest {
+        for (seconds in listOf(59L, 61L, 120L, 301L)) for (mainFirst in listOf(true, false)) {
+            val h = createHarness()
+            try {
+                val transport = requireNotNull(h.transport)
+                val sessions = transport.openedSessions
+                transport.sessions.value = 1
+                h.controller.start()
+                runCurrent()
+                val first = sessions.single()
+                bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(first)
+                transport.sessions.value = 2 // A resumed main connection can skip the offline event.
+                runCurrent()
+                assertEquals(1, sessions.size)
+                transport.readiness = RemoteChannel.DesktopReadiness.WAITING
+                if (mainFirst) transport.sessions.value = null
+                runCurrent()
+                first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                if (!mainFirst) transport.sessions.value = null
+                advanceTimeBy(seconds * 1_000)
+                assertEquals(1, sessions.size)
+                transport.readiness = RemoteChannel.DesktopReadiness.READY
+                transport.sessions.value = 3
+                runCurrent()
+                assertEquals(2, sessions.size)
+                transport.sessions.value = 4
+                runCurrent()
+                bringToLive(sessions[1], RemoteDesktopRouteKind.DIRECT)
+                renderVideo(sessions[1])
+                advanceTimeBy(2_000)
+                assertEquals(2, sessions.size)
+                assertTrue(h.controller.uiState.value.hasCurrentPicture)
+                h.controller.closeAndRelease()
+                transport.sessions.value = 5
+                advanceTimeBy(10_001)
+                assertEquals(2, sessions.size)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun `a cut before the first picture waits for the session and retries only once when it returns`() = runTest {
         val h = createHarness(blockedRdRelay = true)
         try {
