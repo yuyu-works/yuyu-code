@@ -39,10 +39,11 @@ let session;
 let recording;
 // What comes in between a tap and what it starts.
 let meanwhile;
+const starter = { icon: 'bolt', text: 'Review recent changes' };
 const parts = {
   ...kit, joinDraftText, pendingErrorMessage, personalAgentCopy, scaledFont: (size) => size,
   friendlyErrorWords, LengthMetrics: { vp: size => size },
-  botStarterSuggestions: () => [], isFullAccessMode: () => false, modeIconOf: () => 'mode',
+  botStarterSuggestions: () => [starter], isFullAccessMode: () => false, modeIconOf: () => 'mode',
   firstMessageDraftId,
   BotChatSwitcherSheet: (props) => { switcher = props; },
   SessionDetailPage: (props) => { session = props.sessionId; },
@@ -142,6 +143,79 @@ async function onPage(chats = [MAIN, SIDE], prepare = () => {}, initial = {}, sy
     },
   });
 }
+
+const starterRows = page => all(page, 'Row').filter(row => row.onClick && row.opacity);
+const starterSends = phone => phone.asked.filter(call => call.method.startsWith('bots.send'));
+const photo = { id: 'photo', name: 'photo.png', type: 'image/png' };
+
+for (const [text, attached] of [['Half written', true], ['Half written', false], ['', true]]) {
+  test(`a Bot starter leaves the draft alone with text=${!!text}, photo=${attached}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const phone = await onPage([EMPTY_MAIN]);
+    const { page } = phone;
+    const tap = controls(page).find(button => button.label.endsWith(starter.text)).press;
+    if (text) phone.type(text);
+    if (attached) page.firstBox.addRecord(photo);
+    tap();
+    await settled();
+    assert.deepEqual(starterSends(phone), []);
+    assert.equal(phone.view().typed, text);
+    assert.deepEqual(page.firstBox.records(), attached ? [photo] : []);
+    assert.equal(starterRows(page)[0].opacity[0], 0.45);
+    phone.type('');
+    if (attached) page.firstBox.remove(page.firstTiles[0].key);
+    assert.equal(starterRows(page)[0].opacity[0], 1);
+  });
+}
+
+test('a Bot starter sends just its text once with a blank composer', async () => {
+  const phone = await onPage([EMPTY_MAIN]);
+  phone.type('   ');
+  controls(phone.page).find(button => button.label.endsWith(starter.text)).press();
+  await settled();
+  assert.equal(starterSends(phone).length, 1);
+  const sent = phone.answer('bots.sendChat', { sessionId: MAIN.sessionId, bot: botAt(6000, [MAIN]) });
+  assert.deepEqual([sent.text, sent.content], [starter.text, undefined]);
+  await settled();
+});
+
+test('a Bot starter stays dim during an upload and leaves the completed photo in place', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const phone = await onPage([EMPTY_MAIN]);
+  const client = phone.store.clients.get('h1');
+  const upload = Promise.withResolvers();
+  const call = client.call.bind(client);
+  client.call = (req, ...args) => req.method === 'attachments.add' ? upload.promise : call(req, ...args);
+  const box = phone.page.firstBox;
+  const adding = box.add({ key: 'local', name: photo.name },
+    async () => ({ bytes: new Uint8Array(2), mimeType: photo.type, thumb: null }));
+  await settled();
+  const [row] = starterRows(phone.page);
+  row.onClick[0]();
+  await settled();
+  assert.deepEqual(starterSends(phone), []);
+  upload.resolve({ attachment: photo });
+  await adding;
+  row.onClick[0]();
+  await settled();
+  assert.deepEqual(starterSends(phone), []);
+  assert.deepEqual(box.records(), [photo]);
+  assert.equal(row.opacity[0], 0.45);
+});
+
+test('personal starters can append to a draft while the send card stays dim', async () => {
+  const phone = await onPage([EMPTY_MAIN], store => {
+    store.personalAgentSupportedByHost.h1 = true;
+    store.personalBotIdByHost.h1 = 'bot-busy';
+  });
+  phone.type('Notes');
+  const rows = starterRows(phone.page);
+  rows[0].onClick[0]();
+  await settled();
+  assert.equal(phone.view().typed, `Notes\n\n${personalAgentCopy('en').personalStarterPasteChat}\n`);
+  assert.deepEqual(starterSends(phone), []);
+  assert.deepEqual(rows.map(row => row.opacity[0]), [1, 1, 0.45]);
+});
 
 const week = 7 * 24 * 60 * 60_000;
 

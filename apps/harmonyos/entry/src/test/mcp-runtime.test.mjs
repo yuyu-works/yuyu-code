@@ -79,6 +79,33 @@ test('an open inspector matches live requirements to current keys in either even
   assert.equal(page.server, null);
 });
 
+for (const command of ['example', 'updated']) {
+  test(`an initial inspector read keeps runtime details when settings arrive with ${command} command`, async t => {
+    const late = Promise.withResolvers();
+    const calls = t.mock.fn(() => late.promise);
+    const { page, events } = inspector(t, {
+      fetchMcpCalls: calls,
+      fetchMcpConnections: async () => ({ example: { state: 'connected', account: 'demo' } }),
+      fetchMcpToolChanges: async () => protocol.parseMcpToolChangesList([{ serverId: 'example', added: ['lookup'] }]),
+    });
+    await settle();
+    assert.equal(page.loading, true);
+    const server = { id: 'example', name: 'Inspector', on: true, spec: { type: 'stdio', command } };
+    events.forEach(send => send('A', { type: 'settings.changed', raw: { settings: { marketplace: { mcp: [server] } } } }));
+    const at = Date.UTC(2026, 11, 31);
+    late.resolve([{ at }]);
+    await settle();
+    assert.equal(page.loading, false);
+    assert.equal(calls.mock.callCount(), 1);
+    assert.equal(page.server.spec.command, command);
+    assert.equal(page.editCommand, command);
+    assert.equal(page.check?.state, 'connected');
+    assert.equal(page.connection?.account, 'demo');
+    assert.deepEqual(page.toolChanges?.added, ['lookup']);
+    assert.equal(page.lastCallAt, at);
+  });
+}
+
 test('removing a server invalidates an unfinished initial inspector read', async t => {
   const late = Promise.withResolvers();
   const { page, events } = inspector(t, { requestHost: () => late.promise });
