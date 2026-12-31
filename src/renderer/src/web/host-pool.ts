@@ -115,7 +115,11 @@ function failure(code: PortErrorCode, message: string): LinkError {
   return { name: 'PortRequestError', code, message }
 }
 
-const offline = (): LinkError => failure('host_offline', 'The host is not connected')
+// These failures happen before the request reaches the link.
+const offline = (): LinkError => ({
+  ...failure('host_offline', 'The host is not connected'),
+  data: 'not_sent',
+})
 
 function base64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))

@@ -73,6 +73,9 @@ extension HostClient {
     } catch let error as HostRequestError
       where error.code == "invalid_params" && error.message == "Unknown setting \"marketplace.\(field)\""
     {
+      if list == "skills" {
+        guard !Task.isCancelled, await canWrite() else { throw CancellationError() }
+      }
       // yuyu: Never use a cached list for an old host. Validate the fresh reply but keep
       // unedited entries verbatim, including fields this phone does not understand.
       let current = try await channel.request("settings.get", .null)["marketplace"] ?? .null
@@ -244,9 +247,17 @@ extension HostClient {
     try await call("market.bundlePrepare", ["id": .string(id)])
   }
 
+  /// Older hosts can stage a file but cannot register the resulting server.
+  public func bundlePrepareLocal(path: String, hostVersion: String?) async throws -> BundlePlan? {
+    guard !ModelPickerNoModelsNotice.isKnownOlderThan(hostVersion, "0.2.20") else { return nil }
+    return try await bundlePrepareLocal(path: path)
+  }
+
   /// Unpacks, checks and stages a local `.mcpb` file on the host; nothing of it runs.
   public func bundlePrepareLocal(path: String) async throws -> BundlePlan {
-    try await call("market.bundlePrepareLocal", ["path": .string(path)])
+    var plan: BundlePlan = try await call("market.bundlePrepareLocal", ["path": .string(path)])
+    plan.localFile = true
+    return plan
   }
 
   /// Moves a staged bundle into place with its arguments' values; answers with the server to keep.

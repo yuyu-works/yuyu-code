@@ -1,12 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import android.app.Application
-import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import androidx.activity.compose.setContent
 import androidx.compose.animation.core.FloatExponentialDecaySpec
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +22,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.fragment.app.FragmentActivity
+import com.anzhiyu.yuyucode.android.testing.ActivityFrames
 import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Key
@@ -42,7 +41,6 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.RIGHT
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -51,7 +49,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
@@ -60,14 +57,27 @@ import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowMotionEvent
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "w600dp-h900dp-mdpi", application = Application::class, manifest = Config.NONE)
+@Config(
+    sdk = [35], qualifiers = "w600dp-h900dp-mdpi", application = Application::class, manifest = Config.NONE,
+    shadows = [RemoteDesktopMouseSurfaceTest.ClassifiedMotion::class],
+)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RemoteDesktopMouseSurfaceTest {
-    // Robolectric drops classification in nativeInitialize. Carry it with the test event instead.
     @Implements(MotionEvent::class)
     class ClassifiedMotion : ShadowMotionEvent() {
         @RealObject lateinit var event: MotionEvent
 
+        // Android hit-tests SOURCE_MOUSE at the pointer centroid. Robolectric's native
+        // cursor accessors return zero, so the Activity would dispatch into the window decor.
+        @Implementation
+        protected fun getXCursorPosition(): Float =
+            (0 until event.pointerCount).map { event.getX(it) }.average().toFloat()
+
+        @Implementation
+        protected fun getYCursorPosition(): Float =
+            (0 until event.pointerCount).map { event.getY(it) }.average().toFloat()
+
+        // Robolectric drops classification in nativeInitialize. Carry it with the event instead.
         @Implementation
         protected fun getClassification(): Int = event.getAxisValue(MotionEvent.AXIS_GENERIC_1).toInt()
     }
@@ -87,7 +97,8 @@ class RemoteDesktopMouseSurfaceTest {
     private lateinit var screenInput: RemoteDesktopInput
     private lateinit var surface: DesktopMouseSurface
     private lateinit var activity: FragmentActivity
-    private fun idle(ms: Long = 64) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+    private lateinit var frames: ActivityFrames
+    private fun idle(ms: Long = 64) = frames.advance(ms)
 
     private fun scene(
         mode: RemoteDesktopTouchMode = RemoteDesktopTouchMode.DIRECT,
@@ -99,7 +110,7 @@ class RemoteDesktopMouseSurfaceTest {
         val owner = Robolectric.buildActivity(FragmentActivity::class.java).setup()
         activity = owner.get()
         try {
-            activity.setContent {
+            frames = ActivityFrames(activity) {
                 val scope = rememberCoroutineScope()
                 val input = remember {
                     RemoteDesktopInput(scope, { takesClicks }) {
@@ -504,7 +515,7 @@ class RemoteDesktopMouseSurfaceTest {
         val pointing = mutableStateOf(false)
         var lift = -1f
         try {
-            owner.get().setContent {
+            frames = ActivityFrames(owner.get()) {
                 val size = window.value
                 lift = rememberDesktopKeyboardShift(
                     pointing.value, state.value, Rect(Offset.Zero, size), size, 0f, 300f, 28f,
@@ -798,7 +809,6 @@ class RemoteDesktopMouseSurfaceTest {
     }
 
     @Test
-    @Config(shadows = [ClassifiedMotion::class])
     fun classifiedSwipeStaysInTheOriginalPaneEvenWhenTheContactLeavesThePicture() = scene {
         fun swipe(action: Int, x: Float, y: Float, dx: Float = 0f, dy: Float = 0f) =
             dispatch(action, x, tool = MotionEvent.TOOL_TYPE_FINGER, touchpad = true, y = y,
@@ -825,7 +835,6 @@ class RemoteDesktopMouseSurfaceTest {
     }
 
     @Test
-    @Config(shadows = [ClassifiedMotion::class])
     fun aOneShotModifierWaitsForTheFirstWholeWheelUnit() = scene {
         sticky = sticky.onTap(RemoteDesktopModifier.SHIFT)
         fun swipe(action: Int, y: Float, dy: Float) =
@@ -845,7 +854,6 @@ class RemoteDesktopMouseSurfaceTest {
     }
 
     @Test
-    @Config(shadows = [ClassifiedMotion::class])
     fun classifiedPinchKeepsTheDesktopPointUnderTheTwoFingerCenter() = scene {
         fun pinch(action: Int, spread: Float, scale: Float = 1f, two: Boolean = true) =
             dispatch(action, 150f - spread, tool = MotionEvent.TOOL_TYPE_FINGER, touchpad = true, pinch = scale,

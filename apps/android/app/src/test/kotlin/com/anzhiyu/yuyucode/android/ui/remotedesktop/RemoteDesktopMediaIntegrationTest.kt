@@ -286,7 +286,12 @@ class RemoteDesktopMediaIntegrationTest {
     private suspend fun advance(ms: Long) {
         val before = reports.get()
         time.addAndGet(ms)
-        while (!closed.isCompleted && reports.get() == before) delay(2)
+        // A packet dequeued after the jump can wake an idle receiver and schedule its next
+        // report one tick in the future. Keep the media clock moving even when the UI is frozen.
+        while (!closed.isCompleted && reports.get() == before) {
+            delay(2)
+            if (reports.get() == before) time.addAndGet(8)
+        }
     }
 
     private suspend fun holdKey() {

@@ -329,8 +329,8 @@ export function lacksSpecKey(server: Pick<MarketServer, 'spec' | 'keyLeftOut'>):
 export function unsetInput(
   spec: McpSpec,
   filled: readonly string[] | undefined,
-): 'key' | 'value' | null {
-  if (!filled) return null
+): 'key' | 'value' | 'unchecked' | null {
+  if (!filled) return specInputs(spec).some((input) => input.required) ? 'unchecked' : null
   const unset = specInputs(spec).filter((input) => input.required && !filled.includes(input.name))
   if (unset.length === 0) return null
   return unset.some((input) => input.secret) ? 'key' : 'value'

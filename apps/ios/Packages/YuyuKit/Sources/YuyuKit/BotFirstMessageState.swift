@@ -144,6 +144,37 @@ public struct BotFirstMessageState: Equatable, Sendable {
     }
   }
 
+  /// Validate the explicit pick against the latest host snapshot before the editor releases any files.
+  public mutating func beginFirstMessage(
+    for target: BotFirstMessageTarget, bot: BotView, start: BotChatStart?, hostVersion: String?,
+    agentOptions: [AgentOptions], modeOptionId: String?, message: String, after pending: PendingSend?,
+    modeError: String, items: [SessionDraft.Item] = [],
+    shareGate: @autoclosure () -> ShareRequestGate? = nil
+  ) -> (BotFirstMessageToken, PendingSend)? {
+    guard target.botId == bot.id, !isSending(for: target) else { return nil }
+    let options = PendingSend.fingerprint(start)
+    let awaiting = pending?.unsure == true && pending?.scope == bot.id && pending?.message == message
+    // Keep checking the original request if the same message now has different options.
+    if awaiting && pending?.options != options { return nil }
+    if let mode = start?.mode, !mode.isEmpty {
+      let chat = bot.chat(id: target.chatId)
+      let limit = chat?.isOutsideGroup == true ? bot.effectiveChatLevel(for: chat) : .full
+      let agent = start?.agentId ?? bot.agentId
+      let normalized = BotPermissionMode.normalizedPick(agentId: agent, mode: mode, hostVersion: hostVersion)
+      let entries = agentOptions.filter { $0.agentId == agent }
+      guard chat != nil || target.chatId == "main", entries.count == 1,
+        let option = entries[0].config.first(where: { $0.category == .mode && !$0.isBoolean }),
+        option.id == modeOptionId, option.takes(.string(normalized)),
+        BotPermissionMode.isAllowed(agentId: agent, mode: normalized, ceiling: limit, hostVersion: hostVersion)
+      else {
+        lastError = awaiting ? nil : ScopedValue(target: target, value: modeError)
+        return nil
+      }
+    }
+    guard let token = beginSend(for: target, items: items, shareGate: shareGate()) else { return nil }
+    return (token, PendingSend.next(after: pending, scope: bot.id, message: message, options: options))
+  }
+
   /// Starts a first-message send for `target`, returning its monotonic token.
   /// Bind uploaded shares to this sign-in before the draft is flushed or the request can suspend.
   public mutating func beginSend(

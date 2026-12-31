@@ -7,6 +7,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
 import com.anzhiyu.yuyucode.kit.model.ClipImage
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
@@ -17,7 +18,7 @@ internal class AndroidPhoneClipboard(
     private val focused: () -> Boolean,
 ) : RemoteDesktopPhoneClipboard {
     private val manager = context.getSystemService(ClipboardManager::class.java)
-    private val files = RemoteDesktopImageFiles(context.cacheDir)
+    private val files = RemoteDesktopImageFiles(context.serverCacheDir)
 
     override val stamp: Long? get() = description(images = true, physical = false)?.timestamp
 

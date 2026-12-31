@@ -80,7 +80,12 @@ export const BotTargetAccessEntry = memo(function BotTargetAccessEntry({
     )
   }
   return entry.outcome === null ? (
-    <BotTargetAccessCard sessionId={sessionId} entry={entry} className={animation} />
+    <BotTargetAccessCard
+      key={entry.grantRevision}
+      sessionId={sessionId}
+      entry={entry}
+      className={animation}
+    />
   ) : (
     <BotTargetAccessLine entry={entry} className={animation} />
   )
@@ -177,6 +182,8 @@ function BotTargetAccessCard({
   const existingFolderLevel = entry.existingFolderGrantLevel
   const {
     isFolderMigration,
+    higherProjectLevel,
+    pathGrant,
     registration,
     effectiveLevel,
     inheritedByComputer,
@@ -221,6 +228,12 @@ function BotTargetAccessCard({
               projectPaths,
               ...(unregisterProject ? { unregisterProject: true } : { level }),
               ...(registerProject ? { registerProject: true } : {}),
+              ...(decision === 'allow_permanent' &&
+              !unregisterProject &&
+              (registerProject || isFolderMigration) &&
+              higherProjectLevel
+                ? { shown: ['grantOutcome' as const] }
+                : {}),
             }),
       }),
     )
@@ -464,6 +477,7 @@ function BotTargetAccessCard({
                     {!registerOnly && !isFolderMigration && (
                       <b>{t('bots:targetAccess.addAsProjectAndAllow')} · </b>
                     )}
+                    {pathGrant && <>{t('bots:targetAccess.registerPathSource')} · </>}
                     {t(
                       registration.inheritedByComputer
                         ? 'bots:targetAccess.registerInheritedNote'

@@ -34,7 +34,6 @@ import {
   resolveNewRoutineTargetHost,
   validateNewRoutineSubmission,
   type AgentAvailability,
-  type NewRoutineFormDraft,
 } from '@shared/routine-new-draft'
 import {
   keptRunFields,
@@ -90,7 +89,6 @@ import { otherHosts, useHostsStore, useHostWelcomes } from '@renderer/stores/hos
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   clearNewRoutineDraft,
-  getNewRoutineDraft,
   hostTimeZoneOf,
   setNewRoutineDraft,
   useRoutinesStore,
@@ -110,6 +108,7 @@ import {
   windowHost,
 } from '@renderer/stores/window-host'
 import { DeliveryField } from './delivery-field'
+import { useRoutineCreation, useRoutineDraft, type CreationDraft } from './use-routine-creation'
 import { routineExample, type RoutineExampleId } from './examples'
 import { Head, Notice, Row, Select, SettingsStyles } from './kit'
 import {
@@ -138,11 +137,14 @@ function rememberRoutineScroll(key: string, top: number): void {
 }
 
 export default function RoutinePage({
+  view,
   example,
   duplicate = null,
-  botId = null,
-  projectPath = null,
+  botId: bot = null,
+  projectPath: initialProjectPath = null,
 }: {
+  /** The history entry actually rendered by the deferred main area. */
+  view?: RoutinesSectionView
   /** New routine's example to start from, when it opened from one. */
   example: RoutineExampleId | null
   /** Prefilled draft when duplicating an existing routine. */
@@ -151,27 +153,6 @@ export default function RoutinePage({
   botId?: string | null
   /** The project New routine pre-fills, when it opened from a project folder menu. */
   projectPath?: string | null
-}) {
-  return (
-    <NewRoutine
-      example={example}
-      duplicate={duplicate}
-      bot={botId}
-      initialProjectPath={projectPath}
-    />
-  )
-}
-
-function NewRoutine({
-  example,
-  duplicate,
-  bot,
-  initialProjectPath,
-}: {
-  example: RoutineExampleId | null
-  duplicate: RoutineDuplicateDraft | null
-  bot: string | null
-  initialProjectPath: string | null
 }) {
   const currentWindowHost = useWindowHost()
   // The host the window is narrowed to, whose projects and agents the routine takes; with every
@@ -184,9 +165,11 @@ function NewRoutine({
     botId: bot,
     projectPath: initialProjectPath,
   })
+  const page = useRoutineDraft(draftKey, fixedHost, view)
   return (
     <NewRoutineForm
-      key={draftKey}
+      key={`${page.key}:${draftKey}`}
+      page={page}
       fixedHost={fixedHost}
       draftKey={draftKey}
       example={example}
@@ -198,6 +181,7 @@ function NewRoutine({
 }
 
 function NewRoutineForm({
+  page,
   fixedHost,
   draftKey,
   example,
@@ -205,6 +189,7 @@ function NewRoutineForm({
   bot,
   initialProjectPath,
 }: {
+  page: ReturnType<typeof useRoutineDraft>
   fixedHost: string | null | undefined
   draftKey: string
   example: RoutineExampleId | null
@@ -229,7 +214,7 @@ function NewRoutineForm({
     const agentsState = useAgentsStore.getState()
     return resolveInitialNewRoutineForm({
       fixedHost,
-      savedDraft: getNewRoutineDraft(draftKey, fixedHost),
+      savedDraft: page.saved,
       seed,
       copy: duplicate,
       bot,
@@ -247,14 +232,12 @@ function NewRoutineForm({
   })
   const [name, setName] = useState(initial.form.name)
   const [prompt, setPrompt] = useState(initial.form.prompt)
-  const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const nameField = useRef<HTMLInputElement>(null)
   const nameBeforeEditRef = useRef(initial.form.name)
   const dirtyBeforeNameEditRef = useRef(initial.restored)
   const nameCancelledRef = useRef(false)
   const promptField = useRef<HTMLTextAreaElement>(null)
-  const mountedRef = useRef(true)
   const discardingRef = useRef(false)
   const dirtyRef = useRef(initial.restored)
   const [userPickedAgent, setUserPickedAgent] = useState(initial.form.userPickedAgent)
@@ -330,45 +313,10 @@ function NewRoutineForm({
     dirtyRef.current = true
   }
 
-  const currentDraft: NewRoutineFormDraft = {
-    key: draftKey,
-    hostScope,
-    hostId,
-    name,
-    prompt,
-    projectPath,
-    projectChosen,
-    agentId,
-    userPickedAgent,
-    values,
-    timeLimit,
-    kept,
-    scope,
-    botFullAccess,
-    readRoots,
-    permissionMode,
-    allowSubsessions,
-    botId,
-    ...(botId !== null && inheritBotAgent ? { inheritBotAgent: true } : {}),
-    ...(botId !== null && reportPolicy !== undefined ? { reportPolicy } : {}),
-    deliverTo,
-    schedule,
-  }
-  const latestDraftRef = useRef(currentDraft)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-  useLayoutEffect(() => {
-    latestDraftRef.current = currentDraft
-  })
-
-  // 持续同步未提交的新建例程表单草稿，按主机作用域隔离存储，切去其他会话或主机再返回时恢复。
-  useEffect(() => {
-    if (discardingRef.current || !dirtyRef.current || projectHostMismatch || !hostKnown) return
-    setNewRoutineDraft({
+  const creation = page.draftFor(hostId)
+  const currentDraft = useMemo<CreationDraft>(
+    () => ({
+      ...page.identity,
       key: draftKey,
       hostScope,
       hostId,
@@ -391,33 +339,45 @@ function NewRoutineForm({
       ...(botId !== null && reportPolicy !== undefined ? { reportPolicy } : {}),
       deliverTo,
       schedule,
-    })
-  }, [
-    draftKey,
-    hostScope,
-    hostId,
-    projectHostMismatch,
-    hostKnown,
-    name,
-    prompt,
-    projectPath,
-    projectChosen,
-    agentId,
-    userPickedAgent,
-    values,
-    timeLimit,
-    kept,
-    scope,
-    botFullAccess,
-    readRoots,
-    permissionMode,
-    allowSubsessions,
-    botId,
-    inheritBotAgent,
-    reportPolicy,
-    deliverTo,
-    schedule,
-  ])
+    }),
+    [
+      page.identity,
+      draftKey,
+      hostScope,
+      hostId,
+      name,
+      prompt,
+      projectPath,
+      projectChosen,
+      agentId,
+      userPickedAgent,
+      values,
+      timeLimit,
+      kept,
+      scope,
+      botFullAccess,
+      readRoots,
+      permissionMode,
+      allowSubsessions,
+      botId,
+      inheritBotAgent,
+      reportPolicy,
+      deliverTo,
+      schedule,
+    ],
+  )
+
+  const { creating, noReply } = useRoutineCreation(creation, {
+    view: page.view,
+    draft: currentDraft,
+    discarding: discardingRef,
+    setError,
+  })
+
+  useEffect(() => {
+    if (discardingRef.current || !dirtyRef.current || projectHostMismatch || !hostKnown) return
+    setNewRoutineDraft(currentDraft)
+  }, [currentDraft, projectHostMismatch, hostKnown])
 
   useBackOnEscape()
   useEffect(() => {
@@ -490,7 +450,13 @@ function NewRoutineForm({
     }
     const targetHostId = validation.hostId
     const submittedDraft = currentDraft
-    setCreating(true)
+    if (!creation.begin()) return
+    if (submittedDraft.draftId !== undefined) {
+      // Even an untouched copy is a saved draft once submitted. Escape only cancels a rename.
+      dirtyRef.current = true
+      dirtyBeforeNameEditRef.current = true
+      setNewRoutineDraft(submittedDraft)
+    }
     setError(null)
     try {
       const entry = optionsOn(useAgentOptionsStore.getState(), targetHostId)[agentId]
@@ -522,14 +488,15 @@ function NewRoutineForm({
           .setDelivery(routine.id, deliverTo)
           .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
       }
+      const form = creation.current()
       const completion = resolveCreateCompletion({
-        mounted: mountedRef.current,
+        mounted: form !== null && !form.discarding.current,
         submitted: submittedDraft,
-        current: latestDraftRef.current,
-        storedDraft: readFormDraft<NewRoutineFormDraft>(draftKey),
+        current: form?.draft ?? submittedDraft,
+        storedDraft: readFormDraft<CreationDraft>(draftKey),
       })
-      if (completion.navigate) {
-        discardingRef.current = true
+      if (completion.navigate && form) {
+        form.discarding.current = true
         clearNewRoutineDraft(draftKey)
         openRoutine(routine.id, { replace: true })
       } else {
@@ -546,10 +513,21 @@ function NewRoutineForm({
         )
       }
     } catch (failure) {
-      if (mountedRef.current) setError(errorMessage(failure))
+      const form = creation.current()
+      if (creation.lostReply(failure)) {
+        if (!form || useViewStore.getState().settings.open) {
+          toast(
+            t('routine.createNoReply'),
+            { label: t('routine.openList'), onClick: () => openRoutines({ toList: true }) },
+            { tone: 'warning' },
+          )
+        }
+        return
+      }
+      if (form) form.setError(errorMessage(failure))
       else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
-      if (mountedRef.current) setCreating(false)
+      creation.progress.setState({ creating: false })
     }
   }
 
@@ -669,9 +647,19 @@ function NewRoutineForm({
       }
     >
       {away && <WindowHostAway read />}
-      {error && (
-        <Notice tone="red" mark={<Icon icon={Alert02Icon} size={16} />}>
-          {error}
+      {(noReply || error) && (
+        <Notice
+          tone="red"
+          mark={<Icon icon={Alert02Icon} size={16} />}
+          action={
+            noReply && (
+              <Button onClick={() => openRoutines({ toList: true })}>
+                {t('routine.openList')}
+              </Button>
+            )
+          }
+        >
+          {noReply ? t('routine.createNoReply') : error}
         </Notice>
       )}
       <AwayContent away={away}>

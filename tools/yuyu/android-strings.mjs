@@ -223,6 +223,9 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Project access: %@ (existing computer grant)', '项目生效权限：%@（沿用整机授权）'],
+    ['Project access: %@ (existing path grant)', '项目生效权限：%@（沿用已有路径授权）'],
+    ['Project access: %@ (selected level)', '项目生效权限：%@（按所选档位）'],
     ['Archived · %lld', '已归档 · %lld'],
     ['Could not update item', '未能更新此项'],
     ['Failed to send', '发送失败'],
@@ -235,6 +238,10 @@ function brandTable(source) {
     ['Quiet projects · %lld', '没有动静的项目 · %lld'],
     ['Quiet sessions', '没有动静的会话'],
     ['Refresh overview', '刷新总览'],
+    ['Answer together…', '一起回答…'],
+    ['Allowed %lld', '允许了 %lld 件'],
+    ['Denied %lld', '拒绝了 %lld 件'],
+    ['%lld already handled', '%lld 件已经处理过'],
     ['Remove from inbox', '从收件箱移除'],
     ['Removed from inbox', '已从收件箱移除'],
     ['Reopened in inbox', '已在收件箱重新打开'],
@@ -874,6 +881,10 @@ function brandTable(source) {
       '对话不会搬过去，会从 %@ 上永久删除。',
     ],
     ['Keys not confirmed', '密钥待确认'],
+    [
+      'The server settings changed. Reopen the form and check the fields.',
+      '服务器设置已变更，请重新打开表单核对字段。',
+    ],
     [
       'The key destination changed. Check it before saving again.',
       '密钥去处已变，请核对后再保存。',

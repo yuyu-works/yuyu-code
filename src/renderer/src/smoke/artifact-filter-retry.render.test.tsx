@@ -126,3 +126,42 @@ it('shows a failed refresh with no matches and retries only the selected host', 
   expect(useArtifactsStore.getState().filter).toBe('absent')
   expect(screen.getByText('No matching artifacts')).toBeTruthy()
 })
+
+it('filters local IDs from remote artifacts and trash while keeping distinct IDs', async () => {
+  seedStores()
+  useHostsStore.setState({ status: null, kept: [remote] })
+  useViewStore.setState({ hostFilter: remote.id })
+  const live = { ...doc, id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2DA' }
+  const trash = { ...removed, id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2DB' }
+  const reply = async (hostId: string | null, method: string, params: { deleted?: boolean }) => {
+    if (method !== 'artifacts.list') return []
+    const item = params.deleted ? trash : live
+    if (hostId === null) return [item]
+    return [{ ...item, title: 'Remote Proposal' }, { ...(params.deleted ? removed : doc) }]
+  }
+  const original = window.kettu
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(original, {
+      get(target, key) {
+        if (key === 'agents') return { request: reply.bind(null, null) }
+        if (key === 'hosts') return { request: reply }
+        return Reflect.get(target, key)
+      },
+    }),
+  })
+  try {
+    artifactsHostOpened(remote.id)
+    await refreshAllArtifacts()
+    expect(useArtifactsStore.getState().remoteLists.get(remote.id)).toMatchObject({
+      list: [{ id: live.id, title: 'Remote Proposal' }, { id: doc.id }],
+      deleted: [{ id: trash.id, title: 'Remote Proposal' }, { id: removed.id }],
+    })
+    expect(rpc.artifactHost(live.id)).toBeNull()
+    expect(rpc.artifactHost(trash.id)).toBeNull()
+    const { result } = renderHook(useWindowArtifacts)
+    expect(result.current).toMatchObject({ list: [{ id: doc.id }], deleted: [{ id: removed.id }] })
+  } finally {
+    Object.defineProperty(window, 'kettu', { value: original, configurable: true })
+  }
+})

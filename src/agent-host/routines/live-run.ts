@@ -58,7 +58,7 @@ export interface LiveRun {
   timer: ReturnType<typeof setTimeout> | null
   intent: 'timed_out' | 'cancelled' | null
   /** Its session is being created, which only the start itself can settle. */
-  creating?: boolean
+  creating?: Promise<unknown>
   /** The routine it ran for, once a delete from another computer took that away. */
   deletedElsewhere?: Routine
   /** It ended, maybe before its start was over, and its record has its session. */
