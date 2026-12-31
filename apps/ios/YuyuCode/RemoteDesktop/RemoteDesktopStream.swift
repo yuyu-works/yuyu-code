@@ -145,6 +145,9 @@ final class RemoteDesktopStream {
   private(set) var connectionState: ConnectionState
   private(set) var notice: Notice?
   private(set) var privacy = RemoteDesktopPrivacy()
+  private(set) var sound: RemoteDesktopAudioListener?
+  @ObservationIgnored private let soundOwner = MediaAudioPlaybackOwner.remoteDesktop(UUID())
+  @ObservationIgnored private var soundActive = false
   @ObservationIgnored private var privacyTask: Task<Void, Never>?
   private(set) var isTakingOver = false
   var isSwitchingDisplay: Bool { displaySwitch.awaitingFrame }
@@ -228,6 +231,7 @@ final class RemoteDesktopStream {
   }
 
   isolated deinit {
+    stopSound()
     nodeApproval?.resume(returning: false)
     messagesTask?.cancel()
     openTask?.cancel()
@@ -441,6 +445,7 @@ final class RemoteDesktopStream {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
     started = false
+    stopSound()
     privacy.end()
     nodeChange = nil
     previousNode = nil
@@ -495,7 +500,9 @@ final class RemoteDesktopStream {
 
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
   /// reconnects automatically with a fresh keyframe upon returning from it.
-  func setSceneActive(_ active: Bool) {
+  func setSceneActive(_ active: Bool, soundActive: Bool) {
+    self.soundActive = soundActive
+    sound?.setActive(soundActive)
     guard sceneActive != active else { return }
     sceneActive = active
     guard started else { return }
@@ -716,6 +723,28 @@ final class RemoteDesktopStream {
     binarySession?.send(.sessionSetLocalCursor(localCursor: enabled))
   }
 
+  private func prepareSound(_ capabilities: RemoteDesktopCapabilities) {
+    if sound == nil, capabilities.names.contains(RemoteDesktopCapabilities.audioListen) {
+      let listener = RemoteDesktopAudioListener(
+        hostID: host.id, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
+      listener.setActive(soundActive)
+      listener.onFailure = { [weak self] error in
+        self?.showBriefly(
+          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
+      }
+      MediaAudioSessionCoordinator.shared.registerDesktop(listener, owner: soundOwner)
+      sound = listener
+    }
+    sound?.update(session: binarySession)
+  }
+
+  private func stopSound() {
+    guard let sound else { return }
+    sound.update(session: nil)
+    MediaAudioSessionCoordinator.shared.unregisterDesktop(soundOwner)
+    self.sound = nil
+  }
+
   func togglePrivacy() {
     guard let session = binarySession, !session.isClosed, let on = privacy.press() else { return }
     privacyTask = Task { [weak self] in
@@ -767,16 +796,19 @@ final class RemoteDesktopStream {
     case .show: notice = Notice(code: code, rawCode: rawCode, message: message)
     case .showBriefly:
       if notice?.isOwn == true { return }
-      let brief = Notice(code: code, rawCode: rawCode, message: message)
-      notice = brief
-      briefNoticeTask?.cancel()
-      briefNoticeTask = Task { [weak self] in
-        try? await Task.sleep(for: RemoteDesktopNoticeCode.unknownStays)
-        guard !Task.isCancelled, let self, self.notice?.id == brief.id else { return }
-        self.notice = nil
-      }
+      showBriefly(Notice(code: code, rawCode: rawCode, message: message))
     case .clear: notice = nil
     case .keep: break
+    }
+  }
+
+  private func showBriefly(_ brief: Notice) {
+    notice = brief
+    briefNoticeTask?.cancel()
+    briefNoticeTask = Task { [weak self] in
+      try? await Task.sleep(for: RemoteDesktopNoticeCode.unknownStays)
+      guard !Task.isCancelled, let self, self.notice?.id == brief.id else { return }
+      self.notice = nil
     }
   }
 
@@ -1322,6 +1354,7 @@ final class RemoteDesktopStream {
     guard self.generation == gen else { return }
     switch inbound {
     case .phase(let nextPhase, let route):
+      if nextPhase == .live { sound?.update(session: binarySession) }
       if let route {
         routeKind = route
         currentNode = route == .rdRelay ? binarySession?.route?.node : nil
@@ -1346,6 +1379,7 @@ final class RemoteDesktopStream {
       openLegacyRpcStream(routeKind: route, generation: gen)
 
     case .asking:
+      sound?.update(session: nil)
       privacyTask?.cancel()
       privacy.reconnecting()
       isAskingHost = true
@@ -1390,6 +1424,7 @@ final class RemoteDesktopStream {
       countsClicks = capabilities.countsClicks
       privacyTask?.cancel()
       privacy.ready(capabilities)
+      prepareSound(capabilities)
       if readyWidth > 0, readyHeight > 0 {
         pictureSize = CGSize(width: readyWidth, height: readyHeight)
       }
@@ -2050,6 +2085,7 @@ final class RemoteDesktopStream {
   }
 
   private func closeBinarySession() {
+    sound?.update(session: nil)
     claim.left(binarySession?.viewerToReplace)
     binarySession?.close()
     binarySession = nil

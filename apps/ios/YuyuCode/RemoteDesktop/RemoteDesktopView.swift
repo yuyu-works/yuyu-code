@@ -64,7 +64,7 @@ struct RemoteDesktopView: View {
       OrientationLock.allowLandscape(orientationToken)
       UIApplication.shared.isIdleTimerDisabled = true
       stream.start()
-      stream.setSceneActive(scenePhase != .background)
+      stream.setSceneActive(scenePhase != .background, soundActive: scenePhase == .active)
     }
     .onDisappear {
       stream.stop()
@@ -75,7 +75,7 @@ struct RemoteDesktopView: View {
       // Control Center over the app, or a call, takes the hands off the computer, not its picture.
       if next != .active { stream.stopScrollGlide() }
       if next == .inactive { stream.releaseInput() }
-      stream.setSceneActive(next != .background)
+      stream.setSceneActive(next != .background, soundActive: next == .active)
     }
     .onChange(of: host.app?.networkChanges) { _, _ in
       stream.networkChanged()

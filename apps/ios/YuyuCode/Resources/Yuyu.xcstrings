@@ -16383,6 +16383,50 @@
         }
       }
     },
+    "Sound": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声音"
+          }
+        }
+      }
+    },
+    "This computer can't share its sound": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑还听不了声音"
+          }
+        }
+      }
+    },
+    "Allow audio recording in that computer's system settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑还没允许录制声音，在它的系统设置里打开"
+          }
+        }
+      }
+    },
+    "The sound stopped. Tap to try again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声音断了，再点一次试试"
+          }
+        }
+      }
+    },
     "Voice input": {
       "extractionState": "manual",
       "localizations": {
