@@ -2,6 +2,7 @@
 // plugin's tools go to, an MCP server's removal, and the question before a step that takes
 // something away.
 
+import { isLocalBundleId } from '@shared/market-server-id'
 import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { GlobeIcon, LockKeyIcon, Robot01Icon, UserMultipleIcon } from '@hugeicons/core-free-icons'
@@ -286,6 +287,7 @@ export function UninstallDialog({
   const kindLine = useKindLine()
   const bots = useBotRow('mcp', server)
   const far = server.spec.type === 'http'
+  const local = isLocalBundleId(server.id)
   const rows: RemovedRow[] = [
     ...(oauthFlow(server.spec)
       ? [
@@ -302,7 +304,7 @@ export function UninstallDialog({
               key: 'keys',
               icon: LockKeyIcon,
               title: t('get.uninstall.serverKeys'),
-              note: t('get.uninstall.serverKeysNote'),
+              note: t(local ? 'get.uninstall.secretsNote' : 'get.uninstall.serverKeysNote'),
             },
           ]
         : []),
@@ -324,6 +326,7 @@ export function UninstallDialog({
       kindLabel={kindLine(t('kind.mcp'))}
       far={far}
       rows={rows}
+      note={local ? t('get.uninstall.reinstallFromFile') : undefined}
       action={async () => {
         await uninstallServer(scope, server.id)
         onUninstalled?.()

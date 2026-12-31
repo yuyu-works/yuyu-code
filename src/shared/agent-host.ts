@@ -2964,7 +2964,7 @@ export interface HostContract
   // arguments take and gives the server to keep; cancel removes what was staged.
   'market.bundlePrepare': { params: { id: string }; result: BundlePlan }
   // 校验并暂存本机磁盘上的 .mcpb 包，不启动进程；用户确认后走 market.bundleCommit 安装。
-  'market.bundlePrepareLocal': { params: { path: string }; result: BundlePlan }
+  'market.bundlePrepareLocal': { params: { path: string; review?: boolean }; result: BundlePlan }
   'market.bundleCommit': {
     params: { token: string; values: Record<string, string> }
     result: CatalogServer

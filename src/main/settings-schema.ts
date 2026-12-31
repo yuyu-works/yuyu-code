@@ -1694,7 +1694,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     id,
     name,
     title,
-    source: source as MarketServer['source'],
+    source: (strict ? raw.source : source) as MarketServer['source'],
     ...(importedFrom === undefined ? {} : { importedFrom }),
     ...(importedWith === undefined ? {} : { importedWith }),
     version: version as string | null,
@@ -3045,24 +3045,20 @@ export function mergeSettings(
       servers[index] = withParts(server, structuredClone(change))
     }
   }
-  if (patch.marketplace?.mcp) {
-    const marketplace = edit('marketplace')
-    const whole = structuredClone(patch.marketplace.mcp)
-    marketplace.mcp = own ? whole : settledPluginItems(marketplace.mcp, whole)
-  }
   if (patch.marketplace?.skills) {
     const market = edit('marketplace')
     const whole = retainSkillFields(market.skills, patch.marketplace.skills, own || options.synced)
     market.skills = own ? whole : settledPluginItems(market.skills, whole)
   }
-  if (patch.marketplace?.mcpEdit) {
+  for (const update of [patch.marketplace?.mcp, patch.marketplace?.mcpEdit]) {
+    if (!update || !patch.marketplace) continue
     const marketplace = edit('marketplace')
     if (!marketEdits.canRestoreServer(marketplace.mcp, patch.marketplace, options)) {
       throw new SettingsError(t('settings.mcpRestoreChanged'))
     }
     marketplace.mcp = editedList(
       marketplace.mcp,
-      marketEdits.serverEdit(marketplace.mcp, patch.marketplace.mcpEdit),
+      marketEdits.serverEdit(marketplace.mcp, update),
       MAX_MARKET_SERVERS,
       'server',
       own,

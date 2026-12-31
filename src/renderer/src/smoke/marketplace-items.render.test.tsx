@@ -7,14 +7,20 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { emptyGetQueue } from '@shared/marketplace-get'
 import * as notifications from '@renderer/components/ui/toast'
 import { installServer, uninstallServer } from '@renderer/features/marketplace/actions'
+import { UninstallDialog } from '@renderer/features/marketplace/dialogs'
 import { checkInstalledMcpUpdate } from '@renderer/features/marketplace/detail-update-check'
 import { ListedSkillPage } from '@renderer/features/marketplace/listed-skill'
 import { McpProjectsChoice } from '@renderer/features/marketplace/mcp-server-tabs'
 import { useSkillAsks } from '@renderer/features/marketplace/skill-get'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
-import { useMarketplaceStore } from '@renderer/stores/marketplace'
+import {
+  createMarketplaceStore,
+  marketKeysChanged,
+  useMarketplaceStore,
+} from '@renderer/stores/marketplace'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace } from '@renderer/stores/view'
@@ -196,7 +202,7 @@ it('uses the localized community skill title when queueing SkillSheet confirmati
   view.unmount()
 })
 
-it('registers a local bundle as manual and never looks it up in the registry', async () => {
+it('marks local bundle installs on the wire and skips registry lookup', async () => {
   applyLanguage('en')
   seedStores()
   const server: CatalogServer = {
@@ -213,8 +219,9 @@ it('registers a local bundle as manual and never looks it up in the registry', a
   const scope = { ...LOCAL_SCOPE, request: vi.fn().mockResolvedValue(undefined) }
   try {
     expect(await installServer(scope, server, 'all', {}, { silentToast: true })).toBe(true)
-    const entry = update.mock.calls[0]![0].marketplace!.mcpEdit!.put![0]!
-    expect(entry).toMatchObject({ id: server.id, source: 'manual' })
+    const sent = update.mock.calls[0]![0].marketplace!.mcpEdit!.put![0]!
+    expect(sent).toMatchObject({ id: server.id, source: 'registry' })
+    const entry = { ...sent, source: 'manual' as const }
     const outcome = await checkInstalledMcpUpdate({ scope, server: entry, cloudOff: false })
     expect(outcome).toBe('not-marketplace')
     expect(catalog).not.toHaveBeenCalled()
@@ -234,10 +241,17 @@ it('registers a local bundle as manual and never looks it up in the registry', a
     const newer = { ...server, version: '2.0.0' }
     expect(await installServer(scope, newer, 'all', {}, { silentToast: true })).toBe(true)
     expect(update.mock.calls[1]![0].marketplace!.mcpEdit!.put).toEqual([
-      { ...existing, version: '2.0.0' },
+      { ...existing, source: 'registry', version: '2.0.0' },
     ])
     expect(await installServer(scope, server, 'all', {}, { silentToast: true })).toBe(true)
     expect(update).toHaveBeenCalledTimes(2)
+    const write = vi.spyOn(useMarketplaceStore.getState(), 'setKeys').mockResolvedValue(undefined)
+    try {
+      await installServer(scope, server, 'all', { TOKEN: 'test' }, { silentToast: true })
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ target: expect.any(String) }))
+    } finally {
+      write.mockRestore()
+    }
     read.mockResolvedValue(settings.settings)
     const refusal = '"marketplace.mcpEdit.put[0].id" must be manual: and a UUID'
     update.mockRejectedValueOnce(new Error(refusal))
@@ -249,6 +263,65 @@ it('registers a local bundle as manual and never looks it up in the registry', a
     update.mockRestore()
     catalog.mockRestore()
   }
+})
+
+it('discards stale key names when an event refresh fails and retries on the next event', async () => {
+  const request = vi.fn().mockResolvedValue({})
+  const store = createMarketplaceStore(request, vi.fn())
+  request.mockResolvedValueOnce({ notes: ['TOKEN'] })
+  await store.getState().loadKeys()
+  expect(store.getState().keys).toEqual({ notes: ['TOKEN'] })
+  request.mockRejectedValueOnce(new Error('offline'))
+  marketKeysChanged(store)
+  await vi.waitFor(() => expect(store.getState().keysError).toBe('offline'))
+  expect(store.getState().keys).toBeNull()
+  request.mockResolvedValueOnce({ notes: [] })
+  marketKeysChanged(store)
+  await vi.waitFor(() => expect(store.getState().keys).toEqual({ notes: [] }))
+})
+
+it.each([true, false])('explains local uninstall before confirmation (keys: %s)', async (keys) => {
+  applyLanguage('en')
+  seedStores()
+  const server = {
+    ...SERVER,
+    id: 'local-mcpb:notes',
+    source: 'manual' as const,
+    name: 'notes',
+    on: true,
+    agents: 'all' as const,
+    spec: {
+      type: 'stdio' as const,
+      command: 'node',
+      args: ['notes.js'],
+      env: keys ? [{ name: 'TOKEN', input: true as const, required: true, secret: true }] : [],
+    },
+  }
+  const { rerender } = render(
+    <TooltipProvider>
+      <UninstallDialog open server={server} onOpenChange={() => {}} />
+    </TooltipProvider>,
+  )
+  await settle()
+  const body = () =>
+    [document, ...getProtectedOverlayRoots()]
+      .find((root) => root.querySelector('.mkt-box__b'))
+      ?.querySelector('.mkt-box__b')?.textContent
+  expect(body()).toMatch(/original \.mcpb file/)
+  expect(body()).not.toMatch(/undo|10 minutes/i)
+  expect(body()?.includes('Its keys')).toBe(keys)
+  rerender(
+    <TooltipProvider>
+      <UninstallDialog
+        open
+        server={{ ...server, id: SERVER.id, source: 'registry' }}
+        onOpenChange={() => {}}
+      />
+    </TooltipProvider>,
+  )
+  await settle()
+  expect(body()).toMatch(/undo it for 10 minutes/i)
+  expect(body()?.includes('Undo within 10 minutes')).toBe(keys)
 })
 
 it('offers file reinstall instead of undo after removing a local bundle', async () => {

@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   kettuId,
   type BundlePlan,
@@ -232,6 +233,7 @@ export interface BundlesDeps {
 }
 
 interface Staged {
+  reviewed?: MarketServer | null
   serverId: string
   recordId: string
   dir: string
@@ -251,6 +253,8 @@ export class MarketBundlesService {
   private readonly staged = new Map<string, Staged>()
   /** Folders committed this run, by when, until the settings name their server. */
   private readonly fresh = new Map<string, number>()
+  // A reviewed install uses a separate folder until settings point at the new program.
+  private readonly pending = new Map<string, { record: BundleRecord; spec: MarketServer['spec'] }>()
   private records: BundleRecords | null = null
   private sweeping: Promise<void> = Promise.resolve()
   private readonly now: () => number
@@ -333,7 +337,7 @@ export class MarketBundlesService {
   /**
    * Validates and stages a local `.mcpb` archive without starting any process until `commit()`.
    */
-  async prepareLocal(filePath: string): Promise<BundlePlan> {
+  async prepareLocal(filePath: string, review = false): Promise<BundlePlan> {
     const resolved = filePath.trim()
     if (!resolved || !path.isAbsolute(resolved) || !/\.mcpb$/i.test(resolved)) {
       throw refuse(t('marketBundle.noBundle'))
@@ -354,7 +358,8 @@ export class MarketBundlesService {
     const folderId = serverId.replace(':', '-')
     const version =
       VERSION.test(read.version) && safeFilePath(read.version) ? read.version : '1.0.0'
-    const final = path.join(this.root, folderId, version)
+    const folder = review ? `${version}-${randomUUID()}` : version
+    const final = path.join(this.root, folderId, folder)
     const setup = await planBundle(read, {
       dir: final,
       platform: this.deps.platform,
@@ -364,7 +369,9 @@ export class MarketBundlesService {
       find: (command) => this.deps.find(command),
     })
     const records = await this.load()
+    const previous = review ? this.deps.servers().find((item) => item.id === serverId) : undefined
     const plan: BundlePlan = {
+      ...(review ? { serverId, replaces: previous?.title ?? null } : {}),
       token: null,
       name: read.displayName ?? read.name,
       version,
@@ -389,6 +396,7 @@ export class MarketBundlesService {
     this.staged.set(token, {
       serverId,
       recordId: serverId,
+      ...(review ? { reviewed: structuredClone(previous ?? null) } : {}),
       dir,
       final,
       meta: {
@@ -409,6 +417,12 @@ export class MarketBundlesService {
     const staged = this.staged.get(token)
     if (!staged) throw refuse(t('marketBundle.expired'))
     const { setup, serverId, recordId, meta, final } = staged
+    if (staged.reviewed !== undefined) {
+      const current = this.deps.servers().find((item) => item.id === serverId)
+      if (this.deps.settingsUnread?.() || !isDeepStrictEqual(current ?? null, staged.reviewed)) {
+        throw refuse(t('marketBundle.changed'))
+      }
+    }
     const args = fillArgs(setup, values)
     this.staged.delete(token)
     clearTimeout(staged.timer)
@@ -425,14 +439,26 @@ export class MarketBundlesService {
         .filter((input) => input.args && !input.secret && values[input.key]?.trim())
         .map((input) => [input.key, values[input.key]!.trim()]),
     )
-    const records = await this.load()
-    records.servers[serverId] = {
+    const record = {
       listingId: recordId,
       version: meta.version,
       dir: final,
       args: kept,
     }
-    this.deps.file.save(records)
+    const spec: MarketServer['spec'] = {
+      type: 'stdio',
+      command: setup.runtime === 'node' ? 'node' : setup.command,
+      args,
+      env: setup.env,
+      ...(setup.runtime ? { runtime: setup.runtime } : {}),
+    }
+    if (staged.reviewed !== undefined) {
+      this.pending.set(final, { record, spec })
+    } else {
+      const records = await this.load()
+      records.servers[serverId] = record
+      this.deps.file.save(records)
+    }
     void this.sweep()
     return {
       id: serverId,
@@ -445,13 +471,7 @@ export class MarketBundlesService {
       repository: null,
       website: null,
       brand: null,
-      spec: {
-        type: 'stdio',
-        command: setup.runtime === 'node' ? 'node' : setup.command,
-        args,
-        env: setup.env,
-        ...(setup.runtime ? { runtime: setup.runtime } : {}),
-      },
+      spec,
     }
   }
 
@@ -499,6 +519,19 @@ export class MarketBundlesService {
         }
       }
       let changed = false
+      for (const [dir, { record, spec }] of this.pending) {
+        const server = servers.find((item) => item.id === record.listingId)
+        if (server && (keep.has(dir) || isDeepStrictEqual(server.spec, spec))) {
+          records.servers[server.id] = record
+          this.pending.delete(dir)
+          changed = true
+        } else if (this.now() - (this.fresh.get(dir) ?? 0) < FRESH_MS) {
+          keep.add(dir)
+        } else {
+          this.pending.delete(dir)
+          this.fresh.delete(dir)
+        }
+      }
       for (const [id, record] of Object.entries(records.servers)) {
         const fresh = this.fresh.get(record.dir)
         if (named.has(id)) {

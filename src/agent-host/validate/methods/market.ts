@@ -584,9 +584,13 @@ export function marketValidators(
       }
     },
     'market.bundlePrepare': (params) => ({ id: listingId(fields(params)) }),
-    'market.bundlePrepareLocal': (params) => ({
-      path: absolutePath(fields(params), 'path', platform),
-    }),
+    'market.bundlePrepareLocal': (params) => {
+      const o = fields(params)
+      return {
+        path: absolutePath(o, 'path', platform),
+        ...(o.review === undefined ? {} : { review: flag(o, 'review') }),
+      }
+    },
     'market.bundleCommit': (params) => {
       const o = fields(params)
       if (!bundleToken(o.token)) throw invalidParams('token must name a staged bundle')

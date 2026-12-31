@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util'
 import { isLocalBundleId } from '@shared/market-server-id'
 import type { MarketServer } from '@shared/marketplace'
 import { mcpProjectRevision } from '@shared/mcp-server-edit'
@@ -42,25 +41,23 @@ export function canRestoreServer(
   return revision === patch.mcpExpectedRevision
 }
 
-/** Merge new bundle contents at write time. A put of the same contents can be a normal switch edit. */
+/**
+ * A local bundle install uses registry on the wire, including whole lists from iOS 0.2.14-17.
+ * Settings and explicit edits use manual. Neither a spec change nor its absence signals intent.
+ */
 export function serverEdit(
   current: readonly MarketServer[],
-  edit: ListEdit<MarketServer>,
+  edit: ListEdit<MarketServer> | MarketServer[],
 ): ListEdit<MarketServer> {
-  const next = structuredClone(edit)
+  const next = structuredClone(
+    Array.isArray(edit) ? { remove: current.map((server) => server.id), put: edit } : edit,
+  )
   if (!next.put) return next
   next.put = next.put.map((entry) => {
-    if (!isLocalBundleId(entry.id)) return entry
+    if (entry.source !== 'registry' || !isLocalBundleId(entry.id)) return entry
     const previous = current.find((item) => item.id === entry.id)
-    if (!previous) return entry
+    if (!previous) return { ...entry, source: 'manual' }
     const { title, version, spec } = entry
-    if (
-      previous.title === title &&
-      previous.version === version &&
-      isDeepStrictEqual(previous.spec, spec)
-    ) {
-      return entry
-    }
     return { ...previous, title, version, spec }
   })
   return next

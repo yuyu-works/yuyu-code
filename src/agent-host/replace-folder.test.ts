@@ -187,7 +187,7 @@ describe('what replaces its folders this way', () => {
         servers: () => servers,
       } as unknown as ConstructorParameters<typeof MarketBundlesService>[0])
     const service = make()
-    const install = async (body: string, name = 'echo') => {
+    const prepare = async (body: string, name = 'echo', review = false) => {
       const zip = new JSZip()
       const server = {
         type: 'node',
@@ -200,9 +200,11 @@ describe('what replaces its folders this way', () => {
       zip.file('index.js', body)
       const file = path.join(root, 'echo.mcpb')
       await writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }))
-      return service.commit((await service.prepareLocal(file)).token!, {})
+      return service.prepareLocal(file, review)
     }
-    return { servers, service, install, make }
+    const install = async (body: string, name = 'echo') =>
+      service.commit((await prepare(body, name)).token!, {})
+    return { servers, service, install, make, prepare }
   }
 
   it.each(['manual', 'registry'] as const)(
@@ -276,11 +278,49 @@ describe('what replaces its folders this way', () => {
       version: '2.0.0',
       spec: { ...spec, args: ['new.js'] },
     }
-    const result = mergeSettings(changedElsewhere, put({ ...first, ...upgrade }))
-    expect(result.marketplace.mcp).toEqual([{ ...restricted, ...upgrade }])
+    for (const contents of [first, { ...first, ...upgrade }]) {
+      const item: MarketServer = { ...contents, source: 'registry' }
+      // iOS 0.2.14-17 sent a whole list. 0.2.18 and later can send a put.
+      for (const patch of [validateSettingsPatch({ marketplace: { mcp: [item] } }), put(item)]) {
+        const result = mergeSettings(changedElsewhere, patch)
+        const { title, version, spec } = contents
+        expect(result.marketplace.mcp).toEqual([{ ...restricted, title, version, spec }])
+      }
+    }
+    const result = mergeSettings(
+      changedElsewhere,
+      put({ ...first, ...upgrade, source: 'registry' }),
+    )
     const enabled = mergeSettings(result, put({ ...restricted, ...upgrade, on: true }))
     expect(enabled.marketplace.mcp).toEqual([{ ...restricted, ...upgrade, on: true }])
     await service.sweep()
+    await service.flush()
+  })
+
+  it('saves a manual command edit and run options in the same settings update', async () => {
+    const { install, service } = localBundle()
+    const { id, spec, title, version } = await install('one')
+    if (spec.type !== 'stdio') throw new Error('Missing local program')
+    const put = (server: MarketServer) =>
+      validateSettingsPatch({ marketplace: { mcpEdit: { put: [server] } } })
+    const before: MarketServer = {
+      id,
+      name: 'echo',
+      title,
+      version,
+      spec,
+      source: 'manual',
+      agents: 'all',
+      on: true,
+      run: { mode: 'all', startSeconds: 30 },
+    }
+    const installed = mergeSettings(DEFAULT_SETTINGS, put(before))
+    const edited: MarketServer = {
+      ...before,
+      spec: { ...spec, args: [...spec.args, '--quiet'] },
+      run: { mode: 'session', startSeconds: 60 },
+    }
+    expect(mergeSettings(installed, put(edited)).marketplace.mcp).toEqual([edited])
     await service.flush()
   })
 
@@ -302,6 +342,49 @@ describe('what replaces its folders this way', () => {
     }
     await service.sweep()
     await service.flush()
+  })
+
+  it('keeps the original bundle and record until a reviewed replacement is registered', async () => {
+    const { servers, service, install, prepare } = localBundle()
+    const { id, spec, title, version } = await install('original')
+    if (spec.type !== 'stdio') throw new Error('Missing local program')
+    const original: MarketServer = {
+      id,
+      name: 'echo',
+      title,
+      version,
+      spec,
+      source: 'manual',
+      agents: 'all',
+      on: false,
+    }
+    servers.push(original)
+    const record = async () => {
+      await service.sweep()
+      await service.flush()
+      return (await bundlesFile(root, () => {}).load()).servers[id]
+    }
+    const before = await record()
+    const cancelled = await prepare('cancelled', 'echo', true)
+    expect(cancelled).toMatchObject({ serverId: id, replaces: title })
+    await service.cancel(cancelled.token!)
+    expect(await record()).toEqual(before)
+    const stale = await prepare('stale', 'echo', true)
+    servers[0] = { ...original, on: true }
+    await expect(service.commit(stale.token!, {})).rejects.toThrow()
+    await service.cancel(stale.token!)
+    expect(await record()).toEqual(before)
+    const plan = await prepare('replacement', 'echo', true)
+    const made = await service.commit(plan.token!, {})
+    if (made.spec.type !== 'stdio') throw new Error('Missing local program')
+    expect(await readFile(spec.args[0]!, 'utf8')).toBe('original')
+    expect(await readFile(made.spec.args[0]!, 'utf8')).toBe('replacement')
+    // Registration refused or delayed: the old settings and record still agree.
+    expect(await record()).toEqual(before)
+    expect(servers[0]).toEqual({ ...original, on: true })
+    servers[0] = { ...servers[0]!, spec: made.spec }
+    expect((await record())?.dir).toBe(path.dirname(made.spec.args[0]!))
+    expect(await readFile(made.spec.args[0]!, 'utf8')).toBe('replacement')
   })
 
   it('keeps an MCP bundle whose reinstall fails, and finds it after a crash', async () => {

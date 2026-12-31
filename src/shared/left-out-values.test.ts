@@ -38,5 +38,5 @@ it('tells a required value that did not sync from one that is filled or optional
   expect(unsetInput(spec, [])).toBe('key')
   expect(unsetInput(spec, ['TOKEN'])).toBe('value')
   expect(unsetInput(spec, ['TOKEN', 'REGION'])).toBeNull()
-  expect(unsetInput(spec, undefined)).toBeNull()
+  expect(unsetInput(spec, undefined)).toBe('unchecked')
 })

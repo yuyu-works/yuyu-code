@@ -794,7 +794,7 @@ export function createMarketplaceStore(
           set({ keys, heldKeys, keysError: null })
         }
       } catch (e) {
-        if (id === keysRead) set({ keysError: errorMessage(e) })
+        if (id === keysRead) set({ keys: null, heldKeys: {}, keysError: errorMessage(e) })
       } finally {
         if (id === keysRead) auxInFlight.delete('keys')
       }
@@ -1481,7 +1481,7 @@ export function pluginProgressed(
 /** The host says the keys changed: a page that read them reads them again. */
 export function marketKeysChanged(store: MarketplaceStoreHook = useMarketplaceStore): void {
   const state = store.getState()
-  if (state.keys !== null) void state.loadKeys()
+  if (state.keys !== null || state.keysError !== null) void state.loadKeys()
 }
 
 /** The host says a plugin changed: read them again so badges and rows stay current. */

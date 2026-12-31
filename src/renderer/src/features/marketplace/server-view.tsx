@@ -323,6 +323,7 @@ function ServerNew({
 }
 
 type Standing =
+  | 'unchecked'
   | 'held'
   | 'key'
   | 'value'
@@ -488,6 +489,7 @@ function ServerHere({
   }
 
   const word = {
+    unchecked: t('market.installed.neverChecked'),
     held: t('mcp.heldKeys.pill'),
     key: t('redesign.installed.keyMissing'),
     value: t('redesign.installed.needsSetup'),
@@ -508,6 +510,7 @@ function ServerHere({
           : t(far ? 'market.is.connected' : 'market.is.on'),
   }[standing]
   const tone = {
+    unchecked: 'seen',
     held: 'warn',
     key: 'warn',
     value: 'warn',
@@ -530,6 +533,11 @@ function ServerHere({
     </ItemButton>
   )
   const action = {
+    unchecked: (
+      <ItemButton deed="own" onClick={() => void scope.useMarketplaceStore.getState().loadKeys()}>
+        {t('common:actions.retry')}
+      </ItemButton>
+    ),
     held: held ? <></> : setup,
     key: setup,
     value: setup,
@@ -689,7 +697,12 @@ function ServerHere({
         description: thing.line,
         on: server.on,
         status: word,
-        tone: standing === 'checking' ? 'info' : standing === 'error' ? 'warn' : tone[standing],
+        tone:
+          standing === 'checking' || standing === 'unchecked'
+            ? 'info'
+            : standing === 'error'
+              ? 'warn'
+              : tone[standing],
         parts: { icon: thing.tile('big') },
       }}
     >

@@ -1395,6 +1395,9 @@ describe('createValidators', () => {
 
   it('checks the requests that install an MCP bundle', () => {
     const token = '0b6e3f8a-2c1d-4e5f-9a8b-7c6d5e4f3a2b'
+    const local = { path: '/tmp/echo.mcpb', review: true }
+    expect(posix['market.bundlePrepareLocal'](local)).toEqual(local)
+    rejects(() => posix['market.bundlePrepareLocal']({ ...local, review: 'yes' }))
     expect(posix['market.bundlePrepare']({ id: 'abcdefgh23' })).toEqual({ id: 'abcdefgh23' })
     rejects(() => posix['market.bundlePrepare']({ id: '../x' }))
     expect(posix['market.bundleCommit']({ token, values: { dir: '/a', n_2: '3' } })).toEqual({

@@ -3,6 +3,7 @@
 // go to main apart from the settings. Each works on the host of the scope it is given.
 
 import { create } from 'zustand'
+import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import {
   applyBuiltinPreset,
   builtinSkillName,
@@ -163,7 +164,12 @@ async function storeValues(
   const filled = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== ''))
   if (Object.keys(filled).length === 0) return true
   try {
-    await scope.useMarketplaceStore.getState().setKeys({ serverId: server.id, values: filled })
+    const target = isLocalBundleId(server.id) ? mcpTargetOf(server) : undefined
+    await scope.useMarketplaceStore.getState().setKeys({
+      serverId: server.id,
+      values: filled,
+      ...(target ? { target, typedAt: Date.now() } : {}),
+    })
     return true
   } catch (e) {
     const name = serverTitle(scope, server)
@@ -220,7 +226,9 @@ export async function installServer(
       }
       // A same-version reinstall need not write a snapshot over a concurrent settings change.
       const unchanged = local && had && JSON.stringify(had) === JSON.stringify(entry)
-      if (!unchanged && (!scope.forBot || !had)) await editServers(scope, { put: [entry] })
+      if (!unchanged && (!scope.forBot || !had)) {
+        await editServers(scope, { put: [local ? { ...entry, source: 'registry' } : entry] })
+      }
       await giveToBot(scope, [botToolOf('mcp', had ?? entry)])
     } catch (e) {
       const reason = errorMessage(e)
