@@ -92,21 +92,42 @@ function sail(g: Pen, c: Paints, p: BoatFrame, wear?: PetWear) {
 }
 
 function lantern(g: Pen, c: Paints) {
+  g.save()
+  g.translate(-29, -31)
+  const glow = g.createRadialGradient(0, 0, 3, 0, 0, 15)
+  glow.addColorStop(0, c.glow + '45')
+  glow.addColorStop(1, c.glow + '00')
+  g.fillStyle = glow
+  g.fillRect(-15, -15, 30, 30)
+
+  // The spar starts behind the bow. A short cord runs down to the top cap.
   g.strokeStyle = c.red
   g.lineWidth = 1
   g.beginPath()
-  g.moveTo(22, -13)
-  g.lineTo(22, -29)
-  g.lineTo(29, -29)
-  g.lineTo(29, -15)
+  g.moveTo(11, 20)
+  g.lineTo(9, -8)
+  g.lineTo(0, -11)
+  g.lineTo(0, -6)
+  g.moveTo(0, 6)
+  g.lineTo(0, 9)
   g.stroke()
-  g.fillStyle = c.spring
+  const paper = g.createRadialGradient(0, -1, 0, 0, 0, 7)
+  paper.addColorStop(0, c.sail)
+  paper.addColorStop(0.6, c.spring)
+  paper.addColorStop(1, c.red)
+  g.fillStyle = paper
   g.beginPath()
-  g.ellipse(29, -22, 4.2, 4.8, 0, 0, TAU)
+  g.ellipse(0, 0, 6.8, 6.1, 0, 0, TAU)
   g.fill()
+  g.strokeStyle = c.lamp + 'a0'
+  g.lineWidth = 0.65
+  g.beginPath()
+  g.ellipse(0, 0, 3.5, 6, 0, 0, TAU)
+  g.stroke()
   g.fillStyle = c.lamp
-  g.fillRect(27, -27, 4, 1.2)
-  g.fillRect(27, -18.5, 4, 1.2)
+  g.fillRect(-2.5, -6.7, 5, 1.5)
+  g.fillRect(-2.5, 5.2, 5, 1.5)
+  g.restore()
 }
 
 function hull(g: Pen, c: Paints) {
@@ -200,6 +221,19 @@ export function boatPainter(canvas: HTMLCanvasElement, scale: number, wear?: Pet
         1.98 * Math.PI,
       )
       g.stroke()
+      if (ring.splash && age < 0.72) {
+        const progress = age / 0.72
+        const rise = 4 * progress * (1 - progress)
+        g.globalAlpha = 0.9 * rise
+        g.fillStyle = c.wake
+        for (let i = 0; i < 3; i++) {
+          const x = offset + ring.splash * (11 + (16 + 10 * i) * progress)
+          const y = -(i === 1 ? 10 : 6 - i) * rise
+          g.beginPath()
+          g.ellipse(x, y, 0.95, i === 1 ? 1.9 : 1.25, ring.splash * 0.6, 0, TAU)
+          g.fill()
+        }
+      }
     }
     g.globalAlpha = 1
   }

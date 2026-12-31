@@ -58,8 +58,10 @@ export function PetLetter({
   const scale = useSyncExternalStore(watchScale, () => window.devicePixelRatio)
   const [menuOpen, setMenuOpen] = useState(false)
   const post = useRef<HTMLImageElement>(null)
+  const paper = useRef<SVGSVGElement>(null)
+  const picture = aboard ? paper : post
   const here = letter !== null && wanted
-  useBeat(post, here && !away && !aboard)
+  useBeat(picture, here && !away && !aboard)
 
   useEffect(() => {
     const ask = () => void loadLetter(null, null)
@@ -83,7 +85,7 @@ export function PetLetter({
       ? place.left + HELD.left * cell
       : -INSET - CELLS.width * cell
   const top = place && !aboard ? place.top + HELD.top * cell : -CELLS.height * cell
-  const open = () => openLetter(true, post.current?.getBoundingClientRect() ?? null)
+  const open = () => openLetter(true, picture.current?.getBoundingClientRect() ?? null, !!aboard)
   const draw = () => void import('./art').then(({ readyArt }) => readyArt()).catch(() => {})
   const hide = () => {
     markLetter(letter.id, 'hidden')
@@ -118,7 +120,26 @@ export function PetLetter({
             onFocus={draw}
             onClick={open}
           >
-            <img ref={post} src={postUrl} alt="" draggable={false} />
+            {aboard ? (
+              <svg ref={paper} viewBox="0 0 30 22" aria-hidden>
+                <rect x=".5" y=".5" width="29" height="21" fill="var(--letter-paper-foot)" />
+                <path d="M.5 21.5 15 9l14.5 12.5Z" fill="var(--letter-paper)" />
+                <path d="M.5 21.5 15 9l14.5 12.5" fill="none" stroke="var(--letter-line)" />
+                <path d="M.5.5H29.5L15 14Z" fill="var(--letter-paper)" />
+                <path
+                  d="M.5.5H29.5V21.5H.5Z M.5.5 15 14 29.5.5"
+                  fill="none"
+                  stroke="var(--letter-gilt)"
+                  strokeOpacity=".55"
+                  strokeWidth=".85"
+                  strokeLinejoin="round"
+                />
+                <path d="M11.5 13 15 9.5 18.5 13 15 16.5Z" fill="var(--brand-boat-sail)" />
+                <path d="M15 16.5V9.5l3.5 3.5Z" fill="var(--brand-boat-back)" />
+              </svg>
+            ) : (
+              <img ref={post} src={postUrl} alt="" draggable={false} />
+            )}
           </TooltipTrigger>
           <TooltipContent>{t('letter.post.label')}</TooltipContent>
         </Tooltip>
@@ -138,7 +159,7 @@ export function PetLetter({
 }
 
 /** Bobs in steps, as the pet's own frames do, on one slow timer while someone can see it. */
-function useBeat(post: RefObject<HTMLElement | null>, on: boolean) {
+function useBeat(post: RefObject<Element | null>, on: boolean) {
   const still = usePrefersReducedMotion()
   useEffect(() => {
     if (!on || still) {

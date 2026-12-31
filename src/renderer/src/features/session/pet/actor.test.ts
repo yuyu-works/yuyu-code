@@ -405,14 +405,35 @@ describe('The paper boat', () => {
     expect(Math.abs(last().x)).toBeLessThan(4)
   })
 
-  it('rocks with ripples and turns twice after three clicks within 900 ms', () => {
+  it('fills the sail and rocks twice without lifting either end of the hull out of the water', () => {
+    const { actor, frames, last } = launch()
+    tick(6100)
+    frames.length = 0
+    actor.pressed()
+    tick(1800)
+    const angles = frames.map((f) => (f.roll * 180) / Math.PI)
+    expect(Math.max(...angles)).toBeLessThanOrEqual(14.1)
+    expect(Math.max(...angles)).toBeGreaterThan(12)
+    expect(Math.min(...angles)).toBeGreaterThanOrEqual(-14.1)
+    expect(angles.filter((a, i) => a > 2 && (angles[i - 1] ?? 0) <= 2)).toHaveLength(2)
+    expect(Math.max(...frames.map((f) => f.wind))).toBeGreaterThan(1)
+    // The bottom corners are 14.6 px from the center and 3 px below the waterline.
+    for (const { y, roll } of frames) {
+      expect(y + 3 * Math.cos(roll) - 14.6 * Math.abs(Math.sin(roll))).toBeGreaterThanOrEqual(0)
+    }
+    tick(50)
+    expect(last()).toMatchObject({ roll: 0, wind: 0.24, ripples: [] })
+  })
+
+  it('keeps repeat taps gentle and turns twice after three clicks within 900 ms', () => {
     const { actor, frames, last } = launch()
     actor.pressed()
     tick(180)
-    expect(last()?.roll).toBeGreaterThan(0.3)
+    expect(last().roll).toBeGreaterThan(0.15)
     expect(last().ripples).toHaveLength(2)
     actor.pressed()
     tick(300)
+    expect(Math.max(...frames.map((f) => Math.abs(f.roll)))).toBeLessThan(0.25)
     actor.pressed()
     tick(2400)
     expect(frames.filter((f, i) => f.turn < 0 && frames[i - 1]?.turn >= 0)).toHaveLength(2)

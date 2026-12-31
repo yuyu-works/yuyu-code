@@ -41,6 +41,7 @@ export interface Art {
   seal: [left: HTMLCanvasElement, right: HTMLCanvasElement, crack: HTMLCanvasElement]
   /** The whole envelope, from the pet's pixels to ever finer ones. */
   steps: HTMLCanvasElement[]
+  whole: HTMLCanvasElement
   /** The paper's grain, as a `background-image`. */
   grain: string
 }
@@ -120,6 +121,7 @@ async function draw(): Promise<Art> {
     lining: layer(lining!),
   }
   const [whole, context] = sheet(width, height)
+  whole.style.imageRendering = 'auto'
   for (const part of [layers.back, layers.pocket, layers.flap]) {
     context.drawImage(part, 0, 0, width, height)
   }
@@ -127,6 +129,7 @@ async function draw(): Promise<Art> {
   context.drawImage(seal!, x - size / 2, y - size / 2, size, size)
   return {
     ...layers,
+    whole,
     seal: [half(seal!, -1), half(seal!, 1), crackLine()],
     steps: [
       bitmap(post!, post!.naturalWidth, post!.naturalHeight),

@@ -4,6 +4,7 @@ import type { PetActor } from './actor'
 import { CLICKS_MS, LOOK_MS, NAP_MS } from './acts'
 
 type Motion = 'sway' | 'breeze' | 'look' | 'rock' | 'spin' | 'sleep' | 'send' | 'back'
+const ROCK_ANGLE = (14 * Math.PI) / 180
 const duration: Record<Motion, number> = {
   sway: 6000,
   breeze: 3000,
@@ -26,7 +27,7 @@ export interface BoatFrame {
   lower: number
   opacity: number
   departing: boolean
-  ripples: { x: number; at: number; radius: number }[]
+  ripples: { x: number; at: number; radius: number; splash?: -1 | 1 }[]
 }
 
 const rest = (asleep = false): BoatFrame => ({
@@ -62,6 +63,7 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
   let wakeAt = 0
   let napAt = 0
   let clicks: number[] = []
+  let rockFrom = 0
   let vx = 0,
     vy = 0,
     spin = 0
@@ -157,6 +159,7 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
     let x = 3 * Math.sin(t * 0.42) * force
     pose.turn = 1
     if (act === 'breeze') wind += 0.45 * Math.sin(Math.PI * phase)
+    if (act === 'rock') wind += 2 * gust
     if (act === 'look') {
       x = -26 - 8 * gust
       wind = 0.62 + 0.38 * gust
@@ -189,14 +192,22 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
       vx += ((x - pose.x) * (back ? 14 : 9) - vx * (back ? 6 : 5)) * dt
     }
     pose.x += vx * dt
-    spin += ((roll - pose.roll) * 46 - spin * 3.6) * dt
-    pose.roll += spin * dt
+    if (act === 'rock') {
+      // Two diminishing swings. Another tap starts from here without adding momentum.
+      const wave = Math.sin(phase * 4 * Math.PI) * (1 - smooth((phase - 0.125) / 0.875))
+      pose.roll = rockFrom + (ROCK_ANGLE * wave - rockFrom) * smooth(phase * 8)
+    } else {
+      spin += ((roll - pose.roll) * 46 - spin * 3.6) * dt
+      pose.roll += spin * dt
+    }
     const ease = 1 - Math.exp(-3 * dt)
     pose.wind += (wind - pose.wind) * (1 - Math.exp(-3.4 * dt))
     pose.chop += ((sleeping ? 0 : act === 'send' ? 1.5 : 1) - pose.chop) * ease
     pose.lower += ((sleeping ? 1 : 0) - pose.lower) * ease
     vy += ((Math.sin(t * 1.7) * 0.9 * pose.chop * force - pose.y) * 90 - vy * 9) * dt
     pose.y += vy * dt
+    // Sink a little at each peak to keep both corners below the waterline.
+    if (act === 'rock') pose.y = Math.max(pose.y, 2.4 * (pose.roll / ROCK_ANGLE) ** 2 - 1)
     if (Math.abs(vx) > 34 && t >= wakeAt) {
       wakeAt = t + 0.06
       pose.ripples.push({
@@ -252,11 +263,11 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
         clicks = []
         return play('spin')
       }
-      spin += 5.4
-      vy = 46
+      rockFrom = Math.max(-ROCK_ANGLE, Math.min(ROCK_ANGLE, pose.roll))
+      spin = 0
       pose.ripples.push(
-        { x: pose.x - 12, at: pose.time, radius: 7 },
-        { x: pose.x + 12, at: pose.time + 0.08, radius: 7 },
+        { x: pose.x - 12, at: pose.time, radius: 7, splash: -1 },
+        { x: pose.x + 12, at: pose.time + 0.08, radius: 7, splash: 1 },
       )
       play('rock')
     },

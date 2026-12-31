@@ -38,6 +38,8 @@ export interface OpenLetter {
   take: boolean
   /** Where in the window it comes from. */
   from: DOMRect | null
+  /** A folded envelope flies in smoothly, without the pixel art transition. */
+  fromBoat?: boolean
 }
 
 interface LetterStore {
@@ -96,13 +98,13 @@ export function receiveLetter(hostId: string | null, state: LetterState): void {
 }
 
 /** Opens the letter that is there: sealed as the pet brought it, or to read it once more. */
-export function openLetter(sealed: boolean, from: DOMRect | null): void {
+export function openLetter(sealed: boolean, from: DOMRect | null, fromBoat = false): void {
   const state = ownLetter(get())
   if (!state?.letter || get().open) return
   const { letter, connected } = state
   nonce += 1
   set({
-    open: { nonce, letter, connected, sealed, take: false, from },
+    open: { nonce, letter, connected, sealed, take: false, from, fromBoat },
     closing: false,
     waiting: null,
   })

@@ -115,7 +115,7 @@ export function NewSessionPet({
   }
   const readLetter = () => {
     const read = ownLetter(useLetterStore.getState())?.read === true
-    openLetter(!read, box.current?.getBoundingClientRect() ?? null)
+    openLetter(!read, box.current?.getBoundingClientRect() ?? null, boat)
   }
   const hide = () => {
     hiddenHere.current = true

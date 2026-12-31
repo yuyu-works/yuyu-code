@@ -135,7 +135,8 @@ function Stage({ open }: { open: OpenLetter }) {
     stage.fit()
     if (still) return
     if (!art || !open.from) return void stage.arrive(open.from)
-    void stage.come(art, open.from).then(() => {
+    const flight = open.fromBoat ? { ...art, steps: [art.whole] } : art
+    void stage.come(flight, open.from).then(() => {
       if (alive.current) setPhase((now) => (now === 'coming' ? 'sealed' : now))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- its way in, once
