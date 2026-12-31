@@ -1,9 +1,10 @@
 // A Remote Desktop window against a host that answers as `host-service` does, over ways that open,
 // fail and break on the test's clock.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { PortRequestError, type PortError } from '@shared/port-rpc'
 import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -17,9 +18,11 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
+import { RemoteDesktopHostService } from '../main/remote-desktop/host-service'
 import type { DataLaneRouteKind } from './data-lane'
 import { HostViewer, type ViewerLane } from './rd-viewer-lane'
 import type { MediaConnection, BackReason } from './rd-media/line'
@@ -198,6 +201,7 @@ interface Viewer {
 /** Grants the control to one viewer at a time, and numbers each viewer's frames from 1. */
 class Host {
   readonly viewers = new Map<string, Viewer>()
+  controlHost?: RemoteDesktopHostService
   readonly typed: string[] = []
   controller: string | null = null
   displays = [
@@ -238,6 +242,35 @@ class Host {
       closed: false,
     }
     this.viewers.set(id, viewer)
+    if (this.controlHost) {
+      // Keep the synthetic pictures, but let the host handle the actual control stream.
+      const via = stream.line.routeKind === 'lan-direct' ? 'direct' : 'relay'
+      this.controlHost.connectDataLanePort(
+        { deviceId: '8'.repeat(32), deviceName: 'Laptop', via, role: 'owner' },
+        channel,
+        meta,
+        {
+          send: (message) => {
+            if (message.type === 'lane.data') stream.send(message.data)
+            if (message.type === 'lane.ack' && !message.ok) stream.end(message.error)
+          },
+          onMessage: (receive) => {
+            stream.write = async (data) => {
+              await passing(stream.line.delay)
+              if (!stream.closed) receive({ type: 'lane.data', data })
+            }
+          },
+          onClose: (close) => {
+            stream.gone = () => {
+              viewer.closed = true
+              close()
+            }
+          },
+          close: () => stream.end(),
+        },
+      )
+      return
+    }
     const own = this.handsOver && !!meta.replaces && this.controller === meta.replaces
     if (meta.mode === 'control' && (own || this.controller === null)) this.promote(viewer, false)
     stream.read = (message) => this.read(viewer, message as RemoteDesktopViewerToHostControl)
@@ -729,6 +762,159 @@ describe("a sponsor's relay the user has not agreed to", () => {
     expect(t.lives()).toEqual([`p2p at ${10_950 + 700 + OPENING}`])
     expect(given?.aborted).toBe(true)
     expect(t.contacted).toEqual([])
+  })
+})
+
+describe('clipboard sharing across a route change', () => {
+  async function sharing(shareClipboard = true, clipboard = true) {
+    const plan: Plan = { relay: { at: 0 } }
+    const t = open(plan, { clipboard })
+    const writes: string[] = []
+    const pastes: string[] = []
+    let held = 'already on the host'
+    const state = {
+      version: '1.0.0',
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: t.host.displays,
+      capabilities: [],
+    }
+    const none = () => () => {}
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'win32',
+      program: '/mock/bin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true, shareClipboard }),
+      isScreenLocked: async () => false,
+      clipboard: {
+        read: async () => ({ kind: 'text', text: held }),
+        write: async (text) => {
+          writes.push(text)
+          held = text
+        },
+      },
+      bridge: {
+        runState: { state: 'running' },
+        state,
+        onStateChange: none,
+        onRunStateChange: none,
+        ensureStarted: async () => state,
+        probe: async () => state,
+        requestPermission: async () => state,
+        openViewerStreams: async () => ({
+          sendControl: async (message) => {
+            if (message.type !== 'input') return
+            const event = message.event
+            if (event.kind === 'key' && event.code === 'KeyV') pastes.push(held)
+          },
+          onControl: none,
+          onVideoBytes: none,
+          onClose: none,
+          close: async () => {},
+        }),
+        disconnectAll: async () => {},
+        stop: async () => {},
+      },
+    })
+    onTestFinished(async () => {
+      t.session.close()
+      await service.dispose()
+    })
+    t.host.controlHost = service
+    await until(() => t.lives().length === 1)
+    expect(t.lives()[0]).toMatch(/^own-relay /)
+    let id = 0
+    const messages = () => t.of('control').map(({ message }) => message.message)
+    return {
+      ...t,
+      writes,
+      pastes,
+      ready: () => messages().flatMap((m) => (m.type === 'session.ready' ? [m.clipboard] : [])),
+      received: () => messages().flatMap((m) => (m.type === 'clipboard' ? [m.text] : [])),
+      offer: (text: string, paste = false) => {
+        for (const part of clipboardParts(id++, text, paste)) t.session.control(part)
+      },
+      copyOnHost: async (text: string, wait = 500) => {
+        held = text
+        t.type('KeyC')
+        await passed(wait)
+      },
+      move: async (dark = false) => {
+        plan.direct = dark ? { at: 0, but: 'dark' } : { at: 0 }
+        await passed(30_000)
+        if (dark) return until(() => t.viewers()[1]?.closed === true)
+        await until(() => t.of('video').length === 4)
+        expect(t.lives()).toHaveLength(1)
+      },
+      finish: async () => {
+        await until(() => t.lives().length === 2)
+        expect(t.lives()[1]).toMatch(/^lan-direct /)
+        await passed(500)
+      },
+    }
+  }
+
+  it('keeps both directions and delivers a queued copy once without replaying a paste', async () => {
+    const t = await sharing()
+    t.offer('first', true)
+    await passed(500)
+    expect(t.pastes).toEqual(['first'])
+    await t.move()
+    t.offer('during')
+    await t.finish()
+    expect(t.ready()).toEqual([true, true])
+    // The host uses a real timer to give the app time to paste before the next write.
+    await vi.waitFor(() => expect(t.writes).toEqual(['first', 'during']))
+    expect(t.pastes).toEqual(['first'])
+    expect(t.received()).toEqual([])
+    t.offer('from viewer')
+    await passed(500)
+    expect(t.writes).toEqual(['first', 'during', 'from viewer'])
+    await t.copyOnHost('from host')
+    expect(t.received()).toEqual(['from host'])
+  })
+
+  it.each([false, true])(
+    'handles a copy sent over the relay after the picture moves (newer local copy: %s)',
+    async (newer) => {
+      const t = await sharing()
+      t.type('ControlLeft', 'down')
+      await t.move()
+      // Let the host see the shortcut and read its clipboard, with its reply still in flight.
+      await t.copyOnHost('from relay', RTT / 2 + 100)
+      t.type('ControlLeft', 'up')
+      await passed(1)
+      if (newer) t.offer('newer')
+      await t.finish()
+      expect(t.received()).toEqual(newer ? [] : ['from relay'])
+      expect(t.writes).toEqual(newer ? ['newer'] : [])
+    },
+  )
+
+  it.each([
+    ['host', false, true],
+    ['viewer', true, false],
+  ] as const)('keeps sharing off when the %s opted out', async (_, host, viewer) => {
+    const t = await sharing(host, viewer)
+    await t.move()
+    await t.finish()
+    expect(t.ready()).toEqual([false, false])
+    t.offer('private here')
+    await passed(500)
+    await t.copyOnHost('private there')
+    expect(t.writes).toEqual([])
+    expect(t.received()).toEqual([])
+  })
+
+  it('keeps both directions on the relay when the direct route fails', async () => {
+    const t = await sharing()
+    await t.move(true)
+    expect(t.lives()).toHaveLength(1)
+    t.offer('still here')
+    await passed(500)
+    await t.copyOnHost('still there')
+    expect(t.writes).toEqual(['still here'])
+    expect(t.received()).toEqual(['still there'])
   })
 })
 

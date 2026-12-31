@@ -394,7 +394,6 @@ export class ViewerSession {
       try {
         const params = { ...this.openParams(this.mode), ...(replaces ? { replaces } : {}) }
         if (this.options.params.takeOver === true) params.takeOver = true
-        if (this.options.params.clipboard === true) params.clipboard = true
         await carrier.viewer.openControl(params, this.ending.signal)
         await carrier.viewer.openVideo(this.ending.signal)
         if (carrier.viewer.closed) throw new PortRequestError(LINE_BROKE)
@@ -424,6 +423,7 @@ export class ViewerSession {
       ...(codec ? { codec } : {}),
       ...(typeof displayIndex === 'number' ? { displayIndex } : {}),
       ...(typeof mapPrimaryModifier === 'boolean' ? { mapPrimaryModifier } : {}),
+      ...(this.settings.clipboard === true ? { clipboard: true } : {}),
       ...(this.settings.cursorImages === true ? { cursorImages: true } : {}),
       ...(typeof localCursor === 'boolean' ? { localCursor } : {}),
     }
@@ -507,6 +507,13 @@ export class ViewerSession {
 
   private fromHost(carrier: Carrier, message: RemoteDesktopHostToViewerControl): void {
     if (this.over) return
+    // Clipboard changes follow control, which can lag behind the picture. A late reply
+    // from the old route mustn't overwrite a local copy waiting for the new one.
+    if (message.type === 'clipboard' || message.type === 'clipboard.long') {
+      if (carrier !== this.hands) return
+      if (this.waiting?.some((item) => item.message.type === 'clipboard')) return
+      return this.toWindow(message)
+    }
     if (message.type === 'mode.changed') {
       if (message.mode === 'control') carrier.controls()
       if (carrier !== this.hands && carrier !== this.shown) return
