@@ -21,11 +21,12 @@ final class AppLock {
   typealias Outcome = AppLockState.ConfirmationOutcome
 
   @ObservationIgnored private(set) var shareRequests = ShareRequestGate()
+  @ObservationIgnored let desktopAudio = RemoteDesktopAudioAccess()
   private var coordinator: MultiSceneAppLockState<ObjectIdentifier> {
-    didSet { shareRequests.setReady(canProcessShares) }
+    didSet { updateAccess() }
   }
   private(set) var unlocking = false {
-    didSet { shareRequests.setReady(canProcessShares) }
+    didSet { updateAccess() }
   }
   var failure: String?
   @ObservationIgnored private let window = LockCoverWindow()
@@ -41,6 +42,11 @@ final class AppLock {
     coordinator = MultiSceneAppLockState(isEnabled: enabled, locked: initialLocked)
     observeScenes()
     reconcileConnectedScenes()
+    updateAccess()
+  }
+
+  private func updateAccess() {
+    desktopAudio.update(coordinator.lock, unlocking: unlocking)
     shareRequests.setReady(canProcessShares)
   }
 
