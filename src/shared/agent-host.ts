@@ -3757,6 +3757,10 @@ export interface HostContract
     result: WireWorkflowEntry
   }
   'workflows.remove': { params: { workflowId: string }; result: void }
+  'workflows.removeBroken': {
+    params: { workflowId: string; file: string; hash: string }
+    result: { remaining: boolean }
+  }
   // Who does a step for every task of the workflow; null goes back to Auto.
   'workflows.pin': {
     params: { workflowId: string; stepId: string; pick: StepPick | null }
@@ -6103,6 +6107,7 @@ export const HOST_METHODS = [
   'workflows.keepMine',
   'workflows.undoApprove',
   'workflows.remove',
+  'workflows.removeBroken',
   'workflows.pin',
   'workflows.setEnabled',
   'workflows.settings',

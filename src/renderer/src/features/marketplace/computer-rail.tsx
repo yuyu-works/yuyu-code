@@ -32,7 +32,7 @@ import { oauthFlow } from './model'
 import { useComputerFacts } from './multi-host'
 import { uninstallPlugin } from './plugin-actions'
 import { isPluginItem } from './plugin-model'
-import { retryWorkflows } from './workflow-actions'
+import { removeWorkflow } from './workflow-actions'
 
 interface ComputerRailProps {
   /** The page's thing, by the key it has on every computer. */
@@ -177,6 +177,7 @@ function RailRemoveDialog({
   }
 
   if (source.kind === 'workflow') {
+    const { removal } = source
     return (
       <ConfirmDialog
         open
@@ -187,13 +188,21 @@ function RailRemoveDialog({
           name: itemName,
           computer: computerName,
         })}
-        body={t('computers.rail.confirm.workflowBody', { computer: computerName })}
+        body={
+          removal.broken
+            ? t('workflow.remove.brokenFile', { file: removal.broken.file ?? itemName })
+            : t('computers.rail.confirm.workflowBody', { computer: computerName })
+        }
         confirm={t('workflow.remove.confirm')}
         action={async () => {
-          await targetScope.request('workflows.remove', { workflowId: source.entryId })
-          await retryWorkflows(targetScope)
-          void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-          toast(t('toast.uninstalled', { name: itemName }), undefined, { tone: 'success' })
+          const result = await removeWorkflow(targetScope, removal)
+          toast(
+            result === 'remaining'
+              ? t('workflow.remove.remaining')
+              : t('toast.uninstalled', { name: itemName }),
+            undefined,
+            { tone: 'success' },
+          )
         }}
       />
     )

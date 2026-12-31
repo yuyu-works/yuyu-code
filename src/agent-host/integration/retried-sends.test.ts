@@ -1,6 +1,7 @@
 // A request to another computer whose answer was lost and that is sent again, also to a host that
 // restarted in between (#10368): it runs once and is answered as the first was.
 
+import { rename, writeFile } from 'node:fs/promises'
 import type { TaskSummary } from '@shared/workflow'
 import { afterEach, expect, it, vi } from 'vitest'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
@@ -35,6 +36,26 @@ steps:
       - name: Fixed
         end: done
 `
+
+it('rejects a repeated paired request to remove the broken workflow copy', async () => {
+  const { host, window } = await start(await tempFolder('yuyu-flow-retry-'))
+  const { entry } = await window.request('workflows.save', { text: WORKFLOW, approve: true })
+  const file = entry.file!
+  const sibling = file.replace(/\.yaml$/, '.yml')
+  expect(sibling).not.toBe(file)
+  await rename(file, sibling)
+  await writeFile(file, 'name: [broken')
+  const remote = host.connect({ id: 'a'.repeat(32), name: 'Other' })
+  const { entry: broken } = await remote.request('workflows.read', { workflowId: entry.id })
+  expect(broken.workflow).toBeNull()
+  const target = { workflowId: entry.id, file, hash: broken.hash }
+  const remove = () => remote.request('workflows.removeBroken', target)
+  await expect(remove()).resolves.toEqual({ remaining: true })
+  await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+  expect(await remote.request('workflows.list', undefined)).toContainEqual(
+    expect.objectContaining({ id: entry.id, file: sibling, approval: 'approved' }),
+  )
+})
 
 const ORIGIN = { sessionId: 'origin', title: 'Origin', hostId: 'other', hostName: 'Other' }
 const BOT = {

@@ -26,6 +26,7 @@ import {
 import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
+import { workflowRemoval, type WorkflowRemoval } from '@renderer/lib/workflow-removal'
 import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
@@ -49,7 +50,13 @@ const tm = i18n.getFixedT(null, 'marketplace')
 export type ThingSource =
   | { kind: 'mcp'; server: MarketServer }
   | { kind: 'skill'; skill: MarketSkill; source: SkillSource | null }
-  | { kind: 'workflow'; listingId: string | null; entryId: string; removable: boolean }
+  | {
+      kind: 'workflow'
+      listingId: string | null
+      entryId: string
+      removable: boolean
+      removal: WorkflowRemoval
+    }
   | { kind: 'plugin'; plugin: InstalledYuyuPlugin; source: PluginSource }
   | { kind: 'native'; id: NativePluginId }
 
@@ -292,6 +299,7 @@ function readHost(
         kind: 'workflow',
         listingId: origin?.listingId ?? null,
         entryId: entry.id,
+        removal: workflowRemoval(entry),
         removable: entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin',
       },
       page: origin
