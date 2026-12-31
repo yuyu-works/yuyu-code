@@ -151,6 +151,7 @@ struct RemoteDesktopView: View {
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
     let sideways = layout.form == .sideways
+    let mouseVisible = showsMouseKeys && stream.canControl && !showsState && !panelOpen && !typing && !dictating
     return ZStack(alignment: .topLeading) {
       RemoteDesktopCanvasView(
         stream: stream,
@@ -177,7 +178,7 @@ struct RemoteDesktopView: View {
 
       if showsState { stateOverlay(layout) }
 
-      if showsMouseKeys, stream.canControl, !showsState, !panelOpen, !typing, !dictating {
+      if mouseVisible {
         RemoteDesktopMouseKeys(layout: layout, stream: stream)
           .transition(.opacity)
       }
@@ -189,12 +190,18 @@ struct RemoteDesktopView: View {
 
       if panelOpen { panelCloser }
 
-      if showsLatency, !showsRouteCard {
-        RemoteDesktopLatencyLabel(
-          stream: stream, layout: layout, picture: pictureUnderLatency(layout), onTap: toggleDiagnostics
-        )
+      if showsLatency, !showsRouteCard,
+        let room = layout.latencyRoom(
+          in: viewport, mouseVisible: mouseVisible, keyboardTop: keyboardTop, cursorY: stream.cursor.y)
+      {
+        ViewThatFits {
+          RemoteDesktopLatencyLabel(stream: stream, layout: layout, onTap: toggleDiagnostics)
+            .fixedSize()
+          Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .frame(width: room.width, height: room.height, alignment: .topLeading)
         .disabled(dictating)
-        .offset(x: layout.latency.minX, y: layout.latency.minY)
+        .offset(x: room.minX, y: room.minY)
         // Sideways it is on the toolbar's ground.
         .zIndex(sideways ? 1 : 0)
       }
@@ -228,18 +235,6 @@ struct RemoteDesktopView: View {
       notices(layout)
     }
     .animation(motion, value: stream.canControl)
-  }
-
-  /// Where a finger around the delay is the computer's, from where the delay stands: nowhere while it is
-  /// in the toolbar.
-  private func pictureUnderLatency(_ layout: RemoteDesktopLayout) -> CGRect? {
-    var picture = layout.picture(in: viewport)
-    if layout.form == .sideways {
-      guard typing || dictating else { return nil }
-      // The keyboard lifts it to the top of the screen.
-      picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
-    }
-    return picture.offsetBy(dx: -layout.latency.minX, dy: -layout.latency.minY)
   }
 
   /// The computer's picture closes the panel over it, by a tap or a slide, and hears nothing of it.

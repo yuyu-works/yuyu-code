@@ -6,8 +6,6 @@ import YuyuKit
 struct RemoteDesktopLatencyLabel: View {
   let stream: RemoteDesktopStream
   let layout: RemoteDesktopLayout
-  /// The computer's picture, from where this stands. Nil in the toolbar, which is over it.
-  let picture: CGRect?
   let onTap: () -> Void
 
   var body: some View {
@@ -26,7 +24,8 @@ struct RemoteDesktopLatencyLabel: View {
               .padding(.vertical, RemoteDesktopLayout.latencyMargin.height)
           }
         }
-        .background(Color.clear.contentShape(Around(picture: picture)))
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
       }
       .buttonStyle(RemoteDesktopPressStyle())
       .accessibilityLabel(Text("Latency", tableName: "Yuyu"))
@@ -49,14 +48,6 @@ struct RemoteDesktopLatencyLabel: View {
     return stream.health == .poor
       ? RemoteDesktopText.string("Poor network, \(number) ms")
       : String(localized: "\(number) ms", bundle: bundle, locale: ShownLanguage.locale)
-  }
-
-  /// What a finger may hit around the words: as much as the picture leaves. Where the picture is seen,
-  /// it is the computer that is tapped.
-  private nonisolated struct Around: Shape {
-    let picture: CGRect?
-
-    func path(in rect: CGRect) -> Path { picture.map { Path(rect).subtracting(Path($0)) } ?? Path(rect) }
   }
 
   /// The pill in the toolbar: always as wide, with what is said before the number on a line of its own.

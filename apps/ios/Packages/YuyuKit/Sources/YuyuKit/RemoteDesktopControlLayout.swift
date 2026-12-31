@@ -235,6 +235,46 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
     Self.picture(of: video, in: size, clearOf: covers, viewport: viewport)
   }
 
+  /// How far the picture moves up while the keyboard and its keys start at `top`: all of it while it
+  /// fits above them, else just enough to keep the pointer in sight.
+  public static func lift(above top: CGFloat, below safeTop: CGFloat, pointer: CGFloat, picture: CGRect) -> CGFloat {
+    let whole = max(0, picture.maxY + 8 - top)
+    let room = max(0, picture.minY - safeTop - 4)
+    let near = min(56, max(16, (top - safeTop) / 3))
+    return min(whole, max(room, pointer + near - top))
+  }
+
+  /// Space for the complete latency button, including padding. Keep the toolbar's cells
+  /// reserved even when a panel hides the other controls. The canvas uses the same lift.
+  public func latencyRoom(
+    in viewport: RemoteDesktopViewport, mouseVisible: Bool, keyboardTop: CGFloat? = nil, cursorY: Double = 0.5
+  ) -> CGRect? {
+    var picture = self.picture(in: viewport)
+    if let keyboardTop {
+      let y = cursorY.isFinite ? min(1, max(0, cursorY)) : 0.5
+      let lift = Self.lift(
+        above: keyboardTop, below: free.minY, pointer: picture.minY + CGFloat(y) * picture.height, picture: picture)
+      picture = picture.offsetBy(dx: 0, dy: -lift)
+    }
+    var room = latency
+    if form != .sideways { room.size.width = size.width - safe.right - room.minX }
+    var obstacles = [picture, toolbarContent]
+    if let shortcuts { obstacles.append(shortcuts) }
+    if mouseVisible {
+      obstacles.append(wheelHit)
+      obstacles += [leftKey, rightKey, middleKey].map { Self.area(around: $0) }
+    }
+    for obstacle in obstacles {
+      let overlap = room.intersection(obstacle)
+      guard overlap.width > 0, overlap.height > 0 else { continue }
+      if form == .sideways { return nil }
+      room.size.width = obstacle.minX - room.minX - 1
+      if room.size.width < 44 { return nil }
+    }
+    guard room.width >= 44, room.height >= 44, room.maxY <= (keyboardTop ?? size.height) else { return nil }
+    return room
+  }
+
   /// The wheel's strip as wide as a finger needs.
   public var wheelHit: CGRect { wheelStrip.insetBy(dx: -(Self.wheelArea - Self.wheel.width) / 2, dy: 0) }
 

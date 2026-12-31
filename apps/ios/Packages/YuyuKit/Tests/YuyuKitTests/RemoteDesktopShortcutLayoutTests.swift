@@ -119,6 +119,49 @@ import Testing
     }
   }
 
+  @Test func latencyHitAreaNeverTakesAPictureOrControlTap() throws {
+    for (size, mouse) in [
+      (CGSize(width: 320, height: 568), true), (CGSize(width: 360, height: 400), false),
+      (CGSize(width: 800, height: 820), true), (CGSize(width: 874, height: 402), true),
+      (CGSize(width: 667, height: 375), false),
+    ] {
+      for video in [CGSize(width: 1024, height: 768), CGSize(width: 1920, height: 1080)] {
+        for viewport in [RemoteDesktopViewport(), .init(scale: 2), .init(scale: 2, panX: 120, panY: -180)] {
+          let layout = Layout(
+            size: size, safe: .init(bottom: 14), video: video, cutoutOnRight: false,
+            showsLatency: true, showsShortcuts: true, viewport: viewport, showsMouseKeys: mouse)
+          let picture = layout.picture(in: viewport)
+          let room = layout.latencyRoom(in: viewport, mouseVisible: mouse)
+          if picture.contains(CGPoint(x: 24, y: 22)) {
+            #expect(room?.contains(CGPoint(x: 24, y: 22)) != true)
+          }
+          guard let room else { continue }
+          #expect(room.width >= 44 && room.height >= 44)
+          #expect(!picture.intersects(room))
+          let overlap = layout.toolbarContent.intersection(room)
+          #expect(overlap.width == 0 || overlap.height == 0)
+          #expect(layout.shortcuts?.intersects(room) != true)
+          if mouse {
+            #expect(!layout.wheelHit.intersects(room))
+            for point in [layout.leftKey, layout.rightKey, layout.middleKey] {
+              #expect(!Layout.area(around: point).intersects(room))
+            }
+          }
+        }
+      }
+    }
+    let small = Layout(
+      size: CGSize(width: 360, height: 400), safe: .init(bottom: 14), video: CGSize(width: 1024, height: 768),
+      cutoutOnRight: false, showsLatency: true, showsShortcuts: true, showsMouseKeys: false)
+    #expect(small.latencyRoom(in: .init(), mouseVisible: false) == nil)
+    let phone = Layout(
+      size: CGSize(width: 402, height: 874), safe: .init(top: 62, bottom: 34),
+      video: CGSize(width: 1920, height: 1080), cutoutOnRight: false, showsLatency: true)
+    let room = try #require(phone.latencyRoom(in: .init(), mouseVisible: false))
+    #expect(room.width >= 212 && room.height >= 48)
+    #expect(phone.latencyRoom(in: .init(), mouseVisible: false, keyboardTop: 310, cursorY: 1) == nil)
+  }
+
   @Test func hiddenMouseDoesNotReserveSpaceAndZoomDoesNotCoverTheStrip() throws {
     let size = CGSize(width: 375, height: 667)
     func layout(_ zoom: Double, mouse: Bool) -> Layout {

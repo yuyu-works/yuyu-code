@@ -20,13 +20,4 @@ extension RemoteDesktopControlLayout {
       x: latency.minX + 2, y: latency.maxY - 4 - Self.latencyHeight, width: latency.width - 4,
       height: Self.latencyHeight)
   }
-
-  /// How far the picture moves up while the keyboard and its keys start at `top`: all of it while it
-  /// fits above them, else just enough to keep the pointer in sight.
-  static func lift(above top: CGFloat, below safeTop: CGFloat, pointer: CGFloat, picture: CGRect) -> CGFloat {
-    let whole = max(0, picture.maxY + 8 - top)
-    let room = max(0, picture.minY - safeTop - 4)
-    let near = min(56, max(16, (top - safeTop) / 3))
-    return min(whole, max(room, pointer + near - top))
-  }
 }
