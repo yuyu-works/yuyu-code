@@ -2004,6 +2004,25 @@ test('desktop notices distinguish display sleep, no active display, screen lock 
   }
 });
 
+test('a listed display that the computer has not confirmed is not described as asleep or missing', () => {
+  const f = desktop();
+  for (const [language, text] of [
+    ['en', 'Waiting for that computer to confirm which display to show…'], ['zh-CN', '正在等那台电脑确认用哪块显示器…'],
+  ]) {
+    f.stage.language = language;
+    for (const control of [true, false]) for (const notice of ['display_asleep', 'no_active_display']) {
+      const awaitingWake = control && notice === 'display_asleep';
+      f.live({ phase: 'opening', control, notice, awaitingWake, confirmingDisplay: true });
+      const shown = textOn(f.stage);
+      assert.ok(shown.includes(text), shown);
+      assert.doesNotMatch(shown, /asleep|No display is on|睡着|没有亮着/);
+      assert.equal(controls(f.stage).some(c => c.label === f.stage.copy().wake), awaitingWake);
+      f.live({ phase: 'opening', control, notice, awaitingWake, confirmingDisplay: false });
+      assert.ok(!textOn(f.stage).includes(text));
+    }
+  }
+});
+
 test('connection details show an em dash instead of 0 ms when latency has not been measured', () => {
   const f = desktop();
   f.live({ route: 'direct', rtt: 0, fps: 60 });

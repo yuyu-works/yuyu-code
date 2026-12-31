@@ -1169,6 +1169,9 @@ struct DesktopStage {
   private notice(): string {
     const copy = this.copy();
     if (this.permissionWait()) return copy.permission;
+    if (this.info.confirmingDisplay && (this.info.notice === 'display_asleep' || this.info.notice === 'no_active_display')) {
+      return copy.displayConfirming;
+    }
     if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
     if (this.info.notice === 'capture_failed') return copy.captureFailed;
     if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;

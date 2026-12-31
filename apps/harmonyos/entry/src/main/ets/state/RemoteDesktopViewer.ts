@@ -37,6 +37,8 @@ export class DesktopViewState {
   checkingPermission = false;
   hasPicture = false;
   awaitingWake = false;
+  /** Displays are listed again after a loss, but the computer has not said which one it shares. */
+  confirmingDisplay = false;
   phase: DesktopPhase = 'checking';
   issue: DesktopIssue = 'offline';
   /** The connection failed, and neither side chose to end the desktop. */
@@ -262,6 +264,7 @@ export class RemoteDesktopViewer {
       this.ready && !this.closed && this.missingDisplay && this.binary?.separateVideo === true &&
       this.selecting === undefined && this.state.screens.length > 0;
     this.state.awaitingWake = this.state.control && this.waitingForWake();
+    this.state.confirmingDisplay = this.missingDisplay && this.state.screens.length > 0;
     this.state.canListen = this.audio !== undefined;
     this.state.listening = this.audio?.listening ?? false;
     this.state.canPasteImage = this.supportsImages && this.canShareClipboard();

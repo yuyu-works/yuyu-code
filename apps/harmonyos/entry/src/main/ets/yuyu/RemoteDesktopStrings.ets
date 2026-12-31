@@ -83,6 +83,7 @@ export interface DesktopStrings {
   zoom: string;
   limited: string;
   displayWaiting: string;
+  displayConfirming: string;
   asleep: string;
   asleepViewOnly: string;
   wake: string;
@@ -182,6 +183,7 @@ const EN_DESKTOP: DesktopStrings = {
   zoom: 'Zoom',
   limited: 'An elevated window is blocking input.',
   displayWaiting: 'Waiting for a picture from this display…',
+  displayConfirming: 'Waiting for that computer to confirm which display to show…',
   asleep: 'The display is asleep. Tap Wake to continue.',
   asleepViewOnly: 'The display is asleep. The picture returns when it wakes.',
   wake: 'Wake',
@@ -281,6 +283,7 @@ const ZH_DESKTOP: DesktopStrings = {
   zoom: '缩放',
   limited: '管理员窗口阻止了远程输入。',
   displayWaiting: '正在等待这块显示器的画面…',
+  displayConfirming: '正在等那台电脑确认用哪块显示器…',
   asleep: '显示器睡着了，点「唤醒」就能接着看。',
   asleepViewOnly: '显示器睡着了，要等那台电脑亮屏。',
   wake: '唤醒',
