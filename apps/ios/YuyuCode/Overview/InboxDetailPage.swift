@@ -367,8 +367,8 @@ struct InboxDetailPage: View {
     let sending = app.agentInbox.isSending(hostId: thread.hostId, itemId: item.id)
     let disabled = host?.state.isConnected != true || sending
     var items: [PopItem] = [
-      .row(String(localized: "Mark as unread"), icon: .mailOpen, disabled: sending || archiveState == .message) {
-        guard let host, !app.agentInbox.isSending(hostId: host.id, itemId: item.id),
+      .row(String(localized: "Mark as unread"), icon: .mailOpen, disabled: disabled || archiveState == .message) {
+        guard let host, host.state.isConnected, !app.agentInbox.isSending(hostId: host.id, itemId: item.id),
           resolvedDetail?.draftKey == detail.draftKey
         else { return }
         readTracker.didMarkUnread(sender: thread.scopedSender, latestItemId: item.id)

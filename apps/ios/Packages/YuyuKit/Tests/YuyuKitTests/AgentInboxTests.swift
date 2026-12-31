@@ -2114,6 +2114,15 @@ private func sampleInboxItemJSON(
     return try String(contentsOf: ios.appending(path: "YuyuCode/Overview/" + file), encoding: .utf8)
   }
 
+  @Test func offlineUnreadCannotDismissDetail() throws {
+    let source = try source("InboxDetailPage.swift")
+    let row = try #require(source.components(separatedBy: #"String(localized: "Mark as unread")"#).last)
+    let action = try #require(row.components(separatedBy: "readTracker.didMarkUnread").first)
+    #expect(action.contains("disabled: disabled || archiveState == .message"))
+    // The connection may drop with the menu already open.
+    #expect(action.contains("host.state.isConnected"))
+  }
+
   @Test func messageActionsRecheckThePresentedItemAndRetainDraftsUntilAcknowledgement() throws {
     let page = try source("InboxDetailPage.swift")
     #expect(page.contains(".holdsAnswers(ofCards: [item.answerKey("))
@@ -2159,7 +2168,7 @@ private func sampleInboxItemJSON(
     #expect(page.contains("perform(.later, detail: detail, host: host)"))
     #expect(page.contains("perform(.archive, detail: detail, host: host)"))
     #expect(page.contains("draft: app.agentInbox[draft: detail.draftKey]"))
-    #expect(page.contains("icon: .mailOpen, disabled: sending"))
+    #expect(page.contains("let disabled = host?.state.isConnected != true || sending"))
     #expect(store.contains("!unread || pendingItemActions[snapshot.id] == nil"))
     #expect(store.contains("archiveState(previous, on: host).allowsItemActions"))
   }
