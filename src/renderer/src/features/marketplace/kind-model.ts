@@ -410,8 +410,14 @@ function ahead<T>(
   return [...fresh, ...picked.filter((item) => !fresh.includes(item))].slice(0, count)
 }
 
-export const homeFace = (pack: CommunityItem | null) =>
-  pack?.avatarPack?.sample.find(({ id }) => id !== 'fox')
+const homeFaces = (pack: CommunityItem | null) =>
+  pack?.avatarPack?.sample.filter(({ id }) => id !== 'fox') ?? []
+
+/** The pack's first face with a still picture to show. */
+const drawnFace = (pack: CommunityItem | null) =>
+  homeFaces(pack).find(({ id, states }) => pack?.avatarPackPreviews?.[id]?.idle || states.idle)
+
+export const homeFace = (pack: CommunityItem | null) => drawnFace(pack) ?? homeFaces(pack)[0]
 
 export function buildHomeModel(
   src: DiscoverSources,
@@ -468,6 +474,9 @@ export function buildHomeModel(
     1,
   )[0]
 
+  const packs = of('avatar-pack').filter(homeFace)
+  const drawn = packs.filter(drawnFace)
+
   const free = [
     ...listed.map((item) => communityEntry(item, locale)),
     ...servers,
@@ -502,7 +511,7 @@ export function buildHomeModel(
       themes: {
         dark: dark ?? null,
         light: light ?? null,
-        pack: ahead(of('avatar-pack').filter(homeFace), SHOWN_FIRST.pack, slug, 1)[0] ?? null,
+        pack: ahead(drawn.length > 0 ? drawn : packs, SHOWN_FIRST.pack, slug, 1)[0] ?? null,
       },
     },
     popular,
