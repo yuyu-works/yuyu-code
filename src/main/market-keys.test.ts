@@ -191,6 +191,28 @@ describe('the sealed key store size limit', () => {
     }
   })
 
+  it('keeps a full legacy file intact while the server list is unreadable', async () => {
+    const { local } = await seed()
+    const contents = seal(local)
+    const original = JSON.stringify({ version: 3, encrypted: true, contents })
+    const file = marketKeysFile(dir)
+    await writeFile(file, original)
+    const error = vi.fn()
+    const keys = await MarketKeys.load({
+      file,
+      cipher: cipher(),
+      plainTextAllowed: false,
+      servers: () => null,
+      changed: () => {},
+      log: { ...silent, error },
+      maxSealedChars: contents.length,
+    })
+    await keys.flush()
+    expect(error).toHaveBeenCalledWith(expect.any(String), expect.any(MarketKeysError))
+    expect(await fileText()).toBe(original)
+    expect(keys.contentsForHost()).toEqual(local)
+  })
+
   it('leaves the original readable file and memory intact if local values alone exceed the limit', async () => {
     const { all } = await seed()
     const original = await fileText()

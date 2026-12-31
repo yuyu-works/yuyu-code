@@ -962,7 +962,7 @@ export class MarketKeys {
         const held = server
           ? heldKeys(server, givenKeys(inputs, this.contents.targets.get(id)))
           : []
-        const hidden = new Set([...held, ...(this.contents.early?.[id] ?? [])])
+        const hidden = new Set(servers ? [...held, ...(this.contents.early?.[id] ?? [])] : [])
         return [id, [...inputs.keys()].filter((name) => !hidden.has(name))]
       }),
     )
@@ -1973,8 +1973,10 @@ export class MarketKeys {
     let saved = contents
     let encoded = encrypted ? await seal(contents) : plain(contents)
     if (typeof encoded === 'string' && encoded.length > maxSealedChars) {
-      saved = withoutEarly(contents)
-      encoded = await seal(saved)
+      if (this.options.servers() !== null) {
+        saved = withoutEarly(contents)
+        encoded = await seal(saved)
+      }
       if (encoded.length > maxSealedChars)
         throw new MarketKeysError('unavailable', 'The encrypted key store is too large')
     }
@@ -1985,10 +1987,9 @@ export class MarketKeys {
     // Every successful write includes all pending removals in the serialized queue.
     this.pendingProviderRemovals.clear()
     this.storedPlainText = !encrypted
-    if (saved !== contents) {
-      Object.assign(contents, saved)
-      if (contents === this.contents) this.options.changed(this.contentsForHost())
-    }
+    if (saved === contents) return
+    Object.assign(contents, saved)
+    if (contents === this.contents) this.options.changed(this.contentsForHost())
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {
