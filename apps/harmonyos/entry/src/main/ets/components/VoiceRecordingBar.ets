@@ -1,6 +1,8 @@
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { backSteps } from '../state/BackSteps';
+import { holdDesktopPlayback } from '../state/DesktopSound';
+import type { DesktopPlaybackHold } from '../state/DesktopSound';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
 import { KeepAccountVoice, KeepVoice, VoiceDraft, VoiceInputController, VoiceIssue, VoicePhase } from '../state/VoiceInputController';
@@ -109,6 +111,7 @@ export struct VoiceRecordingBar {
   private draftCurrent: () => boolean = (): boolean => true;
   private cloud?: VolcengineVoiceInput;
   private cloudSelected: boolean = false;
+  private playback?: DesktopPlaybackHold;
   private backStep: number = 0;
   private controller: VoiceInputController = new VoiceInputController({
     supported: supportsVoiceInput() || AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true,
@@ -116,8 +119,13 @@ export struct VoiceRecordingBar {
       const context = this.getUIContext().getHostContext();
       return context !== undefined && await requestMicrophone(context);
     },
+    beforeCapture: (): Promise<void> => {
+      this.playback = holdDesktopPlayback();
+      return this.playback.ready;
+    },
     create: () => this.cloud ? Promise.resolve(this.cloud) : createVoiceEngine(),
-    canCapture: (): boolean => !this.screenLocked && !backSteps.covered &&
+    canCapture: (): boolean => this.backStep !== 0 && this.foreground && !this.inactive && !this.security.locked &&
+      !this.screenLocked && !backSteps.covered &&
       this.cloudSelected === (AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true) &&
       AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
@@ -241,6 +249,8 @@ export struct VoiceRecordingBar {
   }
 
   private stopWatching(): void {
+    this.playback?.release();
+    this.playback = undefined;
     this.unwatchAccount?.();
     this.unwatchAccount = undefined;
     if (this.backStep !== 0) {
@@ -275,8 +285,8 @@ export struct VoiceRecordingBar {
   }
 
   aboutToDisappear(): void {
-    this.stopWatching();
     this.leave();
+    this.stopWatching();
   }
 
   private canFinishAndSend(): boolean {

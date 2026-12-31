@@ -66,7 +66,7 @@ export function soundSystem() {
       return renderer;
     },
   };
-  const { DesktopSound } = load('state/DesktopSound.ets', {
+  const { DesktopSound, holdDesktopPlayback } = load('state/DesktopSound.ets', {
     ...prefs, audio, RemoteDesktopAudioBuffer, currentHostStorageScope: () => f.scope,
     LiveHost: { pairingKey: id => JSON.stringify([f.scope, id, f.pairing]) },
     canIUse: () => true, supportsOpus: () => !f.unsupported,
@@ -85,6 +85,7 @@ export function soundSystem() {
   });
   f.output = () => new DesktopSound(code => f.errors.push(code));
   f.DesktopSound = DesktopSound;
+  f.holdDesktopPlayback = holdDesktopPlayback;
   f.emit = (key, event) => listeners.get(key)?.(event);
   f.listeners = listeners;
   return f;

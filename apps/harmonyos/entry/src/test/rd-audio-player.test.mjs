@@ -116,6 +116,36 @@ test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes o
   }
 });
 
+test('a microphone hold also waits for a closed player and rejects an unconfirmed release', async t => {
+  for (const failure of ['pause', 'flush', 'close', 'release']) {
+    const f = system(t);
+    const renderer = await f.start();
+    const release = Promise.withResolvers();
+    f.release = release.promise;
+    f.rejectPause = failure === 'pause';
+    f.rejectFlush = failure === 'flush';
+    f.rejectRelease = failure === 'release';
+    if (!f.rejectPause && !f.rejectFlush) f.player.close();
+    const hold = f.holdDesktopPlayback();
+    let started = false;
+    const ready = hold.ready.then(() => { started = true; });
+    await setImmediate();
+    assert.equal(f.calls.at(-1), 'release');
+    assert.equal(started, false);
+    release.resolve();
+    if (f.rejectRelease) {
+      await assert.rejects(ready);
+      assert.equal(started, false);
+    } else {
+      await ready;
+      assert.equal(renderer.state, 5);
+      assert.equal(started, true);
+    }
+    hold.release();
+    assert.deepEqual(f.errors, []);
+  }
+});
+
 test('wired and Bluetooth loss stop playback even while waiting for renderer creation', async t => {
   for (const device of [4, 8]) {
     const f = system(t);
