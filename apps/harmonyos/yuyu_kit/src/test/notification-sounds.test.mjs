@@ -389,6 +389,8 @@ test('workflow alerts wait for this computer’s settings without waiting for it
     await read;
     await tick();
     assert.deepEqual(played, []);
+    store.clients.delete('one');
+    client.close();
     if (response !== 'private' && response !== 'on') {
       assert.deepEqual(published, [], response);
       continue;
@@ -643,7 +645,7 @@ function liveConnection(t, dates = true, owner = 'owner') {
     if (request.method === 'notifications.get') requests.push(request);
     else queueMicrotask(() => client.receive({ type: 'error', id: request.id, error: { code: 'unknown_method' } }));
   }, update => store.receiveUpdate('one', update));
-  t.after(() => client.close());
+  t.after(() => { store.clients.delete('one'); client.close(); });
   store.clients.set('one', client);
   const link = { connectionGeneration: 0, pushSupported: false, accountChanged() {} };
   store.connections.set('one', link);
@@ -1823,4 +1825,103 @@ test('plan notices await the same computer and account before alerting once', as
     assert.equal(published.length, response === 'immediate' ? 2 : ['on', 'retry'].includes(response) ? 1 : 0, response);
     client.close();
   }
+});
+
+function quotaConnection(t) {
+  const { store } = agentPhone();
+  Object.assign(store.hosts[0], { signal: 'connected', connection: 'direct', pushSupported: true });
+  const connection = { pushSupported: true, connectionGeneration: 1 };
+  store.connections.set('one', connection);
+  const requests = [], events = [];
+  const client = new HostSessions('one', 'Mac', async raw => requests.push(JSON.parse(raw)),
+    update => store.receiveUpdate('one', update));
+  store.clients.set('one', client);
+  t.after(() => client.close());
+  store.onHostEvent((id, event) => {
+    if (event.raw.kind === 'plan-limit' && store.allowsHostSound(id, event)) events.push(event.raw.key);
+  });
+  const send = key => client.receive({ type: 'event', event: { type: 'attention', attention: {
+    kind: 'plan-limit', agentId: 'codex', key, level: 'near', usedPercent: 91,
+  } } });
+  const reply = (enabled, id = requests.at(-1).id) => client.receive(enabled === null
+    ? { type: 'error', id, error: { code: 'offline', message: 'Offline' } }
+    : { type: 'response', id, result: { choices: { planLimits: enabled } } });
+  const read = () => store.refreshHostNotifications('one');
+  const set = () => client.call(client.wire.setNotifications({ planLimits: true }));
+  return { store, connection, requests, events, send, reply, read, set };
+}
+
+for (const enabled of [true, false]) {
+  test('a failed quota preference refresh preserves confirmed ' + enabled, async t => {
+    const f = quotaConnection(t);
+    let read = f.read();
+    f.reply(enabled);
+    await read;
+    read = f.read();
+    f.send('week');
+    f.reply(null);
+    await read;
+    f.send('day');
+    assert.deepEqual(f.events, enabled ? ['week', 'day'] : []);
+    const write = f.set();
+    f.reply(true);
+    await write;
+    assert.deepEqual(f.events, enabled ? ['week', 'day'] : []);
+  });
+}
+
+test('unconfirmed quota events retry after failure and keep every distinct key', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = quotaConnection(t);
+  const read = f.read();
+  const keys = Array.from({ length: 65 }, (_, i) => 'limit-' + i);
+  keys.forEach(f.send);
+  f.send(keys[0]);
+  f.reply(null);
+  await read;
+  t.mock.timers.tick(2000);
+  await tick();
+  assert.equal(f.requests.length, 2);
+  f.reply(true);
+  await tick();
+  assert.deepEqual(f.events, keys);
+});
+
+test('only the current quota read can release a backlog, never an opt-in write', async t => {
+  const f = quotaConnection(t);
+  const first = f.read();
+  f.send('old');
+  const second = f.read();
+  f.reply(true, f.requests[0].id);
+  await first;
+  f.send('second');
+  assert.deepEqual(f.events, []);
+  const write = f.set();
+  f.reply(true);
+  await write;
+  assert.deepEqual(f.events, []);
+  f.reply(true, f.requests[1].id);
+  await second;
+  f.send('new');
+  assert.deepEqual(f.events, ['new']);
+});
+
+test('the first quota read retries before an event arrives and ignores a retired connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = quotaConnection(t);
+  const first = f.read();
+  f.reply(null);
+  await first;
+  t.mock.timers.tick(1000);
+  await tick();
+  assert.equal(f.requests.length, 2);
+  f.connection.connectionGeneration++;
+  const current = f.read();
+  f.send('week');
+  f.reply(true, f.requests[1].id);
+  await tick();
+  assert.deepEqual(f.events, []);
+  f.reply(true);
+  await current;
+  assert.deepEqual(f.events, ['week']);
 });

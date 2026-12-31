@@ -1019,13 +1019,20 @@ interface PendingHostSwitch {
   readable: (update: LiveSessionUpdate) => boolean;
 }
 
-interface WaitingPlanNotice {
-  event: HostWireEvent;
+interface PlanNoticeState {
   current: () => boolean;
+  enabled?: boolean;
+  request?: number;
+  retry?: number;
+  delay: number;
+  events: Map<string, HostWireEvent>;
 }
 
 interface AttentionSound {
   kind?: string;
+  agentId?: string;
+  key?: string;
+  level?: string;
   items?: Object[];
 }
 
@@ -1640,18 +1647,41 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
   }
 
-  private readonly planChoiceReads: WeakMap<HostSessions, number> = new WeakMap();
-  private readonly waitingPlans: Map<string, WaitingPlanNotice[]> = new Map();
+  private readonly waitingPlans: Map<string, PlanNoticeState> = new Map();
+
+  private planNotices(hostId: string): PlanNoticeState {
+    const previous = this.waitingPlans.get(hostId);
+    if (previous?.current()) return previous;
+    const state: PlanNoticeState = {
+      current: this.hostWriteOwner(hostId), delay: 1000, events: new Map<string, HostWireEvent>(),
+    };
+    this.waitingPlans.set(hostId, state);
+    return state;
+  }
+
+  private retryPlanChoices(hostId: string, state: PlanNoticeState): void {
+    if (state.enabled !== undefined || state.request !== undefined || state.retry !== undefined ||
+      !state.current() || this.waitingPlans.get(hostId) !== state) return;
+    state.retry = setTimeout((): void => {
+      state.retry = undefined;
+      if (this.waitingPlans.get(hostId) === state && state.current() && state.enabled === undefined &&
+        state.request === undefined) void this.refreshHostNotifications(hostId);
+    }, state.delay);
+    state.delay = Math.min(30000, state.delay * 2);
+  }
 
   private publishHostEvent(hostId: string, event: HostWireEvent): void {
     if (event.type === 'host:attention' && (event.raw as AttentionSound)?.kind === 'plan-limit') {
       const client = this.clients.get(hostId);
-      if (client && this.hostOnline(hostId) && (this.planChoiceReads.has(client) ||
-        !this.hostNotificationsByHost[hostId])) {
-        const queue = this.waitingPlans.get(hostId) ?? [];
-        queue.push({ event, current: this.hostWriteOwner(hostId) });
-        this.waitingPlans.set(hostId, queue.slice(-64));
-        return;
+      if (client && this.hostOnline(hostId)) {
+        const state = this.planNotices(hostId);
+        if (state.enabled === false) return;
+        if (state.enabled === undefined) {
+          const notice = event.raw as AttentionSound;
+          state.events.set(JSON.stringify([notice.agentId, notice.key, notice.level]), event);
+          this.retryPlanChoices(hostId, state);
+          return;
+        }
       }
     }
     this.dispatchHostEvent(hostId, event);
@@ -15094,14 +15124,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
       // The next event can arrive before the promise for this response settles.
-      const client = this.clients.get(hostId);
-      const requested = client ? this.planChoiceReads.get(client) : undefined;
-      if (requested === undefined || (update.ack?.requestId ?? -1) >= requested) {
-        if (client) this.planChoiceReads.delete(client);
-        const plans = this.waitingPlans.get(hostId);
-        this.waitingPlans.delete(hostId);
-        if (plans && update.notificationsState.choices.planLimits === true) {
-          for (const plan of plans) if (plan.current()) this.dispatchHostEvent(hostId, plan.event);
+      const write = update.ack?.method === 'notifications.set';
+      const plans = write && this.clients.has(hostId) && this.hostOnline(hostId) ?
+        this.planNotices(hostId) : this.waitingPlans.get(hostId);
+      if (plans?.current()) {
+        const matched = update.ack?.method === 'notifications.get' && update.ack.requestId === plans.request;
+        if (matched || write) {
+          if (matched) plans.request = undefined;
+          plans.enabled = update.notificationsState.choices.planLimits === true;
+          if (plans.retry !== undefined) clearTimeout(plans.retry);
+          plans.retry = undefined;
+          // A later opt-in applies only to future events.
+          const pending = Array.from(plans.events.values());
+          plans.events.clear();
+          if (matched && plans.enabled) {
+            for (const event of pending) if (plans.current()) this.dispatchHostEvent(hostId, event);
+          }
         }
       }
       const replay = this.subscriptionInbox?.confirmed(hostId, update.ack?.requestId);
@@ -15798,7 +15836,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     let read: Promise<LiveSessionUpdate> | undefined;
     try {
       const request = client.wire.getNotifications();
-      this.planChoiceReads.set(client, request.id);
       if (connected) this.subscriptionInbox?.connected(hostId, request.id);
       read = this.readHostSwitch(hostId, 'notifications', client, request, current);
       this.notificationReads.set(client, read);
@@ -19851,6 +19888,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     hostId: string, group: HostSwitchGroup, client: HostSessions, request: LiveSessionRequest,
     current?: () => boolean,
   ): Promise<LiveSessionUpdate> {
+    const plans = group === 'notifications' ? this.planNotices(hostId) : undefined;
+    if (plans) plans.request = request.id;
+    let supported = true;
+    try {
+      return await this.readSwitchSnapshot(hostId, group, client, request, current);
+    } catch (error) {
+      supported = !this.isMethodUnavailable(error as Error);
+      throw error as Error;
+    } finally {
+      if (plans && plans.request === request.id && this.waitingPlans.get(hostId) === plans) {
+        plans.request = undefined;
+        if (supported) this.retryPlanChoices(hostId, plans);
+      }
+    }
+  }
+
+  private async readSwitchSnapshot(
+    hostId: string, group: HostSwitchGroup, client: HostSessions, request: LiveSessionRequest,
+    current?: () => boolean,
+  ): Promise<LiveSessionUpdate> {
     const key = hostId + '/' + group;
     const check = this.pendingHostSwitches[key];
     // A snapshot already in flight when the write failed cannot settle it.
@@ -20876,7 +20933,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (kind === 'routine-paused' && this.hostNotificationsByHost[hostId]?.choices.routines !== true) return false;
       if (kind === 'routine-ended' || kind === 'routine-paused') return this.allowsLocalNotification(hostId, 'routines');
       if (kind === 'task-ended' || kind === 'task-needs-you') return this.allowsLocalNotification(hostId, 'tasks');
-      if (kind === 'plan-limit') return this.allowsLocalNotification(hostId, 'planLimits');
+      if (kind === 'plan-limit') {
+        const plans = this.waitingPlans.get(hostId);
+        return plans ? plans.current() && plans.enabled === true : this.allowsLocalNotification(hostId, 'planLimits');
+      }
     }
     return this.allowsLocalNotification(hostId, scenario === 'approval' ? 'permission' :
       scenario === 'error' ? 'errors' : 'turnEnded');
