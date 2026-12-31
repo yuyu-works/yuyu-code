@@ -696,21 +696,21 @@ class RequestAnswerer(
         val session = target.sessionId
         val request = target.request
         if (!connected()) return BatchCheck.SKIP
-        if (of(session).hides(request)) return BatchCheck.GONE
-        val live = try {
+        val matching = try {
             val open = client.requests(session)
-            val matching = waitingRequests(open.entries.map { ThreadEntry.fromJson(it) })
-                .filter { it.answerKey == request.answerKey }
-            if (matching.isEmpty()) return BatchCheck.GONE
-            matching.singleOrNull() as? ThreadRequest.Permission ?: return BatchCheck.SKIP
+            waitingRequests(open.entries.map { ThreadEntry.fromJson(it) }).filter { it.answerKey == request.answerKey }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!connected()) return BatchCheck.SKIP
             return if (e is HostRpcException && e.code == "not_found") BatchCheck.GONE else BatchCheck.FAILED
         }
         if (!connected()) return BatchCheck.SKIP
-        val local = currentRequest(session, request.answerKey) ?: return BatchCheck.GONE
-        if (live != request || local != request || target.stillEligible?.invoke(live) == false) return BatchCheck.SKIP
+        if (matching.isEmpty()) return BatchCheck.GONE
+        val live = matching.singleOrNull() as? ThreadRequest.Permission ?: return BatchCheck.SKIP
+        if (live != request || of(session).hides(request) || currentRequest(session, request.answerKey) != request ||
+            target.stillEligible?.invoke(live) == false
+        ) return BatchCheck.SKIP
         return BatchCheck.CURRENT
     }
 
@@ -1380,14 +1380,14 @@ internal suspend fun executeBatchPermissionAnswers(
     val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val pending = mutableListOf<CompletableDeferred<String?>>()
     for (target in targets) {
-        // Overview validates its own one-line presentation, including repeated Read paths.
-        if (target.stillEligible != null) {
-            if (!target.stillEligible.invoke(target.request)) continue
-        } else if (allow && (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
+        // Overview checks local eligibility only after rereading the request on the computer.
+        if (target.stillEligible == null && allow &&
+            (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
             !buildPermissionRequestPresentation(target.request).fitsOneLine
         ) continue
         val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow) ?: continue
         val done = CompletableDeferred<String?>()
+        var ready = false
         var dispatchedId: String? = null
         val started = target.answerer.answer(
             sessionId = target.sessionId,
@@ -1397,17 +1397,12 @@ internal suspend fun executeBatchPermissionAnswers(
             skipVerification = allow || target.connected != null,
             awaitCurrent = {
                 when (target.answerer.checkBatch(target)) {
-                    BatchCheck.CURRENT -> true
-                    BatchCheck.GONE -> {
-                        gone.add(target.entryId)
-                        false
-                    }
-                    BatchCheck.SKIP -> false
-                    BatchCheck.FAILED -> {
-                        failed[target.entryId] = YuyuStrings.t("Couldn't read the requests")
-                        false
-                    }
+                    BatchCheck.CURRENT -> ready = true
+                    BatchCheck.GONE -> gone.add(target.entryId)
+                    BatchCheck.SKIP -> Unit
+                    BatchCheck.FAILED -> failed[target.entryId] = YuyuStrings.t("Couldn't read the requests")
                 }
+                ready
             },
             onFailed = { reason ->
                 dispatchedId = target.entryId
@@ -1419,7 +1414,8 @@ internal suspend fun executeBatchPermissionAnswers(
                 target.onAnswered()
             },
             onSettled = {
-                if (dispatchedId == null && target.answerer.of(target.sessionId).hides(target.request)) {
+                // Only a write can leave the request hidden after a late not_found.
+                if (ready && dispatchedId == null && target.answerer.of(target.sessionId).hides(target.request)) {
                     gone.add(target.entryId)
                 }
                 done.complete(dispatchedId)

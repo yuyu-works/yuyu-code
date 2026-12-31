@@ -41,9 +41,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
-import com.anzhiyu.yuyucode.android.ui.requests.PermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
-import com.anzhiyu.yuyucode.android.ui.session.approvalTitle
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -57,7 +55,6 @@ internal data class OverviewAnswerChoices(
     val request: ThreadRequest.Permission,
     val allow: String,
     val deny: String,
-    val card: PermissionRequestPresentation,
 )
 
 private fun hasLineControl(text: String) =
@@ -90,34 +87,6 @@ private fun repeatsReadPath(raw: String, path: String): Boolean {
     return fields?.get("file_path") == JsonPrimitive(path)
 }
 
-private val legacySearchTitles = listOf(Regex("Search for '(.+)' in (.+)"), Regex("在 (.+) 里搜索 '(.+)'"))
-
-private fun overviewAnswerCard(request: ThreadRequest.Permission): PermissionRequestPresentation? {
-    val tool = request.tool
-    val raw = tool.rawInput
-    if (tool.locations.any { hasLineControl(it.path) }) return null
-    val card = buildPermissionRequestPresentation(request)
-    // Claude formats the object across lines. Only the decoded path is the request text.
-    if (tool.toolKind == ToolEntry.Kind.READ && raw != null && tool.locations.isNotEmpty()) {
-        val path = tool.locations.singleOrNull()?.path ?: return null
-        if (!repeatsReadPath(raw, path)) return null
-        return card.copy(inputText = null)
-    }
-    if (raw != null && hasLineControl(raw)) return null
-    if (tool.toolKind == ToolEntry.Kind.SEARCH && raw.isNullOrBlank()) {
-        // Older Codex hosts supplied the query and scope only in the original title.
-        val title = tool.title
-        val shown = tool.approvalTitle()
-        if (raw != null || tool.locations.isNotEmpty() || !fitsOverviewLine(title) ||
-            title.contains('…') || title.contains("...") || title != shown
-        ) return null
-        val search = legacySearchTitles.firstNotNullOfOrNull { it.matchEntire(title) } ?: return null
-        if (search.groupValues.drop(1).any { it.isBlank() }) return null
-        return card.copy(toolName = shown, toolLineForLayout = title, agentWords = emptyList())
-    }
-    return card
-}
-
 /** Only the Overview menu and its confirmation use these stricter limits. */
 internal fun overviewAnswerChoices(entry: WaitingRequestEntry, filter: String?): OverviewAnswerChoices? {
     if (entry.sessionId.isNullOrBlank() || (filter != null && entry.host.id != filter) ||
@@ -125,10 +94,13 @@ internal fun overviewAnswerChoices(entry: WaitingRequestEntry, filter: String?):
     ) return null
     val session = (entry.needItem.kind as? NeedItem.Kind.Session)?.summary ?: return null
     if (session.origin == SessionOrigin.ROUTINE || session.isBotWork || session.isBotMain || session.bot != null) return null
+    session.parentId?.let { if (entry.hostState.session(it) == null) return null }
     val request = entry.request as? ThreadRequest.Permission ?: return null
     val tool = request.tool
     val permission = request.permission
+    val raw = tool.rawInput
     if (tool.permission != permission || permission.requestId.isBlank() || tool.id.isBlank() ||
+        (tool.toolKind == ToolEntry.Kind.SEARCH && raw.isNullOrBlank()) || tool.locations.any { hasLineControl(it.path) } ||
         tool.permissionResult != null || tool.question != null || permission.questions != null ||
         permission.plan != null || tool.planVersion != null || permission.elicitation != null || tool.elicitation != null ||
         tool.content.isNotEmpty() || tool.commandInput != null || permission.commandPreview != null ||
@@ -137,7 +109,13 @@ internal fun overviewAnswerChoices(entry: WaitingRequestEntry, filter: String?):
         (permission.risk != null && permission.risk != PermissionRisk.SAFE) || tool.asksForAccess ||
         permission.options.distinctBy { it.id }.size != permission.options.size
     ) return null
-    val card = overviewAnswerCard(request) ?: return null
+    var card = buildPermissionRequestPresentation(request)
+    // Claude repeats the path in a formatted object. Ignore it only for this layout check.
+    if (tool.toolKind == ToolEntry.Kind.READ && raw != null && tool.locations.isNotEmpty()) {
+        val path = tool.locations.singleOrNull()?.path ?: return null
+        if (!repeatsReadPath(raw, path)) return null
+        card = card.copy(inputText = null)
+    } else if (raw != null && hasLineControl(raw)) return null
     val line = card.targetText ?: card.toolLineForLayout ?: card.line
     if (!card.fitsOneLine || card.omittedInput != null || !fitsOverviewLine(line)) return null
     if (permission.risk == null) {
@@ -149,12 +127,11 @@ internal fun overviewAnswerChoices(entry: WaitingRequestEntry, filter: String?):
     }
     val allow = batchPermissionOptionId(permission, true) ?: return null
     val deny = batchPermissionOptionId(permission, false) ?: return null
-    return OverviewAnswerChoices(request, allow, deny, card)
+    return OverviewAnswerChoices(request, allow, deny)
 }
 
 internal class OverviewAnswerBatch private constructor(
     val rows: List<WaitingRequestEntry>,
-    val cards: Map<String, PermissionRequestPresentation>,
     private val targets: Map<String, BatchPermissionTarget>,
 ) {
     companion object {
@@ -165,14 +142,12 @@ internal class OverviewAnswerBatch private constructor(
             connection: (HostModel) -> Any?,
             answerer: (HostModel) -> RequestAnswerer = { it.answers },
         ): OverviewAnswerBatch? {
-            val cards = mutableMapOf<String, PermissionRequestPresentation>()
             val targets = linkedMapOf<String, BatchPermissionTarget>()
             val rows = scopeWaitingEntries(entries, filter).filter { entry ->
                 val session = entry.sessionId ?: return@filter false
                 val choices = overviewAnswerChoices(entry, filter) ?: return@filter false
                 val link = connection(entry.host) ?: return@filter false
                 if (entry.id in targets) return@filter false
-                cards[entry.id] = choices.card
                 targets[entry.id] = BatchPermissionTarget(
                     entry.id, session, choices.request, answerer(entry.host),
                     connected = { connection(entry.host) === link },
@@ -184,7 +159,7 @@ internal class OverviewAnswerBatch private constructor(
                 )
                 true
             }
-            return if (rows.size >= 2) OverviewAnswerBatch(rows, cards, targets) else null
+            return if (rows.size >= 2) OverviewAnswerBatch(rows, targets) else null
         }
     }
 
@@ -288,7 +263,7 @@ internal fun OverviewAnswerPage(page: OverviewAnswerBatch, submit: () -> Unit, c
                 val checked = entry.id in page.selected
                 val shape = RoundedCornerShape(15.dp)
                 var expanded by remember { mutableStateOf(false) }
-                val card = page.cards.getValue(entry.id)
+                val card = buildPermissionRequestPresentation(entry.request as ThreadRequest.Permission)
                 val lines = if (expanded) Int.MAX_VALUE else 2
                 Row(
                     Modifier.fillMaxWidth().clip(shape).background(colors.card).border(0.5.dp, colors.line, shape)
