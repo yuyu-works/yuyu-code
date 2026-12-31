@@ -5357,10 +5357,12 @@ class HostModel(
         val before = state.value
         val epoch = before.onlineEpoch ?: return false
         val revision = before.settingsRevision
+        val login = app?.account?.sessionGeneration
         fun live(): Boolean = state.value.let {
-            it.onlineEpoch == epoch && !it.changingAccount && it.settingsRevision == revision && current()
+            it.onlineEpoch == epoch && !it.changingAccount && it.accountId == before.accountId &&
+                app?.account?.sessionGeneration == login && current() && it.limitPolicy?.matches(shown, agent) == true
         }
-        if (!live() || before.limitPolicy?.matches(shown, agent) != true) return false
+        if (!live()) return false
         val fresh = client.hostSettings()
         if (!live()) return false
         val patch = fresh.limitPatch(agent, wait)
