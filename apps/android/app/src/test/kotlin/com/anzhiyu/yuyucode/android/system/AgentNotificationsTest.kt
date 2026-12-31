@@ -72,10 +72,12 @@ class AgentNotificationsTest {
     @Test
     fun theLatestLimitInEachWindowOpensItsOwnSessionOrUsage() {
         notices.showAgentNotification("h", "Studio", limit, limitsOnly)
+        val original = tap("limit:h:a:5h")
         notices.showAgentNotification("h", "Studio", limit.copy(sessionId = "s"), limitsOnly)
         notices.showAgentNotification("h", "Studio", limit.copy(key = "a:week"), limitsOnly)
         assertEquals(2, manager.activeNotifications.size)
         val session = tap("limit:h:a:5h")
+        assertFalse(original.filterEquals(session))
         assertEquals("h", session.getStringExtra(YuyuNotificationManager.EXTRA_HOST_ID))
         assertEquals("s", session.getStringExtra(YuyuNotificationManager.EXTRA_SESSION_ID))
         assertTrue(session.getBooleanExtra(MainActivity.EXTRA_OPEN_LIMIT_SESSION, false))

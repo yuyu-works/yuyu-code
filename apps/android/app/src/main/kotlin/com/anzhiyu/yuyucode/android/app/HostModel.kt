@@ -3991,15 +3991,18 @@ class HostModel(
      * This device's notification choices on this computer, read once and kept as Settings changes
      * them; the computer's defaults stand in while they cannot be read.
      */
-    suspend fun notificationChoices(): NotificationChoices {
+    suspend fun notificationChoices(): NotificationChoices = knownNotificationChoices() ?: NotificationChoices()
+
+    /** A failed first read gives no consent to show workflow details or send an alert. */
+    internal suspend fun knownNotificationChoices(): NotificationChoices? {
         notificationChoices?.let { return it }
-        val link = remote ?: return NotificationChoices()
+        val link = remote ?: return null
         return runCatching { link.notifications().choices }
             .onSuccess { notificationChoices = it }
             .onFailure {
                 app?.crashReports?.log("notifications", "Could not read the notification choices (${it.javaClass.simpleName})")
             }
-            .getOrDefault(NotificationChoices())
+            .getOrNull()
     }
 
     internal suspend fun subscriptionChoices(): NotificationChoices = expiryChoicesLock.withLock {

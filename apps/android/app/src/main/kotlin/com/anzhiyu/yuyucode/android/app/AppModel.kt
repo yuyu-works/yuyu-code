@@ -1023,7 +1023,7 @@ class AppModel(val context: Context) {
                 inForeground = { foregroundState.isInForeground() },
                 viewing = { viewing(host, AppRoute.Task(it)) },
             ) {
-                host.notificationChoices().takeIf { hostModels[host.id] === host && !host.isDeviceForgotten }
+                host.knownNotificationChoices()?.takeIf { hostModels[host.id] === host && !host.isDeviceForgotten }
             }
         }
     }

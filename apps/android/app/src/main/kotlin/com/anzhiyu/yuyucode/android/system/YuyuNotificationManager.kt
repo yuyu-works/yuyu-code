@@ -1394,6 +1394,8 @@ class YuyuNotificationManager(
                 ) {
                     val sessionId = attention.sessionId
                     if (sessionId != null) {
+                        // One window can switch between usage and different affected sessions.
+                        addCategory("limit-session/${Uri.encode(sessionId)}")
                         putExtra(EXTRA_HOST_ID, hostId)
                         putExtra(EXTRA_SESSION_ID, sessionId)
                         putExtra(MainActivity.EXTRA_OPEN_LIMIT_SESSION, true)
