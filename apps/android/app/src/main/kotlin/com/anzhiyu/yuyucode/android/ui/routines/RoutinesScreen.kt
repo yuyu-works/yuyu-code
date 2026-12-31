@@ -2863,7 +2863,7 @@ fun NewRoutineScreen(
         }
     }
 
-    val agentReady = reconcileRoutineAgent(hState, selection, followingBot) { selection = it }
+    val agentState = reconcileRoutineAgent(hState, selection, followingBot) { selection = it }
     LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
         val projects = hState?.projects.orEmpty()
         if (projectPath != null && projects.none { it.path == projectPath }) {
@@ -2889,7 +2889,7 @@ fun NewRoutineScreen(
     }
     val canSubmit = selectedHost != null &&
         selectedHostOnline &&
-        agentReady &&
+        agentState.ready &&
         name.trim().isNotEmpty() &&
         prompt.trim().isNotEmpty() &&
         scheduleProblem == null &&
@@ -3073,6 +3073,13 @@ fun NewRoutineScreen(
                     if (botGone) {
                         Text(
                             text = YuyuStrings.t("The original Bot was deleted, so the agent you choose here will run the copy."),
+                            style = YuyuType.facts,
+                            color = colors.ink2,
+                        )
+                    }
+                    if (agentState.showUnavailable) {
+                        Text(
+                            text = YuyuStrings.t("No available agent on this computer"),
                             style = YuyuType.facts,
                             color = colors.ink2,
                         )

@@ -44,6 +44,36 @@ import com.anzhiyu.yuyucode.kit.model.Schedule
 class RoutinesHostStateTest {
 
     @Test
+    fun routineExplainsUnavailableAgentsOnlyForAnOnlinePopulatedList() = runTest {
+        val online = hostState("a", "A", HostLinkVisual.Online)
+        val missing = AgentStatus("codex", "Codex", "not-installed")
+        val unavailable = online.copy(agents = listOf(missing))
+        var host by mutableStateOf(online)
+        var following by mutableStateOf(false)
+        var selection by mutableStateOf(RoutineAgentSelection(missing.id, emptyList()))
+        var picker: RoutineAgentState? = null
+
+        withComposition(content = {
+            picker = reconcileRoutineAgent(host, selection, following) { selection = it }
+        }) { driver ->
+            assertEquals(RoutineAgentState(ready = false, showUnavailable = false), picker)
+            host = unavailable
+            driver.settleFrames()
+            assertEquals(RoutineAgentState(ready = false, showUnavailable = true), picker)
+            following = true
+            driver.settleFrames()
+            assertEquals(RoutineAgentState(ready = true, showUnavailable = false), picker)
+            following = false
+            host = unavailable.copy(linkVisual = HostLinkVisual.Offline)
+            driver.settleFrames()
+            assertEquals(RoutineAgentState(ready = false, showUnavailable = false), picker)
+            host = online.copy(agents = listOf(missing, AgentStatus("claude-code", "Claude Code", "ready")))
+            driver.settleFrames()
+            assertEquals(RoutineAgentState(ready = true, showUnavailable = false), picker)
+        }
+    }
+
+    @Test
     fun routineCopyTracksAgentIdsWhenMenuSizeStaysTheSame() = runTest {
         val codex = AgentStatus("codex", "Codex", "ready")
         val claude = AgentStatus("claude-code", "Claude Code", "ready")
@@ -54,7 +84,7 @@ class RoutinesHostStateTest {
         var ready = false
 
         withComposition(content = {
-            ready = reconcileRoutineAgent(host, selection, following) { selection = it }
+            ready = reconcileRoutineAgent(host, selection, following) { selection = it }.ready
         }) { driver ->
             assertTrue(ready)
             assertEquals(options, selection.options)

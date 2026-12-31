@@ -10,6 +10,8 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.kit.model.RoutineAgentSelection
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 
+internal data class RoutineAgentState(val ready: Boolean, val showUnavailable: Boolean)
+
 /** Keep the draft's agent while the list loads, but only allow a current choice or a Bot. */
 @Composable
 internal fun reconcileRoutineAgent(
@@ -17,7 +19,7 @@ internal fun reconcileRoutineAgent(
     selection: RoutineAgentSelection,
     followingBot: Boolean,
     onChange: (RoutineAgentSelection) -> Unit,
-): Boolean {
+): RoutineAgentState {
     val ids = remember(host?.agents) { host?.agents.orEmpty().menuAgents().map { it.id } }
     var previousHostId by remember { mutableStateOf(host?.id) }
     val switched = previousHostId != host?.id
@@ -29,5 +31,9 @@ internal fun reconcileRoutineAgent(
             onChange(selection.copy(agentId = nextId, options = emptyList()))
         }
     }
-    return available && !switched
+    return RoutineAgentState(
+        ready = available && !switched,
+        showUnavailable = host != null && host.isRoutineHostOnline() && !followingBot &&
+            host.agents.isNotEmpty() && ids.isEmpty(),
+    )
 }
