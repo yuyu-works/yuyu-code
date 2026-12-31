@@ -49,12 +49,18 @@ fi
   ' YuyuCode/Overview/AgentInboxStore.swift
   echo '}'
   page=YuyuCode/Overview/InboxDetailPage.swift
-  echo 'extension InboxDetailPage {
-  func changed(_ destination: InboxDetailRoute?) {'
+  echo 'extension HostModel {'
+  sed -n '/^  var isOffline: Bool /p' YuyuCode/Home/HomeRows.swift
+  echo '}
+extension InboxDetailPage {
+  func appear() {'
+  sed -n '/^    \.onAppear {/,/^    }/ { /^    \.onAppear/d; /syncAutoRead()/d; p; /^    }/q; }' "$page"
+  echo '  func changed(_ destination: InboxDetailRoute?) {'
   sed -n '/^    \.onChange(of: pendingDestination,/,/^    }/ { /^    \.onChange/d; p; }' "$page"
   echo '  func load() async {'
   sed -n '
     /^    \.task(id: missingLoadKey)/,/^    }/ { /^    \.task/d; p; }
+    /^  private func rememberPendingSource(/,/^  }/p
     /^  private func resolvePending(/,/^  }/p
     /^  private var pendingDestination:/,/^  }/p
     /^  private var missingHost:/,/^  }/p

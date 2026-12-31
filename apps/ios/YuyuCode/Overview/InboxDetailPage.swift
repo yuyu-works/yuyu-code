@@ -21,6 +21,7 @@ struct InboxDetailPage: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var current: InboxDetailRoute
   @State private var loadingRoute: InboxDetailRoute?
+  @State private var pendingSource: (owner: PairingAccount, store: KnownHostStore, host: HostModel)?
   @State private var isPageVisible = false
   @State private var readTracker = InboxDetailReadTracker()
 
@@ -74,6 +75,7 @@ struct InboxDetailPage: View {
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
     .onAppear {
+      rememberPendingSource()
       isPageVisible = true
       syncAutoRead()
     }
@@ -94,21 +96,26 @@ struct InboxDetailPage: View {
       guard let route = missingLoadKey, let host = missingHost else { return }
       loadingRoute = route
       defer { if loadingRoute == route { loadingRoute = nil } }
-      let owner = app.account.pairingAccount
-      let store = app.knownHosts
       guard await app.agentInbox.refreshForDetail(on: host) == .failed,
-        !Task.isCancelled, isPageVisible, current == route, pendingDestination == route,
-        app.knownHosts === store, app.account.pairingAccount === owner, owner.isCurrent,
-        app.pairedBotHomeHost(host.id) === host
+        !Task.isCancelled, current == route, pendingDestination == route, pendingSource?.host === host
       else { return }
       resolvePending(nil)
     }
   }
 
+  private func rememberPendingSource() {
+    guard pendingSource == nil, case .pendingSummary(let id, _) = current,
+      let host = app.pairedBotHomeHost(id)
+    else { return }
+    pendingSource = (app.account.pairingAccount, app.knownHosts, host)
+  }
+
   private func resolvePending(_ destination: InboxDetailRoute?) {
     guard case .pendingSummary(let hostId, let notice) = current, destination != current,
-      app.paths[.home]?.last == .inboxDetail(current),
-      let host = app.pairedBotHomeHost(hostId), NotificationsModel.shared.host(signedAs: notice.host) === host
+      isPageVisible, app.paths[.home]?.last == .inboxDetail(current), let source = pendingSource,
+      app.knownHosts === source.store, app.account.pairingAccount === source.owner, source.owner.isCurrent,
+      app.pairedBotHomeHost(hostId) === source.host,
+      NotificationsModel.shared.host(signedAs: notice.host) === source.host
     else { return }
     if let destination {
       app.replaceTop(.inboxDetail(destination))
@@ -120,12 +127,16 @@ struct InboxDetailPage: View {
 
   private var pendingDestination: InboxDetailRoute? {
     guard case .pendingSummary(let id, let notice) = current else { return nil }
-    return notice.inboxRoute(on: id, in: app.agentInbox.state)
+    guard isPageVisible, let source = pendingSource else { return current }
+    let destination = notice.inboxRoute(on: id, in: app.agentInbox.state)
+    return destination == current && source.host.isOffline ? nil : destination
   }
 
   private var missingHost: HostModel? {
     switch current {
-    case .pendingSummary(let id, _): pendingDestination == current ? app.pairedBotHomeHost(id) : nil
+    case .pendingSummary(let id, _):
+      isPageVisible && pendingDestination == current && app.pairedBotHomeHost(id) === pendingSource?.host
+        ? pendingSource?.host : nil
     case .message(let id, _, _, _): app.pairedBotHomeHost(id)
     case .sender: nil
     }
@@ -141,8 +152,10 @@ struct InboxDetailPage: View {
   private func selectRoute(_ route: InboxDetailRoute) {
     if current != route {
       readTracker.reset()
+      pendingSource = nil
     }
     current = route
+    rememberPendingSource()
     syncAutoRead()
   }
 

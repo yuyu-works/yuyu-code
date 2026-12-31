@@ -56,7 +56,8 @@ extension ConnectionState {
 final class InboxDetailPage {
   let app: AppModel
   var current: InboxDetailRoute
-  var isPageVisible = true
+  var isPageVisible = false
+  var pendingSource: (owner: AppModel.Owner, store: NSObject, host: HostModel)?
   var loadingRoute: InboxDetailRoute?
   var resolvedThread: InboxSenderThread? { app.agentInbox.state.detail(for: current)?.thread }
 
@@ -67,6 +68,7 @@ final class InboxDetailPage {
   }
 
   func run() async {
+    if !isPageVisible { appear() }
     await load()
     changed(pendingDestination)
   }
@@ -235,7 +237,7 @@ func manualUnreadCancelsOnlyItsSavedRead(listFailed: Bool, replyFirst: Bool) asy
   #expect(other.sent == ["mac/a/false"])
 }
 
-@Test(arguments: [1, 2], ["failure", "left", "resumed", "found", "absent", "offline", "switched"])
+@Test(arguments: [1, 2], ["failure", "left", "resumed", "found", "absent", "offline", "switched", "dropped"])
 func coldTapResolvesAfterListOrFailure(page: Int, scenario: String) async throws {
   let app = AppModel()
   let mac = HostModel("mac")
@@ -258,6 +260,7 @@ func coldTapResolvesAfterListOrFailure(page: Int, scenario: String) async throws
       if number > page { return try list([a]) }
       mac.welcomeGeneration += 1
     case "offline": mac.state = .reconnecting
+    case "dropped": mac.state = .unreachable
     case "left":
       app.paths[.home] = []
       detail.isPageVisible = false
@@ -269,7 +272,7 @@ func coldTapResolvesAfterListOrFailure(page: Int, scenario: String) async throws
   await detail.run()
   #expect(detail.loadingRoute == nil)
   #expect(mac.pages == (scenario == "resumed" ? page + 1 : page))
-  if scenario == "failure" || scenario == "absent" {
+  if scenario == "failure" || scenario == "absent" || scenario == "dropped" {
     #expect(app.opened == ["s"])
     #expect(app.paths[.home]?.isEmpty == true)
   } else {
@@ -278,7 +281,7 @@ func coldTapResolvesAfterListOrFailure(page: Int, scenario: String) async throws
   if scenario == "found" || scenario == "resumed" {
     #expect(app.paths[.home] == [.inboxDetail(.message(hostId: mac.id, itemId: "a", sessionId: "s"))])
   }
-  if scenario == "failure" || scenario == "left" || scenario == "offline" {
+  if ["failure", "left", "offline", "dropped"].contains(scenario) {
     #expect(!app.agentInbox.state.loadedHosts.contains(mac.id))
     mac.state = .connected
     mac.page = { _ in try list([a, b]) }
@@ -289,8 +292,47 @@ func coldTapResolvesAfterListOrFailure(page: Int, scenario: String) async throws
       await app.agentInbox.refresh(hosts: [mac])
       detail.changed(tap.inboxRoute(on: mac.id, in: app.agentInbox.state))
       #expect(app.paths[.home]?.isEmpty == true)
+      #expect(app.agentInbox.state.items["mac/b"]?.item.unread == true)
+      #expect(app.agentInbox.sent.isEmpty)
     }
   }
+}
+
+@Test(arguments: ["offline", "unreachable", "connecting", "lost", "left", "switched", "unpaired", "unsigned"])
+func coldTapUsesOriginalSessionOnlyWhileSelected(scenario: String) async throws {
+  let app = AppModel()
+  let mac = HostModel("mac")
+  app.hosts = [mac]
+  let key = UUID().uuidString
+  NotificationsModel.shared.signers[key] = mac
+  defer { NotificationsModel.shared.signers[key] = nil }
+  let tap = PushNotice(host: key, hostName: "Mac", tag: "s", kind: .turnEnded, sessionId: "s", inboxItemId: "a")
+  let route = try #require(tap.inboxRoute(on: mac.id, in: app.agentInbox.state))
+  let detail = InboxDetailPage(app, route)
+  switch scenario {
+  case "offline": mac.state = .hostOffline(since: nil)
+  case "unreachable": mac.state = .unreachable
+  default: mac.state = .connecting
+  }
+  await detail.run()
+  #expect(mac.pages == 0)
+  if scenario == "offline" || scenario == "unreachable" {
+    #expect(app.opened == ["s"])
+    return
+  }
+  #expect(app.opened.isEmpty)
+  if scenario == "connecting" { return }
+  switch scenario {
+  case "left": app.paths[.home] = []
+  case "switched": app.account.pairingAccount = AppModel.Owner()
+  case "unpaired": app.hosts = []
+  case "unsigned": NotificationsModel.shared.signers[key] = nil
+  default: break
+  }
+  mac.state = .hostOffline(since: nil)
+  await detail.run()
+  #expect(app.opened == (scenario == "lost" ? ["s"] : []))
+  #expect(app.agentInbox.sent.isEmpty)
 }
 
 @Test(arguments: ["before", "between", "after"], [true, false])
