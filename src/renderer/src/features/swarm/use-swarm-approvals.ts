@@ -19,6 +19,7 @@ import { toast } from '@renderer/components/ui/toast'
 import {
   entryToInboxItem,
   isEntryWaiting,
+  isHostRequestsBucketFresh,
   isReplicaFresh,
   isTruncatedRawInput,
   permissionRiskOf,
@@ -31,7 +32,7 @@ import {
 import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
-  refreshSessionRequests,
+  dismissStaleRequest,
   fetchSessionRequests,
   isDismissed,
   useInboxRequestsStore,
@@ -216,6 +217,25 @@ function extractEntryApproval(
   }
 }
 
+// A dismissed replica may lag behind a replacement on the same host entry.
+function swarmWaitingEntries(
+  bucket: ReturnType<typeof useInboxRequestsStore.getState>['bySession'][string] | undefined,
+  state: Parameters<typeof reconcileWaitingEntries>[1],
+  fresh: boolean,
+  version: number,
+  unverified: Parameters<typeof reconcileWaitingEntries>[4],
+) {
+  const entries = reconcileWaitingEntries(bucket, state, fresh, version, unverified)
+  if (!bucket?.dismissed?.size || !isHostRequestsBucketFresh(bucket, version)) return entries
+  return entries.map((entry) => {
+    if (!isDismissed(entry, bucket.dismissed)) return entry
+    const replacement = bucket.entries.find((item) => item.id === entry.id)
+    return replacement && isEntryWaiting(replacement) && !isDismissed(replacement, bucket.dismissed)
+      ? replacement
+      : entry
+  })
+}
+
 function memberBindings(
   coordinatorId: string,
   snapshot: SwarmSnapshot | null | undefined,
@@ -351,7 +371,7 @@ export function useSwarmApprovals(
     for (let i = 0; i < waitingBindings.length; i++) {
       const binding = waitingBindings[i]!
       const bucket = buckets[i]
-      const entries = reconcileWaitingEntries(
+      const entries = swarmWaitingEntries(
         bucket,
         threadReplicaStates[i],
         threadReplicaFresh[i] ?? false,
@@ -361,15 +381,27 @@ export function useSwarmApprovals(
       const askedAt = bucket?.askedAt ?? {}
 
       let added = 0
+      let dismissed = 0
       for (const entry of entries) {
-        if (isDismissed(entry, bucket?.dismissed)) continue
+        if (isDismissed(entry, bucket?.dismissed)) {
+          dismissed++
+          continue
+        }
         const approval = extractEntryApproval(entry, binding, askedAt[entry.id], fallbackTitle)
         if (approval) {
           out.push(approval)
           added++
         }
       }
-      if (added === 0) {
+      const suggestion = bucket?.suggestions.some(
+        (item) => item.purpose === 'start' && item.answer.kind === 'waiting',
+      )
+      if (
+        added === 0 &&
+        (suggestion ||
+          (binding.permissionCount > dismissed &&
+            !isHostRequestsBucketFresh(bucket, versions[i] ?? 0)))
+      ) {
         out.push({
           memberName: binding.memberName,
           sessionId: binding.sessionId,
@@ -426,14 +458,16 @@ function currentApproval(
   const replica = replicas[sessionId]
   const inbox = useInboxRequestsStore.getState()
   const bucket = inbox.bySession[sessionId]
-  const entry = reconcileWaitingEntries(
+  const entry = swarmWaitingEntries(
     bucket,
     replica?.state,
     isReplicaFresh(replica),
     inbox.versions[sessionId] ?? 0,
     replica?.unverifiedWaiting,
   ).find((item) => item.id === entryId)
-  const cached = bucket?.entries.find((item) => item.id === entryId)
+  const cached = bucket?.entries.find(
+    (item) => item.id === entryId && !isDismissed(item, bucket.dismissed),
+  )
   for (const item of cached && cached !== entry ? [entry, cached] : [entry]) {
     if (
       !item ||
@@ -473,12 +507,11 @@ export async function answerSwarmApproval(
       { requestId: approval.requestId, version: approval.version },
       optionId,
     )
-    refreshSessionRequests(approval.sessionId)
   } catch (caught: unknown) {
-    if (answeredBy(caught) !== undefined) {
-      refreshSessionRequests(approval.sessionId)
+    if (answeredBy(caught) === undefined) {
+      toast(errorMessage(caught), undefined, { tone: 'warning' })
       return
     }
-    toast(errorMessage(caught), undefined, { tone: 'warning' })
   }
+  dismissStaleRequest(approval.sessionId, approval.entryId, approval.requestId, approval.version)
 }

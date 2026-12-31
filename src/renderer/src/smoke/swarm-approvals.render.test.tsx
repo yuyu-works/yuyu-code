@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { WorkflowSuggestion } from '@shared/workflow'
 import type { SwarmSnapshot } from '@shared/swarm'
 import type {
   PermissionOption,
@@ -88,6 +89,32 @@ function makeTool(overrides: Partial<ToolEntry>): ToolEntry {
     permissionResult: null,
     ...overrides,
   } as ToolEntry
+}
+
+function workflowRequest(): WorkflowSuggestion {
+  return {
+    id: 'wfs-abcdefghijkl',
+    sessionId: WORKER_ID,
+    purpose: 'start',
+    source: { kind: 'library', workflowId: 'wf-1' },
+    workflow: {
+      format: 1,
+      name: 'Release check',
+      description: 'Run release checks',
+      locales: {},
+      sendBackLimit: 2,
+      steps: [],
+    },
+    hash: 'hash-1',
+    approves: false,
+    task: 'Verify release build',
+    title: 'Release check',
+    agentId: 'claude-code',
+    tools: [],
+    facts: { pastMs: null, runs: 0, worktree: false },
+    answer: { kind: 'waiting' },
+    createdAt: 1_770_000_000_000,
+  }
 }
 
 function makeSnapshot(): SwarmSnapshot {
@@ -1021,6 +1048,85 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
       expect(store().bySession[WORKER_ID]).toMatchObject({ entries: [fresh], error: null })
     },
   )
+
+  it.each(['overview', 'swarm', 'answered elsewhere'])(
+    'withdraws the exact permission after %s answers',
+    async (path) => {
+      const tool = makeTool({})
+      seedSwarm({ [WORKER_ID]: [tool] })
+      if (path === 'answered elsewhere') {
+        const request = (method: string) =>
+          method === 'permissions.respond'
+            ? Promise.reject({ code: 'not_found', data: { reason: 'already_answered' } })
+            : new Promise(() => {})
+        Object.defineProperty(window, 'kettu', {
+          configurable: true,
+          value: new Proxy(kettu, {
+            get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+          }),
+        })
+      }
+      const snapshot = makeSnapshot()
+      const { result } = renderHook(() => useSwarmApprovals(COORD_ID, snapshot))
+      const original = result.current.approvals[0]!
+      const open = vi.fn()
+      await act(async () => {
+        if (path === 'overview')
+          dismissStaleRequest(WORKER_ID, original.entryId, original.requestId!, original.version)
+        else await answerSwarmApproval(original, true, COORD_ID, open)
+      })
+      expect(open).not.toHaveBeenCalled()
+      expect(result.current.approvals).toEqual([])
+      const store = useInboxRequestsStore.getState
+      const reply = (entries: ThreadEntry[], suggestions: WorkflowSuggestion[] = []) => {
+        const version = store().versions[WORKER_ID] ?? 0
+        act(() =>
+          store().setBucket(WORKER_ID, {
+            signature: `swarm:1:${version}`,
+            version,
+            entries,
+            askedAt: {},
+            suggestions,
+            loaded: true,
+            error: null,
+          }),
+        )
+      }
+      reply([])
+      expect(result.current.approvals).toEqual([])
+      await answerSwarmApproval(original, true, COORD_ID, open)
+      expect(open).toHaveBeenCalledOnce()
+      expect(answers).toHaveLength(path === 'swarm' ? 1 : 0)
+      reply([], [workflowRequest()])
+      expect(result.current.approvals).toMatchObject([
+        { entryId: 'pending', approveOptionId: null },
+      ])
+      const next = makeTool({ permission: { ...tool.permission!, version: 2 } })
+      reply([next])
+      expect(result.current.approvals).toMatchObject([
+        { entryId: tool.id, version: 2, approveOptionId: 'once' },
+      ])
+    },
+  )
+
+  it('does not invent a pending approval after an empty host reply', () => {
+    seedSwarm({ [WORKER_ID]: [makeTool({})] })
+    const { replicas } = useThreadsStore.getState()
+    delete replicas[WORKER_ID]
+    const store = useInboxRequestsStore.getState()
+    const version = store.versions[WORKER_ID] ?? 0
+    store.setBucket(WORKER_ID, {
+      signature: `swarm:1:${version}`,
+      version,
+      entries: [],
+      askedAt: {},
+      suggestions: [],
+      loaded: true,
+      error: null,
+    })
+    const { result } = renderHook(() => useSwarmApprovals(COORD_ID, makeSnapshot()))
+    expect(result.current.approvals).toEqual([])
+  })
 
   it('dismisses only the answered version after the count drops before its receipt', () => {
     const old = makeTool({})
