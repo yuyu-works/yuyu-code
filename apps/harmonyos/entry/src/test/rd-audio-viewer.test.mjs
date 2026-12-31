@@ -1109,3 +1109,33 @@ test('background, local lock and leaving the real page stop sound and release th
     assert.deepEqual(f.notices, []);
   }
 });
+
+test('the strip and Try both wait for the current surface after a missing display or replacement', async t => {
+  const f = await desktop(t, { system: soundSystem(), platform: 'win32' });
+  const stage = f.stage;
+  const keys = () => f.controls.filter(m => m.type === 'input' && m.event.kind === 'key');
+  const blocked = async () => {
+    stage.pressShortcut({ id: 'copy' }, 0);
+    stage.editShortcuts();
+    stage.pressShortcut({ id: 'copy' }, stage.shortcutStep || 1);
+    await setImmediate();
+    assert.equal(stage.info.hasPicture, false);
+    assert.equal(keys().length, 0);
+  };
+  for (const code of ['no_active_display', 'screen_locked', 'screen_unlocked']) {
+    await f.controlMessage({ type: 'notice', viewerId: f.id, code });
+    await blocked();
+  }
+  await f.controlMessage({ type: 'displays.changed', viewerId: f.id, displays, activeDisplayIndex: 0 });
+  await blocked();
+  await f.draw();
+  assert.ok(stage.info.hasPicture);
+  stage.video.onSurfaceLost();
+  await blocked();
+  await f.draw();
+  stage.pressShortcut({ id: 'copy' }, 0);
+  stage.editShortcuts();
+  stage.pressShortcut({ id: 'copy' }, stage.shortcutStep);
+  await setImmediate();
+  assert.equal(keys().length, 8);
+});

@@ -77,6 +77,42 @@ test('wait for a surface, replay config after detach and ignore stale destructio
   assert.equal(events.filter(e => e === 'close 2').length, 1);
 });
 
+test('surface loss rearms presentation and rejects old decoder and JPEG completions', async () => {
+  const { video, events, tick, status } = harness();
+  let lost = 0;
+  let draws = 0;
+  const arm = () => video.resetDisplay(() => draws++, true);
+  video.onSurfaceLost = () => { lost++; arm(); };
+  arm();
+  video.onSurfaceCreated('1');
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  tick();
+  assert.equal(draws, 1);
+  video.onSurfaceDestroyed('1');
+  assert.equal(lost, 1);
+  video.onSurfaceCreated('2');
+  video.onSurfaceDestroyed('1');
+  assert.equal(lost, 1);
+  assert.ok(events.includes('open 2'));
+  status.rendered = 0;
+  video.submit(packet('key'));
+  tick();
+  assert.equal(draws, 1);
+  video.submit(packet('jpeg', 2));
+  await Promise.resolve();
+  video.onSurfaceDestroyed('2');
+  video.onSurfaceCreated('3');
+  await setImmediate();
+  assert.equal(draws, 1);
+  video.submit(packet('jpeg', 3));
+  await setImmediate();
+  assert.equal(draws, 2);
+  assert.equal(lost, 2);
+  video.close();
+  assert.equal(lost, 2);
+});
+
 test('limit JPEG work, reject implausible image sizes and resume AVC with the cached config', async () => {
   const { video, events } = harness();
   video.onSurfaceCreated('1');

@@ -1345,6 +1345,63 @@ for (const end of ['presented', 'changed', 'closed', 'screen_locked', 'display_a
   });
 }
 
+test('a missing display survives lock notices and needs a fresh draw on the same screen', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const old = f.presented;
+  assert.equal(f.state.hasPicture, true);
+  const blocked = () => {
+    assert.equal(f.state.hasPicture, false);
+    f.viewer.input(move);
+    assert.ok(!f.messages.some(message => message.type === 'input'));
+  };
+  for (const code of ['no_active_display', 'screen_locked', 'screen_unlocked']) {
+    f.control('notice', { code });
+    blocked();
+  }
+  f.video(2);
+  old();
+  blocked();
+  f.control('displays.changed', { activeDisplayIndex: 0, displays: [] });
+  blocked();
+  f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  f.video(3);
+  old();
+  blocked();
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.viewer.input(move);
+  assert.deepEqual(f.messages.filter(message => message.type === 'input').map(message => message.event), [move]);
+});
+
+test('a replacement surface waits for its own draw and ignores earlier presentation callbacks', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.viewer.surfaceLost();
+  assert.equal(f.state.hasPicture, false);
+  f.frame(2);
+  const stale = f.presented;
+  f.viewer.surfaceLost();
+  f.frame(3);
+  stale();
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.emit('notice', { code: 'display_asleep' });
+  f.viewer.surfaceLost();
+  f.viewer.input(move);
+  assert.deepEqual(f.sent('input'), [{ viewerId, event: move }]);
+  f.frame(4);
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+});
+
 for (const first of ['session.ready', 'displays.changed']) {
   test('restores a missing display at 14s with ' + first + ' first', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
