@@ -89,7 +89,6 @@ import { otherHosts, useHostsStore, useHostWelcomes } from '@renderer/stores/hos
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   clearNewRoutineDraft,
-  getNewRoutineDraft,
   hostTimeZoneOf,
   setNewRoutineDraft,
   useRoutinesStore,
@@ -138,11 +137,14 @@ function rememberRoutineScroll(key: string, top: number): void {
 }
 
 export default function RoutinePage({
+  view,
   example,
   duplicate = null,
-  botId = null,
-  projectPath = null,
+  botId: bot = null,
+  projectPath: initialProjectPath = null,
 }: {
+  /** The history entry actually rendered by the deferred main area. */
+  view?: RoutinesSectionView
   /** New routine's example to start from, when it opened from one. */
   example: RoutineExampleId | null
   /** Prefilled draft when duplicating an existing routine. */
@@ -151,27 +153,6 @@ export default function RoutinePage({
   botId?: string | null
   /** The project New routine pre-fills, when it opened from a project folder menu. */
   projectPath?: string | null
-}) {
-  return (
-    <NewRoutine
-      example={example}
-      duplicate={duplicate}
-      bot={botId}
-      initialProjectPath={projectPath}
-    />
-  )
-}
-
-function NewRoutine({
-  example,
-  duplicate,
-  bot,
-  initialProjectPath,
-}: {
-  example: RoutineExampleId | null
-  duplicate: RoutineDuplicateDraft | null
-  bot: string | null
-  initialProjectPath: string | null
 }) {
   const currentWindowHost = useWindowHost()
   // The host the window is narrowed to, whose projects and agents the routine takes; with every
@@ -184,7 +165,7 @@ function NewRoutine({
     botId: bot,
     projectPath: initialProjectPath,
   })
-  const page = useRoutineDraft(draftKey)
+  const page = useRoutineDraft(draftKey, fixedHost, view)
   return (
     <NewRoutineForm
       key={`${page.key}:${draftKey}`}
@@ -233,7 +214,7 @@ function NewRoutineForm({
     const agentsState = useAgentsStore.getState()
     return resolveInitialNewRoutineForm({
       fixedHost,
-      savedDraft: getNewRoutineDraft(draftKey, fixedHost),
+      savedDraft: page.saved,
       seed,
       copy: duplicate,
       bot,
@@ -332,10 +313,10 @@ function NewRoutineForm({
     dirtyRef.current = true
   }
 
-  const creation = page.draftFor(draftKey, hostId)
+  const creation = page.draftFor(hostId)
   const currentDraft = useMemo<CreationDraft>(
     () => ({
-      ...(creation.id !== undefined ? { draftId: creation.id } : {}),
+      ...page.identity,
       key: draftKey,
       hostScope,
       hostId,
@@ -360,7 +341,7 @@ function NewRoutineForm({
       schedule,
     }),
     [
-      creation.id,
+      page.identity,
       draftKey,
       hostScope,
       hostId,
@@ -387,6 +368,7 @@ function NewRoutineForm({
   )
 
   const { creating, noReply } = useRoutineCreation(creation, {
+    view: page.view,
     draft: currentDraft,
     discarding: discardingRef,
     setError,
@@ -469,7 +451,12 @@ function NewRoutineForm({
     const targetHostId = validation.hostId
     const submittedDraft = currentDraft
     if (!creation.begin()) return
-    if (creation.id !== undefined) setNewRoutineDraft(submittedDraft)
+    if (submittedDraft.draftId !== undefined) {
+      // Even an untouched copy is a saved draft once submitted. Escape only cancels a rename.
+      dirtyRef.current = true
+      dirtyBeforeNameEditRef.current = true
+      setNewRoutineDraft(submittedDraft)
+    }
     setError(null)
     try {
       const entry = optionsOn(useAgentOptionsStore.getState(), targetHostId)[agentId]
@@ -526,8 +513,17 @@ function NewRoutineForm({
         )
       }
     } catch (failure) {
-      if (creation.lostReply(failure)) return
       const form = creation.current()
+      if (creation.lostReply(failure)) {
+        if (!form || useViewStore.getState().settings.open) {
+          toast(
+            t('routine.createNoReply'),
+            { label: t('routine.openList'), onClick: () => openRoutines({ toList: true }) },
+            { tone: 'warning' },
+          )
+        }
+        return
+      }
       if (form) form.setError(errorMessage(failure))
       else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
@@ -536,7 +532,6 @@ function NewRoutineForm({
   }
 
   const cancelNew = () => {
-    page.cancel()
     discardingRef.current = true
     clearNewRoutineDraft(draftKey)
     openRoutines({ toList: true, restoreScroll: true })
