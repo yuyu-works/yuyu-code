@@ -1277,17 +1277,21 @@ export function withoutActions(event: PushEvent): PushEvent {
     'sideSessionId' in event && event.sideSessionId ? { sideSessionId: event.sideSessionId } : {}
   switch (event.kind) {
     case 'permission': {
-      const { kind, sessionId, requestId, actionKind } = event
+      const { kind, sessionId, taskId, requestId, actionKind } = event
       return {
         kind,
         sessionId,
+        ...(taskId ? { taskId } : {}),
         ...side,
         ...(requestId === undefined ? {} : { requestId }),
         // 仅保留提问类别标记以在隐私模式区分「等待审批」与「Agent 提问」，不暴露任何内容。
         ...(actionKind === 'question' ? { actionKind } : {}),
       }
     }
-    case 'turn-ended':
+    case 'turn-ended': {
+      const { kind, sessionId, taskId } = event
+      return { kind, sessionId, ...(taskId ? { taskId } : {}), ...side }
+    }
     case 'error':
     case 'routine-ended':
       return { kind: event.kind, sessionId: event.sessionId, ...side }

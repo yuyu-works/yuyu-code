@@ -36,7 +36,7 @@ import {
   type TwoWayTarget,
 } from '@shared/remote/two-way'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from '@shared/remote/user-forwards'
-import { pushedAttention } from '@shared/attention'
+import { DeviceNotices } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { LimitActivityScope } from '@shared/remote/limit-activity'
@@ -409,6 +409,7 @@ export class RemoteHost {
   private paired: PairedDevice[] = []
   /** What waits for the user and whether they are at the computer, for each process to start with. */
   private waiting: Record<string, string[]> = {}
+  private readonly notices = new DeviceNotices((notice) => this.toServer(notice))
   private expiry?: Extract<HostToMain, { kind: 'subscription-expiry' }>
   private onlineExpiry?: Extract<MainToRemoteHost, { type: 'remote-host:admin-event' }>
   private liveActivity:
@@ -588,7 +589,10 @@ export class RemoteHost {
   /** Serves devices while the setting is on; the changes apply in the order they come. */
   setEnabled(enabled: boolean): Promise<void> {
     this.enabled = enabled
-    if (!enabled) this.liveActivity = null
+    if (!enabled) {
+      this.liveActivity = null
+      this.notices.clear()
+    }
     return this.reconcile()
   }
 
@@ -1012,6 +1016,7 @@ export class RemoteHost {
     for (const pending of this.reapprovals.values()) pending.answer(false)
     this.host?.post({ type: 'remote-host:account', account, daemonEpoch: this.daemonEpoch })
     if (!switched) return
+    this.notices.clear()
     this.onlineExpiry = undefined
     this.awaitingRelayProbe = false
     this.unmeasuredRelayNodes = undefined
@@ -1297,8 +1302,7 @@ export class RemoteHost {
   attention(message: Extract<HostToMain, { type: 'host:attention' }>): void {
     if (message.kind === 'subscription-expiry')
       this.expiry = message.items.length ? message : undefined
-    const attention = pushedAttention(message)
-    if (attention) this.toServer({ type: 'remote-host:attention', attention })
+    if (this.enabled) this.notices.send(message)
   }
 
   /** What waits for the user now, by session. */
@@ -1313,6 +1317,7 @@ export class RemoteHost {
   ): void {
     if (!this.enabled) return
     this.liveActivity = this.limitScope.apply(activity, this.account)
+    this.notices.update(this.liveActivity)
     this.host?.post({ type: 'remote-host:live-activity', activity: this.liveActivity })
   }
 
@@ -2580,6 +2585,7 @@ export class RemoteHost {
       case 'remote-host:status':
         if (this.host === host && this.serving && isRemoteHostStatus(message.status)) {
           const prevKey = this.ownKey
+          if (this.enabled) this.notices.flush()
           if (!this.latest && this.expiry) this.attention(this.expiry)
           if (!this.latest && this.onlineExpiry) host.post(this.onlineExpiry)
           this.latest = message.status

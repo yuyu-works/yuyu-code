@@ -6727,6 +6727,7 @@ export class AgentHost {
       steps.find((s) => s.question) ??
       steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
+    if (sessionId && kind === 'needs-you') this.activityReport.taskNeedsYou()
     const titleKey =
       kind === 'needs-you'
         ? 'tasks.needsYou'

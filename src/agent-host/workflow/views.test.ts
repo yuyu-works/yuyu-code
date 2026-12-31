@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { WORKFLOW_FORMAT, type Workflow } from '@shared/workflow'
 import type { TaskRecord } from './model'
-import { summaryOf } from './views'
+import { needsTold, summaryOf } from './views'
 
 function makeTask(workflow: Workflow, overrides?: Partial<TaskRecord>): TaskRecord {
   return {
@@ -39,6 +39,18 @@ function makeTask(workflow: Workflow, overrides?: Partial<TaskRecord>): TaskReco
     ...overrides,
   }
 }
+
+describe('needsTold', () => {
+  const asking = { kind: 'asking' as const, stepId: 's1', roundId: 'r1', sessionId: 'c1' }
+  const review = { kind: 'review' as const, stepId: 's2', roundId: 'r2' }
+
+  it('leaves out a step whose session asks, which tells of that by itself', () => {
+    expect(needsTold([])).toBe(false)
+    expect(needsTold([asking])).toBe(false)
+    expect(needsTold([{ ...asking, question: 'Which port?' }])).toBe(true)
+    expect(needsTold([asking, review])).toBe(true)
+  })
+})
 
 describe('summaryOf workflow edges and step metadata', () => {
   it('emits all explicit edges with taken counts, send-back limits, and omits youReview self-loops', () => {

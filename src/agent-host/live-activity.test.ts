@@ -407,6 +407,17 @@ it.each(['one', 'two'])('recounts cached quota pauses for account %s on refresh'
 })
 
 describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
+  it('reports a task answered within one snapshot interval even if its state looks unchanged', () => {
+    const report = new LiveActivityReport()
+    const task = makeTask()
+    const input = { now: BASE_NOW, sessions: [], tasks: [task] }
+    const before = report.next(input)
+    expect(report.next(input)).toBeNull()
+    report.taskNeedsYou()
+    expect(report.next(input)).toEqual(before)
+    expect(report.next(input)).toBeNull()
+  })
+
   it('工作流启动后即使原发起会话已空闲，仍以稳定任务级条目在 running 中保活', () => {
     const originIdle = makeSession({ id: 'origin-chat', status: 'ready', attention: 'none' })
     const queuedTask = makeTask({
@@ -1689,6 +1700,46 @@ describe('buildHostActivitySnapshot follow metadata and entity catalog (#9844)',
     })
     expect(snap.follow?.projects).toEqual({ '/work/kettu': { name: 'Kettu' } })
     expect(parseHostActivity(snap)).toEqual(snap)
+  })
+
+  it('says while a task is told to need the user, which outlasts the requests of its sessions', () => {
+    const round = { stepId: 'design', roundId: 'r-1' }
+    const told = (overrides: Partial<TaskView>): true | undefined => {
+      const task = makeTask({
+        steps: [makeStep({ state: 'running', rounds: 1 }), makeStep({ id: 'build' })],
+        rounds: [makeRound()],
+        ...overrides,
+      })
+      const snap = buildHostActivitySnapshot({ now: BASE_NOW, sessions: [], tasks: [task] })
+      expect(parseHostActivity(snap)).toEqual(snap)
+      return snap.follow!.tasks![task.id]!.told
+    }
+
+    const reviewing = [makeRound({ state: 'reviewing' })]
+    expect(told({ rounds: reviewing, needs: [{ kind: 'review', ...round }] })).toBe(true)
+    const person = [makeRound({ state: 'person', sessionId: null })]
+    expect(told({ rounds: person, needs: [{ kind: 'person', ...round }] })).toBe(true)
+
+    // Its session tells of a request by itself; a question the session does not show is the task's.
+    const asking = { kind: 'asking' as const, ...round, sessionId: 'step-design-1' }
+    const asked = [makeRound({ asking: true })]
+    expect(told({ rounds: asked, needs: [asking] })).toBeUndefined()
+    expect(told({ rounds: asked, needs: [{ ...asking, question: 'Which one?' }] })).toBe(true)
+
+    // Stuck while another step works: neither `needsYou` nor `error` is set for it.
+    const stuck = { reason: 'start_failed' as const, detail: null }
+    const mixed = {
+      rounds: [
+        makeRound({ state: 'stuck', stuck }),
+        makeRound({ id: 'r-2', stepId: 'build', sessionId: 'step-build-1' }),
+      ],
+      needs: [{ kind: 'stuck' as const, ...round, ...stuck }],
+    }
+    expect(told(mixed)).toBe(true)
+    expect(told({ ...mixed, rounds: mixed.rounds.slice(0, 1) })).toBe(true)
+
+    expect(told({})).toBeUndefined()
+    expect(told({ status: 'done', end: 'done', endedAt: BASE_NOW })).toBeUndefined()
   })
 
   it('truncates follow bySession lastLine and task line to 300 UTF-16 units without splitting surrogate pairs', () => {
