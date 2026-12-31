@@ -216,7 +216,7 @@ fun RemoteDesktopScreen(
     var stickyModifiers by remember(host.id) { mutableStateOf(StickyModifierState()) }
 
     var soundSelected by remember(host.id) { mutableStateOf<Boolean?>(null) }
-    val sound = rememberDesktopSound(host.id, prefs, { app.showToast(it) }) { soundSelected = it }
+    val sound = rememberDesktopSound(host.id, prefs, app.lock, { app.showToast(it) }) { soundSelected = it }
     val confirmNode = rememberRelayConsent(host.id)
     val controller = remember(host.id) {
         RemoteDesktopSessionController(
