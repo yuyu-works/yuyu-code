@@ -7,11 +7,24 @@ extension UsagePageRules {
     return days.map { GeometrySafety.nonNegativeFinite($0.parts.selectingCost(code).cost ?? 0) }
   }
 
+  public enum BalanceScope: String, Sendable {
+    case account, key
+  }
+
   public struct Provider: Decodable, Sendable {
     public let id: String
     public let local: Bool
     public let reader: String?
     public let balance: HostProviderBalance?
+
+    var explicitScope: BalanceScope? { balance?.scope.flatMap(BalanceScope.init(rawValue:)) }
+
+    // Match isProviderKeyQuota for hosts that predate scope.
+    func scope(among known: Set<BalanceScope> = []) -> BalanceScope {
+      if let explicitScope { return explicitScope }
+      if known.count == 1, let only = known.first { return only }
+      return balance?.unlimited == true || reader == "new-api" || reader == "sub2api" ? .key : .account
+    }
 
     public init(id: String, local: Bool, reader: String?, balance: HostProviderBalance?) {
       self.id = id
@@ -39,6 +52,10 @@ extension UsagePageRules {
   }
 
   public static func money(_ provider: Provider) -> Money {
+    money(provider, scope: provider.scope())
+  }
+
+  static func money(_ provider: Provider, scope: BalanceScope) -> Money {
     if provider.local { return Money(kind: "local") }
     guard let reader = provider.reader, !reader.isEmpty else { return Money(kind: "unsupported") }
     guard let balance = provider.balance else { return Money(kind: "unread") }
@@ -50,15 +67,15 @@ extension UsagePageRules {
       if reader != "auto" && reader != "custom" && error.contains("(HTTP 401)") { return Money(kind: "key") }
       return Money(kind: "failed", old: amount, at: balance.fetchedAt, currency: balance.currency)
     }
-    if balance.unlimited == true { return Money(kind: "unlimited") }
+    if scope == .key, balance.unlimited == true { return Money(kind: "unlimited") }
     guard let amount else { return Money(kind: "unknown") }
-    if balance.scope != "account", let limit = balance.limit, limit.isFinite, limit > 0 {
+    if scope == .key, let limit = balance.limit, limit.isFinite, limit > 0 {
       let percent = Int((min(max(limit - amount, 0), limit) / limit * 100).rounded())
       return Money(
         kind: "quota", left: amount, limit: limit, percent: percent,
         tone: amount <= 0 ? "bad" : percent >= 80 ? "warn" : "ok", currency: balance.currency)
     }
-    if balance.scope == "key" {
+    if scope == .key {
       return Money(kind: "keyQuota", left: amount, tone: amount <= 0 ? "bad" : "ok", currency: balance.currency)
     }
     return Money(kind: amount <= 0 ? "out" : "amount", amount: amount, currency: balance.currency)
@@ -101,12 +118,17 @@ extension UsagePageRules {
   }
 
   public static func balancePage(_ list: [Provider]) -> BalancePage {
-    let pairs = list.filter { !$0.local }.map { (id: $0.id, value: money($0)) }
+    let pairs = list.filter { !$0.local }.map { provider in
+      let scope = provider.scope()
+      return (id: provider.id, scope: scope, value: money(provider, scope: scope))
+    }
     return balancePage(cards: pairs, totals: pairs.map(\.value))
   }
 
   /// Action counts describe the visible cards. Monetary totals count each account once.
-  static func balancePage(cards pairs: [(id: String, value: Money)], totals: [Money]) -> BalancePage {
+  static func balancePage(
+    cards pairs: [(id: String, scope: BalanceScope, value: Money)], totals: [Money]
+  ) -> BalancePage {
     let values = pairs.map(\.value)
     let cards = pairs.filter { !$0.value.blind }.sorted { $0.value.rank < $1.value.rank }.map(\.id)
     let order = BalanceOrder(cards: cards, none: pairs.filter { $0.value.blind }.map(\.id))
@@ -128,7 +150,7 @@ extension UsagePageRules {
     }
     func title() -> BalanceTitle {
       let balances = sums { $0.amount }
-      let hasWallet = values.contains { $0.amount != nil }
+      let hasWallet = pairs.contains { $0.scope == .account }
       let limits = hasWallet ? [] : sums { $0.kind == "quota" ? $0.left : nil }
       if out + keys > 0 {
         let amounts = balances.isEmpty ? limits : balances
@@ -137,7 +159,7 @@ extension UsagePageRules {
       }
       if !balances.isEmpty { return BalanceTitle(kind: "sum", sums: balances, failed: failed) }
       if !limits.isEmpty { return BalanceTitle(kind: "keys", sums: limits, failed: failed) }
-      let kinds = Set(values.map(\.kind))
+      let kinds = Set(pairs.filter { !hasWallet || $0.scope == .account }.map(\.value.kind))
       if !hasWallet, kinds.contains("keyQuota") { return BalanceTitle(kind: "keys", failed: failed) }
       let kind =
         kinds.contains("unlimited")

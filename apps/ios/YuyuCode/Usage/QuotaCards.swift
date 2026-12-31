@@ -460,7 +460,7 @@ struct QuotaBoard {
   }
 
   var balanceOnly: Bool {
-    UsagePageRules.second(plans: cards.count + included.count, providers: balances.entries.count) == "balance"
+    UsagePageRules.second(plans: cards.count + included.count, providers: balances.walletCount) == "balance"
   }
 
   var empty: Bool { cards.isEmpty && money.isEmpty && sources.isEmpty && balances.entries.isEmpty }

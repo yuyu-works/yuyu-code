@@ -16,6 +16,7 @@ struct UsageBalances {
 
   let entries: [String: Entry]
   let page: UsagePageRules.BalancePage
+  let walletCount: Int
   let hasSeparateBalances: Bool
   let codes: [String]
 
@@ -52,6 +53,7 @@ struct UsageBalances {
       entries[card.id] = Entry(card: card, host: host, previousReading: previous, hostLabel: label)
     }
     self.entries = entries
+    walletCount = result.walletCount
     hasSeparateBalances = result.hasSeparateBalances
     page = result.page
     codes =
@@ -77,6 +79,7 @@ struct UsageBalanceTile: View {
       .lineLimit(2).allowsTightening(true).minimumScaleFactor(0.68)
       .fixedSize(horizontal: false, vertical: true).frame(minHeight: 34).padding(.top, 8)
     if let previous = last?.previousReading {
+      Text("Read failed", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.usageWarn)
       Text(verbatim: previous).font(Typography.facts).foregroundStyle(Palette.usageWarn)
     } else if balances.page.title.failed > 0 && balances.page.title.sums?.isEmpty == false {
       Text("Some balances couldn’t be refreshed", tableName: "Yuyu")
@@ -91,8 +94,8 @@ struct UsageBalanceTile: View {
   }
 
   private var last: UsageBalances.Entry? {
-    guard balances.entries.count == 1, let entry = balances.entries.values.first,
-      entry.previousReading != nil, entry.provider.balance?.scope != "key"
+    guard balances.walletCount == 1, let entry = balances.entries.values.first(where: { $0.card.scope == .account }),
+      entry.previousReading != nil
     else { return nil }
     return entry
   }
@@ -146,7 +149,7 @@ struct UsageBalanceSection: View {
       }
       providerCards
       unavailable
-      if !mixed { explanation }
+      if !mixed && balances.walletCount > 0 { explanation }
     }
     .onGeometryChange(for: CGFloat.self) {
       $0.size.width
@@ -343,7 +346,7 @@ private struct UsageBalanceCard: View {
     } else if reading.kind == "unread" || (reading.kind == "failed" && reading.old == nil) {
       Text("No reading", tableName: "Yuyu").foregroundStyle(Palette.ink3)
     } else if let amount = reading.amount ?? reading.old {
-      if item.provider.balance?.scope == "key" {
+      if item.card.scope == .key {
         message(Text(verbatim: money(amount)), Text("Available key quota", tableName: "Yuyu"))
       } else {
         balance(amount)

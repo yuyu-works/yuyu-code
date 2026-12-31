@@ -17,6 +17,93 @@ import YuyuKit
     return Source(hostId: host, provider: provider, online: online, agents: agents)
   }
 
+  private func copy(
+    _ host: String, _ amount: Double, scope: String?, at: Double = 1, name: String = "Demo",
+    reader: String = "new-api", suffix: String = "1234", limit: Double? = nil
+  ) -> Source {
+    var provider = source(host, amount, at: at, name: name, suffix: suffix).provider
+    provider.balanceSpec = ProviderBalanceSpec(reader: reader)
+    provider.balance?.scope = scope
+    provider.balance?.limit = limit
+    return Source(hostId: host, provider: provider, online: true, agents: [])
+  }
+
+  @Test func newerLegacyCopyKeepsUncappedKeyScope() {
+    let key = copy("new", 7, scope: "key")
+    let wallet = source("wallet", 30, preset: "other")
+    for reader in ["new-api", "auto"] {
+      let old = copy("old", 8, scope: nil, at: 2, reader: reader)
+      for sources in [[key, old, wallet], [old, key, wallet]] {
+        let result = UsageBalanceAccounts(sources)
+        #expect(result.cards.count == 2)
+        #expect(result.cards.first?.reading.left == 8)
+        #expect(result.cards.first?.source.provider.balance?.fetchedAt == 2)
+        #expect(result.page.title.sums?.map(\.amount) == [30])
+      }
+    }
+  }
+
+  private func checkMatchingSuffix(keyName: String) {
+    let wallet = copy("wallet", 30, scope: "account")
+    let key = copy("key", 7, scope: "key", at: 2, name: keyName, limit: 20)
+    let result = UsageBalanceAccounts([wallet, key])
+    #expect(result.cards.count == 2)
+    #expect(result.cards.compactMap(\.reading.amount) == [30])
+    #expect(result.cards.compactMap(\.reading.left) == [7])
+    #expect(result.page.title.sums?.map(\.amount) == [30])
+    #expect(result.page.title.kind == "sum")
+  }
+
+  @Test func sameNameAndSuffixKeepWalletAndKey() {
+    checkMatchingSuffix(keyName: "Demo")
+  }
+
+  @Test func differentNamesAndSameSuffixKeepWalletTotal() {
+    checkMatchingSuffix(keyName: "Other")
+  }
+
+  @Test func keyOnlyCardsStayUnderQuotaWithOrWithoutLimit() {
+    for limit: Double? in [nil, 20] {
+      let key = copy("key", 7, scope: "key", limit: limit)
+      let result = UsageBalanceAccounts([key])
+      #expect(result.cards.count == 1 && result.cards.first?.reading.left == 7)
+      #expect(UsagePageRules.second(plans: 0, providers: result.walletCount) == "quota")
+    }
+  }
+
+  @Test func failedWalletKeepsLastReadingWithoutFallingBackToKey() {
+    let wallet = copy("wallet", 30, scope: "account", at: 1200)
+    let key = copy("key", 7, scope: "key", suffix: "5678", limit: 20)
+    #expect(UsageBalanceAccounts([wallet, key]).page.title.sums?.map(\.amount) == [30])
+    var provider = wallet.provider
+    provider.balance = UsagePageRules.refreshedBalance(nil, previous: provider.balance)
+    let stale = Source(hostId: wallet.hostId, provider: provider, online: true, agents: [])
+    let result = UsageBalanceAccounts([stale, key])
+    #expect(result.walletCount == 1 && result.cards.first?.scope == .account)
+    #expect(result.cards.first?.reading.old == 30)
+    #expect(result.cards.first?.reading.at == 1200)
+    #expect(result.page.title.failed == 1)
+    #expect(result.page.title.kind == "failed")
+    #expect(result.page.title.sums?.isEmpty != false)
+    #expect(UsagePageRules.second(plans: 0, providers: result.walletCount) == "balance")
+  }
+
+  @Test func legacyCopiesUseTheOnlyScopeOrFallBackToTheReader() {
+    let wallet = copy("wallet", 30, scope: "account")
+    let key = copy("key", 7, scope: "key")
+    let gateway = copy("gateway", 8, scope: nil, at: 2, reader: "sub2api")
+    let auto = copy("auto", 35, scope: nil, at: 3, reader: "auto", limit: 50)
+    let inherited = UsageBalanceAccounts([gateway, wallet])
+    #expect(inherited.cards.map(\.scope) == [.account])
+    #expect(inherited.page.title.sums?.map(\.amount) == [8])
+    for sources in [[wallet, key, gateway, auto], [auto, gateway]] {
+      let result = UsageBalanceAccounts(sources)
+      #expect(result.cards.map(\.scope) == [.account, .key])
+      #expect(result.cards.compactMap(\.reading.left) == [8])
+      #expect(result.page.title.sums?.map(\.amount) == [35])
+    }
+  }
+
   @Test func syncedCappedKeyWithAndWithoutScopeCountsOnce() {
     var legacy = source("old", 8).provider
     legacy.balance?.limit = 20
@@ -40,6 +127,7 @@ import YuyuKit
 
   @Test func separateWalletsNeverFallBackToKeyQuota() {
     var key = source("key", 8, preset: "other").provider
+    key.balance?.scope = "key"
     key.balance?.limit = 20
     let quota = Source(hostId: "key", provider: key, online: true, agents: [])
     let mixed = [source("a", 30), source("b", 25, suffix: "5678"), quota]
@@ -147,6 +235,7 @@ import YuyuKit
   @Test func aliasesOfCappedKeysShareOneLimitBalance() {
     let input = source("a", 5)
     var first = input.provider
+    first.balance?.scope = "key"
     first.balance?.limit = 20
     var second = first
     second.name = "Work"
