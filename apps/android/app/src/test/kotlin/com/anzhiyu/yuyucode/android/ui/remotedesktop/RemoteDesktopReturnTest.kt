@@ -3,34 +3,34 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.system.AppLockAndPrivacyTest.FakeAppLockPrefs
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.system.BiometricAuthOutcome
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
-import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
-import kotlinx.coroutines.test.advanceTimeBy
-import com.anzhiyu.yuyucode.android.app.YuyuStrings
-import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenResult
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
+import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenResult
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
-import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
-import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -174,6 +174,7 @@ class RemoteDesktopReturnTest {
                 transport.sessions.value = 2
                 runCurrent()
                 assertTrue(stream.isClosed)
+                assertFalse(c.decoder.hasSurface)
                 assertEquals(1, transport.openedSessions.size)
                 if (!leftFirst) {
                     assertEquals(RemoteDesktopSessionUiState.Phase.Closed("account_changed"), c.uiState.value.phase)
@@ -181,13 +182,18 @@ class RemoteDesktopReturnTest {
                     assertNull(page.shown)
                     assertNull(enter().shown)
                 }
-                val fresh = createHarness(place = enter(current))
+                val fresh = createHarness(place = enter(current), attachSurface = false)
                 try {
                     fresh.controller.start()
                     runCurrent()
                     val next = requireNotNull(fresh.transport).openedSessions.single()
                     bringToLive(next, RemoteDesktopRouteKind.DIRECT)
+                    val surface = RemoteDesktopVideoDecoderTest.FakeSurface()
+                    c.decoder.attachDecoderSurface(surface, 1920, 1080)
+                    assertFalse(c.decoder.hasSurface)
+                    fresh.controller.decoder.attachDecoderSurface(surface, 1920, 1080)
                     renderVideo(next)
+                    assertTrue(fresh.controller.decoder.hasSurface)
                     assertTrue(fresh.controller.uiState.value.hasCurrentPicture)
                     assertEquals(1f, fresh.controller.place.viewport.value.zoom)
                     assertTrue(stream.isClosed)
