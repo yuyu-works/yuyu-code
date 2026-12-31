@@ -98,9 +98,16 @@ export struct NewRoutinePage {
     }
   }
 
+  private botGone(): boolean {
+    const id = this.copiedDraft?.botId;
+    return !!id && this.copiedHostId === this.hostId &&
+      this.store.hasCurrentBotList(this.hostId) && !this.store.botById(this.hostId, id);
+  }
+
   private followingBotName(): string {
     const draft = this.copiedDraft;
-    if (!draft?.botId || draft.inheritBotAgent !== true || this.agentChanged || this.hostId !== this.copiedHostId) {
+    if (!draft?.botId || draft.inheritBotAgent !== true || this.agentChanged ||
+      this.hostId !== this.copiedHostId || this.botGone()) {
       return '';
     }
     return this.store.botById(this.hostId, draft.botId)?.name.trim() || 'Bot';
@@ -139,6 +146,7 @@ export struct NewRoutinePage {
         this.timeLimitMinutes,
         this.agentChanged,
         this.scopeChanged,
+        this.botGone(),
       );
       const created = await this.store.createRoutine(this.hostId, draft);
       this.onCreated(created);
@@ -283,6 +291,7 @@ export struct NewRoutinePage {
               agentId: this.agentId,
               options: this.options,
               botName: this.followingBotName(),
+              botGone: this.botGone(),
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {

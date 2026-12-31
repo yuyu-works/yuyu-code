@@ -207,6 +207,7 @@ function copyForm({ bot = ops, duplicateFrom = baseBotRoutine() } = {}) {
     agentOptionsByHost: { tokyo: agentOptions, york: agentOptions },
     selectedHostId: 'tokyo',
     isHostConnected: () => true,
+    hasCurrentBotList: () => false,
     botById: (hostId, botId) => store.bots.find(b => b.hostId === hostId && b.id === botId),
     agentDisplayName: (_hostId, agentId) => ({ 'claude-code': 'Claude Code', codex: 'Codex' }[agentId] ?? agentId),
     selectableModelChoices: (hostId, agentId) => {
@@ -290,6 +291,25 @@ test('a missing Bot still follows and its name updates on the same page', async 
   assertFollowing(page, 'Build team');
   store.bots = [{ ...ops, name: '  ' }];
   assertFollowing(page, 'Bot');
+});
+
+test('a confirmed deletion switches the copy to the selected agent, a paused Bot stays linked', async () => {
+  const { page, store, drafts } = copyForm({ bot: null });
+  assertFollowing(page, 'Bot');
+  store.hasCurrentBotList = () => true;
+  store.bots = [{ ...ops, paused: true, status: 'paused' }];
+  assertFollowing(page, 'Ops');
+  await page.submit();
+  assert.equal(drafts[0][1].botId, 'bot-1');
+  assert.equal(drafts[0][1].inheritBotAgent, true);
+  page.saving = false;
+  store.bots = [];
+  assert.match(textOn(page), /Agent Codex.*Bot was deleted/);
+  button(page, /Agent /).press();
+  button(page, /^Claude Code$/).press();
+  await page.submit();
+  assert.equal(drafts[1][1].agentId, 'claude-code');
+  assert.equal(drafts[1][1].botId, undefined);
 });
 
 test('picking Claude Code and a model fixes the runner while retaining the Bot', async () => {

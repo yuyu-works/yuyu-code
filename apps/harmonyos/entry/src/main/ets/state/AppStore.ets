@@ -5673,7 +5673,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (current && !current()) this.showToast(message, '', undefined, 'alert');
       return new Error(message);
     };
-    const draft: RoutineDraft = buildDuplicateRoutineDraft(routine, copySuffix);
+    const botGone = !!routine.botId && this.hasCurrentBotList(hostId) && !this.botById(hostId, routine.botId);
+    const draft: RoutineDraft = buildDuplicateRoutineDraft(routine, copySuffix, botGone);
     const create = client.wire.createRoutine(draft, row => valid() && row.id !== routine.id);
     const reply = await client.call(create, undefined, valid, 'noReplay');
     const created = reply.routineChanged;
