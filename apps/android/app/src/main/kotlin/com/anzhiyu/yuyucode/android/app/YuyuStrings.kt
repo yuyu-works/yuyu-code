@@ -1342,7 +1342,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28998).apply {
+        HashMap<String, String>(29000).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -15348,6 +15348,7 @@ object YuyuStrings {
         m["Waiting for sign-in"] = "等待登录"
         m["Waiting for someone on %@ to choose when to restart."] = "正在等待在 %@ 上选择更新时机。"
         m["Waiting for the computer to confirm the last publish."] = "正在等电脑确认上次发布的结果。"
+        m["Waiting for the lock screen…"] = "正在等锁屏画面"
         m["Waiting for the next estimate"] = "等待电脑更新推算日期"
         m["Waiting for the next model response to measure the compacted context."] = "正在等待下一次模型响应，完成后更新压缩后的上下文占比。"
         m["Waiting for the other device to confirm the code…"] = "正在等待另一台设备确认验证码…"
@@ -15569,10 +15570,10 @@ object YuyuStrings {
         m["When a step is Auto, the agent handing it over picks one of these."] = "步骤设为自动时，由交接的智能体从这些里面选一个。"
         m["When a step is Auto, the agent handing off to it picks one of these. An agent signed in with an API key starts off here, since every step it runs is paid by the token."] = "步骤是 Auto 时，交棒给它的智能体从这些里选一个。用 API key 登录的智能体默认关着，因为它做的每一步都按 token 付费。"
         m["When a step is on Auto, the agent that hands off to it picks one of these."] = "步骤设为“自动”时，由交棒给它的智能体从这些里选一个。"
-        m["When a turn fails or stops unexpectedly"] = "当一轮对话出错或意外中断时"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["When a turn fails or stops unexpectedly"] = "当一轮对话出错或意外中断时"
         m["When a turn or a Routine fails"] = "当一轮对话失败或定时任务没跑成时"
         m["When a workflow step needs review or completes"] = "当工作流步骤需要审阅或完成时"
         m["When agents use it"] = "智能体什么时候用它"
@@ -15822,10 +15823,10 @@ object YuyuStrings {
         m["Xcode is installed."] = "Xcode 已安装。"
         m["Xcode is not installed on this computer"] = "这台电脑尚未安装 Xcode"
         m["Year"] = "本年"
-        m["Yellow"] = "黄色"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Yellow"] = "黄色"
         m["Yes"] = "是"
         m["Yes. Tap Add a computer under Computers and choose Over SSH or install the Kettu daemon on your server, then pair using its QR code or 8-character short code."] = "可以。在“电脑”中点击“添加电脑”，选择“通过 SSH”或在服务器安装鱼鱼 Code 守护进程，然后使用二维码或 8 位短配对码完成配对。"
         m["yesterday"] = "昨天"

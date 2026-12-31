@@ -324,6 +324,7 @@ class AndroidI18nMappingsAndSyncTest {
     @Test
     fun `S-01 maps display_asleep and no_active_display and hides unknown host notice copy`() {
         YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("正在等锁屏画面", YuyuStrings.t("Waiting for the lock screen…"))
         assertEquals(
             "显示器睡着了，点「唤醒」就能接着看。",
             localizedNoticeMessage("display_asleep", "Studio", canWake = true),

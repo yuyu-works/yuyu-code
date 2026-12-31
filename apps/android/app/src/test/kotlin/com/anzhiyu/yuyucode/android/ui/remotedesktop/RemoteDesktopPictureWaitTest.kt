@@ -83,6 +83,36 @@ class RemoteDesktopPictureWaitTest {
     }
 
     @Test
+    fun onlyAHostThatCanShowTheLockScreenExplainsTheCoverUntilItsFirstFreshPicture() = runTest {
+        live { h, session ->
+            val state = h.controller.uiState
+            notify(h, "screen_locked")
+            assertTrue(state.value.coverPicture)
+            assertFalse(state.value.showLockPictureHint)
+            notify(h, "screen_locked", afterSeq = 0L)
+            assertTrue(state.value.showLockPictureHint)
+            notify(h, "display_asleep")
+            assertFalse(state.value.showLockPictureHint)
+            assertTrue(state.value.showPictureCard)
+            notify(h, "display_ready")
+            assertTrue(state.value.showLockPictureHint)
+            assertFalse(state.value.showPictureCard)
+            notify(h, "screen_locked", afterSeq = 2L)
+            renderVideo(session)
+            assertTrue(state.value.showLockPictureHint)
+            sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 3u)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 4u)
+            assertFalse(state.value.coverPicture)
+            assertFalse(state.value.showLockPictureHint)
+            notify(h, "screen_locked", afterSeq = 4L)
+            assertTrue(state.value.showLockPictureHint)
+            notify(h, "screen_unlocked")
+            assertFalse(state.value.showLockPictureHint)
+            assertTrue(state.value.showPictureRetry)
+        }
+    }
+
+    @Test
     fun aLockImmediatelyFollowedBySleepKeepsTheOriginalWakeDeadline() = runTest {
         live { h, session ->
             val state = h.controller.uiState

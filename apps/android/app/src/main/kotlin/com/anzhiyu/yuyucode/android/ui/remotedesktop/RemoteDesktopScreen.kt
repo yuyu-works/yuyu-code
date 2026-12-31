@@ -512,7 +512,13 @@ fun RemoteDesktopScreen(
         )
 
         // Keep the surface mounted for the first fresh picture, including the lock screen.
-        if (session.coverPicture) Box(Modifier.fillMaxSize().background(Color.Black))
+        if (session.coverPicture) {
+            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                if (session.showLockPictureHint) {
+                    Text(YuyuStrings.t("Waiting for the lock screen…"), style = YuyuType.rowTitle, color = HudInk)
+                }
+            }
+        }
 
         // The black bars take gestures too, which makes the whole screen a trackpad in pointer mode.
         Box(

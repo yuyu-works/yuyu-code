@@ -25,6 +25,7 @@ internal data class RemoteDesktopHostWait(
     val display: String? = null,
     val locked: Boolean = false,
     val screenSaver: Boolean = false,
+    val showsLockScreen: Boolean = false,
 ) {
     val active: Boolean get() = display != null || locked || screenSaver
 
@@ -33,10 +34,12 @@ internal data class RemoteDesktopHostWait(
         "display_ready", "permission_lost" -> copy(display = null)
         // Hosts with a capture boundary repeat display_asleep if the lock screen is still asleep.
         "screen_locked" -> copy(
-            locked = true,
+            locked = true, showsLockScreen = afterSeq != null,
             display = display.takeUnless { it == "capture_failed" || (it == "display_asleep" && afterSeq != null) },
         )
-        "screen_unlocked" -> copy(locked = false, display = display.takeUnless { it == "display_asleep" })
+        "screen_unlocked" -> copy(
+            locked = false, showsLockScreen = false, display = display.takeUnless { it == "display_asleep" },
+        )
         "screen_saver_view_only", "screen_saver_protected", "screen_saver_active" -> copy(screenSaver = true)
         "screen_saver_cleared" -> copy(screenSaver = false)
         else -> this
@@ -232,8 +235,11 @@ internal data class RemoteDesktopSessionUiState(
     val bannerMessage: String?
         get() = noticeMessage?.takeIf { it.isNotBlank() && isActiveSession && noticeCode != pictureNotice }
 
+    val showLockPictureHint: Boolean
+        get() = coverPicture && waitingForLockPicture && hostWait.showsLockScreen
+
     val showPictureCard: Boolean
-        get() = waitingForPicture && (noticeCode != "screen_locked" || pictureNotice != null)
+        get() = waitingForPicture && !showLockPictureHint && (noticeCode != "screen_locked" || pictureNotice != null)
 
     val showPictureRetry: Boolean
         get() = showPictureCard && (pictureNotice != "display_asleep" || wake.showRetry)
