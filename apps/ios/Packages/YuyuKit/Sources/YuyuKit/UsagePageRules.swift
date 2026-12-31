@@ -127,14 +127,20 @@ public enum UsagePageRules {
       return Rings(show: all.prefix(3).map(\.ring), more: max(0, all.count - 3))
     }
 
+    /// The number alongside the status must describe the same window, even with duplicate labels.
+    public var lineWindow: Window? { status.window }
+
+    private var status: (kind: String, window: Window?) {
+      if let blocked { return ("back", blocked) }
+      if let covered { return ("covered", covered) }
+      if let out, let w = lead.first(where: { $0.runsOutAt == out }) { return ("early", w) }
+      if let fullest { return ("reset", fullest) }
+      return ("none", nil)
+    }
+
     public var line: Line {
-      if let w = blocked { return Line(kind: "back", window: w.name, at: w.resetsAt) }
-      if let w = covered { return Line(kind: "covered", window: w.name, at: w.resetsAt) }
-      if let out, let w = lead.first(where: { $0.runsOutAt == out }) {
-        return Line(kind: "early", window: w.name, at: out)
-      }
-      if let w = fullest { return Line(kind: "reset", window: w.name, at: w.resetsAt) }
-      return Line(kind: "none", window: nil, at: nil)
+      let (kind, window) = status
+      return Line(kind: kind, window: window?.name, at: kind == "early" ? window?.runsOutAt : window?.resetsAt)
     }
   }
 

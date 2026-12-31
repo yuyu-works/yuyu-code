@@ -73,6 +73,32 @@ import Testing
     }
   }
 
+  private func twoWindows(short: Int, week: Int, prediction: Double? = nil) -> Rules.Account {
+    let windows = [
+      Rules.Window(name: "5h", minutes: 300, percent: short, reached: short == 100,
+        covered: false, money: false, resetsAt: 500, runsOutAt: nil),
+      Rules.Window(name: "7d", minutes: 10080, percent: week, reached: week == 100,
+        covered: false, money: false, resetsAt: 700, runsOutAt: prediction),
+    ]
+    return Rules.Account(id: "one", agent: "agent", state: "ready", attention: nil, days: nil,
+      groups: [.init(kind: "plan", name: nil, windows: windows)])
+  }
+
+  @Test func lastResetDeterminesTheDisplayedWindow() {
+    let account = twoWindows(short: 100, week: 100)
+    #expect(account.lineWindow?.name == "7d")
+    #expect(account.lineWindow?.resetsAt == account.line.at)
+    #expect(account.line.at == 700)
+  }
+
+  @Test func firstPredictionDeterminesTheDisplayedWindow() {
+    let account = twoWindows(short: 80, week: 74, prediction: 400)
+    #expect(account.lineWindow?.name == "7d")
+    #expect(account.lineWindow?.percent == 74)
+    #expect(account.lineWindow?.runsOutAt == account.line.at)
+    #expect(account.line.at == 400)
+  }
+
   private struct TitleCase: Decodable {
     let name: String
     let left: Bool
