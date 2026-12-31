@@ -82,9 +82,13 @@ import Testing
 
   deinit { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
 
-  private func viewer(_ host: ShortcutComputer, id: String = "one", mac: Bool = true) -> RemoteDesktopShortcutStore {
+  private func viewer(
+    _ host: ShortcutComputer, id: String = "one", mac: Bool = true, site: String = "first",
+    account: @escaping () -> String? = { nil }
+  ) -> RemoteDesktopShortcutStore {
     let store = RemoteDesktopShortcutStore(
-      client: HostClient(channel: host), hostID: id, hostIsMacOS: mac, defaults: UserDefaults(suiteName: domain)!)
+      client: HostClient(channel: host), defaults: UserDefaults(suiteName: domain)!,
+      scope: { .init(instanceKey: site, accountID: account(), hostID: id, hostIsMacOS: mac) })
     store.start(events: host.events(), connected: true)
     return store
   }
@@ -153,6 +157,74 @@ import Testing
     reopened.replace([copy])
     try await wait { !reopened.isSaving && host.writes.count == 1 }
     #expect(other.items == [save, copy])
+  }
+
+  @Test func localShortcutsSeparateAccountsAndSignedOutUse() async throws {
+    let host = ShortcutComputer(nil)
+    let custom = try #require(RemoteDesktopShortcut(id: "u-abcdefgh", name: "Build", key: .init(code: "F6")))
+    var account: String? = "a"
+    func open() async throws -> RemoteDesktopShortcutStore {
+      let store = viewer(host, account: { account })
+      try await wait { store.isReady }
+      return store
+    }
+    let first = try await open()
+    first.replace([custom])
+    account = "b"
+    #expect(!first.isReady && first.activeItems.isEmpty)
+    first.replace([copy])
+    first.stop()
+    let second = try await open()
+    #expect(second.items == RemoteDesktopShortcut.defaults)
+    second.replace([])
+    second.stop()
+    account = nil
+    let guest = try await open()
+    #expect(guest.items == RemoteDesktopShortcut.defaults)
+    guest.replace([save])
+    guest.stop()
+    let cases: [(String?, [RemoteDesktopShortcut])] = [("a", [custom]), ("b", []), (nil, [save])]
+    for (id, expected) in cases {
+      account = id
+      let reopened = try await open()
+      #expect(reopened.items == expected)
+      reopened.stop()
+    }
+    account = "a"
+    let others = [
+      viewer(host, id: "two", account: { account }), viewer(host, mac: false, account: { account }),
+      viewer(host, site: "another", account: { account }),
+    ]
+    for other in others {
+      try await wait { other.isReady }
+      #expect(other.items == RemoteDesktopShortcut.defaults)
+      other.stop()
+    }
+    #expect(host.writes.isEmpty)
+  }
+
+  @Test func accountChangeWhileReadingCannotReuseAnOldReply() async throws {
+    let host = ShortcutComputer(["mac": [save.json]])
+    host.hold = "settings.get"
+    var account = "a"
+    let old = viewer(host, account: { account })
+    defer { old.stop() }
+    try await wait { host.waiting }
+    account = "b"
+    host.resume()
+    let next = viewer(host, account: { account })
+    defer { next.stop() }
+    try await wait { next.isReady }
+    #expect(old.activeItems.isEmpty && next.items == [save])
+    old.replace([copy])
+    #expect(host.writes.isEmpty)
+    next.replace([copy])
+    try await wait { !next.isSaving }
+    account = "a"
+    let again = viewer(host, account: { account })
+    defer { again.stop() }
+    try await wait { again.isReady }
+    #expect(again.items == [copy] && host.writes.count == 1)
   }
 
   @Test func laterDeviceWinsDespiteAnOlderReplyComingLast() async throws {

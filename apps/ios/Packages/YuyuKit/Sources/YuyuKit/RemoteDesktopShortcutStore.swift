@@ -16,17 +16,40 @@ private extension HostClient {
 /// A missing shortcuts section identifies an older computer. A missing platform in a present
 /// section uses the five defaults, and an empty list is a deliberate choice.
 @MainActor @Observable public final class RemoteDesktopShortcutStore {
+  public struct Scope: Equatable, Sendable {
+    private let instanceKey: String
+    private let accountID: String?
+    private let hostID: String
+    fileprivate let platform: String
+
+    public init(instanceKey: String, accountID: String?, hostID: String, hostIsMacOS: Bool) {
+      self.instanceKey = instanceKey
+      self.accountID = accountID
+      self.hostID = hostID
+      platform = hostIsMacOS ? "mac" : "windows"
+    }
+
+    // Never adopt a list saved without an owner. Components cannot contain the separator.
+    fileprivate var localKey: String {
+      func encode(_ value: String) -> String { Data(value.utf8).base64EncodedString() }
+      let owner = accountID.map { "user-" + encode($0) } ?? "signed-out"
+      return ["remoteDesktop.shortcuts.v2", encode(instanceKey), owner, encode(hostID), platform].joined(separator: ".")
+    }
+  }
+
   public private(set) var items = RemoteDesktopShortcut.defaults
-  public private(set) var isReady = false
+  private var loaded = false
+  public var isCurrent: Bool { scope == currentScope() }
+  public var isReady: Bool { loaded && isCurrent }
   /// An unconfirmed order must not dispatch a shortcut another viewer may have removed.
   public var activeItems: [RemoteDesktopShortcut] { isReady ? items : [] }
   public var isSaving: Bool { writer != nil }
   @ObservationIgnored public var onFailure: ((any Error) -> Void)?
 
   private let client: HostClient
-  private let platform: String
+  private let scope: Scope
+  private let currentScope: () -> Scope
   private let defaults: UserDefaults
-  private let localKey: String
   private var connected = false
   private var local = false
   private var confirmed = RemoteDesktopShortcut.defaults
@@ -36,11 +59,11 @@ private extension HostClient {
   @ObservationIgnored private var reader: Task<Void, Never>?
   @ObservationIgnored private var observer: Task<Void, Never>?
 
-  public init(client: HostClient, hostID: String, hostIsMacOS: Bool, defaults: UserDefaults = .standard) {
+  public init(client: HostClient, defaults: UserDefaults = .standard, scope: @escaping () -> Scope) {
     self.client = client
     self.defaults = defaults
-    platform = hostIsMacOS ? "mac" : "windows"
-    localKey = "remoteDesktop.shortcuts.\(platform).\(hostID)"
+    self.scope = scope()
+    currentScope = scope
   }
 
   isolated deinit {
@@ -54,7 +77,7 @@ private extension HostClient {
     observer = Task { [weak self] in
       for await event in events {
         guard !Task.isCancelled, let self else { return }
-        guard self.connected, event["type"] == "settings.changed", let settings = event["settings"],
+        guard self.connected, isCurrent, event["type"] == "settings.changed", let settings = event["settings"],
           let shared = try? sharedList(settings)
         else { continue }
         reader?.cancel()
@@ -70,14 +93,14 @@ private extension HostClient {
     observer = nil
     reader?.cancel()
     connected = false
-    isReady = false
+    loaded = false
   }
 
   public func setConnected(_ connected: Bool) {
     guard self.connected != connected else { return }
     self.connected = connected
     reader?.cancel()
-    isReady = false
+    loaded = false
     if connected {
       reload()
     } else {
@@ -90,19 +113,19 @@ private extension HostClient {
   }
 
   public func reload() {
-    guard connected, !isSaving else { return }
+    guard connected, isCurrent, !isSaving else { return }
     reader?.cancel()
     reader = Task { [weak self, client] in
       do {
         let settings = try await client.desktopShortcuts()
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, isCurrent else { return }
         if let shared = try sharedList(settings) {
           accept(shared, local: false)
         } else {
           accept(localList(), local: true)
         }
       } catch {
-        if !Task.isCancelled { self?.onFailure?(error) }
+        if !Task.isCancelled, self?.isCurrent == true { self?.onFailure?(error) }
       }
     }
   }
@@ -124,7 +147,7 @@ private extension HostClient {
       #endif
       do {
         let data = try JSONEncoder().encode(JSONValue.array(next.map(\.json)))
-        defaults.set(data, forKey: localKey)
+        defaults.set(data, forKey: scope.localKey)
         accept(next, local: true)
       } catch {
         onFailure?(error)
@@ -140,12 +163,13 @@ private extension HostClient {
   // Keep one write in flight and only the latest order behind it.
   private func save() async {
     var reconcile = false
-    while !Task.isCancelled, let next = pending {
+    while !Task.isCancelled, isCurrent, let next = pending {
       pending = nil
       let before = revision
       do {
-        let answer = try await client.saveDesktopShortcuts(next, for: platform)
+        let answer = try await client.saveDesktopShortcuts(next, for: scope.platform)
         guard !Task.isCancelled else { return }
+        guard isCurrent else { break }
         guard let shared = try sharedList(answer) else { throw invalidReply }
         // A broadcast can overtake a reply. If they disagree, ask for the current order.
         reconcile = revision != before && shared != confirmed
@@ -153,11 +177,12 @@ private extension HostClient {
       } catch {
         guard !Task.isCancelled else { return }
         reconcile = true
-        if pending == nil && connected { onFailure?(error) }
+        if pending == nil && connected && isCurrent { onFailure?(error) }
       }
     }
     guard !Task.isCancelled else { return }
     items = confirmed
+    pending = nil
     writer = nil
     if reconcile || !isReady { reload() }
   }
@@ -167,11 +192,11 @@ private extension HostClient {
     self.local = local
     confirmed = list
     if !isSaving { items = list }
-    isReady = true
+    loaded = true
   }
 
   private func localList() -> [RemoteDesktopShortcut] {
-    guard let data = defaults.data(forKey: localKey),
+    guard let data = defaults.data(forKey: scope.localKey),
       let json = try? JSONDecoder().decode(JSONValue.self, from: data),
       let saved = RemoteDesktopShortcut.read(json)
     else { return RemoteDesktopShortcut.defaults }
@@ -188,7 +213,7 @@ private extension HostClient {
     guard case .object = desktop else { throw invalidReply }
     guard let shortcuts = desktop["shortcuts"] else { return nil }
     guard case .object = shortcuts else { throw invalidReply }
-    guard let value = shortcuts[platform] else { return RemoteDesktopShortcut.defaults }
+    guard let value = shortcuts[scope.platform] else { return RemoteDesktopShortcut.defaults }
     guard let list = RemoteDesktopShortcut.read(value) else { throw invalidReply }
     return list
   }

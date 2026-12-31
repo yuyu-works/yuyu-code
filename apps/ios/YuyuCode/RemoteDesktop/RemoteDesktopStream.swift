@@ -79,7 +79,7 @@ final class RemoteDesktopStream {
 
   var shortcutInput: RemoteDesktopShortcutInput {
     RemoteDesktopShortcutInput(
-      canControl: hasControl && displaySwitch.allowsShortcuts && phase == .live && !isAskingHost,
+      canControl: hasControl && displaySwitch.allowsShortcuts && phase == .live && !isAskingHost && shortcuts.isCurrent,
       connection: connectionState, foreground: foreground, session: binarySession)
   }
   @ObservationIgnored let decoder = DeviceDecoder()
@@ -237,7 +237,7 @@ final class RemoteDesktopStream {
     self.host = host
     self.connectionState = host.state
     self.client = RemoteDesktopClient(channel: host.client.channel)
-    shortcuts = RemoteDesktopShortcutStore(client: host.client, hostID: host.id, hostIsMacOS: Self.isMac(host))
+    shortcuts = Self.makeShortcutStore(host)
     clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
     clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
     clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
@@ -437,6 +437,15 @@ final class RemoteDesktopStream {
     }
   }
 
+  private static func makeShortcutStore(_ host: HostModel) -> RemoteDesktopShortcutStore {
+    RemoteDesktopShortcutStore(client: host.client) {
+      let account = host.app?.account
+      return .init(
+        instanceKey: account?.instance.storageScope.instanceKey ?? "",
+        accountID: account?.signedInId.value, hostID: host.id, hostIsMacOS: isMac(host))
+    }
+  }
+
   private func followShortcuts() {
     shortcuts.onFailure = { [weak self] _ in
       self?.showBriefly(
@@ -447,11 +456,12 @@ final class RemoteDesktopStream {
     shortcuts.start(events: host.events(), connected: host.state.isConnected)
   }
 
-  /// A late report of the computer's system changes which platform list the viewer can edit.
-  func shortcutPlatformChanged() {
-    guard started else { return }
+  /// Replace the subscription and editor together on a change of account, site or platform.
+  func shortcutScopeChanged() {
+    guard started, !shortcuts.isCurrent else { return }
+    shortcuts.setConnected(false)
     shortcuts.stop()
-    shortcuts = RemoteDesktopShortcutStore(client: host.client, hostID: host.id, hostIsMacOS: hostIsMacOS)
+    shortcuts = Self.makeShortcutStore(host)
     followShortcuts()
   }
 
@@ -1090,7 +1100,7 @@ final class RemoteDesktopStream {
 
   @discardableResult
   func tryShortcut(_ key: RemoteDesktopShortcut.Key) -> Bool {
-    guard shortcutInput.enabled else { return false }
+    guard shortcutInput.enabled, shortcuts.isReady else { return false }
     prepareShortcut()
     return shortcutInput.send(key, legacy: enqueueInput)
   }
