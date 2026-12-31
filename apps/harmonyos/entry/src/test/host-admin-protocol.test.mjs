@@ -1530,21 +1530,30 @@ test('a lost notification receipt blocks both the source switch and category wri
 
 test("a computer's settings are read where it keeps them", () => {
   const settings = parseHostSettings({
-    general: { defaultAgent: null, defaultAgentUnset: 'last', sessionTitles: true },
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: '  codex~b  ', sessionTitles: true },
     proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost', applyToBrowser: true },
     terminal: { shellPath: '/bin/zsh' },
     git: { worktreeRoot: '/work/trees' },
     updates: { automatic: 'notify', channel: 'stable' },
     idleSessions: { release: 'never', outOfView: 5, inView: 15, limit: null },
   });
-  assert.deepEqual([settings.general.defaultAgent, settings.general.defaultAgentUnset], ['', 'last']);
+  assert.deepEqual(
+    [settings.general.defaultAgent, settings.general.defaultAgentUnset, settings.general.lastUsedAgent],
+    ['', 'last', 'codex~b'],
+  );
   assert.deepEqual(settings.proxy, { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost', applyToBrowser: true });
   assert.deepEqual(
     [settings.terminal.shellPath, settings.git.worktreeRoot, settings.updates.automatic, settings.idleSessions.release],
     ['/bin/zsh', '/work/trees', 'notify', 'never'],
   );
   const bare = parseHostSettings({});
-  assert.deepEqual([bare.proxy.mode, bare.general.defaultAgentUnset, bare.git.worktreeRoot], ['environment', undefined, '']);
+  assert.deepEqual(
+    [bare.proxy.mode, bare.general.defaultAgentUnset, bare.general.lastUsedAgent, bare.git.worktreeRoot],
+    ['environment', undefined, undefined, ''],
+  );
+  for (const bad of ['', '   ', null, 123, false]) {
+    assert.equal(parseHostSettings({ general: { lastUsedAgent: bad } }).general.lastUsedAgent, undefined);
+  }
 
   const rule = { outOfView: 5, inView: 15, limit: null, now: false };
   assert.deepEqual(parseIdleReleaseState({ memory: 'plenty', rule, fallback: [] }).rule, { outOfView: 5, inView: 15, limit: null });

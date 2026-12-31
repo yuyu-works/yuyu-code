@@ -979,3 +979,298 @@ test('legacy composer reselecting the original registration keeps only its still
     assert.deepEqual(created.provider, choice === 'same' ? provider : undefined);
   }
 });
+
+
+test('new session follows host lastUsedAgent when defaultAgentUnset is last without altering fixed default', async () => {
+  const D = 'codex~d';
+  const mac = await paired();
+  const { store } = mac;
+  mac.agents = [A, B, C, D].map(account);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+
+  // Settings page mark stays empty (not treating lastUsedAgent as fixed default).
+  assert.equal(store.configuredStartAgentId('h1'), '');
+
+  // 1. First item and saved automatic agent are A, computer policy is last with lastUsedAgent B -> opens & prepares B.
+  store.setDraft(store.newSessionDraftId, 'Hello');
+  store.setDraftOptions(store.newSessionDraftId, { hostId: 'h1', agentId: A, automaticAgent: true, projectPath: '/project' });
+  const page = await openComposer(mac);
+  assert.equal(page.agentId, B);
+  assert.equal(page.explicitAgent, false);
+  assert.equal(page.preparedId, 'held-' + B);
+  assert.equal(mac.calls.findLast(([m]) => m === 'sessions.prepare')?.[1].agentId, B);
+
+  // Fixed default C takes precedence over lastUsedAgent B.
+  mac.settings = {
+    general: { defaultAgent: C, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, C);
+  assert.equal(store.configuredStartAgentId('h1'), C);
+
+  // Disabled fixed default C falls back to A rather than jumping to lastUsedAgent B.
+  mac.settings = {
+    general: { defaultAgent: C, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [C],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, A);
+
+  // Manual pick D wins over both lastUsedAgent B and late-arriving settings.
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, B);
+  assert.equal(page.chooseAgent(D), true);
+  await turn();
+  assert.equal(page.agentId, D);
+  assert.equal(page.explicitAgent, true);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: C },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, D);
+
+  // 2. Switching computers on the same page uses target computer's own lastUsedAgent and clears on host removal.
+  const h2Settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: C },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  const client2 = new HostSessions('h2', 'Mini', async (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    const reply = result => client2.receive({ id, type: 'response', result: structuredClone(result) });
+    if (method === 'settings.get') return reply(h2Settings);
+    if (method === 'agents.list') return reply([A, B, C, D].map(account));
+    if (method === 'sessions.prepare') {
+      return reply({ id: 'held-h2-' + params.agentId, agentId: params.agentId, status: 'ready', projectPath: '/project' });
+    }
+    return reply(null);
+  }, update => store.receiveUpdate('h2', update));
+  store.clients.set('h2', client2);
+  store.hosts = [...store.hosts, { id: 'h2', name: 'Mini', connection: 'local' }];
+  page.hosts = store.hosts;
+  page.explicitAgent = false;
+  page.agentId = A;
+  await page.chooseHost('h2', true);
+  await turn();
+  assert.equal(page.hostId, 'h2');
+  assert.equal(page.agentId, C);
+  assert.equal(page.preparedId, 'held-h2-' + C);
+
+  // Removing h2 drops its cached host settings (including lastUsedAgent).
+  store.demoHosts.add('h2');
+  store.refreshDevices = () => {};
+  await store.removeHost('h2');
+  assert.equal(store.hostSettingsByHost.h2, undefined);
+
+  // Switch back to h1; disabled or removed B falls back to A, and unavailable explicit pick is never substituted.
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [B],
+    agentOrder: [A, B, C, D],
+  };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  await page.chooseHost('h1', true);
+  await turn();
+  assert.equal(page.agentId, A);
+
+  mac.agents = [A, C, D].map(account);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, C, D],
+  };
+  mac.push();
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, A);
+
+  // Late settings arrival updates automatic selection without overwriting a manual choice.
+  mac.agents = [A, B, C, D].map(account);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'ask', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, A);
+  assert.equal(store.configuredStartAgentId('h1'), '');
+
+  // Late settings.changed switches policy to last -> automatic selection moves to B and prepares B.
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+    disabledAgents: [],
+    agentOrder: [A, B, C, D],
+  };
+  mac.push();
+  assert.equal(page.selectionCurrent('h1', A), false);
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, B);
+  assert.equal(page.preparedId, 'held-' + B);
+
+  // Explicit choice whose login changes stays unavailable and is never replaced by lastUsedAgent B.
+  assert.equal(page.chooseAgent(D), true);
+  await turn();
+  store.receiveUpdate('h1', { richAgentChanged: { ...account(D), account: { id: 'changed-login', label: 'Work' } } });
+  assert.equal(page.accountUnavailable(), true);
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, D);
+
+  // 3. Older host missing defaultAgentUnset/lastUsedAgent keeps prior fallback A and empty fixed default.
+  mac.settings = { general: { defaultAgent: null }, disabledAgents: [], agentOrder: [A, B, C, D] };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  page.explicitAgent = false;
+  page.agentId = '';
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.agentId, A);
+  assert.equal(store.configuredStartAgentId('h1'), '');
+});
+
+test('shared and ordinary new session pages sync lastUsedAgent through workflowListChanged while keeping manual, draft, and role guards', async () => {
+  const shownAgent = (page) => (page.accountUnavailable() ? '' : page.agentId);
+  async function setup(share) {
+    const mac = await paired();
+    mac.settings = {
+      general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+      disabledAgents: [],
+      agentOrder: [A, B, C],
+    };
+    mac.store.hostSettingsByHost = {};
+    const page = await openComposer(mac, share);
+    page.onCreated = () => {};
+    if (share) {
+      const key = mac.store.newDraftKey('item');
+      mac.store.setDraft(key, page.prompt);
+      mac.store.changeDraft(key, { sharedFileIds: [], attachmentHost: 'h1' });
+      mac.store.persistDraft = async () => true;
+      page.keepOptions();
+    }
+    return { mac, page };
+  }
+
+  for (const kind of ['ordinary', 'automatic-share', 'manual-share']) {
+    const share = kind === 'ordinary' ? undefined : kind === 'automatic-share' ? {} : { agentId: B, agentAccountId: B };
+    const { mac, page } = await setup(share);
+    assert.equal(shownAgent(page), B, kind);
+    assert.equal(page.preparedId, 'held-' + B, kind);
+
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+
+    const expected = kind === 'manual-share' ? B : C;
+    assert.equal(shownAgent(page), expected, kind);
+    assert.equal(page.preparedId, 'held-' + expected, kind);
+
+    const beforeCreate = mac.calls.length;
+    await page.start();
+    const created = mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create');
+    assert.deepEqual(created.map(([, params]) => [params.agentId, params.preparedId]), [[expected, 'held-' + expected]], kind);
+  }
+
+  // A shared draft with a stale picked login stays blocked across workflowListChanged.
+  {
+    const { mac, page } = await setup({ agentId: B, agentAccountId: 'previous-login' });
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.preparedId, '');
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+    assert.equal(page.agentId, B);
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.preparedId, '');
+    const beforeCreate = mac.calls.length;
+    await page.start();
+    assert.deepEqual(mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create'), []);
+  }
+
+  // An active role on an automatic share page is preserved across workflowListChanged.
+  {
+    const { mac, page } = await setup({});
+    page.selectedRole = { ref: 'r1', name: 'Role', source: 'user', body: '', suggests: {} };
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+    assert.equal(shownAgent(page), B);
+    assert.equal(page.preparedId, 'held-' + B);
+  }
+});
+
+test('submitting right after a lastUsedAgent push updates the page and aborts instead of creating with an unseen account', async () => {
+  const shownAgent = (page) => (page.accountUnavailable() ? '' : page.agentId);
+  for (const share of [undefined, {}]) {
+    const label = share ? 'automatic-share' : 'ordinary';
+    const mac = await paired();
+    mac.settings = {
+      general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+      disabledAgents: [],
+      agentOrder: [A, B, C],
+    };
+    mac.store.hostSettingsByHost = {};
+    const page = await openComposer(mac, share);
+    page.onCreated = () => {};
+    if (share) {
+      const key = mac.store.newDraftKey('item');
+      mac.store.setDraft(key, page.prompt);
+      mac.store.changeDraft(key, { sharedFileIds: [], attachmentHost: 'h1' });
+      mac.store.persistDraft = async () => true;
+      page.keepOptions();
+    }
+    assert.equal(shownAgent(page), B, label);
+    assert.equal(page.preparedId, 'held-' + B, label);
+
+    // Settings push lands right before submit, before the watcher has synced the page.
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    const beforeFirstTap = mac.calls.length;
+    await page.start();
+    await turn();
+
+    assert.deepEqual(mac.calls.slice(beforeFirstTap).filter(([m]) => m === 'sessions.create'), [], label);
+    assert.equal(shownAgent(page), C, label);
+    assert.equal(page.preparedId, 'held-' + C, label);
+    assert.equal(page.prompt, 'Test', label);
+    assert.equal(page.starting, false, label);
+
+    // Once the user sees C and taps send again, creation proceeds with C and its preparation.
+    const beforeSecondTap = mac.calls.length;
+    await page.start();
+    const created = mac.calls.slice(beforeSecondTap).filter(([m]) => m === 'sessions.create');
+    assert.deepEqual(created.map(([, params]) => [params.agentId, params.preparedId]), [[C, 'held-' + C]], label);
+  }
+});
