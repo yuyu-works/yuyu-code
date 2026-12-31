@@ -2436,8 +2436,139 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       packet(kind, seq, capture)
       await flushMicrotasks()
     }
-    return { ...t, lock, send, packet, sink, drawFrame, cover, configure }
+    const unlock = () => t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    const start = t.fake.sent.length
+    const requests = () =>
+      t.fake.sent.slice(start).filter((m) => m.type === 'video.requestKeyframe')
+    const advance = (ms: number) => {
+      fakeNow += ms
+      vi.advanceTimersByTime(ms)
+    }
+    return {
+      ...t,
+      lock,
+      unlock,
+      requests,
+      advance,
+      send,
+      packet,
+      sink,
+      drawFrame,
+      cover,
+      configure,
+    }
   }
+
+  it('restarts the first picture deadline on numbered unlock and allows reconnect', async () => {
+    const t = lockViewer()
+    t.lock(4)
+    t.advance(30_000)
+    expect(t.snapshot()).toMatchObject({ phase: 'live', locked: 'dark' })
+    expect(t.requests()).toHaveLength(0)
+    t.unlock()
+    expect(t.requests()).toHaveLength(1)
+    t.advance(1_499)
+    await t.send('jpeg', 4, 10)
+    expect(t.drawFrame).not.toHaveBeenCalled()
+    expect(t.snapshot()).toMatchObject({ locked: 'dark', hasFirstFrame: false })
+    sendRemoteDesktopInput('pointer', click)
+    expect(t.inputs()).toEqual([])
+    expect(t.requests()).toHaveLength(1)
+    t.advance(1)
+    expect(t.requests()).toHaveLength(2)
+    t.unlock()
+    t.advance(2_499)
+    expect(t.requests()).toHaveLength(2)
+    t.advance(1)
+    expect(t.requests()).toHaveLength(3)
+    t.advance(10_999)
+    expect(t.snapshot().phase).toBe('live')
+    t.advance(1)
+    expect(t.snapshot()).toMatchObject({ phase: 'error', viewerError: { code: 'frame_timeout' } })
+    expect(t.fake.isClosed()).toBe(true)
+    reconnectRemoteDesktopSession('pointer')
+    t.fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    t.ready()
+    await t.send('jpeg', 1, 20)
+    expect(t.snapshot()).toMatchObject({ phase: 'live', locked: null, hasFirstFrame: true })
+  })
+
+  it.each(['jpeg', 'key'] as const)(
+    'ends the numbered unlock wait only after a fresh %s draws',
+    async (kind) => {
+      const t = lockViewer()
+      t.lock(4)
+      t.unlock()
+      expect(t.requests()).toHaveLength(1)
+      await t.send(kind, 4, 10)
+      expect(t.drawFrame).not.toHaveBeenCalled()
+      t.advance(1_500)
+      expect(t.requests()).toHaveLength(2)
+      await t.send(kind, 6, 20)
+      expect(t.snapshot()).toMatchObject({ locked: null, hasFirstFrame: true })
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([click])
+      t.advance(20_000)
+      expect(t.requests()).toHaveLength(2)
+      expect(t.snapshot().phase).toBe('live')
+    },
+  )
+
+  it.each(['hidden', 'paused', 'no_active_display', 'screen_saver_active'] as const)(
+    'defers the numbered unlock deadline until the viewer can resume after %s',
+    (reason) => {
+      const t = lockViewer()
+      t.lock(0)
+      if (reason === 'hidden') setRemoteDesktopDocumentHidden('pointer', true)
+      else if (reason === 'paused') detachRemoteDesktopViewer('pointer')
+      else t.control({ type: 'notice', code: reason, message: '' })
+      t.unlock()
+      t.advance(16_000)
+      expect(t.requests()).toHaveLength(0)
+      expect(t.snapshot().phase).toBe(reason === 'paused' ? 'paused' : 'live')
+      if (reason === 'hidden') setRemoteDesktopDocumentHidden('pointer', false)
+      else if (reason === 'paused') attachRemoteDesktopViewer('pointer', 'Mac', t.sink)
+      else if (reason === 'no_active_display')
+        t.control({ type: 'displays.changed', activeDisplayIndex: 0, displays: screens })
+      else t.control({ type: 'notice', code: 'screen_saver_cleared', message: '' })
+      expect(t.requests()).toHaveLength(1)
+      t.advance(1_500)
+      expect(t.requests()).toHaveLength(2)
+      t.advance(13_499)
+      expect(t.snapshot().phase).toBe('live')
+      t.advance(1)
+      expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+    },
+  )
+
+  it.each(['display_asleep', 'permission_lost'] as const)(
+    'keeps the numbered unlock wait suspended across a visibility change during %s',
+    (code) => {
+      const t = lockViewer()
+      t.lock(0)
+      t.control({ type: 'notice', code, message: '' })
+      t.unlock()
+      t.advance(16_000)
+      setRemoteDesktopDocumentHidden('pointer', true)
+      setRemoteDesktopDocumentHidden('pointer', false)
+      t.advance(16_000)
+      expect(t.requests()).toHaveLength(0)
+      expect(t.snapshot()).toMatchObject({ phase: 'live', locked: 'dark', notice: { code } })
+    },
+  )
+
+  it('cancels a numbered unlock deadline if permission is lost after a failed draw', async () => {
+    const t = lockViewer()
+    t.lock(0)
+    t.unlock()
+    t.drawFrame.mockReturnValue(false)
+    await t.send('jpeg', 1, 10)
+    expect(t.snapshot()).toMatchObject({ locked: 'dark', hasFirstFrame: false })
+    t.control({ type: 'notice', code: 'permission_lost', message: '' })
+    t.advance(30_000)
+    expect(t.requests()).toHaveLength(1)
+    expect(t.snapshot()).toMatchObject({ phase: 'live', locked: 'dark' })
+  })
 
   it.each(['jpeg', 'key'] as const)(
     'keeps the lock cover for late %s captured before the notice and accepts fresh video immediately',
@@ -2558,8 +2689,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     await t.send('jpeg', 3, 20)
     expect(t.snapshot().locked).toBe('pictured')
     t.lock()
-    t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    t.unlock()
     expect(t.snapshot().locked).toBeNull()
+    expect(t.requests()).toHaveLength(0)
   })
 
   it('covers the canvas and discards a pending decode until a new frame draws', async () => {
