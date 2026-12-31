@@ -34,6 +34,7 @@ import { processControl, type ProcessControl } from '../process-tree'
 import { writeFileAtomic, type WorktreeRecord } from '../storage'
 import {
   HiddenWorkError,
+  requireDraftConsent,
   worktreeOutOfReach,
   type AddRepositoryRequest,
   type BranchRename,
@@ -73,7 +74,7 @@ import {
 export { exists, parseDotGitPointer, resolveGitPath, stoppedMidway, verifyWorktreeDotGit }
 import { copyLocalFiles } from './copy'
 import { incompleteMergeCheck, originMergeRef, readDeliveryRefs } from './delivery-refs'
-import { cleanSubmodules, findHiddenWork, HiddenWorkReview } from './inside'
+import { cleanSubmodules, inspectHidden, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
 import {
@@ -116,6 +117,10 @@ import {
   taskFolderNameFor,
 } from './task-folder'
 import {
+  beforeRemoval,
+  leftoverChecks,
+  guardOf,
+  watchCheckout,
   checkoutMarker,
   finishMovedCheckout,
   interruptedRemoval,
@@ -127,7 +132,7 @@ import {
 } from './task-removal'
 import { branchRemoval, stashNotices } from './branch-removal'
 import { DraftChecks } from './draft-checks'
-import { countUncommitted, fileNotIn } from './unlisted'
+import { fileNotIn } from './unlisted'
 import { YUYU_HOME_FOLDER } from '@shared/storage'
 import { activeTurnKey, worktreeTurns } from './turns'
 import { upstreamRef } from './upstream'
@@ -294,6 +299,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     options?: RemoveWorktreeOptions,
   ): Promise<ExecResult> {
     return inTurn([repoPath], async () => {
+      await beforeRemoval(state)
       await local.recheck(state)
       const expected = laneOf(state)
       if (expected) {
@@ -303,6 +309,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         }
       }
       if (force.length) await drafts.recheck(worktreePath, state)
+      await guardOf(state)?.check(false)
       requireWanted(options)
       return git(
         repoPath,
@@ -316,11 +323,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     repoPath: string,
     worktreePath: string,
     force: readonly string[],
-    state: object,
+    state: WorktreeInspection,
     options: RemoveWorktreeOptions,
     containerRoot?: string,
   ): Promise<void> {
-    const finishMoved = await finishMovedCheckout(worktreePath, options)
+    const finishMoved = await finishMovedCheckout(worktreePath, options, state)
     for (let attempt = 0; ; attempt++) {
       const result = await runWorktreeRemove(repoPath, worktreePath, force, state, options)
       if (ok(result)) return
@@ -332,13 +339,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (!(await entryOf(repoPath, worktreePath))) {
         await dropEntry(repoPath, worktreePath, undefined, state)
         if (finishMoved) return finishMoved()
+        if (await exists(worktreePath)) await guardOf(state)?.check(true)
         if (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot)) {
-          await local.recheck(state, true)
-          requireWanted(options)
-          await removeContainerSafely(worktreePath, platform, {
-            retryDelaysMs: removeRetryDelaysMs,
-          })
-          return
+          return removeLeftover(repoPath, worktreePath, state, options)
         }
         if (!(await isDirectory(worktreePath))) return
         throw gitError('git worktree remove', result)
@@ -1908,16 +1911,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   const drafts = new DraftChecks((cwd, args) => git(cwd, args), platform)
 
-  /**
-   * How many files are not committed in a worktree's folder that git does not list. One whose
-   * `.git` file still leads to the project was a whole worktree, and else it is what a removal left.
-   */
-  async function countUnlisted(
+  async function inspectUnlisted(
     repoPath: string,
     folder: string,
     commit: string | null,
     managedChildPaths?: ReadonlySet<string>,
-  ): Promise<number> {
+  ) {
     try {
       const commonDir = await commonDirOf(repoPath)
       const pointer = await readDotGitPointer(folder)
@@ -1928,11 +1927,25 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       const whole =
         entry !== null && samePath(p.dirname(entry), p.join(commonDir, 'worktrees'), platform)
       const at = { exec, platform, commonDir, folder }
-      return await countUncommitted(at, commit, !whole, managedChildPaths)
+      return await drafts.unlisted(at, commit, !whole, managedChildPaths)
     } catch (error) {
       deps.log?.('warn', `Could not read what is not committed in ${folder}: ${messageOf(error)}`)
       throw new HostError('git_error', t('worktree.filesUnknown', { path: folder }))
     }
+  }
+
+  async function removeLeftover(
+    repo: string,
+    folder: string,
+    state: WorktreeInspection,
+    options: RemoveWorktreeOptions,
+    base?: string,
+  ) {
+    const commit = state.checkout ?? state.head ?? (base ? await resolveCommit(repo, base) : null)
+    await removeContainerSafely(folder, platform, {
+      retryDelaysMs: removeRetryDelaysMs,
+      ...leftoverChecks(state, options, local, () => inspectUnlisted(repo, folder, commit)),
+    })
   }
 
   async function isAncestor(cwd: string, a: string, b: string): Promise<boolean> {
@@ -2214,22 +2227,23 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const leftoverThere =
       folderThere && !there && (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot))
     const existsOnDisk = there || leftoverThere
+    const guard =
+      purpose === 'remove' && existsOnDisk
+        ? await watchCheckout(worktreePath, there, platform, id)
+        : undefined
     const head = await branchHead(repoPath, branch)
-    const changes = !there
-      ? undefined
-      : automaticTask && !managedChildPaths
-        ? await local.taskStatus(worktreePath)
-        : await drafts.inspect(worktreePath, managedChildPaths)
-    const uncommitted =
-      changes?.uncommitted ??
-      (leftoverThere
-        ? await countUnlisted(
-            repoPath,
-            worktreePath,
-            head ?? (await resolveCommit(repoPath, baseOid)),
-            managedChildPaths,
-          )
-        : 0)
+    const changes = leftoverThere
+      ? await inspectUnlisted(
+          repoPath,
+          worktreePath,
+          head ?? (await resolveCommit(repoPath, baseOid)),
+          managedChildPaths,
+        )
+      : !there
+        ? { uncommitted: 0 }
+        : automaticTask && !managedChildPaths
+          ? await local.taskStatus(worktreePath)
+          : await drafts.inspect(worktreePath, managedChildPaths)
     const tips = [...new Set([head, own?.head ?? null])].filter(
       (oid): oid is string => oid !== null,
     )
@@ -2288,7 +2302,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       exists: existsOnDisk,
       branchExists: head !== null,
       head,
-      ...(changes ?? { uncommitted }),
+      ...changes,
+      ...guard,
       unpushed,
       merged,
       ...(into && purpose === 'remove'
@@ -2384,6 +2399,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       : record.path
     const cleanup = new ContainerCleanup(canonicalContainer, record.repositories)
     if (containerThere) {
+      if (options) await cleanup.watch(record.path)
       const canonicalProjectPath = await canonical(projectPath).catch(() => projectPath)
       const canonicalRepoPaths = await Promise.all(
         record.repositories.map((entry) => canonical(entry.path).catch(() => entry.path)),
@@ -2493,36 +2509,27 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (!gitDir) throw new HostError('conflict', t('worktree.filesUnknown', { path: target }))
       missing.push(gitDir)
     }
-    // A task has nowhere to restore a backup. Stop at its first unique ignored file,
-    // before looking through the remaining directories for nested repositories.
     const firstOnly = !!(options?.task && !review && state && record)
     const files = review ?? (firstOnly ? new HiddenWorkReview(folder, options.branch) : null)
-    if (firstOnly && files) await local.prepare(projectPath, folder, state, record, files, true)
-    let found =
-      files?.first ??
-      (await findHiddenWork({
-        ...(review ? { review } : {}),
-        exec,
-        platform,
-        root: state?.exists ? await canonicalOrResolved(folder) : null,
-        missing,
-        own: await Promise.all(
-          seen
-            .filter((entry) => entry.exists)
-            .map(async (entry) => ({
-              path: await canonicalOrResolved(entry.path),
-              listed: !entry.unlisted,
-            })),
-        ),
-        resolve: (folder, named) => canonicalOrResolved(resolveGitPath(folder, named, platform)),
-      }))
-    if (
-      !firstOnly &&
-      state &&
-      (record || !options) &&
-      (!found || (review && found.reason !== 'unknown'))
-    ) {
-      await local.prepare(projectPath, folder, state, record, files)
+    let found = await inspectHidden({
+      ...(review ? { review } : {}),
+      exec,
+      platform,
+      root: state?.exists ? await canonicalOrResolved(folder) : null,
+      missing,
+      own: await Promise.all(
+        seen
+          .filter((entry) => entry.exists)
+          .map(async (entry) => ({
+            path: await canonicalOrResolved(entry.path),
+            listed: !entry.unlisted,
+            guard: guardOf(entry),
+          })),
+      ),
+      resolve: (folder, named) => canonicalOrResolved(resolveGitPath(folder, named, platform)),
+    })
+    if (state && (record || !options) && (!found || (review && found.reason !== 'unknown'))) {
+      await local.prepare(projectPath, folder, state, record, files, firstOnly)
       found ??= files?.first ?? null
     }
     if (found === null) return
@@ -2565,10 +2572,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (state.unsavedHead && !expected.unsavedHead) {
       throw new HostError('conflict', t('worktree.unsavedCommits'))
     }
-    if (
-      held !== null ||
-      !sameWorktreeState(state, expected, (at) => pathKey(at, platform), options.finishLeftover)
-    ) {
+    const keyOf = (at: string) => pathKey(at, platform)
+    if (options.fromClient) requireDraftConsent(state, expected, keyOf)
+    if (held !== null || !sameWorktreeState(state, expected, keyOf, options.finishLeftover)) {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
     if (options.branch !== 'discard' && !state.merged) {
@@ -2613,11 +2619,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         }
       } else if (await isSafeLeftoverDir(projectPath, record.path)) {
         // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
-        await local.recheck(state)
-        requireWanted(options)
-        await removeContainerSafely(record.path, platform, {
-          retryDelaysMs: removeRetryDelaysMs,
-        })
+        await removeLeftover(projectPath, record.path, state, options, record.baseOid)
       } else {
         throw new HostError('conflict', t('worktree.notOfProject'))
       }
@@ -2726,12 +2728,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
             target = entry.path
             await removeWorktreeWithRetry(entry.repo, target, [], repoState, options, record.path)
           } else if (await isSafeLeftoverDir(entry.repo, entry.path, record.path)) {
-            await local.recheck(repoState)
-            requireWanted(options)
             target = entry.path
-            await removeContainerSafely(entry.path, platform, {
-              retryDelaysMs: removeRetryDelaysMs,
-            })
+            await removeLeftover(entry.repo, target, repoState, options, entry.baseOid)
           } else {
             throw new HostError('conflict', t('worktree.notOfProject'))
           }

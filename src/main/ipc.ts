@@ -1227,16 +1227,16 @@ export function registerIpcHandlers({
     return new Uint8Array(image.toPNG({ scaleFactor: Math.max(1, ...image.getScaleFactors()) }))
   })
 
-  handle('app:respond-quit', 2, (_, id, answer) => {
+  handle('app:respond-quit', 2, ({ event }, id, answer) => {
+    if (!Number.isSafeInteger(id)) throw new Error('Invalid quit request id')
     if (
-      !Number.isSafeInteger(id) ||
-      (typeof answer !== 'boolean' && answer !== 'background' && answer !== 'when-idle')
-    ) {
-      throw new Error(
-        '"app:respond-quit" takes a request id and a boolean, "background" or "when-idle"',
-      )
-    }
-    quit.respond(id as number, answer)
+      typeof answer !== 'boolean' &&
+      answer !== 'save' &&
+      answer !== 'background' &&
+      answer !== 'when-idle'
+    )
+      throw new Error('Invalid quit answer')
+    quit.respond(id as number, answer, event.sender)
   })
 
   handle('app:restart', 0, () => {
@@ -3264,7 +3264,6 @@ export function registerIpcHandlers({
   })
 
   registerQuitConfirmationIpc(on, quit)
-
   on('app:set-unsaved', (event, files) => {
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
@@ -3278,7 +3277,8 @@ export function registerIpcHandlers({
   })
 
   on('app:set-pending-flush', (event, pending) => {
-    if (typeof pending === 'boolean') quit.setPendingFlush(event.sender, pending)
+    if (typeof pending === 'boolean' || pending === 'background')
+      quit.setPendingFlush(event.sender, pending)
     else log.warn('Rejected "app:set-pending-flush" with invalid pending flag')
   })
 

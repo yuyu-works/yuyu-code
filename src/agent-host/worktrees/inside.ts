@@ -1,5 +1,5 @@
 // What goes with a worktree's folder that `git status` there does not show: changes git was told to
-// pass over, and repositories outside disposable build and dependency directories,
+// pass over, and repositories anywhere in the tree, even in builds and dependencies,
 // so look only on removal, just before anything is deleted.
 //
 // Whoever could write to the folder, such as an agent in a sandbox, also wrote the configuration of
@@ -16,10 +16,12 @@ import { HostError } from '../errors'
 import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
 import {
   completeIgnoredList,
-  generatedDirectory,
+  gitNameKey,
   ignoredFileInfo,
   ignoredPaths,
 } from '../git/ignored-files'
+import { t } from '../i18n'
+import type { RemovalGuard } from './task-removal'
 import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenWork, RemoveWorktreeOptions, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
@@ -91,6 +93,7 @@ export class HiddenWorkReview {
 
 export interface WorktreeFolder {
   review?: HiddenWorkReview
+  nested?: Set<string>
   exec: Exec
   platform: Platform
   /** The folder that is to go, or null when only its registration remains. */
@@ -102,9 +105,53 @@ export interface WorktreeFolder {
     path: string
     /** Whether git still has an entry for it; without one, each of its files was compared. */
     listed: boolean
+    guard?: RemovalGuard
   }[]
   /** The real path of a folder that git names in `folder`. */
   resolve: (folder: string, named: string) => Promise<string>
+}
+
+/** Keep the nested work separate from the ignored files, which LocalFiles rechecks
+ * against the original copies. A retry must never authorize a new snapshot. */
+export async function inspectHidden(at: WorktreeFolder): Promise<HiddenWork | null> {
+  const scan = async (own: WorktreeFolder['own']) => {
+    const review = at.review ? new HiddenWorkReview(at.root ?? '', 'nested') : undefined
+    const nested = new Set<string>()
+    for (const part of own) part.guard?.configs.clear()
+    const found = await findHiddenWork({ ...at, own, review, nested })
+    return { found, nested, review, token: review?.token() }
+  }
+  const initial = await scan(at.own)
+  if (at.review && initial.review && initial.token) {
+    at.review.record([initial.token])
+    for (const item of initial.review.details) at.review.add(item, initial.review.first?.path)
+  }
+  for (const part of at.own) {
+    if (!part.guard) continue
+    part.guard.retry = async (unlisted) => {
+      const own = []
+      for (const entry of at.own) {
+        if (
+          entry !== part &&
+          !(await lstat(entry.path).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return null
+            throw error
+          }))
+        )
+          continue
+        own.push(entry === part && unlisted ? { ...entry, listed: false } : entry)
+      }
+      const current = await scan(own)
+      if (
+        current.found?.reason === 'unknown' ||
+        (!at.review && current.found) ||
+        current.token !== initial.token ||
+        [...current.nested].some((file) => !initial.nested.has(file))
+      )
+        throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    }
+  }
+  return initial.found
 }
 
 /** Something in the folder that may be saved nowhere else, or null when it can go. */
@@ -112,6 +159,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   const { platform, root, own, resolve, review, missing = [] } = at
   const p = platform === 'win32' ? path.win32 : path.posix
   const ownKeys = new Set(own.map((item) => pathKey(item.path, platform)))
+  const deepestFirst = [...own].sort((a, b) => b.path.length - a.path.length)
   /** Where git keeps what it has of each worktree that goes: it drops that too, if only later. */
   const doomedGitDirs = new Set(missing)
   /** Those of the worktrees in `own` alone, and not of one that somebody put in there. */
@@ -451,7 +499,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       'HEAD:.gitmodules',
       '--list',
     )
-    return keys.split('\0').includes(`submodule.${name}.path`)
+    const wanted = gitNameKey(`submodule.${name}.path`, platform)
+    return keys.split('\0').some((key) => gitNameKey(key, platform) === wanted)
   }
 
   const look = async (folder: string, modules = false): Promise<HiddenWork | null> => {
@@ -461,6 +510,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       const entries = await readdir(folder, { withFileTypes: true })
       const names = entries.map((entry) => entry.name)
       if (names.some(isDotGit) && !ownKeys.has(pathKey(folder, platform))) {
+        at.nested?.add(folder)
         const reason = await lostWith(folder)
         if (reason !== null) {
           if (!review || reason === 'unknown') return { path: folder, reason }
@@ -468,6 +518,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         }
       }
       const isRepository = ['HEAD', 'objects', 'refs'].every((name) => names.includes(name))
+      if (isRepository) at.nested?.add(folder)
       // Between modules/ and a repository there can be path components, never loose files.
       group = modules && !isRepository
       if (group && entries.some((entry) => !entry.isDirectory())) {
@@ -487,8 +538,14 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         if (modules && entry.name === 'modules' && !entry.isDirectory()) {
           return { path: folder, reason: 'unknown' }
         }
-        if (entry.isDirectory() && (modules || !generatedDirectory(entry.name))) {
-          inside.push(p.join(folder, entry.name))
+        if (entry.isDirectory()) inside.push(p.join(folder, entry.name))
+        else if (!modules && entry.isFile() && /^\.env(?:\.|$)/.test(entry.name)) {
+          const file = p.join(folder, entry.name)
+          const owner = deepestFirst.find((item) => isInside(file, item.path, platform))
+          if (owner?.guard) {
+            const name = p.relative(owner.path, file).split(p.sep).join('/')
+            if (!name.split('/').includes('node_modules')) owner.guard.configs.add(name)
+          }
         }
       }
     } catch (error) {

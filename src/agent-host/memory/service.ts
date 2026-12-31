@@ -12,6 +12,7 @@ import { readdir, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { longer } from '@shared/artifacts'
 import type { AgentId } from '@shared/agents'
+import { memorySyncFingerprint } from '@shared/config-sync-bridge'
 import { noteStamp, stamped } from '@shared/file-stamp'
 import {
   isMemoryEntryId,
@@ -211,6 +212,18 @@ function entryFingerprint(entry: Pick<MemoryEntry, 'title' | 'description' | 'bo
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// Run by save() under the same writer lock as sync. Older clients omit the baseline.
+export function verifyMemoryEdit(
+  expected?: string,
+): ((current: MemoryEntry | null) => void) | undefined {
+  if (expected === undefined) return undefined
+  return (current) => {
+    if (!current || memorySyncFingerprint(current) !== expected) {
+      throw new MemoryError('stale', 'The memory changed while it was being edited.')
+    }
+  }
 }
 
 export class MemoryService {

@@ -1,6 +1,7 @@
 import { lstat, readFile, realpath, rmdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
+  WorktreeInspection,
   WorktreeKeptRepository,
   WorktreeRepositoryInspection,
   WorktreeRepositoryRecord,
@@ -13,6 +14,7 @@ import { t } from '../i18n'
 import { folderName, isInside, pathKey, samePath } from '../paths'
 import type { RemoveWorktreeOptions, RemoveWorktreeResult } from './api'
 import { verifyWorktreeDotGit } from './checkout-env'
+import type { LocalFiles } from './local-files'
 import { readRefLog } from './ref-log'
 
 const RETRYABLE_WORKTREE_REMOVE_RE =
@@ -23,14 +25,160 @@ export function isRetryableWorktreeRemoveError(result: ExecResult): boolean {
   return !/is locked/i.test(text) && RETRYABLE_WORKTREE_REMOVE_RE.test(text)
 }
 
+const removal = Symbol('worktree removal')
+
+function changed(): HostError {
+  return new HostError('conflict', t('worktree.changedSinceInspected'))
+}
+
+// Include both the link and what it resolves to. A replacement at the same real
+// path can have identical Git metadata and still be a different directory.
+async function identity(file: string): Promise<string> {
+  const info = await lstat(file, { bigint: true })
+  const real = await realpath(file)
+  const target = info.isSymbolicLink() ? await lstat(real, { bigint: true }) : info
+  const type = info.isSymbolicLink() ? 'link' : info.isDirectory() ? 'directory' : 'file'
+  return JSON.stringify([
+    type,
+    real,
+    String(info.dev),
+    String(info.ino),
+    String(target.dev),
+    String(target.ino),
+  ])
+}
+
+async function registration(folder: string, platform: Platform, id?: string) {
+  const linked = await verifyWorktreeDotGit(folder, platform)
+  if (!linked.ok) throw changed()
+  const name = marker(id)
+  const files = [path.join(folder, '.git'), linked.gitDir, path.join(linked.gitDir, 'gitdir')]
+  if (name) files.push(path.join(linked.gitDir, name))
+  const signature = JSON.stringify([
+    ...(await Promise.all(files.map(identity))),
+    await readFile(path.join(linked.gitDir, 'gitdir'), 'utf8'),
+  ])
+  return { gitDir: linked.gitDir, signature }
+}
+
+export async function watchDirectory(folder: string) {
+  const read = async () =>
+    JSON.stringify(await Promise.all([folder, path.dirname(folder)].map(identity)))
+  const original = await read().catch(() => {
+    throw changed()
+  })
+  return async () => {
+    if ((await read().catch(() => null)) !== original) throw changed()
+  }
+}
+
+export interface RemovalGuard {
+  configs: Set<string>
+  listed: boolean
+  retry?: (unlisted: boolean) => Promise<void>
+  attempted: boolean
+  check(unlisted: boolean): Promise<void>
+}
+
+export async function watchCheckout(
+  folder: string,
+  listed: boolean,
+  platform: Platform,
+  id?: string,
+) {
+  const checkFolder = await watchDirectory(folder)
+  const read = () => registration(folder, platform, id)
+  const original = listed
+    ? await read().catch(() => {
+        throw changed()
+      })
+    : null
+  const maybeStat = (file: string) =>
+    lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw changed()
+    })
+  const pointer = async () => {
+    const file = path.join(folder, '.git')
+    const info = await maybeStat(file)
+    if (!info) return null
+    try {
+      return JSON.stringify([await identity(file), info.isFile() && (await readFile(file, 'utf8'))])
+    } catch {
+      throw changed()
+    }
+  }
+  const initialPointer = await pointer()
+  const guard: RemovalGuard = {
+    configs: new Set(),
+    listed,
+    attempted: false,
+    async check(unlisted: boolean) {
+      await checkFolder()
+      if (!unlisted) {
+        if (!original || (await read().catch(() => null))?.signature !== original.signature)
+          throw changed()
+      } else {
+        // Git may leave the original pointer on a custom drive after dropping its entry.
+        if (original && (await maybeStat(original.gitDir))) throw changed()
+        const current = await pointer()
+        if (current !== initialPointer && !(listed && current === null)) throw changed()
+      }
+    },
+  }
+  return { [removal]: guard }
+}
+
+export function guardOf(state?: object) {
+  return (state as { [removal]?: RemovalGuard } | undefined)?.[removal]
+}
+
+/** Git retries and a transition to recursive cleanup share the first inspection. */
+export async function beforeRemoval(state?: object, unlisted = false) {
+  const guard = guardOf(state)
+  if (!guard) return
+  await guard.check(unlisted)
+  if (guard.attempted || (unlisted && guard.listed)) {
+    if (!guard.retry) throw changed()
+    await guard.retry(unlisted).catch(() => {
+      throw changed()
+    })
+  }
+  guard.attempted = true
+}
+
+export function leftoverChecks(
+  state: WorktreeInspection,
+  options: RemoveWorktreeOptions,
+  local: LocalFiles,
+  inspect: () => Promise<Pick<WorktreeInspection, 'draft'>>,
+) {
+  return {
+    beforeWalk: () => beforeRemoval(state, true),
+    recheck: async () => {
+      await local.recheck(state, !state.unlisted)
+      const now = await inspect()
+      await guardOf(state)?.check(true)
+      // A partial Git removal has no prior inspection of the remaining files.
+      if (now.draft !== (state.unlisted ? state.draft : undefined)) throw changed()
+      requireWanted(options)
+    },
+  }
+}
+
 /** Git can empty the original checkout but fail to remove the link left in its place. */
-export async function finishMovedCheckout(folder: string, options: RemoveWorktreeOptions) {
+export async function finishMovedCheckout(
+  folder: string,
+  options: RemoveWorktreeOptions,
+  state: WorktreeInspection,
+) {
   if (!options.confirmed || !(await lstat(folder)).isSymbolicLink()) return
   const target = await realpath(folder)
   return async () => {
     if ((await realpath(folder)) !== target || !(await lstat(folder)).isSymbolicLink()) {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
+    await guardOf(state)?.check(true)
     await rmdir(target)
     await unlink(folder)
   }

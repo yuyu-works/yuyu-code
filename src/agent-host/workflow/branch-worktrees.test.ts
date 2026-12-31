@@ -1,5 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -56,8 +68,8 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     return at
   }
 
-  function worktree(branch: string, from = 'main'): WorktreeRecord {
-    const at = path.join(dir, 'drive', branch)
+  function worktree(branch: string, from = 'main', root = 'drive'): WorktreeRecord {
+    const at = path.join(dir, root, branch)
     git(repo, 'worktree', 'add', '-q', '-b', branch, at, from)
     const baseOid = git(at, 'rev-parse', 'HEAD')
     return { path: at, branch, base: baseOid, baseOid }
@@ -185,6 +197,253 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(await isThere(record.path)).toBe(false)
     expect(git(repo, 'stash', 'list')).toContain('topic')
   })
+
+  it('keeps local commits and files in a repository under an ignored build directory', async () => {
+    await writeFile(path.join(repo, '.gitignore'), 'build/\n')
+    git(repo, 'add', '.gitignore')
+    git(repo, 'commit', '-qm', 'ignore builds')
+    const record = worktree('build-notes')
+    const notes = await repository(path.join(record.path, 'build', 'notes'))
+    const head = git(notes, 'rev-parse', 'HEAD')
+    const draft = path.join(notes, 'draft')
+    await writeFile(draft, 'private')
+    const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+    expect(result.removed).toBe(false)
+    expect(git(notes, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(notes, 'show', 'HEAD:a.txt')).toBe('a.txt')
+    expect(await readFile(draft, 'utf8')).toBe('private')
+  })
+
+  it('keeps an individually ignored file under a tracked build directory', async () => {
+    await mkdir(path.join(repo, 'build'))
+    await writeFile(path.join(repo, '.gitignore'), 'build/.env\n')
+    git(repo, 'add', '.gitignore')
+    await commit(repo, 'build/tracked')
+    const record = worktree('build-env')
+    const file = path.join(record.path, 'build', '.env')
+    await writeFile(file, 'private')
+    expect(git(record.path, 'status', '--porcelain', '--ignored=matching')).toBe('!! build/.env')
+    const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+    expect(result.removed).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe('private')
+  })
+
+  describe('accented ignored paths', () => {
+    const composed = 'caf\u00e9'
+    const decomposed = 'cafe\u0301'
+
+    beforeEach(async () => {
+      if (process.platform === 'darwin') git(repo, 'config', 'core.precomposeunicode', 'true')
+      await writeFile(path.join(repo, '.gitignore'), 'build/\n')
+      git(repo, 'add', '.gitignore')
+      git(repo, 'commit', '-qm', 'ignore builds')
+    })
+
+    it.each([
+      ['NFD', decomposed],
+      ['NFC', composed],
+    ] as const)(
+      'keeps and identifies a private config under a collapsed %s directory',
+      async (_, name) => {
+        const record = worktree('accented')
+        const target = { projectPath: repo, record, into: [] }
+        const build = path.join(record.path, name, 'build')
+        await mkdir(build, { recursive: true })
+        const diskName = (await readdir(record.path)).find(
+          (entry) => entry.normalize('NFC') === composed,
+        )!
+        const gitName = process.platform === 'darwin' ? composed : name
+        for (const config of ['.env', '.env.local']) {
+          const file = path.join(record.path, diskName, 'build', config)
+          await writeFile(file, 'private')
+          expect(git(record.path, 'status', '--porcelain', '-z', '--ignored=matching')).toBe(
+            '!! ' + gitName + '/build/\0',
+          )
+          expect(await worktrees.remove(target, 'delete')).toMatchObject({
+            removed: false,
+            kept: [{ message: expect.stringContaining(file) }],
+          })
+          const shown = await worktrees.inspect(target)
+          await expect(
+            worktrees.remove(target, 'delete', { ...shown, hiddenWork: '' }),
+          ).rejects.toMatchObject({
+            code: 'conflict',
+            message: expect.stringContaining(file),
+            data: { hiddenWork: expect.any(String) },
+          })
+          expect(await readFile(file, 'utf8')).toBe('private')
+          await rm(file)
+        }
+      },
+    )
+
+    it('matches project copies by content across accent spellings on macOS', async () => {
+      const record = worktree('copy')
+      const target = { projectPath: repo, record, into: [] }
+      const copy = path.join(repo, composed, 'build')
+      const build = path.join(record.path, decomposed, 'build')
+      await mkdir(copy, { recursive: true })
+      await mkdir(build, { recursive: true })
+      await writeFile(path.join(copy, '.env.local'), 'project')
+      const file = path.join(build, '.env.local')
+      await writeFile(file, 'private')
+      const shown = await worktrees.inspect(target)
+      await expect(
+        worktrees.remove(target, 'delete', { ...shown, hiddenWork: '' }),
+      ).rejects.toMatchObject({
+        data: { hiddenWork: expect.any(String) },
+      })
+      expect(await readFile(file, 'utf8')).toBe('private')
+      await writeFile(file, 'project')
+      expect((await worktrees.remove(target, 'delete')).removed).toBe(process.platform === 'darwin')
+      expect(await readFile(path.join(copy, '.env.local'), 'utf8')).toBe('project')
+    })
+
+    it('keeps an independent checkout beneath an accented tracked directory', async () => {
+      const record = worktree('nested')
+      const folder = path.join(record.path, decomposed)
+      await mkdir(folder)
+      await commit(record.path, decomposed + '/tracked')
+      git(repo, 'merge', '-q', '--ff-only', record.branch)
+      const notes = await repository(path.join(folder, 'build', 'notes'))
+      const head = git(notes, 'rev-parse', 'HEAD')
+      const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+      expect(result.removed).toBe(false)
+      expect(git(notes, 'show', head + ':a.txt')).toBe('a.txt')
+      expect(await readFile(path.join(notes, 'a.txt'), 'utf8')).toBe('a.txt\n')
+    })
+  })
+
+  async function leftover() {
+    const record = worktree('leftover', 'main', 'project-worktrees')
+    git(repo, 'worktree', 'remove', record.path)
+    await mkdir(record.path, { recursive: true })
+    return record
+  }
+
+  it.each(['rename', 'rewrite', ...(process.platform === 'win32' ? [] : ['symlink replacement'])])(
+    'keeps a changed leftover after a %s',
+    async (change) => {
+      const record = await leftover()
+      const file = path.join(record.path, 'a-draft.txt')
+      await writeFile(file, 'first')
+      const current = task(lane('main', record, 'merged'))
+      const [left] = await branches.left(current)
+      expect(left?.state).toMatchObject({ unlisted: true, uncommitted: 1 })
+      const shown = inspection(left!.state, process.platform as Platform)
+      const next = change === 'rename' ? path.join(record.path, 'b.txt') : file
+      if (change === 'rename') await rename(file, next)
+      else if (change === 'rewrite') await writeFile(file, 'later')
+      else {
+        await rm(file)
+        await symlink('first', file)
+      }
+      await expect(branches.removeKept(current, 'main', shown)).rejects.toMatchObject({
+        code: 'conflict',
+      })
+      if (change === 'symlink replacement') expect(await readlink(file)).toBe('first')
+      else expect(await readFile(next, 'utf8')).toBe(change === 'rename' ? 'first' : 'later')
+      const again = await branches.inspect(current, 'main')
+      expect(await branches.removeKept(current, 'main', again!)).toMatchObject({ removed: true })
+    },
+  )
+
+  it('checks leftover drafts again after the final ignored file scan', async () => {
+    const record = await leftover()
+    const file = path.join(record.path, 'draft')
+    await writeFile(file, 'first')
+    const expected = await trees.inspect(repo, record)
+    const run = createExec(() => ({ ...process.env, ...ENV })).exec
+    let scans = 0
+    const manager = createWorktreeGit({
+      platform: process.platform as Platform,
+      homeDir: path.join(dir, 'home'),
+      exec: async (cmd, args, options) => {
+        const result = await run(cmd, args, options)
+        if (args.includes('--ignored=matching') && ++scans === 2) await writeFile(file, 'later')
+        return result
+      },
+    })
+    await expect(
+      manager.remove(repo, record, {
+        expected,
+        branch: 'keep',
+        confirmed: true,
+        checkHiddenWork: true,
+        task: true,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(file, 'utf8')).toBe('later')
+  })
+
+  it('keeps a new ordinary file after Git unregisters a busy worktree', async () => {
+    const record = worktree('busy-partial', 'main', 'project-worktrees')
+    const expected = await trees.inspect(repo, record)
+    const draft = path.join(record.path, 'late.txt')
+    const run = createExec(() => ({ ...process.env, ...ENV })).exec
+    const manager = createWorktreeGit({
+      platform: process.platform as Platform,
+      homeDir: path.join(dir, 'home'),
+      exec: async (cmd, args, options) => {
+        if (args.includes('worktree') && args.includes('remove')) {
+          await rm(path.join(record.path, '.git'))
+          git(repo, 'worktree', 'prune', '--expire', 'now')
+          await writeFile(draft, 'late')
+          return {
+            stdout: '',
+            stderr: 'error: failed to delete: Resource busy',
+            code: 128,
+            failure: null,
+            message: '',
+          }
+        }
+        return run(cmd, args, options)
+      },
+    })
+    await expect(
+      manager.remove(repo, record, {
+        expected,
+        branch: 'delete',
+        task: true,
+        checkHiddenWork: true,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(draft, 'utf8')).toBe('late')
+    expect(git(repo, 'rev-parse', record.branch)).toBe(record.baseOid)
+  })
+
+  it('sends an older client to the desktop when draft consent is missing', async () => {
+    const record = worktree('old-phone')
+    const file = path.join(record.path, 'draft')
+    await writeFile(file, 'private')
+    const target = { projectPath: repo, record, into: [] }
+    const shown = inspection(await worktrees.inspect(target), process.platform as Platform)
+    delete shown.draft
+    await expect(worktrees.remove(target, 'keep', shown)).rejects.toMatchObject({
+      code: 'restricted',
+      data: { reason: 'worktree.draftNeedsDesktop' },
+    })
+    expect(await readFile(file, 'utf8')).toBe('private')
+  })
+
+  it.each(['repository drafts', 'repositories'])(
+    'refuses an older client missing %s',
+    async (missing) => {
+      const { entries, both } = await twoCheckouts()
+      const file = path.join(entries[1]!.path, 'draft')
+      await writeFile(file, 'private')
+      const target = { projectPath: repo, record: both, into: [] }
+      const shown = inspection(await worktrees.inspect(target), process.platform as Platform)
+      if (missing === 'repositories') delete shown.repositories
+      else for (const part of shown.repositories!) delete part.draft
+      await expect(worktrees.remove(target, 'keep', shown)).rejects.toMatchObject({
+        code: 'restricted',
+        data: { reason: 'worktree.draftNeedsDesktop' },
+      })
+      expect(await readFile(file, 'utf8')).toBe('private')
+      expect(await isThere(entries[0]!.path)).toBe(true)
+    },
+  )
 
   it.each(['replace', 'rewrite', 'stage'])(
     'rejects stale draft consent after %s',

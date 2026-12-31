@@ -1,5 +1,6 @@
 import { lstat, opendir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { Platform } from '@shared/platform'
 import type { ExecResult } from './exec'
 
 /** Git reports some omitted directories only on stderr, even on success. CHILD_ENV
@@ -70,16 +71,31 @@ const GENERATED = new Set([
   '.venv',
 ])
 
-export function generatedDirectory(name: string): boolean {
-  return GENERATED.has(name)
+/** Git on macOS may compose accents that readdir leaves decomposed. Compare keys only. */
+export function gitNameKey(name: string, platform: Platform): string {
+  return platform === 'darwin' ? name.normalize('NFC') : name
 }
 
 /** Git collapses a rule matching a directory into one trailing slash. Nested repositories
  * have their own status and object checks, so never copy their metadata as local files. */
-export async function* ignoredPaths(tree: string, names: string[]): AsyncGenerator<string> {
+export async function* ignoredPaths(
+  tree: string,
+  names: string[],
+  configs?: ReadonlySet<string>,
+  platform: Platform = process.platform,
+): AsyncGenerator<string> {
   async function* walk(name: string): AsyncGenerator<string> {
     const folder = path.join(tree, name)
-    if (generatedDirectory(path.basename(folder))) return
+    if (GENERATED.has(path.basename(folder))) {
+      // The nested repository walk already visited these directories.
+      if (configs?.size) {
+        const prefix = gitNameKey(name, platform) + '/'
+        for (const file of configs) {
+          if (gitNameKey(file, platform).startsWith(prefix)) yield file
+        }
+      }
+      return
+    }
     if (!(await lstat(folder)).isDirectory()) throw new Error('Expected an ignored directory')
     const has = async (file: string) =>
       lstat(path.join(folder, file)).catch((error: NodeJS.ErrnoException) => {
@@ -95,7 +111,6 @@ export async function* ignoredPaths(tree: string, names: string[]): AsyncGenerat
     }
   }
   for (const name of names) {
-    if (name.split('/').slice(0, -1).some(generatedDirectory)) continue
     if (name.endsWith('/')) yield* walk(name.slice(0, -1))
     else yield name
   }

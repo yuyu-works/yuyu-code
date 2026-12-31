@@ -16,6 +16,7 @@ import {
   requireSafe,
   type LocalFile,
 } from './local-store'
+import { guardOf } from './task-removal'
 import { ignoredInLeftover } from './unlisted'
 
 // Only the first pass may reuse the list from the automatic removal's clean check.
@@ -129,7 +130,8 @@ export class LocalFiles {
     try {
       const initial = firstOnly ? part[initialIgnored] : undefined
       const names = initial ?? (await this.names(part))
-      for await (const name of ignoredPaths(part.path, names.sort())) {
+      const configs = guardOf(part)?.configs
+      for await (const name of ignoredPaths(part.path, names.sort(), configs, this.deps.platform)) {
         at = path.join(part.path, name)
         const stat = await ignoredFileInfo(part.path, name)
         if (!stat) continue
