@@ -5,6 +5,7 @@ import { usageText } from '../../components/UsageFormat';
 import { usageLimitsDuration } from '../../state/UsageLimitsFormat';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
+import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { usageStyle } from './UsageStyle';
 import { QuotaRings } from './QuotaCard';
 import type { RingArc } from './QuotaBoard';
@@ -65,10 +66,6 @@ export struct ProviderCards {
   private agentCount(count: number): string {
     return this.t(count === 1 ? '1 agent' : count + ' agents', count + ' 个智能体在用');
   }
-  private quotaNote(item: ProviderRow): string {
-    const left = this.amount(item, item.read.left);
-    return this.t(left + ' left', '还剩 ' + left);
-  }
   private barHeight(cost: number): number {
     const peak = this.board.monthCosts.reduce((a, b) => Math.max(a, b), 0);
     return cost > 0 ? Math.max(1, 44 * cost / peak) : 0;
@@ -111,7 +108,7 @@ export struct ProviderCards {
     Row({ space: 3 }) {
       Text(label).fontSize(this.font(keyLimit && !this.narrow() ? 14 : 12.5)).fontColor(this.palette.ink3);
       Text(value).fontSize(this.font(this.narrow() ? 12.5 : 14))
-        .fontWeight(600)
+        .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(this.font(this.narrow() ? 12.5 : 14)))
         .fontColor(keyLimit ? this.palette.ink : this.palette.ink2).textAlign(TextAlign.End).layoutWeight(1);
     }.width('100%').constraintSize({ minHeight: this.font(keyLimit ? 20 : 16) });
   }
@@ -147,6 +144,7 @@ export struct ProviderCards {
     } else {
       Column() {
         Text(this.amount(item, item.read.kind === 'failed' ? item.read.old : item.read.amount))
+          .fontFamily(usageNumberFont()).letterSpacing(usageTracking(this.font(this.narrow() ? 24 : 27)))
           .fontWeight(600).fontSize(this.font(this.narrow() ? 24 : 27)).lineHeight(this.font(30))
           .fontColor(item.read.kind === 'out' ? usageStyle(this.dark).danger : this.palette.ink);
         if (item.read.kind === 'out') {
@@ -199,7 +197,12 @@ export struct ProviderCards {
     } else {
       Row({ space: 4 }) {
         if (item.read.kind === 'quota') {
-          Text(this.quotaNote(item)).fontSize(this.font(12.5)).lineHeight(this.font(17)).layoutWeight(1)
+          Text() {
+            Span(this.t('', '还剩 '));
+            Span(this.amount(item, item.read.left)).fontFamily(usageNumberFont()).fontWeight(600)
+              .letterSpacing(usageTracking(this.font(12.5)));
+            Span(this.t(' left', ''));
+          }.fontSize(this.font(12.5)).lineHeight(this.font(17)).layoutWeight(1)
             .fontColor(item.read.tone === 'bad' ? usageStyle(this.dark).danger :
               item.read.tone === 'warn' ? usageStyle(this.dark).warning : this.palette.ink2);
         } else if (item.agents.length) {
@@ -242,7 +245,8 @@ export struct ProviderCards {
           Column() {
             Text(this.t('Estimated spend in 30 days', '最近 30 天约花了'))
               .fontSize(this.font(14)).lineHeight(this.font(19)).fontColor(this.palette.ink3);
-            Text(this.board.month).fontWeight(600).fontSize(this.font(30))
+            Text(this.board.month).fontFamily(usageNumberFont()).fontWeight(600).fontSize(this.font(30))
+              .letterSpacing(usageTracking(this.font(30)))
               .lineHeight(this.font(34)).fontColor(this.palette.ink);
           }.alignItems(HorizontalAlign.Start).flexShrink(1);
           if (this.board.monthCosts.length) {

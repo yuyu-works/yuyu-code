@@ -96,8 +96,7 @@ function makeItem(card: UsageLimitsCard, name: string, hosts: string, now: numbe
     t(days === 1 ? '1 day left' : days + ' days left', '还有 ' + days + ' 天') : '';
   const tier = card.tier ?? (hidden ? '' : card.signInLabel ?? (card.provider ? '' : card.plan ?? ''));
   const subtitle = [tier, date].filter(text => !!text).join(' · ');
-  const balance = card.balances.length ? t('Balance ', '余额 ') +
-    card.balances.map(b => usageLimitsMoney(b, lang)).join(' + ') : '';
+  const balance = card.balances.map(b => usageLimitsMoney(b, lang)).join(' + ');
   return { id: card.key, name, hosts, card, metric, facts: a, state: kindOf(a), note, date, balance, blocked, arcs,
     extra: shown.more, primary, focus, age, remaining, tier, subtitle, stamp };
 }

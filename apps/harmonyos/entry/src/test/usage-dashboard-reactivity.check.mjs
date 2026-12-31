@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
+import { load as loadPage } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { UsageCalendar } from '../main/ets/state/UsageCalendar.ts';
 import * as parts from '../main/ets/state/UsageTypes.ts';
 import * as stats from '../main/ets/components/UsageStats.ts';
@@ -120,12 +121,12 @@ function widget(name) {
   } });
 }
 
-const context = { ...parts, ...stats, ...format, ViewPU: View,
+const context = { ...loadPage('theme/UsageNumbers.ets'), ...parts, ...stats, ...format, ViewPU: View,
   SynchedPropertyObjectOneWayPU: Property, SynchedPropertySimpleOneWayPU: Property,
   ObservedPropertyObjectPU: Property, ObservedPropertySimplePU: Property,
   ObservedObject: { GetRawObject: value => value }, scaledFont: value => value,
   RenderingContextSettings: class {}, CanvasRenderingContext2D: CanvasContext };
-for (const name of ['Row', 'Column', 'Blank', 'Text', 'Rect', 'GridRow', 'GridCol', 'Divider', 'Button',
+for (const name of ['Row', 'Column', 'Blank', 'Text', 'Span', 'Rect', 'GridRow', 'GridCol', 'Divider', 'Button',
   'Stack', 'Scroll', 'Canvas', 'If', 'ForEach', 'Common', '__Common__', 'Gesture',
   'GestureGroup', 'LongPressGesture', 'PanGesture']) context[name] = widget(name);
 for (const name of ['FontWeight', 'HorizontalAlign', 'VerticalAlign', 'TextOverflow', 'TextAlign', 'ButtonType',

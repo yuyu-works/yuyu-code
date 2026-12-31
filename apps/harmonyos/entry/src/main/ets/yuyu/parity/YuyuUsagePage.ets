@@ -31,7 +31,7 @@ import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
 import { effectiveUsageRange } from '../../state/UsageFeed';
 import { usageLimitsFullestLine, usageLimitsWindowName } from '../../state/UsageLimitsFormat';
-import { usageLimitsHeading } from '../../state/UsageLimitsModel';
+import { formattedPlanPercent, usageLimitsHeading } from '../../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsCards, UsageLimitsWindow } from '../../state/UsageLimitsModel';
 import type { UsageHost, UsageMetric, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
 import { BarSize, DrawerSize, TypeSize } from '../../theme/Metrics';
@@ -40,6 +40,7 @@ import type { PopAnchor } from '../../theme/PopPlace';
 import { projectStrings } from '../../theme/ProjectStrings';
 import { stringsFor } from '../../theme/Strings';
 import type { AppLanguage } from '../../theme/Strings';
+import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { scaledFont } from '../../theme/Typography';
 import { usageFilterStrings } from '../../theme/UsageFilterStrings';
 import { partsWords } from '../YuyuParityText';
@@ -484,12 +485,22 @@ export struct YuyuUsagePage {
     }.constraintSize({ minHeight: BarSize.top }).width('100%');
   }
 
-  private statsLine(): string {
-    if (this.board.windowTotal !== null || this.board.month > 0) {
-      return usageFilterStrings(this.language).today + ' · ' + UsageFormat.figure(this.board.today, this.language) +
-        ' ' + usageFilterStrings(this.language).tokens;
+  // Only the reading is a figure. An account name or a window label can contain digits too.
+  private tileParts(stats: boolean): string[] {
+    if (stats) {
+      if (this.board.windowTotal !== null || this.board.month > 0) {
+        const labels = usageFilterStrings(this.language);
+        return [labels.today + ' · ', UsageFormat.figure(this.board.today, this.language), ' ' + labels.tokens];
+      }
+      return [this.words().status(this.board.stats, projectStrings(this.language).readingDots, this.words().empty)];
     }
-    return this.words().status(this.board.stats, projectStrings(this.language).readingDots, this.words().empty);
+    const line = this.quotaLine();
+    if (this.attention) return ['', String(this.attention), line.slice(String(this.attention).length)];
+    const window = this.board.fullest?.window;
+    if (!window) return [line];
+    const figure = formattedPlanPercent(window.percent, this.store.planLimitDisplayMode, window.reached);
+    const at = line.lastIndexOf(figure);
+    return at < 0 ? [line] : [line.slice(0, at), figure, line.slice(at + figure.length)];
   }
 
   private quotaLine(): string {
@@ -524,17 +535,30 @@ export struct YuyuUsagePage {
       }.width('100%');
       if (!stats && this.lastBalance) {
         Text(this.providers.total || this.providers.heading).fontColor(this.palette.ink)
-          .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+          .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(this.providers.total ? 600 : FontWeight.Medium)
+          .fontFamily(this.providers.total ? usageNumberFont() : 'sans-serif')
+          .letterSpacing(this.providers.total ? usageTracking(scaledFont(TypeSize.title, this.textSizeIndex)) : 0)
           .minFontSize(scaledFont(12, this.textSizeIndex)).maxFontSize(scaledFont(TypeSize.title, this.textSizeIndex))
           .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2);
       } else {
-        Text(stats ? this.statsLine() : this.quotaLine()).fontColor(this.palette.ink)
+        Text() {
+          ForEach(this.tileParts(stats), (part: string, index: number) => {
+            if (index === 1) {
+              Span(part).fontFamily(usageNumberFont()).fontWeight(600)
+                .letterSpacing(usageTracking(scaledFont(TypeSize.title, this.textSizeIndex)));
+            } else {
+              Span(part);
+            }
+          }, (part: string, index: number): string => index + ':' + part);
+        }.fontColor(this.palette.ink)
           .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(FontWeight.Medium);
       }
       if (stats && (this.board.windowTotal !== null || this.board.month > 0)) {
-        Text((this.board.windowTotal !== null ? this.words().thisWindow : this.words().month) + ' · ' +
-          UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
-          .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+        Text() {
+          Span((this.board.windowTotal !== null ? this.words().thisWindow : this.words().month) + ' · ');
+          Span(UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
+            .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(TypeSize.facts, this.textSizeIndex)));
+        }.fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       } else if (!stats && this.lastBalance) {
         Text(this.providers.summary).fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       } else if (!stats && this.board.fullest?.card.readAt) {
@@ -870,7 +894,8 @@ export struct YuyuUsagePage {
   private GroupTitle(name: string, count: number, first: boolean) {
     Row({ space: 6 }) {
       Text(name).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(600).flexShrink(1);
-      Text(String(count)).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink3).fontWeight(400);
+      Text(String(count)).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink3)
+        .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(16, this.textSizeIndex)));
       Blank();
       if (first && !this.searching) {
         this.SortMenu();
@@ -895,6 +920,7 @@ export struct YuyuUsagePage {
         ForEach(row.bars, (n: number, index: number) => {
           Column({ space: 4 }) {
             Text(String(n)).fontSize(scaledFont(15, this.textSizeIndex))
+              .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(15, this.textSizeIndex)))
               .fontColor(row.id === 'date' && !index && n ?
                 usageStyle(this.isDark).danger : this.palette.ink);
             Column() {
@@ -938,9 +964,16 @@ export struct YuyuUsagePage {
             AgentMark({ agentId: row.agentId ?? '', agentName: row.id, markSize: 22, isDark: this.isDark, ink: this.palette.ink });
             Column({ space: 1 }) {
               Text(row.id).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(600);
-              Text(String(row.count) + this.t(row.count === 1 ? ' account' : ' accounts', ' 个') +
-                (row.average == null ? '' : this.t(' · Average ', ' · 平均用了 ') + row.average + '%'))
-                .fontColor(this.palette.ink3).fontSize(scaledFont(13, this.textSizeIndex));
+              Text() {
+                Span(String(row.count)).fontFamily(usageNumberFont()).fontWeight(600)
+                  .letterSpacing(usageTracking(scaledFont(13, this.textSizeIndex)));
+                Span(this.t(row.count === 1 ? ' account' : ' accounts', ' 个'));
+                if (row.average != null) {
+                  Span(this.t(' · Average ', ' · 平均用了 '));
+                  Span(row.average + '%').fontFamily(usageNumberFont()).fontWeight(600)
+                    .letterSpacing(usageTracking(scaledFont(13, this.textSizeIndex)));
+                }
+              }.fontColor(this.palette.ink3).fontSize(scaledFont(13, this.textSizeIndex));
             }.alignItems(HorizontalAlign.Start).layoutWeight(1);
             YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
           }.width('100%').padding({ left: 16, right: 16, top: 9, bottom: 9 }).constraintSize({ minHeight: 66 })

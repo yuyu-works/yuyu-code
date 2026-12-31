@@ -170,6 +170,20 @@ test('DevEco token and credit cards show the login label and open the exact loca
   }
 });
 
+test('the quota tile isolates the reading even if the same figure occurs in the account name', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const store = storeFor([a], await reading([a]));
+  const page = open(usagePage(), { store, palette: {} });
+  page.board.fullest.title = 'Studio 20%';
+  for (const language of ['en', 'zh-CN']) {
+    page.language = language;
+    const parts = page.tileParts(false);
+    assert.equal(parts.join(''), page.quotaLine());
+    assert.ok(parts[0].startsWith('Studio 20%'));
+    assert.equal(parts[1], '20%');
+  }
+});
+
 test('the quota tile dates the newest reading and tracks its computer even outside the filter', async t => {
   const at = new Date(2026, 11, 29, 14, 30).getTime();
   t.mock.timers.enable({ apis: ['Date'], now: at + 60000 });
@@ -294,6 +308,9 @@ test('large usage text gets full-width notes and legends while figures stay on o
     }
     assert.equal(style('Breakdown').layoutWeight?.[0], step === 6 ? undefined : 1);
     for (const label of ['228.8K', '65%']) {
+      assert.equal(style(label).fontFamily?.[0], 'Outfit-SemiBold, sans-serif');
+      assert.equal(style(label).fontWeight[0], 600);
+      assert.equal(style(label).letterSpacing[0], -0.015 * style(label).fontSize[0]);
       assert.equal(style(label).maxLines[0], 1);
       assert.equal(style(label).flexShrink[0], 0);
     }
@@ -407,9 +424,12 @@ test('a plan window shows its own total and only the part of today inside it', a
       const today = board.page.range.from >= midnight ? 607 : 7;
       assert.equal(board.today, today);
       const page = open(usagePage(), { store: storeFor([a], usage), focus, palette: {}, language: 'zh-CN' });
-      assert.match(textOn(page), /本窗口 · 607/);
-      assert.match(textOn(page), new RegExp('今天 · ' + today + '(?![0-9])'));
-      assert.doesNotMatch(textOn(page), /30 天 · 607/);
+      // The page fixture separates adjacent spans with a space.
+      const text = textOn(page).replace(/ +/g, ' ');
+      assert.match(text, /本窗口 · 607/);
+      assert.match(text, new RegExp('今天 · ' + today + '(?![0-9])'));
+      assert.doesNotMatch(text, /30 天 · 607/);
+      assert.deepEqual(page.tileParts(true), ['今天 · ', String(today), ' Token']);
     } finally {
       feed.close();
     }
@@ -677,7 +697,8 @@ test('the original tiles and dashboard share quota attention with the list', asy
   store.usageLimits.cards[0].loginRequired = true;
   const page = open(usagePage(), { store, openQuota: true, palette: {} });
   assert.equal(page.quota.counts[1], 1);
-  assert.match(textOn(page), /Usage statistics.*Plan quota.*1 account needs attention.*15 accounts.*Most at risk/);
+  assert.deepEqual(page.tileParts(false), ['', '1', ' account needs attention']);
+  assert.match(textOn(page).replace(/ +/g, ' '), /Usage statistics.*Plan quota.*1 account needs attention.*15 accounts.*Most at risk/);
   const snapshot = page.quota;
   press(page, 'Usage statistics');
   assert.match(textOn(page), /Trend.*Breakdown/s);
@@ -698,6 +719,11 @@ test('the balance tile keeps readable totals when a different provider needs att
   const text = textOn(page);
   assert.match(text, /Balance.*¥20.00 \+ \$12.00.*3 model providers · 1 needs attention.*Vendor 0/);
   assert.equal(text.split('¥20.00 + $12.00').length, 2);
+  const nodes = textNodes(page);
+  for (const value of ['¥20.00 + $12.00', '¥20.00', '$12.00']) {
+    assert.equal(nodes.find(node => node.text === value)?.set.fontFamily?.[0], 'Outfit-SemiBold, sans-serif');
+  }
+  assert.equal(nodes.find(node => node.text === 'Vendor 0').set.fontFamily, undefined);
 });
 
 test('a late matching usage snapshot restores quota and subsequent range changes reuse it', async () => {

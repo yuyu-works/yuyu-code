@@ -9,6 +9,7 @@ import type { SaveSubscription } from '../../state/UsageSubscriptions';
 import type { UsageLimitsCard } from '../../state/UsageLimitsModel';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
+import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { quotaArc } from './QuotaBoard';
 import type { QuotaItem, RingArc } from './QuotaBoard';
 import { QuotaRings } from './QuotaCard';
@@ -119,9 +120,9 @@ export struct QuotaDrawer {
                 .fontColor(this.color(this.item.primary.level));
             } else {
               Text() {
-                Span(String(this.item.primary.percent)).fontSize(this.font(46));
-                Span('%').fontSize(this.font(24));
-              }.fontColor(this.color(this.item.primary.level));
+                Span(String(this.item.primary.percent)).fontSize(this.font(46)).letterSpacing(usageTracking(this.font(46)));
+                Span('%').fontSize(this.font(24)).letterSpacing(usageTracking(this.font(24)));
+              }.fontFamily(usageNumberFont()).fontWeight(600).fontColor(this.color(this.item.primary.level));
             }
             Text(this.item.primary.name).fontSize(this.font(15)).fontColor(this.palette.ink3)
               .margin({ left: 7, bottom: 6 });
@@ -160,7 +161,8 @@ export struct QuotaDrawer {
           Text(this.exact && arc.at ? this.when(arc.at) : arc.reset)
             .fontSize(this.font(14)).fontColor(this.palette.ink3).flexShrink(1).textAlign(TextAlign.End);
           Text(arc.usedUp ? this.t('Used up', '已用完') : arc.percent + '%').fontSize(this.font(16))
-            .fontWeight(600).textAlign(TextAlign.End)
+            .fontFamily(arc.usedUp ? 'sans-serif' : usageNumberFont()).fontWeight(600).textAlign(TextAlign.End)
+            .letterSpacing(arc.usedUp ? 0 : usageTracking(this.font(16)))
             .constraintSize({ minWidth: 54 }).fontColor(this.color(arc.level));
         }.width('100%').constraintSize({ minHeight: 50 }).padding({ top: 7, bottom: 7 })
           .accessibilityGroup(true).accessibilityDescription(arc.reset + ' ' + this.when(arc.at));

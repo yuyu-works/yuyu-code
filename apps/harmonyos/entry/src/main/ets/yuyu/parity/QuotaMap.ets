@@ -2,6 +2,7 @@ import { AgentMark } from '../../components/AgentMark';
 import { usageLimitsText } from '../../state/UsageLimitsFormat';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
+import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { usageStyle } from './UsageStyle';
 import { QuotaBoard } from './QuotaBoard';
 import type { MapBand, MapCell, QuotaItem } from './QuotaBoard';
@@ -43,22 +44,16 @@ export struct QuotaMap {
     return width < 230 ? 3 : width < 320 || !this.language.startsWith('zh') ? 2 : 1;
   }
 
-  private detail(): string {
+  private detail(): string[] {
     const item = this.held();
-    if (!item) return '';
-    const parts = [item.tier];
+    if (!item) return [];
     const w = item.primary;
-    if (w && !item.blocked) {
-      if (w.usedUp) {
-        parts.push(item.focus);
-      } else {
-        const figure = w.percent + '%';
-        parts.push(this.left ? this.t(w.name + ' ' + figure + ' left', w.name + '剩余 ' + figure) :
-          this.t(w.name + ' ' + figure + ' used', w.name + '用了 ' + figure));
-      }
-    }
-    const prefix = parts.filter(s => !!s).join(' · ');
-    return prefix && item.note ? prefix + this.t(', ', '，') : prefix;
+    const suffix = item.note ? this.t(', ', '，') : '';
+    if (!w || item.blocked) return [item.tier ? item.tier + suffix : ''];
+    const prefix = item.tier ? item.tier + ' · ' : '';
+    if (w.usedUp) return [prefix + item.focus + suffix];
+    return [prefix + w.name + this.t(' ', this.left ? '剩余 ' : '用了 '), w.percent + '%',
+      this.t(this.left ? ' left' : ' used', '') + suffix];
   }
 
   private statusColor(): string {
@@ -165,18 +160,20 @@ export struct QuotaMap {
             .ellipsisMode(EllipsisMode.CENTER).layoutWeight(1);
         }.width('100%').height(this.font(34));
         Text() {
-          Span(this.detail()).fontColor(this.palette.ink3);
+          ForEach(this.detail(), (part: string, index: number) => {
+            if (index === 1) {
+              Span(part).fontFamily(usageNumberFont()).fontWeight(600).fontColor(this.palette.ink3)
+                .letterSpacing(usageTracking(this.font(14)));
+            } else {
+              Span(part).fontColor(this.palette.ink3);
+            }
+          }, (part: string, index: number): string => index + ':' + part);
           Span(this.held()?.note ?? '').fontWeight(600).fontColor(this.statusColor());
         }.fontSize(this.font(14)).lineHeight(this.font(19)).letterSpacing(-0.15)
           .maxLines(this.headingLines()).textOverflow({ overflow: TextOverflow.Ellipsis });
       }
     }.width('100%').height(this.font(34) + 2 + this.headingLines() * this.font(19))
       .alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Start).margin({ bottom: 8 });
-  }
-
-  private average(band: MapBand): string {
-    const value = band.row.average;
-    return value === null ? '' : this.t('Avg ' + value + '% used', '平均用了 ' + value + '%');
   }
 
   @Builder
@@ -189,10 +186,18 @@ export struct QuotaMap {
       Text(band.row.agent ?? this.t('Other (' + band.row.kinds + ')', '其他 ' + band.row.kinds + ' 种'))
         .fontSize(this.font(14.5)).fontColor(this.palette.ink).fontWeight(600)
         .letterSpacing(-0.25).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
-      Text(String(band.row.count))
+      Text(String(band.row.count)).fontFamily(usageNumberFont()).fontWeight(600)
+        .letterSpacing(usageTracking(this.font(14)))
         .fontSize(this.font(14)).fontColor(this.palette.faint);
       Blank();
-      Text(this.average(band)).fontColor(this.palette.ink3).fontSize(this.font(12.5)).maxLines(1);
+      Text() {
+        if (band.row.average !== null) {
+          Span(this.t('Avg ', '平均用了 '));
+          Span(band.row.average + '%').fontFamily(usageNumberFont()).fontWeight(600)
+            .letterSpacing(usageTracking(this.font(12.5)));
+          Span(this.t(' used', ''));
+        }
+      }.fontColor(this.palette.ink3).fontSize(this.font(12.5)).maxLines(1);
     }.width('100%').height(this.snapshot().bandHeight).position({ x: 0, y: band.top }).hitTestBehavior(HitTestMode.None);
   }
 
