@@ -177,7 +177,7 @@ struct SubscriptionSection: View {
     VStack(alignment: .leading, spacing: 12) {
       if let overview {
         summary(overview)
-        controls.padding(.horizontal, 16).usageSurface()
+        controls.padding(.horizontal, 16).quotaSurface()
       } else {
         controls
       }

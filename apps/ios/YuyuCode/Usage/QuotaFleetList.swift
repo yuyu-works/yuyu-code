@@ -84,7 +84,7 @@ struct FleetList: View {
         statusGroups
         readyGroups
         if YuyuBrand.SUBSCRIPTION_DATES {
-          FleetHistogram(values: fleet.due, due: true).usageSurface(21).padding(.top, 14)
+          FleetHistogram(values: fleet.due, due: true).quotaSurface().padding(.top, 14)
         }
       } else {
         results(rows)
@@ -129,7 +129,7 @@ struct FleetList: View {
   }
 
   private var statusKinds: [String] {
-    ["need", "used", "early", "blank"].filter { fleet.counts[$0, default: 0] > 0 }
+    QuotaFleet.sections.filter { fleet.counts[$0, default: 0] > 0 }
   }
 
   @ViewBuilder private var statusGroups: some View {
@@ -192,7 +192,7 @@ struct FleetList: View {
     HStack(spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 6) {
         Text(verbatim: text).font(Typography.scaled(16, .semibold, relativeTo: .body))
-        UsageNumber.text(String(count), 16, regular: true).foregroundStyle(Palette.ink3)
+        Text.quotaFigure(String(count), 16, regular: true).foregroundStyle(Palette.ink3)
       }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)
       if order { QuotaOrder(sort: $sort, fleet: true) }
@@ -216,11 +216,11 @@ struct FleetList: View {
 private extension View {
   /// Each lazy row paints only its own part of the card.
   func fleetSurface(first: Bool, last: Bool) -> some View {
-    let top: CGFloat = first ? 21 : 0
-    let bottom: CGFloat = last ? 21 : 0
+    let top: CGFloat = first ? 20 : 0
+    let bottom: CGFloat = last ? 20 : 0
     let shape = UnevenRoundedRectangle(
       topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top)
-    return background(UsageStyle.card, in: shape).overlay(alignment: .bottom) {
+    return background(Palette.usageWell, in: shape).overlay(alignment: .bottom) {
       if !last { Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.horizontal, 16) }
     }
   }
@@ -307,7 +307,7 @@ private struct FleetAccount: View, Equatable {
       if statusFirst {
         Text(verbatim: message).font(Typography.scaled(15.5, .semibold, relativeTo: .body))
       } else if let window {
-        UsageNumber.text(window.fleetValue(left: mode.showsRemaining), 15.5)
+        Text.quotaFigure(window.fleetValue(left: mode.showsRemaining), 15.5)
       }
       if let window {
         let value = window.fleetValue(left: mode.showsRemaining)
@@ -361,7 +361,7 @@ private struct FleetHistogram: View {
         ForEach(values.indices, id: \.self) { index in
           let height: CGFloat = values[index] == 0 ? 0 : max(3, 42 * CGFloat(values[index]) / top)
           VStack(spacing: 4) {
-            UsageNumber.text(String(values[index]), 15).foregroundStyle(due && index == 0 ? Palette.limitBad : Palette.ink)
+            Text.quotaFigure(String(values[index]), 15).foregroundStyle(due && index == 0 ? Palette.limitBad : Palette.ink)
             UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4)
               .fill(color(index)).frame(width: 24, height: height).frame(height: 42, alignment: .bottom)
             Text(verbatim: names[index]).font(Typography.scaled(12, relativeTo: .caption))
@@ -374,7 +374,7 @@ private struct FleetHistogram: View {
 
   private func color(_ index: Int) -> Color {
     if due && index == 0 { return Palette.limitBad }
-    if due && index == 5 { return UsageStyle.quiet }
+    if due && index == 5 { return Palette.usageInk }
     return Palette.limitOk.opacity(0.62)
   }
 }

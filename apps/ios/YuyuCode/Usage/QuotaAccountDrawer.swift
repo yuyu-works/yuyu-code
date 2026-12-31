@@ -39,7 +39,7 @@ struct QuotaAccountDrawer: View {
     }
     .foregroundStyle(Palette.ink)
     .drawerHeight(.half(min(900, summaryHeight + infoHeight + 78), tall: 900),
-      fill: UsageStyle.ground, cornerRadius: 32, handleTop: 7)
+      fill: Palette.app, cornerRadius: 32, handleTop: 7)
     .drawer(item: $spending) { item in UsageResetDrawer(card: item) { result = $0 } }
   }
 
@@ -55,7 +55,7 @@ struct QuotaAccountDrawer: View {
         Spacer(minLength: 0)
         Button(action: putAway) {
           Image(icon: .close).font(Typography.icon(18)).foregroundStyle(Palette.ink2)
-            .frame(width: 40, height: 40).background(UsageStyle.track(large: true), in: Circle())
+            .frame(width: 40, height: 40).background(Palette.subtle, in: Circle())
         }.buttonStyle(.plain).accessibilityLabel("Close")
       }
       let layout = type.isAccessibilitySize
@@ -133,8 +133,8 @@ struct QuotaAccountDrawer: View {
     } else {
       let value = displayMode.showsRemaining ? 100 - window.percent : window.percent
       HStack(alignment: .firstTextBaseline, spacing: 0) {
-        UsageNumber.text(String(value), 46)
-        UsageNumber.text("%", 24)
+        Text.quotaFigure(String(value), 46)
+        Text.quotaFigure("%", 24)
       }.foregroundStyle(ink)
     }
     Text(verbatim: window.name).font(Typography.scaled(15, relativeTo: .body)).foregroundStyle(Palette.ink3)
@@ -156,7 +156,7 @@ struct QuotaAccountDrawer: View {
       }
       .padding(.horizontal, 16).contentShape(Rectangle())
       .opacity(card.card.state == .failed ? 0.42 : 1)
-    }.buttonStyle(.plain).usageSurface(21)
+    }.buttonStyle(.plain).quotaSurface()
     .accessibilityHint(Text(exact ? "Show time until reset" : "Show exact reset times", tableName: "Yuyu"))
   }
 
@@ -184,7 +184,7 @@ struct QuotaAccountDrawer: View {
       Text(verbatim: note).font(Typography.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       Group {
         if used { Text("Used up").font(Typography.scaled(16, .semibold, relativeTo: .body)) }
-        else { UsageNumber.text("\(share)%", 16) }
+        else { Text.quotaFigure("\(share)%", 16) }
       }.foregroundStyle(used ? Palette.usageBad : window.quotaInk)
         .frame(minWidth: 54, alignment: .trailing).layoutPriority(1)
     }
@@ -247,7 +247,7 @@ struct QuotaAccountDrawer: View {
           }
         }.frame(minHeight: 50).contentShape(Rectangle())
       }.disabled(card.card.state == .reading)
-    }.buttonStyle(.plain).padding(.horizontal, 16).usageSurface(21)
+    }.buttonStyle(.plain).padding(.horizontal, 16).quotaSurface()
     if !card.card.places.isEmpty {
       Text("Used on").quotaSectionHeading()
       VStack(spacing: 0) {
@@ -255,7 +255,7 @@ struct QuotaAccountDrawer: View {
           if index > 0 { Divider() }
           link(Text(verbatim: place.hostName)) { settings(place.hostId, place.agentId) }
         }
-      }.padding(.horizontal, 16).usageSurface(21)
+      }.padding(.horizontal, 16).quotaSurface()
     }
   }
 
@@ -307,7 +307,7 @@ struct QuotaAccountInfo: View {
         }
       }
     }
-    .buttonStyle(.plain).padding(.horizontal, 16).usageSurface(21)
+    .buttonStyle(.plain).padding(.horizontal, 16).quotaSurface()
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
   }
 

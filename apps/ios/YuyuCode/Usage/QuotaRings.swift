@@ -53,7 +53,7 @@ struct QuotaRingStack: View {
       if card.blocked || card.card.state == .notYet {
         blank
       } else if card.card.state == .reading {
-        Circle().strokeBorder(UsageStyle.track(), lineWidth: weight)
+        Circle().strokeBorder(Palette.lineSubtle, lineWidth: weight)
       } else if items.isEmpty {
         blank
       } else {
@@ -117,7 +117,7 @@ struct QuotaRings: View {
             Text(verbatim: items[index].label).foregroundStyle(Palette.ink3)
             Spacer(minLength: 0)
           }
-          Capsule().fill(UsageStyle.track()).frame(width: 30, height: 9)
+          Capsule().fill(Palette.lineSubtle).frame(width: 30, height: 9)
         }.frame(minHeight: narrow ? 18 : 20)
       }.accessibilityHidden(true)
     } else if card.card.state == .notYet {
@@ -170,85 +170,22 @@ private struct QuotaAmount: View {
       Text("Used up").font(Typography.scaled(pointSize, .semibold, relativeTo: .footnote))
         .foregroundStyle(window.quotaInk)
     } else {
-      UsageNumber.text(mode.formattedPercent(usedPercent: window.percent), pointSize)
+      Text.quotaFigure(mode.formattedPercent(usedPercent: window.percent), pointSize)
         .foregroundStyle(window.quotaInk)
     }
   }
 }
 
-struct QuotaHeadline: View {
-  let title: UsagePageRules.Title
-  let now: Double
-  let left: Bool
-  @Binding var sort: QuotaSort
-  @Environment(\.dynamicTypeSize) private var type
-
-  var body: some View {
-    let layout = type.isAccessibilitySize
-      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-      : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
-    VStack(alignment: .leading, spacing: 2) {
-      big.font(Typography.scaled(28, .semibold, relativeTo: .title2))
-        .tracking(-0.9).foregroundStyle(Palette.ink).frame(minHeight: 34)
-      layout {
-        if let small = title.small {
-          Text(verbatim: note(small)).font(Typography.scaled(14, relativeTo: .footnote))
-            .tracking(-0.15).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: 19, alignment: .leading)
-        } else if !type.isAccessibilitySize {
-          Spacer(minLength: 0)
-        }
-        QuotaOrder(sort: $sort).layoutPriority(1)
-      }
-    }
+extension Text {
+  static func quotaFigure(_ value: String, _ size: CGFloat, regular: Bool = false) -> Text {
+    let font = Typography.scaled(size, regular ? .regular : .semibold, relativeTo: .body)
+    return Text(verbatim: value).font(font.monospacedDigit())
   }
+}
 
-  static func ready(_ count: Int, size: CGFloat) -> Text {
-    Text("\(UsageNumber.text(String(count), size)) ready", tableName: "Yuyu")
-  }
-
-  private var big: Text {
-    let n = UsageNumber.text(String(title.big.count ?? 0), 28)
-    switch title.big.kind {
-    case "need": return Text("\(n) need attention", tableName: "Yuyu")
-    case "usable": return Self.ready(title.big.count ?? 0, size: 28)
-    case "allUsed": return Text("All used up", tableName: "Yuyu")
-    case "reading": return Text("Reading…", tableName: "Yuyu")
-    case "failed": return Text("Couldn’t read plan usage")
-    case "fine": return Text("Enough for everyone", tableName: "Yuyu")
-    default: return Text("Plan quota")
-    }
-  }
-
-  private func note(_ message: UsagePageRules.Message) -> String {
-    let count = message.count ?? 0
-    let time = message.at.map { UsageFormat.left(max(0, $0 - now)) }
-    var words: [String] = []
-    switch message.kind {
-    case "need":
-      if let n = message.stopped, n > 0 { words.append(String(localized: "\(n) stopped", table: "Yuyu")) }
-      if let n = message.login, n > 0 { words.append(String(localized: "\(n) need to sign in", table: "Yuyu")) }
-      if let n = message.soon, n > 0 { words.append(String(localized: "\(n) ending soon", table: "Yuyu")) }
-    case "unread":
-      if let n = message.failed, n > 0 { words.append(String(localized: "\(n) failed to load", table: "Yuyu")) }
-      if let n = message.reading, n > 0 { words.append(String(localized: "\(n) loading", table: "Yuyu")) }
-    case "accounts": return String(localized: "\(count) accounts", table: "Yuyu")
-    case "back", "used":
-      if count > 0 { words.append(String(localized: "\(count) used up", table: "Yuyu")) }
-      if let time { words.append(String(localized: "one back in \(time)", table: "Yuyu")) }
-    case "early":
-      words.append(String(localized: "\(count) will run out early", table: "Yuyu"))
-      if let time { words.append(String(localized: "first in \(time)", table: "Yuyu")) }
-    case "tightest":
-      let value = String(message.percent ?? 0) + "%"
-      words.append(
-        left
-          ? String(localized: "Tightest has \(value) left", table: "Yuyu")
-          : String(localized: "Tightest used \(value)", table: "Yuyu"))
-      if let time { words.append(String(localized: "Resets in \(time)")) }
-    default: break
-    }
-    return words.joined(separator: String(localized: "Usage separator", table: "Yuyu"))
+extension View {
+  func quotaSurface() -> some View {
+    background(Palette.usageWell, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
   }
 }
 
@@ -282,7 +219,7 @@ struct IncludedQuota: View {
             }
           }
         }
-      }.padding(14).usageSurface(18)
+      }.padding(14).quotaSurface()
     }
   }
 }

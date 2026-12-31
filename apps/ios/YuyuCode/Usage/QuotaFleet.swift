@@ -2,6 +2,7 @@ import SwiftUI
 import YuyuKit
 
 struct QuotaFleet {
+  static let sections = ["need", "used", "early", "blank"]
   let byID: [String: QuotaCard]
   let groups: [UsagePageRules.Agent]
   let ready: [UsagePageRules.Agent]
@@ -20,7 +21,7 @@ struct QuotaFleet {
       switch kind {
       case "used", "need": Palette.limitBad
       case "early": Palette.limitWarn
-      case "blank": UsageStyle.quiet
+      case "blank": Palette.usageInk
       default:
         Palette.limitOk.opacity(
           scheme == .dark ? [0.14, 0.29, 0.47, 0.69, 1][shade] : [0.15, 0.32, 0.52, 0.74, 1][shade])
@@ -33,8 +34,11 @@ struct QuotaFleet {
     byID = lookup
     groups = UsagePageRules.agents(accounts)
     ready = UsagePageRules.agents(accounts.filter { $0.kind == "ok" }, max: .max)
-    ordered = UsagePageRules.order(accounts).compactMap { lookup[$0.id] }
-    kinds = Dictionary(grouping: ordered) { $0.account.kind }
+    let ranked = UsagePageRules.order(accounts).compactMap { lookup[$0.id] }
+    let grouped = Dictionary(grouping: ranked) { $0.account.kind }
+    kinds = grouped
+    // The tile starts with the same accounts as the first sections of the list.
+    ordered = (Self.sections + ["ok"]).flatMap { grouped[$0, default: []] }
     counts = UsagePageRules.count(accounts)
     resets = UsagePageRules.resetRows(accounts, now: now, calendar: .current).map(\.total)
     due = UsagePageRules.dueRows(accounts)
@@ -91,7 +95,7 @@ struct FleetTabs: View {
       tabs(13)
       ScrollView(.horizontal) { tabs(13, scrolling: true) }.scrollIndicators(.hidden)
     }
-    .padding(.vertical, 8).padding(.horizontal, 16).background(UsageStyle.ground).padding(.horizontal, -16)
+    .padding(.top, 12).padding(.bottom, 8).padding(.horizontal, 16).background(Palette.app).padding(.horizontal, -16)
   }
 
   private func tabs(_ size: CGFloat, scrolling: Bool = false) -> some View {
@@ -102,8 +106,8 @@ struct FleetTabs: View {
     let drag: ((String, Bool) -> Void)? = scrolling ? { _, _ in } : nil
     return Segmented(
       selection: choice, options: ["all", "need", "used", "early", "ok"],
-      small: true, track: UsageStyle.track(), height: 34,
-      thumb: UsageStyle.pair(0xffffff, 0x4b4b50), dragSelection: drag
+      small: true, track: Palette.subtle, height: 38,
+      dragSelection: drag
     ) { key in
       HStack(alignment: .firstTextBaseline, spacing: 4) {
         Text(verbatim: QuotaFleet.label(key))
@@ -225,7 +229,6 @@ struct FleetSummary: View {
     let selected = filter.group.flatMap { key in fleet.ready.first { QuotaFleet.key($0) == key }?.agent }
     let geometry = FleetGeometry(counts: fleet.groups.map(\.count), width: width, header: max(35, 35 * scale))
     VStack(alignment: .leading, spacing: 0) {
-      heading.padding(.bottom, 6)
       ZStack(alignment: .topLeading) {
         FleetPaint(cells: fleet.cells, geometry: geometry, kind: filter.kind, selectedAgent: selected, scheme: scheme)
           .equatable()
@@ -251,52 +254,30 @@ struct FleetSummary: View {
       }
       .modifier(UsageReader(read: $hit) { geometry.hit($0, fleet.cells) })
       .accessibilityElement(children: .contain)
-      legend.padding(.top, 14)
     }
-    .padding(16).usageSurface(22)
-  }
-
-  private var heading: some View {
-    // Reserve the same space for the summary and the reading as the finger crosses the grid.
-    let chinese = ShownLanguage.locale.language.languageCode == "zh"
-    let lines = width / scale < 230 ? 3 : width / scale < 320 || !chinese ? 2 : 1
-    let card = hit.flatMap { fleet.byID[$0.id] }
-    return VStack(alignment: .leading, spacing: 2) {
-      Group {
-        if let card {
+    .padding(16).quotaSurface()
+    .overlay(alignment: (hit?.rect.midY ?? geometry.height) < geometry.height / 2 ? .bottomLeading : .topLeading) {
+      if let hit, let card = fleet.byID[hit.id] {
+        VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 8) {
             AgentMark(card.card.agentId, size: 24)
             Text(verbatim: card.name).font(Typography.scaled(23, .semibold, relativeTo: .body))
               .lineLimit(1).truncationMode(.middle)
           }
-        } else {
-          let ready = fleet.counts["ok", default: 0] + fleet.counts["early", default: 0]
-          QuotaHeadline.ready(ready, size: 26)
-            .font(Typography.scaled(26, .semibold, relativeTo: .body)).tracking(-0.9)
+          card.fleetStatus(now, left: mode.showsRemaining, symbols: symbols)
+            .font(Typography.scaled(14, relativeTo: .body)).foregroundStyle(Palette.ink2)
         }
-      }.frame(height: 34 * scale)
-      let detail = card?.fleetStatus(now, left: mode.showsRemaining, symbols: symbols) ?? Text(verbatim: summary)
-      detail.font(Typography.scaled(14, relativeTo: .body)).foregroundStyle(Palette.ink3)
-        .lineLimit(lines).frame(height: 19 * CGFloat(lines) * scale, alignment: .topLeading)
+        .padding(10).background(Palette.app, in: RoundedRectangle(cornerRadius: 12))
+        .padding(6).allowsHitTesting(false)
+      }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityElement(children: .combine)
-  }
-
-  private var summary: String {
-    var notes: [String] = []
-    if let n = fleet.counts["used"], n > 0 { notes.append(String(localized: "\(n) used up", table: "Yuyu")) }
-    if let n = fleet.counts["need"], n > 0 { notes.append(String(localized: "\(n) need your attention", table: "Yuyu")) }
-    if let n = fleet.counts["blank"], n > 0 { notes.append(String(localized: "\(n) pending", table: "Yuyu")) }
-    if notes.isEmpty { return String(localized: "\(fleet.ordered.count) accounts", table: "Yuyu") }
-    return notes.joined(separator: String(localized: "Usage separator", table: "Yuyu"))
   }
 
   private func header(_ row: UsagePageRules.Agent) -> some View {
     HStack(spacing: 5) {
       if let key = row.agent { AgentMark(key, size: 16) }
       Text(verbatim: QuotaFleet.name(row, names))
-      UsageNumber.text(String(row.count), 14).foregroundStyle(Palette.ink3)
+      Text.quotaFigure(String(row.count), 14).foregroundStyle(Palette.ink3)
       Spacer(minLength: 0)
       if let avg = row.average {
         Text("Average used \(avg)%", tableName: "Yuyu")
@@ -305,43 +286,21 @@ struct FleetSummary: View {
     }.font(Typography.scaled(14, .semibold, relativeTo: .body)).lineLimit(1)
       .accessibilityElement(children: .combine)
   }
+}
 
-  private var legend: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 4) {
-        scaleKey
-        Spacer(minLength: 0)
-        key("early")
-        Spacer(minLength: 0)
-        key("used")
-        Spacer(minLength: 0)
-        key("need")
-      }
-      VStack(alignment: .leading, spacing: 6) {
-        HStack { scaleKey; Spacer(); key("early") }
-        HStack { key("used"); Spacer(); key("need") }
-      }
-    }.font(Typography.scaled(11.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
-  }
-
-  private var scaleKey: some View {
-    HStack(spacing: 2) {
-      Text("Less used", tableName: "Yuyu")
-      ForEach(0..<5, id: \.self) { n in
-        RoundedRectangle(cornerRadius: 2).fill(QuotaFleet.Cell(id: "", kind: "ok", shade: n).ink(scheme))
-          .frame(width: 9, height: 9)
-      }
-      Text(LocalizedStringResource("Activity scale: More", defaultValue: "More").shown)
-    }
-  }
-
-  private func key(_ kind: String) -> some View {
-    let ink = QuotaFleet.Cell(id: "", kind: kind, shade: 0).ink(scheme)
-    return HStack(spacing: 3) {
-      RoundedRectangle(cornerRadius: 2).fill(kind == "need" ? .clear : ink)
-        .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(ink, lineWidth: 1.5) }
-        .frame(width: 9, height: 9)
-      Text(verbatim: QuotaFleet.label(kind))
+private enum UsageProduct {
+  static func name(_ id: String) -> String {
+    let harness = AgentProviderRouting.harnessId(of: id)
+    return switch harness {
+    case "codex": "Codex"
+    case "claude", "claude-code": "Claude Code"
+    case "google": String(localized: "Google", table: "Yuyu")
+    case "gemini": "Gemini CLI"
+    case "antigravity": "Antigravity"
+    case "opencode": "OpenCode"
+    case "kimi": "Kimi"
+    case "pi": "Pi"
+    default: harness
     }
   }
 }

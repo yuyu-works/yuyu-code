@@ -17,7 +17,6 @@ struct UsageExport {
   let window: UsageWindow?
   let focus: UsageFocus?
   let metric: UsageMetric
-  var cacheSelected = false
   let place: String
   let names: UsageNames
 
@@ -142,7 +141,7 @@ struct UsageExport {
       [
         "section", "name", "key", "agents", "total_tokens", "input_tokens", "output_tokens", "reasoning_tokens",
         "cache_read_tokens", "cache_write_tokens", "requests", "turns",
-      ] + moneyColumns + ["unpriced_tokens", "share_percent", "input_cache_percent"]
+      ] + moneyColumns + ["unpriced_tokens", "share_percent"]
     var lines = [columns.joined(separator: ",")]
     func add(_ section: String, _ name: String, _ key: String, _ agents: [String], _ parts: TokenParts, _ share: Double)
     {
@@ -156,10 +155,7 @@ struct UsageExport {
         return [Self.number(bucket?.cost, 6), Self.number(bucket?.cacheSaved, 6)]
       }
       lines.append(
-        (words + counts + money + [
-          String(parts.unpricedTokens), Self.number(share * 100, 2),
-          Self.number(parts.inputCacheShare.map { $0 * 100 }, 2),
-        ]).joined(separator: ","))
+        (words + counts + money + [String(parts.unpricedTokens), Self.number(share * 100, 2)]).joined(separator: ","))
     }
     let (from, to) = dayEnds
     let agents = agents
@@ -219,7 +215,6 @@ struct UsageExport {
         "estimatedCost": costMap(parts, \.cost),
         "cacheSaved": costMap(parts, \.cacheSaved),
         "unpricedTokens": .int(parts.unpricedTokens),
-        "cacheShare": parts.inputCacheShare.map { .double(Self.rounded($0, 6)) } ?? .null,
       ]
     }
     func entries(_ rows: [Row], agentKeys: Bool = false) -> JSONValue {
@@ -255,8 +250,7 @@ struct UsageExport {
       "currencies": .array(currencies.map(JSONValue.string)),
       "timezone": .string(TimeZone.current.identifier), "pricesAsOf": .string(page.summary.pricesAsOf),
       "filters": [
-        "host": .string(place), "scope": .string(scope.rawValue),
-        "metric": .string(cacheSelected ? "cacheShare" : metric.rawValue),
+        "host": .string(place), "scope": .string(scope.rawValue), "metric": .string(metric.rawValue),
         "agent": focus.map { .string(names.exportId($0.agentId)) } ?? .null,
         "model": board.ask.model.map { .string(names.safe($0)) } ?? .null,
         "project": board.ask.project.map { .string(names.safe($0)) } ?? .null, "range": .object(range),
@@ -288,7 +282,6 @@ struct UsageExport {
           return [
             "hour": .int(hour), "tokens": .int(parts.total), "requests": .int(parts.requests),
             "turns": .int(parts.turns), "estimatedCost": costMap(parts, \.cost),
-            "cacheShare": parts.inputCacheShare.map { .double(Self.rounded($0, 6)) } ?? .null,
           ]
         }),
     ]

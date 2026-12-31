@@ -68,6 +68,11 @@ nonisolated enum UsageFormat {
     (GeometrySafety.finite(percent) / 100).formatted(.percent.precision(.fractionLength(0)))
   }
 
+  /// An amount in the metric: a compact count, or dollars.
+  static func value(_ value: Double, _ kind: UsageMetric.Kind, currency: String = "USD") -> String {
+    kind == .cost ? cost(value, currency) : count(value)
+  }
+
   static func date(_ at: Double) -> Date { Date(timeIntervalSince1970: GeometrySafety.finite(at) / 1000) }
 
   /// "just now", then the system's "3 minutes ago".
@@ -86,6 +91,13 @@ nonisolated enum UsageFormat {
     return String(localized: "\(minutes / 1440) d ago")
   }
 
+  /// Time left in its two largest units: "42 min", "2 hr, 40 min", "1 day, 5 hr".
+  static func timeLeft(_ ms: Double) -> String {
+    let seconds = max(60, GeometrySafety.nonNegativeFinite(ms) / 1000)
+    return Duration.seconds(seconds).formatted(
+      .units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2))
+  }
+
   /// "Oct 21", with the year when it is not this one.
   static func day(_ at: Double) -> String {
     let date = date(at)
@@ -93,6 +105,11 @@ nonisolated enum UsageFormat {
     return thisYear
       ? date.formatted(.dateTime.month(.abbreviated).day())
       : date.formatted(.dateTime.year().month(.abbreviated).day())
+  }
+
+  /// The weekday over the day: "Wed", "Oct 21".
+  static func dayInTwo(_ at: Double) -> String {
+    "\(date(at).formatted(.dateTime.weekday(.abbreviated)))\n\(day(at))"
   }
 
   /// "Wed, Oct 21", with the year when it is not this one.
@@ -151,6 +168,15 @@ nonisolated enum UsageFormat {
       ? date.formatted(.dateTime.weekday(.abbreviated)) : date.formatted(.dateTime.month(.abbreviated).day())
   }
 
+  /// An hour as a span, "10–11 AM", in the locale's own form.
+  static func hours(_ from: Double, _ to: Double) -> String {
+    let safeFrom = GeometrySafety.finite(from)
+    let safeTo = GeometrySafety.finite(to, fallback: safeFrom)
+    let start = date(min(safeFrom, safeTo))
+    let end = date(max(safeFrom, safeTo))
+    return (start..<end).formatted(.interval.hour())
+  }
+
   /// "Oct 1 – 30", or one day alone, for [from, to).
   static func range(_ range: DayRange, calendar: UsageCalendar) -> String {
     let safeFrom = GeometrySafety.finite(range.from)
@@ -165,6 +191,13 @@ nonisolated enum UsageFormat {
   static func left(_ ms: Double) -> String {
     Duration.seconds(max(60, GeometrySafety.nonNegativeFinite(ms) / 1000)).formatted(
       .units(allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 2))
+  }
+
+  /// Time until a reset credit runs out: whole days from a day on, "21 days", else `left`.
+  static func daysLeft(_ ms: Double) -> String {
+    let safe = GeometrySafety.nonNegativeFinite(ms)
+    guard safe >= 86_400_000 else { return left(safe) }
+    return Duration.seconds(safe / 1000).formatted(.units(allowed: [.days], width: .wide, fractionalPart: .hide))
   }
 
   /// "Dec 12, 14:05".
@@ -201,17 +234,7 @@ nonisolated enum UsageFormat {
 
   /// A figure to three digits at most, as the overview's large numbers read: "1.95M", "840K".
   static func figure(_ value: Double) -> String {
-    let safe = GeometrySafety.finite(value)
-    if ShownLanguage.locale.language.languageCode?.identifier == "zh" {
-      if safe < 10_000 { return whole(safe) }
-      let unit = safe >= 100_000_000 ? 100_000_000.0 : 10_000.0
-      let digits = safe / unit >= 100 ? 0 : 1
-      let count = (safe / unit).formatted(.number.precision(.fractionLength(digits)))
-      return unit == 10_000
-        ? String(localized: "\(count) ten-thousands", table: "Yuyu")
-        : String(localized: "\(count) hundred-millions", table: "Yuyu")
-    }
-    return safe.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
+    GeometrySafety.finite(value).formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
   }
 
   /// `figure` for tokens: in the unit this device shows them in.
@@ -222,6 +245,12 @@ nonisolated enum UsageFormat {
 
 // The usage charts' colors, from the desktop's tokens.
 extension Palette {
+  /// An agent's series color, by its place in the host's agents, so it stays with the agent
+  /// whatever a filter leaves; one the host no longer lists takes the place after them.
+  static func series(_ agentId: String, order: [String]) -> Color {
+    chartSeries[(order.firstIndex(of: agentId) ?? order.count) % chartSeries.count]
+  }
+
   /// A plan window's bar at its level.
   static func limit(_ level: PlanLimit.Level) -> Color {
     switch level {

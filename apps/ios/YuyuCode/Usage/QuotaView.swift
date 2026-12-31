@@ -5,7 +5,7 @@ import YuyuKit
 /// the sources the computers read beside their agents.
 struct QuotaView: View {
   let board: QuotaBoard
-  let spending: UsageSpending?
+  let spending: UsageTile?
   @Binding var selected: UsageBalances.Entry?
   let statistics: () -> Void
   let hosts: [HostModel]
@@ -59,10 +59,15 @@ struct QuotaView: View {
 
   @ViewBuilder private var tools: some View {
     if !board.cards.isEmpty {
-      QuotaHeadline(
-        title: UsagePageRules.title(board.accounts, left: displayMode.showsRemaining),
-        now: board.now, left: displayMode.showsRemaining, sort: $sort
-      ).padding(.horizontal, 4).padding(.top, 10).padding(.bottom, 16)
+      HStack(spacing: 6) {
+        (board.cards.count == 1
+          ? Text("1 account", tableName: "Yuyu")
+          : Text("\(board.cards.count) accounts", tableName: "Yuyu"))
+          .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+        Spacer(minLength: 0)
+        QuotaOrder(sort: $sort)
+      }
+      .padding(.horizontal, 4).padding(.bottom, 10)
     }
   }
 
@@ -405,18 +410,14 @@ extension EnvironmentValues {
 
 // MARK: A card
 
-/// The ground of a card: the page's white with a hairline, a shade up in the dark.
 struct QuotaGround: ViewModifier {
   var bottom: CGFloat = 6
-  @Environment(\.colorScheme) private var scheme
 
   func body(content: Content) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
     content
       .padding(.horizontal, 14).padding(.bottom, bottom)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(scheme == .dark ? Palette.usageWell : Palette.app, in: shape)
-      .overlay(shape.strokeBorder(Palette.line, lineWidth: 1))
+      .quotaSurface()
   }
 }
 
@@ -885,7 +886,6 @@ struct QuotaWindowRow: View {
 struct QuotaBar: View {
   let window: QuotaWindow
   let left: Bool
-  @Environment(\.colorScheme) private var scheme
 
   var body: some View {
     GeometryReader { proxy in
@@ -906,7 +906,7 @@ struct QuotaBar: View {
           RoundedRectangle(cornerRadius: 1).fill(Palette.ink.mix(with: Palette.app, by: 0.38))
             .frame(width: 2, height: 12)
             .background {
-              RoundedRectangle(cornerRadius: 2.5).fill(scheme == .dark ? Palette.usageWell : Palette.app).padding(-1.5)
+              RoundedRectangle(cornerRadius: 2.5).fill(Palette.usageWell).padding(-1.5)
             }
             .offset(x: min(width - 2, max(0, width * time - 1)))
         }

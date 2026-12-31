@@ -336,6 +336,7 @@ struct QuotaCard: Identifiable {
   var card: PlanCard
   var name: String
   var groups: [QuotaGroup]
+  var rings: [QuotaWindow]
   let account: UsagePageRules.Account
   var risk: SubscriptionRisk
   var blocked: Bool { risk == .stopped || risk == .login }
@@ -370,6 +371,7 @@ struct QuotaCard: Identifiable {
       self.card.tier = nil
     }
     let credits = card.balances.contains { $0.amount > 0 }
+    rings = card.limits.quotaRings(now: now)
     groups = card.limits.quotaGroups(credits: credits, now: now)
     let attention: String? =
       switch risk {
@@ -413,7 +415,27 @@ final class QuotaCardCache {
 }
 
 struct QuotaBoard {
-  enum Summary { case none, reading, unread }
+  /// What the tile says of every account.
+  enum Summary: Hashable {
+    case attention(stopped: Int, login: Int, soon: Int)
+    case none, reading
+    /// The agents could not be read, so which accounts there are is not known.
+    case unread
+    case used(Int, early: Int, next: Double?)
+    case early(Int, next: Double?)
+    case fine(tightest: Int?)
+  }
+
+  struct Ring: Identifiable {
+    var id: String
+    var agentId: String?
+    var name: String
+    var rings: [QuotaWindow]
+    var group: QuotaGroup.Kind? = nil
+    var state: PlanCard.State
+    var risk: SubscriptionRisk = .other
+  }
+
   var now: Double
   var cards: [QuotaCard]
   /// The accounts and providers that only hold money, listed with the other sources.
@@ -422,7 +444,7 @@ struct QuotaBoard {
   var summary: Summary
   let balances: UsageBalances
   var fleet: QuotaFleet?
-  var accounts: [UsagePageRules.Account]
+  var rings: [Ring]
   var included: [QuotaSource]
   /// The agents with usage that report no quota.
   var silent: [String]
@@ -432,8 +454,13 @@ struct QuotaBoard {
     let limits = plans.flatMap(\.card.limits) + sources.flatMap(\.card.limits)
     let balances = plans.flatMap(\.card.balances) + sources.flatMap(\.card.balances)
     let units = limits.compactMap { $0.amount?.unit } + balances.map(\.currency) + self.balances.codes
-    return (part == .quota ? units : []).map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
+    let tile = rings.compactMap { $0.rings.max { $0.percent < $1.percent }?.limit.amount?.unit }
+    return (part == .quota ? units : tile + (balanceOnly ? self.balances.codes : [])).map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
       .filter { Locale.commonISOCurrencyCodes.contains($0) }
+  }
+
+  var balanceOnly: Bool {
+    UsagePageRules.second(plans: cards.count + included.count, providers: balances.entries.count) == "balance"
   }
 
   var empty: Bool { cards.isEmpty && money.isEmpty && sources.isEmpty && balances.entries.isEmpty }
@@ -479,17 +506,24 @@ struct QuotaBoard {
     cache.entries = updated
     cache.time = now
     let plans = all.filter { !$0.card.balanceOnly }
-    let order = sort.order(
-      plans.map { card in
-        QuotaSort.Card(
-          key: card.id, name: card.name, tier: card.card.tier ?? "", windows: card.groups.sortWindows,
-          emptyRank: card.card.state == .failed ? 0 : card.card.state == .notYet ? 1 : 2,
-          risk: card.risk, day: card.card.subscription?.date?.day)
-      }, saved: saved, now: now)
-    let byKey = Dictionary(plans.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     let shared = QuotaSources.shared
     self.now = now
-    cards = order.compactMap { byKey[$0] }
+    let accounts = plans.map(\.account)
+    let fleet = plans.count >= 17 ? QuotaFleet(accounts: accounts, cards: plans, now: now) : nil
+    self.fleet = fleet
+    if sort == .risk, let fleet {
+      cards = fleet.ordered
+    } else {
+      let order = sort.order(
+        plans.map { card in
+          QuotaSort.Card(
+            key: card.id, name: card.name, tier: card.card.tier ?? "", windows: card.groups.sortWindows,
+            emptyRank: card.card.state == .failed ? 0 : card.card.state == .notYet ? 1 : 2,
+            risk: card.risk, day: card.card.subscription?.date?.day)
+        }, saved: saved, now: now)
+      let byKey = Dictionary(plans.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+      cards = order.compactMap { byKey[$0] }
+    }
     money = all.filter(\.card.balanceOnly)
     balances = UsageBalances(hosts)
     sources = QuotaSource.list(hosts, shared)
@@ -504,21 +538,49 @@ struct QuotaBoard {
     var names: Set<String> = []
     silent = found.unreported.filter { names.insert($0).inserted }
 
-    accounts = plans.map(\.account)
-    if plans.count >= 17 { fleet = QuotaFleet(accounts: accounts, cards: plans, now: now) }
     included = sources.filter {
       !$0.card.limits.isEmpty && shared.ring.contains(QuotaSources.key($0.hostId, $0.card.sourceKey))
     }
-    accounts += included.map { source in
-      UsagePageRules.Account(
-        id: source.id, agent: source.card.sourceKey, state: "ready", attention: nil, days: nil,
-        groups: QuotaCard.pageGroups(source.card.limits.quotaGroups(now: now)))
-    }
-    if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {
-      summary = .reading
-    } else {
-      summary = hosts.contains { $0.gaps[.agents] != nil } ? .unread : .none
-    }
+    rings =
+      cards.map {
+        Ring(
+          id: $0.id, agentId: $0.card.agentId, name: $0.name, rings: $0.blocked ? [] : $0.rings,
+          group: $0.groups.count > 1 ? $0.groups.primaryQuotaGroup?.kind : nil,
+          state: $0.card.state, risk: $0.risk)
+      }
+      + included.map { source in
+        let limits = source.card.limits
+        let own = limits.quotaRings(now: now)
+        let groups = limits.quotaGroups(now: now)
+        return Ring(
+          id: source.id, agentId: nil, name: source.card.title,
+          rings: own.isEmpty ? limits.filter { $0.usedPercent != nil }.map { QuotaWindow($0, now: now) } : own,
+          group: groups.count > 1 ? groups.primaryQuotaGroup?.kind : nil,
+          state: .ready)
+      }
+    let windows = cards.flatMap(\.windows) + included.flatMap { $0.card.limits.map { QuotaWindow($0, now: now) } }
+    let out = windows.count { $0.reached }
+    let early = windows.count { $0.runsOutAt != nil }
+    let next = windows.nextSummaryReset(now: now)
+    let (stopped, login, soon) = UsagePageRules.attention(accounts)
+    summary =
+      if stopped + login + soon > 0 {
+        .attention(stopped: stopped, login: login, soon: soon)
+      } else if cards.isEmpty && included.isEmpty {
+        if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {
+          .reading
+        } else {
+          hosts.contains { $0.gaps[.agents] != nil } ? .unread : .none
+        }
+      } else if out > 0 {
+        .used(out, early: early, next: next)
+      } else if early > 0 {
+        .early(early, next: next)
+      } else if windows.isEmpty {
+        cards.contains { $0.card.state == .reading } ? .reading : .fine(tightest: nil)
+      } else {
+        .fine(tightest: windows.filter { !$0.limit.isExtraUsage && $0.limit.amount == nil }.map(\.percent).max())
+      }
   }
 }
 

@@ -100,7 +100,7 @@ extension UsagePageRules {
       var amounts: [String: Double] = [:]
       var codes: [String] = []
       for item in totals {
-        guard let code = item.currency, let amount = value(item), amount > 0 else { continue }
+        guard let code = item.currency, let amount = value(item), amount >= 0 else { continue }
         if amounts[code] == nil { codes.append(code) }
         amounts[code, default: 0] += amount
       }
@@ -110,10 +110,14 @@ extension UsagePageRules {
       }
     }
     func title() -> BalanceTitle {
-      if out + keys > 0 { return BalanceTitle(kind: "need", count: out + keys, out: out, key: keys, failed: failed) }
-      let balances = sums { $0.kind == "amount" ? $0.amount : $0.old }
+      let balances = sums { $0.amount ?? $0.old }
+      let limits = balances.isEmpty ? sums { $0.left } : []
+      if out + keys > 0 {
+        let amounts = balances.isEmpty ? limits : balances
+        return BalanceTitle(
+          kind: "need", count: out + keys, out: out, key: keys, sums: amounts, failed: failed)
+      }
       if !balances.isEmpty { return BalanceTitle(kind: "sum", sums: balances, failed: failed) }
-      let limits = sums { $0.left }
       if !limits.isEmpty { return BalanceTitle(kind: "keys", sums: limits, failed: failed) }
       let kinds = Set(values.map(\.kind))
       let kind =
@@ -128,29 +132,5 @@ extension UsagePageRules {
   public static func second(plans: Int?, providers: Int, last: String = "quota") -> String {
     guard let plans else { return last }
     return plans > 0 || providers == 0 ? "quota" : "balance"
-  }
-
-  public struct Series: Decodable, Equatable, Sendable {
-    public let key: String
-    public let color: Int
-    public var agents: [String]
-  }
-
-  public static func series(_ seen: [String]) -> [Series] {
-    let home = [
-      "codex": ("codex", 1), "claude-code": ("claude", 2), "gemini": ("google", 3), "antigravity": ("google", 3),
-    ]
-    let taken = Set(seen.compactMap { home[$0]?.1 })
-    var free = [3, 4].filter { !taken.contains($0) }
-    var rows: [Series] = []
-    for id in seen {
-      let (key, color) = home[id] ?? (free.isEmpty ? ("other", 0) : (id, free.removeFirst()))
-      if let index = rows.firstIndex(where: { $0.key == key }) {
-        rows[index].agents.append(id)
-      } else {
-        rows.append(Series(key: key, color: color, agents: [id]))
-      }
-    }
-    return rows.filter { $0.color != 0 } + rows.filter { $0.color == 0 }
   }
 }

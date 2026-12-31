@@ -1,7 +1,7 @@
 import SwiftUI
 import YuyuKit
 
-/// The two tabs of the usage page.
+/// The page's two parts, which its two tiles switch.
 enum UsagePart: Hashable, Sendable { case stats, quota }
 
 /// Repeated links must also reset the selection when the destination is already visible.
@@ -22,7 +22,7 @@ struct UsageFocus: Hashable {
 }
 
 /// What the breakdown lists.
-enum UsageGroup: String, CaseIterable { case model, project, agent }
+enum UsageGroup: String, CaseIterable { case model, project, agent, type }
 
 /// A plan window the statistics count, from its start to its reset.
 struct UsageWindow: Hashable {
@@ -49,7 +49,7 @@ struct UsageAsk: Hashable {
 struct UsageReading {
   var ask: UsageAsk
   var page: UsagePage
-  /// Every agent's last 53 weeks, whatever the filters, for period totals.
+  /// Every agent's last 53 weeks, whatever the filters, for the tile.
   var base: UsagePage
   /// The same as `page` without the model, for the list of models, and without the project.
   var models: UsagePage?
@@ -81,7 +81,6 @@ final class UsagePageModel {
   /// rate-limited per account/agent key, and broadcast completion to every active Usage view.
   @ObservationIgnored private static let sharedReads = PlanLimitReadStore()
 
-  @ObservationIgnored var catalog: [String] = []
   private(set) var range: UsageRange
   private(set) var window: UsageWindow?
   private(set) var scope = UsageScope.computer
@@ -98,8 +97,7 @@ final class UsagePageModel {
   private(set) var board: UsageBoard? {
     didSet { updateImporting() }
   }
-  private(set) var spending: UsageSpending?
-  var cacheSelected = false
+  private(set) var tile: UsageTile?
   /// The answers `board` was made of, added up, for the export.
   @ObservationIgnored private(set) var page: UsagePage?
   private(set) var status: UsageStatus?
@@ -183,7 +181,6 @@ final class UsagePageModel {
     scope = .computer
     range = .days(30)
     Self.keptRange = range
-    cacheSelected = false
     metric = .cost
     Self.keptMetric = metric
     if previous == ask { draw() } else { load() }
@@ -223,27 +220,10 @@ final class UsagePageModel {
     draw()
   }
 
-  @ObservationIgnored private(set) var recentAccounts: [String] = []
-
-  private func remember(_ choice: UsageFocus?) {
-    guard let id = choice?.card else { return }
-    recentAccounts = [id] + Array(recentAccounts.filter { $0 != id }.prefix(3))
-  }
-
-  func choose(account: QuotaCard, window next: UsageWindow) {
-    let previous = ask
-    focus = .account(account.card)
-    remember(focus)
-    modelFilter = nil
-    window = next
-    if previous == ask { draw() } else { load() }
-  }
-
   /// Keeps the figures to `next`, everything with nil.
   func choose(focus next: UsageFocus?) {
     guard next != focus else { return }
     focus = next
-    remember(next)
     let reread = window != nil || modelFilter != nil
     if window != nil {
       window = nil
@@ -316,7 +296,7 @@ final class UsagePageModel {
     if (switched || scopeChanged) && !self.hosts.isEmpty { resetFiltersForHostChange() }
     if switched || scopeChanged || !active || connected.contains(where: { next[$0.key] != $0.value }) {
       board = nil
-      spending = nil
+      tile = nil
       page = nil
       used = [:]
       missing = []
@@ -948,7 +928,7 @@ final class UsagePageModel {
       if let hours = page.hours { page.hours = .init(starts: hours.starts, summary: hours.summary.only(ids)) }
       return page
     }
-    spending = all.page.map { UsageSpending($0, now: Self.now) }
+    tile = all.page.map { UsageTile($0, now: Self.now) }
     guard let rawPage = merge({ own($0, $1.page) }).page, let rawWide = merge({ $1.page }).page else {
       board = nil
       self.page = nil
@@ -956,8 +936,7 @@ final class UsagePageModel {
       return
     }
     self.page = rawPage.exportable ? rawPage : nil
-    let totals = UsageBoard.periodParts(rawPage, window: ask.span != nil)
-    let currencies = UsageWords.ordered(totals.pricedCurrencies).map(\.currency)
+    let currencies = rawPage.summary.currencyTotals(agent: nil).pricedCurrencies.map(\.currency)
     let activeCurrency = currency.flatMap { currencies.contains($0) ? $0 : nil } ?? currencies.first ?? "USD"
     let rawModels = ask.model == nil ? nil : merge { own($0, $1.models) }.page
     let rawProjects = ask.project == nil ? nil : merge { own($0, $1.projects) }.page
@@ -974,12 +953,13 @@ final class UsagePageModel {
     let metricWide = rawWide.selectingCost(activeCurrency)
     let metricModels = rawModels?.selectingCost(activeCurrency)
     let metricProjects = rawProjects?.selectingCost(activeCurrency)
+    let metricEarlier = mergedEarlier?.selectingCost(activeCurrency)
     boardRecords = records
     board = UsageBoard(
       ask: ask, page: metricPage, wide: metricWide, models: metricModels, projects: metricProjects,
-      earlier: mergedEarlier, focus: focus, metric: metric, names: names, now: Self.now,
+      earlier: metricEarlier, focus: focus, metric: metric, names: names, now: Self.now,
       rawPage: rawPage, rawWide: rawWide, rawModels: rawModels, rawProjects: rawProjects,
-      currencies: currencies, currency: activeCurrency, catalog: catalog.isEmpty ? names.order : catalog)
+      currencies: currencies, currency: activeCurrency)
   }
 }
 

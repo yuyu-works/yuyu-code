@@ -198,52 +198,19 @@ public enum UsagePageRules {
     return nil
   }
 
-  public struct Message: Decodable, Equatable, Sendable {
-    public let kind: String
-    public var count, stopped, login, soon, failed, reading, percent: Int?
-    public var at: Double?
-  }
-
-  public struct Title: Decodable, Equatable, Sendable {
-    public let big: Message
-    public let small: Message?
-  }
-
-  public static func title(_ list: [Account], left: Bool = false) -> Title {
-    guard !list.isEmpty else { return Title(big: Message(kind: "none"), small: nil) }
-    let counts = count(list)
-    let usable = Message(kind: "usable", count: counts["ok", default: 0] + counts["early", default: 0])
-    let failed = list.count { $0.state == "failed" && $0.attention == nil }
-    let reading = list.count { $0.state == "reading" && $0.kind == "blank" }
-    let unread = Message(kind: "unread", failed: failed, reading: reading)
-    if counts["blank"] == list.count {
-      return Title(
-        big: Message(kind: reading > 0 ? "reading" : "failed"),
-        small: failed > 0 && reading > 0 ? unread : Message(kind: "accounts", count: list.count))
-    }
-    if let need = counts["need"], need > 0 {
-      return Title(
-        big: Message(kind: "need", count: need),
-        small: Message(
-          kind: "need", stopped: list.count { $0.attention == "stopped" },
-          login: list.count { $0.attention == "login" }, soon: list.count { $0.attention == "soon" }))
-    }
-    if let used = counts["used"], used > 0 {
-      let at = list.filter { $0.kind == "used" }.compactMap(\.back).min()
-      if used == list.count {
-        return Title(big: Message(kind: "allUsed"), small: at.map { Message(kind: "back", at: $0) })
+  public static func attention(_ accounts: [Account]) -> (stopped: Int, login: Int, soon: Int) {
+    var stopped = 0
+    var login = 0
+    var soon = 0
+    for account in accounts {
+      switch account.attention {
+      case "stopped": stopped += 1
+      case "login": login += 1
+      case "soon": soon += 1
+      default: break
       }
-      return Title(big: usable, small: Message(kind: "used", count: used, at: at))
     }
-    let early = list.compactMap(\.out)
-    if let first = early.min() {
-      return Title(big: usable, small: Message(kind: "early", count: early.count, at: first))
-    }
-    if failed + reading > 0 { return Title(big: usable, small: unread) }
-    let tight = list.compactMap(\.fullest).min { $0.fuller(than: $1) }
-    return Title(
-      big: counts["early"] == 0 ? Message(kind: "fine") : usable,
-      small: tight.map { Message(kind: "tightest", percent: left ? 100 - $0.percent : $0.percent, at: $0.resetsAt) })
+    return (stopped, login, soon)
   }
 
   public static func resetSlot(_ at: Double?, now: Double, calendar: Calendar) -> Int {

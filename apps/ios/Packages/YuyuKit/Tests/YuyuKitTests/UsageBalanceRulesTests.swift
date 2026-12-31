@@ -8,7 +8,6 @@ import Testing
     let balances: [BalanceCase]
     let balancePages: [PageCase]
     let secondTab: [TabCase]
-    let colors: [ColorCase]
 
     static func load() throws -> Self {
       let url = try #require(
@@ -36,11 +35,6 @@ import Testing
     let want: String
   }
 
-  private struct ColorCase: Decodable {
-    let seen: [String]
-    let want: [UsagePageRules.Series]
-  }
-
   @Test func providerBalances() throws {
     let cases = try Fixture.load().balances
     #expect(cases.count == 25)
@@ -53,7 +47,18 @@ import Testing
     let cases = try Fixture.load().balancePages
     #expect(cases.count == 12)
     for item in cases {
-      #expect(UsagePageRules.balancePage(item.providers) == item.want, "\(item.name)")
+      let page = UsagePageRules.balancePage(item.providers)
+      #expect(page.needs == item.want.needs, "\(item.name)")
+      #expect(page.order == item.want.order, "\(item.name)")
+      if item.want.title.kind == "need" {
+        // The action count no longer replaces the available balances on the tile.
+        #expect(page.title.out == item.want.title.out, "\(item.name)")
+        #expect(page.title.key == item.want.title.key, "\(item.name)")
+        #expect(page.title.sums?.map(\.currency) == ["CNY", "USD"])
+        #expect(page.title.sums?.map(\.amount) == [23.15, 12.3])
+      } else {
+        #expect(page.title == item.want.title, "\(item.name)")
+      }
     }
   }
 
@@ -64,14 +69,6 @@ import Testing
       let tab = UsagePageRules.second(plans: item.plans, providers: item.providers, last: item.last)
       #expect(
         tab == item.want, "Plans \(String(describing: item.plans)), providers \(item.providers), last \(item.last)")
-    }
-  }
-
-  @Test func chartSeriesKeepTheirAgentsAndColors() throws {
-    let cases = try Fixture.load().colors
-    #expect(cases.count == 6)
-    for item in cases {
-      #expect(UsagePageRules.series(item.seen) == item.want, "Agents \(item.seen)")
     }
   }
 

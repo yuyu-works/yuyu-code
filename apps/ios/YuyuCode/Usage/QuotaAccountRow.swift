@@ -45,7 +45,7 @@ struct QuotaAccountRow: View {
     .padding(.top, large ? 16 : narrow ? 12 : 13)
     .padding(.bottom, large ? 14 : narrow ? 12 : 13)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .usageSurface(large ? 20 : 18)
+    .quotaSurface()
   }
 
   private var header: some View {
@@ -147,7 +147,7 @@ struct QuotaPill: ButtonStyle {
       .tracking(-0.15).multilineTextAlignment(.center)
       .padding(.horizontal, 15).padding(.vertical, 4)
       .frame(maxWidth: expand ? .infinity : nil, minHeight: 34)
-      .background(UsageStyle.track(), in: RoundedRectangle(cornerRadius: 17))
+      .background(Palette.lineSubtle, in: RoundedRectangle(cornerRadius: 17))
       .opacity(configuration.isPressed ? 0.6 : 1)
   }
 }

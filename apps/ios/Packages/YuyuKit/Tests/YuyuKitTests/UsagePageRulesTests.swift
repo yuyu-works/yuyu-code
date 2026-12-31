@@ -117,15 +117,41 @@ import Testing
 
   private struct TitleCase: Decodable {
     let name: String
-    let left: Bool
     let accounts: [Rules.Account]
-    let want: Rules.Title
+    let want: Expected
+
+    struct Expected: Decodable {
+      let big: Counts
+      let small: Counts?
+    }
+
+    struct Counts: Decodable {
+      let kind: String
+      let count, stopped, login, soon: Int?
+    }
   }
 
-  @Test func titles() {
+  @Test func tileCountsMatchAccountStates() {
     #expect(fixture.titles.count == 24)
     for item in fixture.titles {
-      #expect(Rules.title(item.accounts, left: item.left) == item.want, "\(item.name)")
+      let counts = Rules.count(item.accounts)
+      let attention = Rules.attention(item.accounts)
+      let total = attention.stopped + attention.login + attention.soon
+      let expected = item.want.big.kind == "need" ? item.want.big.count : 0
+      #expect(total == expected, "\(item.name)")
+      #expect(total == counts["need"], "\(item.name)")
+      if item.want.big.kind == "usable" {
+        let ready = counts["ok", default: 0] + counts["early", default: 0]
+        #expect(ready == item.want.big.count, "\(item.name)")
+      }
+      guard let small = item.want.small else { continue }
+      if small.kind == "need" {
+        #expect(attention.stopped == small.stopped, "\(item.name)")
+        #expect(attention.login == small.login, "\(item.name)")
+        #expect(attention.soon == small.soon, "\(item.name)")
+      } else if small.kind == "used" {
+        #expect(counts["used"] == small.count, "\(item.name)")
+      }
     }
   }
 

@@ -15,7 +15,6 @@ struct UsageBalances {
 
   let entries: [String: Entry]
   let page: UsagePageRules.BalancePage
-  let accountCount: Int
   let codes: [String]
 
   init(_ hosts: [HostModel]) {
@@ -41,10 +40,48 @@ struct UsageBalances {
     }
     self.entries = entries
     page = result.page
-    accountCount = result.accountCount
     codes =
       result.cards.compactMap(\.reading.currency)
       + result.cards.flatMap { $0.source.provider.balance?.parts?.map(\.currency) ?? [] }
+  }
+}
+
+struct UsageBalanceTile: View {
+  let balances: UsageBalances
+  @Environment(\.quotaCurrencySymbols) private var symbols
+
+  var body: some View {
+    let count = balances.entries.count
+    let needs = balances.page.needs
+    let providers = count == 1
+      ? String(localized: "1 model provider", table: "Yuyu")
+      : String(localized: "\(count) model providers", table: "Yuyu")
+    let action = needs == 1
+      ? String(localized: "1 needs attention", table: "Yuyu")
+      : String(localized: "\(needs) need attention", table: "Yuyu")
+    amount.font(Typography.scaled(22, .semibold, relativeTo: .title2))
+      .lineLimit(2).allowsTightening(true).minimumScaleFactor(0.68)
+      .fixedSize(horizontal: false, vertical: true).frame(minHeight: 34).padding(.top, 8)
+    Text(verbatim: needs > 0 ? providers + " · " + action : providers)
+      .font(Typography.scaled(12.5, relativeTo: .caption)).tracking(-0.12).monospacedDigit()
+      .foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+  }
+
+  private var amount: Text {
+    let title = balances.page.title
+    let values = (title.sums ?? []).map { UsageFormat.money($0.amount, $0.currency, symbols: symbols) }
+    if let first = values.first {
+      let primary = Text.quotaFigure(first, 22)
+      guard values.count > 1 else { return primary }
+      return primary + Text.quotaFigure(" + " + values.dropFirst().joined(separator: " + "), 15)
+    }
+    switch title.kind {
+    case "reading": return Text("Reading…")
+    case "failed": return Text("Couldn’t read balance", tableName: "Yuyu")
+    case "need": return Text("Balance unavailable", tableName: "Yuyu")
+    case "unlimited": return Text("Unlimited", tableName: "Yuyu")
+    default: return Text("Pay as you go", tableName: "Yuyu")
+    }
   }
 }
 
@@ -52,7 +89,7 @@ struct UsageBalanceSection: View {
   let balances: UsageBalances
   @Binding var selected: UsageBalances.Entry?
   let mixed: Bool
-  let spending: UsageSpending?
+  let spending: UsageTile?
   let statistics: () -> Void
   @Environment(\.quotaCurrencySymbols) private var symbols
   @Environment(\.dynamicTypeSize) private var type
@@ -66,7 +103,6 @@ struct UsageBalanceSection: View {
       if mixed {
         sectionTitle(Text("Model providers"), Text("Pay as you go", tableName: "Yuyu"))
       } else {
-        heading
         recentCost
       }
       providerCards
@@ -93,7 +129,7 @@ struct UsageBalanceSection: View {
 
   @ViewBuilder private var recentCost: some View {
     if title.kind == "metered", let spending,
-      let amount = UsageWords.costSummary(spending.month, symbols: symbols)
+      let amount = UsageWords.costSummary(spending.currencyCosts, symbols: symbols)
     {
       let layout = type >= .xxLarge
         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
@@ -104,7 +140,7 @@ struct UsageBalanceSection: View {
             VStack(alignment: .leading, spacing: 0) {
               Text("Est. cost in the last 30 days", tableName: "Yuyu")
                 .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
-              UsageNumber.text(amount, 30)
+              Text.quotaFigure(amount, 30)
             }.layoutPriority(1)
             if !spending.dailyCosts.isEmpty {
               dailyBars(spending.dailyCosts)
@@ -118,8 +154,8 @@ struct UsageBalanceSection: View {
               .font(Typography.scaled(15, relativeTo: .body))
             Spacer()
             Image(icon: .chevronRight).font(Typography.icon(14))
-          }.foregroundStyle(UsageStyle.blue).frame(minHeight: 46).padding(.horizontal, 18)
-        }.usageSurface(20)
+          }.foregroundStyle(Palette.control).frame(minHeight: 46).padding(.horizontal, 18)
+        }.quotaSurface()
       }.buttonStyle(.plain)
     }
   }
@@ -133,7 +169,7 @@ struct UsageBalanceSection: View {
         let height = max(1, size.height * (value / high))
         let x = step * (CGFloat(i) + 0.5) - bar / 2
         let rect = CGRect(x: x, y: size.height - height, width: bar, height: height)
-        let ink = i == values.count - 1 ? UsageStyle.blue : UsageStyle.quiet
+        let ink = i == values.count - 1 ? Palette.control : Palette.usageInk
         context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(ink))
       }
     }
@@ -164,7 +200,7 @@ struct UsageBalanceSection: View {
             UsageBalanceCard(item: item, blind: true, compact: false, selected: $selected)
           }
         }
-      }.padding(.horizontal, 15).usageSurface(20)
+      }.padding(.horizontal, 15).quotaSurface()
     }
   }
 
@@ -174,57 +210,6 @@ struct UsageBalanceSection: View {
       : Text("Pay as you go, with no plan or reset time. Tap refresh to read balances from providers.", tableName: "Yuyu")
     return text.font(Typography.scaled(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       .padding(.horizontal, 4).padding(.top, 8)
-  }
-
-  private var heading: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      headline.font(Typography.scaled(28, .semibold, relativeTo: .title)).tracking(-0.9)
-      if !note.isEmpty {
-        Text(verbatim: note).font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
-      }
-    }.padding(.horizontal, 4).padding(.top, 10).padding(.bottom, 6)
-      .accessibilityElement(children: .combine)
-  }
-
-  private var headline: Text {
-    switch title.kind {
-    case "need":
-      return Text("\(UsageNumber.text(String(balances.page.needs), 28)) providers need attention", tableName: "Yuyu")
-    case "sum", "keys":
-      let items = (title.sums ?? []).map { UsageFormat.money($0.amount, $0.currency, symbols: symbols) }
-      let primary = UsageNumber.text(items.first ?? "", 27)
-      guard items.count > 1 else { return primary }
-      let more = " + " + items.dropFirst().joined(separator: " + ")
-      return primary + UsageNumber.text(more, 19).foregroundStyle(Palette.ink2)
-    case "reading": return Text("Reading…")
-    case "failed": return Text("Couldn’t read balance", tableName: "Yuyu")
-    case "unlimited": return Text("Unlimited", tableName: "Yuyu")
-    default: return Text("Pay as you go", tableName: "Yuyu")
-    }
-  }
-
-  private var note: String {
-    if title.kind == "metered" { return String(localized: "No plan limit", table: "Yuyu") }
-    var items: [String] = []
-    if title.kind == "sum" || title.kind == "keys" {
-      items.append(String(localized: "Across \(balances.accountCount) accounts", table: "Yuyu"))
-      let codes = Set((title.sums ?? []).map(\.currency))
-      let costs = (spending?.week ?? []).compactMap { item -> String? in
-        guard codes.contains(item.currency), let cost = item.parts.cost, cost > 0 else { return nil }
-        return UsageFormat.cost(cost / 7, item.currency, symbols: symbols)
-      }
-      if !costs.isEmpty {
-        let daily = costs.joined(separator: " + ")
-        items.append(String(localized: "\(daily) per day over the last 7 days", table: "Yuyu"))
-      }
-    }
-    if let out = title.out, out > 0 { items.append(String(localized: "\(out) depleted", table: "Yuyu")) }
-    if let key = title.key, key > 0 { items.append(String(localized: "\(key) invalid keys", table: "Yuyu")) }
-    if title.failed > 0 { items.append(String(localized: "\(title.failed) failed to load", table: "Yuyu")) }
-    if title.kind == "need" {
-      return items.joined(separator: ShownLanguage.locale.language.languageCode == "zh" ? "，" : ", ")
-    }
-    return items.joined(separator: " · ")
   }
 }
 
@@ -255,7 +240,7 @@ private struct UsageBalanceCard: View {
           footer.frame(minHeight: 17)
         }
         .padding(.horizontal, compact ? 12 : 14).padding(.vertical, 13)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).usageSurface()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).quotaSurface()
       }
     }
     .font(Typography.scaled(compact ? 12 : 12.5, relativeTo: .footnote))
@@ -296,7 +281,7 @@ private struct UsageBalanceCard: View {
           Button(action: settings) { Text("Provider settings", tableName: "Yuyu") }
         }
       }
-      .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(UsageStyle.blue)
+      .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.control)
       .buttonStyle(.plain).frame(minHeight: 34)
     }.padding(.vertical, 6).frame(minHeight: 52)
   }
@@ -345,7 +330,7 @@ private struct UsageBalanceCard: View {
 
   private func balance(_ amount: Double) -> some View {
     VStack(alignment: .leading, spacing: 0) {
-      UsageNumber.text(money(amount), compact ? 24 : 27).foregroundStyle(reading.out ? Palette.usageBad : Palette.ink)
+      Text.quotaFigure(money(amount), compact ? 24 : 27).foregroundStyle(reading.out ? Palette.usageBad : Palette.ink)
       if reading.out {
         Text("Used up. Messages will fail.", tableName: "Yuyu").foregroundStyle(Palette.ink3)
       } else if let parts = item.provider.balance?.parts, !parts.isEmpty {
@@ -361,7 +346,7 @@ private struct UsageBalanceCard: View {
   private func amountLine(_ label: String, _ amount: String, detail: Bool = false) -> some View {
     let size: CGFloat = detail ? 13 : 14
     let title = Text(verbatim: label).foregroundStyle(Palette.ink3)
-    let value = UsageNumber.text(amount, size).foregroundStyle(detail ? Palette.ink2 : Palette.ink)
+    let value = Text.quotaFigure(amount, size).foregroundStyle(detail ? Palette.ink2 : Palette.ink)
     return ViewThatFits(in: .horizontal) {
       HStack(spacing: 3) {
         title
