@@ -8,6 +8,7 @@ import { append } from '@shared/append'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import {
   disambiguatedPortableProjectKey,
+  memoryItemId,
   memorySyncFingerprint,
   normalizePortableProjectLabel,
   normalizePortableRepoId,
@@ -20,7 +21,6 @@ import {
   type HostSyncApplyResult,
   type HostSyncDeletedMemory,
   type HostSyncMemoryEntry,
-  type HostSyncMemoryWrite,
   type HostSyncProjectMetaItem,
   type HostSyncProjectRange,
   type HostSyncReadRanges,
@@ -785,7 +785,8 @@ export class AgentHostSyncBridge {
     const changedHere = new Error('Memory changed during sync')
     // Two project names may write the same target, in order, in a single pull.
     const written = new Map<string, string>()
-    const checkMemory = (key: string, expected?: string | null) => {
+    const checkMemory = (key: string) => {
+      const expected = request.expectedMemoryFingerprints?.[key]
       if (expected === undefined) return undefined
       const before = written.get(key) ?? expected
       return (current: MemoryEntry | null): void => {
@@ -793,11 +794,11 @@ export class AgentHostSyncBridge {
       }
     }
     const writeMemories = async (
-      entries: readonly HostSyncMemoryWrite[],
+      entries: readonly HostSyncMemoryEntry[],
       write: (
         memory: MemoryWriter,
         scope: MemoryScope,
-        entry: HostSyncMemoryWrite,
+        entry: HostSyncMemoryEntry,
       ) => Promise<void>,
     ): Promise<HostSyncApplyItemOutcome[]> => {
       const memoryOutcomes: HostSyncApplyItemOutcome[] = []
@@ -843,12 +844,12 @@ export class AgentHostSyncBridge {
       outcomes.memoryUpserts = await writeMemories(
         request.memoryUpserts,
         async (memory, scope, entry) => {
-          const { id, title, description, body, source, updatedAt, expectedFingerprint } = entry
-          const key = JSON.stringify([scope, id])
+          const { id, title, description, body, source, updatedAt } = entry
+          const key = memoryItemId(entry)
           await memory.syncUpsert(
             scope,
             { id, title, description, body, source, updatedAt },
-            checkMemory(key, expectedFingerprint),
+            checkMemory(key),
           )
           written.set(key, memorySyncFingerprint(entry))
         },
@@ -891,8 +892,7 @@ export class AgentHostSyncBridge {
               })
               continue
             }
-            const key = JSON.stringify([scope, del.id])
-            const check = checkMemory(key, del.expectedFingerprint)
+            const check = checkMemory(memoryItemId(del))
             await this.deps.memory.syncDelete(scope, del.id, check)
             memoryDeleteOutcomes.push({ status: 'applied' })
           } catch (error) {

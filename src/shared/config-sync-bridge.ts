@@ -311,9 +311,16 @@ export interface HostSyncMemoryEntry {
   updatedAt: number
 }
 
-/** The last local read for a pull, never included in a portable memory. Null means absent. */
-export interface HostSyncMemoryWrite extends HostSyncMemoryEntry {
-  expectedFingerprint?: string | null
+export function memoryItemId({
+  layer,
+  id,
+  projectKey,
+  botId,
+}: Pick<HostSyncMemoryEntry, 'layer' | 'id' | 'projectKey' | 'botId'>): string {
+  if (layer === 'global') return `global:${id}`
+  return layer === 'project'
+    ? `project:${projectKey || 'default'}:${id}`
+    : `bot:${botId || 'default'}:${id}`
 }
 
 export function memorySyncFingerprint(
@@ -444,9 +451,10 @@ export interface HostSyncApplyRequest {
   providerKeysGiven?: string[]
   /** Show a waiting key without sending its value to the host or the key store. */
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
-  memoryUpserts?: HostSyncMemoryWrite[]
+  /** The last local read for a pull, separate from the portable entries. Null means absent. */
+  expectedMemoryFingerprints?: Record<string, string | null>
+  memoryUpserts?: HostSyncMemoryEntry[]
   memoryDeletes?: Array<{
-    expectedFingerprint?: string | null
     layer: 'global' | 'project' | 'bot'
     id: string
     projectKey?: string | null

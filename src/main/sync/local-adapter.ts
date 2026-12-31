@@ -2607,13 +2607,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const syncedMemoryProviders = isRecord(batch.settings['memory.providers'])
       ? normalizeMemoryProvidersConfig(batch.settings['memory.providers'])
       : undefined
-    // Project aliases may have been remapped to a different local key.
-    if (batch.expectedMemories) {
-      for (const item of [...memoryUpserts, ...memoryDeletes]) {
-        const expected = batch.expectedMemories[memoryItemId(item)]
-        item.expectedFingerprint = expected ? memorySyncFingerprint(expected) : null
-      }
-    }
     const stage2Request: HostSyncApplyRequest = {
       ...(batch.providerKeyHolds ? { providerKeyHolds: batch.providerKeyHolds } : {}),
       ...(customSkillDeletes.length > 0 ? { customSkillDeletes } : {}),
@@ -2634,6 +2627,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(workflowDeletes.length > 0 ? { workflowDeletes } : {}),
     }
 
+    // Project aliases may have been remapped to a different local key.
+    if (batch.expectedMemories) {
+      for (const item of [...memoryUpserts, ...memoryDeletes]) {
+        const key = memoryItemId(item)
+        const expected = batch.expectedMemories[key]
+        const guards = (stage2Request.expectedMemoryFingerprints ??= {})
+        guards[key] = expected ? memorySyncFingerprint(expected) : null
+      }
+    }
     if (Object.keys(stage2Request).length > 0) {
       const hostDeletes = [
         ['skills', customSkillDeleteIds, 'customSkillDeletes'],
