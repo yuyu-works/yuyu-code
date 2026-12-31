@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Top-bar badge state for the Home Inbox button: counts ONLY blocking requests (`Needs you`)
 /// across all paired computers. Non-blocking agent messages and ready sessions never increment it,
@@ -333,6 +334,42 @@ public enum InboxTabDot: Equatable, Hashable, Sendable {
   case waiting
 }
 
+/// A single wake-up for all hosts. A sleeping device can miss a deadline, so foregrounding
+/// also publishes the current wall time and discards any expired deadlines.
+@MainActor @Observable
+public final class InboxDeferralClock {
+  public private(set) var nowMs: Double
+  private let now: () -> Double
+  private let schedule: (Double, @escaping @MainActor () -> Void) -> () -> Void
+  @ObservationIgnored private var deadlines: [Double] = []
+  @ObservationIgnored private var cancel: (() -> Void)?
+
+  public init(
+    now: @escaping () -> Double = { Date.now.timeIntervalSince1970 * 1000 },
+    schedule: @escaping (Double, @escaping @MainActor () -> Void) -> () -> Void
+  ) {
+    self.now = now
+    self.schedule = schedule
+    nowMs = now()
+  }
+
+  public func update(_ state: AgentInboxReducerState) {
+    let updated = state.items.values.compactMap { $0.item.status == .open ? $0.item.laterAt : nil }
+    guard updated != deadlines else { return }
+    deadlines = updated
+    reschedule()
+  }
+
+  public func reschedule() {
+    cancel?()
+    cancel = nil
+    let time = now()
+    nowMs = time
+    guard let next = deadlines.lazy.filter({ $0.isFinite && $0 > time }).min() else { return }
+    cancel = schedule(next - time) { [weak self] in self?.reschedule() }
+  }
+}
+
 /// Pure read-state tracker for an open Inbox message page:
 /// - Automatically marks the entire sender read when the page is visible and the app is active.
 /// - Does not mark newly arrived messages read while the app is backgrounded or the page is obscured;
@@ -428,10 +465,15 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
     waitingMessage() != nil
   }
 
+  public func indicator(nowMs: Double) -> InboxTabDot {
+    guard !isMuted else { return .none }
+    if waitingMessage(nowMs: nowMs) != nil { return .waiting }
+    return allItems.contains(where: \.unread) ? .unread : .none
+  }
+
   /// True when this sender has any unread message and is neither muted nor waiting on a hand-off.
   public var hasUnread: Bool {
-    guard !isMuted, !hasWaitingHandOff else { return false }
-    return allItems.contains(where: \.unread)
+    indicator(nowMs: Date.now.timeIntervalSince1970 * 1000) == .unread
   }
 
   /// True when the newest message is an unread failure from an unmuted sender (styled in red).

@@ -15,7 +15,30 @@ struct InboxSentReply: Equatable, Hashable, Identifiable, Sendable {
 @Observable
 @MainActor
 final class AgentInboxStore {
-  private(set) var state = AgentInboxReducerState()
+  let deferrals = InboxDeferralClock { delay, wake in
+    let task = Task { @MainActor in
+      do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+      guard !Task.isCancelled else { return }
+      wake()
+    }
+    return { task.cancel() }
+  }
+  private(set) var state = AgentInboxReducerState() {
+    didSet { deferrals.update(state) }
+  }
+  @ObservationIgnored private var foregroundTask: Task<Void, Never>?
+
+  init() {
+    foregroundTask = Task { [weak self] in
+      for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+        guard let self else { return }
+        deferrals.reschedule()
+      }
+    }
+  }
+
+  deinit { foregroundTask?.cancel() }
+
   /// Per-message or per-sender inline error when an RPC fails.
   private(set) var errors: [String: String] = [:]
   /// A sender can have several open hand-offs. Replies belong to the exact message answered.
@@ -95,6 +118,7 @@ final class AgentInboxStore {
   /// Inbox tab dot: orange when an unmuted hand-off waits, blue when unread, else none.
   var tabDot: InboxTabDot {
     state.tabDot(
+      nowMs: deferrals.nowMs,
       isSessionArchived: isSessionArchived,
       isTaskArchived: isTaskArchived,
       taskIdForSession: taskIdForSession

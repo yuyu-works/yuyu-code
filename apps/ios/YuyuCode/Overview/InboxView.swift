@@ -323,7 +323,8 @@ private struct InboxSenderRow: View {
   var body: some View {
     let info = InboxSenderInfo.resolve(thread: thread, in: app)
     let reply = app.agentInbox.replies(for: thread).last
-    let isFreshOrWaiting = thread.hasUnread || thread.hasWaitingHandOff
+    let indicator = thread.indicator(nowMs: app.agentInbox.deferrals.nowMs)
+    let isFreshOrWaiting = indicator != .none
     let isSessionArchived =
       reply == nil && InboxArchiveState.isSessionArchived(summary: info.summary, item: thread.latest)
     let timestamp = info.host?.clock.local(thread.sortTimestamp) ?? thread.sortTimestamp
@@ -365,7 +366,7 @@ private struct InboxSenderRow: View {
                 .fixedSize()
             }
 
-            trailingMark
+            trailingMark(indicator)
           }
         }
       }
@@ -376,7 +377,7 @@ private struct InboxSenderRow: View {
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
-    .accessibilityValue(accessibilityStatus)
+    .accessibilityValue(accessibilityStatus(indicator))
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
       if thread.supportsSenderActions {
         SwipeButton(title: Text("Remove"), icon: .trash, color: Palette.dangerStrong, action: onRemove)
@@ -391,9 +392,9 @@ private struct InboxSenderRow: View {
     .contextMenu {
       Button(action: onToggleUnread) {
         Label {
-          thread.hasUnread ? Text("Mark as read") : Text("Mark as unread")
+          indicator == .unread ? Text("Mark as read") : Text("Mark as unread")
         } icon: {
-          Image(icon: thread.hasUnread ? .circle : .mailOpen)
+          Image(icon: indicator == .unread ? .circle : .mailOpen)
         }
       }
       if thread.supportsSenderActions {
@@ -445,14 +446,14 @@ private struct InboxSenderRow: View {
   }
 
   @ViewBuilder
-  private var trailingMark: some View {
-    if thread.hasWaitingHandOff || thread.hasUnread {
-      (thread.hasWaitingHandOff ? Text("Needs you") : Text("Unread"))
+  private func trailingMark(_ indicator: InboxTabDot) -> some View {
+    if indicator != .none {
+      (indicator == .waiting ? Text("Needs you") : Text("Unread"))
         .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-        .foregroundStyle(thread.hasWaitingHandOff ? Palette.att : Palette.primaryInk)
+        .foregroundStyle(indicator == .waiting ? Palette.att : Palette.primaryInk)
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(thread.hasWaitingHandOff ? Palette.attTint : Palette.primaryBg, in: Capsule())
+        .background(indicator == .waiting ? Palette.attTint : Palette.primaryBg, in: Capsule())
         .fixedSize()
         .accessibilityHidden(true)
     } else if thread.isMuted {
@@ -462,9 +463,9 @@ private struct InboxSenderRow: View {
     }
   }
 
-  private var accessibilityStatus: Text {
-    if thread.hasWaitingHandOff { return Text("Something waits for you") }
-    if thread.hasUnread { return Text("Unread") }
+  private func accessibilityStatus(_ indicator: InboxTabDot) -> Text {
+    if indicator == .waiting { return Text("Something waits for you") }
+    if indicator == .unread { return Text("Unread") }
     if thread.isMuted { return Text("Muted") }
     return Text(verbatim: "")
   }

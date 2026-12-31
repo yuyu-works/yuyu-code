@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -1253,8 +1255,7 @@ private func sampleInboxItemJSON(
     #expect(doneThread.hasWaitingHandOff == false)
     #expect(doneThread.opensBotPage == true)
 
-    // 3. Deferring the hand-off clears "Needs you", dot, and overview waiting while keeping it off the Bot page
-    //    until laterAt passes.
+    // 3. Deferring hides the Inbox indicators, but the open hand-off stays in Overview.
     let nowMs = Date.now.timeIntervalSince1970 * 1000
     let deferredFuture = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1264,7 +1265,7 @@ private func sampleInboxItemJSON(
     #expect(deferredThread.hasWaitingHandOff == false)
     #expect(deferredThread.opensBotPage == false)
     #expect(state.tabDot == .none)
-    #expect(OverviewWaitingDeduplicator.waitingThread(deferredThread) { _ in false } == nil)
+    #expect(OverviewWaitingDeduplicator.waitingThread(deferredThread) { _ in false }?.latest == deferredFuture)
 
     let deferredBoundary = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1275,8 +1276,7 @@ private func sampleInboxItemJSON(
     #expect(boundaryThread.waitingMessage(nowMs: 100)?.id == "b-handoff")
     #expect(state.tabDot(nowMs: 90) == .none)
     #expect(state.tabDot(nowMs: 100) == .waiting)
-    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread, nowMs: 90) { _ in false } == nil)
-    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread, nowMs: 100) { _ in false }?.latest.id == "b-handoff")
+    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread) { _ in false }?.latest == deferredBoundary)
 
     let deferredExpired = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1292,6 +1292,72 @@ private func sampleInboxItemJSON(
     #expect(mutedThread.hasWaitingHandOff == false)
     #expect(mutedThread.waitingMessage(nowMs: 300) == nil)
     #expect(mutedThread.opensBotPage == false)
+  }
+
+  @Test @MainActor func deferralWakeRestoresBothIndicatorsAndCancelsObsoleteDeadlines() throws {
+    var time = 90.0
+    var pending: [Double: @MainActor () -> Void] = [:]
+    let clock = InboxDeferralClock(now: { time }) { delay, wake in
+      let deadline = time + delay
+      pending[deadline] = wake
+      return { pending[deadline] = nil }
+    }
+    var state = AgentInboxReducerState()
+    var item = makeItem(id: "a", kind: .handOff, unread: false, laterAt: 100)
+    let other = makeItem(id: "b", kind: .handOff, unread: false, laterAt: 120)
+    state.applyList(hostId: "mac", items: [item])
+    state.applyList(hostId: "pc", items: [other])
+    clock.update(state)
+    let row = try #require(state.senderThread(hostId: "mac", sender: item.resolvedSender))
+    #expect(row.indicator(nowMs: clock.nowMs) == .none)
+    #expect(state.tabDot(nowMs: clock.nowMs) == .none)
+    #expect(Array(pending.keys) == [100])
+
+    let rowChanged = Mutex(false)
+    let tabChanged = Mutex(false)
+    withObservationTracking {
+      _ = row.indicator(nowMs: clock.nowMs)
+    } onChange: {
+      rowChanged.withLock { $0 = true }
+    }
+    withObservationTracking {
+      _ = state.tabDot(nowMs: clock.nowMs)
+    } onChange: {
+      tabChanged.withLock { $0 = true }
+    }
+
+    // The original row and list stay untouched. Only the scheduled wake advances the UI clock.
+    time = 100
+    let wake = try #require(pending[time])
+    wake()
+    #expect(rowChanged.withLock { $0 })
+    #expect(tabChanged.withLock { $0 })
+    #expect(row.indicator(nowMs: clock.nowMs) == .waiting)
+    #expect(state.tabDot(nowMs: clock.nowMs) == .waiting)
+    #expect(Array(pending.keys) == [120])
+
+    item.laterAt = 110
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: item))
+    clock.update(state)
+    #expect(Array(pending.keys) == [110])
+    item.laterAt = 115
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: item))
+    clock.update(state)
+    #expect(Array(pending.keys) == [115])
+    item.status = .done
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: item))
+    clock.update(state)
+    #expect(Array(pending.keys) == [120])
+    state.removeHost("pc")
+    clock.update(state)
+    #expect(pending.isEmpty)
+
+    state.applyList(hostId: "pc", items: [other])
+    clock.update(state)
+    time = 125
+    clock.reschedule()
+    #expect(pending.isEmpty)
+    #expect(state.tabDot(nowMs: clock.nowMs) == .waiting)
   }
 
   @Test func nonBotWaitingHandOffSurvivesANewerReport() throws {
@@ -1934,6 +2000,17 @@ private func sampleInboxItemJSON(
     let receipt = try #require(store.range(of: "state.settleAnswer("))
     let consume = try #require(store.range(of: ".didSend(", range: request.upperBound..<store.endIndex))
     #expect(request.lowerBound < receipt.lowerBound && receipt.upperBound < consume.lowerBound)
+  }
+
+  @Test func rowAndTabObserveTheSameDeferralClock() throws {
+    let store = try source("AgentInboxStore.swift")
+    let inbox = try source("InboxView.swift")
+    #expect(store.contains("didSet { deferrals.update(state) }"))
+    #expect(store.contains("UIApplication.didBecomeActiveNotification"))
+    #expect(store.contains("deferrals.reschedule()"))
+    #expect(store.contains("nowMs: deferrals.nowMs"))
+    #expect(inbox.contains("thread.indicator(nowMs: app.agentInbox.deferrals.nowMs)"))
+    #expect(!inbox.contains("thread.hasWaitingHandOff"))
   }
 
   @Test func teamRowsRespectTheExistingSwitchAndDoNotShowAnEmptyInboxOverThem() throws {
