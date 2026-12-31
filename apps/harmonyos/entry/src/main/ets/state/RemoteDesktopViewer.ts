@@ -2,7 +2,7 @@ import {
   sameRdNode, ViewerTrace, RemoteDesktopPrivacy, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
   RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
-  decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
+  decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, reconnectsAfter, RemoteDesktopDisplayTarget,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
@@ -136,8 +136,16 @@ export class DesktopChoices {
   declined = false;
   allowed?: () => boolean;
   reopen?: () => void;
+  refusal = '';
+
+  // A later welcome must not revive a rejected desktop, even across a lock.
+  refused(reason?: string): boolean {
+    if (reason && !reconnectsAfter(reason)) this.refusal = reason;
+    return !!this.refusal;
+  }
 
   openedByUser(): void {
+    this.refusal = '';
     this.privacy = this.privacy.end();
     this.privacyHost = '';
     this.lostId = '';

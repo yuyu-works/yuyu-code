@@ -37,7 +37,8 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
     relayRegions: { async refreshDesktopNodes() {} },
-    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState, desktopKeyModifiers,
+    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), ...load('theme/SessionStrings.ets'),
+    DesktopChoices, DesktopViewState, desktopKeyModifiers,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
     RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
@@ -498,6 +499,66 @@ test('an early welcome while the path is not ready keeps the original retry dead
   t.mock.timers.tick(1);
   assert.equal(opens, 1);
   page.aboutToDisappear();
+});
+
+function lockedReturn(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const host = desktopPage();
+  const page = host.enter();
+  const { stage, starts } = desktop();
+  page.choices.reopen = () => stage.reopen();
+  stage.choices = page.choices;
+  stage.reconnect = page.reconnect;
+  stage.store = Object.assign(stage.store, host.store);
+  stage.store.desktopConnection = () => host.store.hostOnline() ? { allowed: () => true, observe() {} } : undefined;
+  const lock = locked => {
+    page.security = stage.security = { locked, loaded: true };
+    stage.checkVisibility();
+    t.mock.timers.tick(0);
+  };
+  const notify = reason => {
+    Object.assign(host.store.host, { signal: reason ? 'unreachable' : 'connected', connectionReason: reason });
+    host.notify();
+    t.mock.timers.tick(0);
+  };
+  t.after(() => { stage.aboutToDisappear(); page.aboutToDisappear(); });
+  return { page, stage, starts, lock, notify };
+}
+
+for (const when of ['before lock', 'while locked', 'after unlock']) {
+  for (const reason of ['update_host', 'update_client', 'invalid']) {
+    test('unbound return stops on ' + reason + ' ' + when, t => {
+      const { page, stage, lock, starts, notify } = lockedReturn(t);
+      if (when === 'before lock') notify(reason);
+      lock(true);
+      if (when === 'while locked') notify(reason);
+      lock(false);
+      if (when === 'after unlock') notify(reason);
+      t.mock.timers.tick(301000);
+      notify();
+      t.mock.timers.tick(5000);
+      assert.deepEqual(starts, [false]);
+      assert.equal(page.reconnecting, false);
+      const copy = load('theme/SessionStrings.ets').sessionStrings('en');
+      assert.equal(stage.statusText(), reason === 'update_host' ? copy.updateHost :
+        reason === 'update_client' ? copy.updateClient : copy.unreachable + ' Studio');
+    });
+  }
+}
+
+test('unbound return survives stopping and a brief welcome during lock', t => {
+  const { lock, starts, notify } = lockedReturn(t);
+  notify('stopping');
+  lock(true);
+  notify();
+  notify('offline');
+  lock(false);
+  t.mock.timers.tick(301000);
+  assert.deepEqual(starts, [false]);
+  notify();
+  notify();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(starts, [false, true]);
 });
 
 test('unlock obtains a new binding only in the foreground of the original account and pairing', t => {

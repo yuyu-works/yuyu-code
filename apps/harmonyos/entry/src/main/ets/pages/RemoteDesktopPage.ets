@@ -31,6 +31,7 @@ import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
 import { DesktopMouseDevices } from '../state/DesktopMouseDevices';
 import { DesktopSound } from '../state/DesktopSound';
+import { sessionStrings } from '../theme/SessionStrings';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { DesktopView, RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
@@ -122,8 +123,8 @@ export struct RemoteDesktopPage {
       const host = this.store.hostById(this.hostId);
       if (!host && !this.store.sessionCardHostsReady) return false;
       const scope = this.store.overviewResolutionScope(this.hostId);
-      if (this.security.locked || !scope || (this.choices.scope && this.choices.scope !== scope) ||
-        this.choices.allowed?.() === false) {
+      if (this.choices.refused(host?.connectionReason) || this.security.locked || !scope ||
+        (this.choices.scope && this.choices.scope !== scope) || this.choices.allowed?.() === false) {
         this.reconnect.stop();
         return false;
       }
@@ -163,6 +164,7 @@ export struct RemoteDesktopPage {
 
   private syncReason(): void {
     clearTimeout(this.updateTimer);
+    if (this.choices.refused(this.store.hostById(this.hostId)?.connectionReason)) this.reconnect.stop();
     if (this.store.hostOnline(this.hostId)) {
       this.waitReason = '';
     } else if (this.waitReason === 'stopping' || this.store.hostById(this.hostId)?.connectionReason === 'stopping') {
@@ -423,7 +425,8 @@ struct DesktopStage {
         }
         if (state.phase === 'stopped') {
           if (state.previousNode) this.cancelResume();
-          if (this.reconnect?.stopped(state, this.streamed)) this.video.holdPicture();
+          if (!this.choices.refused(this.store.hostById(hostId)?.connectionReason) &&
+            this.reconnect?.stopped(state, this.streamed)) this.video.holdPicture();
           else this.video.close();
         }
       },
@@ -528,6 +531,7 @@ struct DesktopStage {
         this.resumeTimer = -1;
         if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
           this.security.authenticating || this.choices.allowed?.() === false) return;
+        if (this.choices.refused(this.store.hostById(this.hostId)?.connectionReason)) return;
         if (this.choices.scope && !this.security.loaded) return;
         if (this.choices.scope && this.store.overviewResolutionScope(this.hostId) !== this.choices.scope) return;
         if (this.info.previousNode) {
@@ -978,6 +982,14 @@ struct DesktopStage {
     const issue = this.info.issue;
     const brand = yuyuShownName(this.language.toLowerCase().startsWith('zh'));
     if (issue === 'owner') return hostMessageText(hostMessage('rd_owner_disconnected'), this.language) ?? copy.disconnected;
+    const refusal = this.choices.refusal;
+    if (refusal) {
+      const words = sessionStrings(this.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en');
+      if (refusal === 'update_host') return words.updateHost;
+      if (refusal === 'update_client') return words.updateClient;
+      if (refusal === 'other_account') return words.otherAccount;
+      return refusal === 'invalid' ? words.unreachable + ' ' + this.computerName() : words.removed;
+    }
     if (issue === 'offline') return copy.offline;
     if (issue === 'install') return copy.install;
     if (issue === 'enable') return copy.enable;
