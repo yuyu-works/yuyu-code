@@ -426,7 +426,7 @@ export function refreshOpenCodeLimits(options?: {
   const hosts: readonly (string | null)[] =
     options?.hostIds ??
     (options?.includeRemote
-      ? [null, ...usagePeers(useHostsStore.getState()).map((h) => h.id)]
+      ? [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
       : [null])
   for (const hostId of hosts) {
     if (!reachable(hostId)) continue
@@ -469,7 +469,7 @@ export function planLimitWays(
 ): Map<string, LimitWay[]> {
   const state = useAgentsStore.getState()
   const providersByHost = useAgentProvidersStore.getState().byHost
-  const hosts = [null, ...usagePeers(useHostsStore.getState()).map((h) => h.id)]
+  const hosts = [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
   return limitWays(
     hosts.map((hostId) => ({
       hostId,
@@ -540,16 +540,9 @@ export function resolveUsageHostAway(
   return matched && matched.connection.state !== 'online' ? matched : null
 }
 
-export function pairedForUsage({ connection }: OtherHost): boolean {
-  if (connection.state !== 'stopped') return true
-  return connection.reason !== 'removed' && connection.reason !== 'other_account'
-}
-
-const usagePeers = (s: Parameters<typeof otherHosts>[0]) => otherHosts(s).filter(pairedForUsage)
-
 export function useUsageHostKey(): string | null {
   const filter = useUsageStore((s) => s.hostFilter)
-  return useHostsStore((s) => resolveUsageHostKey(usagePeers(s), filter))
+  return useHostsStore((s) => resolveUsageHostKey(otherHosts(s), filter))
 }
 
 /** 用量页当前筛选的主机范围：单台主机（null 为本机）或全部电脑。 */
@@ -561,7 +554,7 @@ export function useUsageHost(): WindowHost {
 /** 用量页当前筛选范围内各主机的已启用 Agent 列表，本机（null）在前。 */
 export function useUsageHostAgents(): HostAgentList[] {
   const key = useUsageHostKey()
-  const others = useHostsStore(useShallow((s) => usagePeers(s).map((h) => h.id)))
+  const others = useHostsStore(useShallow((s) => otherHosts(s).map((h) => h.id)))
   const ids = useMemo(() => (key === ALL_SCOPE_KEY ? [null, ...others] : [key]), [key, others])
   const lists = useAgentsStore(useShallow((s) => ids.map((id) => agentsOn(s, id))))
   const providersByHost = useAgentProvidersStore((s) => s.byHost)
@@ -578,17 +571,17 @@ export function useUsageHostAgents(): HostAgentList[] {
 /** 当用量页聚焦到单台已断开连接的远程主机时返回该主机信息，其余情况返回 null。 */
 export function useUsageHostAway(): OtherHost | null {
   const filter = useUsageStore((s) => s.hostFilter)
-  return useHostsStore((s) => resolveUsageHostAway(usagePeers(s), filter))
+  return useHostsStore((s) => resolveUsageHostAway(otherHosts(s), filter))
 }
 
 /** 用量页当前筛选覆盖的主机列表，本机（null）在前：选中的单台主机，或全部电脑。 */
 export function usageHosts(): (string | null)[] {
-  return shownHosts(usagePeers(useHostsStore.getState()), useUsageStore.getState().hostFilter)
+  return shownHosts(otherHosts(useHostsStore.getState()), useUsageStore.getState().hostFilter)
 }
 
 /** 左侧边栏今日用量统计所跟随的窗口全局主机列表，本机（null）在前。 */
 export function sidebarUsageHosts(): (string | null)[] {
-  return shownHosts(usagePeers(useHostsStore.getState()), useViewStore.getState().hostFilter)
+  return shownHosts(otherHosts(useHostsStore.getState()), useViewStore.getState().hostFilter)
 }
 
 const ALL_HOSTS = '*'
@@ -1598,7 +1591,7 @@ export function followUsageHosts(): () => void {
   }
 
   const followPage = (): void => {
-    const others = usagePeers(useHostsStore.getState())
+    const others = otherHosts(useHostsStore.getState())
     const currentFilter = useUsageStore.getState().hostFilter
     const safeFilter = pruneUsageHostFilter(others, currentFilter)
     if (safeFilter !== currentFilter) {
@@ -1637,8 +1630,8 @@ export function followUsageHosts(): () => void {
   const offHosts = useHostsStore.subscribe((state, previous) => {
     if (state.status !== previous.status || state.kept !== previous.kept) {
       // A disconnected host still owns its readings. Forget them when it is removed.
-      const known = new Map(usagePeers(state).map((host) => [host.id, host.connection.state]))
-      for (const { id, connection } of usagePeers(previous)) {
+      const known = new Map(otherHosts(state).map((host) => [host.id, host.connection.state]))
+      for (const { id, connection } of otherHosts(previous)) {
         if (!known.has(id)) {
           keptPages.clear(id)
           keptToday.delete(id)

@@ -200,8 +200,22 @@ it.each(['offline', 'mixed', 'tile', 'both', 'body'])(
         expect(computer()).not.toBeNull()
         act(() => studio('removed'))
         await settle()
-        expect(number()).toBe('10')
-        expect(computer()).toBeNull()
+        expect(number()).toBe('81')
+        expect(computer()).not.toBeNull()
+        expect(warning()).toBeNull()
+        act(() =>
+          useUsageStore.setState({
+            accountChip: {
+              card: 'A',
+              name: 'A',
+              tier: null,
+              hostId: 'studio',
+              agentId: 'codex',
+              places: [{ hostId: 'studio', agentId: 'codex' }],
+            },
+          }),
+        )
+        expect(container.querySelector<HTMLButtonElement>('.k-u-export')!.disabled).toBe(true)
         return
       }
       expect(number()).toBe(failTile ? '10' : '99')
