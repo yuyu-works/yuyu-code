@@ -2596,10 +2596,10 @@ export class MarketSkillsService {
     const partial = path.join(this.store, `${PARTIAL}${randomUUID()}`)
     const existing = this.deps.settings().find((skill) => skill.id === id)
     const hasCurrent = (await stat(target).catch(() => null))?.isDirectory() === true
-    const previous =
-      existing && nextVersion !== undefined && existing.version !== nextVersion && hasCurrent
-        ? { ...existing }
-        : null
+    // The same version again may replace files the user changed, so that copy is kept as well.
+    const versioned =
+      nextVersion !== undefined && (nextVersion !== null || existing?.version !== null)
+    const previous = existing && versioned && hasCurrent ? { ...existing } : null
     const backupDir = path.join(this.rollbackStore, dir)
     const aside = replacedPath(previous ? backupDir : target)
     const data = previous ? await this.loadRollbacks() : null
