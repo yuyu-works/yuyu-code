@@ -809,11 +809,11 @@ final class RemoteDesktopStream {
 
   func cancelImageTransfer() { clipboard.cancel() }
 
-  private func pasteFromHere() -> Bool {
+  private func pasteFromHere(_ primary: RemoteDesktopModifier) {
     settleTap()
     settleLeftKey()
     flushPendingBinaryInputs()
-    return clipboard.paste()
+    clipboard.paste(primary: primary) { if canControl { enqueueInput($0) } }
   }
 
   /// Takes away what a picture ends, should the computer never say that it is over.
@@ -1002,19 +1002,11 @@ final class RemoteDesktopStream {
     usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
     modifiers: [RemoteDesktopModifier], composing: Bool
   ) -> Bool {
-    if hardwareKeys.handlesPaste(
-      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: modifiers,
-      composing: composing, canControl: canControl, paste: { self.sendMacro(.paste) })
-    {
-      return true
-    }
-    let event = hardwareKeys.event(
-      usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
-      modifiers: RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS),
-      composing: composing, canControl: canControl)
-    guard case .key(let code, let edge, let held)? = event else { return false }
-    sendKey(code: code, action: edge, extraModifiers: held)
-    return true
+    hardwareKeys.forwardKeyboardKey(
+      usage: usage, action: action, special: special, letterOrDigit: letterOrDigit, modifiers: modifiers,
+      composing: composing, canControl: canControl, hostIsMacOS: hostIsMacOS,
+      clipboard: clipboard, paste: { self.sendMacro(.paste) },
+      sendKey: { self.sendKey(code: $0, action: $1, extraModifiers: $2) })
   }
 
   func releaseKeyboardKeys() {
@@ -1060,8 +1052,7 @@ final class RemoteDesktopStream {
     case .copy:
       sendKey(code: "KeyC", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .paste:
-      if pasteFromHere() { return }
-      sendKey(code: "KeyV", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
+      pasteFromHere(primary)
     case .undo:
       sendKey(code: "KeyZ", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .switchApp:

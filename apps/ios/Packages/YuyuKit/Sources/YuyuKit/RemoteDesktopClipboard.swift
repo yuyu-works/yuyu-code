@@ -204,6 +204,7 @@ extension RemoteDesktopClipboardShare {
   isolated deinit { disconnect() }
 
   var connected: Bool { stream != nil }
+  var handlesKeyboardPaste: Bool { images && enabled }
   private var enabled: Bool {
     active && shares && controls && viewer != nil && session?.clipboardViewer == viewer
   }
@@ -268,6 +269,10 @@ extension RemoteDesktopClipboardShare {
     case .control(.sessionClosed), .videoEnded, .asking, .closed, .error, .fallbackRpc: bind(nil)
     default: break
     }
+  }
+
+  public func paste(primary: RemoteDesktopModifier, send: (RemoteDesktopInputEvent) -> Void) {
+    if !paste() { send(.key(code: "KeyV", action: .press, modifiers: [primary])) }
   }
 
   /// True when the paste is handled here. Otherwise leave the computer its usual shortcut.

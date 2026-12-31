@@ -50,6 +50,28 @@ public struct RemoteDesktopHardwareKeys: Sendable {
 
   public init() {}
 
+  /// A computer without image sharing keeps the original sequence of physical key events.
+  @MainActor public mutating func forwardKeyboardKey(
+    usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
+    modifiers: [RemoteDesktopModifier], composing: Bool, canControl: Bool, hostIsMacOS: Bool,
+    clipboard: RemoteDesktopViewerClipboard, paste: () -> Void,
+    sendKey: (String, RemoteDesktopInputEvent.KeyAction, [RemoteDesktopModifier]) -> Void
+  ) -> Bool {
+    if handlesPaste(
+      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: modifiers,
+      composing: composing, canControl: canControl && clipboard.handlesKeyboardPaste, paste: paste)
+    {
+      return true
+    }
+    let event = self.event(
+      usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
+      modifiers: RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS),
+      composing: composing, canControl: canControl)
+    guard case .key(let code, let edge, let held)? = event else { return false }
+    sendKey(code, edge, held)
+    return true
+  }
+
   /// A local paste takes the whole press, including repeats and an up after the modifier went up.
   public mutating func handlesPaste(
     usage: Int, action: RemoteDesktopInputEvent.KeyAction, letterOrDigit: String?,

@@ -18,9 +18,14 @@ private let png = Data(
 @MainActor private final class Board: RemoteDesktopPasteboard {
   var changeCount = 1
   var isPrivate = false
-  var text: String?
+  var textReads = 0
+  var text: String? {
+    get { textReads += 1; return storedText }
+    set { storedText = newValue }
+  }
+  private var storedText: String?
   var image: Data? = png
-  var hasStrings: Bool { text != nil }
+  var hasStrings: Bool { storedText != nil }
   var hasImages: Bool { image != nil }
   var imageReads = 0
   var holdRead = false
@@ -228,6 +233,36 @@ private let png = Data(
     try await send(.init(.content, id, data: png))
   }
 
+  var keys = RemoteDesktopHardwareKeys()
+  var sticky = RemoteDesktopStickyModifiers()
+  var mac = true
+  var keyEvents: [JSONValue] { messages.map { $0["event"] ?? .null }.filter { $0["kind"] == "key" } }
+
+  func pasteFromPanel() {
+    phone.paste(primary: mac ? .meta : .ctrl) { session.send(.input($0)) }
+  }
+
+  func key(_ action: RemoteDesktopInputEvent.KeyAction, _ modifiers: [RemoteDesktopModifier], code: String = "KeyV") {
+    let sent = keys.forwardKeyboardKey(
+      usage: code == "KeyV" ? 25 : 6, action: action, special: nil, letterOrDigit: code, modifiers: modifiers,
+      composing: false, canControl: true, hostIsMacOS: mac, clipboard: phone, paste: pasteFromPanel
+    ) { code, edge, held in
+      var merged = held
+      if edge != .up {
+        for mod in sticky.consumeForInput() where !merged.contains(mod) { merged.append(mod) }
+      }
+      session.send(.input(.key(code: code, action: edge, modifiers: merged)))
+    }
+    #expect(sent)
+  }
+
+  func flushInput() async throws {
+    let fence = RemoteDesktopViewerToHostControl.input(.text("fence"))
+    let count = messages.filter { $0 == fence.json }.count
+    session.send(fence)
+    try await eventually { self.messages.filter { $0 == fence.json }.count > count }
+  }
+
   func exchange() async throws {
     session.send(.input(.text("typing")))
     let picture = RemoteDesktopVideoPacket(
@@ -289,6 +324,47 @@ private let png = Data(
     try await eventually { host.board.written == ["public.png"] }
     #expect(host.board.image == png && host.audio?.isClosed == false)
     try await host.exchange()
+  }
+
+  @Test(arguments: [RemoteDesktopModifier.meta, .ctrl], [true, false])
+  func legacyKeyboardPasteForwardsEveryEdge(_ modifier: RemoteDesktopModifier, mac: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = mac
+    host.board.text = "panel only"
+    try await host.open(images: false)
+    host.key(.down, [modifier])
+    host.key(.down, [modifier])
+    host.key(.up, [])
+    try await host.flushInput()
+    let down = RemoteDesktopInputEvent.key(code: "KeyV", action: .down, modifiers: [mac ? .meta : .ctrl])
+    let up = RemoteDesktopInputEvent.key(code: "KeyV", action: .up)
+    #expect(host.keyEvents == [down.json, down.json, up.json])
+    #expect(host.board.textReads == 0 && host.board.imageReads == 0)
+    #expect(!host.messages.contains { $0["type"] == "clipboard" })
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "panel only" })
+    #expect(host.board.textReads == 1 && host.board.imageReads == 0)
+  }
+
+  @Test func capturedPasteStillOwnsItsRepeatAndReleaseWhenSharingEnds() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.key(.down, [.meta])
+    try await eventually { host.offers.count == 1 }
+    try await host.say([
+      "type": "session.ready", "viewerId": host.viewer, "mode": "control", "clipboard": true, "capabilities": [],
+    ])
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.keyEvents.isEmpty && host.board.imageReads == 1)
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.keyEvents.count == 2)
   }
 
   @Test func recognizesImageReceipts() throws {
