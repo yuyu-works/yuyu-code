@@ -123,3 +123,10 @@ public func routineRunAgent(
   let followsBot = inheritsAgent || (agentId == botAgentId && !hasExplicitModel && !hasExplicitEffort)
   return RoutineRunAgent(agentId: agentId, options: options, followsBot: followsBot)
 }
+
+extension Routine {
+  /// The agent its next run uses: its Bot's while it follows the Bot, else its own.
+  public func runAgentId(bot: BotView?) -> String {
+    inheritBotAgent == true ? bot?.agentId ?? agentId : agentId
+  }
+}

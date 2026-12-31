@@ -341,11 +341,11 @@ private struct RoutineResultCard: View {
   }
 
   private var failedActions: some View {
-    let fixAction = RoutineCardButtons.Action(title: Text("Ask \(host.agentName(routine.agentId)) to fix it")) {
+    let fixAction = RoutineCardButtons.Action(title: Text("Ask \(host.agentName(host.runAgentId(routine))) to fix it")) {
       app.startNewSession(
         NewSessionTarget(
           hostId: host.id, projectPath: routine.projectPath, noProject: routine.projectPath == nil,
-          agentId: routine.agentId, draft: fix(routine, run)))
+          agentId: host.runAgentId(routine), draft: fix(routine, run)))
     }
     let show = RoutineCardButtons.Action(title: Text("Open this run"), perform: open)
     return RoutineCardButtons(

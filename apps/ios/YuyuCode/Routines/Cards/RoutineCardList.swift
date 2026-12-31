@@ -830,7 +830,7 @@ private struct RoutineAttention: View {
         first: .init(title: Text("Run again (routine)", tableName: "Yuyu")) {
           if host.state.isConnected { store.runNow(host, routine) }
         },
-        second: .init(title: Text("Ask \(host.agentName(routine.agentId)) to fix it")) { fix(last) })
+        second: .init(title: Text("Ask \(host.agentName(host.runAgentId(routine))) to fix it")) { fix(last) })
     } else if entry.wait?.sending == true {
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
@@ -888,6 +888,6 @@ private struct RoutineAttention: View {
     app.startNewSession(
       NewSessionTarget(
         hostId: host.id, projectPath: routine.projectPath, noProject: routine.projectPath == nil,
-        agentId: routine.agentId, draft: draft))
+        agentId: host.runAgentId(routine), draft: draft))
   }
 }

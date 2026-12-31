@@ -219,7 +219,7 @@ extension NeedItem {
     switch kind {
     case .session(let summary): [summary.agentId]
     case .task(let task): task.steps.filter { $0.state == .needsYou }.compactMap(\.agentId)
-    case .run(let need): [need.routine.agentId]
+    case .run(let need): [host.runAgentId(need.routine)]
     }
   }
 
