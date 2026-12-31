@@ -1,3 +1,4 @@
+import { REMOTE_DESKTOP_PICTURELESS_NOTICES } from '@shared/remote-desktop'
 import type { ManagedSession } from './remote-desktop-session-model'
 
 export function clearPing(entry: ManagedSession): void {
@@ -43,4 +44,29 @@ export function clearIdleTimer(entry: ManagedSession): void {
     clearTimeout(entry.idleTimer)
     entry.idleTimer = null
   }
+}
+
+const FIRST_FRAME_TIMEOUT_MS = 15_000
+
+export function watchFirstFrame(entry: ManagedSession, retry: () => void, fail: () => void): void {
+  clearWatchdogs(entry)
+  const epoch = entry.connectEpoch
+  const trigger = () => {
+    if (entry.connectEpoch === epoch && !entry.snapshot.hasFirstFrame) retry()
+  }
+  const timeout = (): void => {
+    if (entry.connectEpoch !== epoch) return
+    const { phase, hasFirstFrame, attached, notice, locked } = entry.snapshot
+    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden || locked) return
+    if (notice && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(notice.code) && !entry.sleep.waking) {
+      entry.watchdogTimers = [setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS)]
+      return
+    }
+    fail()
+  }
+  entry.watchdogTimers = [
+    setTimeout(trigger, 1_500),
+    setTimeout(trigger, 4_000),
+    setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS),
+  ]
 }

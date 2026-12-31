@@ -2643,6 +2643,52 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
   })
 
+  it('releases held input on capture failure and waits for a new picture', async () => {
+    const t = await paintedSession()
+    const key = { kind: 'key', code: 'ShiftLeft', action: 'down' } as const
+    sendRemoteDesktopInput('pointer', key)
+    const notify = (code: RemoteDesktopNoticeCode) =>
+      t.control({ type: 'notice', code, message: '' })
+    notify('capture_failed')
+    notify('display_waiting')
+    sendRemoteDesktopInput('pointer', click)
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.fake.sent).toContainEqual({ type: 'input.releaseAll' })
+    expect(t.inputs()).toMatchObject([key, { kind: 'key', code: key.code, action: 'up' }])
+    expect(t.snapshot().notice?.code).toBe('capture_failed')
+    t.frame(2)
+    await flushMicrotasks()
+    expect(t.snapshot().notice).toBeNull()
+    sendRemoteDesktopInput('pointer', click)
+    expect(t.inputs().at(-1)).toEqual(click)
+  })
+
+  it.each(['ready', 'paused', 'hidden', 'reconnect'])(
+    'clears a capture failure on %s',
+    async (end) => {
+      const t = await paintedSession()
+      t.control({ type: 'notice', code: 'capture_failed', message: '' })
+      expect(t.snapshot().notice?.code).toBe('capture_failed')
+      if (end === 'ready') t.control({ type: 'notice', code: 'display_ready', message: '' })
+      if (end === 'paused') detachRemoteDesktopViewer('pointer')
+      if (end === 'hidden') setRemoteDesktopDocumentHidden('pointer', true)
+      if (end === 'reconnect') reconnectRemoteDesktopSession('pointer')
+      expect(t.snapshot().notice).toBeNull()
+    },
+  )
+
+  it('allows wake input through the lock cover only while asleep', async () => {
+    const t = await paintedSession()
+    t.control({ type: 'notice', code: 'screen_locked', afterSeq: 1, message: '' })
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([])
+    t.control({ type: 'notice', code: 'display_asleep', message: '' })
+    sendRemoteDesktopInput('pointer', click)
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([enter])
+    expect(t.snapshot().locked).toBe('dark')
+  })
+
   it('admits a wake key but not a paste on a sleeping, unpainted display', async () => {
     const t = cursorSession()
     t.control({ type: 'notice', code: 'display_asleep', message: '' })
@@ -5495,6 +5541,19 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       })
     })
 
+    it('defers the first picture timeout during capture failure', async () => {
+      const t = watch()
+      t.live('p2p')
+      t.last().emit({
+        type: 'control',
+        message: { type: 'notice', code: 'capture_failed', message: '' },
+      })
+      await t.pass(31_000)
+      expect(t.session()).toMatchObject({ phase: 'live', notice: { code: 'capture_failed' } })
+      await t.picture()
+      expect(t.session()).toMatchObject({ hasFirstFrame: true, notice: null })
+    })
+
     it('stays open without a picture when the other computer says why', async () => {
       const t = watch()
       t.live('p2p')
@@ -6401,10 +6460,10 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const tReqEn = i18n.getFixedT('en', 'remoteDesktop')
 
       expect(formatRemoteDesktopViewerError(snap.viewerError, tZh)).toBe(
-        '该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）。',
+        '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。',
       )
       expect(formatRemoteDesktopViewerError(snap.viewerError, tEn)).toBe(
-        'Not allowed on this computer yet. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override).',
+        'That computer hasn’t allowed screen recording or control. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.',
       )
 
       const unavailable = {

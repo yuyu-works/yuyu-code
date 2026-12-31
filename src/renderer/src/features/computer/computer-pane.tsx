@@ -559,7 +559,9 @@ function RemoteScreenWatch({
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
   const lockedDark = session?.locked === 'dark'
-  const awaitsFrame = !showErrorState && !lockedDark && !session?.hasFirstFrame
+  const captureFailed =
+    phase === 'live' && !session?.locked && session?.notice?.code === 'capture_failed'
+  const awaitsFrame = !showErrorState && !lockedDark && !captureFailed && !session?.hasFirstFrame
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
       ? trd('yuyu:remoteDesktop.displayWaiting')
@@ -639,11 +641,23 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
-          {lockedDark && (
-            <div className="k-rd-overlay" data-locked role="status">
+          {(lockedDark || captureFailed) && (
+            <div
+              className="k-rd-overlay"
+              data-locked={lockedDark || undefined}
+              data-soft={captureFailed || undefined}
+              role="status"
+            >
               <div className="k-rd-empty">
-                <h2>{trd('viewer.locked.title')}</h2>
-                <p>{trd('viewer.locked.summary')}</p>
+                <h2>{trd(captureFailed ? 'viewer.captureFailed.title' : 'viewer.locked.title')}</h2>
+                <p>
+                  {trd(captureFailed ? 'viewer.captureFailed.summary' : 'viewer.locked.summary')}
+                </p>
+                {captureFailed && (
+                  <button type="button" className="kp-btn" onClick={retryConnect}>
+                    {trd('viewer.reconnect')}
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -671,7 +685,7 @@ function RemoteScreenWatch({
               />
             )}
           </AnimatePresence>
-          {!lockedDark && !showConnecting && control.kind === 'agent' && at && (
+          {!lockedDark && !captureFailed && !showConnecting && control.kind === 'agent' && at && (
             <ControlPointer
               id={pointer.id}
               name={pointer.name}

@@ -303,11 +303,11 @@ export function RemoteDesktopViewer({
         computer,
         undefined,
         hostId === null,
-        hostId === null ? undefined : window.kettu?.remoteDesktop?.soundPreference,
+        hostId === null ? undefined : globalThis.window?.kettu?.remoteDesktop?.soundPreference,
       ),
     [computer, hostId],
   )
-  const speaker = useSyncExternalStore(sound.subscribe, sound.snapshot)
+  const speaker = useSyncExternalStore(sound.subscribe, sound.snapshot, sound.snapshot)
   const [opus, setOpus] = useState(false)
   const offersAudio = !!session?.ownLane && session.capabilities.includes('audio.listen')
   useEffect(() => {
@@ -354,6 +354,8 @@ export function RemoteDesktopViewer({
   const displayAsleep = phase === 'live' && notice?.code === 'display_asleep'
   const displayWaiting = phase === 'live' && notice?.code === 'display_waiting'
   const locked = phase === 'live' ? (session?.locked ?? null) : null
+  const captureFailed = phase === 'live' && !locked && notice?.code === 'capture_failed'
+  const pictureReason = captureFailed ? 'captureFailed' : 'noActiveDisplay'
   // A display that is asleep, or not there, is the nearer reason for having no picture.
   const lockedDark = locked === 'dark' && !displayAsleep && !noActiveDisplay
   const screenSaver =
@@ -390,15 +392,16 @@ export function RemoteDesktopViewer({
     canvasRef,
     hostPlatform,
   )
+  const hasBlankOverlay =
+    captureFailed ||
+    noActiveDisplay ||
+    displayAsleep ||
+    lockedDark ||
+    Boolean(screenSaver) ||
+    phase === 'closed' ||
+    phase === 'error'
   const canCompose =
-    phase === 'live' &&
-    mode === 'control' &&
-    hasFirstFrame &&
-    !heldFrame &&
-    !noActiveDisplay &&
-    !displayAsleep &&
-    !lockedDark &&
-    screenSaver === null
+    phase === 'live' && mode === 'control' && hasFirstFrame && !heldFrame && !hasBlankOverlay
   const modeRef = useRef(mode)
   const canComposeRef = useRef(canCompose)
   const resetImeSink = useCallback(() => {
@@ -843,13 +846,6 @@ export function RemoteDesktopViewer({
   const effectiveFps =
     (session?.fps ?? 0) > 0 ? (session?.fps ?? 0) : hostStats ? Math.round(hostStats.fps) : 0
   const headlineLatency = effectiveRttMs ?? effectiveDecodeMs
-  const hasBlankOverlay =
-    noActiveDisplay ||
-    displayAsleep ||
-    lockedDark ||
-    Boolean(screenSaver) ||
-    phase === 'closed' ||
-    phase === 'error'
   const showStats =
     !hasBlankOverlay && !consent && (heldFrame || (phase === 'live' && hasFirstFrame))
   const statsLabel = !showStats
@@ -1010,6 +1006,16 @@ export function RemoteDesktopViewer({
       )}
     </>
   )
+  const reconnectButton = (
+    <button
+      type="button"
+      className="k-rd-btn"
+      data-v="primary"
+      onClick={() => reconnectRemoteDesktopSession(hostId, displayName)}
+    >
+      {t('viewer.reconnect')}
+    </button>
+  )
   const connectingMessage = reconnecting
     ? reconnectMessage
     : phase === 'p2p'
@@ -1023,23 +1029,10 @@ export function RemoteDesktopViewer({
   const waiting =
     ((phase === 'connecting' || phase === 'p2p') && !consent) ||
     reconnecting ||
-    (phase === 'live' &&
-      !hasFirstFrame &&
-      !session?.resumingPreview &&
-      !noActiveDisplay &&
-      !displayAsleep &&
-      !lockedDark &&
-      !screenSaver)
+    (phase === 'live' && !hasFirstFrame && !session?.resumingPreview && !hasBlankOverlay)
 
   const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
-  const showReadOnlyTag =
-    mode === 'view' &&
-    phase === 'live' &&
-    hasFirstFrame &&
-    !noActiveDisplay &&
-    !displayAsleep &&
-    !lockedDark &&
-    !screenSaver
+  const showReadOnlyTag = mode === 'view' && phase === 'live' && hasFirstFrame && !hasBlankOverlay
 
   // While control is full screen the toggle edits the preference for when it ends.
   const captureLabel = fullscreen.active
@@ -1606,6 +1599,7 @@ export function RemoteDesktopViewer({
                 <Icon icon={Alert02Icon} size={15} />
                 <span>{t('viewer.permissionLostBanner')}</span>
               </span>
+              {reconnectButton}
             </div>
           )}
 
@@ -1766,14 +1760,15 @@ export function RemoteDesktopViewer({
             </div>
           )}
 
-          {noActiveDisplay && (
-            <div className="k-rd-overlay" role="status">
+          {(noActiveDisplay || captureFailed) && (
+            <div className="k-rd-overlay" data-soft={captureFailed || undefined} role="status">
               <div className="k-rd-empty">
                 <span className="k-rd-empty__icon" aria-hidden>
                   <Icon icon={ComputerIcon} size={18} />
                 </span>
-                <h2>{t('viewer.noActiveDisplay.title')}</h2>
-                <p>{t('viewer.noActiveDisplay.summary')}</p>
+                <h2>{t(`viewer.${pictureReason}.title`)}</h2>
+                <p>{t(`viewer.${pictureReason}.summary`)}</p>
+                {captureFailed && reconnectButton}
               </div>
             </div>
           )}
@@ -1781,6 +1776,7 @@ export function RemoteDesktopViewer({
           {displayAsleep && (
             <div
               className="k-rd-overlay"
+              data-locked={locked === 'dark' || undefined}
               data-passthrough={wakesOnInput || undefined}
               role="status"
             >
@@ -1860,14 +1856,7 @@ export function RemoteDesktopViewer({
                     </p>
                   </>
                 )}
-                <button
-                  type="button"
-                  className="k-rd-btn"
-                  data-v="primary"
-                  onClick={() => reconnectRemoteDesktopSession(hostId, displayName)}
-                >
-                  {t('viewer.reconnect')}
-                </button>
+                {reconnectButton}
               </div>
             </div>
           )}

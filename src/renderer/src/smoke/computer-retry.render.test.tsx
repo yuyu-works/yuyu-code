@@ -1553,6 +1553,21 @@ it.each([
   expect(t.send.mock.calls.filter(([m]) => m.type === 'input')).toEqual([])
 })
 
+it('offers to reconnect over the last picture in the computer pane', async () => {
+  const t = mountPane('you')
+  t.ready('control', myself)
+  await t.live()
+  const canvas = t.canvas()
+  act(() =>
+    t.emit({ type: 'control', message: { type: 'notice', code: 'capture_failed', message: '' } }),
+  )
+  expect(t.view.getByText(/Retrying automatically/)).toBeTruthy()
+  expect(t.canvas()).toBe(canvas)
+  fireEvent.click(t.view.getByRole('button', { name: 'Reconnect' }))
+  expect(t.opens).toHaveLength(2)
+  expect(t.view.queryByText(/Retrying automatically/)).toBeNull()
+})
+
 it('resumes a paused page with a clear poster but waits for a real frame before input', async () => {
   vi.useFakeTimers()
   try {

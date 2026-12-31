@@ -984,6 +984,31 @@ it('names the fallback relay only once when a connection fails in Chinese', () =
   ).toBeTruthy()
 })
 
+it.each(['en', 'zh-CN'] as const)(
+  'explains capture failure over a picture and offers reconnect in %s',
+  (lang) => {
+    applyLanguage(lang)
+    const reconnect = vi.spyOn(sessions, 'reconnectRemoteDesktopSession').mockReturnValue(undefined)
+    const { container } = mount({ notice: { code: 'capture_failed', message: '' } })
+    const retry = lang === 'en' ? 'Reconnect' : '重新连接'
+    const message = lang === 'en' ? /Retrying automatically/ : /正在自动重试/
+    expect(screen.getByText(message)).toBeTruthy()
+    expect(container.querySelector('canvas')).toBeTruthy()
+    fireEvent.click(button(retry))
+    expect(reconnect).toHaveBeenCalledWith('studio', 'Studio')
+    patch({ locked: 'dark' })
+    expect(screen.queryByText(message)).toBeNull()
+    expect(container.querySelector('[data-locked]')).toBeTruthy()
+    patch({ locked: null, notice: null })
+    expect(screen.queryByText(message)).toBeNull()
+    patch({ notice: { code: 'permission_lost', message: '' } })
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toMatch(lang === 'en' ? /its System Settings/ : /它的系统设置/)
+    fireEvent.click(within(alert).getByRole('button', { name: retry }))
+    expect(reconnect).toHaveBeenCalledTimes(2)
+  },
+)
+
 it('shows wake progress on a stationary tap without waiting for pointer motion', () => {
   applyLanguage('zh-CN')
   const { container } = mount({

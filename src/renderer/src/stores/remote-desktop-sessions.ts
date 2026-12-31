@@ -74,6 +74,7 @@ import {
 } from '@renderer/features/remote-desktop/remote-desktop-client'
 import {
   startPingLoop,
+  watchFirstFrame,
   clearPing,
   clearConnectTimer,
   clearPictureRetry,
@@ -122,7 +123,6 @@ export interface RemoteDesktopSessionsState {
 
 const KEYFRAME_REQUEST_THROTTLE_MS = 300
 const CONNECT_TIMEOUT_MS = 30_000
-const FIRST_FRAME_TIMEOUT_MS = 15_000
 const MAX_RECENT_ACTIVITY = 12
 
 export function isRemoteDesktopSessionAlive(phase: RemoteDesktopSessionPhase): boolean {
@@ -224,6 +224,11 @@ function commitSnapshot(
   const reset = switched || replaced || restored || invalidated
   // A static screen's only frame can beat the change report, even during the first wait.
   const changedDisplay = entry.snapshot.viewerId !== null && (patch.displays || patch.viewerId)
+  if (
+    entry.snapshot.notice?.code === 'capture_failed' &&
+    (reset || patch.locked || (patch.phase && patch.phase !== 'live'))
+  )
+    patch.notice = null
   if (reset || (patch.phase && patch.phase !== 'live' && patch.phase !== 'paused'))
     patch.resumingPreview = false
   if (reset) {
@@ -236,7 +241,7 @@ function commitSnapshot(
     if (wasPainted) {
       patch.hasFirstFrame = false
       if (entry.snapshot.phase === 'live' && !entry.documentHidden)
-        scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+        scheduleFirstFrameWatchdog(entry)
     }
   }
   if (patch.mode === 'view' || (patch.phase && patch.phase !== 'live')) {
@@ -495,30 +500,18 @@ function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
   }, timeoutMs)
 }
 
-function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void {
-  clearWatchdogs(entry)
-  const trigger = (): void => {
-    if (entry.connectEpoch !== epoch || entry.snapshot.hasFirstFrame) return
-    if (entry.snapshot.resumingPreview) commitSnapshot(entry, { resumingPreview: false })
-    recoverDisplay(entry, false)
-  }
-  const timeout = (): void => {
-    if (entry.connectEpoch !== epoch) return
-    const { phase, hasFirstFrame, attached, notice, locked } = entry.snapshot
-    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden || locked) return
-    if (notice && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(notice.code) && !entry.sleep.waking) {
-      entry.watchdogTimers = [setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS)]
-      return
-    }
-    // The keyframe requests brought no picture: end with a reason rather than spin forever.
-    const message = 'No new picture arrived. Try again.'
-    connectionFailed(entry, { code: 'frame_timeout', message }, true)
-  }
-  entry.watchdogTimers = [
-    setTimeout(trigger, 1_500),
-    setTimeout(trigger, 4_000),
-    setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS),
-  ]
+function scheduleFirstFrameWatchdog(entry: ManagedSession): void {
+  watchFirstFrame(
+    entry,
+    () => {
+      if (entry.snapshot.resumingPreview) commitSnapshot(entry, { resumingPreview: false })
+      recoverDisplay(entry, false)
+    },
+    () => {
+      const message = 'No new picture arrived. Try again.'
+      connectionFailed(entry, { code: 'frame_timeout', message }, true)
+    },
+  )
 }
 
 function recordDrop(entry: ManagedSession): void {
@@ -551,18 +544,22 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   const shown = entry.snapshot.notice
   const notice = remoteDesktopNoticeAfter(shown, { code, message }, entry.snapshot.hasFirstFrame)
   if (notice === shown) return
-  if (code === 'display_asleep') {
+  if (code === 'capture_failed' && (!entry.snapshot.attached || entry.documentHidden)) return
+  if (code === 'display_asleep' || code === 'capture_failed') {
     releaseEntryInputs(entry)
     clearPictureRetry(entry)
     entry.jpeg = null
     entry.decodeStartByTs.clear()
-    entry.sleep.start(nowMonotonicUs())
+    if (code === 'display_asleep') entry.sleep.start(nowMonotonicUs())
+    else entry.sleep.clear()
     commitSnapshot(entry, { notice, hasFirstFrame: false })
     return
   }
   if (code === 'permission_lost' || code === 'no_active_display') releaseEntryInputs(entry)
   entry.sleep.clear()
   commitSnapshot(entry, { notice })
+  if (code === 'display_ready' && shown?.code === 'capture_failed')
+    scheduleFirstFrameWatchdog(entry)
 }
 
 function recordFrameMetrics(
@@ -584,7 +581,7 @@ function recordFrameMetrics(
         : { width, height }
       : prevRes
 
-  const awake = entry.sleep.waking
+  const awake = entry.sleep.waking || entry.snapshot.notice?.code === 'capture_failed'
   const pictured =
     entry.snapshot.locked === 'dark' &&
     (entry.afterSeq !== undefined || now - entry.lockedAt > 3_000)
@@ -632,7 +629,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
   if (!waking && entry.sleep.waking) {
     // A late pre-sleep JPEG must not occupy the decoder slot of the only wake frame.
     entry.jpeg = null
-    if (!entry.documentHidden) scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+    if (!entry.documentHidden) scheduleFirstFrameWatchdog(entry)
   }
 
   if (packet.kind === 'jpeg') {
@@ -1504,7 +1501,7 @@ function watchLive(entry: ManagedSession): void {
   const { hasFirstFrame, resumingPreview } = entry.snapshot
   if (entry.documentHidden) sendPause(entry, true)
   else if (!hasFirstFrame && !(resumingPreview && entry.watchdogTimers.length))
-    scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+    scheduleFirstFrameWatchdog(entry)
 }
 
 export function connectRemoteDesktopSession(
@@ -1749,6 +1746,7 @@ export function setRemoteDesktopDocumentHidden(
   if (!hidden && entry.cancelReturn) startConnection(entry, { automatic: true })
   if (!entry.snapshot.attached || entry.snapshot.phase !== 'live') return
   if (hidden) {
+    if (entry.snapshot.notice?.code === 'capture_failed') commitSnapshot(entry, { notice: null })
     releaseEntryInputs(entry)
     clearWatchdogs(entry)
   }
@@ -1757,7 +1755,7 @@ export function setRemoteDesktopDocumentHidden(
     requestFreshKeyframe(entry, true)
     // A hidden page pauses the watchdog; re-arm it on return if no picture has arrived yet.
     if (!entry.snapshot.hasFirstFrame) {
-      scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+      scheduleFirstFrameWatchdog(entry)
     }
   }
 }
