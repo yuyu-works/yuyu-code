@@ -283,7 +283,9 @@
     "workflow": "工作流",
     "theme": "主题",
     "avatarPack": "Bot 头像包",
-    "card": "卡片"
+    "card": "卡片",
+    "botTemplate": "Bot 模板",
+    "role": "角色"
   },
   "toolbar": {
     "search": "搜索",
@@ -4430,7 +4432,9 @@
       "plugin": "插件",
       "theme": "主题",
       "avatarPack": "Bot 头像",
-      "card": "卡片"
+      "card": "卡片",
+      "botTemplate": "Bot 模板",
+      "role": "角色"
     },
     "do": {
       "connect": "连接",
@@ -5234,7 +5238,10 @@
       "panels": "面板",
       "desktop": "桌面",
       "theme": "主题",
-      "avatarPack": "Bot 头像"
+      "avatarPack": "Bot 头像",
+      "card": "卡片",
+      "botTemplate": "Bot 模板",
+      "role": "角色模板"
     },
     "empty": {
       "kind": "这里还没有东西",

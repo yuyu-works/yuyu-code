@@ -131,6 +131,7 @@
   },
   "row": {
     "startedHere": "Started here",
+    "stoppedWorkflow": "Workflow",
     "collapse": "Collapse steps",
     "expand": "Expand steps",
     "stepOf": "Step {{at}} of {{total}}",
@@ -151,13 +152,14 @@
     "blocked": "Can’t start",
     "needsYou": "Needs you",
     "failed": "Stuck",
-    "waiting": "Waiting"
+    "waiting": "Waiting",
+    "stopped": "Stopped"
   },
   "ended": {
     "running": "Running",
     "done": "Done",
     "dropped": "Not worth doing",
-    "cancelled": "Cancelled"
+    "cancelled": "Stopped"
   },
   "menu": {
     "cancel": "Stop workflow…",
@@ -179,6 +181,17 @@
   },
   "crumb": {
     "back": "Back to {{title}}"
+  },
+  "stepTray": {
+    "stoppedTitle": "“{{step}}” has stopped",
+    "stoppedNote": "Its changes are kept. Stop the whole workflow too?",
+    "talkingTitle": "“{{step}}” is waiting for you",
+    "talkingNote": "Let it go on when you are done.",
+    "workflowStoppedTitle": "Workflow stopped",
+    "workflowStoppedNote": "You can still chat here",
+    "keepGoing": "Keep going",
+    "stopWorkflow": "Stop workflow",
+    "backToOrigin": "Back to the conversation"
   },
   "sentBack": {
     "byYou": "Sent back by you",
@@ -342,7 +355,7 @@
     "extendRounds_other": "+{{count}} rounds & continue",
     "extendDuration": "+{{count}} min & continue",
     "removeLimit": "Remove limit & continue",
-    "cancelTask": "Cancel task",
+    "cancelTask": "Stop workflow",
     "notePlaceholder": "Optional note for resumed steps",
     "badgeLabel": "Circuit breaker",
     "roundsShort_one": "{{count}} round",
@@ -412,7 +425,7 @@
     "doneOn": "Task done · {{branch}}",
     "doneMerged": "Task done · {{branch}} merged",
     "droppedLine": "Task ended as not worth doing",
-    "cancelledLine": "Task cancelled"
+    "cancelledLine": "Workflow stopped"
   },
   "deliverables": {
     "version": "Version {{version}}"
@@ -723,6 +736,8 @@
     "retriggerHint": "Reruns “{{step}}” with this input and refreshes downstream steps",
     "sendToStepPlaceholder": "Add something for “{{step}}”, now at work…",
     "sendToStepHint": "Sends directly to “{{step}}” while it is running",
+    "sendToHeldStepPlaceholder": "Send a message to “{{step}}”…",
+    "sendToHeldStepHint": "Sends to “{{step}}”’s session without starting a new round",
     "sendToStep": "Send",
     "stepDetails": "Details",
     "openFullSession": "Full view",
