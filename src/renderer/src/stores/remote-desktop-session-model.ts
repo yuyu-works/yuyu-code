@@ -5,6 +5,10 @@ import type {
   RemoteDesktopAgentOperator,
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopKeyTracker,
+  RemoteDesktopOpenEventBuffer,
+  RemoteDesktopPictureTarget,
+  RemoteDesktopVideoPacket,
   RemoteDesktopCloseReason,
   RemoteDesktopCodec,
   RemoteDesktopControllerInfo,
@@ -17,7 +21,16 @@ import type {
   RemoteDesktopSessionStats,
   RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
-import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
+import type { PointerMoves } from '@shared/remote-desktop-moves'
+import type { ViewerAccess } from './remote-desktop-control'
+import type { ScreenChoice } from '@shared/screen-window'
+import type { RemoteDesktopSessionSnapshot as LiveSnapshot } from './remote-desktop-sessions'
+import type { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
+import type { DisplaySleep } from '@renderer/features/remote-desktop/display-sleep'
+import type { FrameMetrics } from '@renderer/features/remote-desktop/frame-metrics'
+import type { attachRemoteWheel } from '@renderer/features/remote-desktop/remote-wheel'
+import type { ClipboardNotice, ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import type {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
@@ -84,9 +97,64 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): void
-  resizeCanvas(width: number, height: number): void
+  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
+  interactive?: boolean
+  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null
+  resizeCanvas(width: number, height: number): void
+}
+
+interface DeferredVideoAck {
+  seq: number
+  recvAtUs: number
+  bytes: number
+}
+
+export interface ManagedSession {
+  key: string
+  hostId: string | null
+  hostName: string
+  connectEpoch: number
+  pendingIntent: boolean
+  access: ViewerAccess
+  target: RemoteDesktopPictureTarget
+  activityId: string | null
+  sink: RemoteDesktopCanvasSink | null
+  binary: RemoteDesktopBinaryViewerHandle | null
+  binaryUnsub: (() => void) | null
+  rpcUnsub: (() => void) | null
+  openBuffer: RemoteDesktopOpenEventBuffer | null
+  decoder: VideoDecoder | null
+  decoderNeedsKey: boolean
+  /** Whether decoding in hardware failed, as it does without a decoder for it. */
+  hardwareDecodingFailed: boolean
+  decodeId: number
+  decodeStartByTs: Map<number, { seq: number; display: number; startedAt: number; fresh: boolean }>
+  deferredAcks: DeferredVideoAck[]
+  metrics: FrameMetrics
+  jpeg: RemoteDesktopVideoPacket | null
+  lastKeyframeReqAt: number
+  retryPicture?: ReturnType<typeof setTimeout>
+  sleep: DisplaySleep
+  /** When the notice that the computer is locked came. */
+  lockedAt: number
+  pingSeq: number
+  privacyTimer?: ReturnType<typeof setTimeout>
+  pingTimer: ReturnType<typeof setInterval> | null
+  connectTimer: ReturnType<typeof setTimeout> | null
+  watchdogTimers: ReturnType<typeof setTimeout>[]
+  comeback: RemoteDesktopComeback
+  /** The picture's line broke, and none has come since. */
+  returning: boolean
+  returnTimer: ReturnType<typeof setTimeout> | null
+  idleTimer: ReturnType<typeof setTimeout> | null
+  documentHidden: boolean
+  moves: PointerMoves
+  pointer: DesktopCursor
+  keyTracker: RemoteDesktopKeyTracker
+  wheel?: ReturnType<typeof attachRemoteWheel>
+  clipboard: ViewerClipboard
+  snapshot: LiveSnapshot
 }
 
 export interface RemoteDesktopTransportAdapter {
@@ -108,11 +176,18 @@ export interface RemoteDesktopSessionsState {
   lastActiveKey: string | null
 }
 
-export interface RemoteDesktopAttachOptions {
+export interface RemoteDesktopAttachOptions extends ScreenChoice {
   initialMode?: RemoteDesktopMode
   quality?: RemoteDesktopQuality
-  /** Takes the control from the viewer that has it, as another window of this app. */
-  takeOver?: boolean
+  /** The screen continues in another window of this app. */
+  handover?: boolean
+  /** The main window binds its return to this attachment, never to another live session. */
+  onAttach?: (
+    current: () => boolean,
+    granted: () => RemoteDesktopMode | undefined,
+    watch: (choice: ScreenChoice) => void,
+  ) => void
+  replaces?: string
 }
 
 export function remoteDesktopSessionKey(hostId: string | null): string {

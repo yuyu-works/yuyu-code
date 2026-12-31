@@ -95,6 +95,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { ClipboardBanner } from './clipboard-banner'
 import { ViewerCursor } from './watched-cursor'
+import { ReadOnlyTag } from './read-only-tag'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { ShortcutAccess } from './shortcut-access'
@@ -950,6 +951,7 @@ export function RemoteDesktopViewer({
       !lockedDark &&
       !screenSaver)
 
+  const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
   const showReadOnlyTag =
     mode === 'view' &&
     phase === 'live' &&
@@ -1185,7 +1187,7 @@ export function RemoteDesktopViewer({
                     className="k-rd-t k-rd-i k-rd-bar-readonly"
                     aria-pressed={mode === 'view'}
                     aria-label={readOnlyTooltip}
-                    disabled={phase !== 'live' || switching}
+                    disabled={phase !== 'live' || switching || !!otherController}
                     onClick={() => void handleToggleReadOnly()}
                   />
                 }
@@ -1284,7 +1286,7 @@ export function RemoteDesktopViewer({
                     {folded.includes('readOnly') && (
                       <DropdownMenuCheckboxItem
                         checked={mode === 'view'}
-                        disabled={phase !== 'live' || switching}
+                        disabled={phase !== 'live' || switching || !!otherController}
                         title={readOnlyTooltip}
                         onCheckedChange={() => void handleToggleReadOnly()}
                       >
@@ -1389,7 +1391,7 @@ export function RemoteDesktopViewer({
           {!fullscreen.active && barEnd}
         </header>
 
-        {confirmCover && confirmCover === privacy && !privacyControl?.disabled && (
+        {confirmingPrivacy && (
           <AlertDialog open onOpenChange={(open) => !open && setConfirmCover(null)}>
             <AlertDialogContent initialFocus={cancelCover}>
               <AlertDialogHeader>
@@ -1531,7 +1533,16 @@ export function RemoteDesktopViewer({
               }}
               onContextMenu={(e) => e.preventDefault()}
             />
-            {showReadOnlyTag && <span className="k-rd-tag">{t('viewer.readOnly')}</span>}
+            <ReadOnlyTag
+              key={sessionKey}
+              canvas={canvasRef}
+              watching={mode === 'view'}
+              visible={showReadOnlyTag}
+              blocked={anyMenuOpen || confirmingPrivacy || !!consent}
+              unavailable={!!otherController || notice?.code === 'permission_lost'}
+              switching={switching}
+              onControl={handleToggleReadOnly}
+            />
             <textarea
               ref={imeRef}
               className="k-rd-ime-sink"

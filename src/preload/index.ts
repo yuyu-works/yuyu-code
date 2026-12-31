@@ -1065,6 +1065,8 @@ const api: YuyuApi = {
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),
+    handBack: (hostId, requestId, id, cancel) =>
+      invoke('screen-window:hand-back', hostId, requestId, id, cancel),
     close: (hostId, requestId) => send('screen-window:close', hostId, requestId),
   },
   caret: { usualBlink: () => invoke('caret:usual-blink') },

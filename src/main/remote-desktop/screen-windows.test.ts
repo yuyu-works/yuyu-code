@@ -7,6 +7,7 @@ import { registerScreenWindowIpc, ScreenWindows } from './screen-windows'
 
 const fake = vi.hoisted(() => ({
   expose: vi.fn(),
+  event: vi.fn(),
   create: vi.fn(),
   send: vi.fn(),
   open: vi.fn(),
@@ -16,7 +17,11 @@ vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: fake.expose },
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }) },
 }))
-vi.mock('../events', () => ({ broadcast: vi.fn(), limitBroadcasts: vi.fn() }))
+vi.mock('../events', () => ({
+  broadcast: vi.fn(),
+  limitBroadcasts: vi.fn(),
+  sendEvent: fake.event,
+}))
 vi.mock('../window', () => ({ createScreenWindow: fake.create, currentWindow: () => null }))
 vi.mock('../log', () => ({ createLogger: () => ({ error: vi.fn() }) }))
 vi.mock('../renderer', () => ({ loadRenderer: async () => {} }))
@@ -81,6 +86,15 @@ it.each([true, false])('shows a relay question before takeover (ready first: %s)
   expect(windows.list()[0]?.taken).toBe(false)
   api.screen.taken()
   expect(windows.list()[0]?.taken).toBe(true)
+  api.screen.taken('user', 10)
+  expect(windows.list()[0]?.watchOnly).toBe('user')
+  fake.send('screen-window:taken', 'unexpected')
+  fake.send('screen-window:taken', undefined, NaN)
+  expect(windows.list()[0]?.watchOnly).toBe('user')
+  expect(windows.list()[0]?.choiceAt).toBe(10)
+  api.screen.taken(undefined, 20)
+  expect(windows.list()[0]?.choiceAt).toBe(20)
+  expect(windows.list()[0]?.watchOnly).toBeUndefined()
   expect(window.show).toHaveBeenCalledTimes(1)
 })
 
@@ -114,4 +128,49 @@ it.each(['cancel', 'failure'])('retires only the matching window on %s', (reason
   expect(first.close).toHaveBeenCalledTimes(1)
   expect(second.close).not.toHaveBeenCalled()
   expect(windows.list()).toMatchObject([{ hostId: 'a', requestId: 'second' }])
+})
+
+it('delivers a hand-back only to the matching window and waits for that sender', async () => {
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  fake.create.mockReturnValueOnce(
+    Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false }),
+  )
+  windows.open({
+    hostId: 'a',
+    hostName: 'A',
+    requestId: 'new',
+    mode: 'control',
+    quality: 'auto',
+    routeKind: 'direct',
+  })
+  const sender = contents as unknown as IpcMainEvent['sender']
+  windows.setTaken(sender)
+  const handle = vi.fn()
+  const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
+  registerScreenWindowIpc(handle, (name, handler) => handlers.set(name, handler), windows)
+  const forward = handle.mock.calls.find(([channel]) => channel === 'screen-window:hand-back')?.[2]
+  expect(forward).toBeDefined()
+  fake.event.mockClear()
+  await forward({}, 'a', 'old', 'intent', false)
+  expect(fake.event).not.toHaveBeenCalled()
+  const done = vi.fn()
+  const wait = forward({}, 'a', 'new', 'intent', false).then(done)
+  expect(fake.event).toHaveBeenCalledWith(sender, 'screen-window:mark-hand-back', {
+    id: 'intent',
+    cancel: false,
+  })
+  const ack = handlers.get('screen-window:hand-back-marked')!
+  ack({ sender: {} } as IpcMainEvent, 'intent')
+  ack({ sender } as IpcMainEvent, 'another')
+  await Promise.resolve()
+  expect(done).not.toHaveBeenCalled()
+  ack({ sender } as IpcMainEvent, 'intent')
+  await wait
+  expect(done).toHaveBeenCalledOnce()
+  await forward({}, 'a', 'new', 'intent', true)
+  expect(fake.event).toHaveBeenLastCalledWith(sender, 'screen-window:mark-hand-back', {
+    id: 'intent',
+    cancel: true,
+  })
 })

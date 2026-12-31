@@ -22,6 +22,7 @@ const standalone = vi.hoisted(() => ({
   failed: vi.fn(),
   giveBack: vi.fn(),
   onAskedBack: () => () => {},
+  onHandBack: () => () => {},
   saveLastFrame: vi.fn(),
 }))
 vi.mock('@renderer/features/screen-window/api', () => ({ screenApi: { screen: standalone } }))
@@ -494,6 +495,28 @@ it('disconnects and reconnects in a standalone window without handing the screen
   expect(standalone.giveBack).not.toHaveBeenCalled()
 })
 
+it('carries a read-only choice across windows without taking control from another device', () => {
+  const target = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'view',
+    quality: 'auto',
+    routeKind: 'p2p',
+    watchOnly: 'user',
+    replaces: 'previous',
+  } as const
+  render(
+    <TooltipProvider>
+      <ScreenRoot target={target} />
+    </TooltipProvider>,
+  )
+  const options = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![3]
+  expect(options).toMatchObject({ initialMode: 'view', watchOnly: 'user', replaces: 'previous' })
+  expect(options).not.toHaveProperty('takeOver', true)
+  patch({ phase: 'live', mode: 'view', viewerId: 'v', watchOnly: 'user' })
+  expect(standalone.taken).toHaveBeenLastCalledWith('user', undefined)
+})
+
 it('hands the first painted picture and the last thumbnail back to the standalone window', () => {
   const thumbnail = vi.fn()
   const drawImage = vi.fn()
@@ -522,6 +545,26 @@ it('hands the first painted picture and the last thumbnail back to the standalon
   expect(thumbnail).toHaveBeenCalledTimes(2)
   unmount()
   expect(sessions.detachRemoteDesktopViewer).toHaveBeenCalledWith('studio', jpeg, sink)
+})
+
+it('keeps the agent warning and requires the takeover banner when another device controls', async () => {
+  const takeover = vi.spyOn(sessions, 'takeOverRemoteDesktopSession').mockResolvedValue()
+  const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+  const { container } = mount({
+    mode: 'view',
+    activeController: { viewerId: 'b', deviceId: 'phone', deviceName: 'Phone', via: 'direct' },
+    agentOperator: { sessionId: 'a', agentName: 'Agent' },
+  })
+  expect(screen.getByText(/Phone is currently controlling/)).toBeTruthy()
+  expect(screen.getByText(/Agent is using Computer Use/)).toBeTruthy()
+  expect(button(/Read-only: watch/).hasAttribute('disabled')).toBe(true)
+  fireEvent.click(container.querySelector('canvas')!)
+  expect(container.querySelector('.k-rd-tag button')).toBeNull()
+  expect(toggle).not.toHaveBeenCalled()
+  expect(takeover).not.toHaveBeenCalled()
+  fireEvent.click(button('Take over'))
+  await settle()
+  expect(takeover).toHaveBeenCalledExactlyOnceWith('studio')
 })
 
 it('copies blocked text on demand and shows only the watched cursor in read-only mode', () => {
@@ -646,6 +689,220 @@ it.each(['win32', 'darwin', 'linux'] as const)(
       expect(svg.getAttribute('stroke')).toBe(
         platform === 'win32' ? 'var(--canvas-ink)' : 'var(--canvas)',
       )
+    }
+  },
+)
+
+it('hides only an idle local pointer and restores it on motion, exit, menus or control', () => {
+  vi.useFakeTimers()
+  try {
+    renderViewerStyles()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    const cursor = () => getComputedStyle(canvas).cursor
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(1999))
+    expect(cursor()).not.toBe('none')
+    act(() => vi.advanceTimersByTime(1))
+    expect(cursor()).toBe('none')
+    fireEvent.pointerMove(canvas)
+    expect(cursor()).not.toBe('none')
+    act(() => vi.advanceTimersByTime(2000))
+    fireEvent.pointerLeave(canvas)
+    expect(cursor()).not.toBe('none')
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2000))
+    fireEvent.click(button('Stream diagnostics'))
+    expect(cursor()).not.toBe('none')
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2500))
+    expect(cursor()).not.toBe('none')
+    fireEvent.click(button('Stream diagnostics'))
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(cursor()).toBe('none')
+    patch({ mode: 'control' })
+    expect(cursor()).not.toBe('none')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['early', 'late'])(
+  'keeps consecutive clicks on the same layer with a %s grant',
+  async (grant) => {
+    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+    const { container } = mount({ mode: 'view' })
+    renderViewerStyles()
+    const canvas = container.querySelector('canvas')!
+    const down = vi.fn()
+    const up = vi.fn()
+    canvas.addEventListener('pointerdown', down)
+    canvas.addEventListener('pointerup', up)
+    const action = () => container.querySelector<HTMLButtonElement>('.k-rd-tag .k-rd-btn')
+    // The DOM test environment has no layout. Supply the screen and button dimensions,
+    // hit-testing each press against the current CSS placement and any remaining cover.
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
+    const hit = (x: number, y: number) => {
+      const button = action()
+      if (button) {
+        const bottom = getComputedStyle(button.closest('.k-rd-tag')!).bottom === '10px'
+        const rect = new DOMRect(220, bottom ? 560 : 10, 150, 30)
+        button.getBoundingClientRect = () => rect
+        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) return button
+      }
+      const cover = container.querySelector<HTMLElement>('.k-rd-click-guard')
+      if (cover) {
+        const { left, top, width, height } = cover.style
+        if (
+          x >= parseFloat(left) &&
+          x < parseFloat(left) + parseFloat(width) &&
+          y >= parseFloat(top) &&
+          y < parseFloat(top) + parseFloat(height)
+        )
+          return cover
+      }
+      return canvas
+    }
+    const click = async (x: number, y: number, detail: number) => {
+      const point = { clientX: x, clientY: y, pointerId: 1, button: 0, detail }
+      const target = hit(x, y)
+      fireEvent.pointerDown(target, point)
+      fireEvent.mouseDown(target, point)
+      fireEvent.pointerUp(target, point)
+      await act(async () => {
+        fireEvent.click(target, point)
+      })
+    }
+    await click(275, 25, 1)
+    await click(275, 25, 2)
+    expect(toggle).not.toHaveBeenCalled()
+    expect(hit(275, 575)).toBe(action())
+    down.mockClear()
+    up.mockClear()
+    await click(275, 575, 1)
+    if (grant === 'early') patch({ mode: 'control' })
+    await click(275, 575, 2)
+    if (grant === 'late') patch({ mode: 'control' })
+    expect(toggle).toHaveBeenCalledExactlyOnceWith('studio')
+    expect(down).not.toHaveBeenCalled()
+    expect(up).not.toHaveBeenCalled()
+    await click(500, 430, 1)
+    expect(down).toHaveBeenCalledOnce()
+    expect(up).toHaveBeenCalledOnce()
+  },
+)
+
+it.each(['before', 'after'])(
+  'withdraws the prompt when permission is lost %s the click',
+  async (when) => {
+    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    if (when === 'after') {
+      fireEvent.click(canvas)
+      expect(button('Request control')).toBeTruthy()
+    }
+    patch({ notice: { code: 'permission_lost', message: '' } })
+    const tag = container.querySelector('.k-rd-tag')!
+    expect(tag.textContent).toBe('Read-only')
+    fireEvent.click(canvas)
+    fireEvent.wheel(canvas, { deltaY: 2 })
+    fireEvent.keyDown(canvas, { key: 'a' })
+    expect(tag.textContent).toBe('Read-only')
+    expect(toggle).not.toHaveBeenCalled()
+    patch({ notice: null })
+    fireEvent.click(canvas)
+    await act(async () => {
+      fireEvent.click(button('Request control'))
+    })
+    expect(toggle).toHaveBeenCalledOnce()
+    expect(tag.textContent).toBe('Read-only')
+  },
+)
+
+it.each(['Enter', ' '])(
+  'keeps the focused prompt and supports keyboard reopening with %s',
+  async (key) => {
+    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+    const { container } = mount({ mode: 'view' })
+    const status = container.querySelector('.k-rd-tag [role="status"]')
+    const activate = (element: HTMLElement) => {
+      fireEvent.keyDown(element, { key })
+      fireEvent.keyUp(element, { key })
+      if (element instanceof HTMLButtonElement) fireEvent.click(element, { detail: 0 })
+    }
+    vi.useFakeTimers()
+    try {
+      fireEvent.keyDown(container.querySelector('.k-rd-stage')!, { key: 'a', code: 'KeyA' })
+      const action = button('Request control')
+      act(() => action.focus())
+      act(() => vi.advanceTimersByTime(6000))
+      expect(document.activeElement).toBe(action)
+      expect(status?.textContent).toBeTruthy()
+      expect(action.getAttribute('aria-describedby')).toBe(status?.id)
+      const tag = within(container.querySelector<HTMLElement>('.k-rd-tag')!).getByRole('button', {
+        name: 'Read-only',
+      })
+      act(() => tag.focus())
+      act(() => vi.advanceTimersByTime(6000))
+      expect(status?.textContent).toBe('')
+      expect(action.isConnected).toBe(false)
+      activate(tag)
+      const again = button('Request control')
+      act(() => again.focus())
+      act(() => vi.advanceTimersByTime(6000))
+      await act(async () => {
+        activate(document.activeElement as HTMLElement)
+      })
+      expect(toggle).toHaveBeenCalledExactlyOnceWith('studio')
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
+it('names the local control action in the Chinese read-only hint', () => {
+  applyLanguage('zh-CN')
+  const { container } = mount({ mode: 'view' })
+  fireEvent.click(container.querySelector('canvas')!)
+  expect(button('在这里操作').getAttribute('aria-describedby')).toBeTruthy()
+})
+
+it.each(['wheel', 'key', 'click'])(
+  'offers control once on %s, then only on another click',
+  async (action) => {
+    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    const key = () =>
+      fireEvent.keyDown(container.querySelector('.k-rd-stage')!, { key: 'a', code: 'KeyA' })
+    const hint = () => container.querySelector<HTMLButtonElement>('.k-rd-tag .k-rd-btn')
+    vi.useFakeTimers()
+    try {
+      if (action === 'wheel') fireEvent.wheel(canvas, { deltaY: 2 })
+      if (action === 'key') key()
+      if (action === 'click') fireEvent.click(canvas)
+      expect(hint()?.textContent).toBe('Request control')
+      expect(toggle).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(6000))
+      patch({ phase: 'reconnecting', hasFirstFrame: false })
+      patch({ phase: 'live', hasFirstFrame: true })
+      key()
+      fireEvent.wheel(canvas, { deltaY: 2 })
+      expect(hint()).toBeNull()
+      fireEvent.click(canvas)
+      await act(async () => {
+        fireEvent.click(hint()!)
+      })
+      expect(toggle).toHaveBeenCalledExactlyOnceWith('studio')
+      patch({ mode: 'control' })
+      expect(hint()).toBeNull()
+      patch({ mode: 'view' })
+      key()
+      expect(hint()).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
     }
   },
 )
@@ -895,5 +1152,28 @@ it('can opt out of shortcut capture on exit through the folded full-screen toolb
     expect(send.mock.lastCall?.[3]?.captureShortcuts).toBe(false)
   } finally {
     restore()
+  }
+})
+
+it('hides the stationary pointer again after focus returns over the picture', () => {
+  vi.useFakeTimers()
+  try {
+    renderViewerStyles()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    const matches = canvas.matches.bind(canvas)
+    vi.spyOn(canvas, 'matches').mockImplementation(
+      (selector) => selector === ':hover' || matches(selector),
+    )
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(getComputedStyle(canvas).cursor).toBe('none')
+    fireEvent.blur(window)
+    expect(getComputedStyle(canvas).cursor).not.toBe('none')
+    fireEvent.focus(window)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(getComputedStyle(canvas).cursor).toBe('none')
+  } finally {
+    vi.useRealTimers()
   }
 })

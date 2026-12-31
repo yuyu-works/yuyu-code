@@ -39,6 +39,7 @@ interface Entry {
   taken: boolean
   deferred: boolean
   readyToShow: boolean
+  pendingMark?: { id: string; done: () => void }
 }
 
 export class ScreenWindows {
@@ -52,6 +53,8 @@ export class ScreenWindows {
       requestId: target.requestId,
       hostName: target.hostName,
       taken,
+      watchOnly: target.watchOnly,
+      choiceAt: target.choiceAt,
     }))
   }
 
@@ -73,6 +76,7 @@ export class ScreenWindows {
     entry.window = window
     this.byHost.set(target.hostId, entry)
     window.once('closed', () => {
+      entry.pendingMark?.done()
       if (this.byHost.get(target.hostId)?.window !== window) return
       this.byHost.delete(target.hostId)
       this.changed()
@@ -94,6 +98,7 @@ export class ScreenWindows {
   close(hostId: string, requestId?: string): void {
     const entry = this.byHost.get(hostId)
     if (!entry || (requestId && entry.target.requestId !== requestId)) return
+    entry.pendingMark?.done()
     if (requestId) {
       // Retire the sender before its asynchronous close, allowing an immediate retry.
       this.byHost.delete(hostId)
@@ -112,9 +117,18 @@ export class ScreenWindows {
   }
 
   /** The page of `contents` is connected, so the main window lets go of the computer. */
-  setTaken(contents: WebContents): void {
+  setTaken(
+    contents: WebContents,
+    watchOnly?: ScreenHandover['watchOnly'],
+    choiceAt?: number,
+  ): void {
     const entry = this.entryOf(contents)
-    if (!entry || entry.taken) return
+    if (
+      !entry ||
+      (entry.taken && entry.target.watchOnly === watchOnly && entry.target.choiceAt === choiceAt)
+    )
+      return
+    entry.target = { ...entry.target, watchOnly, choiceAt }
     entry.taken = true
     this.reveal(contents)
     this.changed()
@@ -153,6 +167,34 @@ export class ScreenWindows {
     const window = this.byHost.get(hostId)?.window
     const contents = window ? liveContents(window) : null
     if (contents) sendEvent(contents, 'screen-window:asked-back', null)
+  }
+
+  /** Wait for the viewer to mark the release before the host can send a mode change. */
+  async handBack(hostId: string, requestId: string, id: string, cancel: boolean): Promise<void> {
+    const entry = this.byHost.get(hostId)
+    if (!entry?.taken || entry.target.requestId !== requestId) return
+    const contents = liveContents(entry.window)
+    if (!contents) return
+    if (cancel) return sendEvent(contents, 'screen-window:mark-hand-back', { id, cancel })
+    entry.pendingMark?.done()
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        entry.pendingMark = undefined
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        sendEvent(contents, 'screen-window:mark-hand-back', { id, cancel: true })
+        done()
+      }, 1000)
+      entry.pendingMark = { id, done }
+      sendEvent(contents, 'screen-window:mark-hand-back', { id, cancel })
+    })
+  }
+
+  handBackMarked(contents: WebContents, id: string): void {
+    const mark = this.entryOf(contents)?.pendingMark
+    if (mark?.id === id) mark.done()
   }
 
   /** Has the main window go on with it. This one stays until that one is connected. */
@@ -244,6 +286,17 @@ export function registerScreenWindowIpc(
   screenWindows: ScreenWindows,
 ): void {
   handle('screen-windows:list', 0, () => screenWindows.list())
+  handle('screen-window:hand-back', 4, (_, host, request, token, cancel) => {
+    const hostId = screenHostId(host)
+    const requestId = screenHostId(request)
+    const id = screenHostId(token)
+    if (hostId && requestId && id && typeof cancel === 'boolean')
+      return screenWindows.handBack(hostId, requestId, id, cancel)
+  })
+  on('screen-window:hand-back-marked', (event, value) => {
+    const id = screenHostId(value)
+    if (id) screenWindows.handBackMarked(event.sender, id)
+  })
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
   on('screen-window:open', (_, value) => {
     const handover = parseScreenHandover(value)
@@ -263,7 +316,12 @@ export function registerScreenWindowIpc(
     if (hostId) screenWindows.close(hostId, requestId as string | undefined)
   })
   on('screen-window:needs-consent', (event) => screenWindows.reveal(event.sender))
-  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
+  on('screen-window:taken', (event, value, choiceAt) => {
+    if (choiceAt !== undefined && (typeof choiceAt !== 'number' || !Number.isFinite(choiceAt)))
+      return
+    if (value === undefined || value === 'user' || value === 'owner')
+      screenWindows.setTaken(event.sender, value, choiceAt)
+  })
   on('screen-window:failed', (event, value) => {
     const error = parseScreenWindowError(value)
     if (error) screenWindows.reportFailed(event.sender, error)

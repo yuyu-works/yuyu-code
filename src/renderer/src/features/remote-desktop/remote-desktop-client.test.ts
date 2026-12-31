@@ -312,6 +312,10 @@ vi.mock('@renderer/components/ui/toast', () => ({
 }))
 
 vi.mock('@renderer/stores/view', () => ({
+  guardViewChange: (proceed: () => void) => {
+    proceed()
+    return true
+  },
   openRemoteDesktop: (hostId: string | null, hostName?: string) =>
     openRemoteDesktopMock(hostId, hostName),
   openRemoteDesktopHub: vi.fn(),
@@ -1053,6 +1057,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(resumed.pausedAt).toBeNull()
     expect(resumed.pauseExpiresAt).toBeNull()
 
+    expect(resumed.hasFirstFrame).toBe(false)
+    await paint(conn)
+    expect(useRemoteDesktopSessionsStore.getState().byKey[key]?.hasFirstFrame).toBe(true)
     // Prior idle timer must be cleared upon resume.
     fakeNow += 10 * 60_000
     vi.advanceTimersByTime(10 * 60_000)
@@ -1513,6 +1520,238 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     // Detaching the active full viewer sink pauses normally.
     detachRemoteDesktopViewer('host-agent', null, fullViewerSink)
     expect(useRemoteDesktopSessionsStore.getState().byKey['host-agent']?.phase).toBe('paused')
+  })
+
+  describe('opening the desktop after watching it', () => {
+    function desktop() {
+      const request = vi.fn().mockResolvedValue(makeStatus())
+      const lanes: ReturnType<typeof createFakeBinaryHandle>[] = []
+      const opens: RemoteDesktopBinaryViewerOpenParams[] = []
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: (_, params) => {
+          opens.push(params!)
+          const lane = createFakeBinaryHandle()
+          lanes.push(lane)
+          return lane.handle
+        },
+        request,
+      })
+      const lane = () => lanes.at(-1)!
+      const ready = (mode: 'control' | 'view', busy = false) => {
+        lane().emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            mode,
+            viewerId: 'v',
+            activeController: busy
+              ? { viewerId: 'other', deviceId: 'd', deviceName: 'Other', via: 'direct' }
+              : null,
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+          },
+        })
+        lane().emit({ type: 'phase', phase: 'live', routeKind: 'direct', viewerId: 'v' })
+      }
+      return {
+        request,
+        opens,
+        lane,
+        ready,
+        panel: () => attachRemoteDesktopViewer('pc', 'PC', noopCanvasSink, { initialMode: 'view' }),
+        page: () => attachRemoteDesktopViewer('pc', 'PC', noopCanvasSink),
+        confirm: (mode: 'view' | 'control') =>
+          lane().emit({
+            type: 'control',
+            message: { type: 'mode.changed', viewerId: 'v', mode, activeController: null },
+          }),
+        requests: () =>
+          lane().sent.filter((m) => m.type === 'session.setMode' || m.type === 'session.takeOver'),
+      }
+    }
+
+    it.each(['page', 'card', 'retry'])(
+      'asks for control on a fresh %s after the pane closes',
+      (via) => {
+        const t = desktop()
+        t.panel()
+        t.ready('view')
+        detachRemoteDesktopViewer('pc')
+        disconnectRemoteDesktopSession('pc', 'idle_timeout')
+        if (via === 'page') t.page()
+        if (via === 'card') connectRemoteDesktopSession('pc', 'PC', { intent: 'page' })
+        if (via === 'retry') reconnectRemoteDesktopSession('pc')
+        expect(t.opens.map((p) => p.mode)).toEqual(['view', 'control'])
+        expect(t.opens[1]).not.toHaveProperty('takeOver')
+      },
+    )
+
+    it.each(['live', 'paused', 'connecting'])(
+      'asks once on a %s pane handoff and hands control back',
+      async (phase) => {
+        const t = desktop()
+        t.panel()
+        if (phase !== 'connecting') t.ready('view')
+        if (phase === 'paused') detachRemoteDesktopViewer('pc')
+        t.page()
+        if (phase === 'connecting') t.ready('view')
+        t.page()
+        await flushMicrotasks()
+        const request = { type: 'session.setMode', mode: 'control' }
+        expect(t.requests()).toEqual([request])
+        t.confirm('control')
+        t.panel()
+        expect(t.requests()).toEqual([request, { type: 'session.setMode', mode: 'view' }])
+        t.confirm('view')
+        t.page()
+        await flushMicrotasks()
+        expect(t.requests().at(-1)).toEqual(request)
+        expect(t.opens).toHaveLength(1)
+      },
+    )
+
+    it('remembers only the viewer choice per computer even when the pane takes and returns control', async () => {
+      const t = desktop()
+      t.page()
+      t.ready('control')
+      await toggleRemoteDesktopReadOnly('pc')
+      disconnectRemoteDesktopSession('pc')
+      attachRemoteDesktopViewer('second', 'Another PC', noopCanvasSink)
+      expect(t.opens.at(-1)?.mode).toBe('control')
+      t.page()
+      t.ready('view')
+      t.panel()
+      await setRemoteDesktopMode('pc', 'control')
+      t.confirm('control')
+      await setRemoteDesktopMode('pc', 'view')
+      t.confirm('view')
+      t.page()
+      expect(t.requests().at(-1)).toMatchObject({ mode: 'view' })
+      await toggleRemoteDesktopReadOnly('pc')
+      disconnectRemoteDesktopSession('pc')
+      t.page()
+      expect(t.opens.map((p) => p.mode)).toEqual(['control', 'control', 'view', 'control'])
+    })
+
+    it.each(['owner', 'user'] as const)(
+      'honors the latest %s choice when the screen window reloads',
+      (watchOnly) => {
+        const t = desktop()
+        attachRemoteDesktopViewer('pc', 'PC', noopCanvasSink, {
+          initialMode: 'control',
+          handover: true,
+          watchOnly,
+        })
+        expect(t.opens[0]?.mode).toBe('view')
+      },
+    )
+
+    it.each(['free', 'busy', 'failed', 'automatic'] as const)(
+      'rechecks a temporarily busy screen only on a new opening: %s',
+      async (state) => {
+        const t = desktop()
+        t.page()
+        t.ready('view', true)
+        await flushMicrotasks()
+        t.request.mockClear()
+        if (state === 'automatic') {
+          t.lane().emit({ type: 'closed', transportDropped: true })
+          vi.advanceTimersByTime(1000)
+          expect(t.opens.at(-1)?.mode).toBe('view')
+          t.ready('view')
+        } else {
+          detachRemoteDesktopViewer('pc')
+          t.confirm('view')
+          await flushMicrotasks()
+          expect(t.requests()).toEqual([])
+          expect(t.request).not.toHaveBeenCalled()
+          if (state === 'busy')
+            t.request.mockResolvedValue(
+              makeStatus({
+                activeController: {
+                  viewerId: 'other',
+                  deviceId: 'd',
+                  deviceName: 'Other',
+                  via: 'direct',
+                },
+              }),
+            )
+          if (state === 'failed') t.request.mockRejectedValue(new Error('offline'))
+          t.page()
+          await flushMicrotasks()
+          expect(t.request).toHaveBeenCalledTimes(1)
+        }
+        expect(t.requests()).toEqual(
+          state === 'free' ? [{ type: 'session.setMode', mode: 'control' }] : [],
+        )
+      },
+    )
+
+    it('never takes a busy screen from a pane or retries when the other controller leaves', async () => {
+      const t = desktop()
+      t.panel()
+      t.ready('view', true)
+      t.page()
+      expect(t.requests()).toEqual([])
+      expect(useRemoteDesktopSessionsStore.getState().byKey.pc?.activeController?.deviceName).toBe(
+        'Other',
+      )
+      t.confirm('view')
+      t.page()
+      expect(t.requests()).toEqual([])
+      disconnectRemoteDesktopSession('pc')
+      t.page()
+      t.ready('view', true)
+      t.page()
+      expect(t.opens[1]?.mode).toBe('control')
+      await toggleRemoteDesktopReadOnly('pc')
+      expect(t.requests()).toEqual([])
+      await takeOverRemoteDesktopSession('pc')
+      expect(t.requests()).toEqual([{ type: 'session.takeOver' }])
+    })
+
+    it('respects a read-only reply on automatic return, including later pane handoffs', () => {
+      const t = desktop()
+      t.page()
+      t.ready('control')
+      t.lane().emit({ type: 'closed', transportDropped: true })
+      vi.advanceTimersByTime(1000)
+      expect(t.opens[1]).toMatchObject({ mode: 'control', replaces: 'v' })
+      t.ready('view')
+      t.page()
+      t.panel()
+      t.page()
+      expect(t.requests()).toEqual([])
+      t.lane().emit({ type: 'closed', transportDropped: true })
+      vi.advanceTimersByTime(2000)
+      expect(t.opens[2]).toMatchObject({ mode: 'view', replaces: 'v' })
+    })
+
+    it('returns a late control grant to the pane and never reclaims an owner demotion', async () => {
+      const t = desktop()
+      t.panel()
+      t.ready('view')
+      t.page()
+      await flushMicrotasks()
+      t.panel()
+      t.confirm('control')
+      expect(t.requests().at(-1)).toEqual({ type: 'session.setMode', mode: 'view' })
+      t.confirm('view')
+      t.page()
+      await flushMicrotasks()
+      t.confirm('control')
+      t.confirm('view')
+      t.panel()
+      t.page()
+      await flushMicrotasks()
+      expect(t.requests()).toHaveLength(3)
+      reconnectRemoteDesktopSession('pc')
+      expect(t.opens.at(-1)?.mode).toBe('view')
+    })
   })
 
   describe.each(['view', 'control'] as const)('reconnecting a %s session (#8685)', (mode) => {
@@ -1988,10 +2227,78 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().phase).toBe('closed')
   })
 
+  it.each(['jpeg', 'h264', 'failed draw'])(
+    'requires a picture painted for this canvas after a same-display swap: %s',
+    async (path) => {
+      const t = cursorSession('control', true)
+      await paint(t.fake)
+      const delayed = createDeferred<ImageBitmap>()
+      const decoded = vi.fn()
+      let finish: () => void = () =>
+        delayed.resolve({ width: 800, height: 600, close() {} } as ImageBitmap)
+      if (path === 'h264') {
+        vi.stubGlobal(
+          'EncodedVideoChunk',
+          class {
+            timestamp: number
+            constructor(init: EncodedVideoChunkInit) {
+              this.timestamp = init.timestamp
+            }
+          },
+        )
+        vi.stubGlobal(
+          'VideoDecoder',
+          class {
+            state = 'configured'
+            decodeQueueSize = 0
+            constructor(callbacks: VideoDecoderInit) {
+              finish = () =>
+                callbacks.output({
+                  timestamp: decoded.mock.calls.shift()![0].timestamp,
+                  displayWidth: 800,
+                  displayHeight: 600,
+                  close() {},
+                } as VideoFrame)
+            }
+            configure() {}
+            decode = decoded
+            close() {}
+          },
+        )
+        t.fake.emit({ type: 'video', packet: { ...jpeg(0), kind: 'config' } })
+        t.fake.emit({ type: 'video', packet: { ...jpeg(0), kind: 'key', timestampUs: 2000 } })
+        expect(decoded).toHaveBeenCalledOnce()
+      } else if (path === 'jpeg') {
+        vi.stubGlobal('createImageBitmap', () => delayed.promise)
+        t.frame(2)
+      }
+      const drawFrame = vi.fn(() => path !== 'failed draw')
+      attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, drawFrame })
+      if (path === 'h264') {
+        // Two captures can carry the same host timestamp across a change of canvas.
+        t.fake.emit({ type: 'video', packet: { ...jpeg(0), kind: 'key', timestampUs: 2000 } })
+        expect(decoded).toHaveBeenCalledTimes(2)
+      }
+      if (path === 'failed draw') await paint(t.fake)
+      else finish()
+      await flushMicrotasks()
+      expect(drawFrame).toHaveBeenCalledTimes(path === 'failed draw' ? 1 : 0)
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([])
+      drawFrame.mockReturnValue(true)
+      if (path === 'h264') finish()
+      else await paint(t.fake)
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([click])
+    },
+  )
+
   it('blocks cached canvas input until a confirmed picture actually draws', async () => {
     const t = await paintedSession()
-    const drawFrame = vi.fn(() => false)
+    const drawFrame = vi.fn(() => true)
     attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, drawFrame })
+    await paint(t.fake)
+    drawFrame.mockClear().mockReturnValue(false)
     const wheel = wheelCanvas()
     const attempt = async () => {
       sendRemoteDesktopInput('pointer', click)
@@ -3032,6 +3339,25 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().cursor.visible).toBe(false)
   })
 
+  it('publishes watched motion and resumes at the latest point', async () => {
+    const t = cursorSession('view')
+    t.frame(1)
+    await flushMicrotasks()
+    t.control(t.state)
+    const before = t.snapshot()
+    t.control({ ...t.state, x: 0.5 })
+    expect(t.snapshot().cursor.transform).toBe('translate(50%, 75%) translate(-8px, -2px)')
+    t.control(t.state)
+    expect(t.snapshot().cursor.transform).toBe(before.cursor.transform)
+    t.control({ ...t.state, x: 0.75 })
+    expect(t.snapshot().cursor.x).toBe(0.75)
+    detachRemoteDesktopViewer('pointer')
+    attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink, { initialMode: 'view' })
+    expect(t.snapshot().cursor.x).toBe(0.75)
+    t.control({ ...t.state, shape: 'ibeam' })
+    expect(t.snapshot().cursor.shape).toBe('ibeam')
+  })
+
   it('follows take-over in the Computer pane and restores the cursor on handoff', async () => {
     const t = cursorSession('view')
     t.frame(1)
@@ -3044,6 +3370,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const mode = (mode: 'control' | 'view') =>
       t.control({ type: 'mode.changed', mode, viewerId: 'v', activeController: null })
     mode('control')
+    expect(pane.style.cursor).toBe('')
+    t.frame(2)
+    await flushMicrotasks()
     expect(pane.style.cursor).toBe('pointer')
     t.control({ ...t.state, shape: 'ibeam' })
     expect(pane.style.cursor).toBe('text')
@@ -3057,6 +3386,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const full = { style: { cursor: '' } }
     attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, canvas: full })
     expect(pane.style.cursor).toBe('')
+    expect(full.style.cursor).toBe('')
+    t.frame(3)
+    await flushMicrotasks()
     expect(full.style.cursor).toBe('text')
   })
 
@@ -5185,18 +5517,23 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     screens.resetScreenWindowsForTest()
     screens.initScreenWindows()
     const lanes: ReturnType<typeof createFakeBinaryHandle>[] = []
+    const params: RemoteDesktopBinaryViewerOpenParams[] = []
+    const request = vi.fn().mockResolvedValue(makeStatus())
     resetRemoteDesktopSessionsForTest({
-      openBinaryViewer: () => {
+      openBinaryViewer: (_, options) => {
+        params.push(options!)
         const lane = createFakeBinaryHandle()
         lanes.push(lane)
         return lane.handle
       },
-      request: vi.fn().mockResolvedValue(makeStatus()),
+      request,
       subscribe: () => () => {},
       supportsWebCodecs: () => true,
     })
     return {
       screens,
+      params,
+      request,
       hooks,
       open,
       close,
@@ -5209,6 +5546,358 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       },
     }
   }
+
+  it.each(['control', 'view', 'disconnect', 'cancel', 'timeout', 'late grant'] as const)(
+    'waits for the pending page grant before moving out: %s',
+    async (outcome) => {
+      const w = await windowHandover()
+      const id = 'host-moving'
+      try {
+        attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink, { initialMode: 'view' })
+        const lane = w.lanes[0]!
+        lane.emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId: 'pane',
+            mode: 'view',
+            activeController: null,
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+          },
+        })
+        w.live()
+        await flushMicrotasks()
+        detachRemoteDesktopViewer(id)
+        attachRemoteDesktopViewer(id, 'Studio', { ...noopCanvasSink })
+        await flushMicrotasks()
+        expect(lane.sent.filter((m) => m.type === 'session.setMode')).toEqual([
+          { type: 'session.setMode', mode: 'control' },
+        ])
+        w.screens.moveScreenOut(id)
+        w.screens.moveScreenOut(id)
+        expect(w.open).not.toHaveBeenCalled()
+        if (outcome === 'disconnect') disconnectRemoteDesktopSession(id)
+        if (outcome === 'cancel') w.screens.cancelOpenScreenInOwnWindow(id)
+        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(10000)
+        if (outcome === 'late grant') {
+          lane.emit({
+            type: 'control',
+            message: {
+              type: 'mode.changed',
+              viewerId: 'pane',
+              mode: 'view',
+              activeController: {
+                viewerId: 'other',
+                deviceId: 'd',
+                deviceName: 'Other',
+                via: 'direct',
+              },
+            },
+          })
+          await flushMicrotasks()
+        }
+        lane.emit({
+          type: 'control',
+          message: {
+            type: 'mode.changed',
+            viewerId: 'pane',
+            mode: outcome === 'view' ? 'view' : 'control',
+            activeController: null,
+          },
+        })
+        await flushMicrotasks()
+        expect(lane.sent.some((m) => m.type === 'session.takeOver')).toBe(false)
+        if (outcome === 'late grant') {
+          const moving = w.open.mock.calls[0]?.[0]
+          expect(moving?.mode).toBe('view')
+          expect(w.close).toHaveBeenCalledExactlyOnceWith(id, moving?.requestId)
+          w.hooks.changed?.([{ ...moving!, taken: true }])
+          expect(lane.isClosed()).toBe(false)
+        } else if (outcome === 'view' || outcome === 'control') {
+          expect(w.open).toHaveBeenCalledTimes(1)
+          expect(w.open.mock.calls[0]?.[0]).toMatchObject(
+            outcome === 'view' ? { mode: 'view' } : { mode: 'control', replaces: 'pane' },
+          )
+        } else {
+          expect(w.open).not.toHaveBeenCalled()
+          expect(w.state().opening[id]).toBeUndefined()
+        }
+      } finally {
+        w.restore()
+      }
+    },
+  )
+
+  it.each(['page first', 'window first', 'failed page'] as const)(
+    'follows the selected window during a pane probe: %s',
+    async (order) => {
+      const w = await windowHandover()
+      const id = 'host-moving'
+      try {
+        attachRemoteDesktopViewer(id, 'Studio', { ...noopCanvasSink }, { initialMode: 'view' })
+        const lane = w.lanes[0]!
+        lane.emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId: 'pane',
+            mode: 'view',
+            activeController: null,
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+          },
+        })
+        w.live()
+        await flushMicrotasks()
+        detachRemoteDesktopViewer(id)
+        const page = createDeferred<RemoteDesktopHostStatus>()
+        w.request.mockReturnValueOnce(page.promise)
+        attachRemoteDesktopViewer(id, 'Studio', { ...noopCanvasSink })
+        if (order === 'failed page') {
+          page.reject(new Error('offline'))
+          await flushMicrotasks()
+          detachRemoteDesktopViewer(id)
+          w.screens.openScreenInOwnWindow(id, 'Studio')
+        } else w.screens.moveScreenOut(id)
+        if (order === 'page first') page.resolve(makeStatus())
+        await flushMicrotasks()
+        const target = w.open.mock.calls[0]?.[0]
+        expect(target?.mode).toBe('control')
+        expect(target).not.toHaveProperty('takeOver')
+        w.hooks.changed?.([{ ...target!, taken: true }])
+        if (order === 'window first') page.resolve(makeStatus())
+        await flushMicrotasks()
+        expect(w.close).not.toHaveBeenCalled()
+        expect(lane.sent).not.toContainEqual({ type: 'session.setMode', mode: 'control' })
+      } finally {
+        w.restore()
+      }
+    },
+  )
+
+  it.each(['page', 'pane'] as const)(
+    'checks a busy %s again on a fresh card opening',
+    async (from) => {
+      const w = await windowHandover()
+      const id = 'host-card'
+      try {
+        attachRemoteDesktopViewer(
+          id,
+          'Studio',
+          noopCanvasSink,
+          from === 'pane' ? { initialMode: 'control' } : undefined,
+        )
+        const lane = w.lanes[0]!
+        lane.emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId: 'v',
+            mode: 'view',
+            activeController: {
+              viewerId: 'other',
+              deviceId: 'd',
+              deviceName: 'Other',
+              via: 'direct',
+            },
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+          },
+        })
+        w.live()
+        await flushMicrotasks()
+        detachRemoteDesktopViewer(id)
+        lane.emit({
+          type: 'control',
+          message: { type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null },
+        })
+        w.request.mockClear()
+        w.screens.openScreenInOwnWindow(id, 'Studio')
+        await flushMicrotasks()
+        expect(w.request).toHaveBeenCalledOnce()
+        expect(w.open.mock.calls[0]?.[0]).toMatchObject({ mode: 'control' })
+        expect(
+          lane.sent.some((m) => m.type === 'session.takeOver' || m.type === 'session.setMode'),
+        ).toBe(false)
+      } finally {
+        w.restore()
+      }
+    },
+  )
+
+  it.each(['start', 'finish', 'failed', 'cancelled'] as const)(
+    'checks occupancy before opening the card window: %s',
+    async (scenario) => {
+      const w = await windowHandover()
+      const id = 'host-card-probe'
+      try {
+        const busy = makeStatus({ agentOperator: { sessionId: 'a', agentName: 'Scout' } })
+        w.request.mockResolvedValueOnce(scenario === 'finish' ? busy : makeStatus())
+        attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink, { initialMode: 'view' })
+        w.live()
+        await flushMicrotasks()
+        detachRemoteDesktopViewer(id)
+        const next = createDeferred<RemoteDesktopHostStatus>()
+        w.request.mockReturnValueOnce(next.promise)
+        w.screens.openScreenInOwnWindow(id, 'Studio')
+        expect.soft(w.open).not.toHaveBeenCalled()
+        if (scenario === 'cancelled') w.screens.cancelOpenScreenInOwnWindow(id)
+        if (scenario === 'failed') next.reject(new Error('offline'))
+        else next.resolve(scenario === 'start' ? busy : makeStatus())
+        await flushMicrotasks()
+        if (scenario === 'cancelled') expect(w.open).not.toHaveBeenCalled()
+        else expect(w.open.mock.calls[0]?.[0].mode).toBe(scenario === 'finish' ? 'control' : 'view')
+      } finally {
+        w.restore()
+      }
+    },
+  )
+
+  it.each([
+    'user',
+    'owner',
+    'live',
+    'paused',
+    'connecting',
+    'absent',
+    'busy',
+    'cancelled',
+    'replaced',
+  ] as const)('waits for the returning window grant: %s', async (scenario) => {
+    const w = await windowHandover()
+    const id = 'host-back'
+    const watchOnly = scenario === 'user' || scenario === 'owner' ? scenario : undefined
+    const target: ScreenHandover = {
+      hostId: id,
+      hostName: 'Studio',
+      requestId: 'win',
+      mode: watchOnly ? 'view' : 'control',
+      quality: 'auto',
+      routeKind: 'direct',
+      watchOnly,
+      ...(!watchOnly ? { replaces: 'source' } : {}),
+    }
+    try {
+      w.hooks.changed?.([{ ...target, taken: true }])
+      const ready = (viewerId: string, mode: 'control' | 'view', busy = false) =>
+        w.lanes.at(-1)!.emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId,
+            mode,
+            activeController: busy
+              ? { viewerId: 'third', deviceId: 'd', deviceName: 'Other', via: 'direct' }
+              : null,
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+          },
+        })
+      if (scenario !== 'absent') {
+        attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink, { initialMode: 'view' })
+        if (scenario !== 'connecting') {
+          ready('pane', 'view')
+          w.live()
+        }
+        if (scenario === 'paused' || watchOnly) detachRemoteDesktopViewer(id)
+      }
+      const old = w.lanes[0]
+      w.screens.takeScreenBack(target)
+      if (old) old.emit({ type: 'phase', phase: 'live', routeKind: 'direct' })
+      expect.soft(w.close).not.toHaveBeenCalled()
+      const returning = w.state().returning[id]!
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink, returning)
+      const session = () => useRemoteDesktopSessionsStore.getState().byKey[id]
+      if (watchOnly) {
+        expect(session()?.watchOnly).toBe(watchOnly)
+        expect(session()?.mode).toBe('view')
+      } else {
+        expect(w.params.at(-1)).toMatchObject({ mode: 'control', replaces: 'source' })
+        expect(w.close).not.toHaveBeenCalled()
+      }
+      const lane = w.lanes.at(-1)!
+      if (scenario === 'cancelled' || scenario === 'replaced') {
+        if (scenario === 'cancelled') detachRemoteDesktopViewer(id)
+        reconnectRemoteDesktopSession(id)
+        ready('other', 'control')
+        w.live()
+        expect(w.close).not.toHaveBeenCalled()
+        return
+      }
+      if (scenario === 'live') {
+        ready('new', 'control')
+        expect(w.close).not.toHaveBeenCalled()
+        w.live()
+      } else if (!watchOnly || lane !== old) {
+        w.live()
+        expect(w.close).not.toHaveBeenCalled()
+        ready('new', watchOnly || scenario === 'busy' ? 'view' : 'control', scenario === 'busy')
+      }
+      if (scenario === 'busy') {
+        expect(w.close).not.toHaveBeenCalled()
+        expect(lane.sent).not.toContainEqual({ type: 'session.takeOver' })
+        return
+      }
+      expect(w.close).toHaveBeenCalledExactlyOnceWith(id, 'win')
+      w.hooks.changed?.([])
+      disconnectRemoteDesktopSession(id)
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      expect(w.params.at(-1)?.mode).toBe(watchOnly ? 'view' : 'control')
+    } finally {
+      w.restore()
+    }
+  })
+
+  it('opens a pane in its own window without a forced takeover and remembers its choice on close', async () => {
+    const w = await windowHandover()
+    const id = 'host-pane'
+    try {
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink, { initialMode: 'view' })
+      w.live()
+      detachRemoteDesktopViewer(id)
+      w.screens.openScreenInOwnWindow(id, 'Studio')
+      await flushMicrotasks()
+      const [target] = w.open.mock.calls[0]!
+      expect(target.mode).toBe('control')
+      w.hooks.changed?.([{ ...target, taken: true }])
+      w.hooks.changed?.([{ ...target, taken: true, watchOnly: 'user' }])
+      w.hooks.changed?.([])
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      expect(useRemoteDesktopSessionsStore.getState().byKey[id]?.mode).toBe('view')
+    } finally {
+      w.restore()
+    }
+  })
+
+  it('hands over the current line, not a blanket request to take over any controller', async () => {
+    const w = await windowHandover()
+    const id = 'host-transfer'
+    try {
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      w.lanes[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'current' })
+      w.screens.moveScreenOut(id)
+      expect(w.open.mock.calls[0]![0]).toMatchObject({ mode: 'control', replaces: 'current' })
+    } finally {
+      w.restore()
+    }
+  })
 
   it('keeps a new move when the failed window closes late', async () => {
     const w = await windowHandover()

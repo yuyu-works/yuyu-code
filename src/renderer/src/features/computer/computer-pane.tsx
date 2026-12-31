@@ -58,8 +58,13 @@ import {
   setRemoteDesktopCanvasInteractive,
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
+  alignComputerPane,
+  paneMode,
+  takeOverComputer,
+  handBackComputer,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openRemoteDesktop, panelSession } from '@renderer/stores/view'
 import './computer-pane.css'
@@ -255,6 +260,7 @@ function RemoteScreenWatch({
   readOnly,
   act,
   pointer,
+  turn,
   onNudge,
   onOpenFull,
 }: {
@@ -264,6 +270,7 @@ function RemoteScreenWatch({
   readOnly: boolean
   act: ComputerAct | null
   pointer: { id: string; name: string }
+  turn?: number | null
   onNudge: () => void
   onOpenFull: () => void
 }) {
@@ -305,13 +312,13 @@ function RemoteScreenWatch({
 
   const { handlers, onPointerDown, blur } = useRemotePointer(hostId, interactive, canvasRef)
 
-  const initialModeRef = useRef<RemoteDesktopMode>(
-    !readOnly && (control.kind === 'you' || control.kind === 'asks') ? 'control' : 'view',
-  )
+  const initialModeRef = useRef<RemoteDesktopMode>('view')
   useEffect(() => {
     initialModeRef.current =
-      !readOnly && (control.kind === 'you' || control.kind === 'asks') ? 'control' : 'view'
-  }, [control.kind, readOnly])
+      readOnly || control.kind === 'agent'
+        ? 'view'
+        : paneMode(hostId, pointer.id, turn, control.kind === 'asks' ? control.ask.id : undefined)
+  }, [control, hostId, pointer.id, readOnly, session, turn])
 
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
@@ -407,22 +414,22 @@ function RemoteScreenWatch({
 
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
   const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)
-  // Once the host gave it, the control only goes because somebody took it or the user let it go.
-  // Asking again is then up to the user, or a "Read-only" pressed at the host would never hold.
-  const hadControlRef = useRef(false)
   useEffect(() => {
     const prev = prevControlKindRef.current
     prevControlKindRef.current = control.kind
-    if (prev !== control.kind) hadControlRef.current = false
     if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
-      if (session.mode !== 'control') {
-        if (!hadControlRef.current) void setRemoteDesktopMode(hostId, 'control')
-      } else if (session.viewerId) hadControlRef.current = true
-    } else if (control.kind === 'agent' && prev !== 'agent' && session.mode === 'control') {
+      alignComputerPane(
+        hostId,
+        canvasRef.current,
+        pointer.id,
+        turn,
+        control.kind === 'asks' ? control.ask.id : undefined,
+      )
+    } else if (control.kind === 'agent' && prev !== 'agent') {
       void setRemoteDesktopMode(hostId, 'view')
     }
-  }, [control.kind, hostId, readOnly, session])
+  }, [control, hostId, pointer.id, readOnly, session, turn])
 
   const resolutionWidth = session?.resolution?.width ?? intrinsicSize?.width ?? 1600
   const resolutionHeight = session?.resolution?.height ?? intrinsicSize?.height ?? 1000
@@ -697,18 +704,27 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const control = (method: 'computer.takeOver' | 'computer.handBack') => {
     if (!sessionId || readOnly) return
     setShowError(null)
-    host(method, { sessionId }).catch((error: unknown) => setShowError(errorMessage(error)))
+    const computer = hostId === null ? remoteHost?.hostId : undefined
+    const result =
+      method === 'computer.handBack'
+        ? handBackComputer(sessionId, computer)
+        : takeOverComputer(sessionId, computer, session?.turnStartedAt, () => {
+            const current = useThreadsStore.getState().replicas[sessionId]?.state?.session
+            return (
+              current?.turnStartedAt === session?.turnStartedAt &&
+              current?.computer?.remoteHost?.hostId === computer
+            )
+          })
+    result.catch((error: unknown) => setShowError(errorMessage(error)))
   }
 
   const takeOver = () => {
     if (!sessionId || readOnly) return
     control('computer.takeOver')
-    if (remoteHost) void setRemoteDesktopMode(remoteHost.hostId, 'control')
   }
 
   const handBack = () => {
     if (!sessionId || readOnly) return
-    if (remoteHost) void setRemoteDesktopMode(remoteHost.hostId, 'view')
     control('computer.handBack')
   }
 
@@ -753,6 +769,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
         readOnly={readOnly}
         act={view.act ?? null}
         pointer={{ id: sessionId ?? '', name: agent }}
+        turn={session?.turnStartedAt}
         onNudge={() => setNudge((n) => n + 1)}
         onOpenFull={() => openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)}
       />

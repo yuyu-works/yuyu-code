@@ -498,8 +498,7 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:host-agents',
 ])
 
-// What the page of a window that shows a computer's screen may call: the look and the language, the
-// connection to a computer, and its own window.
+// A standalone viewer only needs appearance, language, connection and window controls.
 const SCREEN_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
@@ -516,6 +515,7 @@ const SCREEN_CHANNELS = new Set<string>([
   'screen-window:failed',
   'screen-window:last-frame',
   'screen-window:give-back',
+  'screen-window:hand-back-marked',
   'screen-window:close-own',
 ])
 
