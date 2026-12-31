@@ -166,6 +166,33 @@ struct BotFirstMessageStateTests {
   }
 
   @Test(arguments: [false, true])
+  func aModelPickInAnotherWindowDoesNotLoseTyping(pickFirst: Bool) throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder)
+    let first = SessionDraft(text: "Sent", firstStart: .init(agentId: "codex", model: "original"))
+    let send = PendingSend(scope: mainTarget.botId, message: first.message, options: "original")
+    let base = first.sendingFirst(send).editingFirst(SessionDraft(text: "Draft"))
+    try #require(store.saveFirstDraft(base, for: mainTarget, replacing: SessionDraft(text: "")))
+    var picked = base
+    picked.firstStart = .init(agentId: "codex", model: "new")
+    var typed = base
+    typed.text += " continued"
+    typed.items = [.init(attachment: .init(id: "photo", type: "image", name: "photo.png"))]
+    for edit in pickFirst ? [picked, typed] : [typed, picked] {
+      try #require(store.saveFirstDraft(edit, for: mainTarget, replacing: base))
+    }
+    var stale = picked
+    stale.text = "Different text"
+    #expect(!store.saveFirstDraft(stale, for: mainTarget, replacing: picked))
+    store.flushNow()
+    let saved = DraftStore(folder: folder).draft(mainTarget.draftKey, on: mainTarget.hostId)
+    typed.firstStart = picked.firstStart
+    #expect(saved == typed)
+    #expect(saved?.firstMessage == first)
+  }
+
+  @Test(arguments: [false, true])
   func firstSendSurvivesEditingAndClearingBeforeRestart(clear: Bool) async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }

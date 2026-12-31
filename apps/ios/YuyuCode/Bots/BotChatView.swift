@@ -1547,7 +1547,25 @@ struct BotChatView: View {
   }
 
   private func activeBotModel(for bot: BotView) -> SessionDraft.FirstStart {
-    pendingModel ?? .init(agentId: bot.agentId, model: bot.model, effort: bot.effort)
+    var active = availableFirstStart ?? .init(agentId: bot.agentId)
+    if active.agentId == bot.agentId, active.model == nil, active.effort == nil {
+      active.model = bot.model
+      active.effort = bot.effort
+    }
+    return active
+  }
+
+  /// Only a complete model list can retire a pick. A retry must keep its original options.
+  private var availableFirstStart: SessionDraft.FirstStart? {
+    guard var pick = pendingModel, let model = pick.model, !model.isEmpty,
+      host.state == .connected, !host.readingLists, host.known.contains(.agentOptions), host.gaps[.agentOptions] == nil,
+      let entry = host.agentOptions.first(where: { $0.agentId == pick.agentId }),
+      let option = entry.config.first(where: { $0.category == .model && !$0.isBoolean }),
+      option.isSelect, !option.takes(.string(model)), firstPending == nil || firstPending?.message != firstMessage
+    else { return pendingModel }
+    pick.model = nil
+    pick.effort = nil
+    return pick
   }
 
   private func firstAgentId(for bot: BotView) -> String {
@@ -1605,6 +1623,7 @@ struct BotChatView: View {
       guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling, hostVersion: hostVersion) else {
         return
       }
+      active = availableFirstStart ?? .init(agentId: active.agentId)
       active.mode = stringValue
       active.modeOptionId = option.id
     case .model:
@@ -1656,6 +1675,7 @@ struct BotChatView: View {
       includeAttachments && (attachments?.isReady ?? false) && !(attachments?.isEmpty ?? true)
     guard !trimmed.isEmpty || shouldTakeAttachments else { return }
     let saved = (shouldTakeAttachments ? attachments?.saved : nil) ?? DraftAttachments.Taken.empty.saved
+    let pendingModel = availableFirstStart
     let chosenStart = pendingModel?.chatStart
     let message = PendingSend.message(
       text: trimmed, attachments: saved.items.map { $0.attachment.id }, surfaces: saved.surfaces.map(\.token))
@@ -1686,6 +1706,7 @@ struct BotChatView: View {
         firstSendState.failSend(token, message: String(localized: "Message not sent"))
         return
       }
+      self.pendingModel = pendingModel
       outNames[target] = taken.attachmentRecords.map(\.name)
       attachments?.namesOut = outNames[target] ?? []
       firstAppliedShares = []
@@ -1764,7 +1785,7 @@ struct BotChatView: View {
           current.update(saved)
           firstPending = saved.pending
         }
-        if pendingModel == nil { pendingModel = current?.editor.firstStart }
+        if self.pendingModel == nil { self.pendingModel = current?.editor.firstStart }
         firstAppliedShares.formUnion(previousShares)
         let merged = SessionDraft.text(previousDraft, aheadOf: firstDraft)
         // The caret stays where the user is writing.

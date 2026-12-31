@@ -301,6 +301,28 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     return firstSends?.starts(with: waiting) == true
   }
 
+  private var hasEditorContent: Bool {
+    !text.isEmpty || !items.isEmpty || !sharedFiles.isEmpty || !surfaces.isEmpty
+  }
+
+  /// A pick and an edit in separate windows can arrive in either order. Compare the
+  /// entire outgoing snapshot even when ignoring the editor's model selection.
+  fileprivate func mergeFirstEdit(_ edit: inout SessionDraft?, replacing original: SessionDraft) -> Bool {
+    var base = original
+    base.firstStart = firstStart
+    if base == self {
+      if edit?.hasEditorContent == true, edit?.firstStart == original.firstStart { edit?.firstStart = firstStart }
+      return true
+    }
+    base.firstStart = edit?.firstStart
+    guard edit == base, base.firstStart != original.firstStart, pending == original.pending,
+      firstSends == original.firstSends, hasEditorContent
+    else { return false }
+    edit = self
+    edit?.firstStart = base.firstStart
+    return true
+  }
+
   public func sendingFirst(_ send: PendingSend) -> SessionDraft {
     let waiting = send.awaitingReply
     var next = SessionDraft(text: "", held: held, pending: waiting, sending: sending)
@@ -1084,6 +1106,7 @@ public final class DraftStore: Sendable {
       {
         return .refused
       }
+      var kept = draft
       if let original {
         if original.isEmpty, state.voiceEditors[file]?.scoped == true {
           // A failed first dictation can leave a private editor but no file. A new Bot
@@ -1104,10 +1127,11 @@ public final class DraftStore: Sendable {
             if current == nil { current = SessionDraft(text: "") }
             current?.text = failed.text
           }
-          guard current == (original.isEmpty ? nil : original) else { return .refused }
+          if current != (original.isEmpty ? nil : original) {
+            guard current?.mergeFirstEdit(&kept, replacing: original) == true else { return .refused }
+          }
         }
       }
-      var kept = draft
       if moving || removing {
         state.voiceEditors[file] = nil
       } else if !editVoice(&kept, in: file, host: hostId, state: &state) {
