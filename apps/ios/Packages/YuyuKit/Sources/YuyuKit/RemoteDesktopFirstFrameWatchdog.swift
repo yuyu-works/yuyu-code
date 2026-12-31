@@ -44,6 +44,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   /// The host's condition survives dismissing or replacing the banner.
   public private(set) var unavailable: RemoteDesktopNoticeCode?
   public private(set) var wakeSent = false
+  // A list or ready can hide the wake prompt before any fresh picture has arrived.
+  private(set) var lostAtUs: Int64?
   public private(set) var displays: [RemoteDesktopDisplay] = []
   public private(set) var activeIndex = 0
   public var active: RemoteDesktopDisplay? { displays.first { $0.index == activeIndex } }
@@ -66,13 +68,13 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public mutating func receive(
-    _ control: RemoteDesktopHostToViewerControl, foreground: Bool, earlyIndices: Set<Int> = []
+    _ control: RemoteDesktopHostToViewerControl, foreground: Bool, earlyIndices: Set<Int> = [], atUs: Int64 = 0
   ) -> Change {
     switch control {
     case .sessionReady(_, _, let displays, let index, _, _, _, _, _, _, _, _),
       .displaysChanged(let displays, let index):
       return update(displays, index: index, foreground: foreground, earlyIndices: earlyIndices)
-    case .notice(let code, _, _): return notice(code, foreground: foreground)
+    case .notice(let code, _, _): return notice(code, foreground: foreground, atUs: atUs)
     default: return Change()
     }
   }
@@ -93,11 +95,11 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     return update(list, index: display.index, foreground: foreground)
   }
 
-  public mutating func receive(_ event: RemoteDesktopEvent, foreground: Bool) -> Change {
+  public mutating func receive(_ event: RemoteDesktopEvent, foreground: Bool, atUs: Int64 = 0) -> Change {
     switch event {
     case .displays(_, let displays, let index):
       return update(displays, index: index, foreground: foreground)
-    case .notice(_, let code, _, _): return notice(code, foreground: foreground)
+    case .notice(_, let code, _, _): return notice(code, foreground: foreground, atUs: atUs)
     default: return Change()
     }
   }
@@ -112,14 +114,14 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     return .key(code: "ShiftLeft", action: .press)
   }
 
-  private mutating func notice(_ code: RemoteDesktopNoticeCode, foreground: Bool) -> Change {
+  private mutating func notice(_ code: RemoteDesktopNoticeCode, foreground: Bool, atUs: Int64) -> Change {
     switch code {
     case .displayAsleep, .noActiveDisplay:
       let first = unavailable == nil
       unavailable = code
-      guard first else { return Change() }
+      lostAtUs = max(0, atUs)
       interrupted()
-      return Change(releaseInput: true, lostPicture: true)
+      return Change(releaseInput: first, lostPicture: true)
     case .displayReady where unavailable != nil:
       endWait()
       missing = false
@@ -185,6 +187,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public mutating func hostConfirmed() { confirmed = true }
 
   public mutating func rendered() {
+    lostAtUs = nil
     endWait()
     missing = false
     gotPicture = true
@@ -198,6 +201,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public mutating func reset() {
+    lostAtUs = nil
     endWait()
     interrupted()
     awaitingFrame = false

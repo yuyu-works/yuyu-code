@@ -1018,6 +1018,9 @@ public struct RemoteDesktopFrameGate: Sendable {
   public private(set) var waitingForKey = true
   /// Configuration or a failed decode must not hide another display's queued or shown frame.
   public private(set) var earlyIndices: Set<Int> = []
+  private var lastCaptureUs: Int64 = 0
+  private var captureOffsetUs: Int64?
+  private var freshGeneration: Int?
 
   public init() {}
 
@@ -1029,14 +1032,39 @@ public struct RemoteDesktopFrameGate: Sendable {
   }
 
   public mutating func receive(
-    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool
+    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool, atUs: Int64 = 0
   ) -> Job? {
     guard display.accepts(frame) else { return nil }
+    // A keyframe can be prefixed with a configuration recorded much earlier.
+    if frame.kind != .config && !fresh(frame.timestampUs, received: max(0, atUs), display: display) { return nil }
     if !display.hasTarget { earlyIndices.insert(frame.displayIndex) }
     // A skipped enqueue still reports a successful decode. The first H.264 image must actually
     // replace what is on screen, including a JPEG covering the video layer.
     return Job(
       step: admit(frame.kind), generation: display.generation, dropStaleDisplay: !display.needsPicture && !showingJPEG)
+  }
+
+  /// As on the desktop, estimate the capture clock from the shortest transit on this connection.
+  /// Only a display loss sets a cutoff. A restarted capture clock starts a new estimate.
+  private mutating func fresh(_ capture: Int64, received: Int64, display: RemoteDesktopDisplaySwitch) -> Bool {
+    let offset = captureOffsetUs
+    let restarted = capture > 0 && capture < lastCaptureUs
+    if capture > 0 {
+      lastCaptureUs = capture
+      let gap = received - capture
+      captureOffsetUs = restarted ? gap : min(offset ?? gap, gap)
+    }
+    guard let loss = display.lostAtUs, freshGeneration != display.generation else { return true }
+    if let offset, !restarted {
+      // Subtract two nonnegative timestamps to avoid overflowing on a distant host clock.
+      if capture > 0 {
+        guard capture - loss > -offset else { return false }
+      } else if received - loss <= 3_000_000 {
+        return false
+      }
+    }
+    freshGeneration = display.generation
+    return true
   }
 
   public mutating func admit(_ kind: RemoteDesktopFrame.Kind) -> Step {
