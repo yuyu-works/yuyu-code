@@ -343,7 +343,7 @@ internal fun InteractiveTrendChartCard(
         }.toMap()
     }
 
-    val barTotals = remember(bars, visibleAgents) {
+    val barTotals = remember(bars, visibleAgents, seriesAgents) {
         bars.map { bar ->
             if (visibleAgents.isEmpty() && seriesAgents.isEmpty()) {
                 bar.total
@@ -521,7 +521,9 @@ internal fun InteractiveTrendChartCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (metric == UsageMetric.COST && figures.tokens > 0) {
+                        text = if (seriesAgents.isNotEmpty() && visibleAgents.isEmpty()) {
+                            trU(isZh, "Select an agent below to show its usage.", "点下方的智能体，就能重新看到用量。")
+                        } else if (metric == UsageMetric.COST && figures.tokens > 0) {
                             YuyuStrings.t("No cost in this range.")
                         } else {
                             trU(isZh, "No activity in this range", "所选时间范围内暂无用量记录")
@@ -699,39 +701,39 @@ internal fun InteractiveTrendChartCard(
                         )
                     }
                 }
+            }
 
-                if (seriesAgents.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        seriesAgents.forEach { aid ->
-                            val isHidden = aid in hiddenAgents
-                            val dotColor = agentColorMap[aid] ?: colors.chart
-                            Row(
+            if (showTrendLegend(seriesAgents, hiddenAgents)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    seriesAgents.forEach { aid ->
+                        val isHidden = aid in hiddenAgents
+                        val dotColor = agentColorMap[aid] ?: colors.chart
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isHidden) Color.Transparent else colors.subtle)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                                .clickable { onToggleAgent(aid) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isHidden) Color.Transparent else colors.subtle)
-                                    .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
-                                    .clickable { onToggleAgent(aid) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isHidden) colors.disabled else dotColor),
-                                )
-                                Text(
-                                    text = agentNameMap[aid] ?: aid,
-                                    style = YuyuType.tag,
-                                    color = if (isHidden) colors.disabled else colors.ink2,
-                                )
-                            }
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isHidden) colors.disabled else dotColor),
+                            )
+                            Text(
+                                text = agentNameMap[aid] ?: aid,
+                                style = YuyuType.tag,
+                                color = if (isHidden) colors.disabled else colors.ink2,
+                            )
                         }
                     }
                 }
@@ -1592,3 +1594,6 @@ internal fun weekdayLabel(dow: Int, isZh: Boolean): String {
     }
     return names.getOrElse(dow) { "" }
 }
+
+internal fun showTrendLegend(agents: List<String>, hidden: Set<String>) =
+    agents.size > 1 || agents.any { it in hidden }
