@@ -1,0 +1,198 @@
+package com.anzhiyu.yuyucode.kit.model
+
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Key
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Wheel
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOWN
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.UP
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.LEFT
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.MIDDLE
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.RIGHT
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class RemoteDesktopMouseTest {
+    private val sent = mutableListOf<RemoteDesktopInputEvent>()
+    private val mouse = RemoteDesktopMouse { sent += it }
+    private var viewport = TrackpadViewportState()
+    private var area = DesktopMouseArea(100f, 50f, 800f, 400f, 0f, 0f, 1000f, 500f)
+    private val buttons get() = sent.filterIsInstance<MouseButton>()
+
+    private fun point(
+        kind: Kind, mask: Int = 0, x: Float = 300f, y: Float = 350f, time: Long = 0L,
+        enabled: Boolean = true, clicks: Boolean = true, wheel: DesktopMouseWheel? = null,
+        modifiers: List<RemoteDesktopModifier> = emptyList(),
+    ) {
+        viewport = mouse.handle(kind, mask, x, y, time, viewport, area, enabled, clicks, modifiers, wheel)
+    }
+
+    @Test
+    fun hoverTargetsTheZoomedPictureAfterAWindowResize() {
+        point(Kind.MOVE)
+        assertEquals(listOf(MouseMove(0.25, 0.75)), sent)
+        assertTrue(mouse.overPicture)
+        viewport = viewport.copy(zoom = 2f, panX = 0.625f, panY = 0.375f)
+        point(Kind.MOVE)
+        assertEquals(MouseMove(0.5, 0.5), sent.last())
+        area = DesktopMouseArea(0f, 0f, 600f, 350f, 0f, 0f, 560f, 350f)
+        point(Kind.MOVE, y = 175f)
+        assertEquals(MouseMove(0.625, 0.375), sent.last())
+        assertEquals(0.625f, viewport.cursorX)
+        point(Kind.MOVE, x = 565f, y = 175f)
+        assertFalse(mouse.overPicture)
+        assertEquals(3, sent.size)
+    }
+
+    @Test
+    fun blackBarsExitReadOnlyAndUnavailablePictureLeaveTheSystemPointerAlone() {
+        point(Kind.MOVE, x = 90f)
+        point(Kind.BUTTON, 1, y = 451f)
+        point(Kind.MOVE, 1)
+        point(Kind.BUTTON)
+        assertTrue(buttons.isEmpty())
+        point(Kind.EXIT)
+        assertFalse(mouse.overPicture)
+        sent.clear()
+        point(Kind.MOVE, enabled = false)
+        point(Kind.BUTTON, 2, enabled = false)
+        point(Kind.SCROLL, enabled = false, wheel = DesktopMouseWheel(1f, 1f, 64f, 64f, false))
+        assertFalse(mouse.overPicture)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun rightDragMiddleChordAndReleaseOutsideNeverClickLeft() {
+        point(Kind.BUTTON, 2)
+        point(Kind.MOVE, 2, x = 500f, time = 1500)
+        assertEquals(MouseMove(0.5, 0.75), sent.last())
+        point(Kind.BUTTON, 6, x = 500f)
+        point(Kind.BUTTON, 6, x = 500f)
+        point(Kind.BUTTON, 4, x = 500f)
+        point(Kind.EXIT, 4)
+        assertFalse(mouse.overPicture)
+        point(Kind.BUTTON, x = 1200f)
+        assertEquals(listOf(RIGHT to DOWN, MIDDLE to DOWN, RIGHT to UP, MIDDLE to UP),
+            buttons.map { it.button to it.action })
+        assertNull(buttons.last().x)
+    }
+
+    @Test
+    fun aSecondButtonHasItsOwnEdgesAndDisconnectEndsExactlyWhatRemains() {
+        point(Kind.BUTTON, 1)
+        point(Kind.BUTTON, 3)
+        point(Kind.BUTTON, 2)
+        mouse.reset()
+        mouse.reset()
+        point(Kind.BUTTON)
+        assertEquals(listOf(LEFT to DOWN, RIGHT to DOWN, LEFT to UP, RIGHT to UP),
+            buttons.map { it.button to it.action })
+        assertFalse(mouse.overPicture)
+    }
+
+    @Test
+    fun modernClicksStayPairedAndOldComputersSeeOnlyExistingFields() {
+        repeat(3) {
+            point(Kind.EXIT)
+            point(Kind.BUTTON, 1, time = it * 200L)
+            point(Kind.BUTTON, time = it * 200L + 50)
+        }
+        assertEquals(listOf(1, 1, 2, 2, 3, 3), buttons.map { it.clicks })
+        point(Kind.BUTTON, 1, x = 740f, time = 650)
+        assertEquals(1, buttons.last().clicks)
+        mouse.reset()
+        sent.clear()
+        repeat(2) {
+            point(Kind.BUTTON, 1, clicks = false)
+            point(Kind.BUTTON, clicks = false)
+        }
+        assertEquals(listOf(DOWN, UP, DOWN, UP), buttons.map { it.action })
+        assertTrue(buttons.all { "clicks" !in it.toJson() })
+    }
+
+    @Test
+    fun bothWheelAxesUseNotchesOrContinuousSystemDistanceAtThePointer() {
+        val notches = DesktopMouseWheel(1f, -2f, 48f, 64f, false)
+        point(Kind.SCROLL, wheel = notches)
+        assertEquals(Wheel(40.0, -80.0, 0.25, 0.75), sent.last())
+        val display = RemoteDesktopDisplay(1, 0, "Main", 3200, 1600, 2.0)
+        area = area.copy(display = display, mac = true)
+        point(Kind.SCROLL, wheel = notches)
+        assertEquals(Wheel(96.0, -256.0, 0.25, 0.75), sent.last())
+        area = area.copy(mac = false)
+        viewport = viewport.copy(zoom = 2f)
+        repeat(4) { point(Kind.SCROLL, wheel = DesktopMouseWheel(0.125f, -0.25f, 10f, 10f, true)) }
+        val steps = sent.filterIsInstance<Wheel>().drop(2)
+        assertEquals(2.0, steps.sumOf { it.deltaX })
+        assertEquals(-4.0, steps.sumOf { it.deltaY })
+        assertEquals(0.375, steps.last().x)
+        val count = sent.size
+        mouse.step(viewport, area, 0.02f)
+        assertEquals(count, sent.size)
+    }
+
+    @Test
+    fun modifiedScrollEndsBeforeTheNextClick() {
+        val modifiers = listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.SHIFT)
+        point(Kind.SCROLL, wheel = DesktopMouseWheel(0f, 1f, 60f, 60f, false), modifiers = modifiers)
+        assertEquals(listOf(
+            Key("ControlLeft", RemoteDesktopKeyAction.DOWN), Key("ShiftLeft", RemoteDesktopKeyAction.DOWN),
+            Wheel(0.0, 40.0, 0.25, 0.75),
+            Key("ShiftLeft", RemoteDesktopKeyAction.UP), Key("ControlLeft", RemoteDesktopKeyAction.UP),
+        ), sent)
+        point(Kind.BUTTON, 1, modifiers = listOf(RemoteDesktopModifier.META))
+        assertEquals(listOf(RemoteDesktopModifier.META), buttons.single().modifiers)
+        assertEquals(1, buttons.single().clicks)
+    }
+
+    @Test
+    fun stationaryEdgeMovesFasterNearTheEdgeAndStopsAtTheLimit() {
+        viewport = viewport.copy(zoom = 2f)
+        area = area.copy(left = 0f, top = 0f, clearRight = 800f, clearBottom = 400f)
+        fun step(x: Float): Float {
+            viewport = viewport.copy(panX = 0.5f)
+            point(Kind.MOVE, x = x, y = 200f)
+            return mouse.step(viewport, area, 0.016f).panX
+        }
+        assertEquals(0.5f, step(776f))
+        val slow = step(780f)
+        assertTrue(slow > 0.5f)
+        assertTrue(step(799f) > slow)
+        repeat(300) { viewport = mouse.step(viewport, area, 0.016f) }
+        assertEquals(0.75f, viewport.panX)
+        val count = sent.size
+        assertEquals(viewport, mouse.step(viewport, area, 0.016f))
+        assertEquals(count, sent.size)
+        assertEquals(799f, viewport.desktopToViewportNormalized(viewport.cursorX, viewport.cursorY).first * 800, 0.01f)
+    }
+
+    @Test
+    fun fingerWinsOverMouseReleaseEvenAtAPanningEdge() {
+        viewport = viewport.copy(zoom = 2f)
+        point(Kind.BUTTON, 2, x = 1f)
+        mouse.touch()
+        viewport = viewport.withRemoteCursor(0.625f, 0.5f, false)
+        val before = viewport
+        point(Kind.BUTTON, x = 1f)
+        point(Kind.ENTER, x = 1f)
+        assertEquals(before, mouse.step(viewport, area, 0.02f))
+        assertEquals(listOf(RIGHT to DOWN, RIGHT to UP), buttons.map { it.button to it.action })
+        assertNull(buttons.last().x)
+        assertNull(buttons.last().y)
+        assertTrue(sent.none { it is MouseMove })
+    }
+
+    @Test
+    fun wheelCannotPullANewerMoveBackWhenTheFrameFlushes() {
+        val queue = RemoteDesktopInputCoalescer()
+        val scroll = Wheel(0.0, 40.0, 0.1, 0.3)
+        val move = MouseMove(0.7, 0.5)
+        val up = MouseButton(RIGHT, UP)
+        val sent = listOf(scroll, move, up).flatMap { queue.push(it) } + queue.flush()
+        assertEquals(listOf(scroll, move, up), sent)
+    }
+}

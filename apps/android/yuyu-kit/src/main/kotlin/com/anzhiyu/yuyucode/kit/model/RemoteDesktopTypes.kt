@@ -880,8 +880,10 @@ class RemoteDesktopInputCoalescer {
     fun push(event: RemoteDesktopInputEvent): List<RemoteDesktopInputEvent> = synchronized(lock) {
         when (event) {
             is RemoteDesktopInputEvent.MouseMove -> {
+                // A positioned wheel moves the cursor too. It must precede a newer mouse position.
+                val before = if (pendingWheel?.x != null) drainContinuousLocked() else emptyList()
                 pendingMove = event
-                emptyList()
+                before
             }
             is RemoteDesktopInputEvent.MouseMoveRel -> {
                 val cur = pendingRel
@@ -898,8 +900,8 @@ class RemoteDesktopInputCoalescer {
                     event
                 } else {
                     RemoteDesktopInputEvent.Wheel(
-                        deltaX = cur.deltaX + event.deltaX,
-                        deltaY = cur.deltaY + event.deltaY,
+                        deltaX = (cur.deltaX + event.deltaX).coerceIn(-10000.0, 10000.0),
+                        deltaY = (cur.deltaY + event.deltaY).coerceIn(-10000.0, 10000.0),
                         x = event.x ?: cur.x,
                         y = event.y ?: cur.y,
                     )
