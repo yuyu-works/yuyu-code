@@ -78,7 +78,9 @@ import com.anzhiyu.yuyucode.android.ui.common.writeExportFileSafely
 import com.anzhiyu.yuyucode.kit.client.RemoteDownloadCache
 import com.anzhiyu.yuyucode.kit.client.archiveFiles
 import com.anzhiyu.yuyucode.kit.client.downloadFileToDir
-import com.anzhiyu.yuyucode.kit.client.fsDelete
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.moveHostFileToTrash
+import com.anzhiyu.yuyucode.kit.client.deleteConfirmedHostFile
 import com.anzhiyu.yuyucode.kit.client.fsListDir
 import com.anzhiyu.yuyucode.kit.client.fsMkdir
 import com.anzhiyu.yuyucode.kit.client.fsRead
@@ -182,7 +184,8 @@ internal fun HostFileBrowserScreen(
     var viewingTextFile by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
-    var pendingDelete by remember { mutableStateOf<HostFsEntry?>(null) }
+    var pendingDelete by remember(host, hostUi.onlineEpoch, currentDir) { mutableStateOf<HostFsEntry?>(null) }
+    var unavailableTrash by remember(host, hostUi.onlineEpoch, currentDir) { mutableStateOf<HostFsEntry?>(null) }
 
     suspend fun openDir(path: String) {
         loading = true
@@ -440,10 +443,15 @@ internal fun HostFileBrowserScreen(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = !busy) { pendingDelete = entry },
+                                        .clickable(enabled = !busy) { unavailableTrash = null; pendingDelete = entry },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     YuyuIconView(icon = YuyuIcon.Trash, size = 15.dp, tint = colors.danger)
+                                }
+                            }
+                            if (unavailableTrash == entry) {
+                                TextButton(onClick = { pendingDelete = entry }, enabled = !busy) {
+                                    Text(YuyuStrings.t("Delete permanently…"), color = colors.danger)
                                 }
                             }
                         }
@@ -517,43 +525,77 @@ internal fun HostFileBrowserScreen(
         )
     }
 
+    fun remove(entry: HostFsEntry, permanent: Boolean) {
+        val dirPath = currentDir?.path ?: return
+        val epoch = hostUi.onlineEpoch ?: return
+        fun current() = host.state.value.onlineEpoch == epoch && currentDir?.path == dirPath
+        if (busy || !current()) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                runCatchingActive {
+                    if (!current()) return@runCatchingActive
+                    if (permanent) {
+                        if (!host.client.deleteConfirmedHostFile(dirPath, entry, ::current)) {
+                            if (current()) error = YuyuStrings.t("The file changed on the computer")
+                            return@runCatchingActive
+                        }
+                    } else {
+                        val retained = host.client.moveHostFileToTrash(entry)
+                        if (retained != null) {
+                            if (current()) {
+                                unavailableTrash = retained
+                                app.showToast(YuyuStrings.tf(
+                                    "%@ couldn't move it to the Trash. Deleting it for good can't be undone.", hostUi.name,
+                                ))
+                            }
+                            return@runCatchingActive
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        RemoteDownloadCache(context.serverCacheDir).evictLogicalFile(hostId = host.id, remotePath = entry.path)
+                    }
+                    if (current()) openDir(dirPath)
+                }.onFailure { if (current()) error = it.message ?: YuyuStrings.tf("Couldn’t delete %@", entry.name) }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     pendingDelete?.let { entry ->
+        val permanent = unavailableTrash == entry
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text(if (YuyuStrings.isChinese()) "删除 ${entry.name}？" else "Delete ${entry.name}?") },
+            title = {
+                Text(
+                    if (permanent) YuyuStrings.tf("Delete “%@” for good?", entry.name)
+                    else if (YuyuStrings.isChinese()) "删除 ${entry.name}？" else "Delete ${entry.name}?",
+                )
+            },
             text = {
                 Text(
-                    if (YuyuStrings.isChinese()) "可用时会移入主机回收站。" else "Moves this item to Trash on the host when available.",
+                    if (permanent) YuyuStrings.tf(
+                        "%@ couldn't move it to the Trash. Deleting it for good can't be undone.", hostUi.name,
+                    ) else if (YuyuStrings.isChinese()) "可用时会移入主机回收站。"
+                    else "Moves this item to Trash on the host when available.",
                 )
             },
             confirmButton = {
                 TextButton(
+                    enabled = !busy && hostUi.onlineEpoch != null,
                     onClick = {
-                        val dirPath = currentDir?.path
                         pendingDelete = null
-                        scope.launch {
-                            busy = true
-                            runCatching {
-                                host.client.fsDelete(entry.path, permanently = false)
-                                withContext(Dispatchers.IO) {
-                                    RemoteDownloadCache(context.serverCacheDir).evictLogicalFile(
-                                        hostId = host.id,
-                                        remotePath = entry.path,
-                                    )
-                                }
-                                if (dirPath != null) openDir(dirPath)
-                            }.onFailure { error = it.message }
-                            busy = false
-                        }
+                        unavailableTrash = null
+                        remove(entry, permanent)
                     },
                 ) {
-                    Text(YuyuStrings.t("Delete"), color = colors.danger)
+                    Text(YuyuStrings.t(if (permanent) "Delete for good" else "Delete"), color = colors.danger)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text(YuyuStrings.t("Cancel"))
-                }
+                TextButton(onClick = { pendingDelete = null }) { Text(YuyuStrings.t("Cancel")) }
             },
         )
     }
