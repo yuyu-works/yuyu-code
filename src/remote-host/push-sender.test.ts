@@ -34,6 +34,7 @@ import {
   PushSender,
   START_ACTIVITY_STALE_S,
   TURN_ALERT_TTL_S,
+  withoutActions,
   type DeferredEndDropReason,
 } from './push-sender'
 
@@ -108,13 +109,20 @@ async function opened(t: Awaited<ReturnType<typeof setup>>, body: string): Promi
 }
 
 describe('sending a push', () => {
-  it('sends a newer inbox alert while withdrawing an earlier one for the same session', async () => {
-    const t = await setup([200], { choices: { ...DEFAULT_CHOICES, details: true } })
+  it.each([true, false])('keeps the newer inbox alert with details=%s', async (details) => {
+    const t = await setup([200], { choices: { ...DEFAULT_CHOICES, details } })
+    const event = {
+      kind: 'turn-ended',
+      sessionId: 's1',
+      inboxItemId: 'b',
+      requestId: 'deliverable',
+      parts: { kind: 'turn-ended', session: 'Build', reply: 'Finished' },
+    } as const
     t.sender.send({
       deviceId: 'phone',
       subject: 's1',
       type: 'alert',
-      event: { kind: 'turn-ended', sessionId: 's1', inboxItemId: 'b' },
+      event,
       title: 'Build',
       body: 'Finished',
     })
@@ -125,10 +133,22 @@ describe('sending a push', () => {
       event: { kind: 'withdraw', sessionId: 's1', inboxItemId: 'a' },
     })
     await t.finished
-    expect(await opened(t, t.requests[0]!.body)).toMatchObject({
-      kind: 'turn-ended',
-      inboxItemId: 'b',
-    })
+    const alert = await opened(t, t.requests[0]!.body)
+    if (details) {
+      expect(alert).toMatchObject({ ...event, title: 'Build', body: 'Finished' })
+    } else {
+      expect(alert).toEqual({
+        v: 1,
+        host: t.hostId,
+        hostName: 'Studio',
+        at: expect.any(Number),
+        tag: await pushTag(t.device.publicKey, t.hostId, 's1'),
+        kind: 'turn-ended',
+        sessionId: 's1',
+        inboxItemId: 'b',
+      })
+      expect(withoutActions(event)).toEqual({ kind: 'turn-ended', sessionId: 's1' })
+    }
     await vi.waitFor(() => expect(t.requests).toHaveLength(2), { timeout: 2000 })
     expect(await opened(t, t.requests[1]!.body)).toMatchObject({
       kind: 'withdraw',

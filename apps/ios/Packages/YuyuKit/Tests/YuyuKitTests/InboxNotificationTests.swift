@@ -588,7 +588,33 @@ struct InboxNotificationTests {
     #expect(withdraw([("a", a), ("b", b)], nil).isEmpty)
     #expect(withdraw([("a", a.unanswered(typed: "Draft"))], id).isEmpty)
     #expect(withdraw([("a", a.unanswered(gone: true))], id).isEmpty)
-    #expect(withdraw([("same", nil)], id) == ["same"])
+    #expect(withdraw([("same", nil)], id).isEmpty)
+    #expect(withdraw([("same", nil)], nil) == ["same"])
+    var unnumbered = b
+    unnumbered.inboxItemId = nil
+    #expect(withdraw([("b", unnumbered)], id).isEmpty)
+    #expect(withdraw([("b", unnumbered)], nil) == ["b"])
+  }
+
+  @Test(arguments: [true, false])
+  func hiddenTurnAlertKeepsItsMessageIDThroughDelivery(synced: Bool) throws {
+    let signer = Relay.hostId(publicKey: Data(repeating: 1, count: 32))
+    let content = try #require(
+      PushContent(localJSON: [
+        "v": 1, "host": .string(signer), "hostName": "Studio", "at": 100, "tag": "same",
+        "kind": "turn-ended", "sessionId": "same", "inboxItemId": .string(second.id),
+      ]))
+    let shown = try #require(PushPresentation(content))
+    let delivered = try #require(PushNotice(userInfo: shown.notice.userInfo))
+    #expect(delivered.inboxItemId == second.id)
+    let known: InboxReadNotifications? = synced ? .message(first) : nil
+    func withdraw(_ id: String?) -> [String] {
+      InboxReadNotifications.withdrawnIdentifiers(
+        tag: content.tag, signingId: signer, delivered: [("b", delivered)], known: known, inboxItemId: id)
+    }
+    #expect(withdraw(first.id).isEmpty)
+    #expect(withdraw(second.id) == ["b"])
+    #expect(withdraw(nil) == ["b"])
   }
 
   @Test func backgroundWithdrawalRemovesOneNoticeWithoutWaitingForTheApp() {

@@ -39,7 +39,7 @@ public struct InboxReadNotifications: Equatable, Sendable {
       guard let notice = entry.notice else { return entry.identifier == tag }
       return notice.host == signingId && (entry.identifier == tag || notice.tag == tag)
     }
-    if let inboxItemId, matches.contains(where: { $0.notice?.inboxItemId != nil }) {
+    if let inboxItemId {
       return matches.filter { $0.notice?.inboxItemId == inboxItemId && $0.notice?.keepsAnswerFeedback != true }
         .map(\.identifier)
     }

@@ -962,6 +962,10 @@ export class PushSender {
       case 'alert': {
         // Answering from a notification asks to see what it answers.
         const event = details ? job.event : withoutActions(job.event)
+        // Keep the message route in the sealed APNs alert with either preview setting.
+        if (!details && event.kind === 'turn-ended' && job.event.kind === 'turn-ended') {
+          event.inboxItemId = job.event.inboxItemId
+        }
         // A text that is cut or left out no longer says what its Allow once would allow.
         const unsaid = withoutAllowing(event)
         const text = details
