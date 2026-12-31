@@ -93,8 +93,13 @@ interface RemoteDesktopPhoneClipboard {
     /** False when it does not take the text. */
     fun write(text: String): Boolean
 
-    /** Check [current] immediately before publishing. Return the stamp from that write, before cleanup. */
-    suspend fun writeImage(image: ClipImage, bytes: ByteArray, current: () -> Boolean): Long? = null
+    /** Check [current] immediately before publishing. Report the stamp in the same callback, before cleanup. */
+    suspend fun writeImage(
+        image: ClipImage,
+        bytes: ByteArray,
+        current: () -> Boolean,
+        published: (Long?) -> Unit,
+    ): Boolean = false
 
     /** The image is opened only for a user paste, after checking text, sensitivity and the viewer. */
     data class Held(val text: String, val sensitive: Boolean, val image: (suspend () -> ByteArray?)? = null)

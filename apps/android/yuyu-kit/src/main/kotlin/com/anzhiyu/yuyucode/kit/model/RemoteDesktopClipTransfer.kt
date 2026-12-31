@@ -209,19 +209,19 @@ internal class RemoteDesktopClipTransfer(
         val written = try {
             storage.withLock {
                 if (withContext(Dispatchers.Default) { clipHeader(bytes) } != image || !canPublish()) {
-                    return@withLock null
+                    return@withLock false
                 }
-                phone.writeImage(image, bytes, ::canPublish)
+                phone.writeImage(image, bytes, ::canPublish) { stamp ->
+                    if (current(link, turn)) shared(stamp)
+                }
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            null
+            false
         }
         if (!current(link, turn)) return
-        if (written == null) return cancel()
-        shared(written)
-        clear()
+        if (written) clear() else cancel()
     }
 
     private suspend fun transmit(link: RemoteDesktopClipPath, turn: Item) {

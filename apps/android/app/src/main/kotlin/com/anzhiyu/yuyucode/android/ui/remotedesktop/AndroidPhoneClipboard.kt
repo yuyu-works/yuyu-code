@@ -57,19 +57,22 @@ internal class AndroidPhoneClipboard(
         manager.setPrimaryClip(ClipData.newPlainText(null, text))
     }.isSuccess
 
-    override suspend fun writeImage(image: ClipImage, bytes: ByteArray, current: () -> Boolean): Long? {
-        val clipboard = manager ?: return null
-        var written: Long? = null
-        files.write(image, bytes, current) { file ->
+    override suspend fun writeImage(
+        image: ClipImage,
+        bytes: ByteArray,
+        current: () -> Boolean,
+        published: (Long?) -> Unit,
+    ): Boolean {
+        val clipboard = manager ?: return false
+        return files.write(image, bytes, current) { file ->
             val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
             val description = ClipDescription(null, arrayOf(image.mime))
             val clip = ClipData(description, ClipData.Item(uri))
             if (!current()) return@write false
             clipboard.setPrimaryClip(clip)
-            written = stamp
+            published(stamp)
             true
         }
-        return written
     }
 
     private val ClipDescription.sensitive: Boolean

@@ -80,13 +80,19 @@ class RemoteDesktopClipTransferTest {
     private var readable = true
     private var empty = false
     private var cacheFiles: RemoteDesktopImageFiles? = null
+    private var cleanup: CompletableDeferred<Unit>? = null
     private var beforePublish: () -> Unit = {}
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
         override val revision get() = if (readable) RemoteDesktopPhoneClipboard.Revision(stamp.takeUnless { empty }) else null
         override fun read() = RemoteDesktopPhoneClipboard.Held(text, sensitive) { reads++; load() }
         override fun write(text: String) = true
-        override suspend fun writeImage(image: ClipImage, bytes: ByteArray, current: () -> Boolean): Long? {
+        override suspend fun writeImage(
+            image: ClipImage,
+            bytes: ByteArray,
+            current: () -> Boolean,
+            published: (Long?) -> Unit,
+        ): Boolean {
             writes++
             withContext(NonCancellable) { storing?.await() }
             stored = true
@@ -94,13 +100,16 @@ class RemoteDesktopClipTransferTest {
                 received = bytes
                 empty = false
                 stamp++
+                published(stamp)
                 return true
             }
             val ok = cacheFiles?.write(image, bytes, {
                 beforePublish()
                 current()
             }) { publish() } ?: (current() && publish())
-            return stamp.takeIf { ok }
+            cleanup?.await()
+            cleanup = null
+            return ok
         }
     }
 
@@ -311,6 +320,26 @@ class RemoteDesktopClipTransferTest {
         clip.write(ClipFrame(ClipFrame.CONTENT, 31, 0, png).encode())
         while (received == null || previous.exists()) delay(1)
         assertArrayEquals(png, received)
+    }
+
+    @Test
+    fun pasteDuringCleanupDoesNotEchoThePublishedImage() = exercise {
+        val gate = CompletableDeferred<Unit>()
+        cleanup = gate
+        offer(40)
+        clip.write(ClipFrame(ClipFrame.CONTENT, 40, 0, png).encode())
+        while (received == null) delay(1)
+        try {
+            assertFalse(share.paste())
+            assertEquals(0, reads)
+            assertTrue(control.events.tryReceive().isFailure)
+            assertTrue(clip.events.tryReceive().isFailure)
+        } finally {
+            gate.complete(Unit)
+        }
+        while (cleanup != null) delay(1)
+        offer(41)
+        assertEquals(0, reads)
     }
 
     @Test
