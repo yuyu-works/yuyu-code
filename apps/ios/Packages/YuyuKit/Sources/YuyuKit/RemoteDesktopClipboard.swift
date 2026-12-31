@@ -164,6 +164,8 @@ extension RemoteDesktopClipboardShare {
   public var onNotice: ((Notice?) -> Void)?
   public var typeWhileLocked: ((String) -> Void)?
 
+  typealias PrepareImage = @Sendable (Data) async throws -> (RDClipImage, Data)
+  private let prepareImage: PrepareImage
   private let board: any RemoteDesktopPasteboard
   private weak var session: RemoteDesktopBinarySession?
   private var viewer: String?
@@ -177,6 +179,9 @@ extension RemoteDesktopClipboardShare {
   private var stream: MuxStream?
   private var transfer: Transfer?
   private var work: Task<Void, Never>?
+  // Synchronous ImageIO work may outlive cancellation or even the viewer that started it.
+  // Queue before reading the pasteboard so waiters hold only a revision, never a second photo.
+  private static var lastPreparation: Task<Void, Never>?
   private var timer: Task<Void, Never>?
   private var shown: Int?
   // The computer numbers its offers from 1. Cancel frames don't specify a direction.
@@ -204,7 +209,14 @@ extension RemoteDesktopClipboardShare {
     var percent: Int { total == 0 ? 0 : min(99, offset * 100 / total) }
   }
 
-  public init(board: any RemoteDesktopPasteboard) { self.board = board }
+  public convenience init(board: any RemoteDesktopPasteboard) {
+    self.init(board: board) { try await RDClipImage.prepare($0) }
+  }
+
+  init(board: any RemoteDesktopPasteboard, prepareImage: @escaping PrepareImage) {
+    self.board = board
+    self.prepareImage = prepareImage
+  }
 
   isolated deinit { disconnect() }
 
@@ -315,11 +327,18 @@ extension RemoteDesktopClipboardShare {
   /// A paste while the optional stream opens must not paste the computer's old contents.
   private func prepare(_ item: Transfer) {
     guard canTransfer, let session, let change = item.change, board.changeCount == change else { return clear() }
-    work = Task { [weak self, board] in
+    let previous = Self.lastPreparation
+    let preparation = Task { [weak self, board, prepareImage] in
+      await previous?.value
+      guard !Task.isCancelled, self?.transfer === item else { return }
+      guard self?.canTransfer == true, board.changeCount == change else {
+        self?.clear()
+        return
+      }
       do {
         guard let bytes = await board.readImage(change: change), !Task.isCancelled else { throw CancellationError() }
-        let (image, data) = try await RDClipImage.prepare(bytes)
-        guard let self, self.transfer === item else { return }
+        let (image, data) = try await prepareImage(bytes)
+        guard !Task.isCancelled, let self, self.transfer === item else { return }
         guard self.canTransfer, board.changeCount == change, let stream = self.stream else { return self.cancel() }
         item.total = data.count
         item.bytes = data
@@ -339,6 +358,8 @@ extension RemoteDesktopClipboardShare {
         if case RDClipImage.Failure.large = error { self.onNotice?(.large) }
       }
     }
+    Self.lastPreparation = preparation
+    work = preparation
   }
 
   private func connect() {

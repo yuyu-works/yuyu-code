@@ -296,7 +296,36 @@ private let png = Data(
   }
 }
 
-@MainActor @Suite struct RemoteDesktopImageClipboardTests {
+@MainActor private final class StalledCodec {
+  enum Stage: Sendable { case decode, encode }
+  let stage: Stage
+  var active = 0
+  var peak = 0
+  var decoded = 0
+  var encoded = 0
+  var stalled: CheckedContinuation<Void, Never>?
+
+  init(_ stage: Stage) { self.stage = stage }
+
+  func prepare(_ bytes: Data) async throws -> (RDClipImage, Data) {
+    active += 1
+    peak = max(peak, active)
+    defer { active -= 1 }
+    decoded += 1
+    if stage == .decode && decoded == 1 { await withCheckedContinuation { stalled = $0 } }
+    try Task.checkCancellation()
+    encoded += 1
+    if stage == .encode && encoded == 1 { await withCheckedContinuation { stalled = $0 } }
+    return (RDClipImage(kind: "image", mime: "image/png", width: 1, height: 1), bytes)
+  }
+
+  func release() {
+    stalled?.resume()
+    stalled = nil
+  }
+}
+
+@MainActor @Suite(.serialized) struct RemoteDesktopImageClipboardTests {
   @Test func dedicatedClipRequiresItsViewerAndBothDesktopStreams() {
     let scope = RDStreamScope(viewerId: "desk")
     let window = RDStreamScope(viewerId: "desk", purpose: .computerLive)
@@ -517,6 +546,93 @@ private let png = Data(
     try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(id)])
     #expect(!host.phone.paste())
     #expect(host.notices.filter { $0 == .stored }.count == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func retriesWaitForCancelledImageWork(encoding: Bool) async throws {
+    let board = Board()
+    let codec = StalledCodec(encoding ? .encode : .decode)
+    defer { codec.release() }
+    let oldPhone = RemoteDesktopViewerClipboard(board: board) { try await codec.prepare($0) }
+    let old = try ClipDesktop(board: board, using: oldPhone)
+    defer { old.close() }
+    try await old.open()
+    #expect(oldPhone.paste())
+    try await eventually { codec.stalled != nil }
+    oldPhone.cancel()
+    #expect(oldPhone.paste())
+    try await old.flushInput()
+    oldPhone.bind(nil)
+    old.close()
+    let phone = RemoteDesktopViewerClipboard(board: board) { try await codec.prepare($0) }
+    let fresh = try ClipDesktop(board: board, using: phone)
+    defer { fresh.close() }
+    try await fresh.open()
+    #expect(phone.paste())
+    try await fresh.flushInput()
+    phone.cancel()
+    #expect(phone.paste())
+    try await fresh.flushInput()
+    #expect(board.imageReads == 1 && codec.decoded == 1)
+    #expect(old.offers.isEmpty && fresh.offers.isEmpty)
+    codec.release()
+    try await eventually { !fresh.offers.isEmpty && codec.active == 0 }
+    #expect(codec.peak == 1 && codec.decoded == 2 && board.imageReads == 2)
+    #expect(codec.encoded == (encoding ? 2 : 1))
+    #expect(old.offers.isEmpty && fresh.offers.count == 1)
+    try await fresh.send(.init(.want, fresh.offers[0].id))
+    try await eventually { fresh.frames.last?.kind == .content }
+    #expect(fresh.frames.last?.data == png)
+  }
+
+  private func rotatedPhoto(width: Int, height: Int) throws -> Data {
+    try autoreleasepool {
+      let bitmap = try #require(
+        CGContext(
+          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+      let photo = NSMutableData()
+      let writer = try #require(CGImageDestinationCreateWithData(photo, UTType.jpeg.identifier as CFString, 1, nil))
+      let frame = try #require(bitmap.makeImage())
+      CGImageDestinationAddImage(writer, frame, [kCGImagePropertyOrientation: 6] as CFDictionary)
+      try #require(CGImageDestinationFinalize(writer))
+      return photo as Data
+    }
+  }
+
+  @Test func oversizedPhotoTurnsAndShrinksBeforeSending() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.image = try rotatedPhoto(width: 8200, height: 5000)
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let offer = host.offers[0]
+    let image = try JSONDecoder().decode(RDClipImage.self, from: offer.data)
+    #expect(image.mime == "image/jpeg" && image.supported)
+    #expect(image.width < 5000 && image.height > image.width && image.height < 8200)
+    #expect(abs(Double(image.height) / Double(image.width) - 1.64) < 0.01)
+    try await host.send(.init(.want, offer.id))
+    try await eventually { host.frames.last.map { $0.value + $0.data.count == offer.value } == true }
+    let bytes = host.frames.filter { $0.kind == .content }.reduce(Data()) { $0 + $1.data }
+    #expect(await image.matches(bytes))
+  }
+
+  @Test func encoderLimitStopsTheOfferAndAllowsRetry() async throws {
+    let board = Board()
+    board.image = try rotatedPhoto(width: 256, height: 128)
+    let phone = RemoteDesktopViewerClipboard(board: board) { try await RDClipImage.prepare($0, outputLimit: 128) }
+    let host = try ClipDesktop(board: board, using: phone)
+    defer { host.close() }
+    try await host.open()
+    #expect(phone.paste())
+    try await eventually { host.notices.contains(.large) || !host.offers.isEmpty }
+    #expect(host.notices.contains(.large) && host.offers.isEmpty)
+    board.image = png
+    board.changeCount += 1
+    #expect(phone.paste())
+    try await eventually { host.offers.last?.value == png.count }
+    #expect(host.offers.count == 1)
   }
 
   @Test func recognizesImageReceipts() throws {
