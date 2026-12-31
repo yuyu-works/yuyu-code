@@ -11,6 +11,7 @@ import path from 'node:path'
 import type { P2pFailureReason } from '@shared/remote/p2p'
 import type { RdRelayGrant } from '@shared/remote/rd-relay'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
+import { allowsOwnRelay } from '@shared/remote/own-relay'
 import {
   MAX_REGIONS,
   RELAY_PROTOCOL,
@@ -133,6 +134,7 @@ export interface RemoteRegionsOptions {
   keys: Readonly<Record<string, string>>
   /** Whether this process connects to hosts as a device, which times its own leg. */
   device: boolean
+  allowedRelayOrigins?(): readonly string[] | undefined
   /** The account's access token now; null while the relay may not be used at all. */
   login?(): number
   suspended?(): boolean
@@ -334,6 +336,9 @@ export class RemoteRegions {
     })
     this.times = new RegionTimes({
       ping: async (region, url, reachabilityOnly) => {
+        if (region.id === 'own' && !allowsOwnRelay(options.allowedRelayOrigins?.(), url)) {
+          throw new Error('relay_not_allowed')
+        }
         const response = await relayRequest(url, {
           ...(region.pin ? { pin: region.pin } : {}),
           timeoutMs: PING_TIMEOUT_MS,

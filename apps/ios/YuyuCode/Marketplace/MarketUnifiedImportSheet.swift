@@ -78,8 +78,17 @@ struct MarketUnifiedImportSheet: View {
     }
   }
 
+  private var visibleMcpRows: [McpDiscoveryRow] {
+    let pickIds = Set(mcpPicks.map(\.rowId))
+    return library.fresh.filter { pickIds.contains($0.id) }
+  }
+
+  private var activeMcpPicks: [McpImportPick] {
+    McpImportPlan.activePicks(mcpPicks, in: library.fresh)
+  }
+
   @ViewBuilder private var mcpSection: some View {
-    let fresh = library.fresh
+    let fresh = visibleMcpRows
     if !fresh.isEmpty {
       Section {
         ForEach(fresh) { row in
@@ -185,12 +194,12 @@ struct MarketUnifiedImportSheet: View {
   }
 
   private var mcpChoices: [McpImportChoice]? {
-    McpImportPlan.choices(mcpPicks, add: false, keptNames: model.kept?.mcp.map(\.name) ?? [])
+    McpImportPlan.choices(mcpPicks, in: library.fresh, add: false, keptNames: model.kept?.mcp.map(\.name) ?? [])
   }
 
   private var footerBar: some View {
-    let selectedMcp = mcpPicks.filter(\.checked).count
-    let selectedSkills = selectedSkillPaths.count
+    let selectedMcp = activeMcpPicks.filter(\.checked).count
+    let selectedSkills = externalSkills.filter { selectedSkillPaths.contains($0.path) }.count
     let total = selectedMcp + selectedSkills
     return VStack(spacing: 8) {
       if failed {
@@ -234,13 +243,15 @@ struct MarketUnifiedImportSheet: View {
     var importedCount = 0
 
     // 1. Import selected MCP servers via host `market.mcpImport`.
-    if mcpPicks.contains(where: \.checked) {
+    if activeMcpPicks.contains(where: \.checked) {
       if let choices = mcpChoices {
         do {
           _ = try await host.client.importMcp(choices)
           importedCount += choices.count
+          mcpPicks = McpImportPlan.markImported(choices, in: mcpPicks)
           await model.loadKept()
           await library.loadDiscovery()
+          mcpPicks = McpImportPlan.activePicks(mcpPicks, in: library.fresh)
         } catch {
           failed = true
         }

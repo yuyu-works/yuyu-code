@@ -31,6 +31,7 @@ enum HostPage: Hashable {
   /// A harness's page, by its default agent's id.
   case harness(String)
   case agent(String)
+  case atLimit(String)
   case addAgent
   case remote
   case device(String)
@@ -77,6 +78,7 @@ struct HostManagePage: View {
     case .harnesses: HarnessesPage(host: host)
     case .harness(let id): HarnessPage(host: host, harnessId: id)
     case .agent(let id): AgentPage(host: host, agentId: id)
+    case .atLimit(let id): QuotaPolicyPage(host: host, agentId: id)
     case .addAgent: AddAgentPage(host: host)
     case .remote: RemoteControlPage(host: host)
     case .device(let id): DevicePage(host: host, deviceId: id)
@@ -295,5 +297,102 @@ struct PendingPairingBanner: View {
     attributed.inlinePresentationIntent = .stronglyEmphasized
     attributed.append(AttributedString(detail))
     return attributed
+  }
+}
+
+extension HostModel {
+  var supportsQuotaPolicy: Bool {
+    YuyuHostVersion.supportsQuotaPolicy(
+      admin.details?.version ?? info.version, reported: admin.settings?.supportsAtLimit)
+  }
+
+  var supportsAntigravityThreshold: Bool {
+    guard let settings = admin.settings else { return false }
+    return YuyuHostVersion.supportsAntigravityThreshold(
+      admin.details?.version ?? info.version, reported: settings.agents["antigravity"]?.autoCompactThreshold)
+  }
+}
+
+struct QuotaPolicyRow: View {
+  let host: HostModel
+  let agentId: String
+
+  var body: some View {
+    SetPush {
+      QuotaPolicyPage(host: host, agentId: agentId)
+    } label: {
+      SetRow(Text("When it runs out"), lead: .none) {
+        SetValue(text: Self.value(for: host, agentId: agentId))
+      }
+    }
+  }
+
+  static func value(for host: HostModel, agentId: String) -> Text {
+    host.admin.settings?.continuesAfterReset(agentId) == true
+      ? Text("Continue after reset")
+      : Text(LocalizedStringResource("atLimit.mode.stop", defaultValue: "Stop").shown)
+  }
+}
+
+struct AgentQuotaPolicyRow: View {
+  let host: HostModel
+  let agent: AgentStatus
+
+  var body: some View {
+    SetPush {
+      QuotaPolicyPage(host: host, agentId: agent.id)
+    } label: {
+      SetRow(Text(verbatim: agent.name), lead: .agent(agent.id)) {
+        SetValue(text: QuotaPolicyRow.value(for: host, agentId: agent.id))
+      }
+    }
+  }
+}
+
+private struct QuotaPolicyPage: View {
+  let host: HostModel
+  let agentId: String
+  @State private var saving = false
+  @State private var failure: String?
+
+  var body: some View {
+    Form {
+      if let settings = host.admin.settings, settings.supportsAtLimit {
+        let wait = settings.continuesAfterReset(agentId)
+        Section {
+          choice(
+            true, selected: wait, title: Text("Continue after reset"),
+            note: Text("Wait for the quota to reset, then go on."))
+          choice(
+            false, selected: !wait,
+            title: Text(LocalizedStringResource("atLimit.mode.stop", defaultValue: "Stop").shown),
+            note: Text("Stop the session and wait for you."))
+        }
+        .disabled(!host.state.isConnected || saving)
+      }
+    }
+    .formPage(Text("When the quota runs out")) {
+      Text(verbatim: host.agentName(agentId)).lineLimit(1)
+    }
+    .failureAlert($failure)
+  }
+
+  private func choice(_ wait: Bool, selected: Bool, title: Text, note: Text) -> some View {
+    Button {
+      guard !selected, let settings = host.admin.settings, settings.supportsAtLimit else { return }
+      saving = true
+      Task {
+        defer { saving = false }
+        do {
+          try await host.admin.update(settings.quotaPolicyPatch(for: agentId, continueAfterReset: wait))
+        } catch {
+          failure = error.localizedDescription
+        }
+      }
+    } label: {
+      SetRow(title, note: note, lead: .none) { SetRadio(on: selected) }
+    }
+    .sensoryFeedback(.selection, trigger: selected)
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }

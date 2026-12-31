@@ -8,6 +8,7 @@ function setup(options: {
   providers: string[]
   bound: Partial<Record<AgentId, string[]>>
   listComplete?: boolean
+  sessionsIncomplete?: boolean
   updates?: ((moved: ProviderMoved) => Promise<void> | void)[]
 }) {
   const state = {
@@ -27,6 +28,7 @@ function setup(options: {
       state.listComplete = true
     },
     allBound: () => Object.values(state.bound).flatMap((ids) => ids ?? []),
+    sessionRecords: () => (options.sessionsIncomplete ? null : []),
     unbind: async (providerId) => rebind((ids) => ids.filter((id) => id !== providerId)),
     updates: [
       ...(options.updates ?? []),
@@ -89,5 +91,14 @@ describe('ProviderReferences', () => {
     const first = setup({ providers: [], bound: {}, listComplete: false })
     await first.references.start()
     expect(first.state.listComplete).toBe(true)
+
+    const unknown = setup({
+      providers: [],
+      bound: {},
+      listComplete: false,
+      sessionsIncomplete: true,
+    })
+    await unknown.references.start()
+    expect(unknown.state.listComplete).toBe(false)
   })
 })

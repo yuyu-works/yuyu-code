@@ -498,7 +498,8 @@ data class PKCE(
 /** 生成指定随机字节数的无填充 base64url 令牌（用于 state、PKCE verifier 等）。 */
 fun randomToken(bytes: Int): String = Base64Url.encode(CryptoPrimitives.randomBytes(bytes))
 
-/** Short-lived relay-only token (~1h TTL) without account management privileges. */
+/** expiresAt schedules renewal. Only the ordinary relay may use a later explicit deadline. */
+@Serializable
 data class RelayToken(
     val token: String,
     val expiresAtMs: Long,
@@ -506,12 +507,30 @@ data class RelayToken(
     val relayGroups: List<RelayGroup>? = null,
     /** The tokens one listed node alone takes each, by region id; [token] never goes to a node. */
     val nodeTokens: Map<String, NodeToken> = emptyMap(),
+    val validUntilMs: Long? = null,
+    /** Account response time for ordinary extended credentials. Legacy and desktop use wall time. */
+    val serverTimeMs: Long? = null,
+    /** A nonempty reply that failed validation must never recover omitted nodes. */
+    @kotlinx.serialization.Transient internal val emptyNodeTable: Boolean = nodeTokens.isEmpty(),
 ) {
-    data class NodeToken(val token: String, val expiresAtMs: Long)
+    val deadlineMs: Long get() = validUntilMs ?: expiresAtMs
+    override fun toString(): String = "RelayToken(expiresAtMs=$expiresAtMs, nodes=${nodeTokens.size})"
+
+    @Serializable
+    data class NodeToken(val token: String, val expiresAtMs: Long, val validUntilMs: Long? = null) {
+        val deadlineMs: Long get() = validUntilMs ?: expiresAtMs
+        override fun toString(): String = "NodeToken(expiresAtMs=$expiresAtMs)"
+    }
 
     companion object {
+        internal const val MAX_LIFETIME_MS = 24 * 60 * 60_000L
+
+        internal fun validUntil(json: JsonElement, expires: Long, now: Long): Long? =
+            (json as? JsonObject)?.get("validUntil")?.primOrNull()?.takeUnless { it.isString }
+                ?.longOrNull?.takeIf { it >= expires && it <= now + MAX_LIFETIME_MS }
+
         /** The node tokens of an answer; one that is not its node's own is left out. */
-        fun parseNodeTokens(json: JsonElement?): Map<String, NodeToken> {
+        fun parseNodeTokens(json: JsonElement?, now: Long? = System.currentTimeMillis()): Map<String, NodeToken> {
             val entries = json as? JsonObject ?: return emptyMap()
             val kept = LinkedHashMap<String, NodeToken>()
             for ((id, entry) in entries) {
@@ -519,8 +538,11 @@ data class RelayToken(
                 val token = entry.str("token") ?: continue
                 val expiresAt = (entry as? JsonObject)?.get("expiresAt")?.primOrNull()
                     ?.takeIf { !it.isString }?.longOrNull ?: continue
-                if (!RelayRegions.isRegionId(id) || token.length > Relay.MAX_ACCESS_TOKEN || Relay.nodeOfToken(token) != id) continue
-                kept[id] = NodeToken(token = token, expiresAtMs = expiresAt)
+                if (!RelayRegions.isRegionId(id) || token.length > Relay.MAX_ACCESS_TOKEN ||
+                    Relay.nodeOfToken(token, ordinary = now != null) != id
+                ) continue
+                if (id == "main" || expiresAt < 0) continue
+                kept[id] = NodeToken(token, expiresAt, now?.let { validUntil(entry, expiresAt, it) })
             }
             return kept
         }

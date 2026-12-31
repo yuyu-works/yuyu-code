@@ -612,11 +612,16 @@ public struct BotChannelBinding: Codable, Hashable, Sendable {
   public var start: BotChatStart?
   /// 该入口群聊默认改代码的目标项目；为空时在 Bot 自己空间运行。
   public var project: BotChannelProject?
+  /// 按角色放行设置（`ignore` | `ask` | `act`），移动端只读，不随请求发回。
+  public var access: [String: String]?
+  /// 按群再按角色的放行设置（`chatId -> role -> access`），移动端只读，不随请求发回。
+  public var chatAccess: [String: [String: String]]?
 
   public init(
     enabled: Bool = false, replyMode: String? = nil, replyLength: String? = nil,
     scope: [String]? = nil, maxLevel: BotGrantLevel? = nil, start: BotChatStart? = nil,
-    project: BotChannelProject? = nil
+    project: BotChannelProject? = nil, access: [String: String]? = nil,
+    chatAccess: [String: [String: String]]? = nil
   ) {
     self.enabled = enabled
     self.replyMode = replyMode
@@ -625,6 +630,8 @@ public struct BotChannelBinding: Codable, Hashable, Sendable {
     self.maxLevel = maxLevel
     self.start = start
     self.project = project
+    self.access = access
+    self.chatAccess = chatAccess
   }
 
   public init(from decoder: any Decoder) throws {
@@ -636,6 +643,52 @@ public struct BotChannelBinding: Codable, Hashable, Sendable {
     maxLevel = try c.decodeIfPresent(BotGrantLevel.self, forKey: .maxLevel)
     start = try c.decodeIfPresent(BotChatStart.self, forKey: .start)
     project = try c.decodeIfPresent(BotChannelProject.self, forKey: .project)
+    access = Self.decodeRoleMap((try? c.decodeIfPresent(JSONValue.self, forKey: .access)) ?? nil)
+    chatAccess = Self.decodeChatRoleMap((try? c.decodeIfPresent(JSONValue.self, forKey: .chatAccess)) ?? nil)
+  }
+
+  /// Whether this channel binding lets anyone other than the owner trigger the Bot.
+  public func answersOthers(on channel: BotChannelView) -> Bool {
+    if let access {
+      if Self.hasNonOwnerAccess(access) { return true }
+    } else if channel.capabilities.pairing == false {
+      return true
+    }
+    if let chatAccess {
+      for roles in chatAccess.values where Self.hasNonOwnerAccess(roles) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private static func hasNonOwnerAccess(_ roles: [String: String]) -> Bool {
+    roles.contains { role, level in
+      role != "owner" && (level == "ask" || level == "act")
+    }
+  }
+
+  private static func decodeRoleMap(_ raw: JSONValue?) -> [String: String]? {
+    guard case .object(let obj) = raw else { return nil }
+    var out: [String: String] = [:]
+    for (role, value) in obj {
+      if let str = value.stringValue { out[role] = str }
+    }
+    return !obj.isEmpty && out.isEmpty ? nil : out
+  }
+
+  private static func decodeChatRoleMap(_ raw: JSONValue?) -> [String: [String: String]]? {
+    guard case .object(let obj) = raw else { return nil }
+    var out: [String: [String: String]] = [:]
+    for (chatId, groupVal) in obj {
+      guard case .object(let groupObj) = groupVal else { continue }
+      var roles: [String: String] = [:]
+      for (role, value) in groupObj {
+        if let str = value.stringValue { roles[role] = str }
+      }
+      if groupObj.isEmpty || !roles.isEmpty { out[chatId] = roles }
+    }
+    return !obj.isEmpty && out.isEmpty ? nil : out
   }
 }
 
@@ -731,8 +784,15 @@ public struct BotChannelView: Codable, Hashable, Sendable, Identifiable {
   public var connection: BotChannelConnectionSpec?
   /// 一对一连接渠道下各 Bot 的独立连接实时快照。
   public var connections: [BotChannelConnectionView]?
+  /// 插件声明默认是否先审核再发送；`false` 时默认直接回复，其余默认先审核。
+  public var replyReview: Bool?
 
   public var id: String { channelKey }
+
+  /// 未显式设置回复方式时使用的默认回复模式。
+  public var defaultReplyMode: String {
+    replyReview == false ? "auto" : "review_first"
+  }
 
   /// 实际生效的渠道模式（兼容旧主机）。
   public var effectiveMode: BotChannelMode {
@@ -754,7 +814,8 @@ public struct BotChannelView: Codable, Hashable, Sendable, Identifiable {
     missingRequiredSettings: [String] = [], config: BotChannelConfig = .standard,
     state: BotChannelConnectionState = .off, detail: String? = nil, connectedAt: Double? = nil,
     pairingCode: BotPairingCode? = nil, mode: BotChannelMode? = nil,
-    connection: BotChannelConnectionSpec? = nil, connections: [BotChannelConnectionView]? = nil
+    connection: BotChannelConnectionSpec? = nil, connections: [BotChannelConnectionView]? = nil,
+    replyReview: Bool? = nil
   ) {
     self.channelKey = channelKey
     self.pluginId = pluginId
@@ -776,6 +837,7 @@ public struct BotChannelView: Codable, Hashable, Sendable, Identifiable {
     self.mode = mode
     self.connection = connection
     self.connections = connections
+    self.replyReview = replyReview
   }
 
   public init(from decoder: any Decoder) throws {
@@ -800,6 +862,7 @@ public struct BotChannelView: Codable, Hashable, Sendable, Identifiable {
     mode = try c.decodeIfPresent(BotChannelMode.self, forKey: .mode)
     connection = try c.decodeIfPresent(BotChannelConnectionSpec.self, forKey: .connection)
     connections = try c.decodeIfPresent([BotChannelConnectionView].self, forKey: .connections)
+    replyReview = ((try? c.decodeIfPresent(JSONValue.self, forKey: .replyReview)) ?? nil)?.boolValue
   }
 
   /// Localized display title for the channel plugin.
@@ -1438,6 +1501,14 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     channels?[channelKey]
   }
 
+  /// Whether any enabled channel binding on this Bot answers people other than the owner.
+  public func answersOthers(in allChannels: [BotChannelView]) -> Bool {
+    allChannels.contains { channel in
+      guard let binding = binding(for: channel.channelKey), binding.enabled else { return false }
+      return binding.answersOthers(on: channel)
+    }
+  }
+
   /// Whether private mode is enabled.
   public var isPrivate: Bool { collab?.isPrivate == true }
 
@@ -1743,6 +1814,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var roleMarkdown: String?
   public var paused: Bool?
   public var chatLevel: BotGrantLevel?
+  /// When true, explicitly encodes `"chatLevel": null` to follow each agent's default permission mode.
+  public var clearChatLevel: Bool
   public var notify: BotNotify?
   public var collab: BotCollab?
   public var routing: BotRoutingProfile?
@@ -1763,7 +1836,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
     targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, ownerPermissionMode: String? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil,
-    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil,
+    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, clearChatLevel: Bool = false, notify: BotNotify? = nil,
+    collab: BotCollab? = nil,
     routing: BotRoutingProfile? = nil, clearRouting: Bool = false, showWorkInProjects: Bool? = nil
   ) {
     self.name = name
@@ -1787,6 +1861,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.roleMarkdown = roleMarkdown
     self.paused = paused
     self.chatLevel = chatLevel
+    self.clearChatLevel = clearChatLevel
     self.notify = notify
     self.collab = collab
     self.routing = routing
@@ -1817,6 +1892,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     roleMarkdown = try c.decodeIfPresent(String.self, forKey: .roleMarkdown)
     paused = try c.decodeIfPresent(Bool.self, forKey: .paused)
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
+    clearChatLevel = (try? c.decodeNil(forKey: .chatLevel)) == true && chatLevel == nil
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
     routing = try? c.decodeIfPresent(BotRoutingProfile.self, forKey: .routing)
@@ -1852,7 +1928,11 @@ public struct BotChanges: Codable, Hashable, Sendable {
     try c.encodeIfPresent(channels, forKey: .channels)
     try c.encodeIfPresent(roleMarkdown, forKey: .roleMarkdown)
     try c.encodeIfPresent(paused, forKey: .paused)
-    try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
+    if clearChatLevel {
+      try c.encodeNil(forKey: .chatLevel)
+    } else {
+      try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
+    }
     try c.encodeIfPresent(notify, forKey: .notify)
     try c.encodeIfPresent(collab, forKey: .collab)
     if clearRouting {
@@ -2569,18 +2649,39 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     waitingExpiresAt = try c.decodeIfPresent(Double.self, forKey: .waitingExpiresAt)
   }
 
-  /// 按同一任务将多次重试折叠：每个任务主行取最新一次尝试，历史尝试挂在 `earlier[latest.id]` 下。
+  /// Collapses retries of the same task so each row holds the latest attempt and earlier attempts
+  /// are grouped under `earlier[latest.id]`. Follows `supersededBy` chains when present in the
+  /// input set so retries still collapse even if an attempt omitted `taskId`.
   public static func groupedAttempts(_ requests: [BotRequest]) -> (rows: [BotRequest], earlier: [String: [BotRequest]])
   {
-    var byTask: [String: [BotRequest]] = [:]
+    var byId: [String: BotRequest] = [:]
+    byId.reserveCapacity(requests.count)
     for req in requests {
-      byTask[req.groupTaskId, default: []].append(req)
+      byId[req.id] = req
+    }
+    func groupKey(for req: BotRequest) -> String {
+      var current = req
+      var visited: Set<String> = [req.id]
+      while let nextId = current.supersededBy, !nextId.isEmpty,
+        let next = byId[nextId], visited.insert(nextId).inserted
+      {
+        current = next
+      }
+      return current.groupTaskId
+    }
+    var byTask: [String: [BotRequest]] = [:]
+    var keysById: [String: String] = [:]
+    keysById.reserveCapacity(requests.count)
+    for req in requests {
+      let key = groupKey(for: req)
+      keysById[req.id] = key
+      byTask[key, default: []].append(req)
     }
     var rows: [BotRequest] = []
     var earlier: [String: [BotRequest]] = [:]
     for req in requests {
-      guard let group = byTask[req.groupTaskId] else { continue }
-      let latest = group.first { $0.supersededBy == nil } ?? group.last!
+      guard let key = keysById[req.id], let group = byTask[key] else { continue }
+      let latest = group.first { $0.supersededBy?.isEmpty != false } ?? group.last!
       guard latest.id == req.id else { continue }
       rows.append(req)
       let rest = group.filter { $0.id != latest.id }.sorted { ($0.attempt ?? 1) > ($1.attempt ?? 1) }

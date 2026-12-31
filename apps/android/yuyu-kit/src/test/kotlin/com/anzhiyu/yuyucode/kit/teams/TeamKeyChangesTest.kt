@@ -771,6 +771,44 @@ class TeamKeyChangesTest {
     }
 
     @Test
+    fun aManualRotationCooldownDoesNotBlockRevokingAnotherDevice() = runTest {
+        settle()
+        team.admit(Gear(Person("Somebody")))
+        breakKey(records)
+        val path = "/teams/${team.id}/chain"
+        world.instead = { if (it == path) TeamWorld.tooMany(90) else null }
+        assertEquals(TeamTrouble.TOO_OFTEN, phone.app.renewKey(team.id))
+        world.instead = { null }
+        assertEquals(TeamTrouble.TOO_OFTEN, phone.app.renewKey(team.id))
+        assertEquals(1, world.asked.count { it == path })
+        assertNull(revoke(laptop))
+        assertTrue(team.isRevoked(laptop))
+        assertEquals(2, world.asked.count { it == path })
+    }
+
+    @Test
+    fun aProjectRotationLimitLetsOtherProjectsAndPendingTasksProceed() = runTest {
+        settle()
+        val first = project()
+        val other = project("Migration")
+        breakKey(first.records)
+        breakKey(other.records)
+        phone.app.refresh()
+        val path = "/teams/${team.id}/projects/${first.id}/chain"
+        world.instead = { if (it == path) TeamWorld.tooMany(90) else null }
+        assertEquals(TeamTrouble.TOO_OFTEN, phone.app.renewKey(team.id, first.id))
+        world.instead = { null }
+        assertEquals(TeamTrouble.TOO_OFTEN, phone.app.renewKey(team.id, first.id))
+        val epoch = other.records.state.epoch
+        assertNull(phone.app.renewKey(team.id, other.id))
+        assertEquals(epoch + 1, other.records.state.epoch)
+        val task = team.demand("restore", first)
+        assertNull(phone.app.renewKey(team.id, first.id))
+        assertEquals(listOf(task.id), last(first.records).asked)
+        assertEquals(2, world.asked.count { it == path })
+    }
+
+    @Test
     fun `changing a key goes along with what waits, and only so often without that`() = runTest {
         settle()
         team.admit(Gear(Person("Somebody")))

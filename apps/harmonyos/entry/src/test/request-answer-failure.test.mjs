@@ -228,7 +228,8 @@ function createIndexNoticeHarness(item, resolveImpl, lang = 'en') {
   const cls = stripTypeScriptTypes(`class Page {\n${src.slice(start, end)}\n}`);
   const deps = {
     ...kit,
-    ...notifAnswers, notificationPermissionOption,
+    ...notifAnswers, notificationPermissionOption, securityLock: { isLocked: false },
+    NoticeSubjects: { content: notifAnswers.NoticeSubjects.content, digest: async () => 'same' },
     notificationController: { snapshot: () => ({ prefs: { showDetails: true, requireAuthBeforeAllow: false } }) },
     ...requestFeedback,
     systemTabletStrings: () => ({ notifRequestGone: 'gone', notifChoiceChanged: 'changed' }),
@@ -256,9 +257,14 @@ function createIndexNoticeHarness(item, resolveImpl, lang = 'en') {
     tellIfGone: () => {},
     nextRouteId: () => 1,
     pushRoute: () => {},
+    pushShell: route => opened.push([route.kind, route.hostId, route.targetId]),
     openSessionWithExternalPlan: (sid, eid) => { opened.push([sid, eid]); },
     store: {
       globalNeedItems: () => [item],
+      pendingAsksBySession: { [item.sessionId]: { requests: [item.request], loading: false } },
+      readingPendingAsks: () => false,
+      hostConnectionGeneration: () => 1,
+      workflowOwner: () => 'person', hostPairingKey: id => id, overviewResolutionScope: id => id,
       isHostConnected: () => true,
       showToast: (msg) => { toasts.push(msg); },
       clearActionIssue: (sid) => { clearedIssues.push(sid); },
@@ -288,7 +294,7 @@ const makePermissionItem = (id, reqId, sessionId = 'h1/s1') => ({
     entry: {
       permission: {
         requestId: reqId,
-        title: 'npm test',
+        title: 'npm test', risk: 'safe', actionKind: 'execute', command: 'npm test',
         toolKind: 'execute',
         rawInput: 'npm test',
         options: [
@@ -454,6 +460,28 @@ test('#375 RequestDock stops on refusal/timeout across permission, plan feedback
   }
 });
 
+test('terminal revocation reports a missing terminal, an old host and a disconnected host', async () => {
+  const Store = loadAppStoreClass();
+  const store = new Store();
+  const calls = [];
+  let code = 'not_found';
+  const client = new HostSessions('h1', 'Studio', async (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    calls.push([method, params]);
+    client.receive(code ? { type: 'error', id, error: { code, message: code } } : { type: 'response', id });
+  }, () => {});
+  store.clients.set('h1', client);
+  const revoke = () => store.revokeTerminalAccess('h1/s1', 't1');
+  await assert.rejects(revoke, { code: 'not_found' });
+  code = 'unknown_method';
+  await assert.rejects(revoke, { code: 'unknown_method' });
+  code = '';
+  await revoke();
+  store.clients.delete('h1');
+  await assert.rejects(revoke, /offline/i);
+  assert.deepEqual(calls, Array(3).fill(['terminals.revokeAccess', { sessionId: 's1', terminalId: 't1' }]));
+});
+
 test('#375 AppStore dock answer methods return AnswerOutcome on refusal, timeout, offline, and gone', async () => {
   const Store = loadAppStoreClass();
   const store = new Store();
@@ -517,26 +545,26 @@ test('#375 AppStore dock answer methods return AnswerOutcome on refusal, timeout
   }
 });
 
-test('#375 Index notification Allow/Deny opens session and explains failure on refusal and timeout', async () => {
+test('#375 Index notification Allow/Deny opens Inbox and explains failure on refusal and timeout', async () => {
   const item = makePermissionItem('r1', 'req-1');
-  const press = { action: 'allow', sessionId: 'h1/s1', requestId: 'req-1', entryId: 'e-r1', replyText: '' };
+  const press = { action: 'allow', digest: 'same', sessionId: 'h1/s1', requestId: 'req-1', entryId: 'e-r1', replyText: '' };
 
   for (const lang of ['en', 'zh-CN']) {
     // Refusal
     {
       const h = createIndexNoticeHarness(item, async () => ({ failure: 'Policy blocked', failureCode: 'forbidden' }), lang);
       await h.page.handleNoticePress(press);
-      assert.deepEqual(h.opened, [['h1/s1', 'e-r1']]);
+      assert.deepEqual(h.opened, [['need', 'h1', 'req-1']]);
       assert.equal(h.toasts.length, 1);
       assert.match(h.toasts[0], /Policy blocked/);
       assert.deepEqual(h.clearedIssues, ['h1/s1']);
     }
 
-    // Timeout — does not claim nothing was sent, opens session
+    // Timeout — does not claim nothing was sent, opens Inbox
     {
       const h = createIndexNoticeHarness(item, async () => ({ failure: 'Host response timed out', failureCode: 'timeout' }), lang);
       await h.page.handleNoticePress(press);
-      assert.deepEqual(h.opened, [['h1/s1', 'e-r1']]);
+      assert.deepEqual(h.opened, [['need', 'h1', 'req-1']]);
       assert.equal(h.toasts.length, 1);
       if (lang === 'en') {
         assert.ok(!/was not sent/i.test(h.toasts[0]));
@@ -547,7 +575,7 @@ test('#375 Index notification Allow/Deny opens session and explains failure on r
       }
     }
 
-    // Gone — does not open session or duplicate toast
+    // Gone — does not open Inbox or duplicate toast
     {
       const h = createIndexNoticeHarness(item, async () => ({ gone: true }), lang);
       await h.page.handleNoticePress(press);
@@ -555,7 +583,7 @@ test('#375 Index notification Allow/Deny opens session and explains failure on r
       assert.deepEqual(h.toasts, []);
     }
 
-    // Deny action also opens session and explains failure on refusal and timeout
+    // Deny action also opens Inbox and explains failure on refusal and timeout
     const denyPress = { ...press, action: 'deny' };
     for (const outcome of [
       { failure: 'Policy blocked', failureCode: 'forbidden' },
@@ -563,7 +591,7 @@ test('#375 Index notification Allow/Deny opens session and explains failure on r
     ]) {
       const h = createIndexNoticeHarness(item, async () => outcome, lang);
       await h.page.handleNoticePress(denyPress);
-      assert.deepEqual(h.opened, [['h1/s1', 'e-r1']]);
+      assert.deepEqual(h.opened, [['need', 'h1', 'req-1']]);
       assert.equal(h.toasts.length, 1);
       if (outcome.failureCode === 'timeout') {
         assert.ok(lang === 'en' ? !/was not sent/i.test(h.toasts[0]) : !h.toasts[0].includes('未能发送'));

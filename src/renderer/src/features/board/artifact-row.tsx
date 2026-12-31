@@ -6,10 +6,11 @@ import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
-import { useEntry } from '@renderer/features/session/use-thread'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifactTab } from '@renderer/stores/view'
+import { artifactDetails } from './board-model'
 import { Ago } from './row-parts'
 
 /** An artifact the session wrote. A click shows it beside the thread, as its card there does. */
@@ -29,7 +30,7 @@ export const ArtifactRow = memo(function ArtifactRow({
   })
   // Hint the session's remote host only when the artifact has no known owner yet.
   hintArtifactHost(artifactId, sessionHost(sessionId) ?? sessionSummaryHost)
-  const entry = useEntry(sessionId, entryId, 'artifact')
+  const entry = useThreadsStore((s) => artifactDetails(s.replicas[sessionId], entryId))
   const summary = useArtifactsStore((s) => s.list?.find((a) => a.id === artifactId) ?? null)
   const kind = summary ? artifactKind(summary) : null
   const modifiedAt = summary ? artifactModifiedAt(summary) : null

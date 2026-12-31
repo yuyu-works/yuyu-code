@@ -10,7 +10,9 @@ import com.anzhiyu.yuyucode.android.ui.newsession.sessionStartAgent
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
@@ -24,6 +26,7 @@ import com.anzhiyu.yuyucode.android.ui.newsession.resolveCrossComputerSwitch
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.AgentAccount
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
@@ -58,6 +61,7 @@ class HostModelDefaultAgentSettingsTest {
         var afterList: () -> Unit = {}
         var readError: String? = null
         var pending: CompletableDeferred<Unit>? = null
+        var pendingWrite: CompletableDeferred<Unit>? = null
         var pendingAgents: CompletableDeferred<Unit>? = null
 
         suspend fun emitAgentStatus(status: AgentStatus) {
@@ -77,6 +81,7 @@ class HostModelDefaultAgentSettingsTest {
             "settings.update", "settings.removeAgent" -> {
                 writes += method to params
                 onWrite()
+                pendingWrite?.await()
                 if (method == "settings.removeAgent") JsonNull else YuyuJson.parseToJsonElement(settingsJson)
             }
             "sessions.prepare", "sessions.create" -> {
@@ -292,7 +297,7 @@ class HostModelDefaultAgentSettingsTest {
     fun accountChangeReachesPrepareAndCreate() = runBlocking {
         val a = readyAgent("codex", "Work").copy(account = AgentAccount("account", "Work", id = "first"))
         val b = readyAgent("codex~b", "Work", false)
-        val c = readyAgent("codex~c", "Work", false)
+        val c = readyAgent("codex~c", "Work", false).copy(account = AgentAccount("account", "Work", id = "third"))
         val channel = SettingsHostChannel(
             """{"general":{"defaultAgent":"codex"},"disabledAgents":["other"],"agentOrder":["codex","codex~b"]}""",
             listOf(a, b, c),
@@ -323,7 +328,10 @@ class HostModelDefaultAgentSettingsTest {
                 channel.agents = listOf(b, a, c.copy(disabled = true))
             }
             host.changeAccount(AccountAction.Disable, c) { true }
-            assertEquals("""{"patch":{"disabledAgents":["other","codex~c"]}}""", channel.writes.last().second.toString())
+            assertEquals(
+                YuyuJson.parseToJsonElement("""{"patch":{"disabledAgents":["other","codex~c"]},"disabledAgentIds":["codex~c"]}"""),
+                channel.writes.last().second,
+            )
             channel.onWrite = {
                 channel.settingsJson = channel.settingsJson.replace("""["other","codex~c"]""", """["other"]""")
                 channel.agents = listOf(b, a, c)
@@ -333,8 +341,67 @@ class HostModelDefaultAgentSettingsTest {
             channel.onWrite = { channel.agents = listOf(b, a) }
             host.changeAccount(AccountAction.Remove, c) { true }
             assertEquals("settings.removeAgent", channel.writes.last().first)
-            assertEquals("""{"agentId":"codex~c","trash":false}""", channel.writes.last().second.toString())
+            assertEquals(
+                YuyuJson.parseToJsonElement("""{"agentId":"codex~c","trash":false,"expectedLoginId":"third"}"""),
+                channel.writes.last().second,
+            )
             assertEquals(b.id, sessionStartAgent(host.state.value, null))
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun staleAccountWritesRefreshOnceWithoutRetrying() = runBlocking {
+        val target = readyAgent("codex~work", "Work", false).copy(account = AgentAccount("account", "Work", id = "old"))
+        for ((action, method) in listOf(AccountAction.Disable to "settings.update", AccountAction.Remove to "settings.removeAgent")) {
+            val channel = SettingsHostChannel("""{"general":{"defaultAgent":null},"disabledAgents":[]}""", listOf(target))
+            val host = HostModel(knownHost = testKnownHost("Test", 0x24), channel = channel, deviceCache = null,
+                dispatcher = Dispatchers.Unconfined)
+            try {
+                var refreshes = 0
+                channel.onWrite = {
+                    channel.agents = listOf(target.copy(account = target.account?.copy(id = "new")))
+                    channel.afterList = { refreshes++ }
+                    throw HostRpcException("stale", "Confirm again")
+                }
+                val result = runCatching { host.changeAccount(action, target) { true } }
+                assertTrue(result.exceptionOrNull() is AccountConfirmationChanged, method)
+                withTimeout(5_000) { host.state.first { it.agents.singleOrNull()?.account?.id == "new" } }
+                assertEquals(listOf(method), channel.writes.map { it.first })
+                assertEquals(1, refreshes, method)
+                assertFalse(host.state.value.changingAccount)
+            } finally {
+                host.stop()
+            }
+        }
+    }
+
+    @Test
+    fun legacyHostAppliesAccountWritesIgnoringNewFields() = runBlocking {
+        val target = readyAgent("codex~work", "Work", false).copy(account = AgentAccount("account", "Work", id = "login"))
+        val initial = """{"general":{"defaultAgent":null},"disabledAgents":["other"]}"""
+        val channel = SettingsHostChannel(initial, listOf(target))
+        val host = HostModel(knownHost = testKnownHost("Test", 0x25), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        try {
+            channel.onWrite = {
+                val patch = channel.writes.last().second.getValue("patch") as JsonObject
+                val disabled = patch.getValue("disabledAgents")
+                channel.settingsJson = """{"general":{"defaultAgent":null},"disabledAgents":$disabled}"""
+                channel.agents = listOf(target.copy(disabled = true))
+            }
+            host.changeAccount(AccountAction.Disable, target) { true }
+            assertEquals(setOf("other", target.id), host.state.value.disabledAgentIds)
+            channel.onWrite = {
+                val id = channel.writes.last().second.getValue("agentId").jsonPrimitive.content
+                channel.agents = channel.agents.filterNot { it.id == id }
+                channel.settingsJson = initial
+            }
+            host.changeAccount(AccountAction.Remove, target.copy(disabled = true)) { true }
+            assertEquals(listOf("settings.update", "settings.removeAgent"), channel.writes.map { it.first })
+            assertEquals(setOf("other"), host.state.value.disabledAgentIds)
+            assertTrue(channel.agents.isEmpty())
         } finally {
             host.stop()
         }
@@ -369,6 +436,29 @@ class HostModelDefaultAgentSettingsTest {
             assertEquals("settings.removeAgent", channel.writes.single().first)
         } finally {
             release.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun savingCompactThresholdKeepsNewerAccountSettings() = runBlocking {
+        val channel = SettingsHostChannel("""{"general":{"defaultAgent":"antigravity"}}""")
+        val host = HostModel(
+            knownHost = testKnownHost("Studio", 0x11), channel = channel,
+            deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        val gate = CompletableDeferred<Unit>()
+        try {
+            channel.pendingWrite = gate
+            val saving = async(Dispatchers.Unconfined) { host.saveAntigravityThreshold(null) }
+            assertEquals("settings.update", channel.writes.single().first)
+            channel.emitSettingsChanged("""{"general":{"defaultAgent":"codex"},"disabledAgents":["antigravity"]}""")
+            gate.complete(Unit)
+            saving.await()
+            assertEquals("codex", host.state.value.defaultAgentId)
+            assertEquals(setOf("antigravity"), host.state.value.disabledAgentIds)
+        } finally {
+            gate.complete(Unit)
             host.stop()
         }
     }
@@ -436,7 +526,10 @@ class HostModelDefaultAgentSettingsTest {
                 channel.agents = listOf(target.copy(disabled = true))
             }
             host.changeAccount(AccountAction.Disable, target) { true }
-            assertEquals("""{"patch":{"disabledAgents":["other","codex"]}}""", channel.writes.single().second.toString())
+            assertEquals(
+                YuyuJson.parseToJsonElement("""{"patch":{"disabledAgents":["other","codex"]},"disabledAgentIds":["codex"]}"""),
+                channel.writes.single().second,
+            )
         } finally {
             host.stop()
         }

@@ -1,4 +1,12 @@
-import type { ContentRef, Patch, SessionStatus, UserContent } from '@shared/thread'
+import {
+  isOptimisticSendingId,
+  type ContentRef,
+  type Patch,
+  type SessionStatus,
+  type ThreadEntry,
+  type ThreadState,
+  type UserContent,
+} from '@shared/thread'
 
 const textOf = (content: readonly UserContent[]) =>
   content.map((part) => (part.type === 'text' ? part.text : '')).join('')
@@ -61,6 +69,53 @@ export function sameContent(a: readonly UserContent[], b: readonly UserContent[]
   const refsB = refsOf(b)
   if (refsA.length !== refsB.length) return false
   return refsA.every((ref, i) => sameRef(ref, refsB[i]!))
+}
+
+// Echoes only replace rows on screen. Only a reply or receipt can confirm delivery.
+export interface SendPoint {
+  /** Entries already present at dispatch or used by another send while this one waited. */
+  seen: Set<string>
+  /** A page above this entry predates the send. */
+  after: string | undefined
+  /** Local windows send unmarked entries. Remote clients may not know their own id yet. */
+  deviceId: string | null | undefined
+}
+
+export function matchesSend(
+  point: SendPoint,
+  content: readonly UserContent[],
+  entry: Extract<ThreadEntry, { kind: 'user' }>,
+): boolean {
+  if (entry.from || entry.approval || entry.kettu || point.seen.has(entry.id)) return false
+  if (point.deviceId === null ? entry.device : !entry.device) return false
+  if (point.deviceId && entry.device?.id !== point.deviceId) return false
+  return sameContent(content, entry.content)
+}
+
+export function echoOf(
+  state: ThreadState,
+  point: SendPoint,
+  content: readonly UserContent[],
+  taken: ReadonlySet<string>,
+  added?: ReadonlyMap<string, Extract<ThreadEntry, { kind: 'user' }>>,
+): string | null {
+  // A plugin can rewrite or truncate the entry in the very frame that adds it. Match its
+  // original content once and leave the host's final version (or removal) on screen.
+  if (added) {
+    for (const [id, entry] of added) {
+      if (!id || isOptimisticSendingId(id) || taken.has(id)) continue
+      if (matchesSend(point, content, entry)) return id
+    }
+  }
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const id = state.order[i]!
+    if (id === point.after) break
+    if (taken.has(id) || added?.has(id)) continue
+    const entry = state.byId[id]
+    if (entry?.kind !== 'user' || isOptimisticSendingId(id)) continue
+    if (matchesSend(point, content, entry)) return id
+  }
+  return null
 }
 
 export function isIdleStatus(status: SessionStatus): boolean {

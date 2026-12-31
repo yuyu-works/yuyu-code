@@ -188,6 +188,9 @@ jobs:
       # The phone apps word what a host sends by key from the desktop's own text.
       - name: Check the phones' host messages
         run: node tools/yuyu/host-messages.mjs --check
+      # Android and HarmonyOS What's new pages are generated from one source file.
+      - name: Check the phones' release notes
+        run: node tools/yuyu/phone-release-notes.mjs --check
       # Check startup size here even when the change does not need GUI smoke.
       - name: Build the app
         if: needs.quick.outputs.build == 'true' || needs.quick.outputs.startup == 'true'
@@ -233,16 +236,16 @@ jobs:
         run: pnpm format:check --cache --cache-strategy content
 
   test:
-    name: Test (${{ matrix.shard }}/2)
+    name: Test (${{ matrix.shard }}/3)
     needs: quick
     if: ${{ !cancelled() && needs.quick.outputs.test == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
-      # Each half reports its own failures, and a rerun of the failed jobs repeats only that half.
+      # Each shard reports its own failures, so rerunning failed jobs repeats only those shards.
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -263,7 +266,7 @@ jobs:
           path: out/market
           persist-credentials: false
       - name: Test
-        run: pnpm test --shard=${{ matrix.shard }}/2
+        run: pnpm test --shard=${{ matrix.shard }}/3
         env:
           YUYU_MARKET_DIR: ${{ github.workspace }}/out/market
 

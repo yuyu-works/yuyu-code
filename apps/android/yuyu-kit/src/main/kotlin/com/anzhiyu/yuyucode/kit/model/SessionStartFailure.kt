@@ -1,0 +1,50 @@
+package com.anzhiyu.yuyucode.kit.model
+
+/**
+ * Trailing status notice for a regular session that failed to start or requires sign-in,
+ * plus which recovery buttons should be offered.
+ */
+sealed interface SessionStartFailure {
+    data object None : SessionStartFailure
+
+    data object SignedOut : SessionStartFailure
+
+    data class Failed(
+        val message: String?,
+        val detail: String?,
+        val showRetry: Boolean,
+        val showStartOver: Boolean,
+    ) : SessionStartFailure {
+        val usesFallbackMessage: Boolean get() = message == null
+    }
+}
+
+fun resolveSessionStartFailure(
+    status: SessionStatus?,
+    origin: SessionOrigin?,
+    isBotWork: Boolean,
+    error: SessionError?,
+    isOnline: Boolean,
+    isArchived: Boolean,
+    worktreeUnreadable: Boolean,
+    agentRemoved: Boolean,
+): SessionStartFailure {
+    if (origin == SessionOrigin.SUBAGENT || origin == SessionOrigin.BOT_WORK || isBotWork) {
+        return SessionStartFailure.None
+    }
+    return when (status) {
+        SessionStatus.AUTH_REQUIRED -> SessionStartFailure.SignedOut
+        SessionStatus.FAILED -> {
+            val message = error?.message?.trim()?.takeIf { it.isNotEmpty() }
+            val detail = error?.detail?.trim()?.takeIf { it.isNotEmpty() }
+            val canAct = isOnline && !isArchived && !worktreeUnreadable && !agentRemoved
+            SessionStartFailure.Failed(
+                message = message,
+                detail = detail,
+                showRetry = canAct,
+                showStartOver = canAct && error?.canStartOver == true,
+            )
+        }
+        else -> SessionStartFailure.None
+    }
+}

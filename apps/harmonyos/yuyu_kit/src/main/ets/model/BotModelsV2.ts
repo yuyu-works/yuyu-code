@@ -9,8 +9,10 @@ import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
 import { approvalToolTitle, displayYuyuMcpToolName, displayYuyuServerName } from '../yuyu/YuyuBrand';
 import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
+import { isBooleanOption } from './ConfigOptions';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
+import { isHostVersionKnownOlderThan } from '../yuyu/StableVersion';
 import type { BotLimits } from './BotLimits';
 import type { BotDeliverable, BotReassignRef } from './PersonalAgentModels';
 import type {
@@ -432,6 +434,7 @@ export interface BotChat {
   id: string;
   kind: BotChatKind;
   sessionId?: string;
+  titleManuallySet?: boolean;
   title: string;
   archived: boolean;
   createdAt: number;
@@ -460,6 +463,48 @@ export interface BotNewChatResult {
   bot: BotView;
 }
 
+const EXACT_FULL_ACCESS_MODES: Set<string> = new Set([
+  'bypassPermissions',
+  'fullAccess',
+  'agent-full-access',
+  'danger-full-access',
+  'dangerously-skip-permissions',
+  'yolo',
+  'full-access',
+  'bypass_permissions',
+]);
+
+const UNRANKED_FULL_ACCESS_ALIASES: Set<string> = new Set([
+  'bypasspermissions',
+  'fullaccess',
+  'agent-full-access',
+  'danger-full-access',
+  'dangerously-skip-permissions',
+  'yolo',
+  'full-access',
+  'bypass_permissions',
+  'full_access',
+  'full access',
+  'always-approve',
+  'always_approve',
+  'bypass',
+]);
+
+const SAFE_UNRANKED_MODES: Set<string> = new Set([
+  'default',
+  'ask',
+  'read-only',
+  'read_only',
+  'readonly',
+  'plan',
+]);
+
+const BOT_GATED_HARNESSES: Set<string> = new Set([
+  'claude-code',
+  'codex',
+  'pi',
+]);
+
 function rankedPermissionModeLevel(harnessId: string, mode: string): number | undefined {
   switch (harnessId) {
     case 'claude-code':
@@ -484,6 +529,7 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         case 'workspace-write':
           return 2;
         case 'agent':
+        case 'danger-full-access-ask':
           return 3;
         case 'agent-full-access':
           return 4;
@@ -502,7 +548,64 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         default:
           return undefined;
       }
+    case 'qoder':
+    case 'qoder-cn':
+      switch (mode) {
+        case 'default':
+        case 'dontAsk':
+          return 1;
+        case 'acceptEdits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'yolo':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'codebuddy':
+      switch (mode) {
+        case 'plan':
+        case 'default':
+        case 'dontAsk':
+          return 1;
+        case 'acceptEdits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'bypassPermissions':
+        case 'fullAccess':
+          return 4;
+        default:
+          return undefined;
+      }
     case 'antigravity':
+      switch (mode) {
+        case 'default':
+        case 'plan':
+          return 1;
+        case 'accept-edits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'dangerously-skip-permissions':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'grok':
+      switch (mode) {
+        case 'plan':
+        case 'default':
+          return 1;
+        case 'auto':
+          return 3;
+        case 'bypassPermissions':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'pi':
       switch (mode) {
         case 'default':
         case 'plan':
@@ -516,14 +619,166 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         default:
           return undefined;
       }
+    case 'omp':
+      switch (mode) {
+        case 'default':
+        case 'plan':
+          return 1;
+        case 'auto':
+          return 3;
+        case 'full-access':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'droid':
+      switch (mode) {
+        case 'spec':
+        case 'normal':
+          return 1;
+        case 'auto-low':
+        case 'auto-medium':
+          return 2;
+        case 'auto-high':
+          return 3;
+        default:
+          return undefined;
+      }
     default:
       return undefined;
   }
 }
 
-function hasRankedPermissionHarness(harnessId: string): boolean {
-  return harnessId === 'claude-code' || harnessId === 'codex' ||
-    harnessId === 'deepseek' || harnessId === 'antigravity';
+function rankedModesOfHarness(harnessId: string): string[] | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+      return ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
+    case 'codex':
+      return ['read-only', 'workspace-write', 'agent', 'agent-full-access'];
+    case 'deepseek':
+      return ['plan', 'read-only', 'workspace-write', 'danger-full-access'];
+    case 'qoder':
+    case 'qoder-cn':
+      return ['default', 'acceptEdits', 'auto', 'yolo'];
+    case 'codebuddy':
+      return ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
+    case 'antigravity':
+      return ['default', 'accept-edits', 'auto', 'plan', 'dangerously-skip-permissions'];
+    case 'grok':
+      return ['default', 'auto', 'plan', 'bypassPermissions'];
+    case 'pi':
+      return ['default', 'accept-edits', 'auto', 'plan', 'full-access'];
+    case 'omp':
+      return ['default', 'auto', 'plan', 'full-access'];
+    case 'droid':
+      return ['normal', 'auto-low', 'auto-medium', 'spec', 'auto-high'];
+    default:
+      return undefined;
+  }
+}
+
+function fullAccessIdForRankedHarness(harnessId: string): string | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+    case 'codebuddy':
+    case 'grok':
+      return 'bypassPermissions';
+    case 'codex':
+      return 'agent-full-access';
+    case 'deepseek':
+      return 'danger-full-access';
+    case 'qoder':
+    case 'qoder-cn':
+      return 'yolo';
+    case 'antigravity':
+      return 'dangerously-skip-permissions';
+    case 'pi':
+    case 'omp':
+      return 'full-access';
+    default:
+      return undefined;
+  }
+}
+
+function modeTierAliasRank(lower: string): number | undefined {
+  switch (lower) {
+    case 'ask':
+    case 'default':
+    case 'read-only':
+    case 'read_only':
+    case 'readonly':
+      return 1;
+    case 'accept-edits':
+    case 'accept_edits':
+    case 'accept edits':
+    case 'acceptedits':
+    case 'workspace-write':
+    case 'workspace_write':
+      return 2;
+    case 'auto':
+    case 'agent':
+      return 3;
+    case 'full-access':
+    case 'full_access':
+    case 'full access':
+    case 'fullaccess':
+    case 'bypasspermissions':
+    case 'bypass-permissions':
+    case 'bypass_permissions':
+    case 'always-approve':
+    case 'always_approve':
+    case 'agent-full-access':
+    case 'danger-full-access':
+      return 4;
+    default:
+      return undefined;
+  }
+}
+
+function askingModeForScope(harnessId: string, scopeLevel: 'read' | 'edit' | 'commands'): string | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+    case 'qoder':
+    case 'qoder-cn':
+    case 'codebuddy':
+    case 'antigravity':
+    case 'grok':
+    case 'pi':
+      return 'default';
+    case 'codex':
+    case 'deepseek':
+      return scopeLevel === 'read' ? 'read-only' : 'workspace-write';
+    case 'omp':
+    case 'trae':
+    case 'doubao':
+      return scopeLevel === 'read' ? 'plan' : 'default';
+    case 'opencode':
+    case 'gitlab-duo':
+      return scopeLevel === 'read' ? 'plan' : 'build';
+    case 'zcode':
+      return scopeLevel === 'read' ? 'plan' : (scopeLevel === 'edit' ? 'edit' : 'build');
+    case 'cline':
+      return scopeLevel === 'read' ? 'plan' : undefined;
+    case 'fake-agent':
+      return 'ask';
+    default:
+      return undefined;
+  }
+}
+
+function harnessModeRulesSince(harnessId: string): string | undefined {
+  if (harnessId === 'droid' || harnessId === 'doubao') return '0.2.19';
+  return undefined;
+}
+
+function usesHarnessModeRules(harnessId: string, hostVersion?: string): boolean {
+  const floor = harnessModeRulesSince(harnessId);
+  if (floor === undefined) return true;
+  return !isHostVersionKnownOlderThan(hostVersion, floor);
+}
+
+export function hasRankedPermissionHarness(harnessId: string, hostVersion?: string): boolean {
+  return usesHarnessModeRules(harnessId, hostVersion) && rankedModesOfHarness(harnessId) !== undefined;
 }
 
 export function botPermissionHarness(agentId: string): string {
@@ -549,6 +804,56 @@ export function isBotFullAccessMode(mode: string, agentId: string = '', name: st
   );
 }
 
+/** Exact host full-access check matching `src/shared/agents.ts:isFullAccessMode` (no substring guesses). */
+export function isExactBotFullAccessMode(mode: string, agentId: string = ''): boolean {
+  if (mode === 'auto' && botPermissionHarness(agentId) === 'kimi') return true;
+  return EXACT_FULL_ACCESS_MODES.has(mode);
+}
+
+function isUnrestrictedSandboxMode(mode: string): boolean {
+  return mode === 'danger-full-access-ask';
+}
+
+function isUnrankedFullAccessMode(mode: string, agentId: string): boolean {
+  const lower = mode.trim().toLowerCase();
+  return isExactBotFullAccessMode(lower, agentId) || UNRANKED_FULL_ACCESS_ALIASES.has(lower);
+}
+
+function isSafeUnrankedMode(mode: string): boolean {
+  return SAFE_UNRANKED_MODES.has(mode.trim().toLowerCase());
+}
+
+export function widestAllowedRankedPermissionMode(
+  harnessId: string,
+  ceiling: number,
+  allowFullAccess: boolean,
+  choiceSet?: Set<string>,
+): string | undefined {
+  const ordered = rankedModesOfHarness(harnessId);
+  if (ordered === undefined) return undefined;
+  let best: string | undefined = undefined;
+  for (let i = 0; i < ordered.length; i++) {
+    const mode = ordered[i];
+    if (mode === 'plan' || (harnessId === 'droid' && mode === 'spec')) continue;
+    const rank = rankedPermissionModeLevel(harnessId, mode);
+    if (rank === undefined || rank > ceiling) continue;
+    if (!allowFullAccess && rank === 4) continue;
+    if (choiceSet !== undefined && !choiceSet.has(mode)) continue;
+    best = mode;
+  }
+  return best;
+}
+
+export function normalizeBotPermissionModeAlias(harnessId: string, value: string): string {
+  const trimmed = value.trim();
+  if (!hasRankedPermissionHarness(harnessId)) return trimmed;
+  if (rankedPermissionModeLevel(harnessId, trimmed) !== undefined) return trimmed;
+  const tier = modeTierAliasRank(trimmed.toLowerCase());
+  if (tier === undefined) return trimmed;
+  if (tier === 4) return fullAccessIdForRankedHarness(harnessId) ?? trimmed;
+  return widestAllowedRankedPermissionMode(harnessId, tier, false) ?? trimmed;
+}
+
 /** Only an explicit change to a Full access mode needs the mode picker check. */
 export function picksFullAccess(option: SessionConfig | undefined, value: string | boolean,
   current: string | boolean | undefined = option?.value, agentId: string = ''): boolean {
@@ -561,36 +866,148 @@ export function isBotPermissionModeAllowed(
   agentId: string,
   mode: string,
   ceiling: BotGrantLevel,
+  hostVersion?: string,
 ): boolean {
   if (ceiling === 'full') return true;
-  if (isBotFullAccessMode(mode, agentId)) return false;
   const harnessId = botPermissionHarness(agentId);
-  if (hasRankedPermissionHarness(harnessId)) {
+  if (harnessId === 'kimi') {
+    if (isUnrankedFullAccessMode(mode, agentId)) return false;
+    return isSafeUnrankedMode(mode);
+  }
+  if (isExactBotFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false;
+  const unrankedAllowed = ceiling !== 'read' ||
+    mode === 'plan' || mode === 'read-only' || mode === 'ask' || mode === 'default';
+  if (rankedModesOfHarness(harnessId) !== undefined && usesHarnessModeRules(harnessId, hostVersion)) {
     const maxRank = ceiling === 'read' ? 1 : (ceiling === 'write' ? 2 : 3);
     const rank = rankedPermissionModeLevel(harnessId, mode);
-    if (rank !== undefined) return rank <= maxRank;
-    return ceiling !== 'read';
+    return rank !== undefined ? rank <= maxRank : ceiling !== 'read';
   }
-  if (ceiling === 'read') {
-    const lower = mode.toLowerCase();
-    return lower === 'plan' || lower === 'read' || lower === 'read-only' ||
-      lower === 'ask' || lower === 'default';
+  return unrankedAllowed;
+}
+
+export function isPermissionModeNotBroader(
+  agentId: string,
+  picked: string,
+  given: string | undefined,
+  hostVersion?: string,
+): boolean {
+  if (given !== undefined && picked === given) return true;
+  const harnessId = botPermissionHarness(agentId);
+  const ranked = usesHarnessModeRules(harnessId, hostVersion) && rankedModesOfHarness(harnessId) !== undefined;
+  const rank = (mode: string): number | undefined => {
+    if (ranked) {
+      const level = rankedPermissionModeLevel(harnessId, mode);
+      if (level !== undefined) return level;
+      return isExactBotFullAccessMode(mode, agentId) ? 4 : undefined;
+    }
+    if (isUnrankedFullAccessMode(mode, agentId)) return 4;
+    if (isSafeUnrankedMode(mode)) return 1;
+    return undefined;
+  };
+  const pickedRank = rank(picked);
+  const givenRank = given !== undefined ? rank(given) : undefined;
+  if (pickedRank === 4 && givenRank !== 4) return false;
+  if (pickedRank === undefined || givenRank === undefined) return true;
+  return pickedRank <= givenRank;
+}
+
+export function workflowStartOptions(
+  options: Record<string, string | boolean>,
+  picked: Map<string, string | boolean>,
+  givenConfig: SessionConfig[],
+  agentId: string,
+  hostVersion?: string,
+  usedConfig: SessionConfig[] = givenConfig,
+): Record<string, string | boolean> {
+  const modeIds: Set<string> = new Set();
+  for (let i = 0; i < usedConfig.length; i++) {
+    const opt = usedConfig[i];
+    if (opt.category === 'mode' && !isBooleanOption(opt)) modeIds.add(opt.id);
   }
-  return true;
+  for (let i = 0; i < givenConfig.length; i++) {
+    const opt = givenConfig[i];
+    if (opt.category === 'mode' && !isBooleanOption(opt)) modeIds.add(opt.id);
+  }
+  if (modeIds.size === 0) return options;
+  const result: Record<string, string | boolean> = {};
+  const keys = Object.keys(options);
+  for (let i = 0; i < keys.length; i++) {
+    const id = keys[i];
+    const value = options[id];
+    if (!modeIds.has(id)) {
+      result[id] = value;
+      continue;
+    }
+    const pickedVal = picked.get(id);
+    if (typeof pickedVal !== 'string' || typeof value !== 'string' || pickedVal !== value) continue;
+    const givenOpt = givenConfig.find(
+      (opt: SessionConfig): boolean => opt.id === id && opt.category === 'mode' && !isBooleanOption(opt),
+    );
+    const givenVal = givenOpt !== undefined && typeof givenOpt.value === 'string' ? givenOpt.value : undefined;
+    if (isPermissionModeNotBroader(agentId, value, givenVal, hostVersion)) {
+      result[id] = value;
+    }
+  }
+  return result;
 }
 
 export function defaultBotPermissionMode(
   choices: ConfigChoice[],
   level: BotGrantLevel,
   agentId: string = '',
+  hostVersion?: string,
 ): string | undefined {
-  if (botPermissionHarness(agentId) === 'kimi') return undefined;
+  const harnessId = botPermissionHarness(agentId);
+  if (harnessId === 'kimi') return undefined;
+  const choiceSet: Set<string> = new Set();
+  let offersFullAccess = false;
   for (let i = 0; i < choices.length; i++) {
     const val = choices[i].value;
-    if (level === 'full' && isBotFullAccessMode(val, agentId)) return val;
-    if (level === 'commands' && (val === 'auto' || val === 'agent')) return val;
-    if (level === 'write' && (val === 'accept-edits' || val === 'acceptEdits' || val === 'workspace-write')) return val;
-    if (level === 'read' && (val === 'default' || val === 'read-only' || val === 'ask')) return val;
+    choiceSet.add(val);
+    if (isExactBotFullAccessMode(val, agentId)) offersFullAccess = true;
+  }
+  const usesRules = usesHarnessModeRules(harnessId, hostVersion);
+  const ranked = hasRankedPermissionHarness(harnessId, hostVersion);
+
+  if (level === 'full') {
+    for (let i = 0; i < choices.length; i++) {
+      if (isExactBotFullAccessMode(choices[i].value, agentId)) return choices[i].value;
+    }
+    if (ranked) {
+      const clamped = widestAllowedRankedPermissionMode(harnessId, 4, false, choiceSet);
+      if (clamped !== undefined && choiceSet.has(clamped)) return clamped;
+    }
+    return undefined;
+  }
+
+  const scopeKey: 'read' | 'edit' | 'commands' =
+    level === 'read' ? 'read' : (level === 'write' ? 'edit' : 'commands');
+  if (BOT_GATED_HARNESSES.has(harnessId)) {
+    const asking = askingModeForScope(harnessId, scopeKey);
+    return asking !== undefined && choiceSet.has(asking) ? asking : undefined;
+  }
+
+  if (ranked) {
+    const rank = level === 'read' ? 1 : (level === 'write' ? 2 : 3);
+    const mapped = widestAllowedRankedPermissionMode(harnessId, rank, offersFullAccess, choiceSet);
+    return mapped !== undefined && choiceSet.has(mapped) ? mapped : undefined;
+  }
+
+  const asking = usesRules ? askingModeForScope(harnessId, scopeKey) : undefined;
+  if (asking !== undefined && choiceSet.has(asking)) return asking;
+
+  for (let i = 0; i < choices.length; i++) {
+    const val = choices[i].value;
+    if (level === 'commands' && (val === 'auto' || val === 'agent' || val === 'workspace-write' || val === 'build')) {
+      return val;
+    }
+    if (level === 'write' &&
+      (val === 'accept-edits' || val === 'acceptEdits' || val === 'workspace-write' || val === 'edit' || val === 'build')) {
+      return val;
+    }
+    if (level === 'read' && (val === 'default' || val === 'read-only' || val === 'ask' || val === 'plan')) {
+      return val;
+    }
   }
   return undefined;
 }
@@ -598,8 +1015,8 @@ export function defaultBotPermissionMode(
 export interface BotPermissionModeHelper {
   harness: (agentId: string) => string;
   isFullAccess: (mode: string, agentId?: string) => boolean;
-  isAllowed: (agentId: string, mode: string, ceiling: BotGrantLevel) => boolean;
-  defaultMode: (choices: ConfigChoice[], level: BotGrantLevel, agentId?: string) => string | undefined;
+  isAllowed: (agentId: string, mode: string, ceiling: BotGrantLevel, hostVersion?: string) => boolean;
+  defaultMode: (choices: ConfigChoice[], level: BotGrantLevel, agentId?: string, hostVersion?: string) => string | undefined;
 }
 
 export const BotPermissionMode: BotPermissionModeHelper = {
@@ -762,11 +1179,12 @@ export interface BotDelivery {
   cleanedAt?: number;
   empty?: boolean;
   stoppedAt?: number;
-  /**
-   * When the user moved on in chat instead of picking an action on the card. An older computer never
-   * sends it.
-   */
+  /** When a stuck rule-based delivery is being triaged by the Bot's owning chat. */
+  triaging?: boolean;
+  /** A legacy or reworked delivery stays closed unless the host explicitly marks a chat handoff. */
   passedAt?: number;
+  /** Newer hosts send this marker on its own when chat quiets the reminder. */
+  passedInChat?: boolean;
   reportedAt: number;
 }
 
@@ -780,9 +1198,23 @@ export function isBotDeliveryMerged(delivery: BotDelivery | undefined): boolean 
   return false;
 }
 
+/** Whether a delivery already opened a pull request (completed `pr` step or recorded number). */
+export function botDeliveryHasPr(delivery: BotDelivery | undefined): boolean {
+  if (delivery === undefined) return false;
+  for (let i = 0; i < delivery.steps.length; i++) {
+    const step = delivery.steps[i];
+    if (step.kind === 'pr' && (step.state === 'done' || step.pr !== undefined)) return true;
+  }
+  return false;
+}
+
 export interface BotDeliveryStuckInfo {
   step: BotDeliveryStep;
   failed: boolean;
+}
+
+function botDeliveryPassed(delivery: BotDelivery): boolean {
+  return delivery.passedAt !== undefined || delivery.passedInChat === true;
 }
 
 /**
@@ -792,7 +1224,12 @@ export interface BotDeliveryStuckInfo {
  */
 export function findBotDeliveryStuck(delivery: BotDelivery | undefined): BotDeliveryStuckInfo | null {
   if (delivery === undefined || delivery.empty === true || delivery.choice === 'discard') return null;
-  if (delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || isBotDeliveryMerged(delivery)) {
+  if (
+    delivery.cleanedAt !== undefined ||
+    botDeliveryPassed(delivery) ||
+    delivery.triaging === true ||
+    isBotDeliveryMerged(delivery)
+  ) {
     return null;
   }
   for (let i = 0; i < delivery.steps.length; i++) {
@@ -819,7 +1256,7 @@ export function botDeliveryIsUnfinished(delivery: BotDelivery): boolean {
 /** Whether nobody has said yet how to deliver a change that no rule delivers. */
 export function botDeliveryAwaitsChoice(delivery: BotDelivery): boolean {
   if (delivery.choice !== undefined || delivery.empty === true || delivery.cleanedAt !== undefined ||
-    delivery.passedAt !== undefined) {
+    botDeliveryPassed(delivery) || delivery.triaging === true) {
     return false;
   }
   return !delivery.steps.some((step: BotDeliveryStep): boolean => step.kind !== 'cleanup');
@@ -836,8 +1273,8 @@ export function botDeliveryStoppedKind(delivery: BotDelivery): BotDeliveryStoppe
 
 export function botDeliveryCanHold(delivery: BotDelivery): boolean {
   if (delivery.rule === undefined || delivery.held === true || delivery.stoppedAt !== undefined ||
-    delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || delivery.empty === true ||
-    isBotDeliveryMerged(delivery)) {
+    delivery.cleanedAt !== undefined || botDeliveryPassed(delivery) || delivery.empty === true ||
+    delivery.triaging === true || isBotDeliveryMerged(delivery)) {
     return false;
   }
   for (let i = 0; i < delivery.steps.length; i++) {
@@ -850,7 +1287,8 @@ export function botDeliveryCanHold(delivery: BotDelivery): boolean {
 /** Whether the user stopped it before the merge. The computer takes no other way to deliver it then. */
 export function botDeliveryHeldBack(delivery: BotDelivery): boolean {
   return delivery.held === true && delivery.choice !== 'discard' && delivery.empty !== true &&
-    delivery.cleanedAt === undefined && delivery.passedAt === undefined && !isBotDeliveryMerged(delivery);
+    delivery.cleanedAt === undefined && !botDeliveryPassed(delivery) &&
+    delivery.triaging !== true && !isBotDeliveryMerged(delivery);
 }
 
 /** Whether a delivery waits for the user, by the computer's own rule (`botDeliveryWaits`). */
@@ -859,14 +1297,27 @@ export function botDeliveryAwaitsAction(delivery: BotDelivery | undefined): bool
   return botDeliveryAwaitsChoice(delivery) || botDeliveryIsUnfinished(delivery);
 }
 
+/** Only an explicit chat handoff leaves the card actionable without restoring the reminder. */
+export function botDeliveryCanActAfterChat(delivery: BotDelivery): boolean {
+  return delivery.passedInChat === true &&
+    delivery.empty !== true && delivery.triaging !== true && delivery.choice !== 'discard' &&
+    delivery.cleanedAt === undefined && !isBotDeliveryMerged(delivery) &&
+    (delivery.stoppedAt !== undefined ||
+      !delivery.steps.some((step: BotDeliveryStep): boolean => step.state === 'running'));
+}
+
+/** Whether the card still accepts a delivery choice, independently of the reminder. */
+export function botDeliveryCanAct(delivery: BotDelivery): boolean {
+  return botDeliveryAwaitsAction(delivery) || botDeliveryCanActAfterChat(delivery);
+}
+
 export function botDeliveryAvailableActions(delivery: BotDelivery): BotDeliveryAction[] {
-  if (botDeliveryAwaitsChoice(delivery)) {
+  if (botDeliveryCanAct(delivery)) {
+    // A recorded PR may have been closed without merging. The host decides whether to reuse it.
+    if (delivery.choice === undefined && delivery.steps.some((step: BotDeliveryStep): boolean => step.kind !== 'cleanup')) {
+      return ['continue', 'push_pr', 'merge', 'discard'];
+    }
     return ['push_pr', 'merge', 'discard'];
-  }
-  if (botDeliveryIsUnfinished(delivery)) {
-    // Without a rule there is nothing to continue: the user chooses again.
-    return delivery.choice === undefined
-      ? ['continue', 'push_pr', 'merge', 'discard'] : ['push_pr', 'merge', 'discard'];
   }
   if (botDeliveryHeldBack(delivery)) {
     return ['continue', 'discard'];
@@ -1135,6 +1586,11 @@ export interface BotHandoffDispatchRef {
 
 export type BotTargetAccessDecision = 'decline' | 'allow_once' | 'allow_permanent';
 
+export interface BotRegistrationStatus {
+  availableLevel: BotGrantLevel | null;
+  archived?: true;
+}
+
 export interface BotTargetAccessOutcome {
   kind: 'allowed' | 'declined' | 'expired' | 'ended';
   permanent?: boolean;
@@ -1142,6 +1598,8 @@ export interface BotTargetAccessOutcome {
   projectPaths?: string[];
   level?: BotGrantLevel;
   promotedProject?: boolean;
+  registrationIncomplete?: boolean;
+  registrationStatus?: BotRegistrationStatus;
 }
 
 export interface BotTargetAccessProjectItem {
@@ -1169,8 +1627,11 @@ export interface BotTargetAccessEntry {
   requestedProjectPath?: string;
   requestedProjectName?: string;
   requestedFolder?: boolean;
+  grantsChecked?: boolean;
   registerProjectOnly?: boolean;
   unregisterProjectOnly?: boolean;
+  existingFolderGrantLevel?: BotGrantLevel;
+  existingComputerGrantLevel?: BotGrantLevel;
   availableProjects: BotTargetAccessProjectItem[];
   existingProjects: string[];
   reason: string;
@@ -1185,6 +1646,50 @@ export interface BotTargetAccessEntry {
 
 export function botTargetAccessRequestedLevel(entry: BotTargetAccessEntry): BotGrantLevel {
   return entry.level ?? 'read';
+}
+
+export interface BotTargetAccessReceipt {
+  registered: boolean;
+  migrated: boolean;
+  level?: BotGrantLevel;
+}
+
+/** Mirrors desktop botTargetAccessReceipt so legacy unchecked receipts never show a certain level. */
+export function botTargetAccessReceipt(
+  entry: BotTargetAccessEntry,
+  outcome: BotTargetAccessOutcome,
+): BotTargetAccessReceipt {
+  const selected = outcome.level ?? entry.level;
+  if (outcome.kind === 'allowed' && outcome.registrationIncomplete === true) {
+    return { registered: false, migrated: false, level: selected };
+  }
+  const permanent = outcome.kind === 'allowed' && outcome.permanent === true;
+  const registered = permanent && (outcome.promotedProject === true || entry.registerProjectOnly === true);
+  const folder = entry.existingFolderGrantLevel;
+  const computer = entry.existingComputerGrantLevel;
+  const migrated =
+    permanent &&
+    !registered &&
+    entry.requestedFolder !== true &&
+    (folder !== undefined || computer !== undefined);
+  if (!registered && !migrated) {
+    return { registered, migrated, level: selected ?? 'read' };
+  }
+  if (entry.grantsChecked === true && outcome.level !== undefined) {
+    return { registered, migrated, level: outcome.level };
+  }
+  let known: BotGrantLevel = outcome.level ?? 'read';
+  if (folder !== undefined && botGrantLevelRank(folder) > botGrantLevelRank(known)) {
+    known = folder;
+  }
+  if (computer !== undefined && botGrantLevelRank(computer) > botGrantLevelRank(known)) {
+    known = computer;
+  }
+  const fallbackRank = botGrantLevelRank(entry.level ?? 'full');
+  const uncertain =
+    (computer === undefined && (folder === undefined || entry.grantsChecked !== true) && known !== 'full') ||
+    (outcome.level === undefined && botGrantLevelRank(known) < fallbackRank);
+  return { registered, migrated, level: uncertain ? undefined : known };
 }
 
 export type BotSshAccessDecision = 'decline' | 'allow_once' | 'allow_permanent';

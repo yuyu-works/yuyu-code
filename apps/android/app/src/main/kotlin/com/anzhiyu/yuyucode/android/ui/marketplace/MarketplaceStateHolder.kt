@@ -3,15 +3,23 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.model.AgentOwnPlugins
 import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
@@ -23,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.model.MarketCatalog
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketPublished
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketSkills
 import com.anzhiyu.yuyucode.kit.model.McpCheck
 import com.anzhiyu.yuyucode.kit.model.McpDiscovery
@@ -30,8 +39,11 @@ import com.anzhiyu.yuyucode.kit.model.McpServerInsight
 import com.anzhiyu.yuyucode.kit.model.McpStatus
 import com.anzhiyu.yuyucode.kit.model.McpTerminalRow
 import com.anzhiyu.yuyucode.kit.model.McpToolChanges
+import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
+
+private const val SKILL_INSTALL_TIMEOUT_MS = 10 * 60_000L
 
 /** Maps a route-level filter string into a Discover category filter chip. */
 internal fun parseDiscoverFilter(raw: String?): DiscoverKindFilter = when (raw?.lowercase()) {
@@ -112,6 +124,9 @@ internal enum class MarketplaceEntryLoadAction {
     REFRESH_INSTALLED_ONLY,
 }
 
+/** Equal settings can still represent a new successful install. */
+internal class SkillInstalled(val cardKey: String, val settings: MarketSettings)
+
 /** Retained per-host UI state and fetched datasets for Marketplace. */
 internal data class MarketplaceUiSnapshot(
     val selectedTab: MarketTabKind = MarketTabKind.Discover,
@@ -161,6 +176,9 @@ internal data class MarketplaceUiSnapshot(
     val refreshing: Boolean = false,
     val error: String? = null,
     val installingKeys: Set<String> = emptySet(),
+    val lastSkillInstall: SkillInstalled? = null,
+    /** An install failed after the page closed. Keep that message for the next entry only. */
+    val pendingSkillError: String? = null,
     val lastFetchedCommunityQuery: MarketplaceCommunityQuery? = null,
     val lastFetchedSearchQuery: String? = null,
     val installedDirty: Boolean = false,
@@ -188,6 +206,9 @@ internal data class MarketplaceUiSnapshot(
         loading = true,
         refreshing = false,
         error = null,
+        pendingSkillError = null,
+        installingKeys = emptySet(),
+        lastSkillInstall = null,
         lastFetchedCommunityQuery = null,
         lastFetchedSearchQuery = null,
         lastLoadedConnectionEpoch = -1L,
@@ -271,7 +292,10 @@ internal class MarketplaceStateHolder {
         initialFilter: String?,
         isReturningFromChild: Boolean,
     ) {
-        if (isReturningFromChild) return
+        if (isReturningFromChild) {
+            _state.update { if (it.pendingSkillError == null) it else it.copy(pendingSkillError = null) }
+            return
+        }
         val nextDiscoverFilter = parseDiscoverFilter(initialFilter)
         val nextInstalledFilter = parseInstalledFilter(initialFilter)
         _state.update { cur ->
@@ -287,7 +311,8 @@ internal class MarketplaceStateHolder {
                 communityError = null,
                 communityQueryEpoch = cur.communityQueryEpoch + 1L,
                 loading = !cur.hasLoadedOnce,
-                error = null,
+                error = cur.error?.takeIf { it == cur.pendingSkillError },
+                pendingSkillError = null,
             )
         }
         cancelInFlightCommunityLoadMore()
@@ -346,6 +371,57 @@ internal class MarketplaceStateHolder {
     /** Keeps what a read over [routes] brought, unless the connection or account changed meanwhile. */
     fun updateFor(routes: MarketRouteCache, transform: (MarketplaceUiSnapshot) -> MarketplaceUiSnapshot) {
         _state.update { if (it.routes === routes) transform(it) else it }
+    }
+
+    /** Finish a confirmed card or detail install on its original computer even after navigation. */
+    suspend fun installPageSkill(
+        host: HostModel,
+        routes: MarketRouteCache,
+        source: SkillSource,
+        cardKey: String,
+        fromDetail: Boolean = false,
+        isSelected: () -> Boolean,
+    ): Result<Pair<MarketSettings, MarketSkill>>? {
+        fun current() = isSelected() && host.state.value.marketRoutes === routes
+        if (!current()) throw CancellationException()
+        val page = currentCoroutineContext()
+        keepFor(routes)
+        _state.update { cur ->
+            if (cur.routes !== routes || cardKey in cur.installingKeys) return null
+            val next = cur.copy(installingKeys = cur.installingKeys + cardKey)
+            if (fromDetail) next else next.copy(error = null, pendingSkillError = null)
+        }
+        val result = try {
+            withContext(NonCancellable) {
+                runCatchingActive {
+                    withTimeout(SKILL_INSTALL_TIMEOUT_MS) {
+                        MarketSkillInstall(host.client).install(source, ::current)
+                    }
+                }.onSuccess { (updated, _) ->
+                    updateFor(routes) {
+                        it.copy(
+                            settings = updated,
+                            installedDirty = it.installedDirty || fromDetail,
+                            lastSkillInstall = SkillInstalled(cardKey, updated),
+                        )
+                    }
+                }.onFailure { failure ->
+                    if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                    if (current() && (!fromDetail || !page.isActive)) {
+                        val message = skillInstallError(failure)
+                        updateFor(routes) {
+                            it.copy(error = message, pendingSkillError = message.takeUnless { page.isActive })
+                        }
+                    }
+                }
+            }
+        } finally {
+            updateFor(routes) { it.copy(installingKeys = it.installingKeys - cardKey) }
+        }
+        // NonCancellable can return directly to a cancelled caller on the same dispatcher.
+        page.ensureActive()
+        if (!current()) throw CancellationException()
+        return result
     }
 
     /** Shows why something the user started failed. Leaving the page while it runs is not a failure. */

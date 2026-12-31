@@ -51,6 +51,7 @@ public struct FleetHostInput: Hashable, Sendable {
   public var currentVersion: String
   public var isConnected: Bool
   public var supportsUpdates: Bool?
+  public var supportsDownloadOnly: Bool
   public var tracker: HostUpdateTracker
   public var runningSessions: Int
   public var localError: String?
@@ -63,6 +64,7 @@ public struct FleetHostInput: Hashable, Sendable {
     currentVersion: String,
     isConnected: Bool,
     supportsUpdates: Bool?,
+    supportsDownloadOnly: Bool = false,
     tracker: HostUpdateTracker,
     runningSessions: Int = 0,
     localError: String? = nil,
@@ -74,6 +76,7 @@ public struct FleetHostInput: Hashable, Sendable {
     self.currentVersion = currentVersion
     self.isConnected = isConnected
     self.supportsUpdates = supportsUpdates
+    self.supportsDownloadOnly = supportsDownloadOnly
     self.tracker = tracker
     self.runningSessions = runningSessions
     self.localError = localError
@@ -101,6 +104,16 @@ public struct FleetHostSnapshot: Identifiable, Hashable, Sendable {
   public var updatedFrom: String?
   public var canTrigger: Bool
   public var inPrimaryList: Bool
+  public var inBatch: Bool = false
+  public var downloadOnlyUnsupported: Bool = false
+}
+
+/// What RPC a trigger on one computer should send under the active fleet strategy.
+public enum FleetUpdateTriggerAction: Equatable, Hashable, Sendable {
+  case download
+  case downloadOnly
+  case restart
+  case skip
 }
 
 /// Derived fleet-wide aggregation across all paired computers.
@@ -164,12 +177,73 @@ public enum FleetUpdateCoordinator {
     }
   }
 
+  /// Returns the ids of hosts that belong to the active batch and can still be cancelled
+  /// (downloading, waiting for idle, or awaiting confirmation). Hosts updating on their own outside
+  /// the batch are never included.
+  public static func cancellableBatchHostIds(in summary: FleetUpdateSummary) -> Set<String> {
+    Set(
+      summary.primaryHosts.compactMap { item -> String? in
+        guard item.inBatch else { return nil }
+        switch item.phase {
+        case .downloading, .waitingForIdle, .awaitingConfirmation: return item.id
+        default: return nil
+        }
+      })
+  }
+
+  /// Chooses the RPC for one computer: standalone triggers always download-and-install (or restart
+  /// when ready), while download-only batches only call `updates.downloadOnly` on supported hosts
+  /// and skip older, ready, or already-downloading hosts without falling back to `updates.download`.
+  public static func triggerAction(
+    for status: HostUpdateStatus?,
+    supportsDownloadOnly: Bool,
+    strategy: FleetUpdateStrategy,
+    joinBatch: Bool
+  ) -> FleetUpdateTriggerAction {
+    let downloadOnlyBatch = joinBatch && strategy == .downloadOnly
+    if let status, case .ready = status.state {
+      return downloadOnlyBatch ? .skip : .restart
+    }
+    if downloadOnlyBatch {
+      if let status {
+        switch status.state {
+        case .downloading, .moving: return .skip
+        default: break
+        }
+        switch status.effectivePhase {
+        case .downloading, .moving, .accepted: return .skip
+        default: break
+        }
+      }
+      return (supportsDownloadOnly && status?.readOnly != true) ? .downloadOnly : .skip
+    }
+    return .download
+  }
+
   /// Evaluates a single computer against the latest known version across the fleet.
   public static func deriveHost(
     _ input: FleetHostInput,
     fleetLatestVersion: String?,
+    strategy: FleetUpdateStrategy = .whenIdle,
     now: Date = .now
   ) -> FleetHostSnapshot {
+    var snapshot = deriveHostCore(input, fleetLatestVersion: fleetLatestVersion, strategy: strategy, now: now)
+    snapshot.inBatch = input.inBatch
+    // The download can be cancelled before the first progress event replaces "available".
+    if input.inBatch, input.tracker.pendingAction == .downloading, snapshot.phase == .available {
+      snapshot.phase = .downloading(percent: 0)
+      snapshot.canTrigger = false
+    }
+    return snapshot
+  }
+
+  private static func deriveHostCore(
+    _ input: FleetHostInput,
+    fleetLatestVersion: String?,
+    strategy: FleetUpdateStrategy,
+    now: Date
+  ) -> FleetHostSnapshot {
+    let downloadOnly = strategy == .downloadOnly
     let status = input.tracker.status
     let current = status?.current.isEmpty == false ? status!.current : input.currentVersion
     let target = status?.targetVersion ?? input.tracker.restartSession?.targetVersion
@@ -220,12 +294,14 @@ public enum FleetUpdateCoordinator {
 
     guard let status else {
       if let localError = input.localError {
+        let unsupportedDownloadOnly = downloadOnly && !input.supportsDownloadOnly
         return FleetHostSnapshot(
           id: input.id, name: input.name, currentVersion: current, targetVersion: target,
           phase: .failed, skipReason: nil, manualCommand: nil, busySessions: input.runningSessions,
           busyTerminals: 0, unsavedFiles: 0, confirmation: nil, hostConfirmation: nil,
-          restartTimedOut: false, error: localError, updatedFrom: nil, canTrigger: true,
-          inPrimaryList: true)
+          restartTimedOut: false, error: localError, updatedFrom: nil,
+          canTrigger: !unsupportedDownloadOnly, inPrimaryList: true,
+          downloadOnlyUnsupported: unsupportedDownloadOnly)
       }
       return FleetHostSnapshot(
         id: input.id, name: input.name, currentVersion: current, targetVersion: nil,
@@ -321,7 +397,7 @@ public enum FleetUpdateCoordinator {
         phase: input.batchSkipped ? .skipped : .ready, skipReason: nil, manualCommand: nil,
         busySessions: input.runningSessions, busyTerminals: 0, unsavedFiles: 0, confirmation: nil,
         hostConfirmation: nil, restartTimedOut: false, error: input.localError, updatedFrom: nil,
-        canTrigger: !input.batchSkipped, inPrimaryList: !input.batchSkipped)
+        canTrigger: !input.batchSkipped && !downloadOnly, inPrimaryList: !input.batchSkipped)
     case .available(_, let mode, _):
       if mode != "install" {
         return FleetHostSnapshot(
@@ -331,27 +407,34 @@ public enum FleetUpdateCoordinator {
           hostConfirmation: nil, restartTimedOut: false, error: nil, updatedFrom: nil,
           canTrigger: false, inPrimaryList: false)
       }
+      let unsupportedDownloadOnly = downloadOnly && (!input.supportsDownloadOnly || status.readOnly)
       return FleetHostSnapshot(
         id: input.id, name: input.name, currentVersion: current, targetVersion: target,
         phase: input.batchSkipped ? .skipped : .available, skipReason: nil, manualCommand: nil,
         busySessions: input.runningSessions, busyTerminals: 0, unsavedFiles: 0, confirmation: nil,
         hostConfirmation: nil, restartTimedOut: false, error: input.localError, updatedFrom: nil,
-        canTrigger: !input.batchSkipped, inPrimaryList: !input.batchSkipped)
+        canTrigger: !input.batchSkipped && !unsupportedDownloadOnly,
+        inPrimaryList: !input.batchSkipped,
+        downloadOnlyUnsupported: unsupportedDownloadOnly)
     case .error(let message):
+      let unsupportedDownloadOnly = downloadOnly && (!input.supportsDownloadOnly || status.readOnly)
       return FleetHostSnapshot(
         id: input.id, name: input.name, currentVersion: current, targetVersion: target,
         phase: .failed, skipReason: nil, manualCommand: nil, busySessions: input.runningSessions,
         busyTerminals: 0, unsavedFiles: 0, confirmation: nil, hostConfirmation: nil,
         restartTimedOut: false, error: message.isEmpty ? input.localError : message,
-        updatedFrom: nil, canTrigger: true, inPrimaryList: true)
+        updatedFrom: nil, canTrigger: !unsupportedDownloadOnly, inPrimaryList: true,
+        downloadOnlyUnsupported: unsupportedDownloadOnly)
     case .idle, .off:
       if let localError = input.localError {
+        let unsupportedDownloadOnly = downloadOnly && (!input.supportsDownloadOnly || status.readOnly)
         return FleetHostSnapshot(
           id: input.id, name: input.name, currentVersion: current, targetVersion: target,
           phase: .failed, skipReason: nil, manualCommand: nil, busySessions: input.runningSessions,
           busyTerminals: 0, unsavedFiles: 0, confirmation: nil, hostConfirmation: nil,
-          restartTimedOut: false, error: localError, updatedFrom: nil, canTrigger: true,
-          inPrimaryList: true)
+          restartTimedOut: false, error: localError, updatedFrom: nil,
+          canTrigger: !unsupportedDownloadOnly, inPrimaryList: true,
+          downloadOnlyUnsupported: unsupportedDownloadOnly)
       }
       return FleetHostSnapshot(
         id: input.id, name: input.name, currentVersion: current, targetVersion: nil,
@@ -366,6 +449,7 @@ public enum FleetUpdateCoordinator {
   public static func summarize(
     _ inputs: [FleetHostInput],
     checkingAll: Bool,
+    strategy: FleetUpdateStrategy = .whenIdle,
     now: Date = .now
   ) -> FleetUpdateSummary {
     var latest: String?
@@ -376,7 +460,7 @@ public enum FleetUpdateCoordinator {
       }
     }
 
-    let hosts = inputs.map { deriveHost($0, fleetLatestVersion: latest, now: now) }
+    let hosts = inputs.map { deriveHost($0, fleetLatestVersion: latest, strategy: strategy, now: now) }
     let primary = hosts.filter(\.inPrimaryList)
     let skipped = hosts.filter { !$0.inPrimaryList }
 
@@ -437,6 +521,163 @@ public enum FleetUpdateCoordinator {
       highestTargetVersion: highestTarget, overallPhase: overall, progress: progress,
       triggerableCount: triggerable, activeCount: active, updatedCount: updated,
       waitingIdleCount: waitingIdle, attentionCount: attention, failedCount: failed)
+  }
+}
+
+/// Pure batch lifecycle state for multi-host updates: tracks a monotonic batch generation and the
+/// exact member host ids so cancelled batches never leak members into later batches and batch
+/// cancellation never stops a computer's independent download.
+public struct FleetUpdateBatchState: Equatable, Sendable {
+  public private(set) var generation: UInt64 = 0
+  public private(set) var active = false
+  public private(set) var hostIds: Set<String> = []
+  public private(set) var skippedHostIds: Set<String> = []
+  public private(set) var autoConfirmedRequestIds: Set<String> = []
+  public private(set) var autoRestartedVersions: [String: String] = [:]
+
+  public init() {}
+
+  /// Starts a new batch (or extends an active batch that still has in-progress members) with
+  /// `targetIds`. Returns the active batch generation, or `nil` when `targetIds` is empty.
+  @discardableResult
+  public mutating func startBatch(targetIds: Set<String>, in summary: FleetUpdateSummary) -> UInt64? {
+    guard !targetIds.isEmpty else { return nil }
+    let retained: Set<String> =
+      if active {
+        Set(
+          summary.hosts.compactMap { item in
+            guard hostIds.contains(item.id), Self.isInProgress(item.phase) else { return nil }
+            return item.id
+          })
+      } else {
+        []
+      }
+    if retained.isEmpty {
+      generation &+= 1
+      active = true
+      hostIds = targetIds
+      autoConfirmedRequestIds.removeAll()
+      autoRestartedVersions.removeAll()
+    } else {
+      active = true
+      hostIds = retained.union(targetIds)
+    }
+    skippedHostIds.subtract(targetIds)
+    return generation
+  }
+
+  /// Adds one computer to the current batch, starting a fresh generation if no batch is active.
+  @discardableResult
+  public mutating func join(hostId: String) -> UInt64 {
+    if !active {
+      generation &+= 1
+      active = true
+      hostIds = [hostId]
+      autoConfirmedRequestIds.removeAll()
+      autoRestartedVersions.removeAll()
+    } else {
+      hostIds.insert(hostId)
+    }
+    skippedHostIds.remove(hostId)
+    return generation
+  }
+
+  /// Whether `hostId` belongs to the active batch (and matches `expectedGeneration` when given).
+  public func contains(_ hostId: String, generation expectedGeneration: UInt64? = nil) -> Bool {
+    guard active, hostIds.contains(hostId) else { return false }
+    if let expectedGeneration, generation != expectedGeneration { return false }
+    return true
+  }
+
+  /// Removes a computer from the current batch (for example after it reports `.cancelled`).
+  public mutating func remove(hostId: String) {
+    guard hostIds.remove(hostId) != nil else { return }
+    autoRestartedVersions.removeValue(forKey: hostId)
+    if hostIds.isEmpty {
+      active = false
+      autoConfirmedRequestIds.removeAll()
+      autoRestartedVersions.removeAll()
+      generation &+= 1
+    }
+  }
+
+  /// Marks a computer skipped and removes it from the current batch.
+  public mutating func skip(hostId: String) {
+    skippedHostIds.insert(hostId)
+    remove(hostId: hostId)
+  }
+
+  /// Ends the active batch and returns only its cancellable member host ids from `summary`.
+  /// Advances `generation` and clears `hostIds` immediately so late callbacks from the cancelled
+  /// batch cannot act on or leak into a subsequent batch.
+  public mutating func cancel(in summary: FleetUpdateSummary) -> Set<String> {
+    let cancellable =
+      active
+      ? FleetUpdateCoordinator.cancellableBatchHostIds(in: summary).intersection(hostIds)
+      : []
+    active = false
+    hostIds.removeAll()
+    autoConfirmedRequestIds.removeAll()
+    autoRestartedVersions.removeAll()
+    generation &+= 1
+    return cancellable
+  }
+
+  /// Clears all batch tracking state after dismissing completed banners.
+  public mutating func reset() {
+    active = false
+    hostIds.removeAll()
+    skippedHostIds.removeAll()
+    autoConfirmedRequestIds.removeAll()
+    autoRestartedVersions.removeAll()
+    generation &+= 1
+  }
+
+  /// Returns an automatic confirmation action if `hostId` belongs to the active batch and the
+  /// strategy allows answering this request without unsaved files.
+  public mutating func nextAutoConfirmAction(
+    hostId: String,
+    status: HostUpdateStatus,
+    strategy: FleetUpdateStrategy
+  ) -> (requestId: String, action: UpdateConfirmationAction, generation: UInt64)? {
+    guard contains(hostId),
+      status.effectivePhase == .awaitingConfirmation,
+      let conf = status.confirmation,
+      let action = FleetUpdateCoordinator.autoConfirmAction(
+        for: conf, strategy: strategy, inBatch: true),
+      !autoConfirmedRequestIds.contains(conf.requestId)
+    else { return nil }
+    autoConfirmedRequestIds.insert(conf.requestId)
+    return (conf.requestId, action, generation)
+  }
+
+  /// Returns the active batch generation when `hostId` should automatically restart for `status`,
+  /// recording the version so each version restarts at most once per batch.
+  public mutating func shouldAutoRestart(
+    hostId: String,
+    status: HostUpdateStatus,
+    strategy: FleetUpdateStrategy
+  ) -> UInt64? {
+    guard contains(hostId),
+      strategy != .downloadOnly,
+      case .ready(let version, _) = status.state,
+      status.effectivePhase == .ready,
+      status.restartWhenIdle == nil,
+      status.confirmation == nil,
+      status.hostConfirmation == nil,
+      autoRestartedVersions[hostId] != version
+    else { return nil }
+    autoRestartedVersions[hostId] = version
+    return generation
+  }
+
+  private static func isInProgress(_ phase: FleetHostPhase) -> Bool {
+    switch phase {
+    case .downloading, .waitingForIdle, .awaitingConfirmation, .awaitingHostConfirmation, .restarting, .checking:
+      true
+    default:
+      false
+    }
   }
 }
 

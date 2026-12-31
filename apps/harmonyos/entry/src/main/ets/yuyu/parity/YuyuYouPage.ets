@@ -522,9 +522,10 @@ export struct YuyuYouPage {
               Text(this.strings.youHelp).fontColor(this.palette.ink2).fontSize(this.fontPoints(TypeSize.facts));
               this.SettingsCard('help');
             }
-            .constraintSize({ maxWidth: 720 }).width('100%').alignItems(HorizontalAlign.Start).padding(BarSize.edge);
+            .constraintSize({ maxWidth: 720 }).width('100%').alignItems(HorizontalAlign.Start)
+            .padding({ left: BarSize.edge, right: BarSize.edge, top: BarSize.edge, bottom: BarSize.edge + this.bottomInset });
           }
-          .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
+          .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
           .onDidScroll((): void => {
             const compact = this.scroller.currentOffset().yOffset > 76;
             if (compact !== this.compact) this.compact = compact;
@@ -537,7 +538,7 @@ export struct YuyuYouPage {
           onClose: (): void => { this.menuOpen = false; } });
       }
       .id('you-stage').width('100%').height('100%').backgroundColor(this.palette.desk)
-      .padding({ top: this.topInset, bottom: this.bottomInset }).onSizeChange((): void => { this.menuOpen = false; });
+      .padding({ top: this.topInset }).onSizeChange((): void => { this.menuOpen = false; });
     }
   }
 }

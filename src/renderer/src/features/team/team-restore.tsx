@@ -32,7 +32,25 @@ export function TeamRestoreNotice({
 }) {
   const { t } = useTeamWorkspaceText()
   const step = restoreStep(detail.summary)
-  if (!step) return null
+  if (!step) {
+    const held = detail.projects.filter((project) => project.restorePending)
+    if (!held.length) return null
+    return (
+      <div className="yy-team-banner mb-4" data-tone="warn" role="status">
+        <TeamIcon icon={Alert02Icon} size={16} />
+        <div className="yy-team-banner__content">
+          {held.map(({ projectId }) => (
+            <b key={projectId}>
+              {t('teamWorkspace.restore.projectPaused', {
+                project: projectName(detail, projectId),
+              })}
+            </b>
+          ))}
+          <span>{t('teamWorkspace.restore.compareProject')}</span>
+        </div>
+      </div>
+    )
+  }
   if (step === 'wait') {
     return (
       <div className="yy-team-banner mb-4" data-tone="warn" role="status">

@@ -657,8 +657,10 @@ export class TeamJoinFlow extends TeamFlow {
   /** That nothing goes on right now, whatever the user does. A request that waits is still there. */
   private holdups(team: TeamSnapshot, waits: TeamAsking | null = null): string[] {
     const { restoringBody, restoringTitle } = this.words;
-    return this.isAway(team) ? this.awayNotes(team, waits === null ? 'away' : 'awayAsking') :
+    const notes = this.isAway(team) ? this.awayNotes(team, waits === null ? 'away' : 'awayAsking') :
       team.isRestoring ? [restoringTitle, restoringBody] : [];
+    if (waits?.followsDecline === true) notes.push(this.say('retryDeclined'));
+    return notes;
   }
 
   /** How long somebody can still see to a request. Nobody knows before the server has it. */

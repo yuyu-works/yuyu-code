@@ -31,6 +31,7 @@ import {
   matchesRoutineScopeTarget,
   parseRoutineRunPage,
   shouldShowRoutineFullAccess,
+  standaloneRoutinePermissionMode,
   supportsRoutineFullAccess,
 } from '../state/RoutineProtocol';
 import type { RoutineFullAccessGrantOutcome } from '../state/RoutineProtocol';
@@ -59,6 +60,7 @@ import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 /** Liquid-glass banner shown at the top of SessionDetailPage when viewing a routine run. */
 @Component
@@ -377,18 +379,20 @@ export struct RoutinePage {
       (): void => { void this.requestFullAccess(confirmedRevision); });
   }
 
-  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean): void {
+  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean, clearPreset?: boolean): void {
     if (this.unsubEvents === null || this.savingScope) return;
     const shown = this.promptBase;
     if (revision !== this.grantRevision || !shown) {
       this.reviewChanges();
       return;
     }
-    void this.saveScope(shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId));
+    void this.saveScope(
+      shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId), clearPreset === true,
+    );
   }
 
   private async saveScope(
-    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number,
+    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number, clearPreset: boolean = false,
   ): Promise<void> {
     if (this.savingScope || !this.hostOnline() || this.unsubEvents === null) return;
     const revision = this.grantRevision;
@@ -425,6 +429,7 @@ export struct RoutinePage {
       }
       const patch: RoutineUpdatePatch = { scope };
       if (full !== undefined && this.supportsFullAccess(target)) patch.botFullAccess = full;
+      if (clearPreset && standaloneRoutinePermissionMode(target) !== undefined) patch.clearPermissionMode = true;
       this.errorText = '';
       await this.store.updateRoutine(target.hostId, target.id, patch, scopeCurrent);
     } catch (e) {
@@ -895,8 +900,9 @@ export struct RoutinePage {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.fox);
                   }
-                  .height(38)
-                  .padding({ left: 14, right: 14 })
+                  .constraintSize({ minHeight: 38 })
+                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                  .responseRegion(minTouchRegion(38))
                   .borderRadius(11)
                   .backgroundColor(this.palette.attTint)
                   .onClick((): void => {
@@ -912,6 +918,8 @@ export struct RoutinePage {
                 .height(38)
                 .borderRadius(11)
                 .backgroundColor(this.palette.dangerTint)
+                .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+                .accessibilityText(routineCopy(this.lang).stopRun)
                 .enabled(this.hostOnline() && this.cancellingRunId.length === 0)
                 .onClick((): void => {
                   if ($$.rt.activeRun !== undefined) {
@@ -1076,11 +1084,12 @@ export struct RoutinePage {
                 disabled: !this.hostOnline() || this.savingScope,
                 showFullAccess: this.showFullAccess($$.rt),
                 fullAccess: this.showFullAccess($$.rt) && hasRoutineFullAccess($$.rt),
+                permissionMode: standaloneRoutinePermissionMode($$.rt) ?? '',
                 onRequestFullAccess: (): void => { void this.requestFullAccess(revision); },
                 palette: this.palette,
                 lang: this.lang,
-                onChange: (nextScope: PermissionScope, revoke?: boolean): void => {
-                  this.changeScope(revision, nextScope, revoke);
+                onChange: (nextScope: PermissionScope, revoke?: boolean, clearPreset?: boolean): void => {
+                  this.changeScope(revision, nextScope, revoke, clearPreset);
                 },
               });
             }, (revision: number): string => revision.toString());

@@ -123,18 +123,13 @@
   white-space: nowrap;
 }
 
-.ss-status > i {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--success);
-}
-
 .ss-status[data-kind='ready'] > i {
+  flex: 0 0 auto;
   width: 7px;
   height: 7px;
   margin: 0 2px;
+  border-radius: 999px;
+  background: var(--success);
 }
 
 .ss-status[data-kind='checking'] {
@@ -148,24 +143,9 @@
   color: var(--shell-muted);
 }
 
-.ss-status[data-kind='down'] > i,
-.ss-status[data-kind='git'] > i,
-.ss-status[data-kind='unchecked'] > i {
-  background: var(--shell-line-strong);
-}
-
-.ss-status[data-kind='signin'] > i,
-.ss-status[data-kind='newkey'] > i {
-  background: var(--tone-amber-dot);
-}
-
 .ss-status[data-kind='signin'],
 .ss-status[data-kind='newkey'] {
   color: var(--tone-amber);
-}
-
-.ss-status[data-kind='changed'] > i {
-  background: var(--danger);
 }
 
 .ss-status[data-kind='changed'] {
@@ -298,6 +278,12 @@
   font-size: calc(11.5px * var(--ui-scale));
   line-height: calc(15px * var(--ui-scale));
   color: var(--shell-muted);
+}
+
+.ss-mi-text .ss-field__error {
+  color: var(--danger);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Dialog forms (New password, New key, Edit server). */

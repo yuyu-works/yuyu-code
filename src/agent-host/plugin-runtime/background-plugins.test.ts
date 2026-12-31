@@ -2,8 +2,9 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginBackgroundDecl } from '@shared/plugin-background'
+import { PluginRequestError } from '@shared/plugin-host'
 import { tempFolder } from '../testing/temp'
-import { BackgroundPlugins, type BackgroundPlugin } from './background-plugins'
+import { BackgroundPlugins, type BackgroundDeps, type BackgroundPlugin } from './background-plugins'
 import { PluginStorage } from './storage'
 
 const MINUTE = 60_000
@@ -18,9 +19,11 @@ const every15: PluginBackgroundDecl = {
 }
 
 /** A computer with one plugin; `restart` is Kettu started again with what was kept. */
-function computer(declared: PluginBackgroundDecl | null) {
+function computer(declared: PluginBackgroundDecl | null, read?: () => void) {
   const plugin = { id: ID, on: true, declared }
   const disk = new Map<string, unknown>()
+  // yuyu: let a test pause or fail the write before it reaches the disk.
+  const beforeWrite = vi.fn(async () => {})
   const wakes: { name: string; due: number; missed: number }[] = []
   let state: 'active' | 'disabled' | 'idle' = 'idle'
   let loads = 0
@@ -30,20 +33,24 @@ function computer(declared: PluginBackgroundDecl | null) {
     new BackgroundPlugins({
       plugins: () => [plugin as BackgroundPlugin],
       read: (id) => Promise.resolve(disk.get(id) ?? null),
-      write: (id, kept) => {
+      write: async (id, kept) => {
+        await beforeWrite()
         disk.set(id, JSON.parse(JSON.stringify(kept)))
-        return Promise.resolve()
       },
       moveAside: async (id) => void disk.delete(id),
       forget: () => {},
       state: () => state,
-      wake: (_id, wake) => {
+      // yuyu: model loading separately so a failed delivery cannot be mistaken for a failed read.
+      activate: async () => {
         if (broken) return Promise.reject(new Error('It throws'))
         if (slow) return slow
+        if (state === 'idle') read?.()
         if (state === 'idle') loads++
         state = 'active'
-        if (wake) wakes.push(wake)
-        return Promise.resolve()
+      },
+      deliver: async (_id, wake) => {
+        wakes.push(wake)
+        if (wake.name === 'throws') throw new Error('Handler failed')
       },
       changed: () => {},
       log: () => {},
@@ -51,6 +58,7 @@ function computer(declared: PluginBackgroundDecl | null) {
   return {
     plugin,
     disk,
+    beforeWrite,
     wakes,
     start,
     /** Loading takes until the promise settles. */
@@ -64,6 +72,163 @@ function computer(declared: PluginBackgroundDecl | null) {
 const pass = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
 
 describe('waking a plugin on its schedules', () => {
+  it('keeps other plugins on time when one schedule file cannot be read', async () => {
+    const other = 'p00000000000b'
+    const at = Date.now() + MINUTE
+    const wake = { name: 'once', due: at, missed: 0 }
+    let broken = true
+    const deliver = vi.fn<BackgroundDeps['deliver']>(async () => {})
+    const plugins = new BackgroundPlugins({
+      plugins: () => [ID, other].map((id) => ({ id, on: true, declared: null })),
+      read: async (id) => {
+        if (id === ID && broken) throw new Error('Cannot read schedules')
+        return { schedules: { once: { every: null, nextAt: at, own: true } } }
+      },
+      write: async () => {},
+      moveAside: async () => {},
+      forget: () => {},
+      state: () => 'idle',
+      activate: async () => {},
+      deliver,
+      changed: () => {},
+      log: () => {},
+    })
+    await plugins.begin()
+    await pass(MINUTE)
+    expect(deliver).toHaveBeenCalledOnce()
+    expect(deliver).toHaveBeenCalledWith(other, wake)
+    broken = false
+    await plugins.settle()
+    await pass(1)
+    expect(deliver).toHaveBeenCalledTimes(2)
+    expect(deliver).toHaveBeenLastCalledWith(ID, wake)
+    plugins.dispose()
+  })
+
+  it('retries a failed write before a one-time wake without repeating it on restart', async () => {
+    const { start, beforeWrite, disk, wakes } = computer(null)
+    const plugins = start()
+    await plugins.begin()
+    const at = Date.now() + MINUTE
+    await plugins.schedule(ID, 'once', { at })
+    beforeWrite.mockRejectedValueOnce(new Error('File busy'))
+    await pass(MINUTE)
+    expect(wakes).toEqual([])
+    expect(plugins.info(ID)).toMatchObject({
+      lastWokeAt: null,
+      schedules: [{ name: 'once', nextAt: at }],
+    })
+    expect(disk.get(ID)).toMatchObject({ schedules: { once: { nextAt: at } } })
+    await pass(30_000)
+    const delivered = [{ name: 'once', due: at, missed: 0 }]
+    expect(wakes).toEqual(delivered)
+    plugins.dispose()
+    const after = start()
+    await after.begin()
+    await pass(MINUTE)
+    expect(wakes).toEqual(delivered)
+    after.dispose()
+  })
+
+  it('keeps a one-time wake when the plugin is turned off during its write', async () => {
+    const { start, plugin, beforeWrite, wakes } = computer(null)
+    const plugins = start()
+    await plugins.begin()
+    const at = Date.now() + MINUTE
+    await plugins.schedule(ID, 'once', { at })
+    const writing = Promise.withResolvers<void>()
+    beforeWrite.mockReturnValueOnce(writing.promise)
+    await pass(MINUTE)
+    expect(beforeWrite).toHaveBeenCalledTimes(2)
+    plugin.on = false
+    const stopped = plugins.settle()
+    writing.resolve()
+    await stopped
+    await pass(1)
+    expect(wakes).toEqual([])
+    plugin.on = true
+    await plugins.settle()
+    await pass(MINUTE)
+    expect(wakes).toEqual([{ name: 'once', due: at, missed: 0 }])
+    plugins.dispose()
+  })
+
+  it.each(['keep', 'cancel', 'replace', 'turn off'] as const)(
+    'rechecks a one-time wake after script read backoff (%s)',
+    async (action) => {
+      const at = Date.now() + MINUTE
+      const retryAt = at + 4_000
+      const { plugin, start, wakes, disk } = computer({ start: true, schedules: [] }, () => {
+        if (Date.now() < retryAt) {
+          throw new PluginRequestError({
+            code: 'failed',
+            message: 'file busy',
+            scriptReadRetryAt: retryAt,
+          })
+        }
+      })
+      const before = start()
+      await before.schedule(ID, 'once', { at })
+      before.dispose()
+      vi.setSystemTime(at - 1_000)
+      const after = start()
+      await after.begin()
+      await pass(1_000)
+      expect(after.info(ID)).toMatchObject({
+        lastWokeAt: null,
+        schedules: [{ name: 'once', nextAt: at }],
+      })
+      expect(disk.get(ID)).toMatchObject({ schedules: { once: { nextAt: at } } })
+      if (action === 'cancel') expect(await after.cancel(ID, 'once')).toBe(true)
+      if (action === 'replace') await after.schedule(ID, 'once', { at: at + MINUTE })
+      if (action === 'turn off') {
+        plugin.on = false
+        await after.settle()
+      }
+      await pass(3_999)
+      expect(wakes).toEqual([])
+      await pass(1)
+      const delivered = [{ name: 'once', due: at, missed: 0 }]
+      expect(wakes).toEqual(action === 'keep' ? delivered : [])
+      await pass(2 * MINUTE)
+      if (action === 'replace') {
+        expect(wakes).toEqual([{ name: 'once', due: at + MINUTE, missed: 0 }])
+      } else {
+        expect(wakes).toEqual(action === 'keep' ? delivered : [])
+      }
+      after.dispose()
+    },
+  )
+
+  it('keeps a replacement made while the previous one-time wake is loading', async () => {
+    const { start, waits, wakes } = computer(null)
+    const plugins = start()
+    const load = Promise.withResolvers<void>()
+    waits(load.promise)
+    await plugins.begin()
+    const at = Date.now() + MINUTE
+    await plugins.schedule(ID, 'once', { at })
+    await pass(MINUTE)
+    await plugins.schedule(ID, 'once', { at: at + MINUTE })
+    waits(null)
+    load.resolve()
+    await pass(MINUTE)
+    expect(wakes).toEqual([{ name: 'once', due: at + MINUTE, missed: 0 }])
+    plugins.dispose()
+  })
+
+  it('does not redeliver a wake when its handler fails', async () => {
+    const { start, wakes } = computer(null)
+    const plugins = start()
+    await plugins.begin()
+    const at = Date.now() + MINUTE
+    await plugins.schedule(ID, 'throws', { at })
+    await pass(2 * MINUTE)
+    expect(wakes).toEqual([{ name: 'throws', due: at, missed: 0 }])
+    expect((await plugins.list(ID)).schedules).toEqual([])
+    plugins.dispose()
+  })
+
   it('wakes it at the interval of the manifest, never before the host is up', async () => {
     const { start, wakes } = computer(every15)
     const plugins = start()
@@ -244,7 +409,8 @@ describe('recovering background schedules', () => {
       moveAside,
       forget: (id) => store?.forget(id),
       state: () => 'idle',
-      wake: async (id) => void wakes.push(id),
+      activate: async () => {},
+      deliver: async (id) => void wakes.push(id),
       changed: () => {},
       log: () => {},
     })
@@ -318,6 +484,22 @@ describe('recovering background schedules', () => {
     await pass(16 * MINUTE)
     expect(read.mock.calls.flat()).toEqual(['busy', 'good', 'busy'])
     expect(wakes).toEqual(['good', 'busy'])
+    plugins.dispose()
+  })
+
+  it('delivers an existing wake on time when a busy file recovers at its deadline', async () => {
+    const due = Date.now() + 2_000
+    const read = vi.fn(async (id: string) =>
+      id === 'good' ? { schedules: { once: { every: null, nextAt: due, own: true } } } : null,
+    )
+    read.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    const { plugins, wakes } = start(['busy', 'good'], read)
+    await plugins.begin()
+    await pass(2_000)
+    expect(read.mock.calls.flat()).toEqual(['busy', 'good', 'busy'])
+    expect(wakes).toEqual(['good'])
+    await pass(1)
+    expect(wakes).toEqual(['good'])
     plugins.dispose()
   })
 

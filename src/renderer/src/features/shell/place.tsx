@@ -104,6 +104,7 @@ function PageIcon({ place }: { place: HistoryPlace }) {
       return <Glyph icon={UserGroupIcon} size={15} />
     case 'team-project':
       return <Glyph icon={GitBranchIcon} size={15} />
+    case 'team-models':
     case 'team-resources':
       return <Glyph icon={StackStarIcon} size={15} />
     case 'team-devices':

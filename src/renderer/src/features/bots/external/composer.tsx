@@ -9,6 +9,7 @@ import type { BotChat, BotView } from '@shared/bots'
 import { EXTERNAL_ABILITIES, EXTERNAL_NAMES, type ExternalProvider } from '@shared/external-bots'
 import { timedOut } from '@shared/pending-send'
 import { resolveBotEmptyComposerTarget } from '@shared/sidebar-drafts'
+import { isPlainEscapeEvent } from '@shared/shortcuts'
 import type { UserContent } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { ExternalMark } from '@renderer/components/agents/marks/external-service'
@@ -40,6 +41,10 @@ import {
 import { useStableCallback } from '@renderer/features/session/composer/use-stable-callback'
 import { FirstMessage } from '@renderer/features/session/session-states'
 import { firstWaiting, pressWaitingCard } from '@renderer/features/session/waiting-card'
+import {
+  handleStopSessionKey,
+  resetStopSessionArm,
+} from '@renderer/features/session/stop-session-shortcut'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
@@ -281,7 +286,7 @@ export function ExternalComposer({
     if (content.length === 0) return
     const made = draftSend(sessionId, sessionId, taken, [i18n.language])
     // One sent again may be in the thread already.
-    const unshow = !running && !made.again ? showSending(sessionId, content) : null
+    const placeholder = !running && !made.again ? showSending(sessionId, content) : null
     host('sessions.queue', {
       sessionId,
       content,
@@ -289,17 +294,18 @@ export function ExternalComposer({
       requestId: made.pending.requestId,
     })
       .then(({ itemId }) => {
-        if (itemId) unshow?.()
+        placeholder?.answered(itemId)
       })
       .catch((reason: unknown) => {
-        unshow?.()
+        placeholder?.cancel()
         box.restore(taken)(reason)
         if (timedOut(reason)) box.setError(tc('prompt.sendUnsure'))
         keepDraftSend(sessionId, hostId, made, reason)
       })
   })
 
-  const stop = () =>
+  const stop = () => {
+    resetStopSessionArm()
     cancelTurnWithRestore({
       sessionId,
       hostId,
@@ -308,16 +314,30 @@ export function ExternalComposer({
       liveText: box.editor.current?.text() ?? box.source.text,
       onError: (error) => box.setError(errorMessage(error)),
     })
+  }
 
   // With nothing written, Enter and Esc answer the card that waits for the user, as its buttons show.
   const onKey = (event: KeyboardEvent, holds: boolean): boolean => {
     if (event.isComposing || event.keyCode === 229) return false
     const waiting = firstWaiting(sessionId)
-    if (event.key === 'Escape' && running) {
-      event.preventDefault()
-      if (!waiting) stop()
-      else if (!holds) pressWaitingCard(sessionId, 'escape', event.repeat)
-      return true
+    if (running) {
+      if (isPlainEscapeEvent(event) && waiting) {
+        event.preventDefault()
+        if (!holds) pressWaitingCard(sessionId, 'escape', event.repeat)
+        return true
+      }
+      const outcome = handleStopSessionKey(event, sessionId, {
+        hasWaitingCard: Boolean(waiting),
+      })
+      if (outcome === 'arm') {
+        event.preventDefault()
+        return true
+      }
+      if (outcome === 'stop') {
+        event.preventDefault()
+        stop()
+        return true
+      }
     }
     if (event.key !== 'Enter' || holds || !waiting || event.shiftKey || event.altKey) return false
     const key = isMod(event) ? 'confirm' : event.metaKey || event.ctrlKey ? null : 'enter'

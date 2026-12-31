@@ -55,8 +55,21 @@ import { restrictedSession } from './notices'
 import { WorktreeWentOnError } from './turn-errors'
 import { canSend } from './agent-tasks'
 import { removedWhileStarting } from './start-cancelled'
+import { timeCreateStep } from './create-timing'
 
 const LINKED_WORKTREE_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
+
+export function buildWorktreeCreateRequest(
+  requested: { base?: string; branch?: string; repositories?: string[] },
+  text: string,
+): Parameters<WorktreeManager['create']>[1] {
+  return {
+    ...(requested.base === undefined ? {} : { base: requested.base }),
+    ...(requested.branch === undefined ? {} : { branch: requested.branch }),
+    ...(requested.repositories === undefined ? {} : { repositories: requested.repositories }),
+    text,
+  }
+}
 
 /** What it needs of the session manager. */
 export interface SessionWorktreesHost {
@@ -185,6 +198,7 @@ export class SessionWorktrees {
     if (typeof manager.copyLocalFiles === 'function') {
       await manager.copyLocalFiles(record.projectPath, fresh)
     }
+    await manager.restoreLocalFiles?.(record.projectPath, previous, fresh)
     if (live.closing || this.host.live.get(live.id) !== live) {
       if (!this.host.has(live.id)) {
         void this.discardWorktree(record.projectPath, fresh)
@@ -563,16 +577,24 @@ export class SessionWorktrees {
       ...(base !== undefined ? { base } : {}),
       ...(repositories && repositories.length > 0 ? { repositories } : {}),
     }
-    const worktree =
+    const worktree = await timeCreateStep('worktree', () =>
       typeof manager.createDefault === 'function'
-        ? await manager.createDefault(projectPath, request)
-        : await manager.create(projectPath, request)
+        ? manager.createDefault(projectPath, request)
+        : manager.create(projectPath, request),
+    )
     return worktree ?? undefined
   }
 
   /** Whether the project's owner lets Bots change files on its current branch. */
   botsOnCurrentBranch(projectPath: string): boolean {
     return this.host.deps.worktrees?.settings(projectPath).botsOnCurrentBranch === true
+  }
+
+  /** Whether `projectPath` has a Git repository that a worktree could be created from. */
+  async hasRepository(projectPath: string): Promise<boolean> {
+    const manager = this.host.deps.worktrees
+    if (!manager || typeof manager.hasRepository !== 'function') return true
+    return manager.hasRepository(projectPath)
   }
 
   /** Creates a worktree and starts writing its branch name while the caller gets it ready. */
@@ -588,7 +610,7 @@ export class SessionWorktrees {
   ): Promise<WorktreeRecord> {
     const manager = this.host.deps.worktrees
     if (!manager) throw invalidParams(t('session.worktreeNeedsRepo'))
-    const worktree = await manager.create(projectPath, request)
+    const worktree = await timeCreateStep('worktree', () => manager.create(projectPath, request))
     if (
       message &&
       !request.branch?.trim() &&
@@ -885,17 +907,22 @@ export class SessionWorktrees {
       throw notFound(t('session.noWorktree'))
     }
     const state = await manager.inspect(record.projectPath, worktree, deliveredInto)
-    const others = this.worktreeUsers(worktree.path)
+    const others = this.otherUsers(record, this.worktreeUsers(worktree.path))
+    return { ...state, others }
+  }
+
+  /** Apply the same sharing rules before reusing a check and before removing a worktree. */
+  otherUsers(record: SessionRecord, users: readonly SessionRecord[]): string[] {
+    return users
       .filter(
         (user) =>
-          user.id !== sessionId &&
+          user.id !== record.id &&
           user.origin !== 'subagent' &&
           !this.host.live.get(user.id)?.prepared &&
           !this.host.isArchived(user),
       )
       .filter((user) => this.topOf(user).id !== this.topOf(record).id)
       .map((user) => user.id)
-    return { ...state, others }
   }
 
   /** The sessions outside the task that work in the folder. */

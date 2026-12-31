@@ -7,7 +7,7 @@ import { decodeTeamCbor } from '../main/ets/index.ts';
 import { askToJoin, fields, MEMBER, person } from './team-world.mjs';
 import { base64Of, bytesOf, hexOf, idBytes } from './team-ids.mjs';
 import { DAY, reply } from './company-server.mjs';
-import { ownersPhone } from './team-phone.mjs';
+import { obstacleOf, ownersPhone } from './team-phone.mjs';
 
 const NO_NETWORK = () => { throw new Error('no network'); };
 const isPost = (action) => ({ method, path }) => method === 'POST' && path.endsWith(`/${action}`);
@@ -39,22 +39,232 @@ async function newInProject() {
   return team;
 }
 
-test('a key that enough others gave counts as given, and does not hold back the rest', async () => {
+async function fullSlot(count = 1) {
   const team = await ownersPhone();
-  const { world, phone, lin, chen, tang, chenComputer, settlement } = team;
+  const { world, lin, tang, chenComputer, settlement } = team;
   const givers = [chenComputer, await world.join(tang), await world.join(person('何佳'))];
-  await world.refresh(settlement);
+  for (let i = 0; i < count; i++) await world.refresh(settlement);
   await world.refresh(settlement);
   const row = await askToJoin(world, lin);
   await letIn(team, row);
   const { envelope } = settlement.envelopes[0];
-  for (const { id } of givers) settlement.envelopes.push({ deviceId: row.deviceId, epoch: 2, senderDeviceId: id, envelope });
+  for (let epoch = 2; epoch < 2 + count; epoch++) {
+    for (const { id } of givers) settlement.envelopes.push({ deviceId: row.deviceId, epoch, senderDeviceId: id, envelope });
+  }
+  return { ...team, row };
+}
+
+for (const status of [403, 404]) {
+  test(`a split conflict refused with ${status} waits before another retry, even after restart`, async () => {
+    const { world, phone, settlement, row } = await fullSlot();
+    await phone.sync.refresh();
+    phone.now += 60_000;
+    world.seen.length = 0;
+    const sending = isPost(settlement.project + '/envelopes');
+    world.answer = async (request) => sending(request)
+      ? reply(status, { error: status === 403 ? 'forbidden' : 'not_found' }) : null;
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(sending).length, 1);
+    await phone.sync.refresh();
+    await phone.restart();
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(sending).length, 1);
+    world.answer = null;
+    phone.now += 60_000;
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(sending).length, 2);
+    const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
+    const approval = owed.find((item) => item.deviceId === row.deviceId);
+    assert.equal(approval.projects.find((p) => p.projectId === settlement.project).conflicts[0].attempts, 2);
+  });
+}
+
+test('a full slot waits separately while the approving phone delivers the rest', async () => {
+  const { world, phone, chen, settlement, row } = await fullSlot();
   await phone.sync.refresh();
   assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 2, 2, 3, 4]);
-  // That is all there was to do.
+  const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
+  const approval = owed.find((item) => item.deviceId === row.deviceId);
+  assert.equal(approval.done.includes(settlement.project), false);
+  assert.equal(approval.projects.find((p) => p.projectId === settlement.project).conflicts[0].epoch, 2);
+  // No immediate retry.
   world.seen.length = 0;
   await phone.sync.refresh();
   assert.deepEqual([world.seen.filter(isPost('envelopes')).length, settlement.state.members.has(hexOf(chen.id))], [0, true]);
+  for (let i = 0; i < 4; i++) {
+    phone.now += 60_000;
+    await phone.sync.refresh();
+  }
+  assert.equal(gifts(world, settlement), 2);
+  const final = JSON.parse((await phone.store.read(world.teamId)).content).content;
+  const kept = final.owed.find((item) => item.deviceId === row.deviceId);
+  assert.equal(kept.done.includes(settlement.project), false);
+  assert.equal(kept.projects.find((p) => p.projectId === settlement.project).conflicts[0].attempts, 3);
+});
+
+async function shelvedApproval() {
+  const team = await fullSlot();
+  const { world, phone, settlement, row } = team;
+  for (let i = 0; i < 4; i++) {
+    await phone.sync.refresh();
+    phone.now += 61_000;
+  }
+  const conflict = async () => {
+    const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
+    const approval = owed.find((item) => item.deviceId === row.deviceId);
+    return approval.projects.find((p) => p.projectId === settlement.project).conflicts[0];
+  };
+  assert.equal((await conflict()).attempts, 3);
+  await phone.restart();
+  world.seen.length = 0;
+  await phone.sync.refresh();
+  const sent = () => world.seen.filter(isPost(settlement.project + '/envelopes'));
+  assert.equal(sent().length, 0);
+  return { ...team, sent, conflict };
+}
+
+test('revoking this device retries a shelved slot once even after a restart', async () => {
+  const { phone, world, own, sent } = await shelvedApproval();
+  await phone.revoke(own);
+  assert.equal(sent().length, 1);
+  assert.equal(world.seen.filter(isPost('chain')).length, 1);
+  assert.equal(phone.team.farewell.reason, 'revoked');
+});
+
+test('a long list of shelved slots can finish in one manual revocation across request windows', async () => {
+  const { world, phone, settlement, row, own } = await fullSlot(17);
+  for (let pass = 0; pass < 12; pass++) {
+    await phone.sync.refresh();
+    phone.now += 61_000;
+    const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
+    const approval = owed.find((item) => item.deviceId === row.deviceId);
+    const progress = approval.projects.find((p) => p.projectId === settlement.project);
+    if (progress.conflicts?.filter((item) => item.attempts === 3).length === 17) break;
+    assert.ok(pass < 11, 'all 17 slots should reach the background limit');
+  }
+  await phone.restart();
+  await phone.sync.refresh();
+  world.seen.length = 0;
+  phone.meanwhile = async () => { phone.now += 60_000; };
+  assert.equal(await obstacleOf(phone.revoke(own)), '');
+  const posts = world.seen.filter(isPost(settlement.project + '/envelopes'));
+  assert.equal(posts.length, 17);
+  assert.equal(new Set(posts.map((post) => JSON.parse(post.body).envelopes[0].epoch)).size, 17);
+  assert.equal(phone.team.farewell.reason, 'revoked');
+});
+
+test('restoring during a local budget wait stops the final delivery and revocation', async () => {
+  const { phone, world, own, sent } = await shelvedApproval();
+  phone.sync.recentRequests = Array(100).fill(phone.now);
+  phone.meanwhile = async () => {
+    phone.now += 60_000;
+    world.isRestoring = true;
+  };
+  assert.equal(await obstacleOf(phone.revoke(own)), 'restoring');
+  assert.equal(sent().length, 0);
+  assert.equal(world.seen.filter(isPost('chain')).length, 0);
+});
+
+for (const step of ['members', 'envelopes']) {
+  test(`a header-only rate limit on ${step} pauses a manual revocation`, async () => {
+    const { phone, world, own, conflict } = await shelvedApproval();
+    let lists = 0;
+    world.answer = async ({ path }) => {
+      if (step === 'members' && path.endsWith('/members') && ++lists === 2 ||
+        step === 'envelopes' && path.endsWith('/envelopes')) return reply(429, '', { 'retry-after': '90' });
+      return null;
+    };
+    assert.equal(await obstacleOf(phone.revoke(own)), 'too-often');
+    assert.equal(world.seen.filter(isPost('chain')).length, 0);
+    assert.equal(phone.team.deviceId, own.id);
+    assert.equal((await conflict()).attempts, 3);
+  });
+}
+
+test('revocation waits through rate limits and network loss on a shelved slot', async () => {
+  const { phone, world, own, sent, conflict } = await shelvedApproval();
+  for (const [answer, reason] of [
+    [NO_NETWORK, 'unreached'], [() => reply(429, { error: 'rate_limited', retryAfter: 90 }), 'too-often'],
+  ]) {
+    world.seen.length = 0;
+    world.answer = async (request) => isPost('envelopes')(request) ? answer() : null;
+    assert.equal(await obstacleOf(phone.revoke(own)), reason);
+    assert.equal(sent().length, 1);
+    assert.equal(world.seen.filter(isPost('chain')).length, 0);
+    assert.equal(phone.team.deviceId, own.id);
+    assert.equal((await conflict()).attempts, 3);
+  }
+  world.answer = null;
+  phone.now += 91_000;
+  await phone.restart();
+  await phone.sync.refresh();
+  await phone.revoke(own);
+  assert.equal(phone.team.farewell.reason, 'revoked');
+});
+
+test('a pause stops a manual retry, and a full slot is still not a receipt', async () => {
+  const { phone, world, own, settlement, sent, conflict } = await shelvedApproval();
+  world.changes.due('something_new', { project: settlement });
+  assert.equal(await obstacleOf(phone.revoke(own)), 'paused');
+  assert.equal(sent().length, 0);
+  world.rekeys.length = 0;
+  world.answer = async (request) => isPost('chain')(request) ? reply(403, { error: 'forbidden' }) : null;
+  await assert.rejects(phone.revoke(own));
+  assert.equal(sent().length, 1);
+  assert.equal((await conflict()).attempts, 3);
+  await phone.sync.refresh();
+  assert.equal(sent().length, 1);
+});
+
+test('only confirming a project departure retries a shelved slot', async () => {
+  const { phone, world, own, lin, chen, settlement, sent, conflict } = await shelvedApproval();
+  const id = settlement.project;
+  const leave = (scope) => phone.sync.membership(world.teamId, own.id, id, scope, () => true);
+  world.answer = async (request) => {
+    if (request.path.endsWith(id + '/members')) {
+      return reply(200, { members: [lin, chen].map(({ id: accountId }) => ({ accountId, role: 'lead' })) });
+    }
+    if (isPost('envelopes')(request)) return reply(429, { error: 'rate_limited', retryAfter: 90 });
+    if (isPost('leave')(request)) return reply(200, { accountId: lin.id });
+    return null;
+  };
+  const scope = await leave(null);
+  assert.equal(sent().length, 0);
+  assert.equal(await obstacleOf(leave(scope)), 'too-often');
+  assert.equal(sent().length, 1);
+  assert.equal(world.seen.filter(isPost('leave')).length, 0);
+  assert.equal((await conflict()).attempts, 3);
+});
+
+test('a successful final delivery is saved even when revocation itself fails', async () => {
+  const { phone, world, own, settlement, row, sent, conflict } = await shelvedApproval();
+  const i = settlement.envelopes.findIndex((key) => key.deviceId === row.deviceId && key.epoch === 2);
+  settlement.envelopes.splice(i, 1);
+  world.answer = async (request) => isPost('chain')(request) ? reply(403, { error: 'forbidden' }) : null;
+  await assert.rejects(phone.revoke(own));
+  assert.equal(sent().length, 1);
+  assert.equal(await conflict(), undefined);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.equal(sent().length, 1);
+});
+
+test('the approving phone defers project keys while a device is being removed', async () => {
+  const team = await ownersPhone();
+  const { world, phone, lin, settlement } = team;
+  const row = await askToJoin(world, lin);
+  await letIn(team, row);
+  world.answer = async (request, who) => {
+    if (!request.path.endsWith('/devices')) return null;
+    const data = JSON.parse(world.route(request, who).body);
+    data.devices.find((device) => device.deviceId === row.deviceId).revokedAt = new Date(world.time).toISOString();
+    return reply(200, data);
+  };
+  await phone.sync.refresh();
+  assert.equal(gifts(world, settlement), 0);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2]);
 });
 
 test('a key that is not here yet goes along once it is', async () => {
@@ -72,6 +282,24 @@ test('a key that is not here yet goes along once it is', async () => {
   settlement.envelopes.push(key);
   await phone.sync.refresh();
   assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 3]);
+});
+
+test('a previous approval still gets a missing older key once the approving phone has it', async () => {
+  const team = await ownersPhone();
+  const { world, phone, lin, own, settlement } = team;
+  await world.refresh(settlement);
+  await world.refresh(settlement);
+  const older = settlement.envelopes.find((row) => row.deviceId === own.id && row.epoch === 3);
+  assert.ok(older);
+  settlement.envelopes = settlement.envelopes.filter((row) => row !== older);
+  const row = await askToJoin(world, lin);
+  await letIn(team, row);
+  await phone.sync.refresh();
+  assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 4]);
+  settlement.envelopes.push(older);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 3, 4]);
 });
 
 test('nothing goes out for a project that is paused', async () => {
@@ -150,7 +378,30 @@ test('whoever comes back to the team gets nothing of a project that has not take
   assert.equal(epochsFor(world.team, row.deviceId).length, 3);
 });
 
-test('keys that the server does not take for good are not sent again', async () => {
+for (const status of [403, 404]) {
+  test(`a ${status} keeps the approving device's batch pending for a fresh check`, async () => {
+    const team = await ownersPhone();
+    const { world, phone, lin, settlement } = team;
+    await world.refresh(settlement);
+    const row = await askToJoin(world, lin);
+    await letIn(team, row);
+    const sending = isPost(settlement.project + '/envelopes');
+    world.answer = async (request) => sending(request)
+      ? reply(status, { error: status === 403 ? 'forbidden' : 'not_found' }) : null;
+    await phone.sync.refresh();
+    world.answer = null;
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(sending).length, 1);
+    assert.deepEqual(epochsFor(settlement, row.deviceId), []);
+    await phone.restart();
+    phone.now += 60_000;
+    await phone.sync.refresh();
+    assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 3]);
+    assert.equal(world.seen.filter(sending).length, 2);
+  });
+}
+
+test('keys that the server refuses are not sent again immediately', async () => {
   for (const [answer, times] of [
     [() => reply(400, { error: 'invalid_request' }), 1], [() => reply(403, { error: 'forbidden' }), 1],
     [() => reply(409, { error: 'rekey_pending' }), 3], [() => reply(403, '<html></html>'), 3], [NO_NETWORK, 3],
@@ -173,6 +424,37 @@ test('what is there is sealed again only when everybody with the newest key may 
   await world.refresh(settlement, [chen]);
   await phone.sync.refresh();
   assert.deepEqual([isReadable(settlement), phone.pauses], [true, {}]);
+});
+
+test('unconfirmed membership pauses both kinds of delivery without a rekey task', async () => {
+  const team = await ownersPhone();
+  const { world, phone, settlement, lin, tang, chenComputer } = team;
+  const old = await world.join(tang);
+  await world.grant(settlement, tang);
+  await world.revoke(old);
+  await world.refresh(settlement);
+  const row = await askToJoin(world, lin);
+  await letIn(team, row);
+  const peer = await world.addDevice(tang, world.computer, { method: 4 });
+  const visitor = person('Visitor');
+  await world.join(visitor);
+  const before = world.anchors();
+  // The grant is beyond the anchor of its signer's revocation.
+  settlement.lead = chenComputer;
+  await world.grant(settlement, visitor);
+  await world.commit(world.team, world.computer, [fields(7, idBytes(chenComputer.id), 1)], {
+    rotate: (draft) => { draft.devices.get(hexOf(chenComputer.id)).revoked = true; }, anchors: before,
+  });
+  settlement.lead = world.computer;
+  await world.refresh(settlement);
+  const sent = () => world.seen.filter((r) => isPost('envelopes')(r) && r.path.includes(settlement.project))
+    .flatMap((r) => JSON.parse(r.body).envelopes.map((item) => item.deviceId));
+  assert.equal(world.rekeys.length, 0);
+  await phone.sync.refresh();
+  assert.deepEqual(sent(), []);
+  await world.takeOut(settlement, visitor);
+  await phone.sync.refresh();
+  assert.deepEqual(new Set(sent()), new Set([row.deviceId, peer.id]));
 });
 
 test('nor while the project waits for somebody to look at who is in it', async () => {
@@ -339,4 +621,52 @@ test('an invitation brings in nobody but whoever has used it', async () => {
   await phone.sync.refresh();
   assert.deepEqual(phone.content.waiting.map(({ requestId, invite }) => [requestId, invite]).sort(),
     [[good.requestId, 'open'], [own.requestId, '']].sort());
+});
+
+for (const list of ['projects', 'members', 'devices', 'projects on leave']) {
+  test('a gap in the last ' + list + ' list cannot waive a shelved delivery', async () => {
+    const { phone, world, own, lin, chen, settlement, row, sent, conflict } = await shelvedApproval();
+    const leaving = list === 'projects on leave';
+    const name = leaving ? 'projects' : list;
+    const last = leaving ? 3 : 2;
+    let reads = 0;
+    world.answer = async (request, who) => {
+      if (request.path.endsWith(settlement.project + '/members')) {
+        return reply(200, { members: [lin, chen].map(({ id: accountId }) => ({ accountId, role: 'lead' })) });
+      }
+      if (request.path.endsWith(world.teamId + '/' + name) && ++reads === last) {
+        const data = JSON.parse(world.route(request, who).body);
+        const before = data[name].length;
+        data[name] = data[name].filter(item => item.id !== settlement.project &&
+          (name !== 'members' || item.accountId !== lin.id) && item.deviceId !== row.deviceId);
+        assert.equal(data[name].length, before - 1);
+        return reply(200, data);
+      }
+      if (isPost('envelopes')(request)) return reply(429, { error: 'rate_limited', retryAfter: 90 });
+      if (isPost('leave')(request)) return reply(200, { accountId: lin.id });
+      return null;
+    };
+    const leave = scope => phone.sync.membership(world.teamId, own.id, settlement.project, scope, () => true);
+    const result = await obstacleOf(leaving ? leave(await leave(null)) : phone.revoke(own));
+    assert.equal(reads, last);
+    assert.equal(result, 'changed');
+    assert.equal(sent().length, 0);
+    assert.equal(world.seen.filter(isPost(leaving ? 'leave' : 'chain')).length, 0);
+    assert.equal(phone.team.deviceId, own.id);
+    assert.equal((await conflict()).attempts, 3);
+  });
+}
+
+test('an explicit revocation of the recipient lets this phone retire without delivering', async () => {
+  const { phone, world, own, row, sent } = await shelvedApproval();
+  world.answer = async (request, who) => {
+    if (!request.path.endsWith('/devices')) return null;
+    const data = JSON.parse(world.route(request, who).body);
+    data.devices.find(device => device.deviceId === row.deviceId).revokedAt = new Date(world.time).toISOString();
+    return reply(200, data);
+  };
+  await phone.revoke(own);
+  assert.equal(sent().length, 0);
+  assert.equal(world.seen.filter(isPost('chain')).length, 1);
+  assert.equal(phone.team.farewell.reason, 'revoked');
 });

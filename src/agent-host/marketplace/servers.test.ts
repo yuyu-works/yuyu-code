@@ -520,3 +520,55 @@ describe('libraryServers', () => {
     })
   })
 })
+
+it('hands Profer distinct legal names and the last environment value for each key', () => {
+  const names = [
+    'KETTU-',
+    'docs',
+    'Docs',
+    'lark-mcp',
+    'lark-mcp-kettu',
+    'bad__name!',
+    'prototype',
+    '1',
+    '_1',
+    '---',
+    'unnamed',
+  ]
+  const items = names.map((name) =>
+    server(
+      {
+        type: 'stdio',
+        runtime: 'node',
+        command: 'node',
+        args: [],
+        env: [{ name: 'VAR', value: 'configured' }],
+      },
+      { name, id: 'manual:' + name, run: { mode: 'agent' } },
+    ),
+  )
+  const sent = libraryServers(items, new Map(), 'profer', ALL_TRANSPORTS, {
+    platform: 'darwin',
+    taken: ['kettu'],
+    node: { command: '/node', env: { VAR: 'runtime', Var: 'other' } },
+  })
+  expect(sent.map((s) => s.name)).toEqual([
+    'KETTU--2',
+    'docs',
+    'Docs-2',
+    'lark-mcp-kettu',
+    'lark-mcp-kettu-2',
+    'bad-name-',
+    'prototype-kettu',
+    '1',
+    '_1-2',
+    '---',
+    'unnamed-2',
+  ])
+  expect(sent[0]).toMatchObject({
+    env: [
+      { name: 'VAR', value: 'configured' },
+      { name: 'Var', value: 'other' },
+    ],
+  })
+})

@@ -2,8 +2,8 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  archivedRoot, currentWorkflowStep, workflowLocaleName, workflowNoteSession, workflowSourceId, workflowStepDisplayName,
-  DockPlace, effectiveSessionPinScope,
+  archivedRoot, currentWorkflowStep, phoneStepPick, workflowLocaleName, workflowNoteSession, workflowSourceId,
+  workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
   RoundView,
@@ -70,6 +70,7 @@ import {
 } from '../yuyu/YuyuWorkflowSource';
 import type { WorkflowLack, WorkflowSource, WorkflowSourceAnswer } from '../yuyu/YuyuWorkflowSource';
 import { workflowPlace, workflowRingStates, workflowTabSpoken, workflowTabText } from '../yuyu/YuyuWorkflowWords';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 type TaskViewTab = 'flowchart' | 'timeline';
 
@@ -749,6 +750,7 @@ export struct TaskScreen {
       }
       .id(TITLE)
       .layoutWeight(1)
+      .clip(true)
       .justifyContent(FlexAlign.Center);
       if (this.summary() !== undefined) {
         Column() {
@@ -776,7 +778,7 @@ export struct TaskScreen {
         WorkflowRing({
           states: this.ringStates(), ended: this.endedEarly(), box: 16, palette: this.palette,
           reduceMotion: this.store.reduceMotion,
-        });
+        }).flexShrink(0);
         Text(this.taskTitle())
           .fontSize(scaledFont(16, this.store.textSizeIndex))
           .maxFontScale(1.2)
@@ -785,8 +787,9 @@ export struct TaskScreen {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1);
-        YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
+        YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 }).flexShrink(0);
       }
+      .constraintSize({ maxWidth: '100%' })
       .justifyContent(FlexAlign.Center);
       Text(this.taskSubtitle())
         .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -794,7 +797,8 @@ export struct TaskScreen {
         .fontColor(this.palette.ink3)
         .fontFeature("'tnum' 1")
         .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis });
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: '100%' });
     }
     .constraintSize({ maxWidth: '100%', minHeight: BarSize.button })
     .justifyContent(FlexAlign.Center)
@@ -1114,12 +1118,18 @@ export struct TaskScreen {
           onConfirm: (pick: StepPick | null, pinForEveryTask: boolean): void => {
             const targetStep = this.pickingStep;
             const wfId = this.summary()?.workflowId ?? '';
+            const ownTaskPin = targetStep !== undefined ? this.pickFor(targetStep.id) : undefined;
+            const wfPin = targetStep !== undefined && wfId.length > 0
+              ? this.store.workflowFor(this.hostId, wfId)?.pins[targetStep.id]
+              : undefined;
             this.pickingStep = undefined;
             if (targetStep === undefined) return;
+            const taskPick = phoneStepPick(pick, ownTaskPin, wfPin);
+            const workflowPick = pinForEveryTask && wfId.length > 0 ? phoneStepPick(pick, wfPin) : null;
             void this.runAction(async (): Promise<void> => {
-              await this.store.pinTaskStep(this.hostId, this.taskId, targetStep.id, pick);
+              await this.store.pinTaskStep(this.hostId, this.taskId, targetStep.id, taskPick);
               if (pinForEveryTask && wfId.length > 0) {
-                await this.store.pinWorkflowStep(this.hostId, wfId, targetStep.id, pick);
+                await this.store.pinWorkflowStep(this.hostId, wfId, targetStep.id, workflowPick);
               }
             });
           },
@@ -1277,7 +1287,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)
@@ -1286,7 +1298,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).save).fontSize(14).fontWeight(600).fontColor(this.palette.onFill);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.control)
@@ -1328,7 +1342,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)

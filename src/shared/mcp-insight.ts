@@ -29,7 +29,7 @@ export type McpRunState =
   | { state: 'needs-sign-in' }
   | { state: 'by-agent' }
   /** `held` when it waits for its saved keys to be confirmed, which `reason` says too. */
-  | { state: 'error'; reason: string; at: number; held?: true }
+  | { state: 'error'; reason: string; at: number; held?: true; missingCommand?: string }
 
 export type McpToolTag = 'read-only' | 'changes' | 'deletes'
 
@@ -284,10 +284,13 @@ export function tokensOf(bytes: number): number {
   return Math.ceil(bytes / 4)
 }
 
-/** How an agent carries a server's tools: Claude Code looks them up and holds only names. */
-export function carryOf(agentId: AgentId, gated: boolean): McpCarry {
+/**
+ * How an agent carries a server's tools: Claude Code and agents that defer MCP tools lazily
+ * (such as agy 1.5.26+) hold only names until a tool is invoked.
+ */
+export function carryOf(agentId: AgentId, gated: boolean, deferred = false): McpCarry {
   if (gated) return 'gateway'
-  return harnessOf(agentId) === 'claude-code' ? 'names' : 'full'
+  return deferred || harnessOf(agentId) === 'claude-code' ? 'names' : 'full'
 }
 
 /** The tokens a server's tools that are on take in each turn of an agent carrying them so. */

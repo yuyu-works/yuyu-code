@@ -197,7 +197,12 @@ export function AccessCard({
       : { allow: allowed, scope: answer === 'always' ? 'always' : 'once', at: 0 }
 
   return (
-    <div ref={card} data-entry-id={entryId} className={cn('min-w-0', className)}>
+    <div
+      ref={card}
+      data-entry-id={entryId}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated={waiting}>
         <RequestFoldsContext value={folds}>
           <PermissionRequest

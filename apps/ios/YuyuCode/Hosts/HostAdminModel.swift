@@ -406,6 +406,9 @@ final class HostAdminModel {
     return status
   }
 
+  /// 仅当主机 `host.info.remoteDownloadOnly` 显式为真时，才允许调用 `updates.downloadOnly`。
+  var supportsRemoteDownloadOnly: Bool { details?.remoteDownloadOnly == true }
+
   /// 触发下载更新，立即进入提交反馈态并在返回时同步主机最新状态（兼容旧版主机返回 nil）。
   func downloadUpdate() async throws {
     guard let client else { return }
@@ -413,6 +416,32 @@ final class HostAdminModel {
     do {
       let returned = try await client.downloadUpdate()
       updateTracker.finishAction(returnedStatus: returned)
+    } catch {
+      updateTracker.failAction()
+      throw error
+    }
+  }
+
+  /// 仅预下载更新包、不自动重启；若另一端已开始下载导致冲突，同步主机当前状态展示。
+  func downloadUpdateOnly() async throws {
+    guard let client else { return }
+    updateTracker.beginAction(.downloading)
+    do {
+      let returned = try await client.downloadUpdateOnly()
+      updateTracker.finishAction(returnedStatus: returned)
+    } catch let error as HostRequestError where error.code == "conflict" {
+      updateTracker.failAction()
+      if let latest = try? await client.updateStatus() {
+        updateTracker.apply(status: latest)
+        switch latest.effectivePhase {
+        case .downloading, .moving, .accepted, .ready, .waitingForIdle, .awaitingConfirmation,
+          .awaitingHostConfirmation, .restarting:
+          return
+        default:
+          break
+        }
+      }
+      throw error
     } catch {
       updateTracker.failAction()
       throw error

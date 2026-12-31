@@ -14,6 +14,9 @@ import type { HostStatus } from '@shared/remote/hosts'
 import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
 import type { SessionSnapshot } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { SessionDispatcher } from '../agent-host/session-dispatcher'
+import { SessionTools } from '../agent-host/session-tools'
+import type { SessionToolsDeps } from '../agent-host/session-tools/types'
 import {
   handleHostBridgeCall,
   listBridgeTargets,
@@ -30,7 +33,120 @@ function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
   } as unknown as HostStatus
 }
 
+function standbyHost(): HostStatus {
+  return {
+    ...makeHost({ id: 'peer' }),
+    ssh: { target: 'dev@sandbox', port: 47821, startup: 'on_demand' },
+    connection: { state: 'offline', sshPaused: 'idle' },
+  }
+}
+
 describe('main host-bridge', () => {
+  it('does not read a host that disappeared from the account during wake', async () => {
+    const standby = standbyHost()
+    const callHost = vi.fn(async () => [])
+    const calls: HostBridgeCall[] = [
+      { kind: 'wake_host', hostId: standby.id, detail: 'projects' },
+      { kind: 'list_sessions', hostId: standby.id, page: { limit: 1, includeArchived: false } },
+    ]
+    for (const call of calls) {
+      const answer = await handleHostBridgeCall({
+        call,
+        hosts: [standby],
+        openHostIds: new Set(),
+        currentHost: () => undefined,
+        ensureHostOnline: async () => true,
+        callHost,
+      })
+      expect(answer).toMatchObject({ ok: false, code: 'offline' })
+    }
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
+  it('uses the capabilities reported after waking for an unfiltered session list', async () => {
+    const standby = standbyHost()
+    let current = standby
+    const calls: unknown[] = []
+    const params = {
+      hosts: [standby],
+      openHostIds: new Set<string>(),
+      currentHost: (id: string) => (id === current.id ? current : undefined),
+      ensureHostOnline: async () => {
+        current = makeHost({
+          id: standby.id,
+          connection: {
+            state: 'online',
+            relay: 'relay',
+            features: [ARCHIVED_SESSIONS_LAZY_FEATURE],
+          },
+        })
+        return true
+      },
+      callHost: async (_id: string, method: string, args: unknown) => {
+        calls.push([method, args])
+        return []
+      },
+    }
+    await handleHostBridgeCall({
+      ...params,
+      call: {
+        kind: 'list_sessions',
+        hostId: standby.id,
+        page: { limit: 1, includeArchived: false },
+      },
+    })
+    expect(calls).toEqual([['sessions.list', { excludeArchived: true }]])
+  })
+
+  it('wakes a standby host for a project lookup without reading all sessions first', async () => {
+    const standby = standbyHost()
+    const online = makeHost({
+      id: standby.id,
+      connection: { state: 'online', relay: 'relay', features: [ARCHIVED_SESSIONS_LAZY_FEATURE] },
+    })
+    let awake = false
+    const calls: unknown[] = []
+    const dispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/unused',
+      platform: 'linux',
+      hostId: () => 'local',
+      hostName: () => 'Local',
+      projects: () => [],
+      agents: () => [],
+      localWorkingSessions: () => 0,
+      sessionTitle: () => 'Starter',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unused')
+      },
+      log: () => {},
+      bridge: (call) =>
+        handleHostBridgeCall({
+          call,
+          hosts: [awake ? online : standby],
+          currentHost: () => (awake ? online : standby),
+          openHostIds: new Set(awake ? [standby.id] : []),
+          ensureHostOnline: async () => {
+            awake = true
+            return true
+          },
+          callHost: async (_id, method, args) => {
+            if (method === 'projects.list') return [{ path: '/repo', name: 'App' }]
+            if (method === 'agents.list' || method === 'sessions.list') calls.push([method, args])
+            return []
+          },
+        }),
+    })
+    const tools = new SessionTools({ dispatcher, info: () => null } as unknown as SessionToolsDeps)
+    const result = await tools.call({ sessionId: 'starter', project: '/local' }, 'list_sessions', {
+      host: standby.id,
+      project: 'App',
+    })
+    expect(result.structuredContent).toEqual({ sessions: [] })
+    expect(calls).toEqual([['sessions.list', { projectPath: '/repo', excludeArchived: true }]])
+  })
+
   it('scopes list_sessions on capable hosts and keeps full reads for older hosts and reconciliation', async () => {
     const host = makeHost({
       id: 'peer',

@@ -84,7 +84,12 @@ function Pages({ place }: Props) {
   return taskId ? (
     <TaskPage key={taskId} scope={scope} taskId={taskId} page={page} />
   ) : (
-    <TaskForm key={project.projectId} scope={scope} detail={null} />
+    <TaskForm
+      key={place.recoverFrom ?? project.projectId}
+      scope={scope}
+      detail={null}
+      recoverFrom={place.recoverFrom}
+    />
   )
 }
 

@@ -51,6 +51,7 @@ import {
   type Migration,
 } from '../storage'
 import { fileProblem, parseWorkflow, problemText, workflowHash, toolProblems } from './format'
+import { phoneStepPick } from './phone-pick'
 import { ReplacedCopies } from './replaced'
 
 export const WORKFLOWS_VERSION = 2
@@ -673,7 +674,26 @@ export class WorkflowLibrary {
     if (origin?.kind === 'plugin') {
       throw new HostError('restricted', t('plugins.fromPlugin', { plugin: origin.plugin }))
     }
-    await this.removeWorkflowFiles(workflowId)
+    const files = await this.matchingFilesStrict(workflowId)
+    const displayed = files.length > 0 ? await this.readOne(workflowId, files) : null
+    if (displayed !== null && displayed.workflow === null && displayed.problems.length > 0) {
+      await rm(displayed.file, { force: true })
+      let remaining: string[]
+      try {
+        remaining = await this.matchingFilesStrict(workflowId)
+      } catch (error) {
+        this.deps.changed?.()
+        throw error
+      }
+      if (remaining.length > 0) {
+        this.deps.changed?.()
+        return
+      }
+    } else {
+      for (const file of files) {
+        await rm(file, { force: true })
+      }
+    }
     await rm(this.approvedFileOf(workflowId), { force: true })
     await rm(this.pendingFileOf(workflowId), { force: true })
     await this.replaced.dropAll(workflowId)
@@ -684,9 +704,15 @@ export class WorkflowLibrary {
     this.deps.changed?.()
   }
 
-  setPin(workflowId: string, stepId: string, pick: StepPick | null): Promise<WorkflowEntry> {
+  setPin(
+    workflowId: string,
+    stepId: string,
+    sent: StepPick | null,
+    fromPhone = false,
+  ): Promise<WorkflowEntry> {
     return this.queued(async () => {
       const { entry } = await this.read(workflowId)
+      const pick = fromPhone ? phoneStepPick(sent, entry.pins[stepId]) : sent
       if (!entry.workflow?.steps.some((step) => step.id === stepId && step.by === 'agent')) {
         throw invalidParams(t('workflow.noSuchStep'))
       }
@@ -906,21 +932,26 @@ export class WorkflowLibrary {
   }
 
   private async removePluginNow(pluginId: string, keep: readonly string[]): Promise<void> {
-    let removed = false
+    const targets: string[] = []
     for (const [id, record] of Object.entries(this.data.entries)) {
       const { origin } = record
       if (origin?.kind !== 'plugin' || origin.pluginId !== pluginId) continue
       if (keep.includes(origin.name)) continue
-      await this.removeWorkflowFiles(id)
+      targets.push(id)
+    }
+    if (targets.length === 0) return
+    const exactNames = new Set(await this.listWorkflowFileNames())
+    for (const id of targets) {
+      if (exactNames.has(`${id}.yaml`)) {
+        await rm(this.fileOf(id), { force: true })
+      }
       await rm(this.approvedFileOf(id), { force: true })
       await rm(this.pendingFileOf(id), { force: true })
       await this.replaced.dropAll(id)
       this.approvedSynced.delete(id)
       delete this.data.entries[id]
       delete this.data.pins[id]
-      removed = true
     }
-    if (!removed) return
     this.save()
     this.deps.changed?.()
   }
@@ -1435,6 +1466,13 @@ export class WorkflowLibrary {
     }
   }
 
+  private async matchingFilesStrict(id: string): Promise<string[]> {
+    if (!ID.test(id)) return []
+    const names = await this.listWorkflowFileNames()
+    const matched = names.filter((name) => fileStemId(name) === id)
+    return sortCandidates(id, matched).map((name) => path.join(this.deps.dir, name))
+  }
+
   private async matchingFilesOf(id: string): Promise<string[]> {
     if (!ID.test(id)) return []
     let names: string[]
@@ -1450,13 +1488,6 @@ export class WorkflowLibrary {
   private async targetFileOf(id: string): Promise<string> {
     const files = await this.matchingFilesOf(id)
     return files[0] ?? this.fileOf(id)
-  }
-
-  private async removeWorkflowFiles(id: string): Promise<void> {
-    const files = await this.matchingFilesOf(id)
-    for (const file of files) {
-      await rm(file, { force: true })
-    }
   }
 
   private async readLibrary(): Promise<Read[]> {

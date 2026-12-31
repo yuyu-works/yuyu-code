@@ -43,6 +43,7 @@ import {
   resolveMathContainerWidthVp,
 } from '../state/InlineMathStore';
 import type { InlineMathCacheEntry } from '../state/InlineMathStore';
+import type { ReplyGalleryLoader } from '../state/ReplyGalleryCache';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import type { ThemePalette } from '../theme/Palette';
 import {
@@ -59,6 +60,7 @@ import { sessionStrings } from '../theme/SessionStrings';
 import { GitHubReferenceChip } from './GitHubReferenceChip';
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
+import { ReplyGalleryCard } from './ReplyGalleryCard';
 import { RichBlockWebView } from './RichBlockWebView';
 import { RunningThreadRefs, runningMarkPlaceholder } from './RunningThreadRefs';
 import { NO_THREAD_REF_PRESS, ThreadRefPress, threadRefMarkImage } from './ThreadRefViews';
@@ -265,6 +267,7 @@ export struct MarkdownText {
   @Prop scrollAnchorIndex: number = -1;
   @Prop searchHit: TranscriptHit | null = null;
   onSearchText?: (controller: TextController) => void;
+  @Prop galleryOnline: boolean = true;
   @StorageProp(INLINE_MATH_REVISION_KEY) @Watch('onInlineMathRevision') private inlineMathRev: number = 0;
   @StorageProp(SYSTEM_FONT_SCALE_KEY) @Watch('syncInlineMath') private systemFontScale: number = 1;
   @StorageProp(YUYU_READING_FONT_KEY) private readingFont: ReadingFontChoice = 'system';
@@ -279,6 +282,8 @@ export struct MarkdownText {
   onOpenArtifactLink?: (rawUrl: string) => void;
   onAnchorPosition?: (yOffsetVp: number) => void;
   onSelectWords?: (block: MarkdownBlock, words: string) => void;
+  onOpenGalleryImage?: (path: string) => void;
+  galleryLoader?: ReplyGalleryLoader;
   /** Finds the sessions and Bot requests a reply names; absent where the text is in no thread. */
   threadRefs?: ThreadRefDirectory;
   @State private threadRefTick: number = 0;
@@ -570,7 +575,7 @@ export struct MarkdownText {
         this.collectInlineMathFromSpans(block.spans, 16, false, block.task === true, seen, nextKeys);
       } else if (block.kind === 'quote') {
         this.collectInlineMathFromSpans(block.spans, 16, false, block.alertKind === undefined, seen, nextKeys);
-      } else if (block.kind !== 'code' && block.kind !== 'rule') {
+      } else if (block.kind !== 'code' && block.kind !== 'rule' && block.kind !== 'card_gallery') {
         const font = block.kind === 'heading' && (block.level ?? 0) <= 2 ? 17 : 16;
         this.collectInlineMathFromSpans(block.spans, font, block.kind === 'heading', false, seen, nextKeys);
       }
@@ -769,6 +774,28 @@ export struct MarkdownText {
     this.openExternalUrl(span.url ?? '');
   }
 
+  private handleGalleryImageTap(path: string): void {
+    if (path.length === 0) return;
+    if (this.onOpenGalleryImage !== undefined) {
+      this.onOpenGalleryImage(path);
+      return;
+    }
+    if (this.onOpenLocalLink !== undefined) {
+      this.onOpenLocalLink(path);
+      return;
+    }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, path);
+      void pasteboard.getSystemPasteboard().setData(data);
+      const name = basenameOfPath(path);
+      this.getUIContext().getPromptAction().showToast({
+        message: this.language === 'zh-CN' ? `已复制路径：${name}` : `Copied path: ${name}`,
+      });
+    } catch {
+      // Ignore clipboard errors in non-interactive hosts.
+    }
+  }
+
   private copyTable(rows: MarkdownSpan[][][]): void {
     if (rows.length === 0) return;
     const formatCell = (cell: MarkdownSpan[]): string =>
@@ -800,6 +827,7 @@ export struct MarkdownText {
     if (this.user) {
       return block.kind === 'heading' ? 10 : 6;
     }
+    if (block.kind === 'card_on_computer' || block.kind === 'card_note') return 8;
     const em = scaledFont(16, this.textSizeIndex);
     if (block.kind === 'heading') return Math.round(em * 1.1);
     if (prev.kind === 'heading') return Math.round(em * 0.4);
@@ -837,7 +865,7 @@ export struct MarkdownText {
       const widthBucket = mathWidthBucket(containerW);
       return `|D:${streamTag}:${copiedTag}:${widthBucket}:${key}:${part}`;
     }
-    if (block.kind === 'code' || block.kind === 'rule') return '';
+    if (block.kind === 'code' || block.kind === 'rule' || block.kind === 'card_note' || block.kind === 'card_on_computer' || block.kind === 'card_gallery') return '';
     if (block.kind === 'table' && block.rows !== undefined) {
       let token = '';
       for (let r = 0; r < block.rows.length; r++) {
@@ -871,13 +899,14 @@ export struct MarkdownText {
   }
 
   private blocksForRender(): MarkdownBlock[] {
-    // Touch reactive layout width, math revision, copy state, and thread-ref ticks so ArkUI V1
-    // re-evaluates ForEach keys when width buckets or cached formula states change.
+    // Touch reactive layout width, math revision, copy state, online state, and thread-ref ticks so ArkUI V1
+    // re-evaluates ForEach keys when width buckets, connection status, or cached formula states change.
     if (
       this.mathRenderTick < 0 ||
       this.threadRefTick < 0 ||
       this.effectiveContainerWidthVp() < 0 ||
-      this.copiedDisplayMathKey.length < 0
+      this.copiedDisplayMathKey.length < 0 ||
+      (this.galleryOnline ? 1 : 0) < 0
     ) {
       return this.blocks;
     }
@@ -890,7 +919,12 @@ export struct MarkdownText {
     const repo = this.threadRefs?.github?.repository;
     const mathTok = this.blockMathStatusToken(block) + this.blockRefToken(block) +
       (repo ? '|' + repo.owner + '/' + repo.repo : '');
-    return `${prevKind}|${this.user ? 'u' : this.readingFont}|${base}${mathTok}`;
+    const langTag = block.kind === 'card_on_computer'
+      ? `|${this.language}`
+      : (block.kind === 'card_gallery'
+        ? `|${this.language}|${this.galleryOnline ? '1' : '0'}|${this.galleryLoader !== undefined ? 'L1' : 'L0'}`
+        : '');
+    return `${prevKind}|${this.user ? 'u' : this.readingFont}|${base}${mathTok}${langTag}`;
   }
 
   private spanRenderKey(
@@ -1463,6 +1497,41 @@ export struct MarkdownText {
       .alignItems(HorizontalAlign.Start)
       .padding({ left: 12 })
       .border({ width: { left: 2 }, color: this.palette.lineStrong });
+    } else if (block.kind === 'card_gallery') {
+      Column() {
+        ReplyGalleryCard({
+          galleryTitle: block.galleryTitle ?? '',
+          galleryItems: block.galleryItems ?? [],
+          galleryNote: block.galleryNote ?? '',
+          galleryDone: block.galleryDone !== false,
+          palette: this.palette,
+          language: this.language,
+          textSizeIndex: this.textSizeIndex,
+          galleryOnline: this.galleryOnline,
+          loader: this.galleryLoader,
+          onOpenImage: (path: string): void => this.handleGalleryImageTap(path),
+        });
+      }
+      .width('100%')
+      .padding({ left: this.listBlockIndent(block) });
+    } else if (block.kind === 'card_on_computer') {
+      Text(sessionStrings(this.language).cardOpenOnComputer)
+        .fontFamily(this.proseFontFamily())
+        .fontSize(scaledFont(13, this.textSizeIndex))
+        .lineHeight(scaledFont(18, this.textSizeIndex))
+        .fontColor(this.palette.threadMuted)
+        .copyOption(CopyOptions.LocalDevice)
+        .width('100%')
+        .padding({ left: this.listBlockIndent(block) });
+    } else if (block.kind === 'card_note') {
+      Text(block.spans.length > 0 ? block.spans[0].text : '')
+        .fontFamily(this.proseFontFamily())
+        .fontSize(scaledFont(13, this.textSizeIndex))
+        .lineHeight(scaledFont(18, this.textSizeIndex))
+        .fontColor(this.palette.threadMuted)
+        .copyOption(CopyOptions.LocalDevice)
+        .width('100%')
+        .padding({ left: this.listBlockIndent(block) });
     } else if (block.kind === 'rule') {
       Divider().color(this.palette.line).width('100%');
     } else {

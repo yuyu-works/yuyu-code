@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.FleetHostPhase
 import com.anzhiyu.yuyucode.kit.model.FleetOverallPhase
@@ -38,11 +39,15 @@ class FleetUpdateControllerTest {
         override val events: Flow<HostEvent> = _events
 
         val downloadCalls = mutableListOf<Unit>()
+        val downloadOnlyCalls = mutableListOf<Unit>()
         val restartCalls = mutableListOf<Unit>()
         val cancelCalls = mutableListOf<Unit>()
         val confirmCalls = mutableListOf<Pair<String, String>>()
 
+        var hostInfoHandler: suspend () -> JsonElement? = { null }
+        var statusHandler: suspend () -> JsonElement? = { null }
         var downloadHandler: suspend () -> JsonElement? = { null }
+        var downloadOnlyHandler: suspend () -> JsonElement? = { null }
         var restartHandler: suspend () -> JsonElement? = { null }
         var cancelHandler: suspend () -> JsonElement? = { null }
         var confirmHandler: suspend (requestId: String, action: String) -> JsonElement? = { _, _ -> null }
@@ -60,9 +65,15 @@ class FleetUpdateControllerTest {
         }
 
         override suspend fun request(method: String, params: JsonObject): JsonElement? = when (method) {
+            "host.info" -> hostInfoHandler()
+            "updates.status" -> statusHandler()
             "updates.download" -> {
                 downloadCalls += Unit
                 downloadHandler()
+            }
+            "updates.downloadOnly" -> {
+                downloadOnlyCalls += Unit
+                downloadOnlyHandler()
             }
             "updates.restart" -> {
                 restartCalls += Unit
@@ -102,6 +113,19 @@ class FleetUpdateControllerTest {
             dispatcher = Dispatchers.Unconfined,
         )
         return host to channel
+    }
+
+    private fun hostInfoJson(
+        name: String = "Mac Studio",
+        version: String = "0.2.18",
+        updates: Boolean = true,
+        remoteDownloadOnly: Boolean? = null,
+    ): JsonObject = buildJsonObject {
+        put("name", name)
+        put("version", version)
+        put("system", "macOS 15.0 (arm64)")
+        put("updates", updates)
+        if (remoteDownloadOnly != null) put("remoteDownloadOnly", remoteDownloadOnly)
     }
 
     private fun statusJson(
@@ -503,13 +527,18 @@ class FleetUpdateControllerTest {
             controller.setStrategy(FleetUpdateStrategy.DownloadOnly)
             controller.bind(hosts)
 
-            channelA.emitUpdateStatus(statusJson(stateKind = "available", version = "0.1.83", phase = "available"))
-            channelA.downloadHandler = {
+            val availableStatus = statusJson(stateKind = "available", version = "0.1.83", phase = "available")
+            channelA.hostInfoHandler = { hostInfoJson(name = "Mac Studio", remoteDownloadOnly = true) }
+            channelA.statusHandler = { availableStatus }
+            hostA.refreshUpdateAdminState()
+            channelA.downloadOnlyHandler = {
                 statusJson(stateKind = "downloading", version = "0.1.83", percent = 60.0, phase = "downloading")
             }
 
             controller.startUpdateAll(hosts)
             advanceUntilIdle()
+            assertEquals(1, channelA.downloadOnlyCalls.size)
+            assertTrue(channelA.downloadCalls.isEmpty())
             assertTrue(controller.state.value.batchActive)
 
             channelA.emitUpdateStatus(statusJson(stateKind = "ready", version = "0.1.83", phase = "ready"))
@@ -710,6 +739,149 @@ class FleetUpdateControllerTest {
         } finally {
             hostA.stop()
             hostB.stop()
+        }
+    }
+
+    @Test
+    fun `DownloadOnly sends updates downloadOnly to supported hosts, skips old and ready hosts, and preserves other strategies`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = TestScope(dispatcher)
+        val (newHost, newChannel) = newHost("New Mac", 0x91.toByte())
+        val (oldHost, oldChannel) = newHost("Old Mac", 0x92.toByte())
+        val (readyHost, readyChannel) = newHost("Ready Mac", 0x93.toByte())
+        val (busyHost, busyChannel) = newHost("Busy Mac", 0x94.toByte())
+        val hosts = listOf(newHost, oldHost, readyHost, busyHost)
+        try {
+            val controller = FleetUpdateController(
+                hostsProvider = { hosts },
+                checkLocalUpdate = {},
+                scope = controllerScope,
+            )
+            controller.bind(hosts)
+
+            val available = statusJson(current = "0.2.17", stateKind = "available", version = "0.2.19", phase = "available")
+            val ready = statusJson(current = "0.2.17", stateKind = "ready", version = "0.2.19", phase = "ready")
+            val downloading = statusJson(current = "0.2.17", stateKind = "downloading", version = "0.2.19", percent = 45.0, phase = "downloading")
+
+            newChannel.hostInfoHandler = { hostInfoJson(name = "New Mac", version = "0.2.17", remoteDownloadOnly = true) }
+            newChannel.statusHandler = { available }
+            oldChannel.hostInfoHandler = { hostInfoJson(name = "Old Mac", version = "0.2.14", remoteDownloadOnly = null) }
+            oldChannel.statusHandler = { available }
+            readyChannel.hostInfoHandler = { hostInfoJson(name = "Ready Mac", version = "0.2.17", remoteDownloadOnly = true) }
+            readyChannel.statusHandler = { ready }
+            busyChannel.hostInfoHandler = { hostInfoJson(name = "Busy Mac", version = "0.2.17", remoteDownloadOnly = true) }
+            busyChannel.statusHandler = { downloading }
+
+            for (host in hosts) host.refreshUpdateAdminState()
+
+            controller.setStrategy(FleetUpdateStrategy.DownloadOnly)
+            val downloadOnlySummary = controller.summary(hosts)
+            val newSnap = downloadOnlySummary.primaryHosts.first { it.id == newHost.id }
+            val oldSnap = downloadOnlySummary.primaryHosts.first { it.id == oldHost.id }
+            val readySnap = downloadOnlySummary.primaryHosts.first { it.id == readyHost.id }
+            val busySnap = downloadOnlySummary.primaryHosts.first { it.id == busyHost.id }
+            assertTrue(newSnap.canTrigger)
+            assertFalse(newSnap.downloadOnlyUnsupported)
+            assertFalse(oldSnap.canTrigger)
+            assertTrue(oldSnap.downloadOnlyUnsupported)
+            assertFalse(readySnap.canTrigger)
+            assertFalse(readySnap.downloadOnlyUnsupported)
+            assertFalse(busySnap.canTrigger)
+            assertFalse(busySnap.downloadOnlyUnsupported)
+
+            newChannel.downloadOnlyHandler = {
+                statusJson(current = "0.2.17", stateKind = "downloading", version = "0.2.19", percent = 20.0, phase = "downloading")
+            }
+            controller.startUpdateAll(hosts)
+            advanceUntilIdle()
+
+            assertEquals(1, newChannel.downloadOnlyCalls.size)
+            assertTrue(newChannel.downloadCalls.isEmpty())
+            assertTrue(oldChannel.downloadOnlyCalls.isEmpty())
+            assertTrue(oldChannel.downloadCalls.isEmpty())
+            assertTrue(readyChannel.downloadOnlyCalls.isEmpty())
+            assertTrue(readyChannel.downloadCalls.isEmpty())
+            assertTrue(readyChannel.restartCalls.isEmpty())
+            assertTrue(busyChannel.downloadOnlyCalls.isEmpty())
+            assertTrue(busyChannel.downloadCalls.isEmpty())
+
+            // Direct single-host update (not batch strategy) still downloads and installs.
+            oldChannel.downloadHandler = {
+                statusJson(current = "0.2.14", stateKind = "downloading", version = "0.2.19", percent = 10.0, phase = "downloading")
+            }
+            controller.updateOne(oldHost, joinBatch = false)
+            advanceUntilIdle()
+            assertEquals(1, oldChannel.downloadCalls.size)
+            assertTrue(oldChannel.downloadOnlyCalls.isEmpty())
+
+            // WhenIdle and Now strategies keep existing updates.download and updates.restart behavior.
+            oldChannel.downloadCalls.clear()
+            newChannel.downloadCalls.clear()
+            newChannel.downloadOnlyCalls.clear()
+            readyChannel.restartCalls.clear()
+            newChannel.downloadHandler = {
+                statusJson(current = "0.2.17", stateKind = "downloading", version = "0.2.19", percent = 15.0, phase = "downloading")
+            }
+            readyChannel.restartHandler = {
+                statusJson(current = "0.2.17", stateKind = "ready", version = "0.2.19", phase = "restarting")
+            }
+            for ((index, strategy) in listOf(FleetUpdateStrategy.WhenIdle, FleetUpdateStrategy.Now).withIndex()) {
+                oldChannel.emitUpdateStatus(available)
+                newChannel.emitUpdateStatus(available)
+                readyChannel.emitUpdateStatus(ready)
+                controller.setStrategy(strategy)
+                val snap = controller.summary(hosts)
+                assertTrue(snap.primaryHosts.none { it.downloadOnlyUnsupported })
+                assertTrue(snap.primaryHosts.first { it.id == oldHost.id }.canTrigger)
+                assertTrue(snap.primaryHosts.first { it.id == newHost.id }.canTrigger)
+                assertTrue(snap.primaryHosts.first { it.id == readyHost.id }.canTrigger)
+                controller.startUpdateAll(hosts)
+                advanceUntilIdle()
+                assertEquals(index + 1, oldChannel.downloadCalls.size)
+                assertEquals(index + 1, newChannel.downloadCalls.size)
+                assertTrue(newChannel.downloadOnlyCalls.isEmpty())
+                assertEquals(index + 1, readyChannel.restartCalls.size)
+            }
+        } finally {
+            for (host in hosts) host.stop()
+        }
+    }
+
+    @Test
+    fun `DownloadOnly conflict while another device is already downloading refreshes host status without fallback`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = TestScope(dispatcher)
+        val (hostA, channelA) = newHost("Mac Studio", 0x95.toByte())
+        val hosts = listOf(hostA)
+        try {
+            val controller = FleetUpdateController(
+                hostsProvider = { hosts },
+                checkLocalUpdate = {},
+                scope = controllerScope,
+            )
+            controller.bind(hosts)
+            val available = statusJson(current = "0.2.17", stateKind = "available", version = "0.2.19", phase = "available")
+            val activeDownload = statusJson(current = "0.2.17", stateKind = "downloading", version = "0.2.19", percent = 55.0, phase = "downloading")
+            channelA.hostInfoHandler = { hostInfoJson(name = "Mac Studio", version = "0.2.17", remoteDownloadOnly = true) }
+            channelA.statusHandler = { available }
+            hostA.refreshUpdateAdminState()
+
+            controller.setStrategy(FleetUpdateStrategy.DownloadOnly)
+            channelA.statusHandler = { activeDownload }
+            channelA.downloadOnlyHandler = {
+                throw HostRpcException("conflict", "Nothing to download")
+            }
+
+            controller.startUpdateAll(hosts)
+            advanceUntilIdle()
+
+            assertEquals(1, channelA.downloadOnlyCalls.size)
+            assertTrue(channelA.downloadCalls.isEmpty())
+            assertTrue(controller.state.value.localErrors.isEmpty())
+            val snap = controller.summary(hosts).primaryHosts.first { it.id == hostA.id }
+            assertEquals(FleetHostPhase.Downloading(55), snap.phase)
+        } finally {
+            hostA.stop()
         }
     }
 }

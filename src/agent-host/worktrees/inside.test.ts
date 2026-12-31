@@ -5,10 +5,14 @@ import { execFileSync } from 'node:child_process'
 import {
   appendFile,
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
+  readdir,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -17,15 +21,23 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
+import { WorktreeManager } from './manager'
 import type { Platform } from '@shared/platform'
-import { createExec } from '../git/exec'
+import { cleanupAutoFixWorkspace } from '../autofix/git-ops'
+import { classifyExecPool, createExec } from '../git/exec'
 import type { Exec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { worktreeUnsettled, type WorktreeGit, type WorktreeUnsettled } from './api'
 import { inspection } from '../validate/git'
 import { taskWorktreeRemoval } from '../workflow/branch-worktrees'
 import { createWorktreeGit } from './git'
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, open: vi.fn(fs.open), lstat: vi.fn(fs.lstat) }
+})
 
 const PLATFORM = process.platform as Platform
 const ENV = {
@@ -362,6 +374,24 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
       return folder
     },
   ],
+  [
+    'a clone as it came, with a tag on no branch',
+    'unpushed',
+    (work) => {
+      tagOffBranch(work.origin)
+      return clone(work, 'copy')
+    },
+  ],
+  [
+    'a clone of no more than such a tag',
+    'unpushed',
+    (work) => {
+      tagOffBranch(work.origin)
+      const from = `file://${work.origin}`
+      git(work.inside, 'clone', '-q', '--depth', '1', '--branch', 'v1', from, 'copy')
+      return path.join(work.inside, 'copy')
+    },
+  ],
   ['a clone with a commit that only a tag of its own has', 'unpushed', cloneWithTag],
   [
     'such a clone whose log no longer goes back to that',
@@ -465,21 +495,12 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
     },
   ],
   [
-    'a mirror that others push to',
+    'a bare repository with the mirror flag and fetch rule on different remotes',
     'unpushed',
-    async (work) => {
+    (work) => {
       const mirror = clone(work, 'copy.git', '--mirror')
-      await pushFromElsewhere(work, mirror)
-      return mirror
-    },
-  ],
-  [
-    'such a mirror that git packed since',
-    'unpushed',
-    async (work) => {
-      const mirror = clone(work, 'copy.git', '--mirror')
-      await pushFromElsewhere(work, mirror)
-      git(mirror, 'pack-refs', '--all')
+      git(mirror, 'config', 'remote.origin.mirror', 'false')
+      git(mirror, 'config', 'remote.other.mirror', 'true')
       return mirror
     },
   ],
@@ -517,8 +538,26 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
   ],
 ]
 
-/** What loses nothing when it goes. */
+/** What can go along with the worktree. */
 const ELSEWHERE_TOO: [string, Put][] = [
+  // A mirror refresh replaces its refs, even a local-only push. Packing the refs changes nothing.
+  [
+    'a mirror that others push to',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      await pushFromElsewhere(work, mirror)
+      return mirror
+    },
+  ],
+  [
+    'such a mirror that git packed since',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      await pushFromElsewhere(work, mirror)
+      git(mirror, 'pack-refs', '--all')
+      return mirror
+    },
+  ],
   [
     'a repository without a commit',
     ({ inside }) => {
@@ -527,19 +566,10 @@ const ELSEWHERE_TOO: [string, Put][] = [
     },
   ],
   [
-    'a clone as it came, with a tag on no branch',
+    'a clone with a tag on its remote branch',
     (work) => {
-      tagOffBranch(work.origin)
+      git(work.origin, 'tag', 'v1', 'main')
       return clone(work, 'copy')
-    },
-  ],
-  [
-    'a clone of no more than such a tag',
-    (work) => {
-      tagOffBranch(work.origin)
-      const from = `file://${work.origin}`
-      git(work.inside, 'clone', '-q', '--depth', '1', '--branch', 'v1', from, 'copy')
-      return path.join(work.inside, 'copy')
     },
   ],
   [
@@ -568,18 +598,425 @@ const ELSEWHERE_TOO: [string, Put][] = [
       return path.join(inside, 'part')
     },
   ],
-  [
-    // How Swift keeps the packages of a project, in `.build`.
-    'a mirror and a clone of that',
-    (work) => {
-      tagOffBranch(work.origin)
-      const mirror = clone(work, 'copy.git', '--mirror')
-      git(work.inside, 'clone', '-q', '--shared', '--no-checkout', mirror, 'copy')
-      git(path.join(work.inside, 'copy'), 'checkout', '-q', 'v1')
-      return mirror
-    },
-  ],
 ]
+
+/** The same unconfirmed request as a failed AutoFix round. */
+async function discard({ manager, project, record }: Work) {
+  return manager.remove(project, record, {
+    branch: 'discard',
+    checkHiddenWork: true,
+    expected: await manager.inspect(project, record),
+  })
+}
+
+it('cleans an ignored mirror containing just the published main branch', async () => {
+  const work = await makeWork(['app'])
+  const mirror = clone(work, 'cache.git', '--mirror')
+  expect(git(mirror, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/main')
+  await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
+  expect(await isThere(work.at)).toBe(false)
+})
+
+describe('Swift package cache', () => {
+  async function prepare() {
+    const work = await makeWork(['app'])
+    await commit(work.project, '.gitignore', '.inside/\n.build/\n')
+    git(work.project, 'push', '-q', 'origin', 'main')
+    git(work.at, 'merge', '-q', '--ff-only', 'main')
+    tagOffBranch(work.origin)
+    const mirror = path.join(work.at, '.build', 'repositories', 'pkg-abc')
+    const checkout = path.join(work.at, '.build', 'checkouts', 'pkg')
+    git(work.at, 'clone', '-q', '--mirror', work.origin, mirror)
+    git(work.at, 'clone', '-q', '--shared', '--no-checkout', mirror, checkout)
+    git(checkout, 'checkout', '-q', 'v1')
+    expect(git(checkout, 'for-each-ref', '--contains=HEAD', 'refs/heads', 'refs/remotes')).toBe('')
+    expect(git(work.at, 'status', '--porcelain')).toBe('')
+    const removal = taskWorktreeRemoval(worktrees, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    const target = { projectPath: work.project, record: work.record, into: [] }
+    return { work, mirror, checkout, removal, target }
+  }
+
+  it('cleans a tagged Swift checkout after AutoFix', async () => {
+    const { work } = await prepare()
+    const { project, record } = work
+    const kept = await cleanupAutoFixWorkspace(
+      { ...worktrees, create: async () => record },
+      {
+        projectPath: project,
+        workPath: record.path,
+        isolated: true,
+        worktreeRecord: record,
+        headBranch: record.branch,
+        baseBranch: record.base,
+        baseSha: record.baseOid,
+      },
+    )
+    expect(kept).toBeNull()
+    expect(await isThere(work.at)).toBe(false)
+  })
+
+  it('cleans a tagged Swift checkout on task completion', async () => {
+    const { work, removal, target } = await prepare()
+    await expect(removal.remove(target, 'delete')).resolves.toMatchObject({ removed: true })
+    expect(await isThere(work.at)).toBe(false)
+  })
+
+  it('cleans a tagged Swift checkout on manual confirmation', async () => {
+    const { work, removal, target } = await prepare()
+    const state = inspection(await removal.inspect(target), PLATFORM)
+    await expect(removal.remove(target, 'delete', state)).resolves.toMatchObject({ removed: true })
+    expect(await isThere(work.at)).toBe(false)
+  })
+
+  it('keeps and names a checkout with a commit missing from its mirror', async () => {
+    const { work, checkout, mirror } = await prepare()
+    await commit(checkout, 'local.swift')
+    const oid = git(checkout, 'rev-parse', 'HEAD')
+    expect(hasCommit(mirror, oid)).toBe(false)
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+    expect(commitAt(checkout)).toBe(oid)
+    expect(await isThere(mirror)).toBe(true)
+  })
+
+  it('keeps a checkout when its mirror borrows objects from it', async () => {
+    const work = await makeWork(['app'])
+    const checkout = clone(work, 'checkout')
+    const mirror = path.join(work.inside, 'mirror.git')
+    git(work.inside, 'clone', '-q', '--mirror', '--shared', checkout, mirror)
+    expect(await isThere(path.join(mirror, 'objects', 'info', 'alternates'))).toBe(true)
+    git(checkout, 'remote', 'set-url', 'origin', mirror)
+    await commit(checkout, 'local.swift')
+    const oid = git(checkout, 'rev-parse', 'HEAD')
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+    expect(commitAt(checkout)).toBe(oid)
+    expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+  })
+
+  it('finds the commit in the mirror even after its tag goes away', async () => {
+    const { work, checkout, mirror } = await prepare()
+    git(mirror, 'tag', '-d', 'v1')
+    git(mirror, 'remote', 'rename', 'origin', 'upstream')
+    expect(hasCommit(mirror, git(checkout, 'rev-parse', 'HEAD'))).toBe(true)
+    await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
+  })
+
+  it('does not use a mirror outside the worktree', async () => {
+    const { work, checkout } = await prepare()
+    const outside = path.join(dir, `outside-${made}.git`)
+    git(dir, 'clone', '-q', '--mirror', work.origin, outside)
+    git(checkout, 'remote', 'set-url', 'origin', outside)
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+  })
+
+  it('does not use a mirror named by a remote other than origin', async () => {
+    const { work, checkout } = await prepare()
+    git(checkout, 'remote', 'rename', 'origin', 'other')
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+  })
+})
+
+describe('remote evidence for submodules', () => {
+  async function pinned(manager = worktrees) {
+    const work = await makeWork(['app'], manager)
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    const part = goOffBranch(path.join(work.at, 'part'), work.origin)
+    git(part, 'remote', 'rename', 'origin', 'upstream')
+    git(work.at, 'commit', '-qam', 'pin part')
+    git(work.at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    return { work, part, gitDir: partGitDir(work.at) }
+  }
+
+  it('looks up configured branches in the local Git pool', async () => {
+    const base = createExec(() => ENV).exec
+    const pools: string[] = []
+    const exec: Exec = (file, args, options) => {
+      if (args.includes('ls-remote') || args.includes('remote')) {
+        pools.push(classifyExecPool(file, args))
+      }
+      return base(file, args, options)
+    }
+    const { work } = await pinned(createWorktreeGit({ exec, platform: PLATFORM, homeDir: dir }))
+    await rm(work.at, { recursive: true })
+    await discard(work)
+    expect(new Set(pools)).toEqual(new Set(['local']))
+  })
+
+  it.each([false, true])('cleans a published upstream pin (later fetch: %s)', async (later) => {
+    const { work, part, gitDir } = await pinned()
+    if (later) git(part, 'fetch', '-q', '--prune', 'upstream')
+    expect(git(part, 'branch', '--remotes', '--contains', 'HEAD')).toBe('')
+    await expect(discard(work)).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(work.at)).toBe(false)
+    expect(await isThere(gitDir)).toBe(false)
+  })
+
+  it('checks an upstream pin after another fetch when only the registration remains', async () => {
+    const { work, part, gitDir } = await pinned()
+    git(part, 'fetch', '-q', '--prune', 'upstream')
+    await rm(work.at, { recursive: true })
+    await expect(discard(work)).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(gitDir)).toBe(false)
+  })
+
+  it('checks a submodule without origin against its remote branches', async () => {
+    const work = await makeWork(['app'])
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    git(path.join(work.at, 'part'), 'remote', 'rename', 'origin', 'upstream')
+    await rm(work.at, { recursive: true })
+    await expect(discard(work)).resolves.toMatchObject({ branchDeleted: true })
+  })
+
+  it.each(['renamed', 'packed tag', 'deleted remote', 'published local commit'])(
+    'keeps a linked checkout commit despite a %s',
+    async (how) => {
+      const work = await makeWork(['app'])
+      git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+      const part = path.join(work.at, 'part')
+      const linked = path.join(work.inside, 'other')
+      git(part, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
+      await commit(linked, 'only-here.txt')
+      const oid = git(linked, 'rev-parse', 'HEAD')
+      const gitDir = partGitDir(work.at)
+      git(part, 'checkout', '-q', oid)
+      if (how === 'packed tag') {
+        git(part, 'tag', 'local', oid)
+        git(part, 'pack-refs', '--all')
+        const at = (await stat(path.join(gitDir, 'config'))).mtimeMs / 1000 - 1
+        await utimes(path.join(gitDir, 'packed-refs'), at, at)
+      } else if (how === 'deleted remote') {
+        git(part, 'update-ref', 'refs/remotes/gone/main', oid)
+      } else {
+        git(part, 'remote', 'rename', 'origin', 'upstream')
+        git(part, 'fetch', '-q', 'upstream', oid)
+        if (how === 'published local commit') {
+          git(work.at, 'commit', '-qam', 'pin a local commit')
+          git(work.at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+        }
+      }
+      expect(hasCommit(work.origin, oid)).toBe(false)
+      await rm(work.at, { recursive: true })
+      const error = await worktrees.prune(work.project, work.record).catch((e: unknown) => e)
+      expect(hasCommit(gitDir, oid)).toBe(true)
+      expect(error).toMatchObject({ code: 'conflict' })
+    },
+  )
+
+  it.each(['ordinary confirmation', 'prune', 'stale fetch', 'credentials', 'insteadOf'])(
+    'keeps a commit fetched from a vanished remote during %s',
+    async (how) => {
+      const work = await makeWork(['app'])
+      git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+      const part = path.join(work.at, 'part')
+      const gitDir = partGitDir(work.at)
+      const scratch = path.join(dir, `scratch-${made}`)
+      git(dir, 'clone', '-q', work.origin, scratch)
+      await commit(scratch, 'only-here.txt')
+      const oid = git(scratch, 'rev-parse', 'HEAD')
+      git(part, 'remote', 'add', 'scratch', scratch)
+      git(part, 'fetch', '-q', 'scratch', oid)
+      git(part, 'checkout', '-q', oid)
+      if (how === 'stale fetch') {
+        git(scratch, 'reset', '--hard', 'HEAD^')
+        git(scratch, 'reflog', 'expire', '--expire=now', '--all')
+        git(scratch, 'gc', '--prune=now')
+        expect(hasCommit(path.join(scratch, '.git'), oid)).toBe(false)
+      } else {
+        if (how === 'insteadOf') {
+          git(part, 'config', `url.${scratch}.insteadOf`, 'alias:')
+          git(part, 'remote', 'set-url', 'scratch', 'alias:')
+        }
+        if (how === 'credentials') {
+          git(part, 'remote', 'set-url', 'scratch', 'https://reader@example.invalid/lib.git')
+          await writeFile(
+            path.join(gitDir, 'FETCH_HEAD'),
+            `${oid}\t\t'${oid}' of https://example.invalid/lib\n`,
+          )
+        }
+        await rm(scratch, { recursive: true })
+      }
+      const manual = how === 'ordinary confirmation'
+      if (!manual) await rm(work.at, { recursive: true })
+      const removal = manual ? cleanUpHidden(work) : worktrees.prune(work.project, work.record)
+      const error = await removal.catch((e: unknown) => e)
+      expect(hasCommit(gitDir, oid)).toBe(true)
+      expect(error).toMatchObject({ found: { reason: 'unpushed' } })
+    },
+  )
+})
+
+describe('incomplete worktree registrations', () => {
+  it('removes only listed entries when another entry has lost its gitdir file', async () => {
+    const work = await makeWork(['app'])
+    const part = await addPart(work.at, work.origin)
+    const oid = git(part, 'rev-parse', 'HEAD')
+    const admin = git(work.at, 'rev-parse', '--absolute-git-dir')
+    const gitDir = partGitDir(work.at)
+    const other = path.join(dir, `stale-${made}`)
+    git(work.project, 'worktree', 'add', '-q', '--detach', other, 'main')
+    const safe = git(other, 'rev-parse', '--absolute-git-dir')
+    await rm(work.at, { recursive: true })
+    await rm(other, { recursive: true })
+    await rm(path.join(admin, 'gitdir'))
+    await worktrees.prune(work.project)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+    expect(await isThere(safe)).toBe(false)
+  })
+
+  it('keeps a deinitialized store even when the remaining refs look clean', async () => {
+    const work = await makeWork(['app'])
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    git(work.at, 'commit', '-q', '-m', 'add part')
+    const gitDir = partGitDir(work.at)
+    git(work.at, 'submodule', 'deinit', '-f', 'part')
+    await writeFile(path.join(work.at, 'extra'), 'ordinary change')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    expect(await isThere(gitDir)).toBe(true)
+  })
+
+  it('keeps the object store after deinit when HEAD is missing', async () => {
+    const work = await makeWork(['app'])
+    const part = await addPart(work.at, work.origin)
+    const oid = git(part, 'rev-parse', 'HEAD')
+    const gitDir = partGitDir(work.at)
+    git(work.at, 'submodule', 'deinit', '-f', 'part')
+    await rm(path.join(gitDir, 'HEAD'))
+    await writeFile(path.join(work.at, 'extra'), 'ordinary change')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    await writeFile(path.join(gitDir, 'HEAD'), `${oid}\n`)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+
+  it.skipIf(PLATFORM === 'win32')(
+    'keeps a dangling modules link and the original store',
+    async () => {
+      const work = await makeWork(['app'])
+      const part = await addPart(work.at, work.origin)
+      const oid = git(part, 'rev-parse', 'HEAD')
+      const modules = path.dirname(partGitDir(work.at))
+      await rm(work.at, { recursive: true })
+      await rename(modules, `${modules}.backup`)
+      await symlink('not-here', modules)
+      await expect(worktrees.prune(work.project, work.record)).rejects.toMatchObject({
+        found: { reason: 'unknown' },
+      })
+      expect(hasCommit(path.join(`${modules}.backup`, 'part'), oid)).toBe(true)
+    },
+  )
+
+  it('keeps objects when a linked HEAD and its log are both gone', async () => {
+    const work = await makeWork(['app'])
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    const part = path.join(work.at, 'part')
+    const linked = path.join(work.inside, 'copy')
+    git(part, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
+    await commit(linked, 'only-here.txt')
+    const oid = git(linked, 'rev-parse', 'HEAD')
+    const admin = git(linked, 'rev-parse', '--absolute-git-dir')
+    const gitDir = partGitDir(work.at)
+    await rm(work.at, { recursive: true })
+    await rm(path.join(admin, 'HEAD'))
+    await rm(path.join(admin, 'logs'), { recursive: true })
+    await expect(worktrees.prune(work.project, work.record)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+})
+
+describe('a missing worktree with a submodule', () => {
+  async function missing(names: readonly string[] = ['app'], pushed = false) {
+    const work = await makeWork(names)
+    const { at, origin } = work
+    git(at, 'submodule', '--quiet', 'add', origin, 'part')
+    const part = path.join(at, 'part')
+    if (!pushed) await commit(part, 'only-here.txt')
+    const oid = git(part, 'rev-parse', 'HEAD')
+    const gitDir = partGitDir(at)
+    await rm(at, { recursive: true })
+    return { work, gitDir, oid }
+  }
+
+  it.each(REPOSITORIES)('protects its commits before cleaning %s', async (_what, names) => {
+    const { work, gitDir, oid } = await missing(names)
+    const error = await cleanUp(work).catch((e: unknown) => e)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+    expect(error).toMatchObject({ code: 'conflict', found: { path: gitDir, reason: 'unpushed' } })
+    for (const folder of work.folders.slice(0, -1)) expect(await isThere(folder)).toBe(true)
+  })
+
+  it.each(['prune', 'recreate'] as const)('protects its commits during %s', async (action) => {
+    const { work, gitDir, oid } = await missing()
+    const error = await worktrees[action](work.project, work.record).catch((e: unknown) => e)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+    expect(error).toMatchObject({ code: 'conflict', found: { path: gitDir, reason: 'unpushed' } })
+  })
+
+  it('keeps a local commit reachable only from the submodule reflog', async () => {
+    const { work, gitDir, oid } = await missing()
+    git(gitDir, '--git-dir=.', '--work-tree=.', 'update-ref', 'HEAD', 'origin/main', oid)
+    await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+
+  it('protects its commits during repository-wide pruning', async () => {
+    const { work, gitDir, oid } = await missing()
+    await worktrees.prune(work.project)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+
+  it('keeps the entry when its submodule cannot be checked', async () => {
+    const { work, gitDir } = await missing()
+    await rm(path.join(gitDir, 'HEAD'))
+    await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    expect(await isThere(path.join(gitDir, 'objects'))).toBe(true)
+  })
+
+  it('allows a second confirmation only for the commits reviewed', async () => {
+    const { work, gitDir, oid } = await missing()
+    const { project, record } = work
+    const state = await worktrees.inspect(project, record)
+    const remove = (hiddenWork: string) =>
+      worktrees.remove(project, record, {
+        branch: 'delete',
+        confirmed: true,
+        checkHiddenWork: true,
+        fromClient: true,
+        expected: { ...state, hiddenWork },
+      })
+    const warning = async (token: string) => {
+      const error = await remove(token).catch((e: unknown) => e)
+      expect(error).toMatchObject({ code: 'conflict', data: { hiddenWork: expect.any(String) } })
+      return (error as { data: { hiddenWork: string } }).data.hiddenWork
+    }
+    const first = await warning('')
+    const args = ['--git-dir=.', '--work-tree=.']
+    const next = git(gitDir, ...args, 'commit-tree', 'HEAD^{tree}', '-p', oid, '-m', 'new')
+    git(gitDir, ...args, 'update-ref', 'HEAD', next)
+    const second = await warning(first)
+    expect(second).not.toBe(first)
+    expect(hasCommit(gitDir, next)).toBe(true)
+    await expect(remove(second)).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(gitDir)).toBe(false)
+  })
+
+  it('drops an entry with only remote commits', async () => {
+    const { work, gitDir } = await missing(['app'], true)
+    await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(gitDir)).toBe(false)
+  })
+})
 
 describe.each(REPOSITORIES)('confirmed removal of %s', (_name, names) => {
   async function prepare() {
@@ -1012,4 +1449,489 @@ it('takes no fixture that the project keeps for a repository of its own', async 
   git(project, 'merge', '-q', '--ff-only', record.branch)
   expect(await cleanUp(work)).toEqual({ branchDeleted: true })
   expect(await isThere(record.path)).toBe(false)
+})
+
+describe('linked worktrees of a submodule', () => {
+  async function prepare() {
+    const work = await makeWork(['app'])
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    const part = path.join(work.at, 'part')
+    const linked = path.join(work.inside, 'linked')
+    git(part, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
+    const admin = git(linked, 'rev-parse', '--absolute-git-dir')
+    return { work, part, linked, admin, gitDir: partGitDir(work.at) }
+  }
+
+  it('keeps a submodule with an ignored local file during AutoFix cleanup', async () => {
+    const { work, part, gitDir } = await prepare()
+    git(work.at, 'commit', '-q', '-m', 'add part')
+    git(work.at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    await appendFile(path.join(gitDir, 'info', 'exclude'), '\n.env\n')
+    const file = path.join(part, '.env')
+    await writeFile(file, 'only here')
+    await expect(
+      worktrees.remove(work.project, work.record, {
+        branch: 'discard',
+        expected: await worktrees.inspect(work.project, work.record),
+        checkHiddenWork: true,
+      }),
+    ).rejects.toMatchObject({ found: { reason: 'uncommitted' } })
+    expect(await readFile(file, 'utf8')).toBe('only here')
+  })
+
+  it('allows AutoFix cleanup only when the parent and the linked checkout are clean', async () => {
+    const { work, gitDir } = await prepare()
+    const { project, record, at } = work
+    const remove = async () =>
+      worktrees.remove(project, record, {
+        branch: 'discard',
+        expected: await worktrees.inspect(project, record),
+        checkHiddenWork: true,
+      })
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(at)).toBe(true)
+    git(at, 'commit', '-q', '-m', 'add part')
+    git(at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    await expect(remove()).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(at)).toBe(false)
+    expect(await isThere(gitDir)).toBe(false)
+  })
+
+  it.each(['HEAD', 'reflog', 'stash'])('keeps a local commit in the linked %s', async (where) => {
+    const { work, linked, gitDir } = await prepare()
+    if (where === 'stash') {
+      await appendFile(path.join(linked, 'a.txt'), 'only here\n')
+      git(linked, 'stash', '-q')
+    } else {
+      await commit(linked, 'only-here.txt')
+    }
+    const oid = git(linked, 'rev-parse', where === 'stash' ? 'refs/stash' : 'HEAD')
+    if (where === 'reflog') git(linked, 'reset', '-q', '--hard', 'origin/main')
+    expect(git(linked, 'status', '--porcelain')).toBe('')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+
+  it('checks dirty files even in a second linked checkout', async () => {
+    const { work, part } = await prepare()
+    const other = path.join(work.inside, 'second')
+    git(part, 'worktree', 'add', '-q', '--detach', other, 'HEAD')
+    const file = path.join(other, 'a.txt')
+    await writeFile(file, 'only here')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({
+      found: { path: other, reason: 'uncommitted' },
+    })
+    expect(await readFile(file, 'utf8')).toBe('only here')
+  })
+
+  it('does not break a checkout outside the folder being removed', async () => {
+    const { work, part } = await prepare()
+    const outside = path.join(dir, `outside-${made}`)
+    git(part, 'worktree', 'add', '-q', '--detach', outside, 'HEAD')
+    const oid = git(outside, 'rev-parse', 'HEAD')
+    await writeFile(path.join(outside, 'a.txt'), 'in use')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'conflict' })
+    expect(commitAt(outside)).toBe(oid)
+  })
+
+  it.each([false, true])('keeps a paused rebase autostash (folder gone: %s)', async (gone) => {
+    const { work, linked, admin, gitDir } = await prepare()
+    await writeFile(path.join(linked, 'a.txt'), 'only here')
+    const editor = `f() { printf 'break\\n' > "$1"; }; f`
+    git(linked, '-c', `sequence.editor=${editor}`, 'rebase', '-i', '--autostash', 'HEAD^')
+    expect(git(linked, 'status', '--porcelain')).toBe('')
+    const file = path.join(admin, 'rebase-merge', 'autostash')
+    const oid = (await readFile(file, 'utf8')).trim()
+    expect(git(linked, 'show', `${oid}:a.txt`)).toBe('only here')
+    if (gone) await rm(work.at, { recursive: true })
+    const removal = gone ? worktrees.prune(work.project, work.record) : cleanUpHidden(work)
+    await expect(removal).rejects.toMatchObject({ code: 'conflict' })
+    expect(hasCommit(gitDir, oid)).toBe(true)
+    expect((await readFile(file, 'utf8')).trim()).toBe(oid)
+  })
+
+  it.each([
+    'MERGE_HEAD',
+    'MERGE_AUTOSTASH',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'BISECT_START',
+    'sequencer',
+    'rebase-apply',
+  ])('keeps a clean checkout with pending %s', async (marker) => {
+    const { work, linked, admin } = await prepare()
+    const file = path.join(admin, marker)
+    if (marker === 'sequencer' || marker === 'rebase-apply') await mkdir(file)
+    else await writeFile(file, `${git(linked, 'rev-parse', 'HEAD')}\n`)
+    expect(git(linked, 'status', '--porcelain')).toBe('')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(file)).toBe(true)
+  })
+
+  it('keeps a checkout whose HEAD log is unreadable', async () => {
+    const { work, admin } = await prepare()
+    const log = path.join(admin, 'logs', 'HEAD')
+    await writeFile(log, 'not a reflog\n')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    expect(await isThere(log)).toBe(true)
+  })
+})
+
+describe('local file retention', () => {
+  async function setup(
+    names = ['app'],
+    intercept?: (args: readonly string[], cwd: string) => string | void | Promise<void>,
+  ) {
+    const data = await mkdtemp(path.join(dir, 'data-'))
+    const files = path.join(data, 'worktree-files')
+    const run = createExec(() => ENV).exec
+    let now = Date.now()
+    const logs: string[] = []
+    const log = (_level: string, message: string) => logs.push(message)
+    const trees = createWorktreeGit({
+      userDataPath: data,
+      platform: PLATFORM,
+      homeDir: dir,
+      now: () => now,
+      log,
+      exec: async (file, args, opts) => {
+        const note = await intercept?.(args, opts.cwd!)
+        const result = await run(file, args, opts)
+        return note ? { ...result, stderr: result.stderr + note } : result
+      },
+    })
+    const manager = new WorktreeManager({
+      git: trees,
+      platform: PLATFORM,
+      log,
+      settings: () => DEFAULT_WORKTREE_SETTINGS,
+      root: () => null,
+      env: async () => ENV,
+    })
+    const { project, record, folders, at } = await makeWork(names, trees)
+    for (const repo of record.repositories?.map((part) => part.repo) ?? [project]) {
+      await appendFile(
+        path.join(repo, '.git/info/exclude'),
+        '\n.env*\nnode_modules/\ndist/\n.DS_Store\n',
+      )
+    }
+    const remove = async () =>
+      manager.remove(project, record, {
+        branch: 'keep',
+        onlySettled: true,
+        expected: await manager.inspect(project, record),
+      })
+    return {
+      manager,
+      project,
+      record,
+      folders,
+      at,
+      files,
+      logs,
+      remove,
+      advance: (days: number) => {
+        now += days * 86400000
+      },
+    }
+  }
+
+  it('restores only the repository actually recreated after interrupted cleanup', async () => {
+    let first = ''
+    const { manager, project, record, folders, files, logs, remove } = await setup(
+      ['api', 'web'],
+      async (args, cwd) => {
+        if (args.includes('worktree') && args.includes('remove')) first = args.at(-1)!
+        if (first && args.includes('--ignored=matching') && cwd !== first) {
+          expect(await isThere(first)).toBe(false)
+          await writeFile(path.join(cwd, '.env'), 'newer')
+        }
+      },
+    )
+    for (const folder of folders) await writeFile(path.join(folder, '.env'), 'before')
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(folders).toContain(first)
+    const other = folders.find((folder) => folder !== first)!
+    expect(await isThere(first)).toBe(false)
+    expect(await readFile(path.join(other, '.env'), 'utf8')).toBe('newer')
+    const [id] = await readdir(files)
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(first, '.env'), 'utf8')).toBe('before')
+    expect(await readFile(path.join(other, '.env'), 'utf8')).toBe('newer')
+    expect(await readdir(files)).toEqual([id])
+    expect(logs.at(-1)).toMatch(/1 local file/)
+    expect(logs.join(' ')).not.toMatch(/\.env|newer|before/)
+  })
+
+  it('leaves another checkout at the same path untouched until its contents match', async () => {
+    const { manager, project, record, at, files, remove } = await setup()
+    const file = path.join(at, '.env')
+    await writeFile(file, 'before')
+    await remove()
+    git(project, 'worktree', 'add', '-q', '-b', 'other', at, 'main')
+    await writeFile(file, 'newer')
+    await manager.recreate(project, record)
+    expect(await readFile(file, 'utf8')).toBe('newer')
+    expect(await readdir(files)).toHaveLength(1)
+    await rm(file)
+    await manager.recreate(project, record)
+    expect(await isThere(file)).toBe(false)
+    expect(await readdir(files)).toHaveLength(1)
+    await writeFile(file, 'before')
+    await manager.recreate(project, record)
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it.each([
+    ['warning: optional setting ignored\nhint: git version 2.48\n', true],
+    ["warning: unable to access '/etc/gitconfig': Permission denied\n", true],
+    ["warning: could not open directory 'private/': Permission denied\n", false],
+    ["warning: unable to access '.gitignore': Permission denied\n", false],
+    ['fatal: incomplete list\n', false],
+  ] as const)('checks the ignored list despite %s', async (diagnostic, complete) => {
+    const { at, remove, files } = await setup(['app'], (args) => {
+      if (args.includes('--ignored=matching') || args.includes('--show-toplevel')) return diagnostic
+    })
+    await writeFile(path.join(at, '.env'), 'draft')
+    if (complete) {
+      await remove()
+      expect(await isThere(at)).toBe(false)
+      expect(await readdir(files)).toHaveLength(1)
+    } else {
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(await readFile(path.join(at, '.env'), 'utf8')).toBe('draft')
+    }
+  })
+
+  it('keeps a same-size draft with different contents', async () => {
+    const { manager, project, record, at, remove } = await setup()
+    await writeFile(path.join(project, '.env'), 'alpha')
+    await writeFile(path.join(at, '.env'), 'bravo')
+    await remove()
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(at, '.env'), 'utf8')).toBe('bravo')
+  })
+
+  it.each(['absent', 'different size', 'total'])(
+    'stops before reading the first over-limit file or inspecting later files (%s)',
+    async (reason) => {
+      const { project, at, remove } = await setup()
+      const limit = 5 * 1024 * 1024
+      const over = path.join(at, '.env.over')
+      const later = path.join(at, '.env.zzz')
+      if (reason === 'total') {
+        for (let i = 0; i < 10; i++)
+          await writeFile(path.join(at, '.env.' + i), Buffer.alloc(limit))
+      }
+      if (reason === 'different size') await writeFile(path.join(project, '.env.over'), 'short')
+      await writeFile(over, Buffer.alloc(reason === 'total' ? 1 : limit + 1))
+      await writeFile(later, 'later')
+      vi.mocked(open).mockClear()
+      vi.mocked(lstat).mockClear()
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(vi.mocked(open).mock.calls.filter(([name]) => name === over)).toHaveLength(0)
+      expect(vi.mocked(lstat).mock.calls.filter(([name]) => name === later)).toHaveLength(0)
+    },
+  )
+
+  it('restores a private draft over the project copy when reopening the branch', async () => {
+    const { project, record, at, manager, remove, files, logs } = await setup()
+    const file = path.join(at, '.env.local')
+    await writeFile(path.join(project, '.env.local'), 'project')
+    await writeFile(path.join(project, '.worktreeinclude'), '.env.local\n')
+    await writeFile(file, 'draft')
+    await chmod(file, 0o640)
+    await remove()
+    expect(await isThere(at)).toBe(false)
+    const entries = await readdir(files)
+    expect(entries).toHaveLength(1)
+    if (PLATFORM !== 'win32')
+      expect((await stat(path.join(files, entries[0]!))).mode & 0o777).toBe(0o700)
+    expect(logs.join(' ')).not.toMatch(/\.env|draft/)
+    await manager.recreate(project, record)
+    expect(await readFile(file, 'utf8')).toBe('draft')
+    if (PLATFORM !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o640)
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it('skips identical files, ignored directories, system files and links', async () => {
+    const { project, at, files, remove } = await setup()
+    for (const base of [project, at]) await writeFile(path.join(base, '.env'), 'same')
+    for (const name of ['node_modules', 'dist']) {
+      await mkdir(path.join(at, name))
+      await writeFile(path.join(at, name, 'output'), 'generated')
+    }
+    await writeFile(path.join(at, '.DS_Store'), 'system')
+    if (PLATFORM !== 'win32') await symlink(path.join(project, '.env'), path.join(at, '.env.link'))
+    await remove()
+    expect(await isThere(at)).toBe(false)
+    expect(await isThere(files)).toBe(false)
+  })
+
+  it.each(['oversize', 'total', 'copy', 'list', 'compare', 'changed'])(
+    'keeps the tree on %s',
+    async (reason) => {
+      let scans = 0
+      const { at, files, remove } = await setup(['app'], async (args, cwd) => {
+        if (!args.includes('--ignored=matching')) return
+        if (reason === 'list') throw new Error('cannot list')
+        if (reason === 'changed' && ++scans === 2) await writeFile(path.join(cwd, '.env'), 'later')
+      })
+      const file = path.join(at, '.env')
+      await writeFile(file, reason === 'oversize' ? Buffer.alloc(5 * 1024 * 1024 + 1) : 'first')
+      if (reason === 'total') {
+        for (let i = 0; i < 10; i++) await writeFile(file + i, Buffer.alloc(5 * 1024 * 1024))
+      }
+      if (reason === 'copy') await writeFile(files, 'occupied')
+      if (reason === 'compare')
+        await mkdir(path.join(git(at, 'rev-parse', '--git-common-dir'), '..', '.env'))
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(await isThere(file)).toBe(true)
+      if (reason === 'changed') expect(await readFile(file, 'utf8')).toBe('later')
+    },
+  )
+
+  it('retains the latest edit on retry without copying an unchanged file again', async () => {
+    let scans = 0
+    const { at, project, record, manager, files, remove } = await setup(
+      ['app'],
+      async (args, cwd) => {
+        if (args.includes('--ignored=matching') && ++scans === 2)
+          await writeFile(path.join(cwd, '.env'), 'later')
+      },
+    )
+    const file = path.join(at, '.env')
+    await writeFile(file, 'first')
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      manager.remove(project, record, {
+        expected: await manager.inspect(project, record),
+        branch: 'keep',
+        onlySettled: true,
+        stillWanted: () => false,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    const before = await readdir(files)
+    await remove()
+    expect(await readdir(files)).toEqual(before)
+    await manager.recreate(project, record)
+    expect(await readFile(file, 'utf8')).toBe('later')
+  })
+
+  it('uses missing ignore rules from the index after a partial removal', async () => {
+    const { at, project, record, manager } = await setup()
+    await commit(at, '.gitignore', '.inside/\nprivate.txt\n')
+    git(project, 'merge', '--ff-only', record.branch)
+    git(project, 'worktree', 'remove', at)
+    await mkdir(at)
+    await writeFile(path.join(at, 'private.txt'), 'draft')
+    const expected = await manager.inspect(project, record)
+    expect(expected).toMatchObject({ unlisted: true, uncommitted: 0 })
+    await manager.remove(project, record, {
+      expected,
+      branch: 'keep',
+      onlySettled: true,
+      finishLeftover: true,
+    })
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(at, 'private.txt'), 'utf8')).toBe('draft')
+  })
+
+  it('keeps a damaged snapshot even after expiry', async () => {
+    const { manager, files, remove, at, advance } = await setup()
+    await writeFile(path.join(at, '.env'), 'draft')
+    await remove()
+    const [id] = await readdir(files)
+    await writeFile(path.join(files, id!, 'index.json'), '{')
+    advance(31)
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toEqual([id])
+  })
+
+  it('keeps the backup until restoration succeeds in the right checkout', async () => {
+    const { project, record, at, manager, remove, files } = await setup()
+    await writeFile(path.join(at, '.env'), 'draft')
+    await remove()
+    const fresh = await manager.create(project, { text: 'new', base: 'main' })
+    await manager.restoreLocalFiles(
+      project,
+      { ...record, localFilesId: fresh.localFilesId! },
+      fresh,
+    )
+    const dest = path.join(fresh.path, '.env')
+    expect(await isThere(dest)).toBe(false)
+    await mkdir(dest)
+    await expect(manager.restoreLocalFiles(project, record, fresh)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(await readdir(files)).toHaveLength(1)
+    await rm(dest, { recursive: true })
+    await manager.restoreLocalFiles(project, record, fresh)
+    expect(await readFile(dest, 'utf8')).toBe('draft')
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it('restores each repository to the right place in a fresh task', async () => {
+    const { manager, project, record, folders, remove, files } = await setup(['api', 'web'])
+    for (const folder of folders) await writeFile(path.join(folder, '.env'), folder)
+    await remove()
+    const fresh = await manager.create(project, {
+      text: 'fresh',
+      base: 'main',
+      repositories: record.repositories!.map((part) => part.repo),
+    })
+    await manager.restoreLocalFiles(project, record, fresh)
+    for (const part of fresh.repositories!) {
+      expect(await readFile(path.join(part.path, '.env'), 'utf8')).toBe(
+        record.repositories!.find((old) => old.repo === part.repo)!.path,
+      )
+    }
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it('expires only readable backups of absent worktrees after thirty days', async () => {
+    const { manager, remove, files, at, advance } = await setup()
+    await writeFile(path.join(at, '.env'), 'private')
+    await remove()
+    advance(29)
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toHaveLength(1)
+    await mkdir(at)
+    advance(2)
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toHaveLength(1)
+    await rm(at, { recursive: true })
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it('requires a fresh manual confirmation and never retains the files', async () => {
+    const { manager, project, record, at, files } = await setup()
+    const file = path.join(at, '.env.local')
+    await writeFile(file, 'first')
+    const state = await manager.inspect(project, record)
+    const remove = (hiddenWork: string) =>
+      manager.remove(project, record, {
+        branch: 'delete',
+        confirmed: true,
+        fromClient: true,
+        checkHiddenWork: true,
+        expected: { ...state, hiddenWork },
+      })
+    const warn = async (token: string) => {
+      const error = await remove(token).catch((e: unknown) => e)
+      expect(error).toMatchObject({
+        message: expect.stringContaining('.env.local'),
+        data: { hiddenWork: expect.any(String) },
+      })
+      return (error as { data: { hiddenWork: string } }).data.hiddenWork
+    }
+    const first = await warn('')
+    await writeFile(file, 'later')
+    const second = await warn(first)
+    expect(second).not.toBe(first)
+    await remove(second)
+    expect(await isThere(at)).toBe(false)
+    expect(await isThere(files)).toBe(false)
+  })
 })

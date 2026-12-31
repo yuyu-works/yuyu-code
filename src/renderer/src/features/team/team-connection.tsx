@@ -15,6 +15,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { cancelInstanceSignIn, signInInstance, useInstancesStore } from '@renderer/stores/instances'
 import { syncSingleTeam, useTeamsStore } from '@renderer/stores/teams'
+import { openSettings } from '@renderer/stores/view'
 import { companySignInProblem, ownSignInProblem } from './server-sign-in'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamIcon } from './team-parts'
@@ -81,6 +82,16 @@ export function TeamConnectionNotice({
   }
 
   const signedOut = connection === 'signed-out'
+  const signInAgain = () => {
+    // A pending recovery may see a 401 before the account store has noticed the expiry.
+    if (summary.pendingRecovery && official && signedOut && ownStatus?.state === 'signed-in') {
+      openSettings('account')
+    } else if (official) {
+      void signIn()
+    } else {
+      void signInInstance(instanceId)
+    }
+  }
   // Its server can be reached, and signing in again in the browser may be all it takes.
   const unconfirmed = connection === 'offline' && session?.failure === 'sign-in-unconfirmed'
   // So it may where the server only turns every renewal down.
@@ -166,13 +177,7 @@ export function TeamConnectionNotice({
             </Button>
           )}
           {(signedOut || canSignInAgain) && (official || !isWeb) && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={
-                problem?.fix?.run ?? (() => void (official ? signIn() : signInInstance(instanceId)))
-              }
-            >
+            <Button size="sm" variant="secondary" onClick={problem?.fix?.run ?? signInAgain}>
               {problem?.fix?.text ??
                 ty(signedOut ? 'teamInstances.common.signIn' : 'teamInstances.common.signInAgain')}
             </Button>

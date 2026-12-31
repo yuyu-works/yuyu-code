@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.ScanProgress
@@ -264,5 +265,291 @@ class HostSettingsSwitcherStateTest {
         assertEquals(false, displayedSettings?.general?.sessionTitles)
         assertTrue(linuxChannel.recorded.none { it.method == "settings.update" })
         assertTrue(macChannel.recorded.any { it.method == "settings.update" })
+    }
+
+    @Test
+    fun `switching pinned light-model agent chip does not carry over previous agent model and restores when switched back`() {
+        val providerChoice = AgentProviderRouting.encodeProviderModelChoice("prov-1", "gpt-5-mini")
+        val fromProvider = PinnedLightModelDraft().withSaved("codex", providerChoice)
+        assertEquals("codex", fromProvider.agentId)
+        assertEquals("", fromProvider.modelDraft)
+        assertEquals(providerChoice, fromProvider.savedModelForSelectedAgent)
+        assertEquals(providerChoice, fromProvider.effectiveModelToSave)
+
+        // Switching to another agent must not keep the previous agent's saved provider model.
+        val switchedFromProvider = fromProvider.selectAgent("claude-code")
+        assertEquals("claude-code", switchedFromProvider.agentId)
+        assertEquals("", switchedFromProvider.modelDraft)
+        assertEquals("", switchedFromProvider.savedModelForSelectedAgent)
+        assertEquals("", switchedFromProvider.effectiveModelToSave)
+
+        // Switching back to the saved agent restores its saved provider model without needing to retype.
+        val backToCodex = switchedFromProvider.selectAgent("codex")
+        assertEquals("codex", backToCodex.agentId)
+        assertEquals("", backToCodex.modelDraft)
+        assertEquals(providerChoice, backToCodex.savedModelForSelectedAgent)
+        assertEquals(providerChoice, backToCodex.effectiveModelToSave)
+
+        // Same isolation for a plain model ID: switching away clears draft, switching back restores it.
+        val fromPlain = PinnedLightModelDraft().withSaved("codex", "gpt-5-mini")
+        assertEquals("gpt-5-mini", fromPlain.modelDraft)
+        val switchedFromPlain = fromPlain.selectAgent("claude-code")
+        assertEquals("", switchedFromPlain.modelDraft)
+        assertEquals("", switchedFromPlain.savedModelForSelectedAgent)
+        assertEquals("", switchedFromPlain.effectiveModelToSave)
+        val restoredPlain = switchedFromPlain.selectAgent("codex")
+        assertEquals("gpt-5-mini", restoredPlain.modelDraft)
+        assertEquals("gpt-5-mini", restoredPlain.effectiveModelToSave)
+
+        // Typing a draft for the new agent and re-tapping the same chip keeps the draft intact.
+        val typed = switchedFromPlain.withDraft("claude-haiku-4-5")
+        assertEquals("claude-haiku-4-5", typed.selectAgent("claude-code").effectiveModelToSave)
+        val savedNew = typed.withSaved("claude-code", "claude-haiku-4-5")
+        assertEquals("", savedNew.selectAgent("codex").effectiveModelToSave)
+    }
+
+    @Test
+    fun untouchedPinnedDraftFollowsSettingsChanges() {
+        val provider = AgentProviderRouting.encodeProviderModelChoice("prov-1", "gpt-5-mini")
+        val initial = PinnedLightModelDraft().withSaved("codex", provider)
+        val updated = initial.onSettingsChanged(HostSettings.LightModel.Pinned("gemini", "flash"))
+
+        assertEquals("gemini", updated.agentId)
+        assertEquals("flash", updated.modelDraft)
+        assertEquals("flash", updated.savedModelForSelectedAgent)
+        assertFalse(updated.canSave)
+        val restored = updated.onSettingsChanged(HostSettings.LightModel.Pinned("codex", provider))
+        assertEquals(initial, restored)
+    }
+
+    @Test
+    fun pinnedDraftKeepsEditsAndComparesAgainstTheLatestSave() {
+        val editing = PinnedLightModelDraft().withSaved("codex", "old").withDraft("part")
+        val updated = editing.onSettingsChanged(HostSettings.LightModel.Pinned("gemini", "flash"))
+        assertEquals("codex", updated.agentId)
+        assertEquals("part", updated.modelDraft)
+        assertEquals("gemini", updated.savedAgentId)
+        assertEquals("flash", updated.savedModel)
+        assertTrue(updated.canSave)
+        assertFalse(updated.selectAgent("gemini").canSave)
+        val onSession = updated.onSettingsChanged(HostSettings.LightModel.Session)
+        assertEquals("codex", onSession.agentId)
+        assertEquals("part", onSession.modelDraft)
+        assertEquals("gemini", onSession.savedAgentId)
+        assertEquals("flash", onSession.savedModel)
+        assertTrue(onSession.selectAgent("gemini").canSave)
+
+        val echoed = updated.onSettingsChanged(HostSettings.LightModel.Pinned("codex", "part"), saving = true)
+        assertEquals("part", echoed.modelDraft)
+        assertFalse(echoed.canSave)
+        assertEquals(echoed, echoed.committed("codex", "part"))
+        // While the save is pending, even typing the previous value is a new edit.
+        val reverted = editing.withDraft("old")
+            .onSettingsChanged(HostSettings.LightModel.Pinned("codex", "part"), saving = true)
+        assertEquals("old", reverted.modelDraft)
+        assertTrue(reverted.canSave)
+
+        val typing = echoed.withDraft("partial")
+        assertTrue(typing.canSave)
+        assertEquals(typing, typing.onSettingsChanged(HostSettings.LightModel.Pinned("codex", "part")))
+    }
+
+    @Test
+    fun switchingFromSessionToPinnedSelectsTheSavedAgent() {
+        val session = PinnedLightModelDraft().onSettingsChanged(HostSettings.LightModel.Session)
+        val pinned = session.onSettingsChanged(HostSettings.LightModel.Pinned("codex", "mini"))
+        assertEquals("codex", pinned.agentId)
+        assertEquals("mini", pinned.modelDraft)
+        assertFalse(pinned.canSave)
+    }
+
+    @Test
+    fun `committing a pinned light-model save preserves newer agent switches and in-flight draft edits`() {
+        val initial = PinnedLightModelDraft().withSaved("codex", "gpt-5-mini")
+
+        // Switching agent chip during an in-flight save stays on the new chip without restoring the saved draft.
+        val saving = initial.selectAgent("claude-code").withDraft("claude-haiku-4-5")
+        val switchedEmptyMidSave = saving.selectAgent("gemini")
+        val afterEmptySwitchCommit = switchedEmptyMidSave.committed("claude-code", "claude-haiku-4-5")
+        assertEquals("gemini", afterEmptySwitchCommit.agentId)
+        assertEquals("", afterEmptySwitchCommit.modelDraft)
+        assertEquals("", afterEmptySwitchCommit.savedModelForSelectedAgent)
+        assertEquals("", afterEmptySwitchCommit.effectiveModelToSave)
+
+        val switchedWithDraft = switchedEmptyMidSave.withDraft("gemini-2.5-flash")
+        val afterDraftSwitchCommit = switchedWithDraft.committed("claude-code", "claude-haiku-4-5")
+        assertEquals("gemini", afterDraftSwitchCommit.agentId)
+        assertEquals("gemini-2.5-flash", afterDraftSwitchCommit.modelDraft)
+        assertEquals("gemini-2.5-flash", afterDraftSwitchCommit.effectiveModelToSave)
+
+        // Switching back to the just-saved agent shows the newly committed model.
+        val backToSaved = afterDraftSwitchCommit.selectAgent("claude-code")
+        assertEquals("claude-code", backToSaved.agentId)
+        assertEquals("claude-haiku-4-5", backToSaved.savedModelForSelectedAgent)
+        assertEquals("claude-haiku-4-5", backToSaved.modelDraft)
+        assertEquals("claude-haiku-4-5", backToSaved.effectiveModelToSave)
+
+        // Typing further while saving is kept intact when the earlier save returns.
+        val editedMidSave = saving.withDraft("claude-sonnet-4-5")
+        val afterTypingCommit = editedMidSave.committed("claude-code", "claude-haiku-4-5")
+        assertEquals("claude-code", afterTypingCommit.agentId)
+        assertEquals("claude-sonnet-4-5", afterTypingCommit.modelDraft)
+        assertEquals("claude-haiku-4-5", afterTypingCommit.savedModelForSelectedAgent)
+        assertEquals("claude-sonnet-4-5", afterTypingCommit.effectiveModelToSave)
+    }
+
+    @Test
+    fun returningToSavedAgentAfterHostLeavesPinnedAllowsSavingPlainAndProviderModels() {
+        val models = listOf(
+            "gpt-5-mini",
+            AgentProviderRouting.encodeProviderModelChoice("p1", "gpt-5-mini"),
+        )
+        for (model in models) {
+            val loaded = PinnedLightModelDraft().withHostLightModel(HostSettings.LightModel.Pinned("codex", model))
+            assertFalse(loaded.canSave)
+
+            val onOtherAgent = loaded.selectAgent("claude-code")
+            assertEquals("", onOtherAgent.effectiveModelToSave)
+            assertFalse(onOtherAgent.canSave)
+
+            val onSmall = onOtherAgent
+                .committed(HostSettings.LightModel.Small)
+                .onSettingsChanged(HostSettings.LightModel.Small)
+            assertEquals("codex", onSmall.savedAgentId)
+            assertEquals(model, onSmall.savedModel)
+            assertFalse(onSmall.canSave)
+
+            // Re-entering Pinned while still on claude-code with an empty draft does not save;
+            // tapping back to codex restores the remembered model and enables Save.
+            val backOnCodex = onSmall.selectAgent("codex")
+            assertEquals(model, backOnCodex.effectiveModelToSave)
+            assertEquals(PinnedLightModelDraft.draftForSavedModel(model), backOnCodex.modelDraft)
+            assertTrue(backOnCodex.canSave)
+
+            val saved = backOnCodex.committed(HostSettings.LightModel.Pinned("codex", model))
+            assertFalse(saved.canSave)
+
+            val reloadedAsSession = saved.withHostLightModel(HostSettings.LightModel.Session)
+            assertEquals(model, reloadedAsSession.effectiveModelToSave)
+            assertTrue(reloadedAsSession.canSave)
+            assertFalse(reloadedAsSession.onSettingsChanged(HostSettings.LightModel.Pinned("codex", model)).canSave)
+        }
+    }
+
+    @Test
+    fun pendingPinnedSaveKeepsDraftWhenRemotePushArrivesBeforeReply() {
+        val restoring = PinnedLightModelDraft()
+            .withSaved("codex", "gpt-5-mini")
+            .committed(HostSettings.LightModel.Small)
+        assertTrue(restoring.canSave)
+
+        val afterPinnedPush = restoring.onSettingsChanged(
+            HostSettings.LightModel.Pinned("gemini", "flash"),
+            saving = true,
+        )
+        assertEquals("codex", afterPinnedPush.agentId)
+        assertEquals("gpt-5-mini", afterPinnedPush.modelDraft)
+        assertEquals("gemini", afterPinnedPush.savedAgentId)
+        assertEquals("flash", afterPinnedPush.savedModel)
+        assertTrue(afterPinnedPush.canSave)
+
+        val afterSmallPush = restoring.onSettingsChanged(HostSettings.LightModel.Small, saving = true)
+        assertEquals("codex", afterSmallPush.agentId)
+        assertEquals("gpt-5-mini", afterSmallPush.modelDraft)
+        assertTrue(afterSmallPush.canSave)
+
+        val committed = afterPinnedPush.committed(HostSettings.LightModel.Pinned("codex", "gpt-5-mini"))
+        assertEquals("codex", committed.agentId)
+        assertEquals("gpt-5-mini", committed.modelDraft)
+        assertEquals("codex", committed.savedAgentId)
+        assertEquals("gpt-5-mini", committed.savedModel)
+        assertFalse(committed.canSave)
+    }
+
+    @Test
+    fun autoSelectedPinnedAgentStillFollowsHostUntilUserEdits() {
+        val initial = PinnedLightModelDraft().withHostLightModel(HostSettings.LightModel.Small)
+        val peeked = initial.selectDefaultAgent("claude-code")
+        assertEquals("claude-code", peeked.agentId)
+        assertEquals("", peeked.modelDraft)
+        assertFalse(peeked.canSave)
+
+        // Leaving Pinned without typing keeps the auto-selected chip untouched so remote Pinned updates follow.
+        val backToSmall = peeked
+            .committed(HostSettings.LightModel.Small)
+            .onSettingsChanged(HostSettings.LightModel.Small)
+        val synced = backToSmall.onSettingsChanged(HostSettings.LightModel.Pinned("codex", "gpt-5-mini"))
+        assertEquals("codex", synced.agentId)
+        assertEquals("gpt-5-mini", synced.modelDraft)
+        assertEquals("codex", synced.savedAgentId)
+        assertEquals("gpt-5-mini", synced.savedModel)
+        assertFalse(synced.canSave)
+
+        // Staying on the empty auto-selected Pinned view also follows remote Pinned updates.
+        val syncedInPlace = peeked.onSettingsChanged(HostSettings.LightModel.Pinned("codex", "gpt-5-mini"))
+        assertEquals(synced, syncedInPlace)
+
+        // Manually tapping another chip or confirming the default chip prevents overwriting.
+        val pickedOther = peeked.selectAgent("gemini")
+            .onSettingsChanged(HostSettings.LightModel.Pinned("codex", "gpt-5-mini"))
+        assertEquals("gemini", pickedOther.agentId)
+        assertEquals("", pickedOther.modelDraft)
+        assertEquals("codex", pickedOther.savedAgentId)
+        assertEquals("gpt-5-mini", pickedOther.savedModel)
+
+        val confirmedDefault = peeked.selectAgent("claude-code")
+            .onSettingsChanged(HostSettings.LightModel.Pinned("codex", "gpt-5-mini"))
+        assertEquals("claude-code", confirmedDefault.agentId)
+        assertEquals("", confirmedDefault.modelDraft)
+
+        // Typing into the auto-selected draft prevents overwriting until saved.
+        val typed = peeked.withDraft("claude-haiku-4-5")
+        val afterTypedPush = typed.onSettingsChanged(HostSettings.LightModel.Pinned("codex", "gpt-5-mini"))
+        assertEquals("claude-code", afterTypedPush.agentId)
+        assertEquals("claude-haiku-4-5", afterTypedPush.modelDraft)
+        assertTrue(afterTypedPush.canSave)
+
+        val savedThenSynced = typed
+            .committed(HostSettings.LightModel.Pinned("claude-code", "claude-haiku-4-5"))
+            .onSettingsChanged(HostSettings.LightModel.Pinned("codex", "gpt-5-mini"))
+        assertEquals("codex", savedThenSynced.agentId)
+        assertEquals("gpt-5-mini", savedThenSynced.modelDraft)
+        assertFalse(savedThenSynced.canSave)
+    }
+
+    @Test
+    fun whitespaceAroundSavedModelStaysUntouchedAndMatchesCanSave() {
+        val paddedPlain = PinnedLightModelDraft()
+            .withSaved("codex", "gpt-5-mini")
+            .withDraft(" gpt-5-mini ")
+        assertFalse(paddedPlain.canSave)
+        val syncedPlain = paddedPlain.onSettingsChanged(HostSettings.LightModel.Pinned("gemini", "flash"))
+        assertEquals("gemini", syncedPlain.agentId)
+        assertEquals("flash", syncedPlain.modelDraft)
+        assertFalse(syncedPlain.canSave)
+
+        val provider = AgentProviderRouting.encodeProviderModelChoice("p1", "gpt-5-mini")
+        val paddedProvider = PinnedLightModelDraft()
+            .withSaved("codex", provider)
+            .withDraft("   ")
+        assertFalse(paddedProvider.canSave)
+        val syncedProvider = paddedProvider.onSettingsChanged(HostSettings.LightModel.Pinned("gemini", "flash"))
+        assertEquals("gemini", syncedProvider.agentId)
+        assertEquals("flash", syncedProvider.modelDraft)
+        assertFalse(syncedProvider.canSave)
+    }
+
+    @Test
+    fun `applyStartModeSelection ignores tapping the already selected mode including Follow and Full access`() {
+        var calls = 0
+        applyStartModeSelection(currentMode = null, chosenValue = null) { calls += 1 }
+        applyStartModeSelection(currentMode = "bypassPermissions", chosenValue = "bypassPermissions") { calls += 1 }
+        applyStartModeSelection(currentMode = "auto", chosenValue = "auto") { calls += 1 }
+        assertEquals(0, calls)
+
+        applyStartModeSelection(currentMode = null, chosenValue = "auto") { calls += 1 }
+        applyStartModeSelection(currentMode = "auto", chosenValue = null) { calls += 1 }
+        applyStartModeSelection(currentMode = "default", chosenValue = "bypassPermissions") { calls += 1 }
+        assertEquals(3, calls)
     }
 }

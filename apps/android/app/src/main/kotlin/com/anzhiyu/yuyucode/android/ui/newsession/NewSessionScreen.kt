@@ -92,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -107,9 +108,12 @@ import com.anzhiyu.yuyucode.android.app.AppSection
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.SESSION_CREATE_SCOPE
+import com.anzhiyu.yuyucode.android.app.sessionCreateSent
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -198,9 +202,9 @@ import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.client.worktreeSettings
 import com.anzhiyu.yuyucode.kit.model.AgentDefaultProviderChoice
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
-import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.SessionProviderView
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.BranchList
 import com.anzhiyu.yuyucode.kit.model.BranchName
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
@@ -231,6 +235,9 @@ import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.harnessOf
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.modelWords
+import com.anzhiyu.yuyucode.kit.model.phoneStepPick
+import com.anzhiyu.yuyucode.kit.model.workflowStartOptions
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
@@ -295,6 +302,7 @@ private class NewSessionFormState(
     var branchList by mutableStateOf<BranchList?>(null)
     var gitStatus by mutableStateOf<GitStatus?>(null)
     var loadingBranches by mutableStateOf(false)
+    var gitTarget: NewSessionGitTarget? = null
 
     var composeKind by mutableStateOf(ComposeKind.Session)
     var workflowList by mutableStateOf<List<WorkflowEntry>>(emptyList())
@@ -318,6 +326,7 @@ private class NewSessionFormState(
 
     var submitting by mutableStateOf(false)
     var errorText by mutableStateOf<String?>(null)
+    val uploadedAttachments = NewSessionUploadedAttachments()
 
     var activeSheet by mutableStateOf(NewSessionSheetKind.None)
     var importingProject by mutableStateOf<Project?>(null)
@@ -345,11 +354,15 @@ private class NewSessionFormState(
 
     fun selectProject(path: String?) {
         if (submitting) return
+        val changed = path != effectiveProjectPath
         selectedProjectPath = path
         noProject = path == null
         projectNeedsChoice = false
         projectSwitchNote = null
-        if (path == null) worktree = WorktreeChoice()
+        if (changed) {
+            gitTarget = null
+            resetGitState()
+        }
     }
 
     fun selectAgent(status: AgentStatus) {
@@ -424,7 +437,9 @@ private class NewSessionFormState(
         activeRole = null
         roleHints = null
         stepPins.clear()
+        gitTarget = null
         resetGitState()
+        uploadedAttachments.discardAll()
         errorText = null
 
         val resolved = resolveCrossComputerSwitch(
@@ -722,6 +737,14 @@ fun NewSessionScreen(
     LaunchedEffect(opened) {
         if (!opened.restored) attachmentsController.importSharedFiles(target.sharedFiles)
     }
+    val stagedItemIds = remember(attachmentsState.items) { attachmentsState.items.map { it.id } }
+    LaunchedEffect(stagedItemIds) {
+        form.uploadedAttachments.onStagedItemsChanged(stagedItemIds)
+    }
+    LaunchedEffect(selectedHost?.id) {
+        form.uploadedAttachments.onHostChanged(selectedHost?.id)
+    }
+    DisposableEffect(form) { onDispose { form.uploadedAttachments.dispose() } }
 
     // Keep the draft with the place it is written for
     val draftText = form.draftFieldValue.text
@@ -732,10 +755,13 @@ fun NewSessionScreen(
             agentId = form.effectiveAgentId?.takeIf { form.agentUserSelected }, accountId = form.accountChoice?.accountId)
     }
     val adding = attachmentsState.isBusy || attachmentsState.isNotEmpty
-    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding) {
+    fun keepDraft() {
         drafts.keep(
-            opened.draft.id, target, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding,
+            opened.draft.id, target, form.draftFieldValue.text, form.pendingPluginMentions, form.documents, draftPlace, adding,
         )
+    }
+    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding) {
+        keepDraft()
     }
     DisposableEffect(drafts) { onDispose { drafts.store.flush() } }
 
@@ -878,28 +904,20 @@ fun NewSessionScreen(
     // Git metadata & workflows & star state
     LaunchedEffect(selectedHost?.id, effectiveProjectPath, isOnline) {
         val h = selectedHost ?: return@LaunchedEffect
-        val path = effectiveProjectPath
-        if (path == null || !isOnline) {
-            form.resetGitState()
-            return@LaunchedEffect
-        }
-        form.loadingBranches = true
-        runCatching { h.client.worktreeSettings(path) }.onSuccess { form.worktreeSettings = it }
-        runCatching { h.client.gitStatus(path) }.onSuccess { status ->
-            form.gitStatus = status
-            if (form.worktree.base == null) {
-                val base = status.head.branch ?: status.defaultBranch
-                if (base != null) form.worktree = form.worktree.copy(base = base)
-            }
-        }
-        runCatching { h.client.gitBranches(path) }.onSuccess { list ->
-            form.branchList = list
-            if (form.worktree.base == null) {
-                val cur = list.branches.firstOrNull { it.current }?.name ?: list.branches.firstOrNull()?.name
-                if (cur != null) form.worktree = form.worktree.copy(base = cur)
-            }
-        }
-        form.loadingBranches = false
+        syncNewSessionGitMetadata(
+            host = h,
+            projectPath = effectiveProjectPath,
+            isOnline = isOnline,
+            previousTarget = form.gitTarget,
+            onTargetChanged = { form.gitTarget = it },
+            resetGitState = { form.resetGitState() },
+            onLoadingChanged = { form.loadingBranches = it },
+            onWorktreeSettings = { form.worktreeSettings = it },
+            onGitStatus = { form.gitStatus = it },
+            onBranchList = { form.branchList = it },
+            currentWorktree = { form.worktree },
+            onWorktree = { form.worktree = it },
+        )
     }
 
     LaunchedEffect(form.composeKind, selectedHost?.id, isOnline) {
@@ -974,7 +992,7 @@ fun NewSessionScreen(
             )
 
     val onSubmit: () -> Unit = {
-        val submitted = drafts.store.read(opened.draft.id)
+        val submitted = drafts.submission(opened.draft.id, ::keepDraft)
         submitNewSession(
             scope = scope,
             host = selectedHost,
@@ -1083,6 +1101,7 @@ fun NewSessionScreen(
 
                 NewSessionComposerBar(
                     form = form,
+                    keepDraft = ::keepDraft,
                     selectedHost = selectedHost,
                     selectedHostState = selectedHostState,
                     onlineHosts = onlineHosts,
@@ -1115,6 +1134,9 @@ fun NewSessionScreen(
                     onRemoveAttachment = { id ->
                         form.errorText = null
                         attachmentsController.remove(id)
+                        form.uploadedAttachments.onStagedItemsChanged(
+                            attachmentsController.state.value.items.map { it.id },
+                        )
                     },
                     onDismissAttachmentErrors = { attachmentsController.dismissErrors() },
                     asWritten = target.carried != null && draftText.isNotEmpty() && draftText == target.draft,
@@ -1266,7 +1288,7 @@ private fun submitNewSession(
     form.errorText = null
     scope.launch {
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath, selectedAgent.sessionLoginId())
-        val (startOpts, candidateId) = preparedController.optionsForStart(
+        val (startOpts, candidateId, pickedOpts, usedConfig) = preparedController.optionsForStart(
             h, latestKey, agentId, draftProvider, roleRef, hints,
         )
         if (!stillSelected()) {
@@ -1288,13 +1310,23 @@ private fun submitNewSession(
             val wt = if (worktreeSnapshot.enabled && worktreeSnapshot.base != null) {
                 TaskStart.Worktree(base = worktreeSnapshot.base, branch = customFullBranch)
             } else null
+            val hostState = h.state.value
+            val givenConfig = hostState.agentOptions.firstOrNull { it.agentId == agentId }?.startConfig().orEmpty()
+            val workflowOpts = workflowStartOptions(
+                options = startOpts,
+                picked = pickedOpts,
+                givenConfig = givenConfig,
+                agentId = agentId,
+                hostVersion = hostState.version,
+                usedConfig = usedConfig,
+            )
             val req = TaskStart(
                 projectPath = effectiveProjectPath,
                 workflowId = selectedWorkflow.id,
                 text = promptText,
                 pace = paceSnapshot,
                 agentId = agentId,
-                options = startOpts,
+                options = workflowOpts,
                 pins = pinsSnapshot,
                 worktree = wt,
             )
@@ -1319,40 +1351,35 @@ private fun submitNewSession(
                 NewWorktree(base = worktreeSnapshot.base, branch = customFullBranch)
             } else null
             val pendingItems = stagedSnapshot.items
-            val uploaded = mutableListOf<Attachment>()
+            val effectiveDraftProvider = draftProvider?.takeUnless {
+                it is SessionProviderArg.Official && h.isOfficialDisabled(agentId)
+            }
+            val providerArg = effectiveDraftProvider
+                ?: h.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
+            var createAttempted = false
             runCatching {
-                uploaded += attachmentsController.uploadAll(
-                    items = pendingItems,
-                    upload = { bytes, mimeType, name, thumb ->
-                        check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
-                        h.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
-                    },
-                    rollback = { attId -> h.client.removeAttachment(attId) },
+                createNewSessionOnce(
+                    host = h,
+                    agentId = agentId,
+                    projectPath = effectiveProjectPath,
+                    promptText = promptText,
+                    documents = documents,
+                    pluginMentions = pluginRefsSnapshot,
+                    options = startOpts,
+                    pickedOptions = pickedOpts,
+                    preparedId = preparedId,
+                    worktree = wt,
+                    pickedWorktreeBase = worktreeSnapshot.base.takeIf { worktreeSnapshot.basePicked },
+                    role = roleRef,
+                    provider = providerArg,
+                    pickedProvider = draftProvider,
+                    pendingAttachments = pendingItems,
+                    attachmentsController = attachmentsController,
+                    uploadedAttachments = form.uploadedAttachments,
+                    stillSelected = ::stillSelected,
+                    onCreateAttempt = { createAttempted = true },
+                    onCreated = { finishSubmission() },
                 )
-                val content = buildList {
-                    if (promptText.isNotEmpty()) add(UserContent.Text(promptText))
-                    uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
-                    documents.forEach { add(UserContent.Ref(ContentRef.Link("kettu://artifact/${it.id}", it.title))) }
-                    pluginRefsSnapshot.forEach { add(UserContent.Ref(ContentRef.Plugin(it))) }
-                }
-                val effectiveDraftProvider = draftProvider?.takeUnless {
-                    it is SessionProviderArg.Official && h.isOfficialDisabled(agentId)
-                }
-                val providerArg = effectiveDraftProvider
-                    ?: h.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
-                withContext(NonCancellable) {
-                    check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
-                    h.client.createSession(
-                        agentId = agentId,
-                        projectPath = effectiveProjectPath,
-                        options = startOpts,
-                        prompt = content,
-                        preparedId = preparedId,
-                        worktree = wt,
-                        role = roleRef,
-                        provider = providerArg,
-                    ).also { finishSubmission() }
-                }
             }.onSuccess { created ->
                 if (preparedId != null && created.id == preparedId) {
                     preparedController.markAdopted(h, created.id)
@@ -1361,11 +1388,189 @@ private fun submitNewSession(
                 form.submitting = false
                 onNavigate(AppRoute.Session(SessionRef(h.id, created.id)))
             }.onFailure { err ->
-                uploaded.forEach { att -> launch { runCatching { h.client.removeAttachment(att.id) } } }
-                form.errorText = err.message ?: YuyuStrings.t("Could not create session")
                 form.submitting = false
+                if (err is CancellationException) throw err
+                form.errorText = (if (createAttempted) h.sendFailureWords(err) else err.message)
+                    ?: YuyuStrings.t("Could not create session")
             }
         }
+    }
+}
+
+internal data class NewSessionGitTarget(
+    val hostId: String,
+    val projectPath: String,
+)
+
+/**
+ * Syncs worktree selection and fetched git metadata with `(host.id, projectPath, isOnline)`.
+ *
+ * Keeps the user's worktree toggle, base branch, and custom branch name untouched while offline
+ * on the same host and project so a reconnect retry sends the exact same worktree and `requestId`.
+ * Clears git state only when there is no project or when the host or project changes, and on
+ * reconnect only updates `worktree.base` when it was not manually picked.
+ */
+internal suspend fun syncNewSessionGitMetadata(
+    host: HostModel,
+    projectPath: String?,
+    isOnline: Boolean,
+    previousTarget: NewSessionGitTarget?,
+    onTargetChanged: (NewSessionGitTarget?) -> Unit,
+    resetGitState: () -> Unit,
+    onLoadingChanged: (Boolean) -> Unit,
+    onWorktreeSettings: (ProjectWorktreeSettings) -> Unit,
+    onGitStatus: (GitStatus) -> Unit,
+    onBranchList: (BranchList) -> Unit,
+    currentWorktree: () -> WorktreeChoice,
+    onWorktree: (WorktreeChoice) -> Unit,
+) {
+    if (projectPath == null) {
+        onTargetChanged(null)
+        resetGitState()
+        return
+    }
+    val nextTarget = NewSessionGitTarget(host.id, projectPath)
+    if (previousTarget != null && previousTarget != nextTarget) {
+        resetGitState()
+    }
+    onTargetChanged(nextTarget)
+    if (!isOnline) {
+        onLoadingChanged(false)
+        return
+    }
+    onLoadingChanged(true)
+    var filledBase = false
+    try {
+        runCatching { host.client.worktreeSettings(projectPath) }
+            .onSuccess { onWorktreeSettings(it) }
+            .onFailure { if (it is CancellationException) throw it }
+        runCatching { host.client.gitStatus(projectPath) }
+            .onSuccess { status ->
+                onGitStatus(status)
+                val base = status.head.branch ?: status.defaultBranch
+                val cur = currentWorktree()
+                if (base != null && !cur.basePicked) {
+                    onWorktree(cur.copy(base = base))
+                    filledBase = true
+                }
+            }
+            .onFailure { if (it is CancellationException) throw it }
+        runCatching { host.client.gitBranches(projectPath) }
+            .onSuccess { list ->
+                onBranchList(list)
+                val cur = currentWorktree()
+                if (!filledBase && !cur.basePicked) {
+                    val branch = list.branches.firstOrNull { it.current }?.name
+                        ?: list.branches.firstOrNull()?.name
+                    if (branch != null) onWorktree(cur.copy(base = branch))
+                }
+            }
+            .onFailure { if (it is CancellationException) throw it }
+    } finally {
+        onLoadingChanged(false)
+    }
+}
+
+internal suspend fun createNewSessionOnce(
+    host: HostModel,
+    agentId: String,
+    projectPath: String?,
+    promptText: String,
+    documents: List<NewSessionDraftDocument> = emptyList(),
+    pluginMentions: List<PluginMentionRef> = emptyList(),
+    options: Map<String, ConfigValue> = emptyMap(),
+    pickedOptions: Map<String, ConfigValue> = emptyMap(),
+    preparedId: String? = null,
+    worktree: NewWorktree? = null,
+    pickedWorktreeBase: String? = null,
+    role: String? = null,
+    provider: SessionProviderArg? = null,
+    pickedProvider: SessionProviderArg? = null,
+    pendingAttachments: List<NewSessionPendingAttachment> = emptyList(),
+    attachmentsController: NewSessionAttachmentsController? = null,
+    uploadedAttachments: NewSessionUploadedAttachments = NewSessionUploadedAttachments(),
+    stillSelected: () -> Boolean = { true },
+    onCreateAttempt: () -> Unit = {},
+    onCreated: suspend (SessionSummary) -> Unit = {},
+): SessionSummary {
+    var createAttempted = false
+    var sentForCreate: List<String>? = null
+    try {
+        val uploaded = if (pendingAttachments.isEmpty()) {
+            uploadedAttachments.discardAll()
+            emptyList()
+        } else {
+            val controller = requireNotNull(attachmentsController) {
+                "attachmentsController is required when pendingAttachments is non-empty"
+            }
+            uploadedAttachments.resolveForSubmit(
+                targetHost = host,
+                items = pendingAttachments,
+                uploadMissing = { missing ->
+                    controller.uploadAll(
+                        items = missing,
+                        upload = { bytes, mimeType, name, thumb ->
+                            check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
+                            host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
+                        },
+                        rollback = { attId -> host.client.removeAttachment(attId) },
+                    )
+                },
+            )
+        }
+        val content = buildList {
+            if (promptText.isNotEmpty()) add(UserContent.Text(promptText))
+            uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
+            documents.forEach { add(UserContent.Ref(ContentRef.Link("kettu://artifact/${it.id}", it.title))) }
+            pluginMentions.forEach { add(UserContent.Ref(ContentRef.Plugin(it))) }
+        }
+        val sent = sessionCreateSent(
+            agentId = agentId,
+            projectPath = projectPath,
+            prompt = content,
+            role = role,
+            pickedOptions = pickedOptions,
+            pickedProvider = pickedProvider,
+            worktree = worktree,
+            pickedWorktreeBase = pickedWorktreeBase,
+        )
+        return withContext(NonCancellable) {
+            check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
+            sentForCreate = sent
+            createAttempted = true
+            onCreateAttempt()
+            host.sendOnce.send(
+                place = "new-session",
+                to = SESSION_CREATE_SCOPE,
+                sent = sent,
+                untilAnswered = true,
+            ) { requestId ->
+                host.client.createSession(
+                    agentId = agentId,
+                    projectPath = projectPath,
+                    options = options,
+                    prompt = content,
+                    preparedId = preparedId,
+                    worktree = worktree,
+                    role = role,
+                    provider = provider,
+                    requestId = requestId,
+                )
+            }.also { created ->
+                uploadedAttachments.markSent()
+                onCreated(created)
+            }
+        }
+    } catch (err: Throwable) {
+        val stillUnsure = sentForCreate?.let {
+            host.sendOnce.isUnsure("new-session", SESSION_CREATE_SCOPE, it)
+        } == true
+        uploadedAttachments.onSubmitFailure(
+            error = err,
+            createAttempted = createAttempted,
+            keepUnsure = stillUnsure,
+        )
+        throw err
     }
 }
 
@@ -1538,6 +1743,7 @@ private fun NewSessionBodyList(
                 item(key = "workflow_section") {
                     WorkflowTaskConfigSection(
                         host = selectedHost,
+                        hostUi = selectedHostState,
                         workflows = form.workflowList,
                         loading = form.loadingWorkflows,
                         selectedWorkflowId = form.selectedWorkflowId,
@@ -1611,6 +1817,7 @@ private fun NewSessionBodyList(
 @Composable
 private fun NewSessionComposerBar(
     form: NewSessionFormState,
+    keepDraft: () -> Unit,
     selectedHost: HostModel?,
     selectedHostState: HostUiState?,
     onlineHosts: List<HostModel>,
@@ -1640,11 +1847,15 @@ private fun NewSessionComposerBar(
     val draft = form.draftFieldValue.text
     val effectiveAgentId = form.effectiveAgentId
     val canSend = readyToSend && (draft.isNotBlank() || attachmentsState.isNotEmpty || form.documents.isNotEmpty())
-    val voice = compositionKey(selectedHost, form.composeKind, form.effectiveProjectPath, effectiveAgentId) {
-        rememberVoiceInput(selectedHost?.app, isSample = selectedHost?.channel is FixtureChannel) { text, send ->
+    val voice = compositionKey(form, selectedHost, form.composeKind, form.effectiveProjectPath, effectiveAgentId) {
+        rememberVoiceInput(
+            selectedHost?.app, isSample = selectedHost?.channel is FixtureChannel,
+            draftHostOnline = isOnline, draftHost = selectedHost,
+        ) { text, send ->
             form.draftFieldValue = insertVoiceTranscript(form.draftFieldValue, text) ?: return@rememberVoiceInput
             form.errorText = null
-            if (send && readyToSend) onSubmit()
+            // A departing page will not recompose to run its draft effect again.
+            if (send && readyToSend) onSubmit() else keepDraft()
         }
     }
 
@@ -2510,9 +2721,26 @@ private fun NewSessionAttachmentSheet(
     }
 }
 
+internal fun workflowStepDefaultChipLabel(
+    workflowPin: StepPick?,
+    agents: List<AgentStatus>,
+    formatModel: (agentId: String, model: String?) -> String?,
+    autoLabel: String,
+): String {
+    if (workflowPin == null) return autoLabel
+    val agentName = agents.firstOrNull { it.id == workflowPin.agentId }?.name ?: workflowPin.agentId
+    val modelLabel = workflowPin.model?.takeIf { it.isNotBlank() }?.let { formatModel(workflowPin.agentId, it) ?: it }
+    return modelWords(agentName, modelLabel)
+}
+
+internal fun newSessionStepPin(agentId: String, workflowPin: StepPick?): StepPick =
+    phoneStepPick(StepPick(agentId = agentId), own = null, workflow = workflowPin)
+        ?: StepPick(agentId = agentId)
+
 @Composable
 private fun WorkflowTaskConfigSection(
     host: HostModel?,
+    hostUi: HostUiState?,
     workflows: List<WorkflowEntry>,
     loading: Boolean,
     selectedWorkflowId: String?,
@@ -2653,7 +2881,7 @@ private fun WorkflowTaskConfigSection(
                             color = colors.ink,
                             modifier = Modifier.weight(1f),
                         )
-                        val pinnedCount = stepPins.size
+                        val pinnedCount = agentSteps.count { stepPins.containsKey(it.id) || selectedEntry?.pins?.containsKey(it.id) == true }
                         Text(
                             text = if (pinnedCount == 0) YuyuStrings.t("Auto") else YuyuStrings.tf("%lld pinned", pinnedCount),
                             style = YuyuType.facts,
@@ -2673,26 +2901,47 @@ private fun WorkflowTaskConfigSection(
                             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                             agentSteps.forEach { step ->
                                 val picked = stepPins[step.id]
+                                val workflowPin = selectedEntry?.pins?.get(step.id)
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(text = step.name, style = YuyuType.buttonSmall, color = colors.ink)
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         item(key = "auto:${step.id}") {
-                                            val isAuto = picked == null
+                                            val isDefault = picked == null
+                                            val pinnedAgent = workflowPin?.let { pin -> agents.firstOrNull { it.id == pin.agentId } }
+                                            val defaultLabel = workflowStepDefaultChipLabel(
+                                                workflowPin = workflowPin,
+                                                agents = agents,
+                                                formatModel = { agId, model -> hostUi?.formatModelChoiceLabel(agId, model) },
+                                                autoLabel = YuyuStrings.t("Auto"),
+                                            )
                                             Row(
                                                 modifier = Modifier
                                                     .clip(CircleShape)
-                                                    .background(if (isAuto) colors.violetTint else colors.subtle)
-                                                    .border(0.5.dp, if (isAuto) colors.violet else colors.line, CircleShape)
+                                                    .background(if (isDefault) colors.violetTint else colors.subtle)
+                                                    .border(0.5.dp, if (isDefault) colors.violet else colors.line, CircleShape)
                                                     .clickable { stepPins.remove(step.id) }
                                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(if (workflowPin != null) 5.dp else 4.dp),
                                             ) {
-                                                YuyuIconView(icon = YuyuIcon.Sparkles, size = 12.dp, tint = colors.violet)
+                                                if (workflowPin != null) {
+                                                    AgentMark(
+                                                        agentId = workflowPin.agentId,
+                                                        size = 14.dp,
+                                                        color = pinnedAgent?.color,
+                                                        dotRingColor = if (isDefault) {
+                                                            colors.violetTint.compositeOver(colors.card)
+                                                        } else {
+                                                            colors.subtle
+                                                        },
+                                                    )
+                                                } else {
+                                                    YuyuIconView(icon = YuyuIcon.Sparkles, size = 12.dp, tint = colors.violet)
+                                                }
                                                 Text(
-                                                    text = YuyuStrings.t("Auto"),
+                                                    text = defaultLabel,
                                                     style = YuyuType.pill,
-                                                    color = if (isAuto) colors.violet else colors.ink2,
+                                                    color = if (isDefault) colors.violet else colors.ink2,
                                                 )
                                             }
                                         }
@@ -2706,7 +2955,7 @@ private fun WorkflowTaskConfigSection(
                                                     .clip(CircleShape)
                                                     .background(if (isChosen) colors.controlTint else colors.subtle)
                                                     .border(0.5.dp, if (isChosen) colors.control else colors.line, CircleShape)
-                                                    .clickable { stepPins[step.id] = StepPick(agentId = agent.id) }
+                                                    .clickable { stepPins[step.id] = newSessionStepPin(agent.id, workflowPin) }
                                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp),

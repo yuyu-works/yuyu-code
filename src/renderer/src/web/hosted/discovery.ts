@@ -20,17 +20,25 @@ import {
   decodeRelayBytes,
   encodeRelayBytes,
   hostsPath,
+  parseAccountRelayGroups,
   parseRelayHosts,
   parseRelayInfo,
   relayInfoPath,
   relayList,
+  relayOrigin,
+  relayTokenGroups,
+  trustedRelay,
+  type RelayGroup,
+  type RelayListedHost,
   type RelayRegion,
 } from '@shared/remote/relay'
+import { regionGroupOf, type ListedRegion } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import type { SystemLogoName } from '@renderer/components/system-logo'
 import type { DialRegions, HostedHost } from './hosts'
 
 const FETCH_TIMEOUT_MS = 15_000
+const HOSTS_FETCH_CONCURRENCY = 6
 
 /** Whether a paired host is folded away under another account than `accountId`. */
 function isFolded(host: HostedHost, accountId: string): boolean {
@@ -103,6 +111,15 @@ export interface ListAccountHostsOptions {
   credentials?: DialRegions['credentials']
   /** Filters relay origins to those allowed to receive the token from `token()`. */
   allowed(urls: string[]): string[]
+  /** Cloud relay groups the current relay token is entitled to; falls back to `kr1` token `g` claim. */
+  relayGroups?(): readonly RelayGroup[] | null | undefined
+  /**
+   * Verified signed region list for merging active domain official nodes when entitled.
+   * May load the list on demand if it has not finished loading yet.
+   */
+  signedRegions?(
+    signal?: AbortSignal,
+  ): readonly ListedRegion[] | null | Promise<readonly ListedRegion[] | null>
   /** Computers already paired in this browser for the signed-in account. */
   paired: readonly HostedHost[]
   /** Signed-in Kettu account id, used to ignore hosts folded under another account. */
@@ -111,6 +128,8 @@ export interface ListAccountHostsOptions {
   isSignedIn?(): boolean
   /** Called when a relay answers 401 so the account client can re-check session validity. */
   onUnauthorized?(): void
+  /** Publishes usable results while other allowed relays and the signed list are pending. */
+  onHosts?(hosts: HostedDiscoveredHost[]): void
   fetchJson?: FetchRelayJson
   signal?: AbortSignal
 }
@@ -238,26 +257,68 @@ export async function listAccountHosts(
   }
 
   const listedRelays = relayList(options.main, regions).map((region) => region.url)
+  const entitledGroups = parseAccountRelayGroups(options.relayGroups?.()) ?? relayTokenGroups(token)
   const relays = options.allowed(listedRelays)
-  if (relays.length === 0) return { state: 'unavailable' }
+  // Start with the known origins. Workers that run out of work wait for any verified additions.
+  const addRegions = async (): Promise<void> => {
+    if (!entitledGroups?.includes('official') || !options.signedRegions) return
+    let signed: readonly ListedRegion[] | null
+    try {
+      signed = await options.signedRegions(options.signal)
+    } catch {
+      return
+    }
+    if (!signed || options.signal?.aborted) return
+    const candidateSet = new Set(listedRelays)
+    const officialRelays: string[] = []
+    const mainOrigin = relayOrigin(options.main)
+    for (const region of signed) {
+      if (region.state !== 'active' || region.pin) continue
+      if (regionGroupOf(region) !== 'official') continue
+      const origin = relayOrigin(region.url)
+      if (!origin || !mainOrigin || origin === mainOrigin || !trustedRelay(origin, mainOrigin)) {
+        continue
+      }
+      if (candidateSet.has(origin)) continue
+      candidateSet.add(origin)
+      officialRelays.push(origin)
+    }
+    relays.push(...options.allowed(officialRelays))
+  }
 
-  const answers = await Promise.all(
-    relays.map(async (url) => {
+  const regionsReady = addRegions()
+  const answers: RelayAnswer[] = []
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (!options.signal?.aborted) {
+      if (next >= relays.length) {
+        await regionsReady
+        if (options.signal?.aborted || next >= relays.length) return
+      }
+      const index = next++
+      const url = relays[index]!
       try {
+        if (credentials?.current?.() === false) return
         const bearer = credentials ? credentials.tokenFor(url) : token
-        if (!bearer) return null
+        if (!bearer) continue
         const { status, body } = await fetchJson(`${url}${hostsPath()}`, bearer, options.signal)
+        if (credentials?.current?.() === false) return
         if (status === 401) {
           credentials?.refused(url, bearer)
-          if (credentials && url !== options.main) return null
-          return 'unauthorized' as const
-        }
-        return status === 200 ? parseRelayHosts(body) : null
+          answers[index] = credentials && url !== options.main ? null : 'unauthorized'
+        } else answers[index] = status === 200 ? parseRelayHosts(body) : null
       } catch {
-        return null
+        answers[index] = null
       }
-    }),
-  )
+      if (credentials?.current?.() === false) return
+      const answer = answers[index]
+      if (options.onHosts && !options.signal?.aborted && Array.isArray(answer) && answer.length) {
+        const hosts = mergedHosts(options, relays, answers)
+        if (hosts.length) options.onHosts(hosts)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: HOSTS_FETCH_CONCURRENCY }, worker))
   if (options.signal?.aborted || credentials?.current?.() === false) return { state: 'unavailable' }
 
   if (!answers.some(Array.isArray)) {
@@ -268,6 +329,17 @@ export async function listAccountHosts(
     return { state: 'unavailable' }
   }
 
+  return { state: 'ok', hosts: mergedHosts(options, relays, answers) }
+}
+
+type RelayAnswer = RelayListedHost[] | 'unauthorized' | null
+
+/** Keep relay order independent of response times, without mutating earlier snapshots. */
+function mergedHosts(
+  options: ListAccountHostsOptions,
+  relays: string[],
+  answers: RelayAnswer[],
+): HostedDiscoveredHost[] {
   const activePaired = options.paired.filter((host) => !isFolded(host, options.accountId))
   const pairedIds = new Set(activePaired.map((host) => host.relay.id))
   const pairedKeys = new Set(activePaired.map((host) => encodeRelayBytes(host.hostKey)))
@@ -298,7 +370,7 @@ export async function listAccountHosts(
     }
   })
 
-  return { state: 'ok', hosts: [...byId.values()] }
+  return [...byId.values()]
 }
 
 export interface DiscoveryPairOptions {

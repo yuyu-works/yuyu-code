@@ -389,6 +389,7 @@ export interface TeamIsolatedRunSnapshot {
   stopReason: string | null
   revocationReason: string | null
   error: string | null
+  resultSaveFailed?: true
 }
 
 /** Local repository inspection summary for a preserved isolated team worktree. */

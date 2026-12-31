@@ -154,6 +154,7 @@ describe('first-use plugin permission dialog', () => {
     expect(html).not.toContain('yuyu.files.pick')
     expect(html).not.toContain('l_studio')
     expect(html).not.toContain('mx-sheet-lbl')
+    expect(html).not.toContain('mx-sheet-heading')
   })
 
   it('falls back to the surface store origin when ask.origin is absent', () => {

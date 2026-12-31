@@ -97,7 +97,7 @@ it.each(['expired', 'changed', 'refused', 'removed'])(
     expect(navigate).toHaveBeenCalledTimes(outcome === 'removed' ? 1 : 0)
     if (outcome === 'changed' || outcome === 'expired') {
       expect(previewRemoval).toHaveBeenCalledTimes(2)
-      expect(getByText(/A task or worktree has changed/)).toBeTruthy()
+      expect(getByText(/The account, tasks or worktrees changed/)).toBeTruthy()
     }
   },
 )
@@ -134,7 +134,7 @@ it('shows the saved result in a new window without submitting the removal again'
   })
   await showRemovalResults()
   expect(toast).toHaveBeenCalledExactlyOnceWith(
-    'The server was removed from this computer.',
+    'The server was removed from the list.',
     undefined,
     {
       tone: 'warning',

@@ -6,13 +6,27 @@ import YuyuKit
 import os
 
 /// The signed-in account's id, which every connection's hello names, readable off the main thread.
+/// Read the same sign-in as pairing, even before a status watcher wakes.
 nonisolated final class SignedInAccountId: Sendable {
-  private let id: Mutex<String?>
+  private let core: YuyuAccount
 
-  init(_ id: String?) { self.id = Mutex(id) }
+  init(_ core: YuyuAccount) { self.core = core }
 
-  var value: String? { id.withLock { $0 } }
-  func set(_ value: String?) { id.withLock { $0 = value } }
+  #if DEBUG
+    private let galleryId = Mutex<String??>(nil)
+
+    func setOverride(_ value: String?) {
+      galleryId.withLock { $0 = .some(value) }
+    }
+  #endif
+
+  var value: String? {
+    #if DEBUG
+      if let id = galleryId.withLock({ $0 }) { return id }
+    #endif
+    return core.currentAccountId
+  }
+
   var read: @Sendable () -> String? { { [self] in self.value } }
 }
 
@@ -41,6 +55,7 @@ final class AccountModel {
 
   /// The server instance this account belongs to (official hosted or self-hosted company server).
   let instance: ServerInstance
+  @ObservationIgnored var prepareSignInDiscovery: (@MainActor @Sendable () -> YuyuAccount.DiscoveryHandler)?
   /// Storage namespace isolating Keychain credentials and defaults to `instance`.
   let scope: InstanceStorageScope
 
@@ -209,7 +224,7 @@ final class AccountModel {
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     let initial = shared?.status ?? core.launchStatus
     status = initial
-    signedInId = SignedInAccountId(initial.account?.profile.id)
+    signedInId = SignedInAccountId(core)
     let launchPolicy = policy()
     if !sample, launchPolicy.allowsOfficialDomains, let profile = initial.account?.profile,
       let url = profile.avatarURL, InstanceAvatarGate.shared.allows(url)
@@ -218,13 +233,8 @@ final class AccountModel {
     }
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
-    let checkRelay: @Sendable (URL) throws -> Void = { url in
-      if case .blocked(let reason) = InstanceEgressGuard.evaluateAuxiliaryRequest(
-        url: url, kind: .ownRelay, instance: instance, policy: policy())
-      {
-        throw InstanceEgressBlockedError(reason: reason, url: url)
-      }
-    }
+    let checkRelay = InstanceEgressGuard.relayCheck(
+      instance: instance, policy: policy, account: { core.pairingAccount })
     self.checkRelay = checkRelay
     let useOfficialRegions = !sample && launchPolicy.allowsOfficialRelay
     let regions =
@@ -236,7 +246,7 @@ final class AccountModel {
         reachable: { relay in URL(string: relay.origin).map { (try? checkRelay($0)) != nil } ?? false },
         preference: initialPreference,
         officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core,
-        active: standalone && initial.account != nil
+        active: standalone && core.currentAccountId != nil
           && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true))
       : SampleAccount.regions(main: services.relay)
     self.regions = regions
@@ -247,6 +257,7 @@ final class AccountModel {
         policy().allowsOfficialRelay
           && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true)
       },
+      recheckOwnRelay: instance.isPrivate ? checkRelay : nil,
       open: { url, pin in
         try checkRelay(url)
         return URLSessionRelaySocket(url: url, pin: pin)
@@ -263,7 +274,6 @@ final class AccountModel {
         if policy().allowsOfficialDomains {
           Self.syncAvatarCache(from: self.status, to: status, sample: sample)
         }
-        self.signedInId.set(status.account?.profile.id)
         self.accessExpiresAt = await core.accessExpiresAt
         self.status = status
       }
@@ -318,9 +328,9 @@ final class AccountModel {
       }
     }
     let client = Self.client(for: scope)
-    let task = Task {
+    let task = Task { [prepareSignInDiscovery] in
       await core.describe(client)
-      return await core.signIn(with: web)
+      return await core.signIn(prepareDiscovery: prepareSignInDiscovery, with: web)
     }
     signing = task
     isReplacingSignIn = isPrivateInstance && isSignedIn
@@ -406,7 +416,7 @@ final class AccountModel {
       self.renewal = renewal
       let next: AccountStatus = account.map { .signedIn($0) } ?? .signedOut(reason: nil, failure: nil)
       Self.syncAvatarCache(from: status, to: next, sample: false)
-      signedInId.set(account?.profile.id)
+      signedInId.setOverride(account?.profile.id)
       status = next
     }
   #endif

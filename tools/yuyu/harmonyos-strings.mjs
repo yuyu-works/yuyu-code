@@ -195,8 +195,6 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/RoutineStrings.ets:zh:fieldAgent', '智能体'],
   ['entry/src/main/ets/theme/SshSessionStrings.ets:zh:prodBadge', '生产'],
   ['entry/src/main/ets/theme/Strings.ets:zh:ovModeInbox', '收件箱'],
-  ['entry/src/main/ets/theme/Strings.ets:zh:ovModeFlow', '流程'],
-  ['entry/src/main/ets/theme/Strings.ets:zh:ovModeTimeline', '时间线'],
   ['entry/src/main/ets/theme/WorkflowStrings.ets:zh:worktreeChipNew', '新工作树'],
 ])
 
@@ -265,8 +263,12 @@ for (const [table, key, en, zh] of [
     'On hold until the agent’s plan limit resets.',
     '先停着，智能体的套餐额度恢复后接着跑。',
   ],
-  ['OverviewStrings', 'toastRoutineStarted', 'Started "{name}"', '「{name}」开始跑了'],
-  ['OverviewStrings', 'routinesRunNow', 'Run now', '现在跑'],
+  ['OverviewStrings', 'menuRefresh', 'Refresh inbox', '刷新收件箱'],
+  ['OverviewStrings', 'toastReopened', 'Returned to your inbox', '已放回收件箱'],
+  ['OverviewStrings', 'queueCaughtUpTitle', 'All caught up', '没有等你处理的事了'],
+  ['OverviewStrings', 'queueEmptyNoSelection', 'Select an item to see details', '选择一项查看详情'],
+  ['OverviewStrings', 'sheetNoDiff', 'No changes for this item', '这一项暂无代码改动'],
+  ['OverviewStrings', 'sheetNoArtifact', 'No artifacts for this item', '这一项没有关联产物'],
   [
     'SystemTabletStrings',
     'onbNotifRowErrorsSub',
@@ -283,6 +285,12 @@ for (const [table, key, en, zh] of [
   ],
   ['RequestStrings', 'setupStepAccessibility', `Allow ${MAC_CONTROL.en}`, `允许${MAC_CONTROL.zh}`],
   ['RequestStrings', 'setupStepScreenRecording', `Allow ${MAC_SCREEN.en}`, `允许${MAC_SCREEN.zh}`],
+  [
+    'ProvidersThemesStrings',
+    'providersKeyUnconfirmedBody',
+    'Enter the key again here, or confirm on that computer that the saved key can be used for the addresses below.',
+    '请在这里重新填写密钥，或到那台电脑上确认已保存的密钥可用于以下地址。',
+  ],
   // Worded as the desktop's agentPicker.noModelSourcesDesc in composer.json.
   [
     'ProvidersThemesStrings',
@@ -447,6 +455,43 @@ for (const [table, lang, key, value] of [
     'routeOverrideFollowDesc',
     'Follows the computer’s relay priority order and failover rules.',
   ],
+  [
+    'BotV2Strings',
+    'en',
+    'botChatModeFooter',
+    'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.',
+  ],
+  [
+    'BotV2Strings',
+    'zh',
+    'botChatModeFooter',
+    '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。',
+  ],
+  [
+    'HostAdminStrings',
+    'zh',
+    'generalIdleCompactDesc',
+    '会话空闲、提示词缓存快要过期且上下文达到设定占用时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍可查看。',
+  ],
+  [
+    'HostAdminStrings',
+    'zh',
+    'generalIdleCompactShortCacheDesc',
+    '同时对 5 分钟提示词缓存的会话生效（过期前 1 分钟触发）。默认关闭，避免短暂停顿触发压缩。',
+  ],
+  [
+    'HostAdminStrings',
+    'zh',
+    'generalIdleCompactSupport',
+    '支持 Claude Code（默认仅对 1 小时等长缓存生效，5 分钟短缓存需在下方开启）。其他智能体不提供缓存时长，暂不支持。Google Antigravity 的阈值自动压缩在其智能体页单独配置，不受这个开关影响。',
+  ],
+  [
+    'HostAdminStrings',
+    'zh',
+    'agentAgyCompactDesc',
+    '一轮结束后，上下文占用达到该比例时，由鱼鱼 Code 自动发送 /compact（默认 85%）；选「关闭」可停用。这是鱼鱼 Code 按阈值发起的压缩，与 agy 自身的压缩及「空闲会话」开关无关。',
+  ],
+  ['SessionStrings', 'zh', 'compactionCancelledThreshold', '已取消阈值触发的自动压缩'],
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:${lang}:${key}`, value)
 }
@@ -659,7 +704,46 @@ const PROVIDERS_LABEL = [
   "case 'providers': return zh ? '模型服务商'",
 ]
 
+// The old review, panorama and resolved screens are gone. Apply the same edits to both
+// languages, their interfaces and the baseline after each mobile sync.
+function patchOverviewStrings(source) {
+  return source
+    .replace(/^\/\/ Bilingual [^\n]+\n\/\/ & Panorama [^\n]+\n\/\/ [^\n]+\n/, '')
+    .replace(/^ {2}\/\/ (?!Tag labels|Context preview).*\n/gm, '')
+    .replace(/^ {2}(?:title|subtitle\w+|separator|tab\w+|alert\w+|filter\w+|group\w+): .*\n/gm, '')
+    .replace(
+      /^ {2}(?:menu(?!Refresh)\w+|toast(?:ArchivedReports|Refreshed|Stopped|RoutineStarted)): .*\n/gm,
+      '',
+    )
+    .replace(/^ {2}queue(?!CaughtUpTitle|EmptyNoSelection)\w+: .*\n/gm, '')
+    .replace(/^ {2}(?:pulse|live(?!StatusWaiting)|delivery|bots|routines|resolved)\w+: .*\n/gm, '')
+    .replace(/^ {2}(?:detailSinceThen|detailReopen|detailFactHost|sheetClose): .*\n/gm, '')
+    .replace(/^export function fmt(?:OverviewDayHeading|ShortCountdown)\([\s\S]*?^}\n/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\{\n\n/g, '{\n')
+    .replace(/\n\n}/g, '\n}')
+    .trim()
+    .concat('\n')
+}
+
 function patchCode(source, path) {
+  if (path.endsWith('/OverviewStrings.ets')) {
+    const text = patchOverviewStrings(source)
+    return { text, changed: Number(text !== source) }
+  }
+  if (path.endsWith('/Strings.ets')) {
+    const text = source
+      .replace(/^ {2}\/\/ Overview screen .*Timeline modes\n/m, '')
+      .replace(
+        /^ {2}ov(?:ModeFlow|ModeTimeline|Ready|AllDone|StepsSuffix|EarlierWindow|Now): .*\n/gm,
+        '',
+      )
+      .replace(
+        /^ {2}ov(?:CollapsedRunning|CollapsedStopped|CaughtUpTitle|CaughtUpBody|EmptyTitle|EmptyBody): .*\n/gm,
+        '',
+      )
+    return { text, changed: Number(text !== source) }
+  }
   if (path.endsWith('/RoutineStrings.ets')) {
     let text = source
     for (const [from, to] of [
@@ -680,6 +764,27 @@ function patchCode(source, path) {
       "const failed = entry.action === 'run' ? c.runStatusFailed : c.rcSettledFailed;\n" +
         '  return msg.length > 0 ? `${failed}: ${msg}` : failed;',
     )
+    // Presets are formatted by routinePermissionModeLabel in YuyuRoutineText.ts; drop the legacy branch.
+    text = text.replace(
+      "  if (permissionMode === 'full-access' || permissionMode === 'full' || permissionMode === 'bypassPermissions') {\n" +
+        "    return lang === 'zh-CN' ? '完全权限' : 'Full access';\n" +
+        '  }\n',
+      '',
+    )
+    return { text, changed: Number(text !== source) }
+  }
+  if (path.endsWith('/BotV2Strings.ets')) {
+    let text = source
+    for (const line of [
+      '  replyModeSilent: string;\n',
+      "  replyModeSilent: 'Silent',\n",
+      "  replyModeSilent: '静默',\n",
+      '  collabBlockExceptions: string;\n',
+      "  collabBlockExceptions: 'Block handoffs from these Bots',\n",
+      "  collabBlockExceptions: '屏蔽以下 Bot 交接任务',\n",
+    ]) {
+      text = text.replace(line, '')
+    }
     return { text, changed: Number(text !== source) }
   }
   if (path.endsWith('/WorkflowStrings.ets')) {

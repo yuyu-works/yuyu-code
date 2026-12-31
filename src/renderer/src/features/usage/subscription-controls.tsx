@@ -161,7 +161,7 @@ function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edi
   if (!date)
     return (
       <>
-        <b className="k-sub-fill">{t('subscription.fill')}</b>
+        {edit.editable && <b className="k-sub-fill">{t('subscription.fill')}</b>}
         {line(t('subscription.missing'))}
       </>
     )
@@ -379,7 +379,10 @@ export function SubscriptionControls({
   const today = localDay(now)
   const disabled = away || edit.busy || recheck === 'reading'
   const canEdit =
-    subscription && plan?.attention !== 'login' && canEditSubscription(plan.target.agent)
+    edit.editable &&
+    subscription &&
+    plan?.attention !== 'login' &&
+    canEditSubscription(plan.target.agent)
   const showDate = plan && (subscription || plan.attention)
   return (
     <Popover
@@ -442,7 +445,11 @@ export function SubscriptionControls({
               <>
                 <header>
                   <b>
-                    <SubscriptionDateText subscription={subscription} today={today} full />
+                    {!edit.editable && !subscription.date ? (
+                      t('subscription.unknown')
+                    ) : (
+                      <SubscriptionDateText subscription={subscription} today={today} full />
+                    )}
                   </b>
                   <p>
                     <SubscriptionSource subscription={subscription} />

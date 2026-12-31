@@ -65,7 +65,11 @@ import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
 import com.anzhiyu.yuyucode.kit.model.DeviceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.FormValue
+import com.anzhiyu.yuyucode.kit.model.GenUiCardKey
+import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
+import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
 import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
+import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
@@ -166,6 +170,7 @@ class RequestAnswerer(
     private val openLink: (String) -> Unit = {},
     private val linkOrigin: (String) -> (() -> Boolean) = { { true } },
     private val refreshLinks: (String) -> Unit = {},
+    private val genUiDrafts: () -> GenUiStateDraftStore? = { null },
 ) {
     constructor(
         client: HostClient,
@@ -266,6 +271,34 @@ class RequestAnswerer(
 
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
+    private fun wrapGenUiTerminal(
+        sessionId: String,
+        request: ThreadRequest,
+        call: suspend (HostClient) -> Any?,
+    ): suspend (HostClient) -> Any? {
+        if (request !is ThreadRequest.GenUi) return call
+        return { targetClient ->
+            val drafts = genUiDrafts()
+            val key = currentHost()?.id?.let { GenUiCardKey(it, sessionId, request.entry.id) }
+            if (drafts != null && key != null) drafts.beginTerminalAction(key)
+            var settled = false
+            try {
+                val result = call(targetClient)
+                settled = true
+                result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (classifyGenUiSaveFailure(e) == GenUiSaveResult.TERMINAL_REJECTED) {
+                    settled = true
+                }
+                throw e
+            } finally {
+                if (drafts != null && key != null) drafts.endTerminalAction(key, succeeded = settled)
+            }
+        }
+    }
+
     /** Capture the submitted version before the card hides, even when another computer forwards the answer. */
     private fun withNoteConfirmation(
         sessionId: String,
@@ -303,10 +336,13 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
-        val call = answerCall(sessionId, request, decision, payload) ?: return false
+        val call = answerCall(sessionId, request, decision, payload)
+            ?.let { wrapGenUiTerminal(sessionId, request, it) }
+            ?: return false
         return send(
             sessionId = sessionId,
             requestId = request.answerKey,
@@ -315,6 +351,7 @@ class RequestAnswerer(
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = call,
+            awaitCurrent = awaitCurrent,
             beforeSend = beforeSend,
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackOnRestricted,
@@ -349,13 +386,21 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
+        beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
-        val primaryCall = answerCall(targetSessionId, request, decision, payload) ?: return false
-        val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
-            answerCall(fallbackSessionId, request, decision, payload)?.let { fn ->
-                suspend { fn(fallbackClient) }
+        fun reply(receiver: HostClient, sessionId: String): (suspend () -> Any?)? {
+            val call = answerCall(sessionId, request, decision, payload)
+                ?.let { wrapGenUiTerminal(sessionId, request, it) } ?: return null
+            if (botWork == null || receiver === client) return { call(receiver) }
+            return {
+                botWork.submit(receiver, sessionId, request, decision, payload) { beforeSend?.invoke() != false }
             }
+        }
+        val primaryCall = reply(targetClient, targetSessionId) ?: return false
+        val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
+            reply(fallbackClient, fallbackSessionId)
         } else {
             null
         }
@@ -366,7 +411,7 @@ class RequestAnswerer(
             payload = payload,
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
-            call = { primaryCall(targetClient) },
+            call = { primaryCall() },
             linkDecision = decision,
             linkTarget = LinkDestination(targetClient, targetSessionId, botWork),
             linkFallback = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
@@ -375,6 +420,8 @@ class RequestAnswerer(
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackCall,
             onRestrictedFailure = onRestrictedFailure,
+            awaitCurrent = awaitCurrent,
+            beforeSend = beforeSend,
             onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,
@@ -450,6 +497,7 @@ class RequestAnswerer(
         onGone: () -> Unit = { gone(sessionId) },
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
@@ -459,12 +507,14 @@ class RequestAnswerer(
         val key = sessionId to requestId
         val checkAllow = allows && !skipVerification
         val batchAllow = skipVerification && request is ThreadRequest.Permission
-        val link = when (request) {
+        val linkRequest = when (request) {
             is ThreadRequest.Elicitation -> request.elicitation
             is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation
             else -> null
         } as? PendingElicitation.Url
-        if (link != null && request != null && of(sessionId).hides(request)) return false
+        if (linkRequest != null && request != null && of(sessionId).hides(request)) return false
+        // A notification can decline a link without an open page. Forwarded cards still need routing.
+        val link = linkRequest?.takeIf { allows || linkTarget?.bot != null }
         if (!sending.add(key)) return false
         val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
         val origin = if (link != null) linkOrigin(sessionId) else null
@@ -514,7 +564,8 @@ class RequestAnswerer(
                 if (link != null && request != null && of(sessionId).hides(request)) return@launch
                 // Routine cards must still represent the complete request after authentication.
                 // Other surfaces keep their existing comparison of the approval subject.
-                val changed = changedWhileWaiting()
+                // Keep the send reserved while an inbox refresh finishes, then compare the live card.
+                val changed = awaitCurrent?.invoke() == false || changedWhileWaiting()
                 if (beforeSend?.invoke() == false || changed) {
                     // A side chat can still show a card fetched outside the main session cache.
                     if (beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
@@ -670,6 +721,9 @@ internal fun waitingRequests(
     if (botRequests.isEmpty()) return entries.mapNotNull { it.toPendingRequest() }
     val liveById = botRequests.associateBy { it.id }
     return entries.mapNotNull { entry ->
+        if (entry is ThreadEntry.BotDelivery && liveById[entry.entry.requestId]?.blocksDeliveryActions == true) {
+            return@mapNotNull null
+        }
         entry.toPendingRequest { requestId -> liveById[requestId]?.delivery }
     }
 }
@@ -804,6 +858,8 @@ internal fun answerCall(
             request.entry.handoff != null && (targetDecision != BotTargetAccessDecision.ALLOW_ONCE ||
                 payload != review?.payloadFor(request.entry)) -> null
             request.entry.handoff == null && "handoff" in payload -> null
+            request.entry.handoff == null && !request.entry.requestedProjectPath.isNullOrBlank() &&
+                payload["projectMode"] == BotHostProjectMode.ALL_PROJECTS -> null
             request.entry.handoff == null && payload["projectMode"] == BotHostProjectMode.SELECTED_PROJECTS &&
                 (payload["projectPaths"] as? List<*>)?.any { it is String && it.isNotBlank() } != true -> null
             else -> {
@@ -1013,6 +1069,7 @@ internal fun failureWords(error: Throwable, computer: String): String {
                 YuyuStrings.t("Computer declined pairing.")
             is PairingException.Handoff ->
                 YuyuStrings.t("Something went wrong on this phone. Try again.")
+            is PairingException.CompanyRelayDenied -> YuyuStrings.t("Your company hasn't allowed this relay.")
             is PairingException.NotAllowed ->
                 YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")
         }

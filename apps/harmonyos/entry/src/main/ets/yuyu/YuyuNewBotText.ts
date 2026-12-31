@@ -43,6 +43,11 @@ export function reconfirmFullChatLevelMessage(language: string, botName: string,
   return `In chats on “${safeComputer}”, ${subject} will be able to edit files and run commands without asking each step.`;
 }
 
+/** Label shown in Bot settings when chatLevel is unset and personal chats follow each agent's default. */
+export function chatLevelFollowAgentText(language: string): string {
+  return isZh(language) ? '跟随智能体默认' : 'Follow agent default';
+}
+
 /** Biometric / device-lock verification prompt title when granting full access on NewBotPage. */
 export function fullAccessVerifyPrompt(language: string): string {
   return isZh(language) ? '授予完全访问权限' : 'Grant full access';
@@ -102,4 +107,10 @@ export function botCreationUnknown(language: string, botName: string, home: stri
   return isZh(language)
     ? `无法确认「${bot}」是否已创建。请先查看「${computer}」上的 Bot 列表，以免重复创建。`
     : `“${bot}” may already exist. Check the Bot list on “${computer}” before creating it again.`;
+}
+
+export function botHandleCannotBeClearedText(language: string): string {
+  return isZh(language)
+    ? '代号不能清空，保存不会移除已有代号。'
+    : 'Handle cannot be cleared; saving keeps the existing handle.';
 }

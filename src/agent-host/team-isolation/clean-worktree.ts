@@ -904,6 +904,50 @@ export async function missingDirectory(folder: string): Promise<boolean> {
   return !info
 }
 
+async function readStatus(
+  workspacePath: string,
+  expectedConfigSha256: string | undefined,
+  includeIgnored: boolean,
+) {
+  // Always verify .git integrity before executing any Git command on the host.
+  await verifyIsolatedWorktreeGitIntegrity(workspacePath, expectedConfigSha256)
+
+  const canonicalWorkspace = await realpath(workspacePath).catch(() => workspacePath)
+  const safeDirArgs = ['-c', `safe.directory=${canonicalWorkspace}`]
+  const statusRes = await runGit([
+    ...safeDirArgs,
+    '-C',
+    canonicalWorkspace,
+    'status',
+    '--porcelain=v1',
+    // Without it, a name with a space or letters outside ASCII comes in quotes and escapes.
+    '-z',
+    '-uall',
+    // Cleanup removes ignored files too. With -uall, list their individual paths even
+    // inside ignored directories so the digest covers edits as well as additions.
+    ...(includeIgnored ? ['--ignored=traditional'] : []),
+    // Only the worktree itself is looked at. As a setting this would give way to `.gitmodules`.
+    '--ignore-submodules=all',
+  ])
+  if (statusRes.code !== 0) {
+    throw new Error(`Failed to inspect isolated worktree status: ${statusRes.stderr.trim()}`)
+  }
+  const files = changedFiles(statusRes.stdout)
+  return { canonicalWorkspace, safeDirArgs, statusRes, files }
+}
+
+/** At completion .git was read-only. The result needs names, not a digest of all build outputs. */
+export async function runChangedFiles(
+  workspacePath: string,
+  expectedConfigSha256: string,
+): Promise<string[] | null> {
+  if (await missingDirectory(workspacePath)) return null
+  const { statusRes, files } = await readStatus(workspacePath, expectedConfigSha256, false)
+  // A warning can mean Git skipped an unreadable directory.
+  if (statusRes.stderr || statusRes.stdout.includes('\uFFFD')) return null
+  return files.map(({ name }) => name)
+}
+
 /** Inspects a preserved isolated worktree for uncommitted files and unpushed commits. */
 export async function inspectIsolatedWorktree(input: {
   runId: string
@@ -924,30 +968,11 @@ export async function inspectIsolatedWorktree(input: {
     }
   }
 
-  // Always verify .git integrity before executing any Git command on the host.
-  await verifyIsolatedWorktreeGitIntegrity(input.workspacePath, input.expectedConfigSha256)
-
-  const canonicalWorkspace = await realpath(input.workspacePath).catch(() => input.workspacePath)
-  const safeDirArgs = ['-c', `safe.directory=${canonicalWorkspace}`]
-  const statusRes = await runGit([
-    ...safeDirArgs,
-    '-C',
-    canonicalWorkspace,
-    'status',
-    '--porcelain=v1',
-    // Without it, a name with a space or letters outside ASCII comes in quotes and escapes.
-    '-z',
-    '-uall',
-    // Cleanup removes ignored files too. With -uall, list their individual paths even
-    // inside ignored directories so the digest covers edits as well as additions.
-    '--ignored=traditional',
-    // Only the worktree itself is looked at. As a setting this would give way to `.gitmodules`.
-    '--ignore-submodules=all',
-  ])
-  if (statusRes.code !== 0) {
-    throw new Error(`Failed to inspect isolated worktree status: ${statusRes.stderr.trim()}`)
-  }
-  const files = changedFiles(statusRes.stdout)
+  const { canonicalWorkspace, safeDirArgs, statusRes, files } = await readStatus(
+    input.workspacePath,
+    input.expectedConfigSha256,
+    true,
+  )
   const read = async (...args: string[]) => {
     const result = await runGit([...safeDirArgs, '-C', canonicalWorkspace, ...args])
     if (result.code || result.stderr)

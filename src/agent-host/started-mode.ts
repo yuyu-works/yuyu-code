@@ -12,6 +12,7 @@ import { ANTIGRAVITY_FULL_ACCESS, QODER_MODES, type HarnessId } from '@shared/ag
 import {
   FULL_ACCESS_RANK,
   fullAccessModeId,
+  isPlanMode,
   isRankedHarness,
   isUnrankedFullAccessMode,
   safeUnrankedModeFrom,
@@ -109,6 +110,22 @@ type CodebuddyMode = keyof typeof CODEBUDDY_MODE_KEYS
 // Grok 经 ACP 扩展通知与 session/set_mode 托管的四档权限模式。
 const GROK_MODES = ['default', 'auto', 'plan', 'bypassPermissions'] as const
 
+// Factory Droid ACP autonomy_level modes, ordered narrow to wide.
+const DROID_MODES = ['normal', 'auto-low', 'auto-medium', 'spec', 'auto-high'] as const
+const DROID_LABELS: Readonly<Record<(typeof DROID_MODES)[number], ModeLabel>> = {
+  spec: { name: 'Spec', description: 'Plan changes without editing files or running commands.' },
+  normal: { name: 'Normal', description: 'Ask before editing files or running commands.' },
+  'auto-low': { name: 'Auto (Low)', description: 'Allow low-risk file edits without asking.' },
+  'auto-medium': {
+    name: 'Auto (Medium)',
+    description: 'Allow file edits and routine development commands without asking.',
+  },
+  'auto-high': {
+    name: 'Auto (High)',
+    description: 'Allow edits and most commands automatically without Full access.',
+  },
+}
+
 // The modes each harness's mode menu offers, narrow to wide.
 const OFFERED: Record<RankedHarness, readonly string[]> = {
   'claude-code': availableModes(true),
@@ -121,10 +138,8 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
   grok: GROK_MODES,
   pi: PI_MODES,
   omp: OMP_MODES,
+  droid: DROID_MODES,
 }
-
-// A plan mode ends its turn waiting for the user to approve the plan.
-const PLAN_MODE = 'plan'
 
 export function isRanked(harness: HarnessId): harness is RankedHarness {
   return isRankedHarness(harness)
@@ -198,7 +213,7 @@ export function startableModes(
   const allowFull = options?.allowFullAccess ?? true
   return OFFERED[harness].filter((mode) => {
     const rank = modeRank(harness, mode)
-    if (mode === PLAN_MODE || rank === null || rank > ceiling) return false
+    if (isPlanMode(harness, mode) || rank === null || rank > ceiling) return false
     if (!allowFull && rank === FULL_ACCESS_RANK) return false
     return true
   })
@@ -256,6 +271,8 @@ export function defaultMode(harness: RankedHarness): string {
       return DEFAULT_PI_MODE
     case 'omp':
       return DEFAULT_OMP_MODE
+    case 'droid':
+      return 'normal'
     case 'claude-code':
       return 'default'
   }
@@ -320,6 +337,9 @@ export function localizeModeChoices(
 
 /** A mode's name and description in English, for agents; the id for a mode Kettu does not know. */
 export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
+  if (harness === 'droid' && Object.hasOwn(DROID_LABELS, mode)) {
+    return DROID_LABELS[mode as (typeof DROID_MODES)[number]]
+  }
   const keys = modeKeys(harness, mode)
   return keys
     ? {
@@ -331,6 +351,7 @@ export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
 
 /** The same for a menu the user reads, in their language and for viewers in another. */
 export function modeWords(harness: RankedHarness, mode: string): Omit<DelegateModeOption, 'id'> {
+  if (harness === 'droid') return modeLabel(harness, mode)
   const keys = modeKeys(harness, mode)
   return { description: '', ...(keys ? named(keys.name, keys.description) : { name: mode }) }
 }
@@ -401,5 +422,7 @@ function modeKeys(
       const key = OMP_MODE_KEYS[mode as OmpMode]
       return { name: `omp.mode.${key}.name`, description: `omp.mode.${key}.description` }
     }
+    case 'droid':
+      return null
   }
 }

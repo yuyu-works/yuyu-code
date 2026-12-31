@@ -39,6 +39,32 @@ internal fun levelLabel(level: Level, full: Boolean): String = if (full) t("Full
     Level.COMMANDS -> t("Edit and run commands")
 }
 
+internal fun permissionModeLabel(mode: String): String = when (mode) {
+    "ask" -> t("Ask each time")
+    "accept-edits" -> t("Accept edits")
+    "auto" -> t("Auto")
+    "full-access" -> t("Full access")
+    else -> mode
+}
+
+internal fun routineLevelChange(
+    target: Routine,
+    level: Level,
+    full: Boolean,
+    keepPreset: Boolean,
+    fullAvailable: Boolean,
+): RoutineChange.Scope? {
+    val preset = target.standalonePermissionMode
+    if (keepPreset) return null
+    if (preset == null && level == target.scope.level && full == target.hasBotFullAccess) return null
+    if (full) return null
+    return RoutineChange.Scope(
+        scope = target.scope.copy(level = level),
+        botFullAccess = if (fullAvailable) false else null,
+        clearPermissionMode = preset != null,
+    )
+}
+
 internal fun changedRoutineMessage() = t("This routine changed. Review it and confirm again.")
 
 // The existing grant path owns verification, the host re-read and the final target comparison.
@@ -61,23 +87,26 @@ internal fun RoutineLevelSheet(
 ) {
     val colors = Palette.colors
     val fullAvailable = coordinator.displayedBotFullAccess(target, online) != null
+    val preset = target.standalonePermissionMode
     val commandsSaved = target.scope.level == Level.COMMANDS
     var level by remember { mutableStateOf(target.scope.level) }
     var full by remember { mutableStateOf(target.hasBotFullAccess) }
+    var keepPreset by remember { mutableStateOf(preset != null) }
     var confirming by remember { mutableStateOf(false) }
 
     RoutineEditSheet(t("Permissions"), online, onDismiss, onSave = {
         when {
-            level == target.scope.level && full == target.hasBotFullAccess -> onDismiss()
+            keepPreset -> onDismiss()
+            preset == null && level == target.scope.level && full == target.hasBotFullAccess -> onDismiss()
             full -> confirming = true
-            else -> onChange(RoutineChange.Scope(target.scope.copy(level = level), if (fullAvailable) false else null))
+            else -> routineLevelChange(target, level, full, keepPreset, fullAvailable)?.let(onChange) ?: onDismiss()
         }
     }, valid = !full || (fullAvailable && commandsSaved)) {
         val shape = routineShape(22.dp)
         Column(Modifier.fillMaxWidth().clip(shape).background(colors.card).border(0.5.dp, colors.line, shape)) {
             val levels = Level.entries.map { it to false } + if (fullAvailable) listOf(Level.COMMANDS to true) else emptyList()
             levels.forEachIndexed { i, (candidate, grant) ->
-                val active = level == candidate && full == grant
+                val active = !keepPreset && level == candidate && full == grant
                 val enabled = !grant || commandsSaved
                 if (i > 0) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = colors.lineSubtle)
                 Row(
@@ -85,6 +114,7 @@ internal fun RoutineLevelSheet(
                         .clickable(enabled = enabled, role = Role.RadioButton) {
                             level = candidate
                             full = grant
+                            keepPreset = false
                         }.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -104,13 +134,44 @@ internal fun RoutineLevelSheet(
                     if (active) YuyuIconView(YuyuIcon.Check, size = 18.dp, tint = colors.control)
                 }
             }
+            if (preset != null) {
+                HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = colors.lineSubtle)
+                val active = keepPreset
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).semantics { selected = active }
+                        .clickable(role = Role.RadioButton) {
+                            keepPreset = true
+                            full = false
+                        }.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            permissionModeLabel(preset),
+                            style = YuyuType.body.copy(fontSize = 16.sp),
+                            color = if (active) colors.control else colors.ink,
+                        )
+                    }
+                    if (active) YuyuIconView(YuyuIcon.Check, size = 18.dp, tint = colors.control)
+                }
+            }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            Text(t("Anything else needs your approval."), Modifier.padding(vertical = 12.dp), style = YuyuType.facts, color = colors.ink3)
-            if (fullAvailable) {
-                if (full) Text(fullAccessWarning(zh), style = YuyuType.facts, color = colors.dangerStrong)
-                Text(t("Each project session uses the lower of this routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."),
-                    Modifier.padding(vertical = 8.dp), style = YuyuType.facts, color = colors.ink3)
+            if (keepPreset && preset == "full-access") {
+                Text(fullAccessWarning(zh), Modifier.padding(top = 12.dp), style = YuyuType.facts, color = colors.dangerStrong)
+                Text(
+                    t("A run stops at its time limit, including time spent waiting for approval."),
+                    Modifier.padding(vertical = 8.dp),
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                )
+            } else {
+                Text(t("Anything else needs your approval."), Modifier.padding(vertical = 12.dp), style = YuyuType.facts, color = colors.ink3)
+                if (fullAvailable) {
+                    if (full) Text(fullAccessWarning(zh), style = YuyuType.facts, color = colors.dangerStrong)
+                    Text(t("Each project session uses the lower of this routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."),
+                        Modifier.padding(vertical = 8.dp), style = YuyuType.facts, color = colors.ink3)
+                }
             }
         }
     }

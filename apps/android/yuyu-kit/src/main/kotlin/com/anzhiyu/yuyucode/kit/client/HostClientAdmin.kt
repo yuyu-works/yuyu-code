@@ -98,7 +98,7 @@ fun canUpdateRemoteSetting(key: String): Boolean = when (key) {
     else -> false
 }
 
-suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSettings {
+suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch, disabledAgentIds: List<String>? = null): HostSettings {
     val remote = patch.json["remote"]
     if (remote != null && (remote !is JsonObject || !remote.keys.all(::canUpdateRemoteSetting))) {
         throw HostRpcException(
@@ -107,7 +107,10 @@ suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSetting
             reason = HostRpcException.REASON_HOST_ONLY_SETTING,
         )
     }
-    return decodeHostSettings(call<JsonObject>("settings.update", buildJsonObject { put("patch", patch.json) }))
+    return decodeHostSettings(call<JsonObject>("settings.update", buildJsonObject {
+        put("patch", patch.json)
+        if (disabledAgentIds != null) put("disabledAgentIds", JsonArray(disabledAgentIds.map { JsonPrimitive(it) }))
+    }))
 }
 
 suspend fun HostClient.setAgentBinary(harnessId: String, path: String): HostSettings =
@@ -133,10 +136,11 @@ suspend fun HostClient.renameAgent(agentId: String, name: String) {
     })
 }
 
-suspend fun HostClient.removeAgent(agentId: String, trash: Boolean) {
+suspend fun HostClient.removeAgent(agentId: String, trash: Boolean, expectedLoginId: String? = null) {
     send("settings.removeAgent", buildJsonObject {
         put("agentId", agentId)
         put("trash", trash)
+        if (expectedLoginId != null) put("expectedLoginId", expectedLoginId)
     })
 }
 
@@ -376,6 +380,13 @@ suspend fun HostClient.checkForUpdate(): HostUpdateStatus = call("updates.check"
 /** 开始下载更新；新版主机同步返回最新更新状态，旧版主机返回 `null`。 */
 suspend fun HostClient.downloadUpdate(): HostUpdateStatus? {
     val raw = channel.request("updates.download") ?: return null
+    if (raw is JsonNull) return null
+    return runCatching { ModelJson.decodeFromJsonElement<HostUpdateStatus>(raw) }.getOrNull()
+}
+
+/** 仅预下载更新包、下载完成后不自动重启安装（需要主机 `host.info.remoteDownloadOnly == true`）。 */
+suspend fun HostClient.downloadUpdateOnly(): HostUpdateStatus? {
+    val raw = channel.request("updates.downloadOnly") ?: return null
     if (raw is JsonNull) return null
     return runCatching { ModelJson.decodeFromJsonElement<HostUpdateStatus>(raw) }.getOrNull()
 }

@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { resolveBackupRetryExecution, resolveSwitchAgentTargets } from '@yuyu/kit';
+import { controls, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { usageLimitsResetTime, usageLimitsText } from '../main/ets/state/UsageLimitsFormat.ts';
+import { usageLimitsForAgent } from '../main/ets/state/UsageLimitsModel.ts';
+import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
 import { resolveLimitBackupAccount } from '../main/ets/state/LimitBackupAccount.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { UsageLimitsFeed } from '../main/ets/state/UsageLimitsFeed.ts';
@@ -185,4 +190,100 @@ test('#792: the account starts with the same model and an effort it has, never a
   assert.deepEqual(await options(OFFER, {}, unread), { model: 'opus' });
   assert.equal(await options([model('qwen', { value: 'qwen', name: 'Qwen' })], {},
     { config: [], summaryModel: 'qwen-max' }), undefined);
+});
+
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+test('#2334: RateLimitCard.spendReset sends a UUID v4 requestId and reuses it on retry', async () => {
+  const toasts = [];
+  const sessionStrings = load('theme/SessionStrings.ets');
+  const { RateLimitCard } = load('components/SessionSheets.ets', {
+    util: { generateRandomUUID: () => randomUUID().toUpperCase() },
+    usageLimitsForAgent,
+    usageLimitsResetTime,
+    usageLimitsText,
+    ...sessionStrings,
+    ...recoveryText,
+    scaledFont: (n) => n,
+    showAppToast: (...args) => toasts.push(args),
+  });
+
+  const sent = [];
+  const refreshed = [];
+  let credits = [{ id: 'credit-1', until: Date.now() + 3_600_000 }];
+  let attempt = 0;
+  const store = {
+    get usageLimitHosts() {
+      return [{
+        id: 'h1',
+        name: 'Work Mac',
+        online: true,
+        agents: [{
+          id: 'codex',
+          name: 'Codex',
+          limits: [],
+          resets: { count: credits.length, each: credits },
+        }],
+      }];
+    },
+    async spendUsageReset(hostId, agentId, creditId, requestId) {
+      sent.push({ hostId, agentId, creditId, requestId });
+      attempt += 1;
+      if (attempt === 1) throw new Error('network timeout');
+      return 'reset';
+    },
+    async refreshUsageLimit(hostId, agentId) {
+      refreshed.push([hostId, agentId]);
+    },
+  };
+
+  const card = open(RateLimitCard, {
+    store,
+    hostId: 'h1',
+    fullSessionId: 'h1/s1',
+    agentId: 'codex',
+    agentName: 'Codex',
+    limit: {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: Date.now() + 60_000,
+      state: 'reached',
+      observedAt: Date.now(),
+    },
+    palette: {},
+    lang: 'en',
+  });
+
+  const openConfirm = controls(card).find((c) => c.label.endsWith('Use a reset…'));
+  assert.ok(openConfirm, 'expected Use a reset… button');
+  openConfirm.press();
+
+  const confirm = controls(card).find((c) => c.label.endsWith('Use reset'));
+  assert.ok(confirm, 'expected Use reset confirm button');
+
+  await confirm.press();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].requestId, UUID_V4);
+  assert.equal(card.confirmResetOpen, true);
+
+  // Retrying the same credit after a lost response must reuse the same UUID v4.
+  await controls(card).find((c) => c.label.endsWith('Use reset')).press();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].requestId, sent[0].requestId);
+  assert.equal(card.confirmResetOpen, false);
+  assert.deepEqual(refreshed, [['h1', 'codex']]);
+
+  // A subsequent credit gets a fresh UUID v4.
+  credits = [{ id: 'credit-2', until: Date.now() + 3_600_000 }];
+  controls(card).find((c) => c.label.endsWith('Use a reset…')).press();
+  await controls(card).find((c) => c.label.endsWith('Use reset')).press();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sent.length, 3);
+  assert.match(sent[2].requestId, UUID_V4);
+  assert.notEqual(sent[2].requestId, sent[0].requestId);
+  assert.ok(toasts.length >= 2);
 });

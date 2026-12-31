@@ -15,6 +15,7 @@ import {
   pluginToolRule,
   toolPermissions,
 } from '@shared/plugin-tools'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { TOOL_GROUPS } from '../artifacts/tool-groups'
 import type { Caller } from '../artifacts/tools'
 import type { StandingTarget } from '../session-tools/plugin-caller'
@@ -266,7 +267,10 @@ describe('which of Kettu’s tools a plugin may call', () => {
     await expect(call(all, 'toString')).rejects.toThrow('There is no tool')
     await expect(call(all, 'plugin__other__do_it')).rejects.toThrow('Use plugins.call instead')
     turnOff('terminal_run')
-    await expect(call(all, 'terminal_run')).rejects.toThrow('the user turned it off')
+    await expect(call(all, 'terminal_run')).rejects.toThrow(
+      `the user turned it off in ${PRODUCT_NAME}`,
+    )
+    expect(TOOL_CLOSED.unknown).toBe(`${PRODUCT_NAME} has not opened it to plugins`)
     expect(runs).toHaveLength(0)
     expect(pluginToolRule('new_tool', 'sessions')).toEqual({ closed: 'unknown' })
     expect(pluginToolRule('new_tool', undefined)).toEqual({ closed: 'unknown' })

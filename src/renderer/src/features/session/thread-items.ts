@@ -1,7 +1,9 @@
 import {
   diffPathOf,
+  isYuyuDividerEvent,
   isMemoryStep,
   isStepInfoNotice,
+  kettuEventFrom,
   toolContentItems,
   type SshExecEntry,
   type ThreadEntry,
@@ -192,7 +194,14 @@ function withoutHandOuts(state: ThreadState, signature: string): string {
 
 function charOf(entry: ThreadEntry | undefined): string {
   if (!entry) return 'o'
-  if (entry.kind === 'user') return entry.approval ? 'v' : entry.steered ? 's' : 'u'
+  if (entry.kind === 'user') {
+    if (entry.approval) return 'v'
+    if (entry.steered) return 's'
+    const event = kettuEventFrom(entry)
+    // System resume/retry/file-access dividers continue the current user turn rather than starting a new one.
+    if (event && isYuyuDividerEvent(event)) return 'o'
+    return 'u'
+  }
   if (entry.kind === 'agent') return 'a'
   if (entry.kind === 'turn_end') return entry.stopReason === 'end_turn' ? 'e' : 'E'
   if (entry.kind === 'thought') return 'h'

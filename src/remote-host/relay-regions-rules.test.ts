@@ -197,6 +197,19 @@ async function regions(options: {
 }
 
 describe('the remote host’s relay regions', () => {
+  it('checks the company relay list at the time of each own relay ping', async () => {
+    const { regions: device } = await regions({ features: [], relayToken: null, device: true })
+    const own = { id: 'own', url: 'https://relay.example.com' }
+    let allowed = [own.url]
+    device.options.allowedRelayOrigins = () => allowed
+    await device.measureOwnRelays([own], true)
+    expect(answers.pings).toContain(own.url)
+    answers.pings.length = 0
+    allowed = []
+    await device.measureClientRelays([own])
+    expect(answers.pings).not.toContain(own.url)
+  })
+
   it('persists device rests separately, tolerating corrupt and future files', async () => {
     let now = Date.now()
     const t = await regions({

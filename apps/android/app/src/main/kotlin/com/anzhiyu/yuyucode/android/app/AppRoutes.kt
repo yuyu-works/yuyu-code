@@ -14,7 +14,17 @@ enum class AppSection {
     Artifacts,
     Routines,
     Usage,
+    Overview,
+    Library,
+    Computers,
 }
+
+internal val AppSection.dockSection: AppSection
+    get() = when (this) {
+        AppSection.Artifacts, AppSection.Routines -> AppSection.Library
+        AppSection.Usage -> AppSection.Computers
+        else -> this
+    }
 
 /** 会话引用。 */
 @Serializable
@@ -159,7 +169,12 @@ sealed interface AppRoute {
         val startInEditMode: Boolean = false,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "DiffViewer")
-    @Serializable data class DiffViewer(val hostId: String, val projectPath: String, val filePath: String) : AppRoute
+    @Serializable data class DiffViewer(
+        val hostId: String,
+        val projectPath: String,
+        val filePath: String,
+        val oldPath: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Task")
     @Serializable data class Task(val ref: TaskRef) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "TaskDocument")
@@ -169,7 +184,11 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "Overview")
     @Serializable data object Overview : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "OverviewDetail")
-    @Serializable data class OverviewDetail(val hostId: String, val parentId: String) : AppRoute
+    @Serializable data class OverviewDetail(
+        val hostId: String,
+        val parentId: String,
+        val sessionId: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "NewSession")
     @Serializable data class NewSession(val target: NewSessionTarget = NewSessionTarget()) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "NewSubSession")

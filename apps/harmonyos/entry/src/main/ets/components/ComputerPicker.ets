@@ -41,6 +41,7 @@ import {
 import { teamInFront } from '../yuyu/YuyuTeamPageText';
 import { TeamPickerRow, teamPickerRows, teamServerLook, teamTitle, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
 import { Scrim } from './Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 export function hostNeedsKettuUpdate(host: HostSummary): boolean {
   return host.connectionReason === 'update_host';
@@ -293,8 +294,8 @@ export struct ComputerScopeCapsule {
       }
       YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
     }
-    .padding({ left: 11, right: 10 })
-    .height(34)
+    .padding({ left: 11, right: 10, top: 6, bottom: 6 })
+    .constraintSize({ minHeight: 36 })
     .alignItems(VerticalAlign.Center)
     .borderRadius(999)
     .clip(true)
@@ -305,6 +306,9 @@ export struct ComputerScopeCapsule {
     })
     .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
     .shadow({ radius: 8, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
+    .responseRegion(minTouchRegion(36))
+    .accessibilityGroup(true)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick((): void => this.onOpenSheet())
     .bindContextMenu(this.QuickMenu, ResponseType.LongPress);
   }
@@ -600,12 +604,16 @@ export struct ComputerPickerSheet {
       });
 
       Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({ icon: 'settings', iconSize: 16, tint: this.palette.ink3 });
+        YuyuIcon({ icon: 'settings', iconSize: 16, tint: this.palette.ink3 })
+          .accessibilityLevel('no-hide-descendants');
       }
       .width(36)
       .height(36)
       .borderRadius(18)
       .backgroundColor(this.palette.card)
+      .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(this.lang === 'zh-CN' ? '设置' : 'Settings')
       .onClick((): void => {
         this.onDismiss();
         this.onOpenHost(host.id);
@@ -794,12 +802,16 @@ export struct ComputerPickerSheet {
             });
           }
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '关闭' : 'Close')
           .onClick((): void => this.onDismiss());
         }
         .width('100%')

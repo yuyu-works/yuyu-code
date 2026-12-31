@@ -525,6 +525,24 @@ for (const what of ['the look at the team', 'the last commit', 'a new key']) {
   });
 }
 
+test('withdrawing a pending request never resets an explicit wait for new requests', async () => {
+  const { world, phone, chen } = await setting({ isIn: false });
+  const row = await askToJoin(world, chen, { kind: PHONE });
+  await phone.look();
+  const sending = ({ method, path }) => method === 'POST' && path.endsWith('/devices/requests');
+  world.answer = async (request) => sending(request) ?
+    reply(429, { error: 'rate_limited' }, { 'Retry-After': '90' }) : null;
+  assert.equal(await obstacleOf(phone.ask()), 'too-often');
+  world.answer = null;
+  await phone.sync.withdrawFor(world.teamId, row.requestId);
+  phone.now += 89_999;
+  assert.equal(await obstacleOf(phone.ask()), 'too-often');
+  assert.equal(world.seen.filter(sending).length, 1);
+  phone.now++;
+  await phone.ask();
+  assert.equal(phone.asking.step, 'waiting');
+});
+
 test('a request of another device is taken back to make room', async () => {
   const team = await setting({ isIn: false });
   const { world, phone, chen, chenComputer } = team;

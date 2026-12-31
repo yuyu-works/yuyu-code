@@ -25,6 +25,7 @@ import { draftBrowserAnnotations } from '../composer/browser-annotations'
 import { draftDelegateTarget } from '../composer/delegation'
 import { draftSend, keepDraftSend } from '../composer/draft-send'
 import { draftQuotes } from '../composer/draft-quotes'
+import { draftHostMentions } from '../composer/host-mentions'
 import { draftModelMentions } from '../composer/model-mentions'
 import { draftMentions } from '../composer/plugin-mentions'
 import { draftSessionMentions, dropUngrantedDraftMentions } from '../composer/session-mentions'
@@ -86,6 +87,7 @@ export async function startNewSessionBotChat(
       quotes: draftQuotes(draftKey),
       sessionMentions: draftSessionMentions(draftKey),
       modelMentions: draftModelMentions(draftKey),
+      hostMentions: draftHostMentions(draftKey),
       artifacts,
       browserAnnotations: draftBrowserAnnotations(draftKey),
     })
@@ -104,7 +106,8 @@ export async function startNewSessionBotChat(
     return paneId ? paneViewOf(paneId) : place
   }
   const from = currentDraftView()
-  const chatId = await botsState.newChat(botId)
+  const shownBefore = botsState.chatShown[botId]
+  const chatId = await botsState.newChat(botId, { silent: true })
   payload = checkedPayload()
   if (payload.content.length === 0) return null
 
@@ -146,11 +149,19 @@ export async function startNewSessionBotChat(
     },
     [chatId, null],
   )
+  const stillHere = Boolean(from && currentDraftView() === from)
+  const mainNow = useViewStore.getState().main
+  const viewingSameBot = mainNow.kind === 'bot' && mainNow.botId === botId
+  const userPickedChat = useBotsStore.getState().chatShown[botId] !== shownBefore
+  let trackingChat = false
+  if (stillHere || (!viewingSameBot && !userPickedChat)) {
+    useBotsStore.getState().showChat(botId, chatId)
+    trackingChat = true
+  }
   const sendPromise = useBotsStore.getState().sendChat(botId, chatId, payload.text, {
     content: payload.content,
     requestId: made.pending.requestId,
   })
-  const stillHere = from && currentDraftView() === from
   clearNewSessionBot(paneId)
   if (stillHere) openBot(botId)
 
@@ -166,11 +177,13 @@ export async function startNewSessionBotChat(
       migratePromptStashScope(draftKey, createdSessionId)
       migratePromptStashScope(botChatDraftKey, createdSessionId)
     }
-    const currentMain = useViewStore.getState().main
-    if (currentMain.kind === 'bot' && currentMain.botId === botId) {
-      openBotChat(botId, createdSessionId, null, { replace: true })
-    } else {
-      selectBotChatSession(botId, createdSessionId)
+    if (trackingChat && useBotsStore.getState().chatShown[botId] === chatId) {
+      const currentMain = useViewStore.getState().main
+      if (currentMain.kind === 'bot' && currentMain.botId === botId) {
+        openBotChat(botId, createdSessionId, null, { replace: true })
+      } else {
+        selectBotChatSession(botId, createdSessionId)
+      }
     }
     return { chatId, sessionId: createdSessionId }
   } catch (error) {

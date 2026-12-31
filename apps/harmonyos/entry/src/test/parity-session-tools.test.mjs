@@ -372,7 +372,9 @@ function botPage(enabled = true, about = true) {
   });
   const page = Object.assign(new parts.BotChatPage.struct(), {
     store, hostId: 'h1', botId: 'helper', palette, strings, getUIContext,
-    onAbout: about ? (...args) => clicks.push(args) : undefined, onBack: () => clicks.push('back'),
+    onAbout: about ? (...args) => clicks.push(args) : undefined,
+    onArchivedChats: about ? (...args) => clicks.push(['archived', ...args]) : undefined,
+    onBack: () => clicks.push('back'),
     onOpenSettings: (...args) => clicks.push(args), onOpenPanel: (...args) => clicks.push(args),
     startAndSwitchNewChat: () => clicks.push('new'), resetForChatSwitch: () => clicks.push('switch'),
   });
@@ -466,11 +468,54 @@ test('Bot title opens this profile and the chat menu starts, selects and manages
   assert.equal(page.currentChatId, 'other');
   assert.equal(clicks.pop(), 'switch');
   selectBotChat(header(), 'Archived chats');
-  assert.equal(page.archivedOpen, true);
-  page.archivedOpen = false;
+  assert.deepEqual(clicks, [['archived', 'h1', 'helper']]);
+  clicks.pop();
+  assert.equal(page.archivedOpen, false);
   selectBotChat(header(), 'This chat');
   assert.equal(page.switcherOpen, true);
   assert.ok(textOn(page).includes(parts.sessionStrings('en').findInSession));
+  let switcherOpenOnArchived = true;
+  const openArchived = page.onArchivedChats;
+  page.onArchivedChats = (...args) => {
+    switcherOpenOnArchived = page.switcherOpen;
+    openArchived(...args);
+  };
+  assert.ok(mountedComponent(page, parts.BotChatSwitcherSheet));
+  tap(page, parts.botV2Strings('en').archivedChats);
+  assert.equal(switcherOpenOnArchived, false);
+  assert.equal(page.switcherOpen, false);
+  assert.equal(page.archivedOpen, false);
+  assert.deepEqual(clicks, [['archived', 'h1', 'helper']]);
+  clicks.pop();
+  textOn(page);
+  page.switcherOpen = true;
+  switcherOpenOnArchived = true;
+  mountedComponent(page, parts.BotChatSwitcherSheet).onOpenArchived();
+  assert.equal(switcherOpenOnArchived, false);
+  assert.equal(page.switcherOpen, false);
+  assert.equal(page.archivedOpen, false);
+  assert.deepEqual(clicks, [['archived', 'h1', 'helper']]);
+  clicks.pop();
+  textOn(page);
+  page.onArchivedChats = undefined;
+  selectBotChat(header(), 'Archived chats');
+  assert.equal(page.archivedOpen, true);
+  assert.deepEqual(clicks, []);
+  page.archivedOpen = false;
+  textOn(page);
+  selectBotChat(header(), 'This chat');
+  assert.equal(page.switcherOpen, true);
+  assert.ok(mountedComponent(page, parts.BotChatSwitcherSheet));
+  tap(page, parts.botV2Strings('en').archivedChats);
+  assert.equal(page.switcherOpen, false);
+  assert.equal(page.archivedOpen, true);
+  assert.deepEqual(clicks, []);
+  page.archivedOpen = false;
+  textOn(page);
+  page.onArchivedChats = openArchived;
+  selectBotChat(header(), 'This chat');
+  assert.equal(page.switcherOpen, true);
+  textOn(page);
   assert.equal(back.back(), true);
   assert.equal(page.switcherOpen, false);
   textOn(page);
@@ -485,29 +530,65 @@ test('an old Bot menu cannot open an archived chat or act after lock, account or
   assert.ok(!entries.some(row => row.name === 'Old'));
   const second = entries.find(row => row.name === 'Second');
   const create = entries.find(row => row.name === 'New chat');
+  const archived = entries.find(row => row.name === 'Archived chats');
+  assert.ok(archived);
   bot.chats[1].archived = true;
   second.action();
   parts.securityLock.isLocked = true;
   tap(header(), 'Helper');
   assert.deepEqual(header().chats(), []);
   create.action();
+  archived.action();
+  page.openArchivedChats();
   assert.deepEqual(clicks, []);
+  assert.equal(page.archivedOpen, false);
   parts.securityLock.isLocked = false;
   parts.securityLock.lockCount++;
   create.action();
+  archived.action();
   assert.deepEqual(clicks, [], 'a menu opened before locking is stale even after unlock');
+  assert.equal(page.archivedOpen, false);
   const beforeSignOut = header().chats().find(row => row.name === 'New chat');
+  const archivedBeforeSignOut = header().chats().find(row => row.name === 'Archived chats');
   parts.accountSession.sessionGeneration++;
   beforeSignOut.action();
+  archivedBeforeSignOut.action();
   const fresh = header().chats().find(row => row.name === 'New chat');
+  const archivedFresh = header().chats().find(row => row.name === 'Archived chats');
   store.hostConnectionGeneration = () => 999;
   fresh.action();
+  archivedFresh.action();
+  const archivedBeforeHost = header().chats().find(row => row.name === 'Archived chats');
+  page.hostId = 'h2';
+  store.bots = [{ ...bot, hostId: 'h2' }];
+  textOn(page);
+  assert.deepEqual(clicks.splice(0), ['switch']);
+  archivedBeforeHost.action();
+  assert.deepEqual(clicks, []);
+  assert.equal(page.archivedOpen, false);
+  page.hostId = 'h1';
+  store.bots = [bot];
+  textOn(page);
+  assert.deepEqual(clicks.splice(0), ['switch']);
   assert.equal(page.currentChatId, 'main');
   assert.deepEqual(clicks, []);
+  assert.equal(page.archivedOpen, false);
+  const archivedBeforeRemove = header().chats().find(row => row.name === 'Archived chats');
+  store.bots = [];
+  archivedBeforeRemove.action();
+  page.openArchivedChats();
+  assert.deepEqual(clicks, []);
+  assert.equal(page.archivedOpen, false);
+  store.bots = [bot];
+  textOn(page);
   store.isHostConnected = () => false;
   assert.equal(header().chats().find(row => row.name === 'New chat').disabled, true);
   bot.chats = undefined;
   assert.ok(!header().chats().some(row => row.name === 'New chat' && row.icon === 'plus'));
+  page.aboutToDisappear();
+  page.openArchivedChats();
+  assert.deepEqual(clicks, []);
+  assert.equal(page.archivedOpen, false);
 });
 
 test('the Bot tools still expose dispatch, panels, terminal and settings, and close before the page', () => {

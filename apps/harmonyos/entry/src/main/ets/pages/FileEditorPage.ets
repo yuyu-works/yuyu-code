@@ -535,19 +535,28 @@ export struct FileEditorPage {
           .constraintSize({ minWidth: 32 })
           .textAlign(TextAlign.Center);
 
-        Row() { YuyuIcon({ icon: 'chevron-up', iconSize: 14, tint: this.palette.ink }); }
-          .width(28).height(28).borderRadius(8).backgroundColor(this.palette.subtle)
+        Row() { YuyuIcon({ icon: 'chevron-up', iconSize: 14, tint: this.palette.ink }).accessibilityLevel('no-hide-descendants'); }
+          .width(30).height(30).borderRadius(8).backgroundColor(this.palette.subtle)
           .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.language === 'zh-CN' ? '上一个' : 'Previous')
           .onClick((): void => this.jumpMatch(-1));
 
-        Row() { YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.ink }); }
-          .width(28).height(28).borderRadius(8).backgroundColor(this.palette.subtle)
+        Row() { YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.ink }).accessibilityLevel('no-hide-descendants'); }
+          .width(30).height(30).borderRadius(8).backgroundColor(this.palette.subtle)
           .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.language === 'zh-CN' ? '下一个' : 'Next')
           .onClick((): void => this.jumpMatch(1));
 
-        Row() { YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink2 }); }
-          .width(28).height(28).borderRadius(8).backgroundColor(this.palette.subtle)
+        Row() { YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink2 }).accessibilityLevel('no-hide-descendants'); }
+          .width(30).height(30).borderRadius(8).backgroundColor(this.palette.subtle)
           .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
           .onClick((): void => { this.showFindBar = false; });
       }.width('100%').alignItems(VerticalAlign.Center);
 
@@ -1298,7 +1307,7 @@ export struct FilePreviewPage {
     const text = this.fileText();
     if (text !== this.cachedMarkdownSource || this.cachedMarkdownBlocks.length === 0) {
       this.cachedMarkdownSource = text;
-      this.cachedMarkdownBlocks = parseMarkdown(text);
+      this.cachedMarkdownBlocks = parseMarkdown(text, { allowReplyCards: false });
     }
     return this.cachedMarkdownBlocks;
   }
@@ -1377,8 +1386,12 @@ export struct FilePreviewPage {
       Column({ space: 0 }) {
         Row({ space: 10 }) {
           Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.showingDiff = false; } }); }
-            .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
+            .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '返回' : 'Back')
             .onClick((): void => { this.showingDiff = false; });
           Column({ space: 1 }) {
             Text(fileBasename(this.relativePath))
@@ -1434,8 +1447,12 @@ export struct FilePreviewPage {
           // Top bar
           Row({ space: 10 }) {
             Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => this.onClose() }); }
-              .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
+              .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
+              .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.language === 'zh-CN' ? '返回' : 'Back')
               .onClick((): void => this.onClose());
 
             Column({ space: 1 }) {

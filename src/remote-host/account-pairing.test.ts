@@ -5,6 +5,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { expiryKey } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { Channel } from '@shared/remote/channel'
 import {
   DISCOVER_PROLOGUE,
@@ -824,6 +826,17 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
       ],
     })
 
+    client.setAllowedRelayOrigins([])
+    expect(await client.discover(null)).toEqual({ state: 'signed_out' })
+    client.pairDiscovered(2, relayId, null, 'MacBook Pro')
+    await expect
+      .poll(() => states.at(-1), POLL)
+      .toEqual({
+        state: 'failed',
+        reason: 'relay_not_allowed',
+      })
+    client.setAllowedRelayOrigins(undefined)
+    states.length = 0
     client.pairDiscovered(1, relayId, null, 'MacBook Pro')
     await expect.poll(() => states.at(-1)?.state, POLL).toBe('compare')
     await expect.poll(() => events.length, POLL).toBe(1)
@@ -920,7 +933,23 @@ async function pairedDesktops(options: { legacy?: boolean; timeoutMs?: number } 
     expect(laptop.options.devices.list()).toEqual([])
   }
   oneWay()
-  return { ...t, a, b, laptop, dir, host, device, prompts, oneWay, reverseRelay: relay }
+  const reconnected = async () => {
+    await expect.poll(() => t.agents.length, POLL).toBeGreaterThan(1)
+    await expect.poll(() => t.client.statusOf(host.id)?.connection.state, POLL).toBe('online')
+  }
+  return {
+    ...t,
+    a,
+    b,
+    laptop,
+    dir,
+    host,
+    device,
+    prompts,
+    oneWay,
+    reconnected,
+    reverseRelay: relay,
+  }
 }
 
 // Copy only the two completed snapshots, not temporary files or subsequent rollback writes.
@@ -957,6 +986,28 @@ async function restartStudio(t: Awaited<ReturnType<typeof pairedDesktops>>, dir:
 }
 
 describe('two-way desktop authorization', { timeout: 60_000 }, () => {
+  it('reopens the original agent port with the confirmed host ID', async () => {
+    const t = await pairedDesktops()
+    const open = vi.spyOn(t.server.options, 'openAgentPort')
+    const closed = vi.fn()
+    t.agents[0]!.onClose(closed)
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    expect(open).not.toHaveBeenCalled()
+    expect(closed).not.toHaveBeenCalled()
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    const hostId = t.studioClient.list()[0]!.id
+    await expect.poll(() => closed.mock.calls.length, POLL).toBe(1)
+    await expect
+      .poll(() => open.mock.calls.at(-1)?.[0], POLL)
+      .toMatchObject({
+        id: t.device.id,
+        hostId,
+      })
+    await expect.poll(() => t.client.statusOf(t.host.id)?.connection.state, POLL).toBe('online')
+  })
+
   it.each(['host', 'device'] as const)(
     'requires both local approvals from %s and revokes both grants',
     async (kind) => {
@@ -978,6 +1029,7 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
       expect(t.server.options.devices.get(t.device.id)?.twoWayHostId).toBe(
         t.studioClient.list()[0]?.id,
       )
+      await t.reconnected()
       const revoking = kind === 'host' ? t.laptop : t.server
       expect(await revoking.removeDevice(revoking.online()[0]!)).toBe(true)
       await expect
@@ -1039,7 +1091,7 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
       )
       expect(t.laptop.options.devices.removedWithKey(t.studioKey.publicKey)).toBeNull()
       expect(t.laptop.options.devices.list()[0]?.twoWayHostId).toBe(t.host.id)
-      expect(t.client.statusOf(t.host.id)?.connection.state).toBe('online')
+      await t.reconnected()
     },
   )
 
@@ -1218,6 +1270,18 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
   it('withholds owner events until the return session commits', async () => {
     const t = await pairedDesktops()
     const sent = vi.spyOn(Outbox.prototype, 'push')
+    const expiry = expiryMessage(
+      [{ group: expiryKey('group'), key: expiryKey('stop'), agentId: 'codex' }],
+      'en',
+    )
+    t.laptop.adminEvent({ type: 'attention', attention: expiry }, null)
+    const replays = () =>
+      sent.mock.calls.filter(
+        ([m]) =>
+          m.kind === 'json' &&
+          (m.value as { event?: { attention?: { key?: string } } })?.event?.attention?.key ===
+            expiry.key,
+      ).length
     const event = {
       type: 'remote.deviceJoined',
       device: { id: t.device.id, name: 'Marker' },
@@ -1230,6 +1294,7 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     const add = t.studioHosts.add.bind(t.studioHosts)
     vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
       t.laptop.adminEvent(event, null)
+      expect(replays()).toBe(0)
       return add(...args)
     })
     const result = t.b.request(t.device)
@@ -1237,6 +1302,9 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     t.a.answer(t.prompts[0]!.requestId, true)
     expect(await result).toBe('added')
     expect(seen()).toBe(0)
+    expect(replays()).toBe(0)
+    t.laptop.adminEvent({ type: 'attention', attention: expiry }, null)
+    expect(replays()).toBe(1)
     t.laptop.adminEvent(event, null)
     expect(seen()).toBe(1)
   })
@@ -1308,12 +1376,17 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     t.b.answer(t.prompts[0]!.requestId, true)
     expect(await result).toBe('added')
     await expect.poll(() => t.studioClient.list()[0]?.connection.state, POLL).toBe('online')
+    await t.reconnected()
+    const open = vi.spyOn(t.server.options, 'openAgentPort')
     if (by === 'reset') await t.laptop.reset()
     else await t.laptop.removeDevice(t.laptop.online()[0]!, by)
     await expect.poll(() => t.studioClient.list(), POLL).toEqual([])
     await expect
       .poll(() => t.server.options.devices.get(t.device.id)?.twoWayHostId, POLL)
       .toBeUndefined()
+    await expect.poll(() => open.mock.calls.at(-1)?.[0].id, POLL).toBe(t.device.id)
+    expect(open.mock.calls.at(-1)?.[0].hostId).toBeUndefined()
+    await t.reconnected()
     t.oneWay()
   })
 

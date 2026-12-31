@@ -1,11 +1,10 @@
 import YuyuKit
 import SwiftUI
 
-/// Home, Library, Routines and Computers as icons without names, with New session as the separate
+/// Home, Overview, Library and Computers as icons without names, with New session as the separate
 /// round button, and what waits for you over them. The same tabs fill an iPhone and stand as the
-/// list beside the page where there is room. A tab carries a dot at most, orange when something
-/// there waits for you and red when something failed, never a count: the bar over the tabs says
-/// what waits.
+/// list beside the page where there is room. Only the Overview tab carries a dot: orange when a
+/// hand-off waits for you, else blue when something is unread, never a count.
 struct RootTabs: View {
   private enum Choice: Hashable {
     case section(AppSection)
@@ -26,19 +25,15 @@ struct RootTabs: View {
       } label: {
         TabIcon.view(.home, "Home", scheme: scheme)
       }
+      Tab(value: Choice.section(.inbox)) {
+        root(.inbox) { StandingPage { OverviewTabRootView() }.equatable() }
+      } label: {
+        TabIcon.view(.overview, "Overview", mark: app.tabMark(.inbox), scheme: scheme)
+      }
       Tab(value: Choice.section(.library)) {
         root(.library) { StandingPage { LibraryView() }.equatable() }
       } label: {
-        TabIcon.view(.library, "Library", mark: app.tabMark(.library), scheme: scheme)
-      }
-      Tab(value: Choice.section(.routines)) {
-        root(.routines) {
-          StandingPage {
-            if RoutineCards.isOn { RoutineCardList(root: true) } else { RoutinesView(root: true) }
-          }.equatable()
-        }
-      } label: {
-        TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme)
+        TabIcon.view(.library, "Library", scheme: scheme)
       }
       Tab(value: Choice.section(.computers)) {
         root(.computers) { StandingPage { ComputersTab() }.equatable() }
@@ -122,8 +117,8 @@ struct SideTabs: View {
     VStack(spacing: 12) {
       VStack(spacing: 0) {
         tab(.home) { TabIcon.view(.home, "Home", scheme: scheme) }
-        tab(.library) { TabIcon.view(.library, "Library", mark: app.tabMark(.library), scheme: scheme) }
-        tab(.routines) { TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme) }
+        tab(.inbox) { TabIcon.view(.overview, "Overview", mark: app.tabMark(.inbox), scheme: scheme) }
+        tab(.library) { TabIcon.view(.library, "Library", scheme: scheme) }
         tab(.computers) { TabIcon.view(.laptop, "Computers", scheme: scheme) }
       }
       .yuyuGlass(in: Capsule(style: .continuous))
@@ -197,12 +192,13 @@ struct TabsMain: View {
   }
 }
 
-/// What a tab says besides its icon: something there waits for you, or something failed.
+/// What the Overview tab says besides its icon: a hand-off waits for you (orange) or unread messages
+/// arrived (blue). Never shows a count.
 enum TabMark: Hashable {
-  case waiting, failed
+  case waiting, unread
 
-  var color: Color { self == .waiting ? Palette.attDot : Palette.dangerStrong }
-  var words: LocalizedStringKey { self == .waiting ? "Something needs you" : "Something failed" }
+  var color: Color { self == .waiting ? Palette.attDot : Palette.control }
+  var words: LocalizedStringKey { self == .waiting ? "Something waits for you" : "Unread messages" }
 }
 
 /// The tab bar's icons. The bar tints a plain one; a marked one is drawn whole, since the bar
@@ -254,12 +250,17 @@ enum TabIcon {
 }
 
 extension AppModel {
-  /// The dot on a tab: what waits for you there first, then what failed.
+  /// Only the Overview/Inbox tab carries a dot: orange when a request or hand-off waits, else blue when unread.
   func tabMark(_ section: AppSection) -> TabMark? {
-    switch section {
-    case .home, .computers: nil
-    case .library: requests.digest(in: self).tasks ? .waiting : nil
-    case .routines: requests.digest(in: self).runs ? .waiting : nil
+    guard section == .inbox else { return nil }
+    if requests.digest(in: self).any || agentInbox.tabDot == .waiting
+      || (teamInstancesEnabled && !teams.waiting.isEmpty)
+    {
+      return .waiting
     }
+    if agentInbox.tabDot == .unread {
+      return .unread
+    }
+    return nil
   }
 }

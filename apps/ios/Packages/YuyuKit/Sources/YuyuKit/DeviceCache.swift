@@ -630,7 +630,9 @@ public final class DeviceCache: Sendable {
       }
     }
     queue.async {
-      let folders = target.map { [$0] }
+      guard !self.isDiscarded else { return }
+      let folders =
+        target.map { [$0] }
         ?? (try? FileManager.default.contentsOfDirectory(at: self.folder, includingPropertiesForKeys: nil)) ?? []
       for folder in folders {
         self.invalidateUsage(in: folder)
@@ -703,6 +705,7 @@ public final class DeviceCache: Sendable {
     // On the queue, so a write already under way cannot leave a file behind.
     let target = hostFolder(hostId)
     queue.sync {
+      guard !isDiscarded else { return }
       state.withLock { $0.notes[hostId] = nil }
       guard FileManager.default.fileExists(atPath: target.path) else { return }
       invalidateUsage(in: target)
@@ -724,6 +727,7 @@ public final class DeviceCache: Sendable {
     }
     let target = folder
     queue.sync {
+      guard !isDiscarded else { return }
       state.withLock { $0.notes = [:] }
       guard FileManager.default.fileExists(atPath: target.path) else { return }
       for host in (try? FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)) ?? [] {
@@ -737,8 +741,8 @@ public final class DeviceCache: Sendable {
     }
   }
 
-  /// Stops every scheduled, running, or future write and deletes everything this cache kept on disk.
-  public func discard() {
+  /// Cancel delayed saves now. The marker follows any write already inside the queue.
+  func stopWriting(in group: DispatchGroup? = nil) {
     state.withLock { state in
       state.discarded = true
       state.cleared += 1
@@ -746,6 +750,12 @@ public final class DeviceCache: Sendable {
       state.firstSave = nil
       state.scheduled = false
     }
+    if let group { queue.async(group: group) {} }
+  }
+
+  /// Stops every scheduled, running, or future write and deletes everything this cache kept on disk.
+  public func discard() {
+    stopWriting()
     let target = folder
     queue.sync {
       state.withLock { $0.notes = [:] }

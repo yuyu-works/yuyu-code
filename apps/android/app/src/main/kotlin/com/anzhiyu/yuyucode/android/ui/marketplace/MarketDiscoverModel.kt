@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.kit.model.fingerprint
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
 
 /** Discover space kind filter chips. */
 internal enum class DiscoverKindFilter { All, Plugins, Skills, Mcp, Workflows, Themes }
@@ -96,6 +97,9 @@ internal data class DiscoverSearchResult(
 
 /** In-memory cache bridging MarketplaceScreen and pushed detail routes for instant first-frame rendering. */
 class MarketRouteCache {
+    // A new connection or account must never wait for a refresh on the previous one.
+    internal val settingsRefreshMutex = Mutex()
+
     private val servers = ConcurrentHashMap<String, CatalogServer>()
     private val skills = ConcurrentHashMap<String, CatalogSkill>()
     private val communityItems = ConcurrentHashMap<String, CommunityItem>()
@@ -230,6 +234,8 @@ internal fun CatalogServer.toDiscoverEntry(
     )
 }
 
+internal fun discoverEntryKey(itemKind: String, itemId: String) = "$itemKind:$itemId"
+
 /** Maps a catalog skill into a unified DiscoverEntry following D2. */
 internal fun CatalogSkill.toDiscoverEntry(
     locale: String,
@@ -237,7 +243,7 @@ internal fun CatalogSkill.toDiscoverEntry(
 ): DiscoverEntry {
     val match = settings.skills.firstOrNull { it.id == id }
     return DiscoverEntry(
-        key = "skill:$id",
+        key = discoverEntryKey("skill", id),
         itemKind = "skill",
         itemId = id,
         filterKind = DiscoverKindFilter.Skills,
@@ -282,14 +288,14 @@ internal fun CommunityItem.toDiscoverEntry(
         is DiscoverInstalledMatch.Server -> match.server.version
         is DiscoverInstalledMatch.Skill -> match.version
         is DiscoverInstalledMatch.Plugin -> match.plugin.contents.version
-        is DiscoverInstalledMatch.Workflow -> (match.workflow.origin as? WorkflowOrigin.Community)?.version
+        is DiscoverInstalledMatch.Workflow -> match.workflow.settledCommunityVersion
         is DiscoverInstalledMatch.Theme -> match.theme.marketplace?.version ?: match.theme.theme.version
         null -> null
     }
     val isVerified = official == true
     val isPrivate = visibility == ListingVisibility.ONLY_ME
     return DiscoverEntry(
-        key = "community:$id",
+        key = discoverEntryKey("community", id),
         itemKind = "community",
         itemId = id,
         filterKind = filterKind,

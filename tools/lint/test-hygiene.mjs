@@ -83,6 +83,8 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
   // These rules guard against crashes that only show at runtime.
   'tools/lint/eslint-plugin.test.mjs',
+  // Guards harness lag/drift classification and issue deduplication without touching harness-checks.json.
+  'tools/harness-checks/drift-logic.test.mjs',
 ])
 
 const STATIC_RENDER_REGRESSIONS = new Set([
@@ -109,8 +111,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/bots/yuyu/press.test.ts',
   'src/renderer/src/features/files/preview-chat-model.test.ts',
   'src/renderer/src/features/git/gh-reference-data.test.ts',
-  'src/renderer/src/features/overview/auto-failure-localization.test.ts',
-  'src/renderer/src/features/overview/model.test.ts',
+  'src/renderer/src/features/inbox/requests-model.test.ts',
   'src/renderer/src/features/plugin-pages/media-viewer-model.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
   'src/renderer/src/features/session/new-session/start-options.test.ts',
@@ -153,7 +154,6 @@ export const LEGACY_REAL_TIME_ASSERTIONS = new Map([
   ['src/agent-host/codex/thread-lifecycle.test.ts', 1],
   ['src/agent-host/dsh/connection.test.ts', 1],
   ['src/agent-host/git/events.test.ts', 1],
-  ['src/agent-host/host/startup.test.ts', 1],
   ['src/agent-host/mcp-router/transports.test.ts', 1],
   ['src/agent-host/media.test.ts', 1],
   ['src/agent-host/opencode/connection.test.ts', 1],

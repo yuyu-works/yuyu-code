@@ -23,6 +23,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
+import java.security.MessageDigest
+import java.util.Base64
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
@@ -289,10 +291,85 @@ sealed class BotAvatar {
             is Preset, is Monogram, is Unknown -> null
         }?.trim()?.takeIf { it.isNotEmpty() }
 
+    /** Every image file this avatar is drawn from. */
+    val assetFiles: Set<String>
+        get() = setOfNotNull(imageFile)
+
     companion object {
+        /** Largest decoded avatar image accepted (4 MiB). */
+        const val MAX_IMAGE_BYTES: Int = 4 * 1024 * 1024
+
         /** Computed on access to avoid initializing `BotAvatar.Preset` during `BotAvatar.<clinit>`. */
         val DEFAULT: BotAvatar
             get() = Preset(BotAvatarPreset.Fox, BotAvatarPalette.FOX)
+
+        /**
+         * Whether the host named [file] after its content (`avatar.<12 hex digits>.png`), so a
+         * copy under that name is never out of date. An avatar set on an older host keeps a fixed
+         * name such as `avatar.png`, whatever picture is behind it.
+         */
+        fun isNamedByContent(file: String): Boolean = digest(file) != null
+
+        /**
+         * Whether [data] can be kept as [file]. The host answers with the avatar a Bot has now,
+         * whichever file was asked for, so a read that crosses a change brings another picture
+         * than the name's.
+         */
+        fun isContent(data: ByteArray, file: String): Boolean {
+            val expected = digest(file) ?: return true
+            return sha256Prefix6Hex(data) == expected
+        }
+
+        /**
+         * Extracts the raw image bytes from a `data:image/...;base64,...` URL, or null when the
+         * header is not an image data URL, the base64 payload is malformed, or the size exceeds
+         * [maxBytes].
+         */
+        fun decodeDataUrlBytes(dataUrl: String, maxBytes: Int = MAX_IMAGE_BYTES): ByteArray? {
+            val comma = dataUrl.indexOf(',')
+            if (comma < 0 || dataUrl.length > maxBytes * 3L / 2) return null
+            val header = dataUrl.substring(0, comma).lowercase(Locale.ROOT)
+            if (!header.startsWith("data:image/") || !header.endsWith(";base64")) return null
+            val payload = dataUrl.substring(comma + 1)
+            val cleaned = if (payload.any { it == '\n' || it == '\r' || it == ' ' || it == '\t' }) {
+                buildString(payload.length) {
+                    for (ch in payload) {
+                        if (ch != '\n' && ch != '\r' && ch != ' ' && ch != '\t') append(ch)
+                    }
+                }
+            } else {
+                payload
+            }
+            if (cleaned.isEmpty()) return null
+            val bytes = runCatching { Base64.getDecoder().decode(cleaned) }.getOrNull() ?: return null
+            if (bytes.isEmpty() || bytes.size > maxBytes) return null
+            return bytes
+        }
+
+        private fun digest(file: String): String? {
+            val parts = file.split('.')
+            if (parts.size < 3) return null
+            val candidate = parts[parts.size - 2]
+            if (candidate.length != 12) return null
+            for (ch in candidate) {
+                val hex = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+                if (!hex) return null
+            }
+            return candidate.lowercase(Locale.ROOT)
+        }
+
+        private fun sha256Prefix6Hex(data: ByteArray): String {
+            val hash = MessageDigest.getInstance("SHA-256").digest(data)
+            val sb = StringBuilder(12)
+            for (i in 0 until 6) {
+                val v = hash[i].toInt() and 0xFF
+                sb.append(HEX[v ushr 4])
+                sb.append(HEX[v and 0x0F])
+            }
+            return sb.toString()
+        }
+
+        private const val HEX = "0123456789abcdef"
     }
 }
 
@@ -611,8 +688,14 @@ data class BotChannelView(
     val mode: BotChannelMode? = null,
     val connection: BotChannelConnectionSpec? = null,
     val connections: List<BotChannelConnectionView>? = null,
+    @Serializable(with = LenientOptionalBooleanSerializer::class)
+    val replyReview: Boolean? = null,
 ) {
     val id: String get() = channelKey
+
+    /** Default reply mode when a Bot binding has not selected one. */
+    val defaultReplyMode: String
+        get() = if (replyReview == false) BotChannelReplyModes.AUTO else BotChannelReplyModes.REVIEW_FIRST
 
     /** Effective operating mode for this channel (defaults to [BotChannelMode.SHARED] on legacy hosts). */
     val effectiveMode: BotChannelMode
@@ -1062,6 +1145,8 @@ data class BotView(
     val mainSessionId: String? = null,
     val defaultChatId: String? = null,
     val chats: List<BotChat>? = null,
+    @Serializable(with = LenientBotChatPageSerializer::class)
+    val chatPage: BotChatPage? = null,
     val chatLevel: BotGrantLevel? = null,
     val notify: BotNotify? = null,
     val collab: BotCollab? = null,
@@ -1440,10 +1525,13 @@ data class BotChanges(
     val roleMarkdown: String? = null,
     val paused: Boolean? = null,
     val chatLevel: BotGrantLevel? = null,
+    val clearChatLevel: Boolean = false,
     val notify: BotNotify? = null,
     val collab: BotCollab? = null,
     val routing: BotRoutingProfile? = null,
     val clearRouting: Boolean = false,
+    // Sent beside changes because older hosts reject unknown fields in the patch.
+    val baseGrants: List<BotGrant>? = null,
 ) {
     /** Encodes only populated keys accepted by the host `bots.update` validator. */
     fun toJsonObject(): JsonObject = buildJsonObject {
@@ -1482,7 +1570,11 @@ data class BotChanges(
         }
         if (roleMarkdown != null) put("roleMarkdown", roleMarkdown)
         if (paused != null) put("paused", paused)
-        if (chatLevel != null) put("chatLevel", chatLevel.rawValue)
+        if (clearChatLevel) {
+            put("chatLevel", JsonNull)
+        } else if (chatLevel != null) {
+            put("chatLevel", chatLevel.rawValue)
+        }
         if (notify != null) put("notify", ModelJson.encodeToJsonElement(BotNotify.serializer(), notify))
         if (collab != null) put("collab", ModelJson.encodeToJsonElement(BotCollab.serializer(), collab))
         if (clearRouting) {
@@ -1759,6 +1851,9 @@ data class BotRequest(
     val replyTo: String? = null,
 ) {
     val shownError: String? get() = HostMessage.worded(error, errorCode, errorParams)
+
+    /** A live report may ask for a choice before the work session finishes its turn. */
+    val blocksDeliveryActions: Boolean get() = !status.isTerminal && delivery?.waits != true
 
     /** Queue ordering key (smaller appears earlier; `moveToFront` assigns a smaller `queueAt`). */
     val queueOrderKey: Double get() = queueAt ?: createdAt

@@ -41,6 +41,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let usingJpegFallback: Bool
   let cursor: RemoteDesktopCursorState
   let cursorIncluded: Bool
+  let localCursorEnabled: Bool
   let canControl: Bool
   /// The computer takes which click in a row one is, so that none has to wait for the next.
   let countsClicks: Bool
@@ -71,6 +72,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       usingJpegFallback: usingJpegFallback,
       cursor: cursor,
       cursorIncluded: cursorIncluded,
+      localCursorEnabled: localCursorEnabled,
       canControl: canControl,
       countsClicks: countsClicks,
       hasStickyModifiers: hasStickyModifiers,
@@ -99,6 +101,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private var hasPicture = false
   private var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
   private var cursorIncluded = true
+  private var localCursorEnabled = true
   private var canControl = false
   private var countsClicks = false
   private var hasStickyModifiers = false
@@ -151,7 +154,8 @@ final class RemoteDesktopCanvasUIView: UIView {
     stage.isUserInteractionEnabled = false
     addSubview(stage)
     stage.addSubview(videoContainer)
-    stage.addSubview(cursorPin)
+    videoContainer.addSubview(cursorPin)
+    cursorPin.isUserInteractionEnabled = false
 
     addGestureRecognizer(surfaceGesture)
     addGestureRecognizer(trackpadPinchGesture)
@@ -203,6 +207,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     usingJpegFallback: Bool,
     cursor: RemoteDesktopCursorState,
     cursorIncluded: Bool,
+    localCursorEnabled: Bool,
     canControl: Bool,
     countsClicks: Bool,
     hasStickyModifiers: Bool,
@@ -256,10 +261,12 @@ final class RemoteDesktopCanvasUIView: UIView {
       needsRelayout = true
     }
     self.hasPicture = hasPicture
+    videoContainer.isHidden = !hasPicture
     fallbackImageView.image = fallbackImage
     fallbackImageView.isHidden = !(usingJpegFallback && fallbackImage != nil)
     self.cursor = cursor
     self.cursorIncluded = cursorIncluded
+    self.localCursorEnabled = localCursorEnabled
     self.pointerSpeed = pointerSpeed
     self.hasStickyModifiers = hasStickyModifiers
     self.showsMouseKeys = showsMouseKeys
@@ -269,8 +276,12 @@ final class RemoteDesktopCanvasUIView: UIView {
       self.viewport = viewport
       needsRelayout = true
     }
-    updateCursorOverlay()
-    if needsRelayout { setNeedsLayout() }
+    if needsRelayout {
+      if !hasPicture { cursorPin.isHidden = true }
+      setNeedsLayout()
+    } else {
+      updateCursorOverlay()
+    }
     if self.keyboardTop != keyboardTop {
       self.keyboardTop = keyboardTop
       if UIAccessibility.isReduceMotionEnabled {
@@ -353,15 +364,17 @@ final class RemoteDesktopCanvasUIView: UIView {
     // The buttons act where the pointer is, so it stays in sight with them.
     let steering = canControl && (touchMode == .trackpad || showsMouseKeys)
     let byFinger = canControl && !steering
+    let videoBounds = videoContainer.bounds
+    // A steered pointer stays visible when Windows hides its own. Never overlay a visible host pointer.
+    let drawLocally = !cursorIncluded || (localCursorEnabled && !cursor.visible)
     let showPin =
-      hasPicture && !byFinger && cursor.isDrawn(steering: steering, inPicture: cursorIncluded) && bounds.width > 0
-      && bounds.height > 0
+      hasPicture && !byFinger && drawLocally && cursor.isDrawn(steering: steering, inPicture: cursorIncluded)
+      && videoBounds.width > 0 && videoBounds.height > 0
     cursorPin.isHidden = !showPin
     guard showPin else { return }
     // Draw the pointer at its real size relative to how large the desktop is drawn on this device.
-    let rect = viewport.videoRect(videoSize: video, containerSize: container)
     let scale = RemoteDesktopCursorMetrics.scale(
-      videoRectWidth: rect.width,
+      videoRectWidth: Double(videoBounds.width),
       desktopLogicalWidth: stream.activeDisplayLogicalSize.width
     )
     cursorPin.configure(
@@ -371,7 +384,9 @@ final class RemoteDesktopCanvasUIView: UIView {
       readOnly: !canControl,
       scale: scale
     )
-    cursorPin.positionHotspot(at: pointerPosition)
+    let x = cursor.x.isFinite ? min(1, max(0, cursor.x)) : 0.5
+    let y = cursor.y.isFinite ? min(1, max(0, cursor.y)) : 0.5
+    cursorPin.positionHotspot(at: CGPoint(x: x * videoBounds.width, y: y * videoBounds.height))
   }
 
   // MARK: - Gesture Handlers

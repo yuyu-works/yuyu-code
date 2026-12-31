@@ -9,6 +9,7 @@ import type {
   ProjectRole,
   PublishResourceInput,
   RegisterRepoInput,
+  RestoreMemberInput,
   TeamRecoveryMode,
   TeamResourceKind,
   TeamResourceScope,
@@ -16,6 +17,7 @@ import type {
   TeamResourceWithdrawalReason,
   TeamRolledBackItem,
   TeamsApi,
+  UpdateProjectMetadataInput,
   WithdrawResourceInput,
 } from '@shared/teams'
 
@@ -72,9 +74,19 @@ function parseBooleanField(value: unknown, label: string): boolean {
   return value
 }
 
-function parseOptionalBooleanField(value: unknown, label: string): boolean | undefined {
+export function parseOptionalBooleanField(value: unknown, label: string): boolean | undefined {
   if (value === undefined) return undefined
   return parseBooleanField(value, label)
+}
+
+export function parseRestoreMemberInput(value: unknown): RestoreMemberInput {
+  const input = asPlainObject(value, 'restoreMember')
+  return {
+    teamId: parseUuidField(input.teamId, 'teamId'),
+    instanceId: parseStringField(input.instanceId, 'instanceId', 128),
+    myAccountId: parseUuidField(input.myAccountId, 'myAccountId'),
+    accountId: parseUuidField(input.accountId, 'accountId'),
+  }
 }
 
 export function parseLeaveInput(value: unknown): LeaveMembershipInput {
@@ -224,6 +236,12 @@ export function parseRecoverTeamInput(
   raw: unknown,
 ): Parameters<TeamsApi['recoverTeamWithCode']>[0] {
   const obj = asPlainObject(raw, 'recoverTeamWithCode')
+  if (obj.retryPending !== undefined) {
+    return {
+      teamId: parseUuidField(obj.teamId, 'recoverTeamWithCode.teamId'),
+      retryPending: parseUuidField(obj.retryPending, 'recoverTeamWithCode.retryPending'),
+    }
+  }
   return {
     teamId: parseUuidField(obj.teamId, 'recoverTeamWithCode.teamId'),
     recoveryCode: parseStringField(obj.recoveryCode, 'recoverTeamWithCode.recoveryCode', 256),
@@ -340,6 +358,26 @@ export function parseCreateProjectInput(raw: unknown): CreateProjectInput {
     enableProjectRecovery,
     ...(recoveryDraftToken !== undefined ? { recoveryDraftToken } : {}),
     ...(confirmedGroups !== undefined ? { confirmedGroups } : {}),
+  }
+}
+
+export function parseUpdateProjectMetadataInput(raw: unknown): UpdateProjectMetadataInput {
+  const obj = asPlainObject(raw, 'UpdateProjectMetadataInput')
+  const name = parseStringField(obj.name, 'UpdateProjectMetadataInput.name', 128).trim()
+  const description = parseOptionalStringField(
+    obj.description,
+    'UpdateProjectMetadataInput.description',
+    2048,
+  )?.trim()
+  // Project records limit the encoded bytes, even when the text fits the field above.
+  if (!name || Buffer.byteLength(name) > 128 || Buffer.byteLength(description ?? '') > 2048) {
+    throw new TypeError('Invalid project name or description')
+  }
+  return {
+    teamId: parseUuidField(obj.teamId, 'UpdateProjectMetadataInput.teamId'),
+    projectId: parseUuidField(obj.projectId, 'UpdateProjectMetadataInput.projectId'),
+    name,
+    ...(description ? { description } : {}),
   }
 }
 
@@ -535,6 +573,44 @@ export function parseWithdrawResourceInput(raw: unknown): WithdrawResourceInput 
     reason: reason as TeamResourceWithdrawalReason,
     mode: mode as TeamResourceWithdrawalMode,
   }
+}
+
+type RestoredListArgs =
+  | Parameters<NonNullable<TeamsApi['republishRestoredList']>>
+  | Parameters<NonNullable<TeamsApi['rebuildRestoredList']>>
+
+export function parseRestoredListArgs(
+  teamId: unknown,
+  projectId: unknown,
+  request: unknown,
+): RestoredListArgs {
+  // Only an explicit null selects the team's own list. Activations always belong to a project.
+  const team = parseUuidField(teamId, 'teamId')
+  const project = projectId === null ? null : parseUuidField(projectId, 'projectId')
+  // Older callers pass a bare kind. A rebuild requires a separate, versioned choice.
+  let kind = request
+  let version: number | undefined
+  if (typeof request !== 'string') {
+    const input = asPlainObject(request, 'rebuildRestoredList')
+    const { publishedVersion } = input
+    if (
+      input.action !== 'rebuild' ||
+      Object.keys(input).length !== 3 ||
+      !['action', 'kind', 'publishedVersion'].every((key) => Object.hasOwn(input, key)) ||
+      typeof publishedVersion !== 'number' ||
+      !Number.isSafeInteger(publishedVersion) ||
+      publishedVersion < 1
+    ) {
+      throw new TypeError('Invalid request to rebuild a list')
+    }
+    kind = input.kind
+    version = publishedVersion
+  }
+  if (kind !== 'withdrawals' && kind !== 'activations') throw new TypeError('Invalid list kind')
+  if (kind === 'activations' && project === null) {
+    throw new TypeError('A project is required for activations')
+  }
+  return version === undefined ? [team, project, kind] : [team, project, kind, version]
 }
 
 const ROLLED_BACK_KINDS = [

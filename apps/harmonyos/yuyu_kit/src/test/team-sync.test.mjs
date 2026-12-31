@@ -167,6 +167,8 @@ test('what stands in front of a server cannot take a team away', async () => {
     onlyFor('/api/v1/teams', coded), onlyFor('/members', coded), onlyFor('/projects', coded),
   ];
   for (const answer of answers) {
+    // Each independent response must be reachable, including the one after a temporary list limit.
+    phone.now += 60_000;
     world.answer = answer;
     await phone.sync.refresh();
     assert.deepEqual([phone.team.farewell, phone.pauses, phone.team.approval, shown(phone)], [null, {}, 'approved', before]);

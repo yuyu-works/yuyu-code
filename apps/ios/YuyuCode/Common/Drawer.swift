@@ -70,6 +70,18 @@ extension View {
   ) -> some View {
     modifier(DrawerBody(size: height, given: pulledUp, dragLocked: dragLocked, fill: fill))
   }
+
+  /// Blocks tapping outside, pressing Escape, or pulling down to dismiss a custom `.drawer(...)`.
+  func drawerDismissDisabled(_ disabled: Bool = true) -> some View {
+    preference(key: DrawerDismissDisabledKey.self, value: disabled)
+  }
+}
+
+private nonisolated struct DrawerDismissDisabledKey: PreferenceKey {
+  static let defaultValue = false
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
+  }
 }
 
 private struct ItemDrawerPresenter<Item: Identifiable, C: View>: ViewModifier {
@@ -112,6 +124,7 @@ private struct DrawerStage<C: View>: View {
   @ViewBuilder let content: () -> C
   @State private var out = false
   @State private var leaving = false
+  @State private var dismissLocked = false
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var still
 
@@ -161,6 +174,7 @@ private struct DrawerStage<C: View>: View {
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape, away)
     .tint(Palette.control)
+    .onPreferenceChange(DrawerDismissDisabledKey.self) { dismissLocked = $0 }
     .onAppear {
       withAnimation(still ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0.12)) { out = true }
     }
@@ -172,7 +186,7 @@ private struct DrawerStage<C: View>: View {
   }
 
   private func away() {
-    guard !leaving else { return }
+    guard !leaving, !dismissLocked else { return }
     leaving = true
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     withAnimation(.spring(duration: 0.32, bounce: 0)) {
@@ -599,8 +613,15 @@ private struct DrawerDragBridge: UIViewRepresentable {
 /// usually a `DrawerBarGroup`.
 struct DrawerBar<Trail: View>: View {
   let title: Text
-  @ViewBuilder var trail: Trail
+  let canClose: Bool
+  let trail: Trail
   @Environment(\.putAway) private var putAway
+
+  init(title: Text, canClose: Bool = true, @ViewBuilder trail: () -> Trail) {
+    self.title = title
+    self.canClose = canClose
+    self.trail = trail()
+  }
 
   var body: some View {
     ZStack {
@@ -608,7 +629,11 @@ struct DrawerBar<Trail: View>: View {
         .lineLimit(1).padding(.horizontal, 96)
         .accessibilityAddTraits(.isHeader)
       HStack(spacing: 8) {
-        GlassButton(.close, label: "Close", action: putAway)
+        GlassButton(.close, label: "Close") {
+          if canClose { putAway() }
+        }
+        .disabled(!canClose)
+        .opacity(canClose ? 1 : 0.4)
         Spacer(minLength: 0)
         trail
       }
@@ -620,8 +645,8 @@ struct DrawerBar<Trail: View>: View {
 }
 
 extension DrawerBar where Trail == EmptyView {
-  init(title: Text) {
-    self.init(title: title) { EmptyView() }
+  init(title: Text, canClose: Bool = true) {
+    self.init(title: title, canClose: canClose) { EmptyView() }
   }
 }
 

@@ -220,7 +220,13 @@ internal fun WorldTeam.takeKeys(person: Person, project: String?, body: JsonObje
     if (isRekeying(place)) no(409, "rekey_pending")
     val sealed = body.keys("envelopes")
     if (sealed.isEmpty()) no(400, "invalid_request")
+    // A full slot rolls the whole batch back. Replaying an account already present is allowed.
+    val slots = sealed.map { (epoch, device, _) -> Triple(project, epoch!!, device) }
+    if (slots.any { senders[it]?.let { accounts -> accounts.size >= 3 && person.account !in accounts } == true }) {
+        no(409, "team_conflict")
+    }
     keep(place?.records ?: records, project, person, TeamIds.hex(body.getValue("senderDeviceId").jsonPrimitive.content), sealed)
+    for (slot in slots) senders.getOrPut(slot) { mutableSetOf() }.add(person.account)
     TeamWorld.answer { put("stored", sealed.size) }
 }
 

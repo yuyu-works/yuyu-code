@@ -20,6 +20,7 @@ import {
   pairFailGenericTagText, pairingText,
 } from '../yuyu/YuyuPairingText';
 import { YuyuButton } from '../components/YuyuControls';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { OwnRelayDiscoveryCard } from '../components/OwnRelayDiscoveryCard';
 import { TurnDots } from '../components/TurnDots';
@@ -154,6 +155,9 @@ export struct PairingSheet {
 
   /** Localized failure reason for discovery or link pairing errors. */
   private failureText(): string {
+    if (this.store.pairing.failure === 'company_relay' || this.store.pairing.errorMessage === 'company_relay') {
+      return yuyuInstanceCopy(this.strings.language).ownRelayDenied;
+    }
     if (this.store.pairing.failure === 'device_limit') {
       return this.st().onbDeviceLimitLead;
     }
@@ -443,6 +447,7 @@ export struct PairingSheet {
       case 'saving': return text.saving;
       case 'added': return text.added;
       case 'failed':
+        if (member.failure === 'company_relay') return yuyuInstanceCopy(this.strings.language).ownRelayDenied;
         if (member.failure === 'unconfirmed') return text.uncertain;
         if (member.failure === 'storage') return damagedPairingsStrings(this.strings.language).notStored;
         return member.failure === 'rejected' ? text.declined : text.interrupted;
@@ -549,6 +554,9 @@ export struct PairingSheet {
         .height(34)
         .borderRadius(17)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.nsClose)
         .onClick((): void => {
           this.store.closePairingSheet();
         });

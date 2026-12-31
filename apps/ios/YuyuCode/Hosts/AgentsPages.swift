@@ -258,14 +258,24 @@ struct AgentsPage: View {
 
   @ViewBuilder private func planRunsOut(_ general: HostSettings.General) -> some View {
     if let on = general.continueAfterLimit {
+      let ownAgents = admin.settings?.agentsWithOwnQuotaPolicy(in: host.setUpAgents, id: { $0.id }) ?? []
       Section {
         SetSwitch(
           Text("Carry on once the plan resets"), note: Text("A session that stopped goes on by itself"),
           on: Binding(get: { on }, set: { change(HostSettingsPatch().continueAfterLimit($0)) }))
+          .disabled(!host.state.isConnected)
+        ForEach(ownAgents, id: \.id) { agent in
+          AgentQuotaPolicyRow(host: host, agent: agent)
+        }
       } header: {
         Text("When a plan runs out")
+      } footer: {
+        if !ownAgents.isEmpty {
+          FormFootnoteMark {
+            Text("Agents listed here have their own setting and don’t follow the switch.")
+          }
+        }
       }
-      .disabled(!host.state.isConnected)
     }
   }
 
@@ -335,7 +345,7 @@ struct AgentQuota: View {
 
   var body: some View {
     let now = Date.now.timeIntervalSince1970 * 1000
-    if let window = host.planLimits(of: agent).tightest(now: now) {
+    if let window = host.planLimits(of: agent).leadTightest(now: now) {
       SetMeter(
         fraction: window.shownShare(in: mode), share: window.formattedPercent(in: mode),
         tone: Palette.limit(window.level)
@@ -379,7 +389,10 @@ private struct StartedSessionsSection: View {
             ]
           }
         }
-        if let idle { release(idle) }
+        if let idle {
+          release(idle)
+          idleCompaction(idle)
+        }
       } header: {
         Text("Sessions agents start")
       } footer: {
@@ -424,6 +437,42 @@ private struct StartedSessionsSection: View {
           PopItem.row(count?.formatted() ?? String(localized: "No limit"), on: idle.limit == count) {
             set(idle) { $0.limit = count }
           }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func idleCompaction(_ idle: HostSettings.IdleSessions) -> some View {
+    if let compact = idle.compact {
+      SetSwitch(
+        Text("Compact context while idle"),
+        note: Text(
+          "Supported on Claude Code (1-hour caches by default; 5-minute caches are skipped unless enabled below). Antigravity\u{2019}s threshold compaction is set on its own agent page and unaffected."
+        ),
+        on: Binding(get: { compact }, set: { apply(HostSettingsPatch().idleCompact($0)) }))
+      if compact {
+        if let minPercent = idle.compactMinPercent {
+          SetMenu(Text("Minimum context usage"), value: Text(verbatim: "\(minPercent)%")) {
+            HostSettings.IdleSessions.compactMinPercents.map { percent in
+              PopItem.row("\(percent)%", on: minPercent == percent) {
+                apply(HostSettingsPatch().idleCompactMinPercent(percent))
+              }
+            }
+          }
+        }
+        if let leadMinutes = idle.compactLeadMinutes {
+          SetMenu(Text("Compact before cache expires"), value: Text(verbatim: Self.minutes(leadMinutes))) {
+            HostSettings.IdleSessions.compactLeadMinutesOptions.map { minutes in
+              PopItem.row(Self.minutes(minutes), on: leadMinutes == minutes) {
+                apply(HostSettingsPatch().idleCompactLeadMinutes(minutes))
+              }
+            }
+          }
+        }
+        if let shortCache = idle.compactShortCache {
+          SetSwitch(
+            Text("Include 5-minute short caches"),
+            on: Binding(get: { shortCache }, set: { apply(HostSettingsPatch().idleCompactShortCache($0)) }))
         }
       }
     }

@@ -1504,7 +1504,9 @@ describe('内置浏览器独立三态代理 (#4579)', () => {
       warnings.some(
         (w) =>
           w.includes('Browser custom proxy') &&
-          w.includes("the built-in browser's proxy credentials in Settings > Advanced > Proxy") &&
+          w.includes(
+            "the built-in browser's proxy credentials in Settings > Advanced > Network proxy",
+          ) &&
           w.includes('http://127.0.0.1:8899'),
       ),
     ).toBe(true)

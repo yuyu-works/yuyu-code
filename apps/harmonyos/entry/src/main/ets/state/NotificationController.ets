@@ -15,6 +15,7 @@ import { common, Want, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
@@ -28,7 +29,9 @@ import {
   repliedText,
   resolveTurnEventSoundScenario,
   resolveWaitingItemSoundScenario,
+  encodeHex,
   encodeNotificationSounds,
+  utf8Encode,
   NOTIFICATION_SOUND_SCENARIOS,
   notificationSoundPlan,
   notificationToneFile,
@@ -55,8 +58,10 @@ import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
-import { activeSubscriptionKeys, subscriptionNotice } from './SubscriptionNotices';
-import type { SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
+import {
+  activeSubscriptionKeys, DisplayedSubscriptions, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts, SubscriptionRemovals,
+} from './SubscriptionNotices';
+import type { SubscriptionDelivery, SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
@@ -77,6 +82,9 @@ const KEY_REQUIRE_AUTH_ALLOW: string = 'notifRequireAuthAllow';
 const KEY_REQUESTED_ONCE: string = 'notifRequestedOnce';
 const KEY_SUBJECTS: string = 'notifSubjects';
 const KEY_PUBLISHED: string = 'notifPublished';
+const KEY_EXPIRY: string = 'notifExpiry';
+const KEY_SHOWN_EXPIRY: string = 'notifExpiryShown';
+const KEY_REMOVED_EXPIRY: string = 'notifExpiryRemoved';
 
 const GROUP_WAITING: string = 'kettu.waiting';
 const GROUP_EVENTS: string = 'kettu.events';
@@ -179,15 +187,17 @@ export function stableNotificationId(key: string): number {
   return DYNAMIC_ID_MIN + (positive % DYNAMIC_ID_SPAN);
 }
 
-class NotificationController {
+class NotificationController implements SubscriptionDelivery {
   private context: common.UIAbilityContext | undefined;
   private prefsStore: preferences.Preferences | undefined;
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
-  private expiryEvents: Set<string> = new Set();
-  private expiryOwner: string = '';
+  private expiryEvents?: SubscriptionReceipts;
+  private expiryInbox?: SubscriptionInbox;
+  private expiryRemovals?: SubscriptionRemovals;
+  private retryExpiryRead?: () => void;
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
-  private shownExpiry: Map<number, string[]> = new Map();
+  private shownExpiry: DisplayedSubscriptions = new DisplayedSubscriptions('');
   private expirySync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
@@ -201,6 +211,7 @@ class NotificationController {
   private waitingSync: Promise<void> = Promise.resolve();
   private rev: number = 0;
   private publishedWaitingIds: Map<string, number> = new Map();
+  private publishedDigests: Map<string, string> = new Map();
   /** The same across restarts, so that what an earlier run left in the shade can be taken away. */
   private notices: PublishedNotices = new PublishedNotices((text: string): void => this.writePref(KEY_PUBLISHED, text));
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
@@ -392,6 +403,7 @@ class NotificationController {
     language: AppLanguage,
     activeSessionId: string | null = null,
     known: (notice: PublishedNotice) => boolean = (): boolean => false,
+    contentOf: (item: NeedItem) => string = (): string => '',
   ): Promise<void> {
     const totalWaiting = unifiedWaitingCount(items.length, pendingPairingCount);
     if (totalWaiting !== this.activeWaitingCount) {
@@ -409,19 +421,21 @@ class NotificationController {
       activeKeys.add(items[i].id);
     }
     const leftBehind = this.notices.gone(activeKeys, known);
+    // Capture the posting account and both pairings before a queued publication can change owners.
+    const content = items.map(contentOf);
 
     // A new account can arrive while the system is still accepting the previous notification.
     // Reconcile in order so the next pass can withdraw every completed publication.
     const revision = ++this.waitingRevision;
     const sync = this.waitingSync.then((): Promise<void> =>
-      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind));
+      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind, content));
     this.waitingSync = sync.catch((): void => {});
     await sync;
   }
 
   private async reconcileWaiting(revision: number, items: NeedItem[], totalWaiting: number,
     isForeground: boolean, language: AppLanguage, activeSessionId: string | null,
-    activeKeys: Set<string>, leftBehind: PublishedNotice[]): Promise<void> {
+    activeKeys: Set<string>, leftBehind: PublishedNotice[], content: string[]): Promise<void> {
     if (revision !== this.waitingRevision) return;
     await this.syncBadgeNumber(totalWaiting);
 
@@ -440,6 +454,7 @@ class NotificationController {
       const notifId = existingEntries[i][1];
       if (!activeKeys.has(key)) {
         this.publishedWaitingIds.delete(key);
+        this.publishedDigests.delete(key);
         this.notices.remove(key);
         this.untrackSessionNotification(key);
         await this.cancelById(notifId);
@@ -458,14 +473,14 @@ class NotificationController {
         if (revision !== this.waitingRevision) return;
         const item = items[i];
         const alreadyPublished = this.publishedWaitingIds.has(item.id);
-        if (alreadyPublished && !languageChanged) {
-          continue;
-        }
+        const digest = await NoticeSubjects.digest(content[i]);
+        if (revision !== this.waitingRevision) return;
+        if (alreadyPublished && !languageChanged && this.publishedDigests.get(item.id) === digest) continue;
         // Skip local alert while the user is actively viewing this exact session in the foreground.
         if (isForeground && activeSessionId !== null && item.sessionId === activeSessionId) {
           continue;
         }
-        await this.publishWaitingItem(item, language, copy, alreadyPublished);
+        await this.publishWaitingItem(item, language, copy, digest, alreadyPublished);
       }
     }
     if (revision !== this.waitingRevision) return;
@@ -709,25 +724,173 @@ class NotificationController {
     return ok;
   }
 
-  syncSubscriptionOwner(owner: string): void {
-    if (owner === this.expiryOwner) return;
-    this.expiryOwner = owner;
-    this.expiryEvents.clear();
-    this.pendingExpiry.clear();
-    // A publish may already have reached the system. Withdraw it before the
-    // new login can post another alert under the same computer's id.
+  get subscriptionInbox(): SubscriptionInbox | undefined {
+    if (!SUBSCRIPTION_DATES) return undefined;
+    if (!this.expiryInbox) this.expiryInbox = new SubscriptionInbox(this);
+    return this.expiryInbox;
+  }
+
+  selectSubscriptionOwner(owner: string, hosts?: string[]): void {
+    this.flushSubscriptionRemovals();
+    this.retryExpiryRead = undefined;
+    const fingerprint = this.subscriptionFingerprint(owner);
+    if (this.expiryEvents?.owner === fingerprint) {
+      this.finishRemovedSubscriptions();
+      return;
+    }
+    let saved = '';
+    if (this.expiryEvents) {
+      this.expiryInbox?.disconnect();
+      this.forgetSubscriptions(undefined, hosts);
+    } else {
+      const receipts = this.readStoredText(KEY_EXPIRY);
+      if (receipts === undefined) {
+        // Never clear a removal or start a fresh receipt book on a failed read.
+        this.retryExpiryRead = (): void => this.selectSubscriptionOwner(owner, hosts);
+        return;
+      }
+      saved = receipts;
+      this.shownExpiry = new DisplayedSubscriptions(this.readText(KEY_SHOWN_EXPIRY));
+      // Earlier clients saved a login but no notification ids. Never infer members from receipts.
+      if (!this.shownExpiry.owner && /^[a-f0-9]{32}\n/.test(saved)) {
+        this.shownExpiry.owner = saved.slice(0, 32);
+        this.shownExpiry.legacy = true;
+        this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+      }
+      if (this.shownExpiry.owner && this.shownExpiry.owner !== fingerprint) this.retireDisplayedSubscriptions(hosts);
+    }
+    this.expiryEvents = new SubscriptionReceipts(fingerprint, saved);
+    const current = this.expiryEvents.encode();
+    if (current !== saved) this.writeText(KEY_EXPIRY, current);
+    this.finishRemovedSubscriptions();
+  }
+
+  observeSubscriptions(keys?: Set<string>): void {
+    this.flushSubscriptionRemovals();
+    if (!this.expiryInbox?.readingOwner) this.retryExpiryRead?.();
+    if (this.expiryEvents?.observe(keys)) this.writeText(KEY_EXPIRY, this.expiryEvents.encode());
+  }
+
+  private subscriptionReceipts(): SubscriptionReceipts {
+    if (!this.expiryEvents) this.expiryEvents = new SubscriptionReceipts('', '');
+    return this.expiryEvents;
+  }
+
+  private subscriptionFingerprint(value: string): string {
+    try {
+      const digest = cryptoFramework.createMd('SHA256');
+      digest.updateSync({ data: utf8Encode(value) });
+      return encodeHex(digest.digestSync().data).slice(0, 32);
+    } catch {
+      // This fallback stays in memory only.
+      return '/' + value;
+    }
+  }
+
+  private retireDisplayedSubscriptions(hosts: string[] = []): void {
+    // Look up ids after any in-flight publish, before the new login can post to the same id.
     this.expirySync = this.expirySync.then(async (): Promise<void> => {
-      for (const id of this.shownExpiry.keys()) await this.cancelById(id);
-      this.shownExpiry.clear();
+      const ids = new Set<number>(Array.from(this.shownExpiry.members.keys()));
+      for (const host of hosts) ids.add(stableNotificationId('subscription/' + host));
+      for (const id of ids) {
+        if (await this.cancelById(id)) this.shownExpiry.members.delete(id);
+        else if (!this.shownExpiry.members.has(id)) this.shownExpiry.members.set(id, []);
+      }
+      if (!this.shownExpiry.members.size) this.shownExpiry = new DisplayedSubscriptions('');
+      this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
     });
+  }
+
+  private removedSubscriptions(): SubscriptionRemovals {
+    if (!this.expiryRemovals) this.expiryRemovals = new SubscriptionRemovals(this.readText(KEY_REMOVED_EXPIRY));
+    return this.expiryRemovals;
+  }
+
+  // A queued preference write is not enough to retire a removal after a process restart.
+  private async saveExpiryState(key: string, text: string): Promise<boolean> {
+    if (!this.prefsStore || this.savingApproval) {
+      this.writeText(key, text);
+      return false;
+    }
+    try {
+      this.prefsStore.putSync(key, text);
+      await this.prefsStore.flush();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  flushSubscriptionRemovals(): void {
+    const removed = this.expiryRemovals;
+    if (!removed?.dirty) return;
+    const text = removed.encode();
+    void this.saveExpiryState(KEY_REMOVED_EXPIRY, text).then((saved: boolean): void => {
+      if (saved && removed.encode() === text) removed.dirty = false;
+    });
+  }
+
+  subscriptionPaired(hostId: string): void {
+    const removed = this.removedSubscriptions();
+    if (removed.pending.delete(this.subscriptionFingerprint(hostId))) removed.dirty = true;
+    this.flushSubscriptionRemovals();
+  }
+
+  private finishRemovedSubscriptions(): void {
+    const removed = this.removedSubscriptions();
+    const receipts = this.expiryEvents;
+    if (!receipts || !removed.pending.size) return;
+    const batch = new Map<string, number>();
+    removed.pending.forEach((id: number, sender: string): void => {
+      if (removed.clearing.has(sender)) return;
+      removed.clearing.add(sender);
+      batch.set(sender, id);
+      receipts.forget(sender);
+    });
+    if (!batch.size) return;
+    const saved = this.saveExpiryState(KEY_EXPIRY, receipts.encode());
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      const cancelled = new Set<number>();
+      for (const id of batch.values()) {
+        if (!await this.cancelById(id)) continue;
+        cancelled.add(id);
+        this.shownExpiry.members.delete(id);
+      }
+      const complete = await saved && await this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+      batch.forEach((id: number, sender: string): void => {
+        removed.clearing.delete(sender);
+        if (complete && cancelled.has(id) && removed.pending.delete(sender)) removed.dirty = true;
+      });
+      this.flushSubscriptionRemovals();
+    });
+  }
+
+  forgetSubscriptions(hostId?: string, hosts: string[] = []): void {
+    for (const pending of this.pendingExpiry) {
+      if (hostId === undefined || pending.link.hostId === hostId) this.pendingExpiry.delete(pending);
+    }
+    if (hostId !== undefined) {
+      const removed = this.removedSubscriptions();
+      removed.pending.set(this.subscriptionFingerprint(hostId), stableNotificationId('subscription/' + hostId));
+      removed.dirty = true;
+      this.flushSubscriptionRemovals();
+      if (!this.expiryInbox?.readingOwner) this.finishRemovedSubscriptions();
+      return;
+    }
+    this.retryExpiryRead = undefined;
+    this.retireDisplayedSubscriptions(hosts);
+    this.subscriptionReceipts().forget();
+    this.writeText(KEY_EXPIRY, '');
   }
 
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
   handleHostSoundEvent(eventType: string, raw: Object | null | undefined, source?: SubscriptionNoticeSource): boolean {
     if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
-      if (!SUBSCRIPTION_DATES || !source?.hostId || !canIUse('SystemCapability.Notification.Notification')) return false;
-      const id = stableNotificationId('subscription/' + source.hostId);
+      if (!SUBSCRIPTION_DATES || !source?.hostId) return false;
       const active = activeSubscriptionKeys(raw);
+      if (!this.expiryInbox?.readingOwner) this.observeSubscriptions(active);
+      if (!canIUse('SystemCapability.Notification.Notification')) return false;
+      const id = stableNotificationId('subscription/' + source.hostId);
       if (active !== undefined) {
         for (const pending of this.pendingExpiry) {
           if (pending.link.hostId === source.hostId && pending.keys.some((key: string): boolean => !active.has(key))) {
@@ -737,16 +900,21 @@ class NotificationController {
         // Check after an in-flight publish. A smaller set may be entirely deduplicated,
         // leaving no replacement for a notification that still lists a renewed account.
         this.expirySync = this.expirySync.then(async (): Promise<void> => {
-          const shown = this.shownExpiry.get(id);
-          if (active.size === 0 || shown?.some((key: string): boolean => !active.has(key))) {
-            this.shownExpiry.delete(id);
-            await this.cancelById(id);
+          const shown = this.shownExpiry.members.get(id);
+          const current = new Set<string>();
+          if (shown) {
+            for (const key of active) current.add(this.subscriptionFingerprint(key));
+          }
+          if (active.size === 0 || shown?.some((key: string): boolean => !current.has(key))) {
+            if (await this.cancelById(id) && this.shownExpiry.members.delete(id)) {
+              this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+            }
           }
         });
         if (active.size === 0) return false;
       }
-      if (!this.enabled) return false;
-      const seen = new Set<string>(this.expiryEvents);
+      if (!this.enabled || this.expiryInbox?.readingOwner || this.retryExpiryRead) return false;
+      const seen = this.subscriptionReceipts().seen();
       for (const pending of this.pendingExpiry) {
         for (const key of pending.keys) seen.add(key);
       }
@@ -783,11 +951,22 @@ class NotificationController {
       const current = (): boolean => this.pendingExpiry.has(notice);
       if (!current()) return;
       // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
+      const receipts = this.subscriptionReceipts();
+      // A restart between replacement and saving the new row must never recover the old members.
+      if (this.shownExpiry.members.has(id)) {
+        await this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode(id));
+        if (!current()) return;
+      }
       const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
-      if (sent) this.shownExpiry.set(id, notice.keys);
+      if (sent) {
+        this.shownExpiry.owner = receipts.owner;
+        this.shownExpiry.members.set(id, notice.keys.map((key: string): string => this.subscriptionFingerprint(key)));
+      }
+      if (sent || this.shownExpiry.members.has(id)) this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
       if (!this.pendingExpiry.delete(notice) || !sent) return;
-      for (const key of notice.keys) this.expiryEvents.add(key);
-      if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
+      this.subscriptionPaired(notice.link.hostId);
+      receipts.remember(notice.keys, this.subscriptionFingerprint(notice.link.hostId));
+      this.writeText(KEY_EXPIRY, receipts.encode());
     });
   }
 
@@ -851,6 +1030,7 @@ class NotificationController {
       const id = this.publishedWaitingIds.get(list[i]);
       if (id !== undefined) {
         this.publishedWaitingIds.delete(list[i]);
+        this.publishedDigests.delete(list[i]);
         this.notices.remove(list[i]);
         await this.cancelById(id);
       }
@@ -880,7 +1060,7 @@ class NotificationController {
       action,
       sessionId: subject.sessionId,
       requestId: subject.requestId,
-      entryId: subject.entryId,
+      entryId: subject.entryId, itemId: subject.itemId, digest: subject.digest,
       replyText: typedReply(params, NOTIFICATION_INLINE_REPLY_KEY),
       optionIndex,
       optionLabel,
@@ -889,6 +1069,7 @@ class NotificationController {
 
   async cancelAll(): Promise<void> {
     this.publishedWaitingIds.clear();
+    this.publishedDigests.clear();
     this.notices.clear();
     this.publishedSessionKeys.clear();
     this.subjects.clear();
@@ -913,6 +1094,7 @@ class NotificationController {
     item: NeedItem,
     language: AppLanguage,
     copy: SystemTabletStrings,
+    digest: string,
     silent: boolean = false,
   ): Promise<void> {
     const revision = this.waitingRevision;
@@ -923,7 +1105,8 @@ class NotificationController {
     const question = openReq?.entry?.question;
     const isPermission = openReq?.kind === 'permission' && permission !== undefined;
     const isQuestion = openReq?.kind === 'questions' && question !== undefined;
-    const isSecretQuestion = isQuestion && question !== undefined && question.secret === true;
+    const isSecretQuestion = isQuestion && question !== undefined &&
+      (question.secret === true || question.prompts?.some(prompt => prompt.secret === true) === true);
 
     const showDetails = this.prefs.showDetails;
     const title = showDetails ? item.title : item.hostName;
@@ -958,22 +1141,25 @@ class NotificationController {
       }
     }
 
-    const tapParams = this.deepLinkForNeedItem(item);
+    // Before requests arrive, a session id can also match an unrelated report in the inbox.
+    const summary = !item.request && item.hostId.length > 0 && item.id === item.sessionId &&
+      item.id.startsWith(item.hostId + '/') && item.id.length > item.hostId.length + 1;
+    const tapParams: NotificationDeepLinkParams = summary
+      ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId }
+      : { kind: 'overview', inbox: true, hostId: item.hostId, itemId: item.id,
+          sessionId: item.sessionId, entryId: openReq?.entryId };
     const tapAgent = await this.createWantAgent(tapParams, notifId);
     if (revision !== this.waitingRevision) return;
     const actionButtons: notificationManager.NotificationActionButton[] = [];
-    const sessionPage: NotificationDeepLinkParams = item.sessionId !== undefined && item.sessionId.length > 0
-      ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId, entryId: openReq?.entryId }
-      : tapParams;
     const subject = (
       requestId: string,
       actions: NotificationActionKind[],
       options?: string[],
     ): NoticeSubject => ({
-      id: notifId, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
+      id: notifId, itemId: item.id, digest, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
     });
 
-    if (isPermission && permission !== undefined) {
+    if (digest && isPermission && permission !== undefined) {
       const isDestructive = permissionRiskOf(permission) === 'destructive';
       // Destructive commands, redacted notifications, auth-before-allow, requests asking for extra access,
       // missing/truncated/multi-step commands, or requests without a one-time allow option omit Allow once.
@@ -988,14 +1174,14 @@ class NotificationController {
         : '';
       // System order per g13-system & harmonyos#64: Deny FIRST, then Allow once.
       if (canDenyFromShade) {
-        const denyAgent = await this.createWantAgent(sessionPage, notifId + 1, { notice, action: 'deny' });
+        const denyAgent = await this.createWantAgent(tapParams, notifId + 1, { notice, action: 'deny' });
         if (denyAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionDeny, wantAgent: denyAgent });
         }
       }
 
       if (canAllowFromShade) {
-        const allowAgent = await this.createWantAgent(sessionPage, notifId + 2, { notice, action: 'allow' });
+        const allowAgent = await this.createWantAgent(tapParams, notifId + 2, { notice, action: 'allow' });
         if (allowAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionAllowOnce, wantAgent: allowAgent });
         }
@@ -1003,9 +1189,8 @@ class NotificationController {
         actionButtons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
       }
     } else if (isQuestion && question !== undefined) {
-      const canInlineReply = showDetails &&
-        !isSecretQuestion &&
-        !question.multiSelect &&
+      const canInlineReply = digest.length > 0 && showDetails && !question.submitted && !question.questionEnd &&
+        !isSecretQuestion && !question.multiSelect && !question.prompts?.[0]?.multiSelect &&
         (question.prompts === undefined || question.prompts.length <= 1);
       if (canInlineReply) {
         // Offer up to 2 short option buttons alongside Reply when concise choices exist.
@@ -1021,7 +1206,7 @@ class NotificationController {
           ['reply'],
           offeredOptions.some((label: string): boolean => label.length > 0) ? offeredOptions : undefined,
         ));
-        const replyAgent = await this.createWantAgent(sessionPage, notifId + 3, { notice, action: 'reply' });
+        const replyAgent = await this.createWantAgent(tapParams, notifId + 3, { notice, action: 'reply' });
         if (replyAgent !== undefined) {
           const userInput: notificationManager.NotificationUserInput = {
             inputKey: NOTIFICATION_INLINE_REPLY_KEY,
@@ -1035,7 +1220,7 @@ class NotificationController {
         for (let c = 0; c < offeredOptions.length && actionButtons.length < 3; c++) {
           const choiceLabel = offeredOptions[c];
           if (choiceLabel.length === 0) continue;
-          const choiceAgent = await this.createWantAgent(sessionPage, notifId + 4 + c, {
+          const choiceAgent = await this.createWantAgent(tapParams, notifId + 4 + c, {
             notice, action: 'reply', optionIndex: c,
           });
           if (choiceAgent !== undefined) {
@@ -1091,6 +1276,7 @@ class NotificationController {
     const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
       this.publishedWaitingIds.set(item.id, notifId);
+      this.publishedDigests.set(item.id, digest);
       const hostIds: string[] = [item.hostId];
       if (item.botHomeHostId !== undefined && item.botHomeHostId !== item.hostId) hostIds.push(item.botHomeHostId);
       this.notices.add({ key: item.id, id: notifId, hostIds, sessionId: item.sessionId ?? '' });
@@ -1125,7 +1311,7 @@ class NotificationController {
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
     const revision = this.waitingRevision;
-    const overviewAgent = await this.createWantAgent({ kind: 'overview' }, SUMMARY_NOTIFICATION_ID);
+    const overviewAgent = await this.createWantAgent({ kind: 'overview', inbox: true }, SUMMARY_NOTIFICATION_ID);
     if (revision !== this.waitingRevision) return;
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (overviewAgent !== undefined) {
@@ -1155,36 +1341,6 @@ class NotificationController {
     if (ok) {
       this.summaryPublished = true;
     }
-  }
-
-  private deepLinkForNeedItem(item: NeedItem): NotificationDeepLinkParams {
-    if (item.kind === 'task' && item.task !== undefined) {
-      return { kind: 'task', hostId: item.hostId, taskId: item.task.id };
-    }
-    if (item.kind === 'routine_run') {
-      return {
-        kind: 'routine',
-        hostId: item.hostId,
-        routineId: item.routine?.id,
-        sessionId: item.sessionId,
-      };
-    }
-    if (item.kind === 'bot_work' && item.sessionId === undefined && item.botId !== undefined) {
-      return {
-        kind: 'bot',
-        hostId: item.botHomeHostId ?? item.hostId,
-        botId: item.botId,
-      };
-    }
-    if (item.sessionId !== undefined && item.sessionId.length > 0) {
-      return {
-        kind: 'session',
-        hostId: item.hostId,
-        sessionId: item.sessionId,
-        entryId: item.request?.entryId,
-      };
-    }
-    return { kind: 'overview' };
   }
 
   private async createWantAgent(
@@ -1260,12 +1416,14 @@ class NotificationController {
     }
   }
 
-  private async cancelById(id: number): Promise<void> {
+  private async cancelById(id: number): Promise<boolean> {
     this.subjects.forget(id);
     try {
       await notificationManager.cancel(id);
+      return true;
     } catch {
-      // Ignore already-dismissed notification ids.
+      // Keep an explicit removal pending if cancellation could not be confirmed.
+      return false;
     }
   }
 
@@ -1382,11 +1540,15 @@ class NotificationController {
   }
 
   private readText(key: string): string {
+    return this.readStoredText(key) ?? '';
+  }
+
+  private readStoredText(key: string): string | undefined {
     try {
       const val = this.prefsStore?.getSync(key, '');
-      return typeof val === 'string' ? val : '';
+      return typeof val === 'string' ? val : undefined;
     } catch {
-      return '';
+      return undefined;
     }
   }
 
@@ -1424,6 +1586,7 @@ class NotificationController {
   }
 
   private writePref(key: string, value: boolean | string): void {
+    if (key !== KEY_REMOVED_EXPIRY) this.flushSubscriptionRemovals();
     if (this.savingApproval) {
       this.deferredPrefs.set(key, value);
       return;

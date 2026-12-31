@@ -141,6 +141,7 @@ import {
   parseCreateTeamInput,
   parseExecuteOwnerTransferInput,
   parseLeaveInput,
+  parseOptionalBooleanField,
   parseOptionalUuidField,
   parsePrepareTransferAcceptInput,
   parsePublishResourceInput,
@@ -148,13 +149,17 @@ import {
   parseRecoverTeamInput,
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
+  parseRestoredListArgs,
+  parseRestoreMemberInput,
   parseRolledBackItems,
   parseRotateProjectRecoveryInput,
   parseRotateTeamRecoveryInput,
   parseSetProjectMemberRoleInput,
+  parseUpdateProjectMetadataInput,
   parseUuidField,
   parseWithdrawResourceInput,
 } from './teams/ipc-validate'
+import { restoreMember } from './teams/restore-member'
 import { TEAM_TASK_CHANNELS, type TeamActionResult, type TeamTaskMethod } from '@shared/teams'
 import {
   beginDaemonPairing,
@@ -207,6 +212,7 @@ import { registerGitMenuIpc } from './git-menu'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
+import type { IslandDisplayInfo } from '@shared/island'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
@@ -222,9 +228,8 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
-import { parseScreenHandover, screenHostId } from '@shared/screen-window'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
-import type { ScreenWindows } from './remote-desktop/screen-windows'
+import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
@@ -237,7 +242,7 @@ import type { TrayPanel } from './tray-panel'
 import { readPanelComponents } from './tray-themes'
 import { pageHostId, pageSessionId, pageToKeep, type SessionPages } from './session-pages'
 import type { SettingsStore } from './settings'
-import { applySettingsChange } from './settings-call'
+import { applySettingsChange, mergeDisabledAgents } from './settings-call'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
 import { listWslDistros } from './wsl-distros'
@@ -374,6 +379,7 @@ export interface IpcDeps {
   reports: Reports
   storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
+  islandDisplays?: () => IslandDisplayInfo[]
   nativePlugins: NativePluginIpcHost
   globalShortcuts: Record<
     GlobalShortcutId,
@@ -502,7 +508,10 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:system-keys',
   'remote-desktop:open-accessibility',
   'screen-window:target',
+  'screen-window:needs-consent',
   'screen-window:taken',
+  'screen-window:failed',
+  'screen-window:last-frame',
   'screen-window:give-back',
   'screen-window:close-own',
 ])
@@ -1182,6 +1191,7 @@ export function registerIpcHandlers({
   reports,
   storage,
   island,
+  islandDisplays,
   nativePlugins,
   globalShortcuts,
   areaCapture,
@@ -1236,13 +1246,18 @@ export function registerIpcHandlers({
     ),
   )
   handle('settings:update', 1, async (_, patch) => {
-    const validated = validateSettingsPatch(patch)
-    const merged = mergeSettings(settings.get(), validated)
-    await assertSafeScratchSettingsOnDisk(merged, validated, {
-      userDataPath: settings.dataPath,
-    })
-    if (validated.general?.openAtLogin !== undefined) {
-      await applyLoginItemChange(validated.general.openAtLogin, settings)
+    if (patch && typeof patch === 'object' && 'disabledAgentIds' in patch) {
+      const { disabledAgentIds, ...change } = patch
+      patch = mergeDisabledAgents(settings, change, disabledAgentIds)
+    } else {
+      const validated = validateSettingsPatch(patch)
+      const merged = mergeSettings(settings.get(), validated)
+      await assertSafeScratchSettingsOnDisk(merged, validated, {
+        userDataPath: settings.dataPath,
+      })
+      if (validated.general?.openAtLogin !== undefined) {
+        await applyLoginItemChange(validated.general.openAtLogin, settings)
+      }
     }
     const next = await applySettingsChange(settings, patch)
     actionLog.info('settings.update', { patch: settingsPatchForLog(withoutAgentPictures(patch)) })
@@ -1258,7 +1273,9 @@ export function registerIpcHandlers({
   handle('settings:set-agent-shared-config', 2, (_, id, sharedConfig) =>
     agentFolders.setSharedConfig(id, sharedConfig),
   )
-  handle('settings:remove-agent', 2, (_, id, trash) => agentFolders.remove(id, trash))
+  handle('settings:remove-agent', 3, (_, id, trash, options) =>
+    agentFolders.remove(id, trash, options),
+  )
   handle('login-item:status', 0, () => loginItemStatus())
 
   handle('themes:get', 0, () => themes.refresh())
@@ -1717,6 +1734,7 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
+  handle('island:displays', 0, () => islandDisplays?.() ?? [])
   const localOwner = createLocalOwnerGuard(isTrusted, canReloadWindow)
   const profileOwner = (caller: Caller) => localOwner(caller, 'Profiles unavailable')
   handle('plugin-profiles:acknowledge', 2, (caller, id, opened) => {
@@ -1851,18 +1869,13 @@ export function registerIpcHandlers({
     if (!TEAM_INSTANCES || !instances) throw new Error('Instance manager is not available')
     return instances
   }
-  const parseInstanceIdArg = (value: unknown): string => {
-    if (typeof value !== 'string' || value.length === 0 || value.length > 128) {
-      throw new TypeError('Instance id must be a non-empty string')
-    }
-    return value
-  }
   const parseBoundedStringArg = (value: unknown, label: string, max = 4096): string => {
     if (typeof value !== 'string' || value.length === 0 || value.length > max) {
       throw new TypeError(`${label} must be a non-empty string`)
     }
     return value
   }
+  const parseInstanceIdArg = (value: unknown) => parseBoundedStringArg(value, 'Instance id', 128)
   handle('instances:snapshot', 0, () => requireInstances().snapshot())
   handle('instances:probe', 1, (_, rawInput) =>
     requireInstances().probeServer(parseBoundedStringArg(rawInput, 'Server input', 8192)),
@@ -1878,22 +1891,11 @@ export function registerIpcHandlers({
       obj.expectedSha256 === undefined
         ? undefined
         : parseBoundedStringArg(obj.expectedSha256, 'expectedSha256', 256)
-    const confirmedCertificateChange =
-      obj.confirmedCertificateChange === undefined
-        ? undefined
-        : typeof obj.confirmedCertificateChange === 'boolean'
-          ? obj.confirmedCertificateChange
-          : (() => {
-              throw new TypeError('confirmedCertificateChange must be a boolean')
-            })()
-    const activate =
-      obj.activate === undefined
-        ? undefined
-        : typeof obj.activate === 'boolean'
-          ? obj.activate
-          : (() => {
-              throw new TypeError('activate must be a boolean')
-            })()
+    const confirmedCertificateChange = parseOptionalBooleanField(
+      obj.confirmedCertificateChange,
+      'confirmedCertificateChange',
+    )
+    const activate = parseOptionalBooleanField(obj.activate, 'activate')
     return requireInstances().trustAndAddServer({
       origin,
       instanceId,
@@ -1905,8 +1907,11 @@ export function registerIpcHandlers({
   handle('instances:switch', 1, (_, targetId) =>
     requireInstances().switchInstance(parseInstanceIdArg(targetId)),
   )
-  handle('instances:remove', 1, (_, instanceId) =>
-    requireInstances().removeInstance(parseInstanceIdArg(instanceId)),
+  handle('instances:remove', 2, (_, instanceId, myAccountId) =>
+    requireInstances().removeInstance(
+      parseInstanceIdArg(instanceId),
+      myAccountId === null ? null : parseBoundedStringArg(myAccountId, 'Account id', 128),
+    ),
   )
   handle('instances:sign-in', 1, (_, instanceId) =>
     requireInstances().signIn(parseInstanceIdArg(instanceId)),
@@ -2021,6 +2026,10 @@ export function registerIpcHandlers({
     const accountId = parseUuidField(rawAccountId, 'accountId')
     return onTeam(rawTeamId, (teams, teamId) => teams.changeMemberRole(teamId, accountId, newRole))
   })
+  handle('teams:member-restore', 1, (_, rawInput) => {
+    const input = parseRestoreMemberInput(rawInput)
+    return onTeam(input.teamId, (teams) => restoreMember(teams, requireInstances(), input))
+  })
   handle('teams:member-remove-suspend', 1, (_, rawParams) => {
     const params = parseRemoveOrSuspendInput(rawParams)
     return onTeam(params.teamId, (teams) => teams.removeOrSuspendMember(params))
@@ -2074,6 +2083,10 @@ export function registerIpcHandlers({
     const input = parseCreateProjectInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.createProject(input))
   })
+  handle('teams:project-update', 1, (_, rawInput) => {
+    const input = parseUpdateProjectMetadataInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.updateProjectMetadata(input))
+  })
   handle('teams:project-member-role', 1, (_, rawParams) => {
     const params = parseSetProjectMemberRoleInput(rawParams)
     return onTeam(params.teamId, (teams) => teams.setProjectMemberRole(params))
@@ -2122,6 +2135,12 @@ export function registerIpcHandlers({
   handle('teams:resource-withdraw', 1, (_, rawInput) => {
     const input = parseWithdrawResourceInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.withdrawResourceVersion(input))
+  })
+  handle('teams:republish-restored-list', 3, (_, teamId, projectId, request) => {
+    const args = parseRestoredListArgs(teamId, projectId, request)
+    return onTeam(args[0], (teams) =>
+      args.length === 4 ? teams.rebuildRestoredList(...args) : teams.republishRestoredList(...args),
+    )
   })
   handle('teams:accept-rolled-back', 2, (_, rawTeamId, rawShown) => {
     const shown = parseRolledBackItems(rawShown)
@@ -3159,6 +3178,11 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
     return externalBrowser.closeSessionTab(page, externalTargetId(targetId))
   })
+  handle('browser:external-close-all-tabs', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.closeAllSessionTabs(page)
+  })
   handle('browser:external-register-host', 0, () => externalBrowser.registerNativeHost())
   handle('browser:external-set-default-instance', 1, (_, instanceId) =>
     externalBrowser.setDefaultExtensionInstance(externalInstanceId(instanceId)),
@@ -3224,30 +3248,7 @@ export function registerIpcHandlers({
   handle('remote-desktop:open-accessibility', 0, () =>
     requestMacPermission({ permission: 'accessibility', both: false }),
   )
-  handle('screen-windows:list', 0, () => screenWindows.list())
-  handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
-  on('screen-window:open', (_, value) => {
-    const handover = parseScreenHandover(value)
-    if (handover) screenWindows.open(handover)
-  })
-  on('screen-window:focus', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.focus(hostId)
-  })
-  on('screen-window:ask-back', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.askBack(hostId)
-  })
-  on('screen-window:close', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.close(hostId)
-  })
-  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
-  on('screen-window:give-back', (event, value) => {
-    const handover = parseScreenHandover(value)
-    if (handover) screenWindows.giveBack(event.sender, handover)
-  })
-  on('screen-window:close-own', (event) => screenWindows.closeOf(event.sender))
+  registerScreenWindowIpc(handle, on, screenWindows)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)
@@ -3265,6 +3266,11 @@ export function registerIpcHandlers({
     const valid = unsavedGuardNames(names)
     if (valid) quit.setUnsavedGuards(event.sender, valid)
     else log.warn('Rejected "app:set-unsaved-guards" with malformed names')
+  })
+
+  on('app:set-pending-flush', (event, pending) => {
+    if (typeof pending === 'boolean') quit.setPendingFlush(event.sender, pending)
+    else log.warn('Rejected "app:set-pending-flush" with invalid pending flag')
   })
 
   on('app:page-visibility', (event, hidden) => {

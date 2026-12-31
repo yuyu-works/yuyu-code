@@ -4,7 +4,10 @@ import path from 'node:path'
 import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
 import { validAgyModelChoices } from '../acp/agy-model'
 import type { OptionsRefresh } from '@shared/agent-host'
-import type { AgentId } from '@shared/thread'
+import { resolveEffectiveAgentProxy, type HostSettings } from '@shared/settings'
+import type { AgentId, ConfigOption } from '@shared/thread'
+import { isManagedGrokMode } from '../acp/grok-access'
+import { mergeInitConfig } from '../acp/init-models'
 import { zcodeProviderConfigFile } from '../zcode/credentials'
 import {
   fingerprintClaudeProjectConfig,
@@ -32,6 +35,7 @@ import type {
   GenericOptionsCheck,
 } from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
+import { sameEffectiveAgentProxy } from './accounts'
 import {
   activeSessionCount,
   busySessionCount,
@@ -43,7 +47,9 @@ import { ModelLists, retryWait } from './model-lists'
 import {
   isGenericOptionsFreshness,
   optionsFreshnessOf,
+  type OptionsFreshnessCheck,
   type OptionsFreshnessContext,
+  type OptionsFreshnessMode,
 } from './options-freshness'
 import { MAX_CONCURRENT_STALE_OPTIONS_READS, OPENCODE_WATCH_DEBOUNCE_MS } from './timings'
 import type { UsageLimits } from './limits'
@@ -362,6 +368,85 @@ export class ConfigWatch {
     return optionsFreshnessOf(slot.def).manualRefreshRead?.(this.freshnessContext(), slot, asked)
       ? 'read'
       : 'unread'
+  }
+
+  /**
+   * Records `initialize`-advertised config options (such as Grok's `_meta.modelState`) without
+   * opening a hidden session, preserving richer options learned from earlier live sessions.
+   */
+  async recordInitOptions(
+    slot: Slot,
+    runtime: AgentRuntime,
+    folder: string | undefined,
+    check: OptionsFreshnessCheck | null,
+    onStartup = false,
+  ): Promise<ConfigOption[] | null> {
+    const initial = runtime.init.initialConfig
+    if (!initial || initial.length === 0) return null
+    const existing = this.host.hooks().optionsMeta?.(slot.id)?.config
+    // Only the v1 connection can apply Kettu's four Grok permission modes.
+    const staleMode =
+      slot.def.id === 'grok' && runtime.init.protocolVersion === 2
+        ? existing?.find(isManagedGrokMode)
+        : undefined
+    if (onStartup && !staleMode && this.host.hooks().optionsKnown(slot.id)) return null
+    const config = mergeInitConfig(
+      staleMode ? existing?.filter((option) => option !== staleMode) : existing,
+      initial,
+    )
+    const dir = folder ?? this.host.deps.reportsDir
+    this.host.hooks().optionsSeen(slot.id, config, dir, undefined, undefined, { keepChoices: true })
+    await optionsFreshnessOf(slot.def).record?.(
+      this.freshnessContext(),
+      slot,
+      folder,
+      check,
+      config,
+    )
+    return config
+  }
+
+  /** Populates options from `initialize` right after a signed-in start when hidden probes are off. */
+  async recordStartupInitOptions(slot: Slot, runtime: AgentRuntime): Promise<void> {
+    if (slot.signIn === 'required' || runtime.connection.unpromptedSessions) return
+    await this.recordInitOptions(slot, runtime, undefined, null, true)
+  }
+
+  /** Uses `initialize` options when hidden probing is unavailable, else marks options unsupported. */
+  async readInitOrMarkUnread(
+    slot: Slot,
+    runtime: AgentRuntime,
+    folder: string | undefined,
+    check: OptionsFreshnessCheck | null,
+    mode: OptionsFreshnessMode,
+  ): Promise<ConfigOption[] | null> {
+    const fromInit = await this.recordInitOptions(slot, runtime, folder, check)
+    if (fromInit) return fromInit
+    await optionsFreshnessOf(slot.def).unread?.(
+      this.freshnessContext(),
+      slot,
+      check,
+      'unsupported',
+      mode,
+    )
+    return null
+  }
+
+  /** Whether a running agent can report options either via hidden sessions or `initialize`. */
+  canReadRuntimeOptions(runtime: AgentRuntime): boolean {
+    return runtime.connection.unpromptedSessions || Boolean(runtime.init.initialConfig?.length)
+  }
+
+  /** Whether completing sign-in should schedule a follow-up options refresh. */
+  shouldRefreshAfterSignIn(slot: Slot, runtime: AgentRuntime): boolean {
+    if (slot.optionsRun) return false
+    if (
+      (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
+      runtime.connection.unpromptedSessions
+    ) {
+      return true
+    }
+    return Boolean(runtime.init.initialConfig?.length) && !this.host.hooks().optionsKnown(slot.id)
   }
 
   /**
@@ -787,7 +872,30 @@ export class ConfigWatch {
     slot.proxyRestartPending = true
   }
 
-  /** Recycle only processes following the system proxy, deferring work still in use. */
+  /** Recycles idle processes (and defers busy ones) whose effective proxy changed in settings. */
+  async reconcileSettingsProxyChanges(
+    previous: HostSettings,
+    next: HostSettings,
+    skip: ReadonlySet<AgentId>,
+  ): Promise<void> {
+    const affected = [...this.host.slots.values()].filter((slot) => {
+      if (skip.has(slot.id) || this.host.isDisabled(slot.id)) return false
+      const before = resolveEffectiveAgentProxy(previous.proxy, previous.agentProxies?.[slot.id])
+      const after = resolveEffectiveAgentProxy(next.proxy, next.agentProxies?.[slot.id])
+      return !sameEffectiveAgentProxy(before, after)
+    })
+    await Promise.all(affected.map((slot) => this.reconcileProxyRuntime(slot)))
+  }
+
+  refreshProxyOnNetworkTrouble(slot: Slot, generation: number): void {
+    if (this.host.stopped() || slot.runGeneration !== generation) return
+    const { env } = this.host.deps
+    if (env.followsSystemProxy(slot.id)) {
+      void env.refreshSystemProxy({ force: true }).catch(() => {})
+    }
+  }
+
+  /** Recycles idle processes (and defers busy ones) that follow the OS system proxy after a change. */
   async reconcileSystemProxyChange(): Promise<void> {
     if (this.host.stopped()) return
     const affected = [...this.host.slots.values()].filter(

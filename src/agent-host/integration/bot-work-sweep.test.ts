@@ -48,6 +48,7 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
+import { createValidators } from '../validate'
 import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
 
@@ -980,6 +981,27 @@ describe('work merged into another branch than the project sits on', () => {
     expect(count()).toBe(4)
   })
 
+  it('fetches again for a new delivery after a sibling checked the same repository', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const first = await workSentHere(h, project)
+    const second = await workSentHere(h, project)
+    await commitWork(first.work, { file: 'other.txt' })
+    await commitWork(second.work)
+    await h.sessions.reportRemoteBotDelivery(first.work.sessionId, reportOf(toMergeInto('dev')))
+    expect(await first.clean()).toEqual({ result: 'kept' })
+    expect(first.fetched).toEqual([project.repo])
+
+    h.pass(1_000)
+    project.mergeInto('dev', second.work.branch)
+    h.seen.git = null
+    await h.sessions.reportRemoteBotDelivery(second.work.sessionId, reportOf(MERGED_INTO_DEV))
+    expect(await second.clean()).toEqual({ result: 'removed' })
+    expect(second.fetched).toEqual([project.repo])
+    expect(existsSync(first.work.folder)).toBe(true)
+    expect(existsSync(second.work.folder)).toBe(false)
+  })
+
   it('only skips a known unmerged checkout until its inputs change or six hours pass', async () => {
     const project = await makeProject()
     const h = await startHost(project)
@@ -1005,6 +1027,52 @@ describe('work merged into another branch than the project sits on', () => {
     git(work.folder, 'switch', '-q', '--detach', 'HEAD~')
     await kept(6)
     await kept(7)
+  })
+
+  it('keeps unrelated inspections when cleaning a branch rewrites the repository config', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const first = await workSentHere(h, project)
+    const other = await workSentHere(h, project)
+    await commitWork(first.work)
+    await commitWork(other.work, { file: 'other.txt' })
+    git(first.work.folder, 'branch', '--set-upstream-to', 'origin/' + first.work.branch)
+    await h.sessions.reportRemoteBotDelivery(first.work.sessionId, reportOf(toMergeInto('dev')))
+    expect(await other.clean()).toEqual({ result: 'kept' })
+    project.mergeInto('dev', first.work.branch)
+    h.pass(15 * MINUTE)
+    expect(await first.clean()).toEqual({ result: 'removed' })
+    const inspect = vi.spyOn(h.worktrees, 'inspect')
+    expect(await other.clean()).toEqual({ result: 'kept' })
+    expect(await other.clean()).toEqual({ result: 'kept' })
+    expect(inspect).not.toHaveBeenCalled()
+    expect(other.fetched).toHaveLength(1)
+  })
+
+  it('reuses the inspection beside inactive children but never beside held or shared work', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    const trees = h.sessions.worktrees
+    const [owner] = trees.worktreeUsers(work.folder)
+    const child = { ...owner!, id: 'child', parentId: work.sessionId, origin: 'subagent' as const }
+    const archived = { ...owner!, id: 'archived', archivedAt: h.now() }
+    const users = vi.spyOn(trees, 'worktreeUsers').mockReturnValue([owner!, child, archived])
+    const inspect = vi.spyOn(h.worktrees, 'inspect')
+    const check = async (calls: number) => {
+      h.pass(15 * MINUTE)
+      expect(await clean()).toEqual({ result: 'kept' })
+      expect(inspect).toHaveBeenCalledTimes(calls)
+    }
+    await check(1)
+    await check(1)
+    child.lastTurn = { reason: 'limit', endedAt: h.now(), continuesAt: h.now() + HOUR }
+    await check(2)
+    await check(3)
+    users.mockReturnValue([owner!, { ...archived, archivedAt: undefined }])
+    await check(4)
+    await check(5)
   })
 
   it('checks again on a new turn even when the checkout stays put', async () => {
@@ -1068,6 +1136,25 @@ describe('work merged into another branch than the project sits on', () => {
     expect(inspect).toHaveBeenCalledTimes(4)
     await rm(draft)
     expect(await clean()).toEqual({ result: 'removed' })
+  })
+
+  it('checks the remote again immediately before a manual merge', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    expect(await clean()).toEqual({ result: 'kept' })
+    project.mergeInto('dev', work.branch)
+    const params = createValidators('linux')['sessions.botWorkDelivery']({
+      sessionId: work.sessionId,
+      op: 'clean',
+      why: 'merged',
+      fresh: true,
+    })
+    expect(await h.sessions.botWorkDelivery(work.sessionId, params, 'home')).toEqual({
+      result: 'removed',
+    })
   })
 
   it('goes when the computer that sent it here asks for that', async () => {

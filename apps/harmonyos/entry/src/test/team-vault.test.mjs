@@ -394,3 +394,20 @@ test('many teams are opened and saved at once, though the store has few sessions
   assert.deepEqual(opened.map(({ value }) => text(value)), [null, ...teams]);
   assert.equal(store.sessions.size, 0);
 });
+
+test('a failed notice write moves the complete team folder before the next start', async t => {
+  const { files, safe, fails } = await newPhone(t);
+  const id = '0b6f1c55-7d0e-4a51-9f0a-52a1c6a1d701';
+  const start = () => new kit.TeamStore(files, safe, 'official', '06ba3975-5a9b-4ada-b013-b432aba03a93');
+  const store = start();
+  const path = store.folder + '/' + id;
+  await files.write(path + '/content', bytes('old'));
+  fails.add('fsync');
+  await assert.rejects(store.sayFarewell(id, { reason: 'removed', name: 'old', at: 1 }));
+  fails.clear();
+  assert.equal(await files.read(path + '/content'), null);
+  const cold = start();
+  assert.deepEqual(await cold.teams(), [id]);
+  assert.equal((await cold.read(id)).content, null);
+  assert.deepEqual(await files.list(cold.folder), []);
+});

@@ -131,6 +131,10 @@ MIT
   https://github.com/deepseek-ai/deepseek-harness (apps/web/public/favicon.svg)
   Copyright (c) 2026 DeepSeek
 
+[gitlab-duo] GitLab Duo
+  https://cdn.agentclientprotocol.com/registry/v1/latest/gitlab-duo.svg
+  Copyright (c) GitLab B.V.
+
 [hermes] Hermes Agent (traced from the SVG)
   https://github.com/NousResearch/hermes-agent (assets/nous-girl-black.svg)
   Copyright (c) 2025 Nous Research

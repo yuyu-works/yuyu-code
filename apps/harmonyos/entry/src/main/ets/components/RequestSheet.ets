@@ -26,6 +26,7 @@ import type {
   ArtifactSummary,
   DecisionEntry,
   ElicitationFormValue,
+  GenUiEntry,
   GenUiStateMap,
   InboxNeedFilter,
   OpenRequest,
@@ -52,6 +53,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { overviewStrings } from '../theme/OverviewStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { routineCopy } from '../theme/RoutineStrings';
 import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
@@ -179,7 +181,7 @@ export struct RequestSheet {
     return JSON.stringify([this.store.requestSheetVisit, accountScopeKey(), accountSession.sessionGeneration,
       this.store.workflowOwner(), securityLock.lockCount, this.store.hostPairingKey(item.hostId),
       this.store.hostConnectionGeneration(item.hostId), home ? this.store.hostPairingKey(home) : '',
-      home ? this.store.hostConnectionGeneration(home) : 0, needCardIdentity(item), item.request ? undefined : request]);
+      home ? this.store.hostConnectionGeneration(home) : 0, needCardIdentity(item, request)]);
   }
 
   // A swipe back to the same request starts a new visit. Unrelated inbox updates do not.
@@ -790,27 +792,47 @@ export struct RequestSheet {
         });
       } else if (req.kind === 'genui' && req.entry?.genUi !== undefined && item.sessionId !== undefined) {
         GenUiCard({
+          store: this.store,
+          hostId: item.hostId,
+          sessionId: item.sessionId!,
           entry: req.entry.genUi,
+          readLiveEntry: (sessionId: string, entryId: string): GenUiEntry | undefined =>
+            this.store.pendingAsksBySession[sessionId]?.requests.find((r: OpenRequest): boolean =>
+              r.kind === 'genui' && r.entry?.genUi?.id === entryId)?.entry?.genUi,
           onOpenArtifactLink: this.artifactOpener(item),
           online: item.hostOnline,
           palette: this.approvalPalette(),
           lang: this.lang,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
-          onSaveState: (entryId: string, state: GenUiStateMap): Promise<void> =>
+          onSaveState: (entryId: string, state: GenUiStateMap): Promise<boolean> =>
             this.store.genUiSaveState(item.sessionId!, entryId, state),
-          onSubmitAction: (
+          onSubmitAction: async (
             entryId: string,
             action: string,
             state: GenUiStateMap,
             label?: string,
             summary?: string,
-          ): Promise<void> => this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
-            sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
-              this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary))),
-          onDismiss: (entryId: string): Promise<void> =>
-            this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
-              sendAnswer(entryId, check, (): Promise<AnswerOutcome> => this.store.genUiDismiss(item.sessionId!, entryId))),
+          ): Promise<boolean> => {
+            let sent = false;
+            await this.answerOnCard(item, async (check: AnswerCheck): Promise<AnswerOutcome> => {
+              const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
+                this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary));
+              sent = evaluateAnswerOutcome(outcome, this.lang).leaveRequest;
+              return outcome;
+            });
+            return sent;
+          },
+          onDismiss: async (entryId: string): Promise<boolean> => {
+            let sent = false;
+            await this.answerOnCard(item, async (check: AnswerCheck): Promise<AnswerOutcome> => {
+              const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
+                this.store.genUiDismiss(item.sessionId!, entryId));
+              sent = evaluateAnswerOutcome(outcome, this.lang).leaveRequest;
+              return outcome;
+            });
+            return sent;
+          },
           onPromote: (entryId: string): Promise<string | undefined> =>
             this.store.genUiPromote(item.sessionId!, entryId),
         });
@@ -1078,14 +1100,22 @@ export struct RequestSheet {
               .layoutWeight(1);
 
             if (this.items().length > 1) {
-              Row({ space: 6 }) {
+              Row({ space: 0 }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 });
+                  Stack({ alignContent: Alignment.Center }) {
+                    YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 })
+                      .accessibilityLevel('no-hide-descendants');
+                  }
+                  .width(30)
+                  .height(30)
+                  .borderRadius(15)
+                  .backgroundColor(this.approvalPalette().subtle);
                 }
-                .width(28)
-                .height(28)
-                .borderRadius(14)
-                .backgroundColor(this.approvalPalette().subtle)
+                .width(48)
+                .height(48)
+                .accessibilityGroup(true)
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilityText(yuyuUiCopy(this.lang).previousItem)
                 .onClick((): void => this.step(-1));
 
                 Text(`${this.safeIndex() + 1} / ${this.items().length}`)
@@ -1094,24 +1124,40 @@ export struct RequestSheet {
                   .fontColor(this.approvalPalette().ink2);
 
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 });
+                  Stack({ alignContent: Alignment.Center }) {
+                    YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 })
+                      .accessibilityLevel('no-hide-descendants');
+                  }
+                  .width(30)
+                  .height(30)
+                  .borderRadius(15)
+                  .backgroundColor(this.approvalPalette().subtle);
                 }
-                .width(28)
-                .height(28)
-                .borderRadius(14)
-                .backgroundColor(this.approvalPalette().subtle)
+                .width(48)
+                .height(48)
+                .accessibilityGroup(true)
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilityText(requestStrings(this.lang).next)
                 .onClick((): void => this.step(1));
               }
               .alignItems(VerticalAlign.Center);
             }
 
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'close', iconSize: 15, tint: this.approvalPalette().ink2 });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
+              }
+              .width(32)
+              .height(32)
+              .borderRadius(16)
+              .backgroundColor(this.approvalPalette().subtle);
             }
-            .width(30)
-            .height(30)
-            .borderRadius(15)
-            .backgroundColor(this.approvalPalette().subtle)
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(requestStrings(this.lang).close)
             .onClick((): void => this.onDismiss());
           }
           .width('100%')

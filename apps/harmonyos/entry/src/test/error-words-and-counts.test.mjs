@@ -219,3 +219,30 @@ test('#343-7: theme string files have no awkward (s) templates', () => {
     assert.ok(!src.includes('(s)'), `${rel} still contains "(s)"`);
   }
 });
+
+test('friendlyErrorWords, friendlyServiceErrorWords and friendlyToastErrorWords never leak Host request failed', async () => {
+  const { friendlyErrorWords, friendlyServiceErrorWords, friendlyToastErrorWords } =
+    await import('../main/ets/state/ErrorWords.ts');
+  const { HostCallError } = await import('../main/ets/state/HostSessions.ts');
+  const { setShownLanguage } = await import('../../../yuyu_kit/src/main/ets/index.ts');
+
+  setShownLanguage('en');
+  const internal = new HostCallError('internal', 'Host request failed');
+  const zhInternal = friendlyErrorWords(internal, 'zh-CN');
+  assert.match(zhInternal, /[\u4e00-\u9fff]/);
+  assert.ok(!zhInternal.includes('Host request failed'), zhInternal);
+
+  const customPlaceholder = Object.assign(new Error('Host request failed'), { code: 'custom_unmapped' });
+  assert.equal(friendlyErrorWords(customPlaceholder, 'zh-CN', '自定义兜底'), '自定义兜底');
+  assert.match(friendlyErrorWords(customPlaceholder, 'zh-CN'), /[\u4e00-\u9fff]/);
+  assert.equal(friendlyServiceErrorWords(customPlaceholder, 'zh-CN', 'ssh', '服务兜底'), '服务兜底');
+
+  const sshTimeout = new HostCallError('timeout', '');
+  const zhSsh = friendlyServiceErrorWords(sshTimeout, 'zh-CN', 'ssh');
+  assert.match(zhSsh, /SSH 服务器/);
+  assert.ok(!zhSsh.includes('This computer'), zhSsh);
+
+  const zhToast = friendlyToastErrorWords('Host request failed', 'zh-CN');
+  assert.match(zhToast, /[\u4e00-\u9fff]/);
+  assert.ok(!zhToast.includes('Host request failed'), zhToast);
+});

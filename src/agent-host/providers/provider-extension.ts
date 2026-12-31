@@ -63,15 +63,30 @@ function withThinking(provider, entry, buildModel) {
   }
 }
 
+// Each run has its own extension file. Keep its configuration in that module, never on globalThis.
+const FILE_KEY = import.meta.url.split('?')[0]
+let cachedProviders
+
 export default function kettu(pi) {
   const raw = process.env.${PROVIDER_EXTENSION_VARIABLE}
   delete process.env.${PROVIDER_EXTENSION_VARIABLE}
-  if (!raw || typeof pi.registerProvider !== 'function') return
-  let providers
-  try {
-    providers = JSON.parse(raw)
-  } catch {
-    return
+  if (typeof pi.registerProvider !== 'function') return
+  if (import.meta.url !== FILE_KEY) {
+    return import(FILE_KEY).then((run) => run.registerProviders(pi, raw))
+  }
+  return registerProviders(pi, raw)
+}
+
+export function registerProviders(pi, raw) {
+  let providers = cachedProviders
+  if (raw) {
+    try {
+      providers = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (!Array.isArray(providers)) return
+    cachedProviders = providers
   }
   if (!Array.isArray(providers)) return
   const register = (buildModel) => {

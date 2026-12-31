@@ -1074,8 +1074,7 @@ import Testing
     #expect(try !dials("wss://relay.shanque.example/v1/join", listed))
     #expect(try !dials("wss://relay.other.example/v1/join", listed))
     #expect(try !dials("wss://relay.shanque.example:8443/v1/join", InstancePolicyFlags(allowedRelayOrigins: [])))
-    // Servers send no list yet, so a company's own relay keeps working without one.
-    #expect(try dials("wss://relay.shanque.example/v1/join", nil))
+    #expect(try !dials("wss://relay.shanque.example/v1/join", nil))
     #expect(try !dials("wss://relay.\(YuyuBrand.host)/v1/join", nil))
     #expect(try !dials("wss://relay.shanque.example/v1/join", nil, expired: true))
   }

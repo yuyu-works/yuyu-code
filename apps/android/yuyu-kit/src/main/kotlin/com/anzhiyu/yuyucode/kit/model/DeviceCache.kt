@@ -9,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -358,6 +359,25 @@ class HostCache {
     /** Takes a Bot from the answer to a call, which may come before events the host sent earlier. */
     fun applyBotAnswer(bot: BotView) {
         _bots[bot.id] = botChatsOrder.answered(bot)
+    }
+
+    /** Takes a Bot read with `bots.get`; [askedAt] is what [botChatsTaken] was when it was asked for. */
+    fun applyBotSnapshot(bot: BotView, askedAt: Long = botChatsTaken) {
+        _bots[bot.id] = botChatsOrder.listed(bot, askedAt)
+    }
+
+    /** Read-only pages do not acknowledge a pending answer or advance [botChatsTaken]. */
+    fun appendBotChats(
+        result: BotChatsResult,
+        botId: String,
+        archived: Boolean,
+        before: BotChatPage.Cursor,
+        askedAt: Long,
+    ): Boolean {
+        val bot = _bots[botId] ?: return false
+        if (!botChatsOrder.append(result, botId, archived, before, askedAt)) return false
+        _bots[botId] = botChatsOrder.withHostChats(bot)
+        return true
     }
 
     /** The host is on a new connection, which brings nothing that waited on the last one. */
@@ -1250,6 +1270,14 @@ class DeviceCache(
     @Volatile
     internal var onAfterReadAheadNotesForTest: (() -> Unit)? = null
 
+    /** Test hook to override reading a thread file's UTF-8 text while rebuilding host metadata. */
+    @Volatile
+    internal var readTextForTest: ((File) -> String?)? = null
+
+    /** Test hook invoked right before decoding a thread file's JSON text while rebuilding host metadata. */
+    @Volatile
+    internal var onBeforeDecodeThreadForTest: ((File) -> Unit)? = null
+
     /** Counts read-ahead file writes attempted on disk, for deterministic race tests. */
     @Volatile
     internal var readAheadWritesForTest: Int = 0
@@ -1279,6 +1307,16 @@ class DeviceCache(
             return trimmed(mem.snapshot, mem.savedAt)
         }
         return readFile<CachedThread>(file)
+    }
+
+    /** A Bot's avatar file as this device last read it from the host. */
+    fun avatar(file: String, botId: String, hostId: String): ByteArray? {
+        val target = avatarFile(file, botId, hostId)
+        if (!target.isFile) return null
+        return runCatching {
+            val len = target.length()
+            if (len <= 0L || len > MAX_AVATAR_FILE_BYTES) null else target.readBytes()
+        }.getOrNull()
     }
 
     @Serializable
@@ -1553,9 +1591,33 @@ class DeviceCache(
         val notes = linkedMapOf<String, CachedThreadNote>()
         for (file in files.filter { it.isFile && it.extension == "json" }) {
             val name = file.nameWithoutExtension
-            val note = saved[name] ?: run {
-                val cached = readFile<CachedThread>(file) ?: return null
-                CachedThreadNote.from(cached)
+            val existing = saved[name]
+            if (existing != null) {
+                notes[name] = existing
+                continue
+            }
+            val text = try {
+                if (!file.exists()) continue
+                readTextForTest?.invoke(file) ?: file.readText(Charsets.UTF_8)
+            } catch (_: IOException) {
+                val gone = try {
+                    !file.exists()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (gone) continue
+                return null
+            } catch (_: Throwable) {
+                return null
+            }
+            val note = try {
+                onBeforeDecodeThreadForTest?.invoke(file)
+                val decoded = ModelJson.decodeFromString<Envelope<CachedThread>>(text)
+                if (decoded.version == 1) CachedThreadNote.from(decoded.content) else null
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (_: Throwable) {
+                return null
             }
             if (note != null) notes[name] = note
         }
@@ -1629,6 +1691,41 @@ class DeviceCache(
             if (pending[reading.file]?.change == reading.change) pending.remove(reading.file)
         }
         return name in finalNotes
+    }
+
+    /** Keeps a Bot's avatar file beside its computer's saved lists for the next launch. */
+    fun saveAvatar(data: ByteArray, file: String, botId: String, hostId: String) {
+        if (data.isEmpty() || data.size > MAX_AVATAR_FILE_BYTES) return
+        val copy = data.copyOf()
+        val target = avatarFile(file, botId, hostId)
+        val (generation, savedCleared) = synchronized(lock) {
+            (generations[hostId] ?: 0) to cleared
+        }
+        executor.execute {
+            val stillValid = synchronized(lock) {
+                !isStopped && (generations[hostId] ?: 0) == generation && cleared == savedCleared
+            }
+            if (!stillValid) return@execute
+            runCatching { writeBytesAtomically(copy, target) }
+        }
+    }
+
+    /** Deletes a Bot's avatar files except [except], the ones its avatar still uses. */
+    fun removeAvatars(botId: String, hostId: String, except: Set<String> = emptySet()) {
+        val target = avatarFolder(botId, hostId)
+        val keptNames = except.mapTo(HashSet(except.size)) { hashId(it) }
+        executor.execute {
+            if (synchronized(lock) { isStopped } || !target.isDirectory) return@execute
+            val children = target.listFiles() ?: return@execute
+            for (child in children) {
+                if (child.name !in keptNames) {
+                    child.deleteRecursively()
+                }
+            }
+            if (target.listFiles()?.isEmpty() == true) {
+                target.delete()
+            }
+        }
     }
 
     private fun put(content: Content, file: File, hostId: String) {
@@ -1828,11 +1925,14 @@ class DeviceCache(
         }
     }
 
-    private fun writeAtomic(file: File, jsonText: String) {
+    private fun writeAtomic(file: File, jsonText: String) =
+        writeBytesAtomically(jsonText.toByteArray(Charsets.UTF_8), file)
+
+    private fun writeBytesAtomically(bytes: ByteArray, file: File) {
         val parent = file.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
         val tmp = File(parent, "${file.name}.tmp")
-        tmp.writeText(jsonText, Charsets.UTF_8)
+        tmp.writeBytes(bytes)
         runCatching {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         }.recoverCatching {
@@ -1918,6 +2018,10 @@ class DeviceCache(
     private fun listsFile(hostId: String): File = File(hostFolder(hostId), "lists.json")
     private fun threadFile(sessionId: String, hostId: String): File =
         File(File(hostFolder(hostId), "threads"), "${hashId(sessionId)}.json")
+    private fun avatarFolder(botId: String, hostId: String): File =
+        File(File(hostFolder(hostId), "avatars"), hashId(botId))
+    private fun avatarFile(file: String, botId: String, hostId: String): File =
+        File(avatarFolder(botId, hostId), hashId(file))
 
     private fun notesFile(hostId: String): File = File(hostFolder(hostId), "threads.json")
     private fun threadsFolder(hostId: String): File = File(hostFolder(hostId), "threads")
@@ -1929,6 +2033,7 @@ class DeviceCache(
 
     companion object {
         private const val MAX_CACHED_ENTRY_SIZES = 2_048
+        private const val MAX_AVATAR_FILE_BYTES = 6L * 1024 * 1024
 
         /** 取 SHA-256 前 16 字节的 32 位十六进制串作为安全文件名。 */
         internal fun hashId(id: String): String {

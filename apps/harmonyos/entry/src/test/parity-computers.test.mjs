@@ -1,4 +1,4 @@
-import { supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
+import { downloadOnlyUnsupportedText, supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -22,7 +22,7 @@ const facts = { hostId: 'a', generation: 7, mine: true, features, desktop, sessi
 
 function store(hosts = []) {
   return { hosts, sessions: [], selectedHostId: 'global', failedListHosts: [], hostsUnread: false,
-    unreadableHostIds: [], frontPairingRequest: null, deviceJoins: [], textSizeIndex: 2, reduceMotion: false,
+    unreadableHostIds: [], frontPairingRequest: null, deviceJoins: [], setDeviceJoinsViewing: () => {}, textSizeIndex: 2, reduceMotion: false,
     hostConnectionGeneration: () => 7, desktopReachable: () => true, isHostLoadSupported: () => true,
     hostDetails: () => ({ storage: true, configSync: true, computerUse: true, sharing: true }),
     hostSettings: () => ({}), hostUpdateSupportedByHost: { a: true }, hostLoadState: () => undefined,
@@ -147,7 +147,7 @@ const { stringsFor } = load('theme/Strings.ets');
 const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
 const parts = {
   securityLock: { lockCount: 0, isLocked: false }, emptySecuritySnapshot: () => ({ locked: false }),
-  ...kit, supportedFleetStrategy, ...model, ...metrics, Scroller: class {}, computersWords, yuyuAppText, devicePreviewText, hostFilesCopy, yuyuInstanceCopy, pairingText,
+  ...kit, downloadOnlyUnsupportedText, supportedFleetStrategy, ...model, ...metrics, Scroller: class {}, computersWords, yuyuAppText, devicePreviewText, hostFilesCopy, yuyuInstanceCopy, pairingText,
   partsWords, terminalPageText, roleText, computerWaitingCount, scaledFont: (n, index) => n * index / 2,
   emptyAccountComputers: () => ({ status: 'signedOut', computers: [] }),
   emptyOwnRelayComputers: () => ({ status: 'idle', computers: [] }),
@@ -721,20 +721,19 @@ test('computer advanced groups the proxy, logs, sharing, name and removal using 
   assert.ok(!textOn(page).includes(h.hostManageSharing));
 });
 
-test('one computer chip fits the visible rail with large English text and after a resize', () => {
+test('computer chips stay single-line and left-aligned inside the horizontal rail', () => {
   const laptop = { ...host('a'), name: 'An unusually long computer name', platform: 'darwin' };
   const data = store([laptop, host('b')]);
   data.textSizeIndex = 6;
   const page = mount(data, 'en');
   page.choice = 'a';
-  for (const width of [332, 252]) {
-    all(page, 'Column').find(node => node.onSizeChange).onSizeChange[0]({}, { width });
-    const chip = all(page, 'Row').find(node => node.id?.[0] === 'computer-chip-a');
-    assert.equal(chip.constraintSize[0].maxWidth, width);
-    assert.equal(chip.accessibilitySelected[0], true);
-    assert.equal(chip.accessibilityText[0], laptop.name + ' ' + page.route(laptop));
-    assert.equal(textNodes(page).find(node => node.text === laptop.name).set.maxLines, undefined);
-  }
+  const rail = all(page, 'Scroll').find(node => node.id?.[0] === 'computer-chips');
+  assert.equal(rail.align?.[0], 'Alignment.Start');
+  const chip = all(page, 'Row').find(node => node.id?.[0] === 'computer-chip-a');
+  assert.equal(chip.accessibilitySelected[0], true);
+  assert.equal(chip.accessibilityText[0], laptop.name + ' ' + page.route(laptop));
+  assert.equal(textNodes(page).find(node => node.text === laptop.name).set.maxLines[0], 1);
+  assert.equal(textNodes(page).find(node => node.text === page.route(laptop)).set.maxLines[0], 1);
 });
 
 test('computer chips reveal a selected computer beyond the viewport and leave visible chips alone', () => {
@@ -1082,4 +1081,52 @@ test('without paired computers only Add can pull to refresh and it waits for dis
   page.adding = false;
   pull();
   assert.deepEqual(calls, ['refresh']);
+});
+
+test('YuyuComputersPage reports join notice visibility and disambiguates same-name computers', () => {
+  const viewing = [];
+  const macHost = { ...host('host-mac-1'), name: 'Studio', platform: 'darwin' };
+  const winHost = { ...host('host-win-2'), name: 'Studio', platform: 'win32' };
+  const data = store([macHost, winHost]);
+  data.setDeviceJoinsViewing = value => viewing.push(value);
+  data.deviceJoins = [{
+    id: 'a'.repeat(32),
+    name: 'iPad',
+    hosts: ['Studio'],
+    hostEntries: [{ hostId: macHost.id, hostName: macHost.name, platform: macHost.platform }],
+    receivedAt: 1000,
+  }];
+
+  const enPage = mount(data, 'en');
+  assert.equal(viewing.at(-1), true);
+  assert.match(textOn(enPage), /iPad joined Studio \(macOS\)/);
+
+  enPage.pageVisible = false;
+  enPage.syncDeviceJoinsViewing();
+  assert.equal(viewing.at(-1), false);
+  enPage.pageVisible = true;
+  enPage.syncDeviceJoinsViewing();
+  assert.equal(viewing.at(-1), true);
+
+  enPage.security = { locked: true };
+  enPage.lockChanged();
+  assert.equal(viewing.at(-1), false);
+  enPage.security = { locked: false };
+  enPage.lockChanged();
+  assert.equal(viewing.at(-1), true);
+
+  enPage.choice = macHost.id;
+  enPage.advanced = true;
+  enPage.syncDeviceJoinsViewing();
+  assert.equal(viewing.at(-1), false);
+  enPage.advanced = false;
+  enPage.syncDeviceJoinsViewing();
+  assert.equal(viewing.at(-1), true);
+
+  enPage.aboutToDisappear();
+  assert.equal(viewing.at(-1), false);
+
+  const zhPage = mount(data, 'zh-CN');
+  assert.match(textOn(zhPage), /iPad 已加入 Studio（macOS）/);
+  zhPage.aboutToDisappear();
 });

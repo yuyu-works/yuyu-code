@@ -333,6 +333,24 @@
   padding: 0 calc(44px + 300px * var(--ui-scale)) 20px 0;
 }
 
+.k-wfp__foot .ui-as-composer__tray.kettu-tray {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+  height: auto;
+  min-height: calc(36px * var(--ui-scale));
+  padding-block: calc(5px * var(--ui-scale));
+}
+.k-wfp__foot button.ui-as-tray-link {
+  flex-shrink: 0;
+}
+.k-wfp__hint {
+  flex: 1 1 14em;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
 /* The flowchart takes the whole sheet, with one line over it. */
 .k-wfp__flow {
   display: flex;

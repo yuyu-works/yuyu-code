@@ -189,7 +189,7 @@ extension MarketplaceModel {
       guard let kept = keptCommunitySkill(listingId) else { return nil }
       installed = kept.version
     case "workflow":
-      guard case .community(_, let version, _, _)? = listingWorkflow(listingId)?.origin else { return nil }
+      guard let version = listingWorkflow(listingId)?.settledCommunityVersion else { return nil }
       installed = version
     case "agent-plugin":
       guard let plugin = kettuPlugins.plugin(ofListing: listingId) else { return nil }
@@ -361,12 +361,7 @@ extension MarketplaceModel {
       communityInstalled = read
       await loadListing(listingId, fresh: true)
       await WorkflowLibrary.of(host).load()
-      let current: String? =
-        if case .community(_, let version, _, _)? = listingWorkflow(listingId)?.origin {
-          version
-        } else {
-          installedVersion
-        }
+      let current = listingWorkflow(listingId)?.settledCommunityVersion ?? installedVersion
       reportStandingUpdate(standing: read.standings[listingId], name: name, installedVersion: current)
     } catch {
       show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)
@@ -425,12 +420,16 @@ extension MarketplaceModel {
   }
 
   /// A skill from a listing at the listing's version, keeping its agents and switch.
-  func updateCommunitySkill(_ kept: MarketSkill) async {
-    guard let listing = CommunityIds.listing(of: kept.id), !busy.contains("community:\(listing)") else { return }
+  @discardableResult
+  func updateCommunitySkill(_ kept: MarketSkill, announce: Bool = true) async -> MarketUpdateOutcome {
+    guard let listing = CommunityIds.listing(of: kept.id), !busy.contains("community:\(listing)") else {
+      return .noUpdate
+    }
     busy.insert("community:\(listing)")
     defer { busy.remove("community:\(listing)") }
     do {
       let skill = try await host.client.addSkill(.kettu(id: listing))
+      let result = MarketUpdateOutcome.forSkillUpdate(beforeVersion: kept.version, afterVersion: skill.version)
       try await editSkillsByID(
         put: { skills in
           guard let current = skills.first(where: { $0.id == kept.id }) else { return [] }
@@ -440,42 +439,65 @@ extension MarketplaceModel {
           return [updated]
         }, remove: skill.id == kept.id ? [] : [kept.id])
       await loadCommunityInstalled(refresh: true)
-      show(String(localized: "\(MarketText.title(skill.name)) updated to \(skill.version ?? "")."))
+      if announce {
+        if result == .updated {
+          show(String(localized: "\(MarketText.title(skill.name)) updated to \(skill.version ?? "")."))
+        } else {
+          show(String(localized: "\(MarketText.title(skill.name)) is up to date."))
+        }
+      }
+      return result
     } catch {
-      show(
-        String(localized: "Couldn't update \(MarketText.title(kept.name)): \(error.localizedDescription)"), ok: false)
+      if announce {
+        show(
+          String(localized: "Couldn't update \(MarketText.title(kept.name)): \(error.localizedDescription)"),
+          ok: false)
+      }
+      return .failed
     }
   }
 
   /// 将社区 Workflow 安装到宿主库，支持一步安装并批准（兼容旧宿主回退）。
   @discardableResult
   func addCommunityWorkflow(
-    _ listingId: String, name: String, update: Bool = false, approve: Bool = false
+    _ listingId: String, name: String, update: Bool = false, approve: Bool = false, announce: Bool = true
   ) async -> WorkflowEntry? {
     let key = "community:\(listingId)"
     guard !busy.contains(key) else { return nil }
     busy.insert(key)
     defer { busy.remove(key) }
     do {
-      let entry = try await host.client.addCommunityWorkflow(listingId, approve: approve ? true : nil)
+      let shouldApprove = approve && !update
+      let entry = try await host.client.addCommunityWorkflow(listingId, approve: shouldApprove ? true : nil)
       WorkflowLibrary.of(host).keep(entry)
       await loadCommunityInstalled(refresh: true)
-      if entry.usable {
-        show(
-          update
-            ? String(localized: "\(entry.shownName) updated and ready to use.")
-            : String(localized: "Added \(entry.shownName). Ready to start tasks."))
-      } else if update, case .community(_, let version, _, _)? = entry.origin {
-        show(String(localized: "\(entry.shownName) updated to \(version). Approve the new version to use it."))
-      } else {
-        show(String(localized: "Added \(entry.shownName). Approve it to start tasks with it."))
+      if announce {
+        if update, let staged = entry.pending {
+          let version = staged.version ?? ""
+          if !version.isEmpty {
+            show(String(localized: "\(entry.shownName) updated to \(version). Approve the new version to use it."))
+          } else {
+            show(String(localized: "Added \(entry.shownName). Approve it to start tasks with it."))
+          }
+        } else if entry.usable {
+          show(
+            update
+              ? String(localized: "\(entry.shownName) updated and ready to use.")
+              : String(localized: "Added \(entry.shownName). Ready to start tasks."))
+        } else if update, case .community(_, let version, _, _)? = entry.origin {
+          show(String(localized: "\(entry.shownName) updated to \(version). Approve the new version to use it."))
+        } else {
+          show(String(localized: "Added \(entry.shownName). Approve it to start tasks with it."))
+        }
       }
       return entry
     } catch {
-      show(
-        update
-          ? String(localized: "Couldn't update \(name): \(error.localizedDescription)")
-          : String(localized: "Couldn't install \(name): \(error.localizedDescription)"), ok: false)
+      if announce {
+        show(
+          update
+            ? String(localized: "Couldn't update \(name): \(error.localizedDescription)")
+            : String(localized: "Couldn't install \(name): \(error.localizedDescription)"), ok: false)
+      }
       return nil
     }
   }

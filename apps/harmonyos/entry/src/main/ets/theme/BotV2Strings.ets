@@ -651,7 +651,6 @@ export interface BotV2Strings {
   replyModeLabel: string;
   replyModeAuto: string;
   replyModeReview: string;
-  replyModeSilent: string;
   defaultProjectLabel: string;
   webhookSecretWarning: string;
   endpointUrlLabel: string;
@@ -672,7 +671,6 @@ export interface BotV2Strings {
   privateBotLabel: string;
   privateBotBody: string;
   collabAllowExceptions: string;
-  collabBlockExceptions: string;
   notificationsHeader: string;
   notifyWhenWaiting: string;
   notifyWhenDone: string;
@@ -1103,7 +1101,7 @@ const EN_BOT_V2: BotV2Strings = {
   noResources: 'No resources',
   grantedCount: '{n} granted',
   outsideGroupModeFooter: 'Outside group chats are capped at {level}; higher modes are locked.',
-  botChatModeFooter: 'Applies to this Bot’s chat in its own space; work sessions dispatched to projects stay within Settings › Access.',
+  botChatModeFooter: 'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.',
   settingsEntriesLink: 'Settings › Triggers',
   settingsResourcesLink: 'Settings › Access',
   permissionMode: 'Permission mode',
@@ -1463,7 +1461,6 @@ const EN_BOT_V2: BotV2Strings = {
   replyModeLabel: 'Reply mode',
   replyModeAuto: 'Auto',
   replyModeReview: 'Review first',
-  replyModeSilent: 'Silent',
   defaultProjectLabel: 'Default project',
   webhookSecretWarning: 'Save this signing secret now. It will not be shown again.',
   endpointUrlLabel: 'Endpoint URL',
@@ -1484,7 +1481,6 @@ const EN_BOT_V2: BotV2Strings = {
   privateBotLabel: 'Private Bot',
   privateBotBody: 'Hide this Bot from other Bots unless listed as an exception.',
   collabAllowExceptions: 'Allow handoffs only from these Bots',
-  collabBlockExceptions: 'Block handoffs from these Bots',
   notificationsHeader: 'Notifications',
   notifyWhenWaiting: 'When waiting for approval',
   notifyWhenDone: 'When a task finishes',
@@ -1902,7 +1898,7 @@ const ZH_BOT_V2: BotV2Strings = {
   noResources: '暂无授权资源',
   grantedCount: '已授权 {n} 项',
   outsideGroupModeFooter: '外部群聊上限为「{level}」，更高权限模式已锁定。',
-  botChatModeFooter: '作用于 Bot 在其空间内的当前对话；派发到项目的工作会话仍受「设置 › 授权」约束。',
+  botChatModeFooter: '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。',
   settingsEntriesLink: '设置 › 入口',
   settingsResourcesLink: '设置 › 授权',
   permissionMode: '权限模式',
@@ -2262,7 +2258,6 @@ const ZH_BOT_V2: BotV2Strings = {
   replyModeLabel: '回复策略',
   replyModeAuto: '自动回复',
   replyModeReview: '先审核再发送',
-  replyModeSilent: '静默',
   defaultProjectLabel: '默认项目',
   webhookSecretWarning: '请立即保存签名密钥，关闭后将无法再次查看。',
   endpointUrlLabel: '接收地址',
@@ -2283,7 +2278,6 @@ const ZH_BOT_V2: BotV2Strings = {
   privateBotLabel: '私有 Bot',
   privateBotBody: '除例外名单外，对其他 Bot 隐藏此 Bot。',
   collabAllowExceptions: '仅允许以下 Bot 交接任务',
-  collabBlockExceptions: '屏蔽以下 Bot 交接任务',
   notificationsHeader: '通知提醒',
   notifyWhenWaiting: '等待你审批时',
   notifyWhenDone: '任务完成时',

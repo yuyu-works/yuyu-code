@@ -283,10 +283,12 @@ export function relayDial(
   token: () => Promise<string | null>,
   missed: (problem: RelayProblem | null) => void,
   regions: DialRegions,
-  signal?: AbortSignal,
+  pairingSignal?: AbortSignal,
+  additional?: Promise<unknown>,
 ): Dial {
   const named = namedRelays(relay)
-  return async () => {
+  return async (attemptSignal) => {
+    const signal = pairingSignal ?? attemptSignal
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
     let access: string | null = null
     const credentials = regions.credentials?.(() => access)
@@ -316,12 +318,14 @@ export function relayDial(
       named.filter((url) => !usable.some((endpoint) => endpoint.url === url)),
     )
     let joined: Transport | null = null
+    const tried = additional && new Set<string>()
     const attempt = (
       relays: RelayEndpoint[],
       signal?: AbortSignal,
       tokenFor = credentials?.tokenFor,
-    ) =>
-      dialRelay({
+    ) => {
+      if (tried) for (const { url } of relays) tried.add(url)
+      return dialRelay({
         relays,
         id: relay.id,
         token: access,
@@ -335,7 +339,8 @@ export function relayDial(
         drained: (url) => regions.drained(url, () => joined?.close()),
         ...(signal ? { signal } : {}),
       })
-    const result = late
+    }
+    let result = late
       ? await staggeredDial(
           (round) => attempt(usable, round),
           late.ready,
@@ -348,6 +353,22 @@ export function relayDial(
           credentials?.login,
         )
       : await attempt(usable, signal)
+    const busy =
+      result.kind === 'refused' && (result.reason === 'too_many' || result.reason === 'timeout')
+    if (additional && tried && access && (busy || result.kind === 'unreachable' || result.kind === 'offline')) {
+      // A pairing refresh can add routes beyond the late named nodes. Share the original budget.
+      await waitForDial(additional, deadline, signal, credentials?.login)
+      if (performance.now() < deadline && credentials?.current?.() !== false) {
+        access = (await waitForDial(token(), deadline, signal, credentials?.login)) ?? null
+        if (access && performance.now() < deadline && credentials?.current?.() !== false) {
+          const more = candidates().filter(({ url }) => !tried.has(url))
+          if (more.length) {
+            const next = await attempt(more, signal)
+            if (next.kind !== 'unreachable') result = next
+          }
+        }
+      }
+    }
     if (result.kind === 'aborted') {
       throw new DOMException('The request was aborted', 'AbortError')
     }

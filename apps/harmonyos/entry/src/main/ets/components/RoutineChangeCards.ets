@@ -46,7 +46,7 @@ import { securityLock } from '../state/SecurityLockStore';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
-import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 
 interface RoutineDiffRow {
   key: string;
@@ -65,6 +65,12 @@ function projectTailName(path: string | undefined, noProjectLabel: string): stri
   const trimmed = path.replace(/[\\/]+$/, '');
   const parts = trimmed.split(/[\\/]/);
   return parts.length > 0 && parts[parts.length - 1].length > 0 ? parts[parts.length - 1] : trimmed;
+}
+
+function routineDiffPermissionText(fields: RoutineChangeCardFields, lang: AppLanguage): string {
+  const scopeText = routinePermissionLabel(fields.scope, undefined, lang);
+  const presetText = routinePermissionModeLabel(fields.permissionMode, lang);
+  return presetText !== undefined ? `${presetText} · ${scopeText}` : scopeText;
 }
 
 function buildRoutineDiffRows(
@@ -148,8 +154,8 @@ function buildRoutineDiffRows(
   }
 
   // Permissions / scope
-  const afterPerm = routinePermissionLabel(after.scope, after.permissionMode, lang);
-  const beforePerm = before !== undefined ? routinePermissionLabel(before.scope, before.permissionMode, lang) : '';
+  const afterPerm = routineDiffPermissionText(after, lang);
+  const beforePerm = before !== undefined ? routineDiffPermissionText(before, lang) : '';
   const permChanged = !isUpdate || !permissionScopesEqual(before.scope, after.scope) ||
     (before.permissionMode ?? '') !== (after.permissionMode ?? '');
   if (permChanged) {

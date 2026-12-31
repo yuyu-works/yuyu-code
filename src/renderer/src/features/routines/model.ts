@@ -14,6 +14,7 @@ import {
   type KeptRuns,
   type Routine,
   type RoutineDraft,
+  type RoutineHold,
   type RoutineOption,
   type RoutineRun,
   type RoutineView,
@@ -23,6 +24,7 @@ import {
   type Schedule,
   runDigest,
 } from '@shared/routines'
+import { heldRoutine, isHeldBack, isRoutineHold, routineHoldOf } from '@shared/routine-hold'
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import type { AgentId } from '@shared/thread'
 import { startConfig, startValues } from '@renderer/features/session/new-session/start-options'
@@ -673,6 +675,15 @@ export function cloneSchedule(schedule: Schedule): Schedule {
   }
 }
 
+function sliceUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return ''
+  if (value.length <= maxUnits) return value
+  let end = maxUnits
+  const last = value.charCodeAt(end - 1)
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1
+  return value.slice(0, end)
+}
+
 /** Default name for a duplicated routine with a localized copy suffix, clamped to the max length. */
 export function duplicateRoutineName(name: string): string {
   const trimmed = name.trim()
@@ -681,33 +692,61 @@ export function duplicateRoutineName(name: string): string {
   if (templated.length <= ROUTINE_NAME_CHARS) return templated
   const suffixOnly = i18n.t('routines:routine.duplicateName', { name: '' })
   const budget = Math.max(0, ROUTINE_NAME_CHARS - suffixOnly.length)
-  return i18n
-    .t('routines:routine.duplicateName', { name: trimmed.slice(0, budget).trimEnd() })
-    .slice(0, ROUTINE_NAME_CHARS)
+  return sliceUtf16Safe(
+    i18n.t('routines:routine.duplicateName', {
+      name: sliceUtf16Safe(trimmed, budget).trimEnd(),
+    }),
+    ROUTINE_NAME_CHARS,
+  )
 }
+
+const UNREAD_COPY_HOLD: RoutineHold = { outside: true, level: 'read' }
 
 /** Builds a full prefilled draft from an existing routine so users can duplicate without refilling. */
 export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
+  const unreadableHold = routine.hold !== undefined && !isRoutineHold(routine.hold)
+  const hold = unreadableHold ? UNREAD_COPY_HOLD : routineHoldOf(routine)
+  const held = heldRoutine(routine, hold)
+  const heldBack = hold !== null && isHeldBack(hold)
+  const hasBot = typeof held.botId === 'string' && held.botId.trim().length > 0
+  // Carry standalone unheld full-access into the desktop new-routine form where the user can
+  // review it; never carry botFullAccess, Bot full-access, or held full-access; unknown presets
+  // fail closed to ask.
+  const rawPermissionMode =
+    typeof held.permissionMode === 'string' ? held.permissionMode.trim() : ''
+  const permissionMode: RoutineDraft['permissionMode'] =
+    rawPermissionMode === ''
+      ? undefined
+      : rawPermissionMode === 'full-access'
+        ? !hasBot && !heldBack
+          ? 'full-access'
+          : undefined
+        : rawPermissionMode === 'ask' ||
+            rawPermissionMode === 'accept-edits' ||
+            rawPermissionMode === 'auto'
+          ? rawPermissionMode
+          : 'ask'
   return {
     name: duplicateRoutineName(routine.name),
-    prompt: routine.prompt,
-    agentId: routine.agentId,
-    projectPath: routine.projectPath,
-    ...(routine.readRoots && routine.readRoots.length > 0
-      ? { readRoots: [...routine.readRoots] }
+    prompt: held.prompt,
+    agentId: held.agentId,
+    projectPath: held.projectPath,
+    ...(!unreadableHold && held.readRoots && held.readRoots.length > 0
+      ? { readRoots: [...held.readRoots] }
       : {}),
-    ...(routine.botId !== undefined ? { botId: routine.botId } : {}),
-    ...(routine.inheritBotAgent ? { inheritBotAgent: true } : {}),
-    options: routine.options.map((option) => ({ id: option.id, value: option.value })),
-    trigger: { kind: 'schedule', schedule: cloneSchedule(routine.trigger.schedule) },
-    scope: { level: routine.scope.level, web: routine.scope.web },
-    ...(routine.permissionMode !== undefined ? { permissionMode: routine.permissionMode } : {}),
-    ...(routine.allowSubsessions !== undefined
-      ? { allowSubsessions: routine.allowSubsessions }
-      : {}),
-    ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
-    timeLimitMinutes: routine.timeLimitMinutes,
-    ...keptRunFields(keptRunsOf(routine)),
+    ...(held.botId !== undefined ? { botId: held.botId } : {}),
+    ...(held.botId && held.inheritBotAgent ? { inheritBotAgent: true } : {}),
+    options: held.options.map((option) => ({ id: option.id, value: option.value })),
+    trigger: { kind: 'schedule', schedule: cloneSchedule(held.trigger.schedule) },
+    scope: {
+      level: held.scope.level,
+      web: unreadableHold || hold?.outside ? false : held.scope.web,
+    },
+    ...(permissionMode !== undefined ? { permissionMode } : {}),
+    ...(!heldBack && held.allowSubsessions === true ? { allowSubsessions: true } : {}),
+    ...(held.reportPolicy !== undefined ? { reportPolicy: held.reportPolicy } : {}),
+    timeLimitMinutes: held.timeLimitMinutes,
+    ...keptRunFields(keptRunsOf(held)),
   }
 }
 

@@ -36,6 +36,9 @@ const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppS
 export function openApp(disk = new Map(), system = {}) {
   const app = { disk, calls: [], background: 0, uploads: 0, removed: [], answers: {} };
   class PreferencesDraftStorage {
+    listPrefix(prefix) {
+      return [...disk.keys()].filter(key => key.startsWith(prefix));
+    }
     async removePrefix(prefix) {
       for (const key of disk.keys()) if (key.startsWith(prefix)) disk.delete(key);
     }
@@ -60,6 +63,7 @@ export function openApp(disk = new Map(), system = {}) {
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     HarmonyChannelCompression: class {},
     currentHostStorageScope: () => 'official',
+    relayRegions: { companyRelays: undefined },
     LiveHost: { pairingKey: id => JSON.stringify(['official', id, 0]) },
     deleteAppearancePref(key) { disk.delete(key); },
     appStoreFallbackError, formatRequestAnswerError, friendlyErrorWords, friendlyToastErrorWords,
@@ -75,6 +79,7 @@ export function openApp(disk = new Map(), system = {}) {
       else disk.set(id, structuredClone(stored));
     },
     beginOfflineShareLoad: () => ({ current: true }),
+    savePendingShare: () => true,
     writeOfflineShares: async () => {},
     cleanupStagedShareFiles: () => {},
     attachmentName: (uri) => uri.split('/').pop(),

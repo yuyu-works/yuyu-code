@@ -11,6 +11,12 @@ import * as motion from '../main/ets/theme/PopMotion.ts';
 import * as place from '../main/ets/theme/PopPlace.ts';
 import { workflowParts } from './workflow-parts.mjs';
 import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import {
+  parseMcpDiscoveryResult,
+  parseMcpLibraryServersFromSettings,
+} from '../main/ets/state/McpProtocol.ts';
+import { openApp } from './app-store.mjs';
 
 const parts = workflowParts();
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
@@ -207,7 +213,7 @@ test('the way back to a Bot\'s conversation opens its chat, and its cards open t
   const { Index } = load('pages/Index.ets', {
     IOS_PARITY_UI: false, backSteps: new BackSteps(),
     TaskScreen: props => { drawn.task = props; }, BotChatPage: props => { drawn.chat = props; },
-    OverviewPage: props => { drawn.overview = props; }, SessionDetailPage: props => { drawn.session = props; },
+    SessionDetailPage: props => { drawn.session = props; },
     resolveThreadRefBotChat: (_, { bot, hostId }) => bot && { hostId, botId: bot.botId, chatId: chats[0].id },
   });
   const shell = Object.assign(Object.create(Index.struct.prototype), {
@@ -232,14 +238,6 @@ test('the way back to a Bot\'s conversation opens its chat, and its cards open t
   drawn.task.onReturn('mac/chat');
   assert.deepEqual(kinds(), ['bot_chat']);
 
-  shell.navStack = [{ id: 1, kind: 'overview' }];
-  show();
-  drawn.overview.onReturn('mac/chat');
-  assert.deepEqual(kinds(), ['overview', 'bot_chat']);
-  session.bot = undefined;
-  shell.navStack = [{ id: 1, kind: 'overview' }];
-  drawn.overview.onReturn('mac/chat');
-  assert.deepEqual(kinds(), ['overview', 'session']);
 });
 
 test('the library plus opens workflow discovery for the selected computer and returns to it', () => {
@@ -723,4 +721,224 @@ test('an arriving workflow answer waits for the user who was writing a note', ()
   assert.equal(page.dockPlace.entry, 'cameUpWriting');
   input.onBlur[0]();
   assert.equal(page.writing, false);
+});
+
+function brokenWorkflowRaw(overrides = {}) {
+  return {
+    id: 'draft',
+    source: 'user',
+    name: 'draft',
+    approval: 'pending',
+    hash: 'broken-hash-1',
+    file: '/repo/workflows/draft.yaml',
+    pins: {},
+    workflow: null,
+    problems: [{ at: 'line 4', message: 'Missing step name' }],
+    ...overrides,
+  };
+}
+
+function validWorkflowRaw(overrides = {}) {
+  return {
+    id: 'draft',
+    source: 'user',
+    name: 'Draft',
+    approval: 'approved',
+    hash: 'good-hash-1',
+    file: '/repo/workflows/draft.yml',
+    pins: {},
+    problems: [],
+    workflow: {
+      format: 2,
+      name: 'Draft',
+      description: 'Valid workflow',
+      locales: {},
+      sendBackLimit: 3,
+      steps: [{
+        id: 'one',
+        name: 'One',
+        prompt: 'Go',
+        by: 'agent',
+        handIn: 'note',
+        youReview: false,
+        reviewOf: [],
+        tools: { mcp: [], skills: [] },
+        outcomes: [{ name: 'OK', to: [], end: 'done' }],
+      }],
+    },
+    ...overrides,
+  };
+}
+
+function openMarketplaceBrokenWorkflow(options = {}) {
+  const { store } = openApp(new Map());
+  const version = Object.hasOwn(options, 'hostVersion') ? options.hostVersion : '0.2.17';
+  store.hosts = [{ ...store.hosts[0], version }];
+  const client = store.clients.get('h1');
+  const reads = [];
+  const removes = [];
+  const refreshes = [];
+  const toasts = [];
+  const opened = [];
+  let backed = 0;
+  let initialRaw = Object.hasOwn(options, 'initialRaw') ? options.initialRaw : brokenWorkflowRaw();
+  let nextReadRaw = initialRaw;
+  let nextReadError = null;
+  store.showToast = (message) => { toasts.push(message); };
+
+  client.call = async (req, _, current, mode) => {
+    if (req.method === 'workflows.read') {
+      reads.push({ req, current, mode });
+      if (nextReadError) throw nextReadError;
+      return client.wire.receive({ type: 'response', id: req.id, result: { entry: nextReadRaw, text: 'broken: [' } });
+    }
+    if (req.method === 'workflows.list') {
+      refreshes.push({ req, current, mode });
+      return client.wire.receive({ type: 'response', id: req.id, result: [nextReadRaw] });
+    }
+    if (req.method === 'workflows.remove') {
+      removes.push({ req, current, mode });
+      return client.wire.receive({ type: 'response', id: req.id, result: null });
+    }
+    return client.wire.receive({ type: 'response', id: req.id, result: null });
+  };
+
+  const instance = { initialized: true, policy: { allowPublicMarketplace: true } };
+  const marketStrings = load('theme/MarketplaceStrings.ets', parts);
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
+    ...kit,
+    ...marketStrings,
+    parseMcpDiscoveryResult,
+    parseMcpLibraryServersFromSettings,
+    emptyInstanceSnapshot: () => instance,
+    themeStore: { initialize() {} },
+  });
+  const market = Object.assign(new SearchMarketplace.struct(), {
+    store,
+    palette: {},
+    strings: { language: 'en' },
+    activeHostId: 'h1',
+    reloadAllSpaces() {},
+    onOpenWorkflow: (hostId, workflowId) => opened.push([hostId, workflowId]),
+  });
+  const merged = kit.mergeInstalledSources({ workflows: [initialRaw] });
+  market.applyInstalledSources(merged.sources);
+  const installedWorkflow = market.installedSummary.items.find(item => item.kind === 'workflow' && item.id === initialRaw.id);
+  assert.ok(installedWorkflow, 'expected Marketplace Installed list to include the workflow');
+  market.openInstalledItemPage(installedWorkflow);
+  assert.deepEqual(opened, [['h1', initialRaw.id]]);
+
+  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', {
+    ...parts, ...marketStrings, friendlyErrorWords, HostCallError,
+  });
+  const page = Object.assign(new WorkflowDetailPage.struct(), {
+    hostId: opened[0][0],
+    workflowId: opened[0][1],
+    store,
+    palette: {},
+    lang: 'en',
+    onBack: () => { backed++; },
+  });
+  const buttons = label => controls(page).filter(c => c.label === label);
+  return {
+    store, client, page, reads, removes, refreshes, toasts, buttons,
+    backed: () => backed,
+    setNextReadRaw: value => { nextReadRaw = value; },
+    setNextReadError: error => { nextReadError = error; },
+  };
+}
+
+test('entering a broken workflow from the Marketplace on an older computer hides removal and blocks dispatch', async () => {
+  for (const version of ['0.2.17', '0.2.18-rc.1', undefined, '']) {
+    const app = openMarketplaceBrokenWorkflow({ hostVersion: version });
+    await app.page.loadFile();
+    const shown = String(textOn(app.page));
+    assert.match(shown, /This workflow couldn’t be read\./, String(version));
+    assert.match(shown, /line 4: Missing step name/, String(version));
+    assert.equal(app.buttons('Remove').length, 0, String(version));
+
+    // Direct confirmation or removal attempts are also rejected without sending workflows.remove.
+    app.page.openRemoveConfirm();
+    assert.equal(app.page.confirmRemove, false, String(version));
+    app.page.confirmRemove = true;
+    await app.page.handleRemove();
+    assert.equal(app.page.confirmRemove, false, String(version));
+    assert.equal(app.removes.length, 0, String(version));
+    assert.equal(app.reads.length, 1, String(version));
+  }
+
+  // Normal valid workflows on 0.2.17 keep standard whole-group removal without requiring a re-read.
+  const valid = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.17', initialRaw: validWorkflowRaw() });
+  await valid.page.loadFile();
+  assert.equal(valid.reads.length, 1);
+  assert.equal(valid.buttons('Remove').length, 1);
+  valid.buttons('Remove')[0].press();
+  assert.equal(valid.page.confirmRemove, true);
+  valid.buttons('Remove').at(-1).press();
+  await settle();
+  assert.equal(valid.reads.length, 1);
+  assert.equal(valid.removes.length, 1);
+  assert.equal(valid.backed(), 1);
+});
+
+test('removing a broken workflow from detail re-reads first and stops on changes, recovery, removal or read failure', async () => {
+  for (const scenario of ['repaired', 'replaced_file', 'changed_hash', 'changed_problems', 'file_gone', 'not_found', 'read_failed', 'version_downgraded', 'unchanged']) {
+    const app = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.18' });
+    await app.page.loadFile();
+    assert.equal(app.reads.length, 1, scenario);
+    assert.equal(app.buttons('Remove').length, 1, scenario);
+
+    app.buttons('Remove')[0].press();
+    assert.equal(app.page.confirmRemove, true, scenario);
+    const confirmRemove = app.buttons('Remove').at(-1);
+    assert.ok(confirmRemove, scenario);
+
+    if (scenario === 'repaired') {
+      app.setNextReadRaw(validWorkflowRaw());
+    } else if (scenario === 'replaced_file') {
+      app.setNextReadRaw(brokenWorkflowRaw({ file: '/repo/workflows/draft.yml' }));
+    } else if (scenario === 'changed_hash') {
+      app.setNextReadRaw(brokenWorkflowRaw({ hash: 'broken-hash-2' }));
+    } else if (scenario === 'changed_problems') {
+      app.setNextReadRaw(brokenWorkflowRaw({ problems: [{ at: 'line 7', message: 'Another issue' }] }));
+    } else if (scenario === 'file_gone') {
+      app.setNextReadRaw(brokenWorkflowRaw({ problems: [{ at: '', code: 'workflowFile.fileGone', message: 'Gone' }] }));
+    } else if (scenario === 'not_found') {
+      app.setNextReadError(new HostCallError('not_found', 'Not found'));
+    } else if (scenario === 'read_failed') {
+      app.setNextReadError(new Error('Request timed out'));
+    } else if (scenario === 'version_downgraded') {
+      app.store.hosts = [{ ...app.store.hosts[0], version: '0.2.17' }];
+    }
+
+    confirmRemove.press();
+    await settle();
+
+    assert.equal(app.page.confirmRemove, false, scenario);
+    if (scenario === 'version_downgraded') {
+      assert.equal(app.reads.length, 1, scenario);
+      assert.equal(app.removes.length, 0, scenario);
+      assert.equal(app.backed(), 0, scenario);
+      continue;
+    }
+
+    assert.equal(app.reads.length, 2, scenario);
+    if (scenario === 'unchanged') {
+      assert.equal(app.removes.length, 1, scenario);
+      assert.equal(app.removes[0].req.method, 'workflows.remove');
+      assert.equal(app.removes[0].mode, 'noReplay');
+      assert.equal(app.backed(), 1, scenario);
+    } else {
+      assert.equal(app.removes.length, 0, scenario);
+      assert.equal(app.backed(), 0, scenario);
+      if (['repaired', 'replaced_file', 'changed_hash', 'changed_problems', 'file_gone', 'not_found'].includes(scenario)) {
+        assert.equal(app.refreshes.length, 1, scenario);
+        assert.match(String(textOn(app.page)), /This workflow file has changed\. Check it again\./, scenario);
+        assert.equal(app.toasts.length, 1, scenario);
+      } else if (scenario === 'read_failed') {
+        assert.equal(app.refreshes.length, 0, scenario);
+        assert.match(String(textOn(app.page)), /Removal not confirmed/, scenario);
+      }
+    }
+  }
 });

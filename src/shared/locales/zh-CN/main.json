@@ -151,6 +151,7 @@
     "testTitle": "Kettu",
     "testBody": "通知已开启。智能体需要你时，会这样提醒你。",
     "onHost": "{{host}} · {{title}}",
+    "directoryUnknown": "未提供执行目录 · {{title}}",
     "fromPlugin": "{{plugin}} · {{title}}",
     "allowOnce": "允许一次",
     "open": "打开",
@@ -372,6 +373,8 @@
     "resumeUnsure": "让 {{name}} 接着做这项工作时没有收到回答，而它的鱼鱼 Code 版本太旧，无法确认是否已经接着做了。请先查看这项工作的会话，再选择恢复；想从头再做，就先停止，再重新运行。{{name}} 更新到 {{version}} 或更高版本后，鱼鱼 Code 会自动确认。"
   },
   "island": {
+    "projectUnknown": "未提供项目路径",
+    "thisComputer": "本机",
     "openToAllow": "请在鱼鱼 Code 里打开这个请求再允许",
     "notWaiting": "这个请求已经不在等待了",
     "answerPending": "已经有一个回答正在发送",
@@ -494,6 +497,7 @@
     "syncDamaged": "同步设置文件损坏，已留存备份，暂时停止同步。请重新选择要同步的内容，再打开同步。",
     "syncBackupFailed": "同步设置文件损坏，无法保存备份，暂时停止同步。请检查数据文件夹是否可写。",
     "tooManyServers": "Kettu 最多保存 {{max}} 个服务器",
+    "mcpRestoreChanged": "此服务器已被修改或移除。请先核对最新设置，再决定是否恢复。",
     "mcpProjectsChanged": "此服务器已被修改或移除。请核对最新设置后再保存项目范围。",
     "mcpProjectsManaged": "此服务器的项目范围由插件管理。",
     "mcpProjectsReadOnly": "设置文件只读，项目范围未更改。",

@@ -186,6 +186,8 @@ data class RequestView(
     /** The accounts of who the team belongs to and of who let this phone in, next to [facts]. */
     val owner: String? = null,
     val approver: String? = null,
+    /** Only a retry of a confirmed decline explains why it has no code. */
+    val followsDecline: Boolean = false,
 )
 
 /** Why this phone's request came to nothing. */

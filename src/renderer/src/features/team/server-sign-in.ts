@@ -134,6 +134,11 @@ export function companySignInProblem(
         body: t('teamInstances.browserSignIn.timeoutBody'),
       }
     case 'cancelled':
+      // The browser reports access_denied for both a cancellation and an account without access.
+      return {
+        title: t('teamInstances.browserSignIn.rejectedTitle'),
+        body: t('teamInstances.browserSignIn.cancelledBody'),
+      }
     case 'local':
     case 'service':
       return {

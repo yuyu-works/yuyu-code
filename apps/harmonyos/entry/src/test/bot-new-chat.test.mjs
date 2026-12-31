@@ -173,6 +173,7 @@ async function lostFirstReply(t, elapsed, later) {
   const phone = await onPage([EMPTY_MAIN, BLANK], attach);
   phone.show('blank');
   phone.store.checkSend = async () => { throw new Error('offline'); };
+  phone.page.pickedAgentId = 'claude-code';
   phone.page.pickedMode = 'plan';
   phone.type('Hello');
   await phone.send();
@@ -343,6 +344,7 @@ async function restartDuringFirstSend(t, sessionReady, failFirstRead = false, fo
   await phone.newChat();
   const key = firstMessageDraftId('h1', 'bot-busy', 'blank');
   const file = id => ({ id, name: id + '.txt', type: 'text/plain' });
+  phone.page.pickedAgentId = 'claude-code';
   phone.page.pickedMode = 'plan';
   phone.type('One');
   if (sessionReady) phone.page.firstBox.addRecord(file('sent'));
@@ -518,7 +520,7 @@ for (const read of ['immediate', 'retried']) {
   });
 }
 
-async function timedOutFollowUp(t, chatId, sent, added, prepareMain) {
+async function timedOutFollowUp(t, chatId, sent, added, prepareMain, later = 'Two') {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const check = Promise.withResolvers();
   const chats = prepareMain ? [EMPTY_MAIN] : [EMPTY_MAIN, BLANK];
@@ -531,11 +533,11 @@ async function timedOutFollowUp(t, chatId, sent, added, prepareMain) {
   phone.type('One');
   if (sent) phone.page.firstBox.addRecord(sent);
   await phone.send();
-  phone.type('Two');
+  if (later) phone.type(later);
   if (added) phone.page.firstBox.addRecord(added);
   t.mock.timers.tick(30000);
   await settled();
-  assert.equal(phone.view().typed, 'One\n\nTwo');
+  assert.equal(phone.view().typed, later ? 'One\n\n' + later : 'One');
   const sends = () => phone.asked.filter(call => call.method === 'bots.sendChat');
   assert.equal(sends().length, 1);
   assert.equal(phone.disk.get(key).pending.requestId, sends()[0].params.requestId);
@@ -1154,6 +1156,7 @@ test('first Bot receipt: a late positive reconnect check beats a newer expired r
 test('a dictated first message uses the open chat and keeps its mode', async () => {
   const phone = await onPage();
   await phone.newChat();
+  phone.page.pickedAgentId = 'claude-code';
   phone.page.pickedMode = 'plan';
   phone.page.voice = phone.page.voiceDraft();
   phone.view();
@@ -1331,4 +1334,133 @@ test('draft recovery: the first Bot send waits for the user to see recovered tex
       await settled();
     }
   }
+});
+
+function beginSpeech(phone, words) {
+  phone.page.voice = phone.page.voiceDraft();
+  phone.view();
+  const bar = recording;
+  let active = true;
+  const leave = () => {
+    if (!active) return;
+    active = false;
+    const { text, caret } = bar.original;
+    const at = caret < 0 ? text.length : caret;
+    bar.keepVoice(bar.original, text.slice(0, at) + words + text.slice(at));
+    bar.onClose();
+  };
+  bar.onLeaveReady?.(leave);
+  return leave;
+}
+
+for (const order of ['interrupt', 'receipt', 'cleared', 'edited']) {
+  test('first Bot receipt keeps interrupted speech once: ' + order, async t => {
+    const { phone, check, key, sends } = await timedOutFollowUp(t, 'blank', undefined, undefined, undefined,
+      order === 'edited' ? 'Two' : '');
+    const requestId = sends()[0].params.requestId;
+    if (order === 'cleared') phone.type('');
+    phone.page.firstCaret = order === 'edited' ? 6 : -1;
+    const leave = beginSpeech(phone, order === 'cleared' ? 'One' : 'new');
+    const expected = order === 'cleared' ? 'One' : order === 'edited' ? 'Tnewwo' : 'new';
+    if (order !== 'receipt') {
+      leave();
+      await settled();
+      assert.equal(phone.view().typed, order === 'cleared' ? expected : 'One\n\n' + expected);
+      assert.equal(phone.disk.get(key).pending.requestId, requestId);
+      assert.equal(phone.disk.get(key).text, phone.view().typed);
+    }
+    assert.equal(sends().length, 1);
+    await confirmFollowUp(phone, check, order === 'edited' ? 'positive check' : 'late reply',
+      { sessionId: 'sess-blank', bot: botAt(6000, [EMPTY_MAIN, SENT]) }, expected);
+    leave();
+    await settled();
+    assert.equal(phone.store.activeDraft.text, expected);
+    assert.equal(phone.disk.has(key), false);
+    assert.equal(sends().length, 0);
+  });
+}
+
+async function closeFixture(chats = [MAIN, BLANK]) {
+  const phone = await onPage(chats);
+  const alerts = [];
+  const toasts = [];
+  const calls = [];
+  phone.page.getUIContext = () => ({ showAlertDialog: dialog => alerts.push(dialog) });
+  phone.store.showToast = (...args) => toasts.push(args);
+  phone.store.archiveBotChat = async (hostId, bot, id) => {
+    calls.push([hostId, bot, id]);
+    return { ...phone.bot(), chats: [MAIN] };
+  };
+  if (chats.includes(BLANK)) phone.show('blank');
+  const close = async () => {
+    phone.page.switcherOpen = true;
+    controls(phone.page);
+    switcher.onDismiss();
+    switcher.onArchiveCurrent();
+    await settled();
+  };
+  return { ...phone, alerts, toasts, calls, close };
+}
+
+for (const lang of ['en', 'zh-CN']) {
+  test('closing a recording blank Bot chat offers to keep or discard speech in ' + lang, async () => {
+    const phone = await closeFixture();
+    phone.page.strings.language = lang;
+    const key = phone.page.firstDraftId;
+    beginSpeech(phone, 'spoken');
+    const old = recording;
+    await phone.close();
+    assert.equal(phone.page.voice, null);
+    assert.deepEqual(phone.calls, []);
+    assert.equal(phone.disk.get(key).text, 'spoken');
+    assert.equal(phone.alerts.length, 1);
+    const question = phone.alerts[0];
+    assert.match(question.primaryButton.value, lang === 'en' ? /Keep/ : /留下/);
+    assert.match(question.secondaryButton.value, lang === 'en' ? /Discard/ : /丢/);
+    question.primaryButton.action();
+    assert.equal(phone.view().typed, 'spoken');
+    await phone.close();
+    phone.alerts[1].secondaryButton.action();
+    phone.alerts[1].secondaryButton.action();
+    await settled();
+    assert.deepEqual(phone.calls, [['h1', 'bot-busy', 'blank']]);
+    assert.equal(phone.disk.has(key), false);
+    assert.equal(phone.toasts.at(-1)[2], undefined);
+    phone.show('main');
+    phone.push(botAt(7000, [MAIN, { ...BLANK, createdAt: 7000 }]));
+    phone.show('blank');
+    old.keepVoice(old.original, 'late');
+    assert.equal(phone.view().typed, '');
+    assert.equal(phone.store.draftText(key), '');
+  });
+}
+
+test('a changed draft invalidates the close question and an unchanged last slot keeps its text', async () => {
+  const phone = await closeFixture([EMPTY_MAIN]);
+  phone.type('draft');
+  await phone.close();
+  phone.type('newer');
+  phone.alerts[0].secondaryButton.action();
+  await settled();
+  assert.deepEqual(phone.calls, []);
+  phone.store.archiveBotChat = async () => phone.bot();
+  await phone.close();
+  phone.alerts[1].secondaryButton.action();
+  await settled();
+  assert.equal(phone.view().typed, 'newer');
+  assert.equal(phone.toasts.length, 0);
+});
+
+test('only a chat returned as archived offers undo', async () => {
+  const blank = await closeFixture();
+  await blank.close();
+  assert.equal(blank.alerts.length, 0);
+  assert.equal(blank.toasts.at(-1)[2], undefined);
+  const archived = await closeFixture([MAIN, SIDE]);
+  const restored = [];
+  archived.store.archiveBotChat = async () => ({ ...archived.bot(), chats: [{ ...MAIN, archived: true }, SIDE] });
+  archived.store.restoreBotChatAction = (...args) => restored.push(args);
+  await archived.close();
+  archived.toasts.at(-1)[2]();
+  assert.deepEqual(restored, [['h1', 'bot-busy', 'main', 'en']]);
 });

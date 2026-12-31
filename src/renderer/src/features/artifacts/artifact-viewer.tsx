@@ -86,6 +86,7 @@ import {
 } from '@renderer/stores/view'
 import { anchorOf, anchorsOfGroup } from './anchors'
 import {
+  useArtifactDiagramEditOff,
   useArtifactHostConnected,
   useArtifactHostName,
   useArtifactShares,
@@ -524,13 +525,14 @@ function Viewer(place: ViewerPlace) {
     },
     [doneAsk, panel?.panel],
   )
-  // Comment and Edit act on the latest version only; elsewhere the viewer only shows. Edit pauses
-  // while the computer is away, and comes back on its own when it returns.
+  // Comment and Edit act on the latest version; Edit also pauses while offline or on an older host.
+  const diagramEditOff = useArtifactDiagramEditOff(id, proxy, hostName, isDiagram)
+  const editPaused = offline || diagramEditOff !== null
   const editable = modesOf(kind).includes('edit')
   const mode: ViewerMode =
     !latest || (state.mode === 'edit' && !editable)
       ? 'view'
-      : (offline || reviewBeforeVersion !== null) && state.mode === 'edit'
+      : (editPaused || reviewBeforeVersion !== null) && state.mode === 'edit'
         ? 'comment'
         : state.mode
   // Commenting on it or editing it keeps its tab, which a preview would give up to the next click;
@@ -556,7 +558,7 @@ function Viewer(place: ViewerPlace) {
     id,
     diagram ?? null,
     state.page,
-    isDiagram && latest && reviewBeforeVersion === null && !offline,
+    isDiagram && latest && reviewBeforeVersion === null && !editPaused,
   )
   const { diagram: activeDiagram, page: diagramPage, pageId: diagramPageId } = edited
   const addDiagramPage = isDiagram && mode === 'edit' ? edited.addPage : null
@@ -1031,13 +1033,12 @@ function Viewer(place: ViewerPlace) {
 
   const takeMode = useCallback(
     (next: ViewerMode): boolean => {
-      if (!latest || (next !== 'view' && !summary) || (next === 'edit' && (offline || !editable))) {
-        return false
-      }
+      const blockEdit = next === 'edit' && (editPaused || !editable)
+      if (!latest || (next !== 'view' && !summary) || blockEdit) return false
       setMode(next)
       return true
     },
-    [latest, summary, offline, editable, setMode],
+    [latest, summary, editPaused, editable, setMode],
   )
   // In View the page owns its keys, but a sheet's has none; in Comment and Edit it passes V, C and
   // E on.
@@ -1179,7 +1180,6 @@ function Viewer(place: ViewerPlace) {
         lead={hostName ? t('viewer.offline.named', { host: hostName }) : t('viewer.offline.local')}
         rest={<span>{t('viewer.offline.reconnecting')}</span>}
         keepRest
-        mark={<span aria-hidden className="k-vs-pulse" />}
         actions={
           remoteHost !== null && !isWeb
             ? [
@@ -2398,7 +2398,7 @@ function Viewer(place: ViewerPlace) {
       ? hostName
         ? t('viewer.offline.editPaused', { host: hostName })
         : t('viewer.offline.editPausedLocal')
-      : null,
+      : diagramEditOff,
     problems: errorCount(webErrors),
     presence: viewerPresence,
     onChat:
@@ -2427,6 +2427,7 @@ function Viewer(place: ViewerPlace) {
             id,
             title,
             version: shown.version,
+            head: head ?? shown.version,
             latest,
             files: shown.files,
             type: effectiveType,

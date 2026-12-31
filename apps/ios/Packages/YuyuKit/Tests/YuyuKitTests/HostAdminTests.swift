@@ -216,9 +216,13 @@ private let settings: JSONValue = [
     for id in ["qoder", "qoder-cn~work"] {
       entry.agentId = id
       #expect(host.startModeChoices(entry).map(\.value) == ["default", "auto", "yolo"])
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.17").isEmpty)
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.18").map(\.value) == ["default", "auto", "yolo"])
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.19").map(\.value) == ["default", "auto", "yolo"])
     }
     entry.agentId = "codex"
     #expect(host.startModeChoices(entry).count == 4)
+    #expect(host.startModeChoices(entry, hostVersion: "0.2.17").count == 4)
     entry.agentId = "pi"
     #expect(host.startModeChoices(entry).isEmpty)
     entry.agentId = "qoder"
@@ -1280,14 +1284,41 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     let channel = RecordingChannel(["settings.update": try JSONValue(encoding: off), "settings.get": settings])
     let client = HostClient(channel: channel)
     _ = try await client.changeAccount(.disabled("codex~c", true), from: initial)
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex", "codex~c"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "codex~c"]], "disabledAgentIds": ["codex~c"],
+    ])
     await #expect(throws: HostRequestError.self) {
       _ = try await client.changeAccount(.disabled("codex~c", false), from: off)
     }
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex"]], "disabledAgentIds": ["codex~c"],
+    ])
     _ = try await client.changeAccount(.remove("codex~c"), from: off)
     #expect(channel.requests.suffix(2).map(\.method) == ["settings.removeAgent", "settings.get"])
     #expect(channel.requests[4].params == ["agentId": "codex~c", "trash": false])
+  }
+
+  @Test func removalCarriesTheConfirmedLoginAndRequiresReviewIfItChanged() async throws {
+    var target = try account("codex~work")
+    let current = try settings.decode(as: HostSettings.self)
+    let channel = RecordingChannel(["settings.get": settings])
+    let client = HostClient(channel: channel)
+    _ = try await client.changeAccount(.remove(target.id), from: current, expectedLoginId: target.sessionLoginID)
+    #expect(channel.requests.first?.params == [
+      "agentId": "codex~work", "trash": false, "expectedLoginId": "login-codex~work",
+    ])
+    target.account?.id = nil
+    let legacy = try #require(target.sessionLoginID)
+    #expect(legacy.hasPrefix("legacy:"))
+    let refused = RecordingChannel(failure: "invalid_params")
+    do {
+      _ = try await HostClient(channel: refused).changeAccount(.remove(target.id), from: current, expectedLoginId: legacy)
+      Issue.record("A changed login was removed")
+    } catch let error as HostRequestError {
+      #expect(error.code == "stale")
+    }
+    #expect(refused.requests.map(\.method) == ["settings.removeAgent"])
+    #expect(refused.requests.first?.params["expectedLoginId"]?.stringValue == legacy)
   }
 
   @Test func disabledAccountsStartWithTheLatestComputerList() async throws {
@@ -1301,7 +1332,13 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     ])
     _ = try await HostClient(channel: channel).changeAccount(.disabled("work", true), from: stale)
     #expect(channel.requests.map(\.method) == ["settings.get", "settings.update"])
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex", "other", "work"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "other", "work"]], "disabledAgentIds": ["work"],
+    ])
+    _ = try await HostClient(channel: channel).changeAccount(.disableGroup(["other", "work"]), from: stale)
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "other", "work"]], "disabledAgentIds": ["other", "work"],
+    ])
     let failed = RecordingChannel()
     let write = try? await HostClient(channel: failed).changeAccount(.disabled("work", false), from: stale)
     #expect(write == nil)
@@ -1404,5 +1441,61 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     b.account?.id = "new-login"
     let saved = NewSessionChoice(id: selected.id, accountID: selected.accountID)
     #expect(NewSessionAccount(agents: [a, b], settings: nil, last: nil, explicit: saved) == nil)
+  }
+}
+
+@Suite struct KettuToolsSettingsTests {
+  @Test func updatesOneAgentInKettuToolsOffList() throws {
+    // Turn on one agent.
+    #expect(HostSettings.kettuServerOff(["codex", "opencode"], setting: "codex", on: true) == ["opencode"])
+    // Turn off one agent.
+    #expect(HostSettings.kettuServerOff(["opencode"], setting: "codex", on: false) == ["opencode", "codex"])
+    // Turning off an already-off agent does not duplicate it.
+    #expect(HostSettings.kettuServerOff(["codex"], setting: "codex", on: false) == ["codex"])
+    // Turning on an already-on agent leaves the list unchanged.
+    #expect(HostSettings.kettuServerOff(["opencode"], setting: "codex", on: true) == ["opencode"])
+    // Entries for uninstalled agents stay intact when toggling installed ones.
+    let kept = HostSettings.kettuServerOff(["uninstalled-agent", "codex"], setting: "codex", on: true)
+    #expect(kept == ["uninstalled-agent"])
+    #expect(
+      HostSettings.kettuServerOff(kept, setting: "claude-code", on: false) == ["uninstalled-agent", "claude-code"])
+
+    // Through HostSettings and HostSettingsPatch.
+    var raw = settings
+    guard case .object(var obj) = raw else {
+      Issue.record("Expected settings object")
+      return
+    }
+    obj["mcp"] = ["kettu": ["off": ["uninstalled-agent", "codex"]]]
+    raw = .object(obj)
+    let decoded = try raw.decode(as: HostSettings.self)
+    let nextOff = decoded.kettuServerOff(setting: "codex", on: true)
+    #expect(nextOff == ["uninstalled-agent"])
+    #expect(HostSettingsPatch().kettuServerOff(nextOff).json == ["mcp": ["kettu": ["off": ["uninstalled-agent"]]]])
+  }
+
+  @Test func summarizesKettuToolsAcrossSetUpAgents() throws {
+    func settingsWithOff(_ off: [String]) throws -> HostSettings {
+      guard case .object(var obj) = settings else {
+        throw HostRequestError(code: "test", message: "invalid fixture")
+      }
+      obj["mcp"] = ["kettu": ["off": .array(off.map(JSONValue.string))]]
+      return try JSONValue.object(obj).decode(as: HostSettings.self)
+    }
+
+    let setUp = ["claude-code", "codex", "claude-code~work"]
+    // All on (including when only uninstalled agents are off).
+    #expect(try settingsWithOff([]).kettuToolsSummary(for: setUp) == .allOn)
+    #expect(try settingsWithOff(["uninstalled-agent"]).kettuToolsSummary(for: setUp) == .allOn)
+    // All off (including when extra uninstalled agents are also off).
+    #expect(try settingsWithOff(setUp).kettuToolsSummary(for: setUp) == .allOff)
+    #expect(try settingsWithOff(setUp + ["uninstalled-agent"]).kettuToolsSummary(for: setUp) == .allOff)
+    // Some on: counts only set-up agents.
+    #expect(
+      try settingsWithOff(["codex", "uninstalled-agent"]).kettuToolsSummary(for: setUp)
+        == .partial(on: 2, total: 3))
+    // No set-up agents.
+    #expect(try settingsWithOff([]).kettuToolsSummary(for: []) == .noAgents)
+    #expect(try settingsWithOff(["uninstalled-agent"]).kettuToolsSummary(for: []) == .noAgents)
   }
 }

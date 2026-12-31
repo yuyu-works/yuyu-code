@@ -28,6 +28,8 @@ interface ActivityFile {
   devices: Record<string, DeviceActivity[]>
 }
 
+export type PendingActivity = [deviceId: string, event: DeviceActivity][]
+
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 
@@ -97,6 +99,8 @@ function parseActivityFile(data: Record<string, unknown>): ActivityFile | string
 
 export class ActivityLog {
   private readonly logs: Map<string, DeviceActivity[]>
+  private readonly generations = new WeakMap<DeviceActivity, number>()
+  readonly pending: PendingActivity = []
   /** Each device's sessions open now, and when its last one ended; for this run only. */
   private readonly open = new Map<string, number>()
   private readonly ended = new Map<string, number>()
@@ -188,13 +192,63 @@ export class ActivityLog {
     return [...(this.logs.get(deviceId) ?? [])].reverse()
   }
 
+  /** Pauses any pending debounced disk write without discarding dirty events. */
+  pauseScheduledSave(): void {
+    this.file.deferPendingSave()
+  }
+
+  /**
+   * Pauses scheduled writes while `work` runs, waits up to `waitMs` for any `pending` tasks so
+   * quick updates coalesce with shutdown events, and always flushes dirty events on every exit.
+   */
+  async flushAfter(
+    work: () => Promise<void>,
+    pending?: ReadonlySet<Promise<unknown>>,
+    waitMs = 500,
+  ): Promise<void> {
+    this.pauseScheduledSave()
+    try {
+      await work()
+      this.pauseScheduledSave()
+      if (pending?.size) {
+        const deadline = Promise.withResolvers<void>()
+        const timer = setTimeout(deadline.resolve, waitMs)
+        await Promise.race([Promise.allSettled(pending), deadline.promise])
+        clearTimeout(timer)
+      }
+    } finally {
+      await this.flush()
+    }
+  }
+
   /**
    * Writes what is noted. Terminals that ended sessions left open are noted closed first, since no
    * device can open them again once this run ends.
    */
-  flush(): Promise<void> {
+  flush(): Promise<boolean> {
     this.settle(true)
-    return this.file.flush()
+    return this.file.flushWritten()
+  }
+
+  /** Main and the server take turns writing the file. Never retry a whole snapshot after that. */
+  async release(): Promise<void> {
+    if (this.file.readOnly) return
+    this.settle(true)
+    const written = await this.file.retire()
+    if (written === this.file.latestGeneration) return
+    for (const [id, events] of this.logs) {
+      for (const event of events) {
+        if ((this.generations.get(event) ?? 0) > written) this.pending.push([id, event])
+      }
+    }
+  }
+
+  /** Add only our unwritten events to what the other process left on disk. */
+  resume(pending: PendingActivity): void {
+    const since = this.now() - KEEP_MS
+    for (const [id, event] of pending) {
+      if (event.at >= since) this.insert(id, event)
+    }
   }
 
   /** Notes closed the terminals left open 10 minutes ago or more, or all of them. */
@@ -222,6 +276,7 @@ export class ActivityLog {
     this.logs.set(deviceId, events)
     while (this.logs.size > MAX_LOGS) this.logs.delete(this.logs.keys().next().value!)
     this.save()
+    this.generations.set(event, this.file.latestGeneration)
   }
 
   private prune(): void {

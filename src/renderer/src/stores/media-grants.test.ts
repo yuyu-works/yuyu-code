@@ -153,7 +153,7 @@ import {
   peekMedia,
   subscribeMedia,
 } from '@renderer/features/session/media/grants'
-import { viewerProbeOrder } from '@renderer/features/session/media/viewer-items'
+import { markdownFiles, viewerProbeOrder } from '@renderer/features/session/media/viewer-items'
 import {
   drawnTiles,
   entryPictures,
@@ -1395,4 +1395,83 @@ describe('stored image object URL cache', () => {
     expect(createSpy).toHaveBeenCalledTimes(1)
     expect(revokeSpy).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('markdownFiles with ui gallery cards', () => {
+  it('extracts local gallery images in order, deduplicates prose mentions, and skips URLs and nested fences', () => {
+    const markdown = [
+      'Before.',
+      '',
+      '```ui gallery',
+      'title: Sidebar screenshots',
+      '| File | Caption |',
+      '|---|---|',
+      '| /Users/me/scratch/sidebar-light.png | Light mode |',
+      '| ![Dark](</Users/me/My Shots/sidebar (2).png>) | Dark mode |',
+      '| https://example.com/remote.png | External link |',
+      '| notes.md | Not an image |',
+      '```',
+      '',
+      'Also mentions `/Users/me/scratch/sidebar-light.png` and `/Users/me/scratch/extra.png`.',
+      '',
+      '````markdown',
+      '```ui gallery',
+      '| File | Caption |',
+      '|---|---|',
+      '| /Users/me/scratch/nested-code.png | Should stay code |',
+      '```',
+      '````',
+    ].join('\n')
+
+    expect(markdownFiles(markdown, '/Users/me/project')).toEqual([
+      { path: '/Users/me/scratch/sidebar-light.png', alt: 'Light mode' },
+      { path: '/Users/me/My Shots/sidebar (2).png', alt: 'Dark mode' },
+      { path: '/Users/me/scratch/extra.png', alt: '' },
+    ])
+  })
+})
+
+it('releases history without dropping late highlights or restarting the worker', async () => {
+  const { plainResult, WORKER_MIN_CHARS } =
+    await import('@renderer/features/session/markdown/code-highlight-shared')
+  const { _codePluginCacheForTests: cache, createCodePlugin } =
+    await import('@renderer/features/session/markdown/code-plugin')
+  const { releaseHistoryCaches } = await import('@renderer/features/session/markdown/history-cache')
+  const worker = {
+    terminate: vi.fn(),
+    postMessage({ id, code }: { id: number; code: string }) {
+      queueMicrotask(() =>
+        worker.onmessage?.(
+          new MessageEvent('message', { data: { id, result: plainResult(code) } }),
+        ),
+      )
+    },
+  } as unknown as Worker
+  cache.clear()
+  cache.setWorkerFactory(() => worker)
+  const plugin = createCodePlugin()
+  const code = 'x'.repeat(WORKER_MIN_CHARS)
+  function highlight(): Promise<void> {
+    return new Promise((resolve) => {
+      const result = plugin.highlight(
+        { code, language: 'javascript', themes: ['github-light', 'github-dark'] },
+        () => resolve(),
+      )
+      if (result) resolve()
+    })
+  }
+  try {
+    const pending = highlight()
+    releaseHistoryCaches('s', new Set(['old']))
+    await pending
+    expect(cache.size()).toBe(0)
+    await highlight()
+    expect(cache.size()).toBe(1)
+    releaseHistoryCaches('s', new Set(['more']))
+    expect(cache.size()).toBe(0)
+    expect(cache.cost()).toBe(0)
+    expect(worker.terminate).not.toHaveBeenCalled()
+  } finally {
+    cache.clear()
+  }
 })

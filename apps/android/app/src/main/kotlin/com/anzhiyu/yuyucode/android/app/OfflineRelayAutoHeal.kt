@@ -139,30 +139,45 @@ internal suspend fun listAccountHosts(
 ): AccountHosts {
     val server = serverInUse()
     if (!server.policyProvider().allowOfficialRelay) return AccountHosts.Unavailable
+    val login = server.account.sessionGeneration
+    fun owner() = (server.account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+    val accountId = owner()
+    fun current() = serverInUse() === server && server.account.sessionGeneration == login &&
+        owner() == accountId && server.policyProvider().allowOfficialRelay
     val regions = server.regions
     val snapshot = regions.snapshot()
     val mainOrigin = Relay.origin(regions.main) ?: regions.main
     val endpointsByOrigin = buildAccountDiscoveryEndpoints(snapshot, mainOrigin)
         .associateByTo(LinkedHashMap()) { it.origin }
-    val token = regions.token()
-    // A region relay never gets the account's own token, only a relay token.
-    val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
-    val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
-    if (serverInUse() !== server) return AccountHosts.Unavailable
-    val result = discover?.invoke(endpoints, token) ?: Discovery.accountHosts(
-        endpoints = endpoints,
-        token = token,
-        pairedPublicKeys = emptySet(),
-        signedIn = server.account.status.value is AccountStatus.SignedIn,
-    )
-    if (serverInUse() !== server) return AccountHosts.Unavailable
+    suspend fun query(token: String?, mainOnly: Boolean = false): AccountHosts {
+        val origins = if (mainOnly) listOf(mainOrigin) else endpointsByOrigin.keys.toList()
+        val allowedOrigins = regions.allowed(origins)
+        val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
+        if (!current()) return AccountHosts.Unavailable
+        return discover?.invoke(endpoints, token) ?: Discovery.accountHosts(
+            endpoints = endpoints,
+            token = token,
+            pairedPublicKeys = emptySet(),
+            signedIn = accountId != null,
+            regions = regions,
+            current = ::current,
+        )
+    }
+    val local = if (regions.hasIndependentNodeToken()) query(null) else null
+    if (!current()) return AccountHosts.Unavailable
+    val result = when (local) {
+        is AccountHosts.Listed -> local
+        null -> Discovery.withAccountHostsToken(regions) { query(it) }
+        else -> regions.mainRelayFallback()?.let { query(it, mainOnly = true) } ?: local
+    }
+    if (!current()) return AccountHosts.Unavailable
     if (result is AccountHosts.Listed) {
         OfflineRelayAutoHeal.heal(
             discovered = result.hosts,
             knownHostStore = server.knownHostStore,
             regions = regions,
             main = mainOrigin,
-            channelFor = { hostId -> if (serverInUse() === server) channelFor(hostId) else null },
+            channelFor = { hostId -> if (current()) channelFor(hostId) else null },
         )
     }
     return result

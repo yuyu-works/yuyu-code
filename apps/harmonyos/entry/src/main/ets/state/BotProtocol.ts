@@ -1,6 +1,7 @@
 // Pure TypeScript wire decoders & encoders for Kettu Bots RPCs and live events.
 // Mirrors YuyuKit/BotTypes.swift and YuyuKit/HostClient+Bots.swift.
 
+import { parseClippedDetails } from './PermissionDetails';
 import type {
   ModelChoiceOptionEntry,
   BotAuthorizedFolder,
@@ -47,6 +48,10 @@ import type {
   BotChat,
   BotChatChannel,
   BotChatKind,
+  BotChatPage,
+  BotChatPageCursor,
+  BotChatPageMark,
+  BotChatsResult,
   BotChatStart,
   BotCheckFolderResult,
   BotCollab,
@@ -118,6 +123,7 @@ import type {
   BotSshAccessOutcome,
   BotSshGrantLevel,
   BotStatus,
+  BotRegistrationStatus,
   BotTargetAccessEntry,
   BotTargetAccessOutcome,
   BotTargetAccessProjectItem,
@@ -170,6 +176,7 @@ import {
   hostMessage,
   isBotAvatarLookId,
   isBotDeliverableArtifactType,
+  isBotGrantLevel,
   isBotId,
   isBotRoutingMode,
   isBotWebhookAuthMode,
@@ -388,6 +395,11 @@ function optGrantLevel(value: unknown): BotGrantLevel | undefined {
   const s = optStr(value);
   if (s === undefined) return undefined;
   return parseGrantLevel(s, 'read');
+}
+
+function strictOptGrantLevel(value: unknown): BotGrantLevel | undefined {
+  if (typeof value === 'string' && isBotGrantLevel(value)) return value;
+  return undefined;
 }
 
 function parseSshGrantLevel(value: unknown, fallback: BotSshGrantLevel = 'read'): BotSshGrantLevel {
@@ -609,6 +621,7 @@ export function parseBotChat(value: unknown): BotChat | undefined {
     id,
     kind,
     sessionId: optStr(raw.sessionId),
+    titleManuallySet: optBool(raw.titleManuallySet),
     title: str(raw.title),
     archived: bool(raw.archived, false),
     createdAt: num(raw.createdAt, 0),
@@ -626,6 +639,57 @@ function parseBotChats(value: unknown): BotChat[] | undefined {
     if (parsed !== undefined) out.push(parsed);
   }
   return out;
+}
+
+function parseBotChatPageCursor(value: unknown): BotChatPageCursor | null | undefined {
+  if (value === null || value === undefined) return null;
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const at = optNum(raw.at);
+  const id = optStr(raw.id);
+  if (at === undefined || id === undefined || id.length === 0) return undefined;
+  return { at, id };
+}
+
+function parseBotChatPageMark(value: unknown): BotChatPageMark | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const total = optNum(raw.total);
+  if (total === undefined || total < 0 || Math.floor(total) !== total) return undefined;
+  const before = parseBotChatPageCursor(raw.before);
+  if (before === undefined) return undefined;
+  return { total, before };
+}
+
+function parseBotChatPage(value: unknown): BotChatPage | undefined {
+  if (value === undefined || value === null) return undefined;
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const open = parseBotChatPageMark(raw.open);
+  const archived = parseBotChatPageMark(raw.archived);
+  if (open === undefined || archived === undefined) return undefined;
+  if (!Array.isArray(raw.removed)) return undefined;
+  const removed: string[] = [];
+  for (let i = 0; i < raw.removed.length; i++) {
+    const item = raw.removed[i];
+    if (typeof item !== 'string') return undefined;
+    removed.push(item);
+  }
+  return { open, archived, removed };
+}
+
+export function parseBotChatsResult(value: unknown): BotChatsResult | undefined {
+  const raw = asObj(value);
+  if (raw === undefined || !Array.isArray(raw.chats)) return undefined;
+  const chats: BotChat[] = [];
+  for (let i = 0; i < raw.chats.length; i++) {
+    const parsed = parseBotChat(raw.chats[i]);
+    if (parsed === undefined) return undefined;
+    chats.push(parsed);
+  }
+  const before = parseBotChatPageCursor(raw.before);
+  if (before === undefined) return undefined;
+  return { chats, before };
 }
 
 export function parseBotNewChatResult(value: unknown, hostId: string): BotNewChatResult | undefined {
@@ -1079,7 +1143,9 @@ export function parseBotDelivery(value: unknown): BotDelivery | undefined {
     cleanedAt: optNum(raw.cleanedAt),
     empty: optBool(raw.empty),
     stoppedAt: optNum(raw.stoppedAt),
+    triaging: optBool(raw.triaging),
     passedAt: optNum(raw.passedAt),
+    passedInChat: optBool(raw.passedInChat),
     reportedAt: num(raw.reportedAt, 0),
   };
 }
@@ -1430,6 +1496,7 @@ export function parseBotChannelView(value: unknown, hostId: string): BotChannelV
     mode,
     connection: parseBotChannelConnectionSpec(raw.connection),
     connections,
+    replyReview: optBool(raw.replyReview),
   };
   return view;
 }
@@ -1567,6 +1634,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     mainSessionId: optStr(raw.mainSessionId),
     defaultChatId: optStr(raw.defaultChatId),
     chats: parseBotChats(raw.chats),
+    chatPage: parseBotChatPage(raw.chatPage),
     chatLevel: optGrantLevel(raw.chatLevel),
     notify: parseBotNotify(raw.notify),
     collab: parseBotCollab(raw.collab),
@@ -2357,6 +2425,24 @@ export function parseBotEventEntry(raw: WireObj): BotEventEntry | undefined {
   };
 }
 
+function parseBotRegistrationStatus(raw: unknown): BotRegistrationStatus | undefined {
+  const obj = asObj(raw);
+  if (obj === undefined) return undefined;
+  const levelRaw = obj.availableLevel;
+  let availableLevel: BotGrantLevel | null;
+  if (levelRaw === null) {
+    availableLevel = null;
+  } else {
+    const parsed = strictOptGrantLevel(levelRaw);
+    if (parsed === undefined) return undefined;
+    availableLevel = parsed;
+  }
+  if (obj.archived !== undefined && typeof obj.archived !== 'boolean') {
+    return undefined;
+  }
+  return obj.archived === true ? { availableLevel, archived: true } : { availableLevel };
+}
+
 export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | undefined {
   const id = str(raw.id);
   if (id.length === 0) return undefined;
@@ -2375,13 +2461,19 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     if (decision === 'allow_once' || decision === 'allow_permanent') {
       const rawMode = str(rawOutcome.projectMode, 'selected_projects');
       const projectMode: BotHostProjectMode = rawMode === 'all_projects' ? 'all_projects' : 'selected_projects';
+      const registrationIncomplete = rawOutcome.registrationIncomplete === true ? true : undefined;
+      const registrationStatus = registrationIncomplete === true
+        ? parseBotRegistrationStatus(rawOutcome.registrationStatus)
+        : undefined;
       outcome = {
         kind: 'allowed',
         permanent: decision === 'allow_permanent',
         projectMode,
         projectPaths: strArray(rawOutcome.projectPaths),
-        level: optGrantLevel(rawOutcome.level),
+        level: strictOptGrantLevel(rawOutcome.level),
         promotedProject: optBool(rawOutcome.promotedProject),
+        registrationIncomplete,
+        registrationStatus,
       };
     } else if (decision === 'decline') {
       outcome = { kind: 'declined' };
@@ -2418,8 +2510,11 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectPath: optStr(raw.requestedProjectPath),
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
+    grantsChecked: raw.grantsChecked === true ? true : undefined,
     registerProjectOnly: optBool(raw.registerProjectOnly),
     unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
+    existingFolderGrantLevel: strictOptGrantLevel(raw.existingFolderGrantLevel),
+    existingComputerGrantLevel: strictOptGrantLevel(raw.existingComputerGrantLevel),
     availableProjects,
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),
@@ -2613,6 +2708,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       commandPreview: optStr(rawPerm.commandPreview),
       commandInput: raw.commandInput == null ? undefined : typeof raw.commandInput === 'string' ? raw.commandInput : '',
       summary: str(raw.reason) || toolTitle,
+      mustAsk: rawPerm.mustAsk === true || undefined,
+      clippedDetails: parseClippedDetails(raw.clippedDetails ?? rawPerm.clippedDetails),
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
       reason: reason.trim().length > 0 ? reason : optStr(raw.reason),

@@ -156,7 +156,7 @@ class RoutineChangeCardsTest {
         )
         val updateRow = routineChangeCompactPermissionModeRow(updateToFull)
         assertNotNull(updateRow)
-        assertEquals(YuyuStrings.t("Ask (permission)"), updateRow!!.from)
+        assertEquals(YuyuStrings.t("Ask each time"), updateRow!!.from)
         assertEquals(YuyuStrings.t("Full access"), updateRow.to)
         assertTrue(updateRow.danger)
 
@@ -214,5 +214,21 @@ class RoutineChangeCardsTest {
             now += ANSWER_PAUSE_MS
             assertFalse(folds.interceptAllow(allows = true))
         }
+    }
+
+    @Test
+    fun `formatRoutinePermissionMode uses Ask each time for ask`() {
+        YuyuStrings.currentLocale = "en"
+        assertEquals("Ask each time", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.Ask))
+        assertEquals("Accept edits", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.AcceptEdits))
+        assertEquals("Auto", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.Auto))
+        assertEquals("Full access", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.FullAccess))
+        assertEquals("custom-mode", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.Other("custom-mode")))
+
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("每次询问", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.Ask))
+        assertEquals("接受编辑", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.AcceptEdits))
+        assertEquals("自动", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.Auto))
+        assertEquals("完全访问", formatRoutinePermissionMode(RoutineChangeEntry.PermissionMode.FullAccess))
     }
 }

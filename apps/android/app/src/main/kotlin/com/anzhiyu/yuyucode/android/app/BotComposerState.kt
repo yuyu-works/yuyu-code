@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
@@ -47,6 +48,7 @@ import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.applyConfigOptionPick
 import com.anzhiyu.yuyucode.kit.model.modelName
+import com.anzhiyu.yuyucode.kit.model.showingPendingModel
 
 /**
  * Resolves the config options displayed in a Bot conversation's model picker.
@@ -148,7 +150,7 @@ internal fun resolveBotActiveModelLabel(
     agentDisplayName: String?,
     effectiveAgentId: String = bot.agentId,
 ): String {
-    val modelOption = options.firstOrNull {
+    val modelOption = options.showingPendingModel().firstOrNull {
         it.category == ConfigOption.Category.MODEL && !it.isBoolean
     }
     if (modelOption != null) {
@@ -179,6 +181,7 @@ internal fun resolveBotModeOption(
     agentOptions: List<AgentOptions>,
     preSessionPicks: Map<String, ConfigValue> = emptyMap(),
     preSessionAgentId: String? = null,
+    hostVersion: String? = null,
 ): ConfigOption? {
     val liveMode = sessionOptions.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
     if (liveMode != null) return liveMode
@@ -188,12 +191,17 @@ internal fun resolveBotModeOption(
         ?: return null
     val choices = baseMode.choices.orEmpty()
     val picked = (preSessionPicks[baseMode.id] as? ConfigValue.Text)?.value
-    val ceiling = bot.chatCeiling(chat)
-    val effectiveValue = when {
-        picked != null && BotPermissionMode.isAllowed(effectiveAgentId, picked, ceiling) -> picked
-        else -> BotPermissionMode.defaultMode(choices, bot.effectiveChatLevel(chat), effectiveAgentId)
-            ?: (baseMode.value as? ConfigValue.Text)?.value
-    }
+    val fallbackValue = (baseMode.value as? ConfigValue.Text)?.value
+    val effectiveValue = BotPermissionMode.resolveEmptyMode(
+        agentId = effectiveAgentId,
+        bot = bot,
+        chat = chat,
+        choices = choices,
+        explicitMode = picked,
+        agentStartMode = entry.startMode,
+        fallbackValue = fallbackValue,
+        hostVersion = hostVersion,
+    )
     if (effectiveValue == null) return baseMode
     return baseMode.copy(value = ConfigValue.Text(effectiveValue))
 }
@@ -366,6 +374,9 @@ class BotComposerController(
     private val _state = MutableStateFlow(BotPreSessionState.of(draftKey?.let(host::readDraft), host.unsureWords))
     val state: StateFlow<BotPreSessionState> = _state.asStateFlow()
     private val uploadHandoffLock = Any()
+    @Volatile internal var disposed = false
+        private set
+    private var inFlight: Pair<UnsentMessage, BotUnsentStart>? = null
     private var uploadHandoffSessionId: String? = null
     private val completedUploads = LinkedHashMap<String, Attachment>()
 
@@ -383,7 +394,11 @@ class BotComposerController(
             scope.launch {
                 // A message on its way stays saved until the computer has answered.
                 _state.filterNot { it.sending }.map { it.toDraft() }.distinctUntilChanged().drop(1)
-                    .collect { host.saveDraft(draftKey, it) }
+                    .collect { draft ->
+                        synchronized(uploadHandoffLock) {
+                            if (!disposed && !_state.value.sending) host.saveDraft(draftKey, draft)
+                        }
+                    }
             }
         }
     }
@@ -467,9 +482,34 @@ class BotComposerController(
     }
 
     fun updateDraft(text: String) {
-        _state.update {
-            it.copy(draft = text, pendingSend = it.pendingSend.takeIf { _ -> text.isNotBlank() || it.attachments.isNotEmpty() })
+        synchronized(uploadHandoffLock) {
+            if (disposed) return
+            _state.update {
+                it.copy(draft = text, pendingSend = it.pendingSend.takeIf { _ -> text.isNotBlank() || it.attachments.isNotEmpty() })
+            }
+            // A background interruption can be the last edit before the store is flushed.
+            // Keep the pending request in the existing retry list, separate from the new text.
+            val (message, start) = inFlight ?: return
+            val current = _state.value
+            saveOnItsWay(
+                current.copy(
+                    unsent = current.unsent + message,
+                    unsentStarts = current.unsentStarts + (message.id to start),
+                ),
+            )
         }
+    }
+
+    /** The usual draft collector can already have stopped along with the previous server. */
+    internal suspend fun saveInterruptedVoice(text: String): Boolean {
+        val key = draftKey ?: return false
+        val before = _state.value
+        if (before.sending || (!scope.isActive && host.scopeJob?.isActive == true)) return false
+        if (!host.confirmInterruptedVoice(key, before.copy(draft = text).toDraft())) return false
+        if (scope.isActive) _state.update {
+            if (!it.sending && it.draft == before.draft) it.copy(draft = text) else it
+        }
+        return true
     }
 
     /** Appends [text] after any existing unsent pre-session draft without erasing what the user typed. */
@@ -1081,7 +1121,7 @@ class BotComposerController(
 
     /** Saves the message with its send before it goes, in case the app ends before the answer. */
     private fun saveOnItsWay(state: BotPreSessionState) {
-        if (draftKey != null) host.saveDraft(draftKey, state.toDraft())
+        if (!disposed && draftKey != null) host.saveDraft(draftKey, state.toDraft())
     }
 
     private fun resolveStartPlan(
@@ -1123,6 +1163,9 @@ class BotComposerController(
         onSuccess: (sessionId: String) -> Unit,
         onFailure: (String) -> Unit,
     ) {
+        synchronized(uploadHandoffLock) {
+            inFlight = unsentMessage.copy(send = unsentMessage.send?.copy(unsure = true)) to pendingRequest
+        }
         scope.launch {
             val result = if (chatId != null) {
                 host.sendBotChat(
@@ -1144,14 +1187,19 @@ class BotComposerController(
             result
                 .onSuccess { sentResult ->
                     val sessionModel = host.sessionModel(sentResult.sessionId)
-                    migrateDraftTo(sessionModel, armUploadHandoff = true)
-                    _state.update {
-                        it.copy(
-                            sending = false,
-                            agentId = null,
-                            preSessionPicks = emptyMap(),
-                            provider = null,
-                        )
+                    synchronized(uploadHandoffLock) {
+                        inFlight = null
+                        migrateDraftTo(sessionModel, armUploadHandoff = true)
+                        _state.update {
+                            it.copy(
+                                sending = false,
+                                agentId = null,
+                                preSessionPicks = emptyMap(),
+                                provider = null,
+                            )
+                        }
+                        // The empty state may equal the last one observed before the send.
+                        saveOnItsWay(_state.value)
                     }
                     if (startPlan.extraPostPicks.isNotEmpty()) {
                         startPlan.extraPostPicks.forEach { (optId, value) ->
@@ -1165,6 +1213,7 @@ class BotComposerController(
                     val pending = unsentMessage.send?.failed(err)
                     val failureText = if (pending != null) host.unsureWords else formatFirstSendFailure(err)
                     synchronized(uploadHandoffLock) {
+                        inFlight = null
                         _state.update { latest ->
                             if (restoreDraftIfEmpty != null && !latest.hasPayload && latest.uploading == 0) {
                                 latest.copy(
@@ -1204,6 +1253,8 @@ class BotComposerController(
      */
     fun dispose() {
         val unsentIds = synchronized(uploadHandoffLock) {
+            disposed = true
+            inFlight = null
             uploadHandoffSessionId = null
             completedUploads.clear()
             val snapshot = _state.getAndUpdate { BotPreSessionState() }

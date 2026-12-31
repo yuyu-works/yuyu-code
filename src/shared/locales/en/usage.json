@@ -112,6 +112,10 @@
       "turns": "<b>{{value}}</b> a turn"
     },
     "unpricedShort": "{{tokens}} not priced",
+    "unknownShort_one": "{{count}} unknown",
+    "unknownShort_other": "{{count}} unknown",
+    "unknown_one": "{{count}} request with unknown usage is excluded from totals",
+    "unknown_other": "{{count}} requests with unknown usage are excluded from totals",
     "noPrice": "No model used had a price",
     "saved": "{{cost}} saved",
     "savedNone": "Nothing saved at API prices",
@@ -415,6 +419,7 @@
       "proxyHint": "Set a per-agent proxy in <a>Settings › Agents</a>",
       "verifyAccount": "Account verification required",
       "verifyAction": "Verify account",
+      "verifyFallbackHint": "Run <code>agy</code> in a terminal if verification does not prompt",
       "learnMore": "Learn more",
       "auth": "Sign-in expired; sign in again",
       "openAgentSettings": "Open Settings › Agents",
@@ -475,16 +480,7 @@
       "average": "Daily average",
       "onActive": "on active days"
     },
-    "span": "Last 12 months",
-    "spanGray": "Last 12 months · days outside {{range}} are gray",
-    "ranges": {
-      "1": "today",
-      "7": "the last 7 days",
-      "30": "the last 30 days",
-      "90": "the last 90 days",
-      "365": "the last year",
-      "all": "all time"
-    }
+    "span": "Last 12 months"
   },
   "parts": {
     "input": "Input",
@@ -650,8 +646,8 @@
     "fromComputer": {
       "name": "Usage on this computer",
       "name_web": "Usage on {{host}}",
-      "description": "Also count local CLI logs from outside Kettu (Claude Code, Codex, opencode, Pi, Oh My Pi, Google Antigravity, Gemini CLI, GitHub Copilot, CodeBuddy, DeepSeek, Kimi Code, MiniMax, Grok, Qoder, Qoder CN, ZCode, Cline, Qwen Code, Kilo Code, goose, Hermes Agent, Mistral Vibe, and Devin), including auto-discovered profile folders. Token counts, models and times only, never content.",
-      "description_web": "Also count local CLI logs on {{host}} from outside Kettu (Claude Code, Codex, opencode, Pi, Oh My Pi, Google Antigravity, Gemini CLI, GitHub Copilot, CodeBuddy, DeepSeek, Kimi Code, MiniMax, Grok, Qoder, Qoder CN, ZCode, Cline, Qwen Code, Kilo Code, goose, Hermes Agent, Mistral Vibe, and Devin), including auto-discovered profile folders. Token counts, models and times only, never content.",
+      "description": "Also count local CLI logs from outside Kettu (Claude Code, Codex, opencode, Pi, Oh My Pi, Google Antigravity, Gemini CLI, GitHub Copilot, CodeBuddy, DeepSeek, Kimi Code, MiniMax, Grok, Qoder, Qoder CN, ZCode, Cline, Qwen Code, Kilo Code, DevEco Code, goose, Hermes Agent, Mistral Vibe, and Devin), including auto-discovered profile folders. Token counts, models and times only, never content.",
+      "description_web": "Also count local CLI logs on {{host}} from outside Kettu (Claude Code, Codex, opencode, Pi, Oh My Pi, Google Antigravity, Gemini CLI, GitHub Copilot, CodeBuddy, DeepSeek, Kimi Code, MiniMax, Grok, Qoder, Qoder CN, ZCode, Cline, Qwen Code, Kilo Code, DevEco Code, goose, Hermes Agent, Mistral Vibe, and Devin), including auto-discovered profile folders. Token counts, models and times only, never content.",
       "keywords": "logs history import tokens statistics"
     },
     "logToggle": "Scan local logs for {{agent}}",
@@ -767,6 +763,8 @@
   "foot": {
     "prices": "Costs are estimates at API prices as of {{date}}, or at your provider’s own price where it has one",
     "unpriced": "{{tokens}} tokens without a price aren’t counted",
+    "unknown_one": "{{count}} request with unknown usage excluded",
+    "unknown_other": "{{count}} requests with unknown usage excluded",
     "logs": "{{agents}} from their own logs",
     "kettu": "{{agents}} from Kettu’s record",
     "zone": "Times in {{zone}}"

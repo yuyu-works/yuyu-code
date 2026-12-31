@@ -73,6 +73,7 @@ import {
 import type { HostLink } from '@shared/remote/link'
 import { HOSTED_STORE, run } from '../storage'
 import type { HostedAccount } from './account'
+import type { DialRegions } from './hosts'
 
 /** A relay token is renewed once less than this is left of it. */
 const RENEW_MS = 10 * 60_000
@@ -84,6 +85,8 @@ const EXCHANGE_MAX_BACKOFF_MS = 15 * 60_000
 const FEATURES_MS = 10 * 60_000
 /** How often the regions are timed again when due and a report is looked for. */
 const TICK_MS = 60 * 60_000
+/** How often failed relay regions are re-probed while the page stays visible and signed in. */
+const FAILED_PROBE_TICK_MS = 10 * 60_000
 const TIMEOUT_MS = 15_000
 const STATS = 'relay-stats'
 export const RELAY_REST_STORAGE_KEY = 'yuyu.relayRest'
@@ -143,7 +146,7 @@ export class HostedRelay {
   private stats: RelayStats | null = null
   private features: string[] | null = null
   private featuresAt = -Infinity
-  private relay: (RelayDeadline & { token: string }) | null = null
+  private relay: (RelayDeadline & { token: string; relayGroups?: RelayGroup[] }) | null = null
   private nodes: NodeTokens | undefined
   private readonly bindings = new NodeBindings()
   private readonly refusals = new RelayRefusals()
@@ -287,6 +290,11 @@ export class HostedRelay {
       void this.times.measure(this.measurableTargets())
       void this.report()
     }, TICK_MS)
+    setInterval(() => {
+      if (!visible() || !this.account.accountId) return
+      const failed = this.measurableTargets().filter((region) => this.times.failed(region))
+      if (failed.length > 0) void this.times.measure(failed)
+    }, FAILED_PROBE_TICK_MS)
     if (typeof window !== 'undefined') {
       let changed = false
       const networkChanged = (): void => {
@@ -637,6 +645,7 @@ export class HostedRelay {
         if (!replay) {
           this.relay = {
             token: fetched.token,
+            relayGroups: fetched.relayGroups,
             ...relayDeadline(fetched.expiresAt, now, fetched.validUntil, tick),
           }
         }
@@ -663,7 +672,7 @@ export class HostedRelay {
         if (!hadRelay && this.sponsors) this.sponsors.needsPoolRefresh = true
         const groups =
           parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
-        if (groups) {
+        if (!replay && groups) {
           await this.account.updateRelayGroups?.(groups).catch(() => undefined)
         }
       } catch (error) {
@@ -714,15 +723,106 @@ export class HostedRelay {
     return urls.filter((url) => url === this.main)
   }
 
+  /** Cloud relay groups the current relay token is entitled to, or null when unavailable/unknown. */
+  entitledGroups(): RelayGroup[] | null {
+    if (!this.relayOnly || !this.relay) return null
+    const status = this.account.status?.()
+    return (
+      parseAccountRelayGroups(this.relay.relayGroups) ??
+      relayTokenGroups(this.relay.token) ??
+      (status?.state === 'signed-in' ? parseAccountRelayGroups(status.relayGroups) : undefined) ??
+      null
+    )
+  }
+
+  /**
+   * Returns the verified signed region list, triggering and awaiting an initial load when the
+   * main relay advertises `regions` and the list has not loaded yet.
+   */
+  async ensureRegions(signal?: AbortSignal): Promise<readonly ListedRegion[] | null> {
+    if (signal?.aborted) return null
+    const current = (): readonly ListedRegion[] | null => this.source.list?.regions ?? null
+    const existing = current()
+    if (existing) return existing
+    if (this.features === null) await this.readFeatures()
+    if (signal?.aborted) return null
+    if (!this.features?.includes(REGIONS_FEATURE)) return current()
+    this.source.start()
+    const refresh = this.source.refresh()
+    if (!signal) {
+      await refresh
+    } else {
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve()
+        const onAbort = (): void => resolve()
+        signal.addEventListener('abort', onAbort, { once: true })
+        void refresh.finally(() => {
+          signal.removeEventListener('abort', onAbort)
+          resolve()
+        })
+      })
+    }
+    if (signal?.aborted) return null
+    return current()
+  }
+
+  /**
+   * Returns a `DialRegions` view scoped to a v5 pairing payload's cloud `groups` / `policy`
+   * without mutating attached host state before pairing finishes.
+   */
+  pairingRegions(relay: Pick<HostRelay, 'groups' | 'policy'>): DialRegions {
+    if (relay.groups === undefined && relay.policy === undefined) return this
+    const overrides = {
+      ...(relay.groups !== undefined ? { groups: relay.groups } : {}),
+      ...(relay.policy !== undefined ? { policy: relay.policy } : {}),
+    }
+    return {
+      credentials: (token) => this.credentials(token),
+      endpoints: (hostId, named) => this.endpoints(hostId, named, overrides),
+      dialed: (url, outcome) => this.dialed(url, outcome),
+      track: (url, transport) => this.track(url, transport),
+      drained: (url, leave) => this.drained(url, leave),
+    }
+  }
+
   /** A host's regions to try, honoring manual preference, host priority policy, and stability score. */
-  endpoints(hostId: string, named: string[]): RelayEndpoint[] {
-    const activeGroups = this.hostGroups.get(hostId)
+  endpoints(
+    hostId: string,
+    named: string[],
+    overrides?: { groups?: readonly RelayGroup[]; policy?: RelayPolicy },
+  ): RelayEndpoint[] {
+    const attachedGroups = this.hostGroups.get(hostId)
+    let activeGroups: readonly RelayGroup[] | undefined =
+      attachedGroups !== undefined && overrides?.groups !== undefined
+        ? attachedGroups.filter((group) => overrides.groups!.includes(group))
+        : (overrides?.groups ?? attachedGroups)
+    const entitled = this.entitledGroups()
+    if (entitled !== null) {
+      activeGroups =
+        activeGroups === undefined
+          ? entitled
+          : activeGroups.filter((group) => entitled.includes(group))
+    }
     const cloudPermitted = activeGroups === undefined || activeGroups.length > 0
-    const groupPermitted = (url: string, id?: string, group?: RelayGroup): boolean => {
+    const groupPermitted = (
+      url: string,
+      id?: string,
+      group?: RelayGroup,
+      allowUnknownNamed = false,
+    ): boolean => {
       if (!activeGroups) return true
       if (activeGroups.length === 0) return false
       if (url === this.main || id === 'main') return activeGroups.includes('community')
       const listed = group === undefined ? this.source.regionByUrl(url) : null
+      if (
+        allowUnknownNamed &&
+        group === undefined &&
+        id === undefined &&
+        listed === null &&
+        trustedRelay(url, this.main)
+      ) {
+        return activeGroups.length > 0
+      }
       const resolvedGroup =
         group !== undefined || id !== undefined
           ? regionGroupOf({ id: id ?? listed?.id ?? '', group: group ?? listed?.group })
@@ -839,7 +939,7 @@ export class HostedRelay {
     }
     if (cloudPermitted) {
       for (const url of this.allowed(named)) {
-        if (!groupPermitted(url)) continue
+        if (!groupPermitted(url, undefined, undefined, true)) continue
         if (official.some((entry) => entry.endpoint.url === url)) continue
         const penalty = this.devices.regionPenalty(url)
         const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
@@ -932,7 +1032,7 @@ export class HostedRelay {
       return [...orderedOfficial, ...ownEntries.map((entry) => entry.endpoint)]
     }
 
-    const policy = this.hostPolicies.get(hostId)
+    const policy = this.hostPolicies.get(hostId) ?? overrides?.policy
     if (policy?.mode === 'priority' && policy.order.length > 0) {
       const slotRank = new Map(policy.order.map((slot, idx) => [slot, idx]))
       const fallbackRank = policy.order.length

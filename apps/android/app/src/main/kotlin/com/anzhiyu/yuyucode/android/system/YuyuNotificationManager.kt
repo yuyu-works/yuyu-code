@@ -41,6 +41,17 @@ import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 
+// Android reuses PendingIntents without comparing extras. Keep a visible button bound to
+// its original request even if another notification takes the same slot before delivery.
+internal fun Intent.identifyWaitingRequest(
+    hostId: String,
+    sessionId: String,
+    requestId: String?,
+    optionId: String? = null,
+) {
+    addCategory(listOf(hostId, sessionId, requestId, optionId).joinToString("/", "request/") { Uri.encode(it.orEmpty()) })
+}
+
 /** Resolved body text and permission actions for a standard approval notification. */
 internal data class ApprovalNotificationContent(
     val shownSummary: String,
@@ -257,6 +268,13 @@ class YuyuNotificationManager(
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
+            }
+
+        fun requestIntent(context: Context, hostId: String, sessionId: String, requestId: String?): Intent =
+            sessionIntent(context, hostId, sessionId).apply {
+                identifyWaitingRequest(hostId, sessionId, requestId)
+                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+                if (requestId != null) putExtra(EXTRA_REQUEST_ID, requestId)
             }
 
         /** Opens a Personal Agent delivery card (or directly its primary artifact when requested). */
@@ -711,7 +729,7 @@ class YuyuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
+        val contentPi = openAppPendingIntent(context, notifId, requestIntent(context, hostId, sessionId, resolvedDenyId))
 
         val waiting = YuyuStrings.t("Waiting for your answer")
         val title = if (showsDetails) sessionTitle.ifBlank { hostName } else hostName
@@ -901,11 +919,11 @@ class YuyuNotificationManager(
     }
 
     /** An answer from a notification that did not get through: it opens the request and offers no answers. */
-    fun showAnswerNotSent(hostId: String, sessionId: String, text: String) {
+    fun showAnswerNotSent(hostId: String, sessionId: String, text: String, requestId: String? = null) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
+        val contentPi = openAppPendingIntent(context, notifId, requestIntent(context, hostId, sessionId, requestId))
         val display = resolveAnswerNoticeDisplay(
             title = YuyuStrings.t("Your answer wasn't sent"),
             detailBody = text,
@@ -922,6 +940,7 @@ class YuyuNotificationManager(
             .setVisibility(display.visibility)
             .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi))
             .build()
+        if (requestId != null) notification.extras.putString(EXTRA_REQUEST_ID, requestId)
         runCatching { NotificationManagerCompat.from(context).notify("answer:$hostId:$sessionId", notifId, notification) }
     }
 
@@ -1308,12 +1327,17 @@ class YuyuNotificationManager(
         val current = shown[entryKey]
         val id = notificationId(hostId, sessionId)
         val manager = NotificationManagerCompat.from(context)
+        // A second tap may have posted a failure while the first answer was still in flight.
+        val answerTag = "answer:$hostId:$sessionId"
+        val postedNotices = runCatching { manager.activeNotifications }.getOrNull().orEmpty()
+        val failure = postedNotices.firstOrNull { it.id == id && it.tag == answerTag }
+        if (failure?.notification?.extras?.getString(EXTRA_REQUEST_ID) == requestId) manager.cancel(answerTag, id)
         if (current != null) {
             if (current.requestId != requestId || !shown.remove(entryKey, current)) return
         } else {
             // On cold start, use the identity saved on the posted notification.
             val matches = runCatching {
-                manager.activeNotifications.any { posted ->
+                postedNotices.any { posted ->
                     posted.id == id && posted.tag == null && posted.notification.extras.run {
                         getString(EXTRA_HOST_ID) == hostId && getString(EXTRA_SESSION_ID) == sessionId &&
                             getString(EXTRA_REQUEST_ID) == requestId
@@ -1358,7 +1382,17 @@ class YuyuNotificationManager(
         val manager = NotificationManagerCompat.from(context)
         if (alert == null) return runCatching { manager.cancel(tag, 0) }.isSuccess
         if (!enabled || !hasPermission() || !manager.areNotificationsEnabled()) return false
-        ensureChannels()
+        val channel = if (alert.immediate) CHANNEL_ATTENTION else CHANNEL_UPDATES
+        // notify() can succeed even when Android discards the notification.
+        val canPost = runCatching {
+            ensureChannels()
+            val settings = manager.getNotificationChannel(channel) ?: return false
+            val group = settings.group
+            settings.importance != NotificationManager.IMPORTANCE_NONE &&
+                (group == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
+                    manager.getNotificationChannelGroup(group)?.isBlocked != true)
+        }.getOrDefault(false)
+        if (!canPost) return false
         val intent = Intent(context, MainActivity::class.java).apply {
             // PendingIntent ignores extras when matching. Never update an old tap to a new login.
             action = alert.notice.tag
@@ -1366,7 +1400,6 @@ class YuyuNotificationManager(
             alert.notice.toUserInfo().forEach { (key, value) -> putExtra(key, value) }
         }
         val tap = openAppPendingIntent(context, 0, intent)
-        val channel = if (alert.immediate) CHANNEL_ATTENTION else CHANNEL_UPDATES
         val title = YuyuStrings.t("Subscription expiry")
         val body = YuyuStrings.t("A subscription needs your attention.")
         val details = showLockScreenDetails
@@ -1449,16 +1482,17 @@ class YuyuNotificationManager(
         ensureChannels()
         // The timer counts from when requests started waiting, not from each update.
         if (waitingSince == 0L) waitingSince = System.currentTimeMillis()
-        val openIntent = if (waitingCount > 1) {
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
-            }
+        val cached = if (latestHostId != null && latestSessionId != null) {
+            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
+        } else {
+            null
+        }
+        val openIntent = if (waitingCount == 1 && latestHostId != null && latestSessionId != null) {
+            requestIntent(context, latestHostId, latestSessionId, cached?.requestId)
         } else {
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                if (latestHostId != null) putExtra(EXTRA_HOST_ID, latestHostId)
-                if (latestSessionId != null) putExtra(EXTRA_SESSION_ID, latestSessionId)
+                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
             }
         }
         val pi = openAppPendingIntent(context, LIVE_NOTIFICATION_ID, openIntent)
@@ -1469,11 +1503,6 @@ class YuyuNotificationManager(
         )
         val tapToAnswer = YuyuStrings.t("Tap to answer in Kettu")
         val showsDetails = details && showLockScreenDetails
-        val cached = if (latestHostId != null && latestSessionId != null) {
-            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
-        } else {
-            null
-        }
         val detailSummary = cached?.summary?.takeIf { it.isNotBlank() } ?: latestSummary?.takeIf { it.isNotBlank() }
         val body = if (showsDetails && detailSummary != null) {
             listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, visibleRequestLine(detailSummary))
@@ -1771,14 +1800,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 context.startActivity(
                     InternalIntentAuth.sign(
                         context,
-                        YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        YuyuNotificationManager.requestIntent(context, hostId, sessionId, requestId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     ),
                 )
                 return
             }
             NotificationActionDisposition.NOTIFY_OPEN_IN_APP -> {
                 val notifier = app?.notifications ?: YuyuNotificationManager(appContext)
-                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action))
+                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action), requestId)
                 return
             }
             NotificationActionDisposition.SEND -> Unit
@@ -1808,7 +1837,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (shouldBlockExternalAllow(allow, AppLockController.requiresUnlockToAllowExternally(appContext))) {
             val notifier = (appContext as? YuyuApplication)?.appModel?.notifications
                 ?: YuyuNotificationManager(appContext)
-            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."))
+            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."), requestId)
             return
         }
         // Android 12 and later unlock the phone before an allow is sent; earlier versions open the session.
@@ -1818,7 +1847,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             context.startActivity(
                 InternalIntentAuth.sign(
                     context,
-                    YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    YuyuNotificationManager.requestIntent(context, hostId, sessionId, requestId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 ),
             )
             return

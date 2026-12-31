@@ -35,6 +35,7 @@ import {
   webhookAuthModeLabel,
   webhookCauseText,
 } from '../theme/BotV2Strings';
+import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BotGrantLevelPicker } from '../components/BotGrantLevelPicker';
 import { copyPlainText } from '../components/BotV2Parts';
@@ -200,8 +201,20 @@ export struct BotNewWebhookSheet {
     return this.authMode !== 'token' || isValidBotWebhookAuthHeaderInput(this.authHeader);
   }
 
+  private instructionValid(): boolean {
+    return this.instruction.trim().length > 0;
+  }
+
+  private canCreate(): boolean {
+    return this.store.isHostConnected(this.hostId) &&
+      this.name.trim().length > 0 &&
+      this.instructionValid() &&
+      this.authHeaderValid() &&
+      !this.saving;
+  }
+
   private async submit(): Promise<void> {
-    if (this.name.trim().length === 0 || !this.authHeaderValid() || this.saving) return;
+    if (!this.canCreate()) return;
     this.saving = true;
     this.errorMsg = '';
     try {
@@ -253,6 +266,9 @@ export struct BotNewWebhookSheet {
           .height(30)
           .borderRadius(15)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => { if (!this.saving) this.onDismiss(); });
         }
         .width('100%')
@@ -269,14 +285,28 @@ export struct BotNewWebhookSheet {
               .height(42)
               .onChange((v: string): void => { this.name = v; });
 
-            TextArea({ text: this.instruction, placeholder: botV2Strings(this.lang).webhookInstructionPlaceholder })
-              .placeholderColor(this.palette.faint)
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink)
-              .backgroundColor(this.palette.subtle)
-              .borderRadius(11)
-              .constraintSize({ minHeight: 84, maxHeight: 160 })
-              .onChange((v: string): void => { this.instruction = v; });
+            Column({ space: 4 }) {
+              Row({ space: 6 }) {
+                Text(botV2Strings(this.lang).instruction)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+                Text(requestStrings(this.lang).requiredField)
+                  .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                  .fontColor(this.instructionValid() ? this.palette.ink3 : this.palette.dangerStrong);
+              }
+              .width('100%');
+
+              TextArea({ text: this.instruction, placeholder: botV2Strings(this.lang).webhookInstructionPlaceholder })
+                .placeholderColor(this.palette.faint)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink)
+                .backgroundColor(this.palette.subtle)
+                .borderRadius(11)
+                .constraintSize({ minHeight: 84, maxHeight: 160 })
+                .onChange((v: string): void => { this.instruction = v; });
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
 
             Text(botV2Strings(this.lang).webhookUntrustedPayloadNote)
               .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -435,7 +465,7 @@ export struct BotNewWebhookSheet {
             .height(44)
             .backgroundColor(this.palette.primaryBg)
             .borderRadius(13)
-            .enabled(this.store.isHostConnected(this.hostId) && this.name.trim().length > 0 && this.authHeaderValid() && !this.saving)
+            .enabled(this.canCreate())
             .onClick((): void => { void this.submit(); });
           }
           .width('100%')
@@ -509,8 +539,8 @@ export struct BotWebhookDetailPage {
   private syncFromWebhook(): void {
     const wh = this.webhook();
     if (wh === undefined) return;
-    this.nameDraft = wh.name;
-    this.instructionDraft = wh.instruction;
+    this.nameDraft = wh.name ?? '';
+    this.instructionDraft = wh.instruction ?? '';
     this.callbackDraft = wh.callbackUrl ?? '';
     this.maxLevelDraft = wh.maxLevel;
     this.authModeDraft = wh.authMode;
@@ -550,8 +580,19 @@ export struct BotWebhookDetailPage {
     return `bot:webhook:${this.hostId}/${this.botId}/${this.webhookId}:${suffix}`;
   }
 
+  private instructionValid(): boolean {
+    return this.instructionDraft.trim().length > 0;
+  }
+
+  private canSave(): boolean {
+    return this.online() && !this.saving &&
+      this.nameDraft.trim().length > 0 &&
+      this.instructionValid() &&
+      this.authHeaderValid();
+  }
+
   private async saveConfig(): Promise<void> {
-    if (!this.online() || this.saving || !this.authHeaderValid()) return;
+    if (!this.canSave()) return;
     this.saving = true;
     try {
       const cb = this.callbackDraft.trim();
@@ -818,14 +859,32 @@ export struct BotWebhookDetailPage {
                   .height(42)
                   .onChange((v: string): void => { this.nameDraft = v; });
 
-                TextArea({ text: this.instructionDraft, placeholder: botV2Strings(this.lang()).webhookInstructionPlaceholder })
-                  .placeholderColor(this.palette.faint)
-                  .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .backgroundColor(this.palette.subtle)
-                  .borderRadius(11)
-                  .constraintSize({ minHeight: 84, maxHeight: 160 })
-                  .onChange((v: string): void => { this.instructionDraft = v; });
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Text(botV2Strings(this.lang()).instruction)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink3);
+                    Text(requestStrings(this.lang()).requiredField)
+                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                      .fontColor(this.instructionValid() ? this.palette.ink3 : this.palette.dangerStrong);
+                  }
+                  .width('100%');
+
+                  TextArea({ text: this.instructionDraft, placeholder: botV2Strings(this.lang()).webhookInstructionPlaceholder })
+                    .placeholderColor(this.palette.faint)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(11)
+                    .constraintSize({ minHeight: 84, maxHeight: 160 })
+                    .border({
+                      width: !this.instructionValid() ? 1 : 0,
+                      color: this.palette.dangerStrong,
+                    })
+                    .onChange((v: string): void => { this.instructionDraft = v; });
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
 
                 Text(botV2Strings(this.lang()).webhookUntrustedPayloadNote)
                   .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -982,7 +1041,7 @@ export struct BotWebhookDetailPage {
                   .fontColor(this.palette.primaryInk)
                   .backgroundColor(this.palette.primaryBg)
                   .borderRadius(11)
-                  .enabled(this.online() && !this.saving && this.nameDraft.trim().length > 0 && this.authHeaderValid())
+                  .enabled(this.canSave())
                   .onClick((): void => { void this.saveConfig(); });
               }
               .width('100%')

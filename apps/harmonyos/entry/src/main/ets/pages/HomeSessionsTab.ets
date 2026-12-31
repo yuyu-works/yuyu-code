@@ -146,6 +146,7 @@ import { movedNotice, RECORD_SINCE_KEY, WorkflowRecords } from '../yuyu/YuyuWork
 import type { RecordedWorkflow } from '../yuyu/YuyuWorkflowRecord';
 import { workflowLineText, workflowRingStates } from '../yuyu/YuyuWorkflowWords';
 import type { WorkflowLine } from '../yuyu/YuyuWorkflowWords';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 PersistentStorage.persistProp(HOME_BOTS_COLLAPSED_KEY, false);
 PersistentStorage.persistProp(HOME_PINNED_COLLAPSED_KEY, false);
@@ -1105,6 +1106,22 @@ export struct HomeSessionsTab {
     }
   }
 
+  private projectEditSubmitGuard(hostId: string, project: Project): () => boolean {
+    const owner = this.store.workflowOwner();
+    const account = accountSession.sessionGeneration;
+    const pairing = this.store.hostPairingKey(hostId);
+    const path = project.path;
+    return (): boolean => {
+      if (!this.store.isHostConnected(hostId) || securityLock.snapshot().locked) return false;
+      if (this.store.workflowOwner() !== owner || accountSession.sessionGeneration !== account ||
+        this.store.hostPairingKey(hostId) !== pairing) {
+        return false;
+      }
+      const live = this.store.projectFor(hostId, path);
+      return live !== undefined && live.archivedAt === undefined;
+    };
+  }
+
   private removalScope(hostId: string, project: Project): string {
     return JSON.stringify([this.store.workflowOwner(), accountSession.sessionGeneration, securityLock.lockCount,
       this.store.hostPairingKey(hostId), this.store.hostConnectionGeneration(hostId),
@@ -1627,7 +1644,11 @@ export struct HomeSessionsTab {
         if (item.project !== undefined) {
           MenuItem({ content: homeNewSessionStrings(this.lang()).editProjectEllipsis })
             .onClick((): void => {
-              this.editTarget = { hostId: item.hostId, project: item.project! };
+              this.editTarget = {
+                hostId: item.hostId,
+                project: item.project!,
+                canSubmit: this.projectEditSubmitGuard(item.hostId, item.project!),
+              };
             });
 
           MenuItem({ content: projectStrings(this.lang()).worktreeSettingsEllipsis })
@@ -3066,8 +3087,9 @@ export struct HomeSessionsTab {
         .layoutWeight(1);
     }
     .width('100%')
-    .height(36)
-    .padding({ left: 10, right: 10 })
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    .responseRegion(minTouchRegion(44))
     .borderRadius(10)
     .backgroundColor(this.sidebarSectionIndex === index ? this.palette.selected : Color.Transparent)
     .onClick((): void => this.onSelectSidebarSection(index));
@@ -3148,7 +3170,11 @@ export struct HomeSessionsTab {
         }
       } else if (project) {
         if (action === 'editProject') {
-          this.editTarget = { hostId: id, project, canSubmit: this.store.projectEditGuard(id, project.path) };
+          this.editTarget = {
+            hostId: id,
+            project,
+            canSubmit: this.projectEditSubmitGuard(id, project),
+          };
         } else if (action === 'worktree') this.openWorktreeSettingsFor(id, project.path, project.name);
         else if (action === 'import') {
           this.importTarget = { hostId: id, projectPath: project.path, projectName: project.name };
@@ -3243,8 +3269,9 @@ export struct HomeSessionsTab {
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.card)
                   .borderRadius(10)
-                  .height(30)
-                  .padding({ left: 12, right: 12 })
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .responseRegion(minTouchRegion(36))
                   .onClick((): void => {
                     const host = this.scopedHost();
                     if (host !== undefined) void this.store.reconnect(host.id);

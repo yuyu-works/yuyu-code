@@ -277,22 +277,7 @@ extension Palette {
 
 extension PlanLimit {
   /// Kettu's name for the windows it knows, else the agent's own.
-  var windowName: String {
-    switch window {
-    case "five_hour": String(localized: "5 hours")
-    case "seven_day": String(localized: "Weekly")
-    case "seven_day_opus": String(localized: "Weekly · Opus")
-    case "seven_day_sonnet": String(localized: "Weekly · Sonnet")
-    case "monthly": String(localized: "Monthly")
-    case "annual": String(localized: "Annual")
-    default:
-      if let scope, let length {
-        length == 5 * 3_600_000 ? String(localized: "5-hour · \(scope)") : String(localized: "Weekly · \(scope)")
-      } else {
-        label
-      }
-    }
-  }
+  var windowName: String { localizedWindowName }
 
   /// A window's short name, as durations so cards compare: "5h", "7d", "30d"; a window for one
   /// model or group goes by it and its length, "Fable 7d", and one of unknown length by the last
@@ -314,26 +299,7 @@ extension PlanLimit {
   }
 
   /// A window's title on an account's page, and the model it counts.
-  var title: (name: String, model: String?) {
-    switch window {
-    case "five_hour": (String(localized: "5-hour"), nil)
-    case "seven_day": (String(localized: "7-day"), nil)
-    case "monthly": (String(localized: "Monthly"), nil)
-    case "annual": (String(localized: "Annual"), nil)
-    default:
-      if let scope {
-        if length == 5 * 3_600_000 {
-          (String(localized: "5-hour"), scope)
-        } else if length == 7 * 86_400_000 {
-          (String(localized: "7-day"), scope)
-        } else {
-          (label.components(separatedBy: " · ").first ?? label, scope)
-        }
-      } else {
-        (label, nil)
-      }
-    }
-  }
+  var title: (name: String, model: String?) { localizedTitle }
 
   /// The window in a sentence: "72% of its week", "41% of its Fable week", or in left mode,
   /// "28% left of its week".

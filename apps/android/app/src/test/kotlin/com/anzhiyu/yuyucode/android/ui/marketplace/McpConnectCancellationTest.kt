@@ -42,6 +42,12 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
+import com.anzhiyu.yuyucode.kit.model.BundleInput
+import com.anzhiyu.yuyucode.kit.model.MarketAgents
+import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -119,6 +125,58 @@ class McpConnectCancellationTest {
             composition.dispose()
             recomposer.cancel()
             recomposeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `retry keeps registered agents and committed directory but accepts corrected keys`() = runTest {
+        val channel = FixtureChannel().respondJson("settings.update", """{"marketplace":{}}""")
+            .fail("marketplace.setKeys", "forbidden")
+        val install = MarketServerInstall(HostClient(channel), "demo", this)
+        val directory = BundleInput(key = "dir", title = "Folder", type = "directory", args = true)
+        val key = BundleInput(key = "key", title = "Key", type = "string", env = "A")
+        var busy by mutableStateOf(false)
+        var committed by mutableStateOf(false)
+        var agents by mutableStateOf<MarketAgents>(MarketAgents.All)
+        var path by mutableStateOf("original")
+        var draft by mutableStateOf("first")
+        lateinit var change: () -> Unit
+        suspend fun submit() = install.install(mapOf("A" to draft), {}) {
+            committed = true
+            MarketServer(
+                "demo", "demo", "Demo", "registry", agents = agents,
+                spec = McpSpec(buildJsonObject { put("command", path) }),
+            )
+        }
+        withComposition(content = {
+            val fields = McpInstallFields(install, { busy }, { committed })
+            val canChoose = fields.canChooseAgents
+            val canEditPath = fields.canEdit(directory)
+            val canEditKey = fields.canEdit(key)
+            change = {
+                if (canChoose) agents = MarketAgents.Some(listOf("one"))
+                if (canEditPath) path = "changed"
+                if (canEditKey) draft = "second"
+            }
+        }) { frame ->
+            busy = true
+            frame()
+            change()
+            assertEquals("first", draft)
+            assertFalse(submit())
+            busy = false
+            frame()
+            change()
+            assertEquals(MarketAgents.All, agents)
+            assertEquals(MarketAgents.All, install.registeredAgents)
+            assertEquals("original", path)
+            assertEquals("second", draft)
+            channel.respondJson("marketplace.setKeys", "{}")
+            assertTrue(submit())
+            assertEquals(
+                listOf("settings.update", "marketplace.setKeys", "marketplace.setKeys"),
+                channel.recorded.map { it.method },
+            )
         }
     }
 

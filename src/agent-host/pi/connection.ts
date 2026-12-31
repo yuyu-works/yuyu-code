@@ -18,7 +18,6 @@ import type { Platform } from '@shared/platform'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type {
   ConfigOption,
-  PermissionOption,
   SessionUsage,
   StopReason,
   TokenTotals,
@@ -111,6 +110,8 @@ import {
   writePiSkillRootsFile,
 } from './extension'
 import { handMcpServers } from './mcp-extension'
+import { buildPiPlanOptions, EXIT_PLAN_BUILD_MODES, parseExitPlanPayload } from './plan-approval'
+import { PiToolLoopController } from './tool-loop'
 import {
   checkWindowsCommandLineBudget,
   resolvePiWindowsCommand,
@@ -206,7 +207,6 @@ import { watchUntilGone } from '../watch-until-gone'
 
 const START_TIMEOUT_MS = 60_000
 const STATS_TIMEOUT_MS = 2_000
-const ABORT_TIMEOUT_MS = 15_000
 const SUBAGENT_INSPECT_TIMEOUT_MS = 5_000
 const SUBAGENT_INSPECT_THROTTLE_MS = 2_500
 const SUBAGENT_WATCH_DEBOUNCE_MS = 250
@@ -304,56 +304,6 @@ interface LiveSubagentTail {
   pendingRead: boolean
   lastInspectAt: number
   inspectPending: boolean
-}
-
-/** Non-plan execution modes offered on Pi's Plan approval card, matching Claude Code and agy. */
-const EXIT_PLAN_BUILD_MODES: Readonly<Record<string, 'default' | 'accept-edits' | 'auto'>> = {
-  'exit-plan-default': 'default',
-  'exit-plan-accept-edits': 'accept-edits',
-  'exit-plan-auto': 'auto',
-}
-const KEEP_PLANNING_OPTION_ID = 'keep_planning'
-
-function buildPiPlanOptions(preferred: 'default' | 'accept-edits' | 'auto'): PermissionOption[] {
-  const entries = Object.entries(EXIT_PLAN_BUILD_MODES)
-  return [
-    ...entries.map(([id, mode]): PermissionOption => {
-      const key = PI_MODE_KEYS[mode]
-      return {
-        id,
-        ...named(`pi.mode.${key}.name`, `pi.mode.${key}.description`),
-        kind: mode === 'default' ? 'allow_once' : 'allow_always',
-        ...(mode === preferred ? { preferred: true } : {}),
-      }
-    }),
-    {
-      id: KEEP_PLANNING_OPTION_ID,
-      ...named('permission.exitPlan.keepPlanning'),
-      kind: 'reject_once',
-      note: true,
-    },
-  ]
-}
-
-function parseExitPlanPayload(
-  raw: string | undefined,
-): { nonce: string; toolCallId: string; plan: string } | null {
-  if (typeof raw !== 'string' || raw === '') return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
-  const o = parsed as Record<string, unknown>
-  if (typeof o.nonce !== 'string' || o.nonce === '') return null
-  if (typeof o.plan !== 'string' || o.plan.trim() === '') return null
-  return {
-    nonce: o.nonce,
-    toolCallId: typeof o.toolCallId === 'string' ? o.toolCallId : '',
-    plan: o.plan,
-  }
 }
 
 /** Pending permission gate wait tracked for live re-evaluation on mode or grant changes. */
@@ -619,6 +569,7 @@ export class PiConnection implements AgentConnection {
   private readonly targets = new Map<string, SessionTarget>()
   private readonly gate = new ReplayGate(() => {})
   private readonly pending = new Map<string, Deferred[]>()
+  private readonly loopGuard = new PiToolLoopController()
   private readonly unregistered = new Set<string>()
   private pendingCount = 0
   /** Per-parent-session `pi-subagents` registries, kept across close/reopen for metadata lookup. */
@@ -1428,6 +1379,7 @@ export class PiConnection implements AgentConnection {
     const file = session.file
     this.files.delete(session.id)
     this.selectedLeaves.delete(session.id)
+    this.loopGuard.delete(session.id)
     if (file) await removeSessionFile(file).catch(() => {})
   }
 
@@ -1454,6 +1406,7 @@ export class PiConnection implements AgentConnection {
     this.releaseSubagentBackground(session)
     this.endDialogs(session)
     this.clearExtensionUi(session)
+    this.loopGuard.delete(sessionId)
     await this.stop(session)
   }
 
@@ -1885,7 +1838,14 @@ export class PiConnection implements AgentConnection {
         )
         extra[SCOPE_VARIABLE] = '1'
         extra[NAVIGATE_VARIABLE] = '1'
-        await handMcpServers(session.options.mcpServers, own, this.platform, args, extra)
+        await handMcpServers(
+          session.options.mcpServers,
+          own,
+          this.platform,
+          args,
+          extra,
+          start.kind === 'fork' || (start.kind === 'resume' && Boolean(start.file)),
+        )
         if (piProvider) {
           extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
         }
@@ -1925,7 +1885,14 @@ export class PiConnection implements AgentConnection {
           if (session.options.projectTrusted === true) {
             extra[PROJECT_TRUST_VARIABLE] = 'yes'
           }
-          await handMcpServers(session.options.mcpServers, own, this.platform, args, extra)
+          await handMcpServers(
+            session.options.mcpServers,
+            own,
+            this.platform,
+            args,
+            extra,
+            start.kind === 'fork' || (start.kind === 'resume' && Boolean(start.file)),
+          )
           if (piProvider) {
             extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
           }
@@ -2693,6 +2660,7 @@ export class PiConnection implements AgentConnection {
     }
     pending.acked = true
     session.queued++
+    this.loopGuard.reset(sessionId)
     // The run may have settled while the message was on its way, and pi starts none for it.
     await session.events
     if (!session.turn && session.proc === proc) void this.flushQueue(session, proc)
@@ -2724,20 +2692,18 @@ export class PiConnection implements AgentConnection {
     try {
       // Pi runs what is left in its queue after a stop, so the queue is emptied first.
       if (session.turn?.proc === proc && this.since(STEERING_SINCE)) {
+        // The run can settle before clear_queue replies. Keep its payloads apart from the next run.
+        const turn = session.turn
+        const tracked = session.pendingSteers.splice(0)
         const left = await proc.rpc
           .request<{ steering?: string[]; followUp?: string[] }>({ type: 'clear_queue' })
           .catch(() => null)
-        if (session.proc === proc) {
-          session.queued = 0
-          this.requeue(session, this.takeClearedQueue(session, left))
-        }
+        if (session.proc !== proc) return
+        if (!session.turn || session.turn === turn) session.queued = 0
+        this.requeue(session, this.matchClearedQueue(tracked, left))
+        if (session.turn !== turn) return
       }
-      if (!pending()) return
-      // Only process termination waits for a fresh response window after a host pause.
-      const due = Promise.withResolvers<void>()
-      const timer = setTimeout(due.resolve, ABORT_TIMEOUT_MS).unref()
-      const abort = proc.rpc.request({ type: 'abort' }, ABORT_TIMEOUT_MS).catch(stop)
-      await Promise.race([abort, due.promise]).finally(() => clearTimeout(timer))
+      if (pending()) await proc.rpc.abort(stop)
     } catch (error) {
       await stop(error)
     }
@@ -2909,12 +2875,45 @@ export class PiConnection implements AgentConnection {
         break
       case 'tool_execution_start':
         before = await proc.befores.get(event.toolCallId)?.text
+        if (!session.hidden && session.collected === null) {
+          this.loopGuard.noteStart(session.id, event.toolCallId, event.args)
+        }
         break
       case 'tool_execution_end': {
         const noted = proc.befores.get(event.toolCallId)
         before = await noted?.text
         proc.befores.delete(event.toolCallId)
         if (!event.isError) this.fileChanged(session, proc, event.toolCallId, event.toolName)
+        if (
+          !session.hidden &&
+          session.collected === null &&
+          session.turn &&
+          !proc.cancelling &&
+          !proc.stopping
+        ) {
+          this.loopGuard.noteEnd(
+            session.id,
+            event.toolCallId,
+            event.toolName,
+            event.result,
+            event.isError,
+            this.context.toolLoopAbortCap?.() ?? null,
+            {
+              canSteer: this.since(STEERING_SINCE),
+              steer: (message) => proc.rpc.request({ type: 'steer', message }),
+              abort: async (notice) => {
+                this.deliver(session.id, () => ({
+                  patches: [{ op: 'entry.add', entry: notice }],
+                  effects: [],
+                }))
+                await this.cancel(session.id)
+              },
+              nextNoticeId: () =>
+                this.targets.get(session.id)?.context().nextId() ?? `tool-loop-${Date.now()}`,
+              log: (level, message) => this.hooks.log(level, message),
+            },
+          )
+        }
         break
       }
     }
@@ -2925,6 +2924,7 @@ export class PiConnection implements AgentConnection {
 
   private runStarted(session: Session, proc: Proc): void {
     if (session.proc !== proc || proc.stopping) return
+    this.loopGuard.reset(session.id)
     this.flushSubagentWakeupHandoff(session)
     if (session.turn) {
       if (session.turn.proc === proc) session.turn.started = true
@@ -3005,6 +3005,7 @@ export class PiConnection implements AgentConnection {
   }
 
   private async settled(session: Session, proc: Proc, aborted: boolean): Promise<void> {
+    this.loopGuard.reset(session.id)
     this.endDialogs(session, proc)
     const registry = this.subagentRegistries.get(session.id)
     if (registry) this.deliverSubagentDiffs(session, registry.applyTurnEnd(), false)
@@ -3063,33 +3064,24 @@ export class PiConnection implements AgentConnection {
     session.pendingSteers = kept
   }
 
-  /**
-   * Matches strings returned by Pi's `clear_queue` back to tracked steered payloads in FIFO order
-   * (preferring newer entries on duplicate texts since Pi dequeues from the front).
-   */
-  private takeClearedQueue(
-    session: Session,
+  /** Match from the back because Pi consumes duplicate steers from the front. */
+  private matchClearedQueue(
+    tracked: PendingSteer[],
     left: { steering?: string[]; followUp?: string[] } | null,
   ): PendingSteer[] {
     const steering = Array.isArray(left?.steering) ? left.steering : []
     const followUp = Array.isArray(left?.followUp) ? left.followUp : []
-    const tracked = session.pendingSteers
-    session.pendingSteers = []
     if (steering.length === 0 && followUp.length === 0) return []
     const matched = new Array<PendingSteer | undefined>(steering.length)
     let cursor = tracked.length - 1
     for (let i = steering.length - 1; i >= 0; i--) {
       const text = steering[i]!
-      let found = -1
       for (let j = cursor; j >= 0; j--) {
         if (tracked[j]!.text === text) {
-          found = j
+          matched[i] = tracked[j]!
+          cursor = j - 1
           break
         }
-      }
-      if (found !== -1) {
-        matched[i] = tracked[found]!
-        cursor = found - 1
       }
     }
     const items: PendingSteer[] = steering.map(
@@ -3110,7 +3102,7 @@ export class PiConnection implements AgentConnection {
     const left = await proc.rpc
       .request<{ steering?: string[]; followUp?: string[] }>({ type: 'clear_queue' })
       .catch(() => null)
-    const items = this.takeClearedQueue(session, left)
+    const items = this.matchClearedQueue(session.pendingSteers.splice(0), left)
     if (
       items.length === 0 ||
       session.turn ||
@@ -3309,6 +3301,11 @@ export class PiConnection implements AgentConnection {
       case 'confirm':
       case 'input':
       case 'editor':
+        if (proc.cancelling) {
+          const gate = request.method === 'confirm' && request.title === PERMISSION_TITLE
+          proc.rpc.answer(request.id, gate ? { confirmed: false } : { cancelled: true })
+          return true
+        }
         if (request.method === 'confirm' && request.title === PLAN_CHECK_TITLE) {
           const valid =
             proc.permissionNonce !== null &&
@@ -3809,7 +3806,12 @@ export class PiConnection implements AgentConnection {
             ],
             effects: [],
           }
-    const options = buildPiPlanOptions(session.prePlanMode)
+    const options = buildPiPlanOptions(session.prePlanMode).map((option) => {
+      const mode = EXIT_PLAN_BUILD_MODES[option.id]
+      if (!mode) return { ...option, ...named('permission.exitPlan.keepPlanning') }
+      const key = PI_MODE_KEYS[mode]
+      return { ...option, ...named(`pi.mode.${key}.name`, `pi.mode.${key}.description`) }
+    })
     const abort = new AbortController()
     const dialogEntry = { abort, proc, answered: false }
     session.dialogs.set(request.id, dialogEntry)

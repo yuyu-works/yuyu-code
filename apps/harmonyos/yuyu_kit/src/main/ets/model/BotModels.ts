@@ -2,14 +2,22 @@
 // (YuyuKit/BotTypes.swift and YuyuKit/BotDispatchHelpers.swift).
 // Field names match the host JSON contract; timestamps are milliseconds since 1970.
 
+import type { BotChatPage } from './BotChatPages';
 import type { BotLimits } from './BotLimits';
-import type { SessionSummary } from './DomainModels';
+import type { ConfigChoice, SessionSummary } from './DomainModels';
 import { hostMessageText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
 import {
+  botPermissionHarness,
+  defaultBotPermissionMode,
+  hasRankedPermissionHarness,
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
+  isExactBotFullAccessMode,
+  isBotPermissionModeAllowed,
   minBotGrantLevel,
+  normalizeBotPermissionModeAlias,
+  widestAllowedRankedPermissionMode,
 } from './BotModelsV2';
 import type {
   BotDeliverable,
@@ -390,6 +398,11 @@ export interface BotChannelView {
   mode?: BotChannelMode;
   connection?: BotChannelConnectionSpec;
   connections?: BotChannelConnectionView[];
+  replyReview?: boolean;
+}
+
+export function botChannelDefaultReplyMode(ch?: BotChannelView): string {
+  return ch?.replyReview === false ? 'auto' : 'review_first';
 }
 
 export function botChannelEffectiveMode(ch: BotChannelView): BotChannelMode {
@@ -505,6 +518,7 @@ export interface BotView {
   mainSessionId?: string;
   defaultChatId?: string;
   chats?: BotChat[];
+  chatPage?: BotChatPage;
   chatLevel?: BotGrantLevel;
   notify?: BotNotify;
   collab?: BotCollab;
@@ -567,6 +581,7 @@ export interface BotChanges {
   clearModel?: boolean;
   clearEffort?: boolean;
   grants?: BotGrant[];
+  baseGrants?: BotGrant[];
   authorizedHosts?: BotAuthorizedHost[];
   unassignedTargetPolicy?: BotUnassignedTargetPolicy;
   targetMode?: BotTargetMode;
@@ -1176,6 +1191,7 @@ export function allBotChats(bot: BotView): BotChat[] {
       kind: c.kind,
       sessionId: c.sessionId,
       title: c.title,
+      titleManuallySet: c.titleManuallySet,
       archived: c.archived,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
@@ -1274,6 +1290,94 @@ export function effectiveBotChatLevel(bot: BotView, chat: BotChat | undefined): 
   return minBotGrantLevel(raw, ceiling);
 }
 
+/**
+ * Whether a Bot chat inherits the selected agent's configured default `startMode`.
+ * Applies only to personal chats (not channel DMs or outside groups) when neither the chat nor
+ * the Bot pins an explicit permission level.
+ */
+export function shouldBotChatInheritAgentStartMode(
+  bot: BotView,
+  chat: BotChat | undefined,
+): boolean {
+  if (chat !== undefined && (chat.kind === 'channel' || isBotChatOutsideGroup(chat))) {
+    return false;
+  }
+  return chat?.level === undefined && bot.chatLevel === undefined;
+}
+
+/**
+ * Resolves the displayed permission mode value before a Bot chat's first message:
+ * 1. Explicit pick in the composer (capped by entry ceiling on outside groups);
+ * 2. Selected agent's `startMode` for personal chats with no pinned Bot/chat level, when offered
+ *    in `choices` (mapping cross-agent full-access aliases to an offered full-access choice so
+ *    Full access is never under-displayed);
+ * 3. Kimi preserves the host-reported value until the user picks one;
+ * 4. Mapped default mode for `chat.level ?? bot.chatLevel ?? 'commands'` capped by entry ceiling,
+ *    falling back to `fallbackValue`.
+ */
+export function resolveBotEmptyPermissionMode(
+  agentId: string,
+  bot: BotView | undefined,
+  chat: BotChat | undefined,
+  choices: ConfigChoice[],
+  explicitMode: string | undefined,
+  agentStartMode: string | undefined,
+  fallbackValue: string,
+  hostVersion?: string,
+): string {
+  const harnessId = botPermissionHarness(agentId);
+  const ranked = hasRankedPermissionHarness(harnessId, hostVersion);
+  const outside = chat !== undefined && isBotChatOutsideGroup(chat);
+  if (bot === undefined || choices.length === 0 || agentId.trim().length === 0) return '';
+  const ceiling = botChatCeiling(bot, chat);
+  const choiceSet: Set<string> = new Set();
+  let offersFullAccess = false;
+  for (let i = 0; i < choices.length; i++) {
+    const val = choices[i].value;
+    choiceSet.add(val);
+    if (isExactBotFullAccessMode(val, agentId)) offersFullAccess = true;
+  }
+
+  // 1. Explicit composer pick (outside groups remain capped at entry ceiling).
+  const trimmedExplicit = (explicitMode ?? '').trim();
+  if (trimmedExplicit.length > 0) {
+    const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedExplicit) : trimmedExplicit;
+    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling, hostVersion))) {
+      return normalized;
+    }
+  }
+
+  // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
+  if (shouldBotChatInheritAgentStartMode(bot, chat)) {
+    const trimmedStart = (agentStartMode ?? '').trim();
+    if (trimmedStart.length > 0) {
+      const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedStart) : trimmedStart;
+      if (choiceSet.has(normalized)) {
+        return normalized;
+      }
+      if (ranked && isExactBotFullAccessMode(normalized, agentId) && !offersFullAccess) {
+        const clamped = widestAllowedRankedPermissionMode(harnessId, 4, false, choiceSet);
+        if (clamped !== undefined && choiceSet.has(clamped)) {
+          return clamped;
+        }
+      }
+    }
+  }
+
+  // 3. Kimi keeps the host-reported value until the user explicitly chooses another mode.
+  if (harnessId === 'kimi') {
+    return fallbackValue;
+  }
+
+  // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
+  const level = effectiveBotChatLevel(bot, chat);
+  const mapped = defaultBotPermissionMode(choices, level, agentId, hostVersion);
+  if (mapped !== undefined) return mapped;
+  // An unknown full-access mode must not be labelled as asking for permission.
+  if (level === 'full' && choices.length > 1 && /^(default|ask|read[-_]?only|plan)$/i.test(fallbackValue)) return '';
+  return choiceSet.has(fallbackValue) ? fallbackValue : '';
+}
+
 export function botLastWorkTimestamp(bot: BotView): number | undefined {
   const persisted = (bot.lastWorkAt !== undefined && bot.lastWorkAt > 0) ? bot.lastWorkAt : undefined;
   const live = (bot.lastActivityAt !== undefined && bot.lastActivityAt > 0) ? bot.lastActivityAt : undefined;
@@ -1312,7 +1416,7 @@ export function botTotalWaitingCount(bot: BotView): number {
 }
 
 /** A shallow copy of `bot`, field by field since ArkTS has no object spread. */
-function copyOfBot(bot: BotView): BotView {
+export function copyOfBot(bot: BotView): BotView {
   return {
     showWorkInProjects: bot.showWorkInProjects,
     id: bot.id,
@@ -1338,6 +1442,7 @@ function copyOfBot(bot: BotView): BotView {
     mainSessionId: bot.mainSessionId,
     defaultChatId: bot.defaultChatId,
     chats: bot.chats,
+    chatPage: bot.chatPage,
     chatLevel: bot.chatLevel,
     notify: bot.notify,
     collab: bot.collab,
@@ -1378,6 +1483,7 @@ export function withBotUnread(bot: BotView, unread: boolean): BotView {
 export function withBotChatsOf(bot: BotView, source: BotView): BotView {
   const copy = copyOfBot(bot);
   copy.chats = source.chats;
+  copy.chatPage = source.chatPage;
   copy.mainSessionId = source.mainSessionId;
   copy.defaultChatId = source.defaultChatId;
   return copy;
@@ -1909,6 +2015,31 @@ export function slugifyBotHandle(input: string): string {
   while (result.endsWith('-')) result = result.slice(0, -1);
   while (result.startsWith('-') || result.startsWith('_')) result = result.slice(1);
   return result.length === 0 ? 'bot' : result;
+}
+
+const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export function isValidBotHandle(handle: string): boolean {
+  return BOT_HANDLE_RE.test(handle);
+}
+
+export function uniqueBotHandle(wanted: string, existing: ReadonlyArray<string>): string {
+  const normalizedWanted = wanted.trim().toLowerCase();
+  const base = isValidBotHandle(normalizedWanted) ? normalizedWanted : slugifyBotHandle(wanted);
+  const taken = new Set<string>();
+  for (let i = 0; i < existing.length; i++) {
+    const h = existing[i].trim().toLowerCase();
+    if (h.length > 0) taken.add(h);
+  }
+  if (!taken.has(base)) return base;
+  for (let n = 2; n <= 99; n++) {
+    const suffix = `-${n}`;
+    let stem = base.length + suffix.length <= 32 ? base : base.slice(0, 32 - suffix.length);
+    while (stem.endsWith('-')) stem = stem.slice(0, -1);
+    const candidate = `${stem.length > 0 ? stem : 'bot'}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return base;
 }
 
 export function sanitizeBotHandleInput(input: string): string {

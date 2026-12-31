@@ -23,6 +23,8 @@ import type { SessionTarget } from '../connection'
 export interface LoggedRequest {
   sample: SpeedSample
   request: LastRequest
+  /** The model asked for a tool in this request. */
+  tool?: boolean
 }
 
 /** An agent's own record of its model requests, for one that reports only a turn's total. */
@@ -55,6 +57,10 @@ interface Turn {
   until?: number
   /** Whether a request of it was counted or timed on its own. */
   recorded: boolean
+  latest?: LoggedRequest
+  reportedStep?: boolean
+  /** Last tool completion followed by assistant text, with no further tool calls. */
+  replyAfterTool?: number
   /** Whether a read of the log waits to start, which takes in what is written until then. */
   reading: boolean
   /** Whether the session had no log when it was last looked for. */
@@ -182,10 +188,19 @@ export class AcpMetrics {
   }
 
   /** Records arrival of an assistant text or thought chunk. */
-  onOutput(sessionId: string, thought: boolean): void {
+  onOutput(sessionId: string, thought: boolean, text = ''): void {
     const state = this.states.get(sessionId)
     if (!state) return
     if (thought) state.thought = true
+    if (
+      !thought &&
+      state.turn &&
+      state.nextSentAt !== null &&
+      !state.openTools.size &&
+      text.trim()
+    ) {
+      state.turn.replyAfterTool = state.nextSentAt
+    }
     const now = this.now()
     if (state.firstOutputAt === null && state.firstToolAt === null && state.nextSentAt !== null) {
       state.sentAt = state.nextSentAt
@@ -200,6 +215,7 @@ export class AcpMetrics {
     if (!state) return
     const now = this.now()
     state.hadTools = true
+    if (state.turn) delete state.turn.replyAfterTool
     if (!done) {
       if (state.firstToolAt === null) state.firstToolAt = now
       state.openTools.add(toolCallId)
@@ -310,7 +326,10 @@ export class AcpMetrics {
 
   private recorded(state: SessionTiming): void {
     state.timesRequests = true
-    if (state.turn) state.turn.recorded = true
+    if (state.turn) {
+      state.turn.recorded = true
+      state.turn.reportedStep = true
+    }
   }
 
   private turnSince(sessionId: string): number | null {
@@ -319,7 +338,33 @@ export class AcpMetrics {
 
   /** What is left to show of a turn once each request it recorded was taken in. */
   private finish(sessionId: string, state: SessionTiming, end: TurnEnd): void {
-    if (end.turn?.recorded) return
+    if (end.turn?.recorded) {
+      // DevEco and Kilo report the last request over ACP. A busy log can still end
+      // at a tool after all retries. Keep the measured steps and only fill in the reply.
+      const { latest, replyAfterTool, reportedStep } = end.turn
+      if (
+        latest?.tool &&
+        replyAfterTool !== undefined &&
+        replyAfterTool > latest.request.at &&
+        !reportedStep &&
+        end.stopReason === 'end_turn' &&
+        end.tokens &&
+        end.tokens.output > 0
+      ) {
+        this.emitMetrics(
+          sessionId,
+          end.tokens,
+          replyAfterTool,
+          null,
+          end.endedAt,
+          true,
+          null,
+          false,
+          end.turnSince,
+        )
+      }
+      return
+    }
     if (end.stopReason === 'end_turn' && end.tokens) {
       // A turn-end total over a turn that ran tools spans their run time too, which cannot be
       // told apart from the model's, so it keeps the request's counts but gives no speed.
@@ -413,13 +458,15 @@ export class AcpMetrics {
     if (!this.host.log || cwd === undefined) return null
     const requests = await this.host.log.read(sessionId, cwd, turn.since, turn.until)
     if (!requests || this.states.get(sessionId) !== state) return requests && 0
-    for (const { sample, request } of requests) {
+    for (const logged of requests) {
+      const { sample, request } = logged
       const target = this.host.target(sessionId)
       const ctx = target?.context()
       if (!target || !ctx || ctx.replaying || ctx.cancelling) break
       // Not `recorded()`: the session may be in its next turn by now.
       state.timesRequests = true
       turn.recorded = true
+      if (!turn.latest || request.at >= turn.latest.request.at) turn.latest = logged
       const { session } = ctx.thread
       const speed = addSpeedSample(session.speed ?? state.held, sample, turnSince)
       target.apply({

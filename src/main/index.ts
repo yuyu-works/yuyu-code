@@ -41,7 +41,11 @@ import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
-import { createInstanceEgressFetch } from '@shared/instances'
+import {
+  allowsPagePublishing,
+  createInstanceEgressFetch,
+  OFFICIAL_INSTANCE_ID,
+} from '@shared/instances'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
 import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
@@ -136,7 +140,12 @@ import { AvatarDrawings } from './avatar-drawings'
 import { openDrawingPage } from './avatar-drawing-page'
 import { accountAvatarRequestUrl, avatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
-import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
+import {
+  botRemoteHandoffEvent,
+  botRemoteProjectsEvent,
+  botRemoteSessionUpdateEvent,
+  handleBotRemoteCall,
+} from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
@@ -177,7 +186,14 @@ import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/nat
 import { portChannelOf } from './remote-desktop/message-port'
 import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
+import {
+  enableMainExposeGcSwitch,
+  scheduleMainStartupGc,
+  type MainStartupGcHandle,
+} from './idle-gc'
 import { IslandBridge } from './island/bridge'
+import { listIslandDisplays, watchIslandDisplays, watchWindowDisplay } from './island/displays'
+import { desktopIslandSwitches, registerIslandDriver } from './island/driver'
 import { ISLAND_HOST_EVENTS, ISLAND_HOST_METHODS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
@@ -273,7 +289,7 @@ import {
 } from './webhook-route'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { hasRelayRegionChoice, showSponsorNodes } from '@shared/remote/relay-ui-model'
-import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
+import { accessKeyEnd, allowsOwnRelay, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { withSessions } from '@shared/remote/sessions'
 import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
@@ -418,6 +434,7 @@ const chromiumFeatures = [
   ...(process.platform === 'linux' ? ['OverlayScrollbar'] : []),
 ]
 app.commandLine.appendSwitch('enable-features', chromiumFeatures.join(','))
+enableMainExposeGcSwitch(app.commandLine)
 
 // Set before anything reads the data folder and before the single-instance lock, which Electron
 // keys on it.
@@ -654,11 +671,12 @@ async function start(): Promise<void> {
     keyringLocked = true
     broadcast('keyring:changed', true)
   })
-  // Load server instances and managed device policy before any outbound network client initializes
-  // so private/internal instances never fire official startup requests.
+  // Load instance policy before network clients so internal servers send no official requests.
   let accountRef: Account | null = null
+  let sharingRef: Sharing | null = null
   let accountFetchRef: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
   let onInstancePolicyChanged: (() => void) | null = null
+  let onRelayPolicyChanged: (() => void) | null = null
   let teams: TeamManager | null = null
   let teamTasks: TeamTaskDesk | null = null
   const instances = await InstanceManager.load({
@@ -704,14 +722,20 @@ async function start(): Promise<void> {
       }),
     changed: (snapshot) => {
       broadcast('instances:changed', snapshot)
+      // A company sign-in or sign-out can change publishing without a space switch.
+      if (TEAM_INSTANCES) sharingRef?.kettuChanged()
       teams?.accountsChanged()
     },
+    credentialsRestored: (id) => void teams?.credentialsRestored(id),
+    invalidateTeamInstance: (key) => teams?.invalidateInstance(key),
     signInFailed: (failed) => broadcast('instances:sign-in-failed', failed),
     onPolicyOrInstanceChanged: () => onInstancePolicyChanged?.(),
+    onRelayPolicyChanged: () => onRelayPolicyChanged?.(),
     log: createLogger('instances'),
   })
   if (TEAM_INSTANCES) {
     teams = new TeamManager({
+      online: () => net.isOnline(),
       userDataPath,
       cipher: desktopCipher(safeStorage),
       ...teamConnections(instances),
@@ -730,7 +754,7 @@ async function start(): Promise<void> {
         enabled: true,
         teams,
         userDataPath,
-        removeServer: (id) => instances.removeInstance(id),
+        removeServer: (id, account) => instances.removeInstance(id, account),
         ...teamConnections(instances),
         connectHost: (events) => agentHost.connectMain(events),
         tell: broadcast,
@@ -1377,9 +1401,7 @@ async function start(): Promise<void> {
     }
     return { onBattery, lowPower: onBattery || thermalHigh }
   }
-  const broadcastPowerState = (): void => {
-    broadcast('power:changed', readPowerState())
-  }
+  const broadcastPowerState = (): void => broadcast('power:changed', readPowerState())
   const initialRemote = settings.get().remote
   const idleSleepBlocker = new IdleSleepBlocker({
     backend: createPowerSaveBackend({
@@ -1510,25 +1532,20 @@ async function start(): Promise<void> {
     keptRecalls: () => keptRecalls(userDataPath, logNativePlugins),
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
   })
-  // 防止 nativePlugins 与 settings.notifications.island 双向同步时产生重入循环。
-  let syncingIslandSetting = false
   // Every host signed in to an account says its plan limit notices; this computer says each once.
   const repeatedNotices = new RepeatedNotices()
   const expiry = SUBSCRIPTION_NOTICES
     ? new DesktopExpiry(userDataPath, () => settings.get(), currentLocale)
     : null
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  // The notch island: macOS only, managed as Tier 3 native plugin, started once the first window shows.
-  // The read-only sanitized JSON snapshot runs across all desktop platforms via the same multi-host feed.
   const islandSnapshot = new IslandSnapshotWriter({
     filePath: islandSnapshotPath(userDataPath),
     log: islandLog,
   })
+  const helperAllowed = (): boolean =>
+    nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) && settings.get().notifications.island
   const island = new IslandBridge({
-    enabled: () =>
-      process.platform === 'darwin' &&
-      nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
-      settings.get().notifications.island,
+    ...desktopIslandSwitches(process.platform, helperAllowed),
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates
@@ -1538,6 +1555,7 @@ async function start(): Promise<void> {
     reduceMotion: () => shownReduceMotion(settings.get().appearance),
     style: () => settings.get().notifications.islandStyle,
     allowApprovals: () => settings.get().notifications.islandAllow,
+    display: () => settings.get().notifications.islandDisplay,
     version: app.getVersion(),
     locale: () => currentLocale(),
     limitView: () => settings.get().usage.limits,
@@ -1589,42 +1607,11 @@ async function start(): Promise<void> {
     localPlatform: process.platform,
     snapshot: islandSnapshot,
   })
-  // 将 Dynamic Island 注册为 ClientNativePluginHost 的首个官方 Tier 3 试点驱动。
-  nativePlugins.registerDriver({
-    id: DYNAMIC_ISLAND_PLUGIN_ID,
-    getRunState: () => island.state(),
-    sync: ({ installed, enabled }) => {
-      const active = installed && enabled
-      if (settings.get().notifications.island !== active) {
-        syncingIslandSetting = true
-        try {
-          settings.update({ notifications: { island: active } })
-        } finally {
-          syncingIslandSetting = false
-        }
-      }
-      island.settingsChanged()
-    },
-    restart: async ({ installed, enabled }) => {
-      if (!installed) return
-      if (enabled && !settings.get().notifications.island) {
-        syncingIslandSetting = true
-        try {
-          settings.update({ notifications: { island: true } })
-        } finally {
-          syncingIslandSetting = false
-        }
-      }
-      if (island.state().state === 'failed') {
-        island.retry()
-        return
-      }
-      await island.stopAndWait()
-      island.settingsChanged()
-    },
-    stop: async () => {
-      await island.stopAndWait()
-    },
+  const islandDriver = registerIslandDriver({
+    nativePlugins,
+    settings,
+    island,
+    log: nativePluginsLog,
   })
   registerProtocolBridge(nativePlugins, {
     appVersion: app.getVersion(),
@@ -1682,8 +1669,11 @@ async function start(): Promise<void> {
   if (modeSelected()) startNativePluginUpdateChecks(false)
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
+  let startupGc: MainStartupGcHandle | null = null
   const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
   app.on('will-quit', () => {
+    startupGc?.cancel()
+    startupGc = null
     stopWatchingThemes()
     nativePlugins.stopBackgroundUpdateChecks()
     island.quit()
@@ -1700,8 +1690,8 @@ async function start(): Promise<void> {
     message: 'Remote host sessions are still starting.',
   })
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
-  let sharingRef: Sharing | null = null
-  const ownRelayCaps = new OwnRelayCapabilities()
+  const relayOrigins = TEAM_INSTANCES ? () => instances.allowedRelayOrigins() : undefined
+  const ownRelayCaps = new OwnRelayCapabilities(undefined, undefined, relayOrigins)
   let ownRelayKeysRef: () => Readonly<Record<string, string>> = () => ({})
   let accountSignedInRef: () => boolean = () => false
   const primaryOwnRelayKeyOf = (file: SettingsFile = settings.get()): string | null => {
@@ -1710,33 +1700,32 @@ async function start(): Promise<void> {
     if (primary && keys[primary.id]) return keys[primary.id]!
     return keys.default ?? null
   }
-  const buildHostSettings = (file: SettingsFile = settings.get()) => {
-    const selected = isOnboardingModeSelected(file.onboarding)
+  const webhookRoute = (file: SettingsFile, token: string | null) => {
     const keys = ownRelayKeysRef()
     const own = file.remote.ownRelay
-    const orderedOwns = orderedEnabledOwnRelays(file.remote)
-    const resolved = resolveBotWebhookRoute({
+    return resolveBotWebhookRoute({
+      allowedRelayOrigins: relayOrigins?.(),
       cloudEnabled: effectiveDesktopCloudEnabled(file) && instances.allowsPersonalSpace(),
       signedIn: accountSignedInRef(),
       officialRelayEnabled: file.remote.relay,
-      officialAccessToken: null,
+      officialAccessToken: token,
       ownRelayEnabled: file.remote.ownRelayEnabled,
       ownRelay: own,
       ownRelayKey: primaryOwnRelayKeyOf(file),
       ownRelayFeatures: own ? ownRelayCaps.peek(own.url, own.pin) : null,
-      ownRelays: orderedOwns.map((entry) => ({
-        id: entry.id,
-        url: entry.url,
-        pin: entry.pin,
-        enabled: entry.enabled,
+      ownRelays: orderedEnabledOwnRelays(file.remote).map((entry) => ({
+        ...entry,
         key: keys[entry.id] ?? null,
         features: ownRelayCaps.peek(entry.url, entry.pin),
       })),
       webhookRelayId: file.remote.webhookRelayId,
     })
+  }
+  const buildHostSettings = (file: SettingsFile = settings.get()) => {
+    const selected = isOnboardingModeSelected(file.onboarding)
     return {
       ...hostSettings(file, systemLocale, { onboardingPending: !selected }),
-      webhookRoute: resolved.info,
+      webhookRoute: webhookRoute(file, null).info,
     }
   }
   const refreshOwnRelayCapabilities = (): Promise<void> => {
@@ -1984,7 +1973,7 @@ async function start(): Promise<void> {
       island.localHostDown()
       // No turn of this computer's host runs now; another host's turns go on with their pages.
       browserTools?.endTurns(
-        browserTools.controls.keys().filter((sessionId) => !remoteBrowser.isRemote(sessionId)),
+        browserTools.activeSessions().filter((sessionId) => !remoteBrowser.isRemote(sessionId)),
       )
       deviceHost.turnEnded(null)
       terminalHost.turnEnded(null)
@@ -2081,9 +2070,9 @@ async function start(): Promise<void> {
       }
       return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
     },
-    reopenForFileAccess: () => {
+    reopenForFileAccess: (save) => {
       if (!quit) throw new Error('Restart controller is not ready')
-      return quit.restart(() => ({}), true)
+      return quit.restart(() => ({}), true, save)
     },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
@@ -2100,8 +2089,7 @@ async function start(): Promise<void> {
       }),
   })
   hostRef.current = agentHost
-  // Set once the sharing and artifacts services exist, which follow the signed-in account.
-  let sharingKettuChanged: (() => void) | null = null
+  // Set once the artifacts service exists and can follow the signed-in account.
   let artifactsAccountChanged: (() => void) | null = null
   let recentInboxItems: InboxRecentItem[] = []
   const defaultInboxDir = join(homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
@@ -2145,6 +2133,7 @@ async function start(): Promise<void> {
     file: accountFile(userDataPath),
     daemonLoginChanged: () => remoteHostRef?.accountChanged(),
     relayAccessRejected: (access) => relayToken.rejectAccess(access),
+    credentialsRestored: () => void teams?.credentialsRestored(OFFICIAL_INSTANCE_ID),
     api: new AccountApi(accountBase, accountFetch),
     cipher: identityCipher,
     clientInfo: async () => {
@@ -2181,7 +2170,7 @@ async function start(): Promise<void> {
       agentHost.pushSettings(buildHostSettings())
       artifactsAccountChanged?.()
       broadcast('account:changed', status)
-      sharingKettuChanged?.()
+      sharingRef?.kettuChanged()
       accountChanged()
       sessionPagesAccountChanged()
       agentHost.pushMarketAccount(marketAccount())
@@ -2278,8 +2267,12 @@ async function start(): Promise<void> {
         .filter((entry) => typeof entry.url === 'string')
         .map((entry) => [entry.url!, entry]),
     )
+    const origins = relayOrigins?.()
     const ownRelayEntries = remote.ownRelays.map((config) => {
-      const live = liveOwnById.get(config.id) ?? liveOwnByUrl.get(config.url) ?? null
+      const blocked = origins && !allowsOwnRelay(origins, config.url)
+      const live = blocked
+        ? null
+        : (liveOwnById.get(config.id) ?? liveOwnByUrl.get(config.url) ?? null)
       const cachedFeatures = ownRelayCaps.peek(config.url, config.pin)
       const features = live?.features ?? (cachedFeatures ? [...cachedFeatures] : undefined)
       return {
@@ -2287,6 +2280,7 @@ async function start(): Promise<void> {
         name: config.name,
         url: config.url,
         enabled: config.enabled,
+        ...(blocked && { blockedByPolicy: true as const }),
         pinned: config.pin !== null,
         version: live?.version ?? null,
         rtt: live?.rtt ?? null,
@@ -2349,6 +2343,7 @@ async function start(): Promise<void> {
       features: PERSONAL_AGENT_V1 ? [PERSONAL_AGENT_V1_FEATURE] : [],
     },
     hosts: remoteHost.hosts,
+    ...(remoteHost.hostsReadFailed ? { hostsReadFailed: true } : {}),
     plainTextKey: remoteHost.plainTextDeviceKey,
     keyFailed: remoteHost.deviceKeyFailed,
     keyResettable: remoteHost.deviceKeyResettable,
@@ -2381,9 +2376,8 @@ async function start(): Promise<void> {
     if (hasRelayRegionChoice(regions)) facts['remote.relay-regions'] = regions.length
     const nodes = remoteHost.relayNodes?.official ?? []
     if (hasRelayRegionChoice(nodes)) facts['hosts.relay-nodes'] = nodes.length
-    if (showSponsorNodes(nodes, settings.get().remote.officialNodesOnly)) {
-      facts['hosts.official-nodes-only'] = settings.get().remote.officialNodesOnly
-    }
+    const onlyOfficial = settings.get().remote.officialNodesOnly
+    if (showSponsorNodes(nodes, onlyOfficial)) facts['hosts.official-nodes-only'] = onlyOfficial
     const shared = sharing.status()
     if (canShare(shared.kettu)) {
       facts['sharing.kettu'] = shared.kettu.account?.email ?? null
@@ -2420,8 +2414,7 @@ async function start(): Promise<void> {
       // Another host writes in its own language.
       const attention = alertText(sent as HostAttention, currentLocale())
       // While the island runs, it shows another host's too in place of a notification.
-      island.remoteAttention(hostId, attention)
-      if (island.shows(attention)) {
+      if (island.remoteAttention(hostId, attention)) {
         playAttentionSound(attention, settings.get())
         return
       }
@@ -2470,10 +2463,17 @@ async function start(): Promise<void> {
       island.remoteEvent(hostId, event)
       closeRemoteReminder(hostId, event)
       trayHostAgents?.event(hostId, event)
+      const typed = event as HostEvent
+      if (typed?.type === 'projects.changed') {
+        const known = remoteHost.hosts?.find((h) => h.id === hostId)
+        agentHost.pushBotRemoteEvent(
+          botRemoteProjectsEvent(hostId, typed.projects, known?.platform),
+        )
+        return
+      }
       const wantsBot = agentHost.wantsBotRemoteEvents
       const wantsBridge = agentHost.wantsHostBridgeEvents
       if (!wantsBot && !wantsBridge) return
-      const typed = event as HostEvent
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
@@ -2486,6 +2486,8 @@ async function start(): Promise<void> {
             summary: s,
           })
         }
+      } else if (typed?.type === 'bot.handoffSettled' && wantsBot) {
+        agentHost.pushBotRemoteEvent(botRemoteHandoffEvent(hostId, typed))
       } else if (typed?.type === 'session.removed') {
         if (wantsBot) {
           agentHost.pushBotRemoteEvent({
@@ -2515,7 +2517,7 @@ async function start(): Promise<void> {
     },
     media: hostMedia,
     directWindowEvents: true,
-    wakeOnDemand: (hostId) => onDemandWaker.trigger(hostId),
+    wakeOnDemand: (hostId, method) => onDemandWaker.trigger(hostId, method),
   })
   const onDemandWaker = createOnDemandHostWaker({
     hosts: () => remoteHost.hosts,
@@ -2545,34 +2547,11 @@ async function start(): Promise<void> {
         const file = settings.get()
         const own = file.remote.ownRelay
         const orderedOwns = orderedEnabledOwnRelays(file.remote)
-        const featuresList = await Promise.all(
-          orderedOwns.map((entry) => ownRelayCaps.ensure(entry.url, entry.pin)),
-        )
-        const ownFeatures =
-          orderedOwns.length > 0
-            ? (featuresList[0] ?? null)
-            : file.remote.ownRelayEnabled && own
-              ? await ownRelayCaps.ensure(own.url, own.pin)
-              : null
-        const resolved = resolveBotWebhookRoute({
-          cloudEnabled: effectiveDesktopCloudEnabled(file) && instances.allowsPersonalSpace(),
-          signedIn: signedIn(),
-          officialRelayEnabled: file.remote.relay,
-          officialAccessToken: current?.token ?? null,
-          ownRelayEnabled: file.remote.ownRelayEnabled,
-          ownRelay: own,
-          ownRelayKey: primaryOwnRelayKeyOf(file),
-          ownRelayFeatures: ownFeatures,
-          ownRelays: orderedOwns.map((entry, idx) => ({
-            id: entry.id,
-            url: entry.url,
-            pin: entry.pin,
-            enabled: entry.enabled,
-            key: ownRelayKeyStore.current()[entry.id] ?? null,
-            features: featuresList[idx] ?? null,
-          })),
-          webhookRelayId: file.remote.webhookRelayId,
-        })
+        await Promise.all(orderedOwns.map((entry) => ownRelayCaps.ensure(entry.url, entry.pin)))
+        if (!orderedOwns.length && file.remote.ownRelayEnabled && own) {
+          await ownRelayCaps.ensure(own.url, own.pin)
+        }
+        const resolved = webhookRoute(file, current?.token ?? null)
         return {
           hostId: hostName() || hostname(),
           accessToken: current?.token ?? null,
@@ -2588,6 +2567,7 @@ async function start(): Promise<void> {
     return handleHostBridgeCall({
       call,
       ...remoteHost.bridgeHosts,
+      currentHost: (id) => remoteHost.hosts?.find((host) => host.id === id),
       openHostIds: new Set(hostSessions.openHosts()),
       targetSnapshot: (hostId) => island.targetSnapshot(hostId),
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
@@ -2669,13 +2649,14 @@ async function start(): Promise<void> {
       }
     })
   const remoteLog = createLogger('remote-devices')
-  const notifyOwnRelaysChanged = (): void => {
+  const notifyOwnRelaysChanged = (settingsChanged = true): void => {
     remoteHost.relayChanged()
-    remoteHost.directChanged()
+    if (settingsChanged) remoteHost.directChanged()
     remoteChanged()
     agentHost.pushSettings(buildHostSettings())
     void configSyncRef?.onAccountChanged()
   }
+  onRelayPolicyChanged = () => notifyOwnRelaysChanged(false)
   const ownRelayDeps = () => ({
     keyOf: (id: string) => ownRelayKeyStore.current()[id] ?? null,
     saveKeyFor: async (id: string, key: string) => {
@@ -2692,7 +2673,9 @@ async function start(): Promise<void> {
     flush: () => settings.flush(),
     changed: notifyOwnRelaysChanged,
     check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
-      const checked = await checkRelayHere(opts)
+      const checked = await checkRelayHere(
+        relayOrigins ? { ...opts, allowed: (url) => allowsOwnRelay(relayOrigins(), url) } : opts,
+      )
       if (checked.ok) ownRelayCaps.seed(checked.url, checked.pin, checked.features)
       return checked
     },
@@ -2708,8 +2691,10 @@ async function start(): Promise<void> {
     pushUrl,
     relay: () => {
       const relayGroups = account.knownRelayGroups()
+      const allowedRelayOrigins = relayOrigins?.()
       return {
         ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeyStore.current()),
+        ...(allowedRelayOrigins && { allowedRelayOrigins }),
         ...(relayGroups !== null ? { relayGroups } : {}),
         regions: settings.get().remote.relayRegions,
       }
@@ -2736,11 +2721,7 @@ async function start(): Promise<void> {
         current: () => settings.get().remote.ownRelay,
         apply: (own) => settings.useOwnRelay(own),
         changed: notifyOwnRelaysChanged,
-        check: async (opts) => {
-          const checked = await checkRelayHere(opts)
-          if (checked.ok) ownRelayCaps.seed(checked.url, checked.pin, checked.features)
-          return checked
-        },
+        check: ownRelayDeps().check,
       })
     },
     addOwnRelay: (input) => addOwnRelay(input, ownRelayDeps()),
@@ -2776,6 +2757,7 @@ async function start(): Promise<void> {
     },
     relayTokenReady: () => relayToken.ready(),
     relayUnauthorized: (token) => relayToken.unauthorized(token),
+    relayReconnect: () => relayToken.reconnect(),
     nodeTokensMissing: (refused) => relayToken.nodeTokensMissing(refused),
     ...deviceKeyStore(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
@@ -2939,13 +2921,16 @@ async function start(): Promise<void> {
     if (!accountInUse()) return null
     return (await account.currentToken(refused).catch(() => null))?.token ?? null
   }
-  const ownRelaySyncConfigs = () =>
-    resolveOwnRelaySyncConfigs({
-      ownRelays: orderedEnabledOwnRelays(settings.get().remote),
+  const ownRelaySyncConfigs = () => {
+    const enabled = orderedEnabledOwnRelays(settings.get().remote)
+    const origins = relayOrigins?.()
+    return resolveOwnRelaySyncConfigs({
+      ownRelays: origins ? enabled.filter(({ url }) => allowsOwnRelay(origins, url)) : enabled,
       accessKeys: ownRelayKeyStore.current(),
       featuresFor: (entry) => ownRelayCaps.peek(entry.url, entry.pin),
-      createFetch: createPinnedRelayFetch,
+      createFetch: (pin) => createPinnedRelayFetch(pin, relayOrigins),
     })
+  }
   const ownRelaySyncConfigFor = (backendId: string) => {
     const configs = ownRelaySyncConfigs()
     if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
@@ -3172,12 +3157,12 @@ async function start(): Promise<void> {
     },
     (url) => drawsThemes(rendererPage(url)),
   )
-  // A session of its own, so publishing follows the proxy setting rather than the artifacts'
-  // window proxy, and keeps no cookies or storage of its own.
-  const sharingSession = session.fromPartition('kettu-sharing')
+  const sharingSession = session.fromPartition('kettu-sharing') // Own proxy, no saved cookies.
   networkGate.guardSessions([sharingSession])
   await sharingSession.setProxy(sessionProxy(settings.get().proxy))
+  const allowPublishing = () => !TEAM_INSTANCES || allowsPagePublishing(instances.snapshot())
   const sharing = await Sharing.load({
+    allowPublishing,
     userDataPath,
     contentDir: join(userDataPath, 'artifacts', 'content'),
     host: {
@@ -3202,7 +3187,6 @@ async function start(): Promise<void> {
     },
     encryptionAvailable: () => canProtectSecrets(identityCipher),
     plainText: identityCipher.plainText,
-    // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
     fetch: createInstanceEgressFetch(
       guardYuyuFetch(
         (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,
@@ -3215,6 +3199,7 @@ async function start(): Promise<void> {
       onceFetch(
         (index) => session.fromPartition(`kettu-sharing-new-${index}`) as unknown as OnceSession,
         () => sessionProxy(settings.get().proxy),
+        allowPublishing,
       ),
       cloudOn,
       [accountBase],
@@ -3226,7 +3211,6 @@ async function start(): Promise<void> {
   })
   sharingRef = sharing
   reconcileSharing = () => void sharing.reconcile()
-  sharingKettuChanged = () => sharing.kettuChanged()
   sharingArtifactsChanged = () => sharing.artifactsChanged()
   let quit: QuitFlow | null = null
   const updater = new Updater({
@@ -3396,6 +3380,11 @@ async function start(): Promise<void> {
     join(homedir(), YUYU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => shell.trashItem(folder),
     (message) => log.warn(message),
+    homedir(),
+    {
+      beforeRemove: (id) => agentHost.prepareAgentRemove(id),
+      onRemoveFailed: (id) => agentHost.prepareAgentRemove(id, { release: true }),
+    },
   )
   agentFoldersRef = agentFolders
   await agentFolders.moveCreatedAgents(join(userDataPath, 'agent-config'))
@@ -3403,7 +3392,7 @@ async function start(): Promise<void> {
   const reports = new Reports(
     {
       build: async (params) => {
-        if (agentHost.state === 'ready') return agentHost.report(params)
+        if (agentHost.answers) return agentHost.report(params)
         // The agent host is what the report is often about; main reads the logs itself then.
         return writeReport(
           {
@@ -3514,10 +3503,10 @@ async function start(): Promise<void> {
     rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
     log: createLogger('storage-cleanup'),
   })
-
   hostAdmin = new HostAdmin({
     settings,
     agentFolders,
+    agentStatuses: () => agentHost.agentStatuses(),
     platform: process.platform,
     remote: remoteHost,
     remoteStatus,
@@ -3704,7 +3693,7 @@ async function start(): Promise<void> {
     void dialog.showMessageBox({ type: 'warning', message: t('settings.newerFile') })
   }
   warnAboutSettings()
-  settings.onChange((next, changed) => {
+  settings.onChange((next, changed, uninstalled) => {
     warnAboutSettings()
     const transition = networkGate.observeChange(next)
 
@@ -3736,17 +3725,8 @@ async function start(): Promise<void> {
       globalToggleShortcut.sync(next.shortcuts.toggleWindow)
       syncCaptureShortcut(next.shortcuts)
     }
-    if (
-      !syncingIslandSetting &&
-      changed.has('notifications') &&
-      nativePlugins.isInstalled(DYNAMIC_ISLAND_PLUGIN_ID) &&
-      nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) !== next.notifications.island
-    ) {
-      void nativePlugins
-        .setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, next.notifications.island)
-        .catch((error: unknown) => {
-          nativePluginsLog.warn(`同步灵动岛启用状态失败: ${String(error)}`)
-        })
+    if (changed.has('notifications')) {
+      islandDriver.syncFromSettings(next.notifications.island)
     }
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
@@ -3763,7 +3743,7 @@ async function start(): Promise<void> {
     ) {
       agentHost.pushSettings(buildHostSettings(next))
     }
-    if (changed.has('marketplace')) marketKeys.prune()
+    if (changed.has('marketplace')) marketKeys.prune(uninstalled)
     if (changed.has('remote')) {
       if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {
@@ -3860,7 +3840,7 @@ async function start(): Promise<void> {
       accountAvatars.resetRetryState()
       void accountProxy.then(() => {
         account.onProxyChanged()
-        relayToken.resume()
+        relayToken.reconnect()
       })
       void browserProxy.sync(next.proxy, next.browser.proxy)
       const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
@@ -3901,6 +3881,7 @@ async function start(): Promise<void> {
   }
   // Shows the teams saved here right away, then asks their servers.
   teams?.accountsChanged()
+  watchIslandDisplays((displays) => broadcast('island:displays-changed', displays))
 
   registerIpcHandlers({
     pluginProfiles,
@@ -3969,6 +3950,7 @@ async function start(): Promise<void> {
     reports,
     storage: storageCleanup,
     island,
+    islandDisplays: listIslandDisplays,
     nativePlugins,
     globalShortcuts: { toggleWindow: globalToggleShortcut, captureArea: globalCaptureShortcut },
     areaCapture,
@@ -3976,7 +3958,6 @@ async function start(): Promise<void> {
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
       account.onProxyChanged()
-      relayToken.resume()
     },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)
@@ -4091,6 +4072,7 @@ async function start(): Promise<void> {
     // 主窗口进入/退出 HTML 全屏（如视频全屏）时暂隐并无损恢复内置浏览器视图，防止原生子视图压盖全屏内容。
     window.on('enter-html-full-screen', () => browserViews.setHtmlFullscreen(window, true))
     window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
+    watchWindowDisplay(window, (id) => island.windowDisplayChanged(id))
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
     // Handle revoked-window recovery reloads and dev/debug DevTools shortcuts without globally
@@ -4182,6 +4164,7 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('suspend', () => {
     suspended = true
+    teams?.suspend()
     windowHangs.setSuspended(true)
     remoteDesktop.revokeComputerLive('locked')
     betaVerification.pause()
@@ -4199,9 +4182,7 @@ async function start(): Promise<void> {
     broadcastPowerState()
     if (process.platform === 'win32') agentHost.battery(false)
   })
-  powerMonitor.on('thermal-state-change', () => {
-    broadcastPowerState()
-  })
+  powerMonitor.on('thermal-state-change', broadcastPowerState)
   const resumeConnections = (jumpMs?: number): void => {
     remoteDesktop.resumePrivacy()
     betaVerification.resume()
@@ -4217,6 +4198,7 @@ async function start(): Promise<void> {
     remoteHost.resume()
     configSync?.resumed()
     externalBrowser.probeExtensionsOnResume()
+    teams?.resumed()
     teamTasks?.resumed()
   }
   clockJump = watchClockJump((jumpMs) => {
@@ -4285,6 +4267,7 @@ async function start(): Promise<void> {
     // Remembers access that works now, so that a later refusal reads as stale.
     void fullDiskAccessStatus()
     scheduleShortcutSync()
+    startupGc = scheduleMainStartupGc({ log })
   }
   if (start === 'hidden') {
     hiddenShortcutSyncTimer = setTimeout(() => {
@@ -4301,13 +4284,12 @@ async function start(): Promise<void> {
     startDeferredServices()
   }, 10_000)
   deferredServicesTimer.unref?.()
-  if (window.isVisible()) {
-    startDeferredServices()
-  }
-  window.once('show', () => {
+  const onFirstShown = (): void => {
     startDeferredServices()
     void nativePluginsReady.finally(() => island.firstWindowShown())
-  })
+  }
+  if (window.isVisible()) onFirstShown()
+  else window.once('show', onFirstShown)
   ready = true
   deepLinks.markReady()
 

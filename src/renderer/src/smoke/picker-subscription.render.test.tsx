@@ -1,9 +1,9 @@
-import { OverviewAlertStrip } from '@renderer/features/overview/overview-alerts'
 import { SubscriptionNoticeCard } from '@renderer/features/sidebar/subscription-notice-card'
 import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AgentStatus, YuyuRole } from '@shared/agent-host'
+import type { ModelProvider } from '@shared/providers'
 import { localDay } from '@shared/remote/relay-report'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentModelPicker } from '@renderer/features/agents/agent-model-picker'
@@ -12,6 +12,7 @@ import {
   pickerSubscriptionTag,
 } from '@renderer/features/session/new-session/picker-subscription'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { seedStores } from './fixtures'
 
@@ -163,6 +164,74 @@ describe('New session subscription picker', () => {
     view.getByRole('tab', { name: /^claude-code,/ })
     fireEvent.click(view.getByRole('option', { name: /^Second/ }))
     expect(choose).toHaveBeenCalledExactlyOnceWith('model', 'second')
+  })
+
+  it('keeps a bound provider selectable when the official subscription stops', () => {
+    const provider: ModelProvider = {
+      id: 'relay',
+      name: 'Relay',
+      icon: 'generic',
+      kind: 'custom',
+      presetId: null,
+      followPresetUpdates: false,
+      isLocal: false,
+      endpoints: { anthropic: 'https://relay.example.com' },
+      authKind: 'x-api-key',
+      headers: {},
+      key: { set: true, last4: '1234' },
+      currency: null,
+      balanceSpec: null,
+      balance: null,
+      budget: null,
+      status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+      models: [
+        {
+          id: 'relay-fast',
+          name: 'Relay Fast',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const previous = useAgentProvidersStore.getState()
+    onTestFinished(() => useAgentProvidersStore.setState(previous))
+    useAgentProvidersStore.setState({
+      byHost: {
+        __local__: {
+          providers: [provider],
+          configs: { 'claude-code': { bindings: [{ providerId: provider.id }] } },
+          loaded: true,
+          loading: false,
+        },
+      },
+    })
+    const pick = vi.fn()
+    const picker = (status: AgentStatus) => (
+      <AgentModelPicker
+        open
+        hostId={null}
+        surface="newSession"
+        agents={[status]}
+        agentId={status.id}
+        config={config}
+        onPickProvider={pick}
+      />
+    )
+    const source = profile('claude-code')
+    const view = render(picker(source))
+    view.getByRole('option', { name: /^Second/ })
+    view.rerender(picker({ ...source, subscription: stopped }))
+    expect(view.queryAllByRole('option', { name: /^(First|Second)/ })).toHaveLength(0)
+    fireEvent.click(view.getByRole('option', { name: /^Relay Fast/ }))
+    expect(pick).toHaveBeenCalledExactlyOnceWith(
+      source.id,
+      expect.objectContaining({ provider, protocol: 'anthropic', modelId: 'relay-fast' }),
+      {},
+    )
   })
 
   it.each(['en', 'zh-CN'] as const)(
@@ -359,7 +428,7 @@ function SidebarReminder() {
 }
 
 it.each(['en', 'zh-CN'] as const)(
-  'follows the shared notice switch in both views in %s',
+  'follows the subscription notice switch in the sidebar in %s',
   async (lang) => {
     await applyLanguage(lang)
     const agent = profile('codex', {
@@ -368,24 +437,13 @@ it.each(['en', 'zh-CN'] as const)(
       subscription: { ...stopped, bots: 1, routines: 1 },
     })
     useAgentsStore.getState().setAll([agent])
-    const notices = (
-      <>
-        <section>
-          <SidebarReminder />
-        </section>
-        <section>
-          <OverviewAlertStrip hostFilter={null} />
-        </section>
-      </>
-    )
-    const view = render(notices)
-    const [card, strip] = view.container.querySelectorAll('section')
+    const view = render(<SidebarReminder />)
+    const card = view.container
     const title = lang === 'en' ? 'Codex’s subscription stopped' : 'Codex 的订阅停了'
-    expect(card!.textContent).toContain(title)
-    expect(card!.textContent).toContain(
+    expect(card.textContent).toContain(title)
+    expect(card.textContent).toContain(
       lang === 'en' ? '1 routine and 1 Bot stopped' : '1 个定时任务、1 个 Bot 停下来了',
     )
-    expect(strip!.textContent).toContain(title)
     view.unmount()
     useAgentsStore
       .getState()

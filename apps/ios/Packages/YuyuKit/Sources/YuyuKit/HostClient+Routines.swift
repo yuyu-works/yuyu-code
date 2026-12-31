@@ -17,10 +17,7 @@ extension HostClient {
     _ source: Routine, name: String, isolation: isolated (any Actor)? = #isolation,
     isCurrent: () -> Bool, apply: (Routine) -> Void
   ) async throws -> RoutineCopyStatus {
-    let draft = RoutineDraft(
-      name: name, prompt: source.prompt, agentId: source.agentId, projectPath: source.projectPath,
-      options: source.options, schedule: source.schedule, scope: source.scope,
-      timeLimitMinutes: source.timeLimitMinutes, enabled: false)
+    let draft = source.duplicateDraft(name: name)
     let copy = try await createRoutine(draft)
     guard !copy.id.isEmpty, copy.id != source.id else { return .mayBeEnabled }
     guard isCurrent() else { return copy.enabled ? .mayBeEnabled : .disabled }

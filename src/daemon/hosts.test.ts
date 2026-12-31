@@ -367,9 +367,6 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             result: { id: 'work-remote-created', branch: 'bot/patch' },
           })
           return
-        case 'bots.list':
-          remote.send({ type: 'response', id: msg.id, result: { bots: [], requests: [] } })
-          return
         case 'bots.checkFolder':
           remote.send({
             type: 'response',
@@ -433,6 +430,40 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
           return
         case 'sessions.botWorkFullAccess':
           remote.send({ type: 'response', id: msg.id, result: null })
+          return
+        case 'bots.list':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: { bots: [], requests: [], channels: [] },
+          })
+          return
+        case 'bots.agentHandoff':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: {
+              handoffId: 'ho-remote-1',
+              botId: 'bot-1',
+              botName: 'Helper',
+              botHandle: 'helper',
+              botSessionId: 'remote-ho-sess-1',
+            },
+          })
+          return
+        case 'bots.agentHandoffResult':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: { found: true, status: 'running', botSessionId: 'remote-ho-sess-1' },
+          })
+          return
+        case 'bots.agentHandoffFollowUp':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: { delivered: 'sent' },
+          })
           return
         case 'sessions.botWorkDelivery':
           remote.send({
@@ -592,6 +623,36 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         sessionId: 'work-remote-1',
         op: 'clean',
         why: 'merged',
+      },
+      list_remote_bots: { kind: 'list_remote_bots' },
+      agent_handoff: {
+        kind: 'agent_handoff',
+        hostId: HOST_ONLINE,
+        payload: {
+          botId: 'bot-1',
+          sourceSessionId: 'sess-a',
+          sourceHostId: 'host-a',
+          text: 'Take over',
+          callerLevel: 'commands',
+          origin: 'owner',
+          chain: [],
+          fromBotId: null,
+        },
+      },
+      read_remote_handoff: {
+        kind: 'read_remote_handoff',
+        hostId: HOST_ONLINE,
+        handoffId: 'ho-remote-1',
+      },
+      agent_handoff_follow_up: {
+        kind: 'agent_handoff_follow_up',
+        hostId: HOST_ONLINE,
+        payload: {
+          handoffId: 'ho-remote-1',
+          sourceSessionId: 'sess-a',
+          text: 'Follow up',
+          now: false,
+        },
       },
     }
 

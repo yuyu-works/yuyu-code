@@ -6,6 +6,7 @@ import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts'
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import * as kit from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { launch } from './external-arrival.mjs';
 
 const secret = 'fake-voice-canary-Q4TR9';
 const spoken = 'dictation-canary-7359';
@@ -53,6 +54,87 @@ function vaultFixture() {
   vault.bind('official', account('alice'));
   return { vault, data, out, restart };
 }
+
+test('a company change interrupts before revoking the engine, even for a refreshed profile', () => {
+  const scope = 'inst_0123456789abcdef01234567';
+  for (const [server, next] of [[scope, account('bob')], [scope, { status: 'signedOut' }],
+    ['official', { status: 'loading' }], ['official', account('alice')]]) {
+    const { vault } = vaultFixture();
+    vault.bind(scope, account('alice'));
+    const events = [];
+    vault.watch(() => events.push('revoked'));
+    const stop = vault.watchAccount((owner) => events.push(owner));
+    vault.bind(scope, { status: 'loading' });
+    vault.bind(scope, account('alice'));
+    assert.deepEqual(events, []);
+    vault.willBind(server, next);
+    assert.deepEqual(events, [kit.newSessionDraftKey(scope, 'alice')]);
+    vault.bind(server, next);
+    assert.equal(events.filter(event => event !== 'revoked').length, 1);
+    stop();
+  }
+});
+
+test('losing the active server also stops speech while the server list needs recovery', () => {
+  const { vault } = vaultFixture();
+  const events = [];
+  vault.watchAccount(owner => events.push(owner));
+  vault.bind(kit.RECOVERY_INSTANCE_ID, { status: 'signedOut' });
+  assert.deepEqual(events, [kit.newSessionDraftKey('official', 'alice')]);
+});
+
+for (const [event, state] of [['profile change', account('bob')], ['sign out', { status: 'signedOut' }]]) {
+  test('personal dictation is recovered before publishing a ' + event + ' with teams off', () => {
+    const { vault } = vaultFixture();
+    vault.bind('', account('alice'));
+    const events = [];
+    let publish;
+    const { ability } = launch({}, {
+      TEAM_INSTANCES: false, voiceVault: vault, accountScopeKey: () => '',
+      accountAvatarStore: { ensureStorageInitialized() {}, onAccountState() {} },
+      observeCardAccount() {},
+      observeAccountState(after, before) {
+        publish = state => { before(state); events.push('published'); after(state); };
+      },
+    });
+    ability.onCreate({});
+    vault.watch(() => events.push('revoked'));
+    vault.watchAccount(owner => events.push(owner));
+    publish(state);
+    assert.deepEqual(events, [kit.newSessionDraftKey('official', 'alice'), 'published', 'revoked']);
+  });
+}
+
+test('personal dictation and credentials are untouched by a same-account refresh', () => {
+  for (const scope of ['', 'official']) {
+    const { vault } = vaultFixture();
+    vault.bind(scope, account('alice'));
+    vault.save(grant(), true);
+    const before = vault.revision;
+    const events = [];
+    vault.watch(() => events.push('revoked'));
+    vault.watchAccount(owner => events.push(owner));
+    vault.bind(scope, { status: 'loading' });
+    vault.bind(scope, { ...account('alice'), busy: true });
+    vault.bind(scope, account('alice'));
+    assert.deepEqual(events, []);
+    assert.equal(vault.revision, before);
+    assert.equal(vault.load().selected, true);
+    vault.bind(scope, account('bob'));
+    assert.deepEqual(events, [kit.newSessionDraftKey('official', 'alice'), 'revoked']);
+  }
+});
+
+test('the first personal sign-in never offers to restore guest dictation', () => {
+  const { restart } = vaultFixture();
+  const vault = restart();
+  const interrupted = [];
+  vault.watchAccount(owner => interrupted.push(owner));
+  vault.bind('', { status: 'signedOut' });
+  vault.bind('', { status: 'signingIn' });
+  vault.bind('', account('alice'));
+  assert.deepEqual(interrupted, []);
+});
 
 test('the unlocked, device-only asset keeps the selected login and consent, never UI storage', () => {
   const { vault, data, out } = vaultFixture();
@@ -150,7 +232,7 @@ async function recording(t, options = {}) {
   const events = [], frames = [], replies = [], waiters = [];
   const policy = { allowOfficialAccount: true };
   const draft = { target: 'one', text: 'ab', caret: 1 };
-  let read, started = 0, connections = 0, stopped = 0, closed = 0, locked = false;
+  let interrupt, read, started = 0, connections = 0, stopped = 0, closed = 0, locked = false;
   function push(value) {
     if (waiters.length) waiters.shift()(value);
     else replies.push(value);
@@ -183,7 +265,7 @@ async function recording(t, options = {}) {
       assert.equal(capturerInfo.source, 'mic');
       await options.capture;
       return {
-        on(name, cb) { if (name === 'readData') read = cb; }, off() {},
+        on(name, cb) { if (name === 'readData') read = cb; if (name === 'audioInterrupt') interrupt = cb; }, off() {},
         async start() { started++; }, async stop() { stopped++; }, async release() {},
       };
     },
@@ -204,15 +286,18 @@ async function recording(t, options = {}) {
   const controller = new VoiceInputController({
     supported: true, request: async () => true, create: async () => engine,
     draft: () => ({ ...draft }), canCapture: () => !locked,
+    interrupted: options.interrupted,
     insert: text => events.push(text),
     changed: () => { if (controller.phase === 'failed') events.push(controller.failure); },
   });
+  t.after(vault.watchAccount(owner => controller.accountChanged(owner)));
   t.after(() => controller.cancel());
   await controller.start();
   await settle();
   return {
     controller, frames, events, draft, vault, out,
     state: () => ({ connections, started, stopped, closed }),
+    interrupt: () => interrupt(),
     lock: () => { locked = true; },
     pcm: data => read?.(data.buffer),
     disconnect: () => push(new Error(secret + spoken)),
@@ -235,6 +320,26 @@ test('no consent or private server means no connection, no microphone, no audio'
     assert.equal(r.state().started, 0);
     assert.equal(r.frames.length, 0);
   }
+});
+
+test('switching to a company server closes cloud capture before sending queued audio and keeps only the last text', async t => {
+  const kept = [];
+  const pending = Promise.withResolvers();
+  const r = await recording(t, { compress: pending.promise,
+    interrupted: (draft, text, owner) => kept.push([draft.target, text, owner]) });
+  r.reply({ result: { text: 'first' } });
+  r.reply({ result: { text: 'revision' } });
+  r.pcm(new Uint8Array(6400));
+  await settle();
+  r.vault.bind('inst_0123456789abcdef01234567', { status: 'loading' });
+  assert.equal(r.controller.active, false);
+  pending.resolve();
+  r.reply({ result: { text: 'late' } }, true);
+  await settle();
+  assert.deepEqual(kept, [['one', 'arevisionb', kit.newSessionDraftKey('official', 'alice')]]);
+  assert.deepEqual(r.frames.map(f => f.sequence), [1]);
+  assert.deepEqual(r.state(), { started: 1, stopped: 1, connections: 1, closed: 1 });
+  assert.deepEqual(r.events, []);
 });
 
 test('flush a partial read once, use only the final revision, and ignore text after isFinal', async t => {
@@ -483,4 +588,45 @@ test('only fresh credentials and consent can replace a pending removal', () => {
   assert.equal(vault.load().auth.apiKey, 'replacement-key');
   assert.equal(vault.needsRemoval, false);
   assert.equal(vault.load().selected, true);
+});
+
+test('an offline foreground check cannot confirm the old profile or discard its speech', async () => {
+  for (const online of [false, true]) {
+    const { vault } = vaultFixture();
+    const session = { state: account('alice'), setForeground() {} };
+    const saved = [];
+    vault.bind('', session.state);
+    vault.suspend(owner => saved.push(owner));
+    const { ability } = launch({}, {
+      accountSession: session, voiceVault: vault, securityLock: { onForeground() {} },
+      notificationController: { refreshPermission() {} }, instanceStore: { refreshPolicy() {} },
+      inlineMathStore: { retryRetainedFailures() {} },
+      teamDesk: () => null, relayRegions: { setForeground() {} },
+      refreshAccount: async () => {
+        // A failed check republishes the cached reading even when its error is hidden.
+        session.state = online ? account('alice') : { ...session.state, busy: false };
+        vault.bind('', session.state);
+      },
+    });
+    ability.syncNetwork = () => {};
+    ability.syncSystemReduceMotion = () => {};
+    ability.onForeground();
+    await new Promise(resolve => setImmediate(resolve));
+    vault.bind('', account('bob'));
+    assert.deepEqual(saved, online ? [] : [kit.newSessionDraftKey('official', 'alice')]);
+  }
+});
+
+test('an incoming call preserves the latest cloud revision without sending or accepting a late final', async t => {
+  const saved = [];
+  const r = await recording(t, { interrupted: (draft, text) => saved.push([draft.target, text]) });
+  r.reply({ result: { text: 'one' } });
+  r.reply({ result: { text: 'one two' } });
+  await settle();
+  r.interrupt();
+  r.reply({ result: { text: 'late' } }, true);
+  await settle();
+  assert.deepEqual(saved, [['one', 'aone twob']]);
+  assert.deepEqual(r.events, []);
+  assert.equal(r.state().stopped, 1);
 });

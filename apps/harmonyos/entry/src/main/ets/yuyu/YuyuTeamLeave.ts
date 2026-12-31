@@ -47,6 +47,10 @@ export function teamLeaveUnconfirmed(language: string): string {
 
 function why(problem: TeamObstacle, zh: boolean, team: boolean): string {
   switch (problem.reason) {
+    case 'leave-unsupported':
+      return zh ? '这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。' :
+        'This server doesn’t support leaving a team from your phone yet. ' +
+        'Leave from your computer, or ask an admin to update the server.';
     case 'team-owner':
       return zh ? '你是团队所有者。请先把团队转让给另一位成员，或解散团队。' :
         'You own this team. Transfer ownership to another member or dissolve the team first.';

@@ -1,6 +1,7 @@
 import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
 import { PublishedNotices } from '../main/ets/state/PublishedNotices.ts';
+import * as subscriptionAlerts from '../main/ets/state/SubscriptionNotices.ts';
 import { formatBotCount } from '../main/ets/state/BotCountText.ts';
 import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
 // The share sheet, the notification of a finished job and a Bot's settings (#408), pressed through on the
@@ -16,7 +17,7 @@ import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { parseBotRequest, parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
 import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
@@ -415,7 +416,8 @@ test('a share that takes the place of another is the one on screen', () => {
 function phone(mac) {
   const published = [];
   const system = {
-    ...parts, ...noticeAnswers, PublishedNotices, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, ...subscriptionAlerts, PublishedNotices, notificationPermissionOption,
+    canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },
@@ -524,6 +526,7 @@ test('a finished job without an artifact opens its chat, also without an assista
 // The switches on the page as it was last drawn, each with what it was given.
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+  HostCallError,
   securityLock: { mayChooseFullAccess: async () => true }, ...accessText,
   ...parts, ...load('components/ChoiceMenu.ets', choiceMenu), friendlyErrorWords, formatBotCount, ...botFeedback,
   HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
@@ -570,8 +573,10 @@ test('a second change in a Bot\'s settings keeps the first', async () => {
   assert.deepEqual([limits.maxConcurrent, limits.maxDaily], [3, 50]);
 
   // The seven switches: the assistant, automatic hand-offs, two of who may call it and three notifications.
+  // Toggle private last because turning private on hides Accept handoffs (7 -> 6 switches).
   assert.equal(switchesOn(page).length, 7);
-  for (let at = 1; at < 7; at++) await switchesOn(page)[at].change(!switchesOn(page)[at].on);
+  for (const at of [1, 2, 4, 5, 6, 3]) await switchesOn(page)[at].change(!switchesOn(page)[at].on);
+  assert.equal(switchesOn(page).length, 6);
   const { routing, collab, notify } = mac.bots.get('bot-writer');
   assert.equal(routing.acceptAutoRoute, false);
   assert.deepEqual([collab.acceptHandoffs, collab.private], [false, true]);

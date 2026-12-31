@@ -187,11 +187,16 @@ export class SshLeaseManager {
   }
 
   /** Returns the active lease for a given session and server id, preferring `exec` over `read`. */
-  leaseFor(sessionId: string, serverId: string): SshAccessLease | null {
+  leaseFor(
+    sessionId: string,
+    serverId: string,
+    options?: { confirmed?: boolean },
+  ): SshAccessLease | null {
     const now = Date.now()
     let best: SshAccessLease | null = null
     for (const lease of this.leases.values()) {
       if (lease.sessionId !== sessionId) continue
+      if (options?.confirmed && this.unconfirmed.has(lease.id)) continue
       if (lease.expiresAt !== null && lease.expiresAt <= now) continue
       if (!lease.serverIds.includes(serverId)) continue
       if (!best || (best.level === 'read' && lease.level === 'exec')) best = lease

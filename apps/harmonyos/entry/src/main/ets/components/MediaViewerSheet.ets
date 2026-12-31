@@ -12,6 +12,7 @@ import {
   mediaDisplayName,
   mediaProbeOrder,
   parseMarkdown,
+  utf8Decode,
   visibleMediaViewerItems,
 } from '@yuyu/kit';
 import type { MarkdownBlock, MarkdownSpan, MediaItem } from '@yuyu/kit';
@@ -21,6 +22,7 @@ import { resolveMediaSwipeDelta } from '../state/AttachmentPreview';
 import type { DraftImageReader } from '../state/AttachmentPreview';
 import { formatMediaSaveFailure } from '../state/ActionFeedback';
 import type { BotActionError } from '../state/BotActionFeedback';
+import { svgToPngDataUrl } from '../state/BotAvatarPixels';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { readOrientation, writeOrientation } from '../state/MainWindow';
 import { MEDIA_CONTROLS_TOP, mediaVideoBox } from '../state/MediaViewerLayout';
@@ -29,6 +31,7 @@ import {
   mediaBytesToDataUrl,
 } from '../state/MediaProtocol';
 import type { MediaReadResult } from '../state/MediaProtocol';
+import { isGallerySvg } from '../state/ReplyGalleryCache';
 import { RemoteDesktopOrientation } from '../state/RemoteDesktopOrientation';
 import type { HostFileContent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
@@ -41,6 +44,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { saveMediaBytesToDeviceResult } from './ThreadMediaCards';
 import { showAppToast, ToastOverlay } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const VIEWER_BG: string = '#000000';
 const VIEWER_INK: string = '#EAEAEA';
@@ -453,6 +457,8 @@ export struct AudioClipView {
 interface LoadedSlotState {
   status: 'loading' | 'ready' | 'error';
   dataUrl?: string;
+  originalBytes?: Uint8Array;
+  previewOnly?: boolean;
   videoFilePath?: string;
   width?: number;
   height?: number;
@@ -461,10 +467,20 @@ interface LoadedSlotState {
   retryable?: boolean;
 }
 
+function previewFileName(name: string, url: string): string {
+  const match = /^data:image\/(png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon);/i.exec(url);
+  if (match === null) return name;
+  const format = match[1].toLowerCase();
+  const ext = format === 'jpeg' ? 'jpg' : (format.endsWith('icon') ? 'ico' : format);
+  const dot = name.lastIndexOf('.');
+  return (dot > 0 ? name.slice(0, dot) : name) + '.' + ext;
+}
+
 @Component
 export struct MediaViewerSheet {
   store: AppStore | undefined = undefined;
   @Prop hostId: string = '';
+  @Prop @Watch('onConnectionChanged') online: boolean = true;
   @Prop @Watch('onItemsChanged') items: MediaItem[] = [];
   readDraftImage?: DraftImageReader;
   private draftLoads: Map<string, MediaItem> = new Map();
@@ -496,6 +512,14 @@ export struct MediaViewerSheet {
   onClose: () => void = () => {};
   onShowInFiles: (path: string) => void = () => {};
   onCurrentKeyChange: (key: string) => void = () => {};
+
+  onConnectionChanged(): void {
+    if (!this.alive || !this.online) return;
+    this.slotStates.forEach((state: LoadedSlotState, key: string): void => {
+      if (state.previewOnly) this.slotStates.delete(key);
+    });
+    void this.loadActiveAndNeighbors(true);
+  }
 
   onItemsChanged(): void {
     // An upload can acquire a host record while the picker URI is still being checked.
@@ -548,6 +572,8 @@ export struct MediaViewerSheet {
         } finally {
           fileIo.closeSync(f);
         }
+      } else if (state.originalBytes !== undefined) {
+        bytes = state.originalBytes;
       } else if (state.dataUrl !== undefined) {
         const comma = state.dataUrl.indexOf(',');
         if (comma >= 0) {
@@ -565,7 +591,8 @@ export struct MediaViewerSheet {
         return;
       }
       const fallbackName = item.mediaKind === 'video' ? 'video.mp4' : 'image.png';
-      const name = item.name.length > 0 ? item.name : fallbackName;
+      const original = item.name.length > 0 ? item.name : fallbackName;
+      const name = state.previewOnly ? previewFileName(original, state.dataUrl ?? '') : original;
       const res = await saveMediaBytesToDeviceResult(ctx, name, bytes, lang);
       if (res.status === 'failed') {
         showAppToast(
@@ -666,6 +693,12 @@ export struct MediaViewerSheet {
     }
   }
 
+  private showOfflinePreview(item: MediaItem): boolean {
+    if (this.online || item.sourceKind !== 'file' || item.mediaKind !== 'image' || !item.thumb) return false;
+    this.setSlotState(item.sourceKey, { status: 'ready', dataUrl: item.thumb, previewOnly: true });
+    return true;
+  }
+
   private async loadSlot(item: MediaItem, force: boolean = false): Promise<void> {
     const existing = this.slotStates.get(item.sourceKey);
     // Item refreshes and neighboring preloads must leave a failed picture for the retry button.
@@ -674,6 +707,7 @@ export struct MediaViewerSheet {
       await this.loadDraft(item);
       return;
     }
+    if (this.showOfflinePreview(item)) return;
     this.setSlotState(item.sourceKey, { status: 'loading', dataUrl: item.mediaKind === 'image' ? item.thumb ?? item.dataUrl : undefined });
     try {
       if (item.dataUrl !== undefined && item.dataUrl.length > 0 && item.mediaKind === 'image') {
@@ -743,10 +777,19 @@ export struct MediaViewerSheet {
           return;
         }
         if (res.bytesBase64 !== undefined && res.bytesBase64.length > 0) {
-          const url = mediaBytesToDataUrl(res.bytesBase64, mime);
+          let url = mediaBytesToDataUrl(res.bytesBase64, mime);
+          let originalBytes: Uint8Array | undefined;
+          if (res.bytes !== undefined && isGallerySvg(item.path, mime)) {
+            // ArkUI needs a raster preview, but saving the file must preserve the vector source.
+            originalBytes = res.bytes;
+            const png = await svgToPngDataUrl(utf8Decode(res.bytes)).catch((): string => '');
+            if (!this.alive) return;
+            if (png.length > 0) url = png;
+          }
           this.setSlotState(item.sourceKey, {
             status: 'ready',
             dataUrl: url,
+            originalBytes,
             width: res.media?.width,
             height: res.media?.height,
             size: res.media?.size ?? res.length,
@@ -756,17 +799,18 @@ export struct MediaViewerSheet {
       }
       this.setSlotState(item.sourceKey, { status: 'error', errorText: this.zh ? '暂不支持预览此媒体' : 'Preview unavailable', retryable: false });
     } catch {
-      if (!this.alive) return;
+      if (!this.alive || this.showOfflinePreview(item)) return;
       this.setSlotState(item.sourceKey, { status: 'error', errorText: this.zh ? '加载失败' : 'Failed to load', retryable: true });
     }
   }
 
-  private async loadActiveAndNeighbors(): Promise<void> {
+  private async loadActiveAndNeighbors(retryVisible: boolean = false): Promise<void> {
     const list = this.visibleItems();
     const idx = this.currentIndex();
     const cur = list[idx];
     if (cur !== undefined) {
-      await this.loadSlot(cur);
+      const state = this.slotStates.get(cur.sourceKey);
+      await this.loadSlot(cur, retryVisible && state?.status === 'error' && state.retryable === true);
     }
     if (!this.alive) return;
     if (cur?.sourceKey.startsWith('draft:')) return;
@@ -822,7 +866,7 @@ export struct MediaViewerSheet {
     this.currentSourceKey = list[nextIdx].sourceKey;
     this.currentScale = 1.0;
     this.onCurrentKeyChange(this.currentSourceKey);
-    void this.loadActiveAndNeighbors();
+    void this.loadActiveAndNeighbors(true);
   }
 
   private triggerZoom(kind: 'in' | 'out' | 'fit'): void {
@@ -840,6 +884,10 @@ export struct MediaViewerSheet {
 
   private detailSubtitle(item: MediaItem, state: LoadedSlotState): string {
     const parts: string[] = [];
+    if (state.previewOnly) {
+      const copy = sessionStrings(this.lang());
+      parts.push(copy.delegateOfflineHost, copy.previewAttachment);
+    }
     if (state.width !== undefined && state.height !== undefined) {
       parts.push(`${state.width} × ${state.height}`);
     }
@@ -964,13 +1012,16 @@ export struct MediaViewerSheet {
           }
 
           Row() {
-            YuyuIcon({ icon: 'close', iconSize: 18, tint: VIEWER_INK });
+            YuyuIcon({ icon: 'close', iconSize: 18, tint: VIEWER_INK })
+              .accessibilityLevel('no-hide-descendants');
           }
           .width(36)
           .height(36)
           .borderRadius(18)
           .backgroundColor('#28FFFFFF')
           .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilityText(sessionStrings(this.lang()).closeLabel)
           .onClick((): void => this.onClose());
         }
@@ -987,11 +1038,13 @@ export struct MediaViewerSheet {
         if (this.currentItem()?.sourceKind === 'file' && this.currentItem()?.sessionId === undefined &&
           (this.currentItem()?.path ?? '').length > 0) {
           Button(this.zh ? '在文件中查看' : 'Show in Files')
-            .height(34)
+            .constraintSize({ minHeight: 36 })
+            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+            .responseRegion(minTouchRegion(36))
             .fontSize(13)
             .fontColor(VIEWER_INK)
             .backgroundColor('#33FFFFFF')
-            .borderRadius(17)
+            .borderRadius(18)
             .onClick((): void => {
               const p = this.currentItem()?.path ?? '';
               this.onClose();
@@ -1169,7 +1222,9 @@ export struct LocalFilePreviewSheet {
 
         if (this.isMarkdownFile() && this.content?.kind === 'text') {
           Button(this.showMarkdownRendered ? (this.zh ? '源码' : 'Source') : (this.zh ? '阅读' : 'Read'))
-            .height(30)
+            .constraintSize({ minHeight: 34 })
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .responseRegion(minTouchRegion(34))
             .fontSize(12)
             .fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint)
@@ -1178,23 +1233,31 @@ export struct LocalFilePreviewSheet {
         }
 
         Row() {
-          YuyuIcon({ icon: 'copy', iconSize: 16, tint: this.palette.ink2 });
+          YuyuIcon({ icon: 'copy', iconSize: 16, tint: this.palette.ink2 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(32)
         .height(32)
         .borderRadius(16)
         .backgroundColor(this.palette.subtle)
         .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.zh ? '复制路径' : 'Copy path')
         .onClick((): void => this.copyPath());
 
         Row() {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(32)
         .height(32)
         .borderRadius(16)
         .backgroundColor(this.palette.subtle)
         .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.zh ? '关闭' : 'Close')
         .onClick((): void => this.onClose());
       }
       .width('100%')
@@ -1228,7 +1291,7 @@ export struct LocalFilePreviewSheet {
         if (this.isMarkdownFile() && this.showMarkdownRendered) {
           Scroll(this.scroller) {
             Column({ space: 8 }) {
-              ForEach(parseMarkdown(this.content.text), (blk: MarkdownBlock, _idx: number) => {
+              ForEach(parseMarkdown(this.content.text, { allowReplyCards: false }), (blk: MarkdownBlock, _idx: number) => {
                 Text(blk.code ?? blk.spans.map((s: MarkdownSpan): string => s.text).join(''))
                   .fontSize(blk.kind === 'heading' ? (blk.level === 1 ? 20 : 17) : 14.5)
                   .fontWeight(blk.kind === 'heading' ? 600 : FontWeight.Normal)

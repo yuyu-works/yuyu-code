@@ -456,7 +456,7 @@ function Bar(props: BarProps) {
           plugins,
           more,
         },
-        root: { render: <div className="app-region-no-drag" /> },
+        root: { render: <div /> },
       })}
     >
       <div ref={bar} className="avs-bar" data-tight={tight || undefined}>
@@ -507,9 +507,10 @@ function Bar(props: BarProps) {
                     : save?.state === 'undone'
                       ? t('edit.undone', { version: save.version })
                       : null
+              const showSaveWords = wide && fit.saveWords
               const saveText =
                 save && saveFullText
-                  ? wide && fit.saveWords
+                  ? showSaveWords
                     ? saveFullText
                     : save.state === 'pending'
                       ? versionShort
@@ -535,7 +536,9 @@ function Bar(props: BarProps) {
                       />
                     }
                   >
-                    {save?.state === 'pending' && <span aria-hidden className="avs-ver__dot" />}
+                    {save?.state === 'pending' && !showSaveWords && (
+                      <span aria-hidden className="avs-ver__dot" />
+                    )}
                     {save?.state === 'saved' && (
                       <Icon icon={CheckmarkCircle02Icon} size={14} stroke={1.9} />
                     )}

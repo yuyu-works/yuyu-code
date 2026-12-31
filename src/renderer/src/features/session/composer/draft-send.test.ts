@@ -73,7 +73,54 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('retries a failed SSH wake only for a new computer mention', async () => {
+  await openApp()
+  const { addDraftHostMention, restoreDraftHostMentions } = await import('./host-mentions')
+  const { useHostsStore } = await import('@renderer/stores/hosts')
+  const reconnect = vi.fn(async () => ({ ok: true }))
+  Object.assign(window.kettu.hosts, { reconnect })
+  const host = {
+    id: 'builder',
+    name: 'Builder',
+    platform: 'linux',
+    lastOnlineAt: null,
+    ssh: { startup: 'on_demand', target: 'dev@builder', port: 47821 },
+    connection: { state: 'offline', sshFailure: { problem: 'failed' } },
+  } as const
+  useHostsStore.setState({ kept: [host] })
+  const ref = {
+    hostId: null,
+    clientHostId: host.id,
+    name: host.name,
+    platform: host.platform,
+    status: 'standby',
+  } as const
+  restoreDraftHostMentions('s1', [{ kind: 'host', id: 'h1', ...ref }])
+  expect(reconnect).not.toHaveBeenCalled()
+  expect(addDraftHostMention('s2', '', ref)).not.toBeNull()
+  expect(reconnect).toHaveBeenCalledWith(host.id)
+  await vi.advanceTimersByTimeAsync(0)
+  useHostsStore.setState({
+    kept: [{ ...host, connection: { ...host.connection, disconnected: true } }],
+  })
+  addDraftHostMention('s3', '', ref)
+  expect(reconnect).toHaveBeenCalledOnce()
+})
+
 describe('a draft whose send timed out', () => {
+  it('keeps a disconnected send visible as unconfirmed with the original request id', async () => {
+    const app = await openApp()
+    const made = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    app.writeDraft('s1', 'Ship it')
+    app.keepDraftSend('s1', 'other', made, { code: 'host_offline' })
+    expect(app.pendingSendStateOf('s1')).toBe('checking')
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(app.pendingSendStateOf('s1')).toBe('unconfirmed')
+    expect(app.readDraft('s1')).toBe('Ship it')
+    const retry = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    expect(retry.pending.requestId).toBe(made.pending.requestId)
+  })
+
   it('is cleared once the host has the message, if it was not touched', async () => {
     const { app, requestId } = await timedOutSend('Ship it')
     await vi.advanceTimersByTimeAsync(1_000)
@@ -605,6 +652,21 @@ describe('a timed-out send saved before remote session keys', () => {
       expect(stored.has('draft:same')).toBe(false)
     },
   )
+
+  it('restores computer chips into a Bot composer already showing the draft', async () => {
+    const ref = { kind: 'host', id: 'h1', hostId: other, name: 'Builder', platform: 'linux' }
+    const text = 'Check [[host:h1]]'
+    stored.set('draft:same', JSON.stringify({ text, attachments: [], hostMentions: [ref] }))
+    const app = await lateBotList()
+    const { draftHostMentions } = await import('./host-mentions')
+    const hide = app.showsDraft(draft, () => '')
+    await app.finish()
+    app.refreshMigratedDraft('same', draft)
+    app.showRestoredDraft(draft, host)
+    expect(app.readDraft(draft)).toBe(text)
+    expect(draftHostMentions(draft)).toEqual([ref])
+    hide()
+  })
 
   it.each(['local', 'unknown', 'second host', 'edit', 'clear', 'live box'])(
     'does not claim a late Bot draft after a conflicting %s',
@@ -1331,4 +1393,208 @@ describe('prompt stash migration across hosts', () => {
   function entryAtDestination(id: string) {
     return { ...entry(id, scope), id: 'mig_fixtureH_' + id }
   }
+})
+
+describe('sendOnce in-flight deduplication', () => {
+  it('reuses the in-flight promise and sends once when the same message is sent again before a reply', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const reply = Promise.withResolvers<{ itemId: string | null }>()
+    const calls: { requestId: string; again: boolean }[] = []
+    const send = vi.fn((requestId: string, again: boolean) => {
+      calls.push({ requestId, again })
+      return reply.promise
+    })
+    const first = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    const second = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    const answer = { itemId: 'q1' }
+    reply.resolve(answer)
+    await expect(first).resolves.toBe(answer)
+    await expect(second).resolves.toBe(answer)
+
+    const next = Promise.withResolvers<{ itemId: string | null }>()
+    send.mockImplementationOnce((requestId: string, again: boolean) => {
+      calls.push({ requestId, again })
+      return next.promise
+    })
+    const again = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(calls[1]!.requestId).not.toBe(calls[0]!.requestId)
+    expect(calls[1]!.again).toBe(false)
+    next.resolve({ itemId: null })
+    await expect(again).resolves.toEqual({ itemId: null })
+  })
+
+  it('keeps the original request id when retried after a failed unanswered send', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const firstReply = Promise.withResolvers<{ itemId: string | null }>()
+    const calls: { requestId: string; again: boolean }[] = []
+    const send = vi.fn((requestId: string, again: boolean) => {
+      calls.push({ requestId, again })
+      return calls.length === 1 ? firstReply.promise : Promise.resolve({ itemId: 'q2' })
+    })
+    const first = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    const joined = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    expect(calls).toHaveLength(1)
+    firstReply.reject(TIMEOUT)
+    await expect(first).rejects.toBe(TIMEOUT)
+    await expect(joined).rejects.toBe(TIMEOUT)
+
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's1',
+        sent: ['Explain this', 1],
+        send,
+      }),
+    ).resolves.toEqual({ itemId: 'q2' })
+    expect(calls).toEqual([
+      { requestId: calls[0]!.requestId, again: false },
+      { requestId: calls[0]!.requestId, again: true },
+    ])
+  })
+
+  it('sends immediately when the content or draft revision changes while another send is in flight', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const replies = [
+      Promise.withResolvers<string>(),
+      Promise.withResolvers<string>(),
+      Promise.withResolvers<string>(),
+    ]
+    const ids: string[] = []
+    const send = vi.fn((requestId: string) => {
+      ids.push(requestId)
+      return replies[ids.length - 1]!.promise
+    })
+    const first = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    const differentText = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain that', 1],
+      send,
+    })
+    const differentRevision = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 2],
+      send,
+    })
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(new Set(ids).size).toBe(3)
+    replies[0]!.resolve('a')
+    replies[1]!.resolve('b')
+    replies[2]!.resolve('c')
+    await expect(Promise.all([first, differentText, differentRevision])).resolves.toEqual([
+      'a',
+      'b',
+      'c',
+    ])
+  })
+
+  it('separates same-bot handoffs across hosts while deduplicating on one host', async () => {
+    const { isSendInFlight, sendOnce, sendOnceKey } = await import('@renderer/lib/send-once')
+    const replyA = Promise.withResolvers<string>()
+    const replyB = Promise.withResolvers<string>()
+    const replyLocal = Promise.withResolvers<string>()
+    const replies = [replyA, replyB, replyLocal]
+    const sentCalls: { hostId: string | null; requestId: string }[] = []
+    const send = (hostId: string | null) =>
+      vi.fn((requestId: string) => {
+        sentCalls.push({ hostId, requestId })
+        return replies[sentCalls.length - 1]!.promise
+      })
+    const payload = ['s1', 'Ship it', []]
+    const sendA = send('host-a')
+    const sendB = send('host-b')
+    const sendLocal = send(null)
+
+    const firstA = sendOnce({
+      place: 'bot-handoff',
+      hostId: 'host-a',
+      scope: 'bot-1',
+      sent: payload,
+      send: sendA,
+    })
+    const secondA = sendOnce({
+      place: 'bot-handoff',
+      hostId: 'host-a',
+      scope: 'bot-1',
+      sent: payload,
+      send: sendA,
+    })
+    const firstB = sendOnce({
+      place: 'bot-handoff',
+      hostId: 'host-b',
+      scope: 'bot-1',
+      sent: payload,
+      send: sendB,
+    })
+    const firstLocal = sendOnce({
+      place: 'bot-handoff',
+      hostId: null,
+      scope: 'bot-1',
+      sent: payload,
+      send: sendLocal,
+    })
+
+    expect(sendA).toHaveBeenCalledTimes(1)
+    expect(sendB).toHaveBeenCalledTimes(1)
+    expect(sendLocal).toHaveBeenCalledTimes(1)
+    expect(new Set(sentCalls.map((call) => call.requestId)).size).toBe(3)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', 'host-a', 'bot-1', payload))).toBe(true)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', 'host-b', 'bot-1', payload))).toBe(true)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', null, 'bot-1', payload))).toBe(true)
+
+    replyA.resolve('from-a')
+    replyB.resolve('from-b')
+    replyLocal.resolve('from-local')
+    await expect(Promise.all([firstA, secondA, firstB, firstLocal])).resolves.toEqual([
+      'from-a',
+      'from-a',
+      'from-b',
+      'from-local',
+    ])
+    expect(isSendInFlight(sendOnceKey('bot-handoff', 'host-a', 'bot-1', payload))).toBe(false)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', 'host-b', 'bot-1', payload))).toBe(false)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', null, 'bot-1', payload))).toBe(false)
+  })
 })

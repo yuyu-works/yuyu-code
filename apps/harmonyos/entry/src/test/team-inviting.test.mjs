@@ -26,7 +26,7 @@ async function invited() {
   };
   flows.open(new TeamInviteFlow(flows, navigation, readTeamInvitation(world.invitations.make({ who: tang }).app)));
   await screen.shows('invite-preview');
-  return { ...team, app, flows, joined, place, screen };
+  return { ...team, app, flows, joined, navigation, place, screen };
 }
 
 /** Holds back what the server says to an invitation that is used, and tells when it was asked. */
@@ -48,6 +48,26 @@ class Other extends TeamFlow {
   step() { return teamStep({ id: 'other', title: 'Other' }); }
   act() {}
 }
+
+test('pasting just the last part of an invitation explains what is missing without contacting the server', async () => {
+  const { flows, navigation, screen, tang, world } = await invited();
+  const { code } = world.invitations.make({ who: tang });
+  const [token, , , hash] = code.split('.');
+  flows.close();
+  flows.open(new TeamInviteFlow(flows, navigation, null));
+  await screen.shows('invite-entry');
+  const calls = world.seen.length;
+  for (const part of [token, hash, `  #${token}\n`]) {
+    flows.press('preview-input', part);
+    assert.equal(screen.view.text, '这个链接不完整');
+  }
+  screen.language = 'en';
+  flows.update();
+  assert.equal(screen.view.text, 'This link is incomplete');
+  flows.press('preview-input', 'unrelated text');
+  assert.equal(screen.view.text, 'Paste the full invite link or code.');
+  assert.equal(world.seen.length, calls);
+});
 
 test('an invitation says what it is for, and the team opens once it is used', async () => {
   const { app, joined, screen, world } = await invited();

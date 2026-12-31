@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.RelayToken
 import com.anzhiyu.yuyucode.kit.core.arr
 import com.anzhiyu.yuyucode.kit.core.int
@@ -11,6 +12,9 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,6 +33,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -65,6 +71,7 @@ class YuyuNodesTest {
         @Volatile var answer: JsonObject = response
         @Volatile var features = "\"relay-tokens\",\"regions\""
         val exchanges = AtomicInteger()
+        @Volatile var exchangeAvailable = true
         val grants = AtomicReference(nodeTokens(nodes))
         val requests = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
         val clock = AtomicLong(1_797_500_100_000L)
@@ -75,6 +82,7 @@ class YuyuNodesTest {
             keys = keys,
             accessToken = { "access" },
             exchangeRelayToken = {
+                if (!exchangeAvailable) awaitCancellation()
                 RelayToken(
                     token = "kr1.${exchanges.incrementAndGet()}",
                     expiresAtMs = clock.get() + 3_600_000L,
@@ -285,6 +293,668 @@ class YuyuNodesTest {
         tryNode(node) { service.setOfficialOnly(true) }
         tryNode(RelayEndpoint(main)) { enabled = false }
         assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `an owner relay denying the upgrade still answered without an account credential`() = runBlocking {
+        val own = RelayEndpoint("https://own.example.com", sendsToken = false)
+        for (status in listOf(401, 403)) {
+            val attempted = mutableListOf<RelayAttempt>()
+            val sent = mutableListOf<String>()
+            var lookups = 0
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, allowed = { false }, isSignedIn = { false },
+                token = { lookups++; "access" },
+                open = { _, _ ->
+                    object : RelaySocket by RefusingSocket(4401, sent) {
+                        override suspend fun open() {
+                            throw RelaySocketClosedException(null, httpStatus = status)
+                        }
+                    }
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(own) to RelayRoutingMode.AUTO },
+                attempted = { _, attempt, _ -> attempted.add(attempt) },
+            )
+            assertEquals(RelayDialResult.Unreachable, outcome.result)
+            assertEquals(listOf(RelayAttempt.ANSWERED), attempted)
+            assertTrue(sent.isEmpty())
+            assertEquals(0, lookups)
+        }
+    }
+
+    @Test
+    fun `an HTTP rejection of the upgrade cannot reject an unsent relay credential`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+        val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+        val original = service.token()
+        val refused = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        for (endpoint in listOf(RelayEndpoint(main), node)) {
+            for (status in listOf(401, 403)) {
+                val attempts = mutableListOf<RelayAttempt>()
+                val result = RemoteChannel.RelayAccess(
+                    main = main, regions = service,
+                    token = { previous ->
+                        if (previous != null) refused.add(previous)
+                        service.token(previous)
+                    },
+                    open = { _, _ ->
+                        object : RelaySocket by RefusingSocket(4401, sent) {
+                            override suspend fun open() {
+                                throw RelaySocketClosedException(null, httpStatus = status)
+                            }
+                        }
+                    },
+                ).dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(endpoint) to RelayRoutingMode.AUTO },
+                    attempted = { _, attempt, _ -> attempts.add(attempt) },
+                )
+                assertEquals(RelayDialResult.Unreachable, result.result)
+                assertEquals(listOf(RelayAttempt.UNREACHABLE), attempts)
+                assertTrue(sent.isEmpty())
+                assertTrue(refused.isEmpty())
+                assertEquals(original, service.token())
+                assertEquals(node.token, service.authorizedForDial(node)?.token)
+            }
+        }
+    }
+
+    @Test
+    fun `an old socket refusal cannot restart renewal or reject the same value after reactivation`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        val original = checkNotNull(service.token())
+        val lookups = mutableListOf<String?>()
+        val sent = mutableListOf<String>()
+        var reissued: String? = null
+        val outcome = RemoteChannel.RelayAccess(
+            main = main, regions = service,
+            token = { prior -> lookups.add(prior); service.token(prior) },
+            open = { _, _ ->
+                object : RelaySocket by RefusingSocket(4401, sent) {
+                    override suspend fun receive(): RelaySocketMessage {
+                        service.setActive(false)
+                        cloud.exchanges.set(0)
+                        service.setActive(true)
+                        reissued = service.token()
+                        throw RelaySocketClosedException(4401)
+                    }
+                }
+            },
+        ).dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+        )
+        assertEquals(listOf(Relay.connectMessage(original)), sent)
+        assertEquals(original, reissued)
+        assertEquals(RelayDialResult.Unreachable, outcome.result)
+        assertEquals(original, service.token())
+        assertEquals(listOf<String?>(null), lookups)
+    }
+
+    @Test
+    fun `a second refusal and a refusal before an own win both retire the main credential`() {
+        for (ownWins in listOf(false, true)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            val sent = mutableListOf<String>()
+            val endpoints = buildList {
+                add(RelayEndpoint(main))
+                if (ownWins) add(RelayEndpoint("https://own.example.com", sendsToken = false))
+            }
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { service.token(it) },
+                open = { url, _ ->
+                    if ("own.example.com" in url) JoiningSocket(0) else RefusingSocket(if (ownWins) 4401 else 4403, sent)
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { endpoints to RelayRoutingMode.AUTO },
+            )
+            if (ownWins) (outcome.result as RelayDialResult.Joined).socket.close()
+            assertEquals(if (ownWins) 1 else 2, sent.size)
+            assertFalse(Relay.connectMessage(service.token()) in sent)
+        }
+    }
+
+    @Test
+    fun `the main relay receives the renewed credential when it changes during open`() {
+        for (refuseFirst in listOf(false, true)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            val original = checkNotNull(service.token())
+            val sent = mutableListOf<String>()
+            val refused = mutableListOf<String>()
+            var renewed: String? = null
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { prior ->
+                    if (prior != null) refused.add(prior)
+                    service.token(prior)
+                },
+                open = { _, _ ->
+                    object : RelaySocket by JoiningSocket(0) {
+                        override suspend fun open() {
+                            if (sent.isNotEmpty()) return
+                            cloud.clock.addAndGet(3_100_000L)
+                            while (service.token() == original) delay(5)
+                            renewed = checkNotNull(service.token())
+                        }
+
+                        override fun send(message: RelaySocketMessage) {
+                            sent.add((message as RelaySocketMessage.Text).text)
+                        }
+
+                        override suspend fun receive(): RelaySocketMessage {
+                            if (refuseFirst && sent.size == 1) throw RelaySocketClosedException(4401)
+                            return RelaySocketMessage.Text("""{"type":"joined"}""")
+                        }
+                    }
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+            )
+            assertTrue(outcome.result is RelayDialResult.Joined)
+            (outcome.result as RelayDialResult.Joined).socket.close()
+            val first = checkNotNull(renewed)
+            assertTrue(first != original)
+            assertEquals(if (refuseFirst) listOf(first) else emptyList(), refused)
+            val expected = if (refuseFirst) listOf(first, checkNotNull(service.token())) else listOf(first)
+            assertEquals(expected.map { Relay.connectMessage(it) }, sent)
+        }
+    }
+
+    @Test
+    fun `a main credential replaced while the socket opens is never sent`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        val original = checkNotNull(service.token())
+        val sent = mutableListOf<String>()
+        val outcome = RemoteChannel.RelayAccess(
+            main = main, regions = service, token = { service.token(it) },
+            open = { _, _ ->
+                object : RelaySocket by RefusingSocket(4404, sent) {
+                    override suspend fun open() { service.token(original) }
+                }
+            },
+        ).dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+        )
+        assertTrue(outcome.result is RelayDialResult.Unreachable)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `a phone one hour fast can send a newly issued legacy token to main once`() = runBlocking {
+        val server = 1_797_500_100_000L
+        val hour = 3_600_000L
+        val now = AtomicLong(server + hour)
+        val exchanges = AtomicInteger()
+        val account = AccountService(
+            baseUrl = "https://account.example", nowMs = now::get,
+            fetcher = AccountHttpFetcher {
+                if (exchanges.incrementAndGet() > 1) throw java.io.IOException()
+                now.addAndGet(50L)
+                val reply = """{"token":"kr1.fresh","expiresAt":${server + hour}}"""
+                AccountHttpResponse(200, reply.toByteArray())
+            },
+        )
+        val service = RelayRegionService(
+            main = main, nowMs = now::get, accessToken = { "access" },
+            exchangeRelayToken = { account.relayToken("access") },
+            fetcher = AccountHttpFetcher {
+                AccountHttpResponse(200, """{"relay":"kettu","features":["relay-tokens"]}""".toByteArray())
+            },
+        )
+        try {
+            service.setActive(true)
+            val sent = mutableListOf<String>()
+            val access = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = service::token,
+                open = { _, _ -> RefusingSocket(4404, sent) },
+            )
+            suspend fun dial() = access.dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+            )
+            dial()
+            assertEquals(listOf(Relay.connectMessage("kr1.fresh")), sent)
+            assertEquals(1, exchanges.get())
+            assertEquals("access", service.mainRelayFallback())
+            dial()
+            assertEquals(2, exchanges.get())
+            assertEquals(listOf(Relay.connectMessage("kr1.fresh"), Relay.connectMessage("access")), sent)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `a fast phone lists computers with the freshly issued legacy grant only for this request`() = runBlocking {
+        for (change in listOf("expired", "expiresDuringOpen", "signOut", "refused")) {
+            val blocked = change == "signOut" || change == "refused"
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+                server.soTimeout = 4_000
+                val peer = async(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 4_000
+                        val input = socket.getInputStream().bufferedReader()
+                        val headers = generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                        if (headers.isNotEmpty()) {
+                            val key = ByteArray(32) { it.toByte() }
+                            val body = """{"hosts":[{"id":"${Relay.hostId(key)}","key":"${Base64Url.encode(key)}","name":"Desk","platform":"darwin"}]}"""
+                            socket.getOutputStream().write(
+                                ("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n" + body).toByteArray(),
+                            )
+                        }
+                        headers
+                    }
+                }
+                val origin = "http://127.0.0.1:${server.localPort}"
+                val session = AtomicLong(1L)
+                val expires = 1_797_500_100_000L + 3_600_000L
+                val clock = AtomicLong(if (change == "expiresDuringOpen") expires - 50L else expires + 50L)
+                val service = RelayRegionService(
+                    main = origin, nowMs = clock::get, accountSession = session::get,
+                    accessToken = { "access" }, exchangeRelayToken = { RelayToken("kr1.fresh", expires) },
+                    fetcher = AccountHttpFetcher {
+                        AccountHttpResponse(200, """{"relay":"kettu","features":["relay-tokens"]}""".toByteArray())
+                    },
+                )
+                try {
+                    service.setActive(true)
+                    val endpoints = listOf(RelayEndpoint(origin))
+                    val result = Discovery.withAccountHostsToken(service) { token ->
+                        val first = Discovery.accountHosts(
+                            endpoints = endpoints, token = token,
+                            signedIn = true, pairedPublicKeys = emptySet(), regions = service,
+                            current = {
+                                // Change conditions between preparing the request and writing headers.
+                                clock.set(expires + 50L)
+                                if (change == "signOut") session.incrementAndGet()
+                                if (change == "refused") runBlocking { service.refusedMainToken("kr1.fresh") }
+                                true
+                            },
+                        )
+                        if (!blocked) {
+                            val repeated = Discovery.accountHosts(
+                                endpoints = endpoints, token = token,
+                                signedIn = true, pairedPublicKeys = emptySet(), regions = service,
+                            ) { _, _, _ -> 200 to """{"hosts":[]}""".toByteArray() }
+                            assertEquals(AccountHosts.Unavailable, repeated)
+                        }
+                        first
+                    }
+                    val headers = peer.await()
+                    if (blocked) {
+                        assertTrue(headers.isEmpty())
+                        assertEquals(AccountHosts.Unavailable, result)
+                    } else {
+                        assertEquals("GET /v1/hosts HTTP/1.1", headers.first())
+                        assertEquals(listOf("Authorization: Bearer kr1.fresh"), headers.filter { it.startsWith("Authorization:", true) })
+                        assertEquals("Desk", (result as AccountHosts.Listed).hosts.single().name)
+                        assertNull(service.mainTokenForSend("kr1.fresh"))
+                        assertEquals("access", service.mainRelayFallback())
+                    }
+                } finally {
+                    service.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a fresh legacy reply still needs the same login and permission when the socket opens`() = runBlocking {
+        for (change in listOf("login", "disable", "refusal")) {
+            val now = 1_797_503_700_050L
+            val login = AtomicLong(1)
+            val sent = mutableListOf<String>()
+            val service = RelayRegionService(
+                main = main, nowMs = { now }, accountSession = login::get, accessToken = { "access" },
+                exchangeRelayToken = { RelayToken("kr1.fresh", now - 50) },
+                fetcher = AccountHttpFetcher { throw java.io.IOException() },
+            )
+            try {
+                service.setActive(true)
+                var opened = false
+                RemoteChannel.RelayAccess(
+                    main = main, regions = service, token = service::token,
+                    open = { _, _ ->
+                        object : RelaySocket by RefusingSocket(4404, sent) {
+                            override suspend fun open() {
+                                opened = true
+                                when (change) {
+                                    "login" -> login.incrementAndGet()
+                                    "disable" -> service.setActive(false)
+                                    "refusal" -> service.refusedMainToken("kr1.fresh")
+                                }
+                            }
+                        }
+                    },
+                ).dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+                )
+                assertTrue(opened, change)
+                assertTrue(sent.isEmpty(), change)
+            } finally {
+                service.close()
+            }
+        }
+    }
+
+    @Test
+    fun `a legacy dial waits for failed renewal and keeps its selected token across open only for legacy servers`() = runBlocking {
+        for (legacy in listOf(true, false)) {
+            val now = AtomicLong(1_797_500_100_000L)
+            val expiry = now.get() + 3_600_000L
+            val deadline = if (legacy) expiry else expiry + 3_600_000L
+            val order = CopyOnWriteArrayList<String>()
+            val token = RelayToken("kr1.original", expiry, validUntilMs = deadline.takeUnless { legacy })
+            val service = RelayRegionService(
+                main = main, nowMs = now::get, accessToken = { "access" },
+                exchangeRelayToken = {
+                    if (now.get() < expiry - 1) token else {
+                        delay(25)
+                        order.add("failed")
+                        throw java.io.IOException()
+                    }
+                },
+                fetcher = AccountHttpFetcher {
+                    AccountHttpResponse(200, """{"relay":"kettu","features":["relay-tokens"]}""".toByteArray())
+                },
+            )
+            try {
+                service.setActive(true)
+                assertEquals(token.token, service.token())
+                now.set(deadline - 1)
+                val sent = mutableListOf<String>()
+                RemoteChannel.RelayAccess(
+                    main = main, regions = service, token = { service.token(it) },
+                    open = { _, _ ->
+                        object : RelaySocket by RefusingSocket(4404, sent) {
+                            override suspend fun open() {
+                                order.add("open")
+                                now.set(deadline)
+                            }
+                        }
+                    },
+                ).dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+                )
+                if (legacy) {
+                    assertEquals(listOf("failed", "open"), order)
+                    assertEquals(listOf(Relay.connectMessage(token.token)), sent)
+                } else {
+                    assertTrue("open" in order)
+                    assertTrue(sent.isEmpty())
+                }
+            } finally {
+                service.close()
+            }
+        }
+    }
+
+    @Test
+    fun `a refused main grant still retries main with access while independent nodes survive`() = runBlocking {
+        val now = 1_797_500_100_000L
+        val deadline = now + 3_600_000L
+        val node = RelayToken.NodeToken(nodeToken("jp-1"), deadline, validUntilMs = deadline)
+        val sent = mutableListOf<String>()
+        val calls = AtomicInteger()
+        val service = RelayRegionService(
+            main = main, nowMs = { now }, accessToken = { "access" },
+            exchangeRelayToken = {
+                if (calls.incrementAndGet() > 1) awaitCancellation()
+                RelayToken("kr1.first", deadline, validUntilMs = deadline, nodeTokens = mapOf("jp-1" to node))
+            },
+            fetcher = AccountHttpFetcher { throw java.io.IOException() },
+        )
+        try {
+            service.setActive(true)
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = service::token,
+                open = { _, _ -> RefusingSocket(if (sent.isEmpty()) 4401 else 4404, sent) },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+            )
+            assertEquals(RelayDialResult.Offline, outcome.result)
+            assertEquals(listOf("kr1.first", "access").map { Relay.connectMessage(it) }, sent)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `an unreachable independent node falls back to the main access token without waiting for renewal`() {
+        for (mode in listOf(RelayRoutingMode.AUTO, RelayRoutingMode.PRIORITY)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+            val expiry = cloud.clock.get() + 3_600_000L
+            val grant = RelayToken.NodeToken(nodeToken("jp-1"), expiry, validUntilMs = expiry + 3_600_000L)
+            cloud.grants.set(cloud.grants.get() + ("jp-1" to grant))
+            service.token(service.token())
+            val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+            cloud.exchangeAvailable = false
+            cloud.clock.set(expiry)
+            val attempted = mutableListOf<String>()
+            val sent = mutableListOf<String>()
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { service.token(it) },
+                open = { url, _ ->
+                    if (url.startsWith("wss" + node.origin.removePrefix("https"))) {
+                        object : RelaySocket by RefusingSocket(4404, sent) {
+                            override suspend fun receive(): RelaySocketMessage =
+                                throw RelaySocketClosedException(null, cause = java.io.IOException())
+                            override fun send(message: RelaySocketMessage) {
+                                sent.add((message as RelaySocketMessage.Text).text)
+                            }
+                        }
+                    } else {
+                        object : RelaySocket by JoiningSocket(0) {
+                            override fun send(message: RelaySocketMessage) {
+                                sent.add((message as RelaySocketMessage.Text).text)
+                            }
+                        }
+                    }
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 250,
+                plan = { listOf(RelayEndpoint(main, tier = 0), node.copy(tier = 1)) to mode },
+                attempted = { origin, _, _ -> attempted.add(origin) },
+            )
+            val joined = outcome.result as RelayDialResult.Joined
+            joined.socket.close()
+            assertEquals(main, joined.relay)
+            assertFalse(outcome.tokenTimedOut)
+            assertEquals(listOf(node.origin, main), attempted)
+            assertEquals(listOf(Relay.connectMessage(node.token), Relay.connectMessage("access")), sent)
+        }
+    }
+
+    @Test
+    fun `two silent independent nodes leave the main fallback time in the same dial`() {
+        for (mode in listOf(RelayRoutingMode.AUTO, RelayRoutingMode.PRIORITY)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+            service.hostSponsors(HOST, sponsorsMessage)
+            val expiry = cloud.clock.get() + 3_600_000L
+            cloud.grants.set(cloud.grants.get().mapValues { entry ->
+                entry.value.copy(expiresAtMs = expiry, validUntilMs = expiry + 3_600_000L)
+            })
+            service.token(service.token())
+            val endpoints = cloud.endpoints()
+            val first = endpoints.first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+            val second = endpoints.first { it.isSponsor }
+            cloud.exchangeAvailable = false
+            cloud.clock.set(expiry)
+            val id = "a".repeat(26)
+            val mainUrl = Relay.socketUrl(main, Relay.connectPath(id))
+            val sent = mutableListOf<String>()
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { service.token(it) },
+                open = { url, _ ->
+                    object : RelaySocket by RefusingSocket(4404, sent) {
+                        override suspend fun receive(): RelaySocketMessage {
+                            if (url != mainUrl) awaitCancellation()
+                            return RelaySocketMessage.Text("""{"type":"joined"}""")
+                        }
+                    }
+                },
+            ).dial(
+                id = id, timeoutMs = 900, tokenTimeoutMs = 250,
+                autoStaggerMs = 2_000, tierStaggerMs = 2_000,
+                plan = { listOf(RelayEndpoint(main, tier = 0), first.copy(tier = 1), second.copy(tier = 2)) to mode },
+            )
+            val joined = outcome.result as RelayDialResult.Joined
+            joined.socket.close()
+            assertEquals(main, joined.relay)
+            assertEquals(listOf(first.token, second.token, "access").map { Relay.connectMessage(it) }, sent)
+        }
+    }
+
+    @Test
+    fun `a listed node can join and list hosts with only its own credential`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+        val expiry = cloud.clock.get() + 3_600_000L
+        val grant = RelayToken.NodeToken(nodeToken("jp-1"), expiry, validUntilMs = expiry + 3_600_000L)
+        cloud.grants.set(cloud.grants.get() + ("jp-1" to grant))
+        service.token(service.token())
+        val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+        cloud.exchangeAvailable = false
+        cloud.clock.set(expiry)
+        val endpoints = listOf(RelayEndpoint(main), node)
+        val sent = mutableListOf<String>()
+        val outcome = RemoteChannel.RelayAccess(
+            main = main, regions = service, staggerMs = 0, token = { service.token(it) },
+            open = { _, _ ->
+                object : RelaySocket by JoiningSocket(0) {
+                    override fun send(message: RelaySocketMessage) { sent.add((message as RelaySocketMessage.Text).text) }
+                }
+            },
+        ).dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { endpoints to RelayRoutingMode.AUTO },
+        )
+        assertTrue(outcome.result is RelayDialResult.Joined)
+        (outcome.result as RelayDialResult.Joined).socket.close()
+        assertFalse(outcome.tokenTimedOut)
+        assertEquals(listOf(Relay.connectMessage(node.token)), sent)
+        val queried = mutableListOf<String>()
+        val discovered = Discovery.accountHosts(
+            endpoints = endpoints, token = null, pairedPublicKeys = emptySet(), signedIn = true, regions = service,
+        ) { endpoint, _, token ->
+            queried.add(endpoint.origin)
+            assertTrue(token == node.token)
+            200 to """{"hosts":[]}""".toByteArray()
+        }
+        assertTrue(discovered is AccountHosts.Listed)
+        assertEquals(listOf(node.origin), queried)
+        val refused = Discovery.accountHosts(
+            endpoints = endpoints, token = null, pairedPublicKeys = emptySet(), signedIn = true, regions = service,
+        ) { _, _, _ -> 401 to byteArrayOf() }
+        assertEquals(AccountHosts.Unavailable, refused)
+        assertNull(service.authorizedForDial(node))
+    }
+
+    @Test
+    fun `a node credential cannot be offered to the main relay by a stale discovery plan`() = withCloud { cloud ->
+        val service = cloud.service
+        val sent = mutableListOf<String>()
+        val result = Discovery.accountHosts(
+            endpoints = listOf(RelayEndpoint(main, token = nodeToken("jp-1"))),
+            token = service.token(), pairedPublicKeys = emptySet(), signedIn = true, regions = service,
+        ) { _, _, token ->
+            sent.add(token)
+            200 to """{"hosts":[]}""".toByteArray()
+        }
+        assertEquals(AccountHosts.Unavailable, result)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `a superseded discovery still reports the refused node unless the login changed`() {
+        for (changedLogin in listOf(false, true)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+            val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+            var current = true
+            val answer = Discovery.accountHosts(
+                endpoints = listOf(node), token = service.token(), pairedPublicKeys = emptySet(), signedIn = true,
+                regions = service, current = { current },
+            ) { _, _, sent ->
+                assertEquals(node.token, sent)
+                if (changedLogin) {
+                    service.setActive(false)
+                    service.setActive(true)
+                    service.token()
+                }
+                current = false
+                cloud.exchangeAvailable = false
+                403 to byteArrayOf()
+            }
+            assertEquals(AccountHosts.Unavailable, answer)
+            assertEquals(if (changedLogin) node.token else null, service.authorizedForDial(node)?.token)
+        }
+    }
+
+    @Test
+    fun `a node renewal during open or before joined keeps the authorized socket`() {
+        for (duringOpen in listOf(true, false)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+            val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+            val previous = cloud.grants.get().getValue("jp-1")
+            val fresh = previous.copy(token = previous.token + "new")
+            suspend fun renew() {
+                cloud.grants.set(cloud.grants.get() + ("jp-1" to fresh))
+                cloud.clock.addAndGet(3_100_000L)
+                service.token()
+                while (service.authorizedForDial(node)?.token != fresh.token) delay(5)
+            }
+            val sent = mutableListOf<String>()
+            var closed = false
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { service.token(it) },
+                open = { _, _ ->
+                    object : RelaySocket by JoiningSocket(0) {
+                        override suspend fun open() {
+                            if (duringOpen) renew()
+                        }
+                        override fun send(message: RelaySocketMessage) {
+                            sent.add((message as RelaySocketMessage.Text).text)
+                        }
+                        override suspend fun receive(): RelaySocketMessage {
+                            if (!duringOpen) renew()
+                            return RelaySocketMessage.Text("""{"type":"joined"}""")
+                        }
+                        override fun close() { closed = true }
+                    }
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(node) to RelayRoutingMode.AUTO },
+            )
+            assertEquals(listOf(Relay.connectMessage(if (duringOpen) fresh.token else previous.token)), sent)
+            assertFalse(closed)
+            val joined = outcome.result as RelayDialResult.Joined
+            assertEquals(node.origin, joined.relay)
+            joined.socket.close()
+        }
     }
 
     @Test

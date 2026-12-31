@@ -257,10 +257,7 @@ export function SwarmPane({
               model: model.label,
               modelWords: (
                 <ModelWords
-                  className={cn(
-                    '[&_.kmp-prov>:not(:last-child)]:hidden',
-                    model.origin && 'text-secondary',
-                  )}
+                  className={cn(model.origin && 'text-secondary')}
                   origin={model.origin}
                   name={model.name}
                 />
@@ -600,7 +597,6 @@ export function SwarmPane({
                 )}
                 {lanesSummary.workingCount > 0 && (
                   <span className="ksw-lanes-toggle__status" data-kind="running">
-                    <span className="ksw-board-toggle__pulse" aria-hidden />
                     {t('swarm.lanes.running', { count: lanesSummary.workingCount })}
                   </span>
                 )}
@@ -637,12 +633,7 @@ export function SwarmPane({
                 {focusedAgent && (
                   <span className="ksw-board-toggle__focus">@{focusedAgent.name}</span>
                 )}
-                {live && (
-                  <span className="ksw-board-toggle__live">
-                    <span className="ksw-board-toggle__pulse" aria-hidden />
-                    {t('swarm.board.live')}
-                  </span>
-                )}
+                {live && <span className="ksw-board-toggle__live">{t('swarm.board.live')}</span>}
               </span>
             )}
           </button>

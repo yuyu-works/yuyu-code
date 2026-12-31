@@ -3272,6 +3272,30 @@ describe('the host files', () => {
         'antigravity~work': { account: null, limits: [limit] },
       },
     })
+    const balance = { label: 'Workspace AI Credits', amount: 500, currency: 'credits' as const }
+    expect(
+      parseAgentsFile({
+        agents: {
+          antigravity: {
+            account: null,
+            limits: [],
+            balances: [balance],
+            usageRefusedAt: 1_765_000_000_000,
+          },
+          codex: { account: null, limits: [], balances: [], usageRefusedAt: 1_765_000_000_000 },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: null,
+          limits: [],
+          balances: [balance],
+          usageRefusedAt: 1_765_000_000_000,
+        },
+      },
+    })
     // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(
@@ -3740,6 +3764,18 @@ describe('the host files', () => {
       expect(reloaded.list()[0]?.worktreeDefault).toBe('worktree')
       expect(reloaded.worktreeSettings('/work/app').defaultWorkspace).toBe('worktree')
 
+      // As a client that does not know the setting saves: without it.
+      reloaded.setWorktreeSettings('/work/app', {
+        branchTemplate: 'yuyu/{slug}',
+        copy: ['.env'],
+        setup: null,
+        waitForSetup: true,
+      })
+      expect(reloaded.worktreeSettings('/work/app')).toMatchObject({
+        copy: ['.env'],
+        defaultWorkspace: 'worktree',
+      })
+
       // Resetting back to 'inherit' removes the stored override and omits worktreeDefault.
       reloaded.setWorktreeSettings('/work/app', {
         branchTemplate: 'yuyu/{slug}',
@@ -3914,7 +3950,8 @@ describe('the host files', () => {
         setup: null,
         waitForSetup: true,
       })
-      expect(reloaded.list()[0]?.worktreeRepositories).toBeUndefined()
+      // yuyu: the phone apps save without it, which must not take the choice away.
+      expect(reloaded.list()[0]?.worktreeRepositories).toBe('all')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

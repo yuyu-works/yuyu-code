@@ -33,6 +33,7 @@ struct HostFileBrowserPage: View {
   @State private var renameTarget: HostFsEntry?
   @State private var renameDraft = ""
   @State private var deleteTarget: HostFsEntry?
+  @State private var permanentDeleteTarget: HostFsEntry?
   @State private var tempFolders: [URL] = []
   @State private var picking = false
   @State private var sending = false
@@ -182,6 +183,21 @@ struct HostFileBrowserPage: View {
     } message: {
       Text("This moves the item to Trash on \(host.displayName) when available.")
     }
+    .alert(
+      permanentDeleteTarget.map { Text("Delete “\($0.name)” for good?") } ?? Text("Delete for good?"),
+      isPresented: Binding(
+        get: { permanentDeleteTarget != nil }, set: { if !$0 { permanentDeleteTarget = nil } })
+    ) {
+      Button("Cancel", role: .cancel) { permanentDeleteTarget = nil }
+      Button("Delete for good", role: .destructive) {
+        if let target = permanentDeleteTarget {
+          permanentDeleteTarget = nil
+          Task { await deleteEntry(target, permanently: true) }
+        }
+      }
+    } message: {
+      Text("\(host.displayName) couldn't move it to the Trash. Deleting it for good can't be undone.")
+    }
     .failureAlert($error)
     .stillWaitingAlert(asksToWait, host: host, keepWaiting: { load.keepWaiting() }, cancel: cancelLoad)
   }
@@ -189,7 +205,8 @@ struct HostFileBrowserPage: View {
   /// Only one thing asks at a time: the notice waits behind a failure, another prompt or a sheet.
   private var asksToWait: Bool {
     load.asks && host.state.isConnected && error == nil && !newFolderPrompt && renameTarget == nil
-      && deleteTarget == nil && editingEntry == nil && previewItem == nil && shareItem == nil && !picking
+      && deleteTarget == nil && permanentDeleteTarget == nil && editingEntry == nil && previewItem == nil
+      && shareItem == nil && !picking
   }
 
   // MARK: The way here
@@ -528,12 +545,14 @@ struct HostFileBrowserPage: View {
     }
   }
 
-  private func deleteEntry(_ entry: HostFsEntry) async {
+  private func deleteEntry(_ entry: HostFsEntry, permanently: Bool = false) async {
     do {
-      try await host.client.fsDelete(paths: [entry.path], permanently: false)
+      try await host.client.fsDelete(paths: [entry.path], permanently: permanently)
       await reload()
+    } catch let error as HostRequestError where error.isTrashUnavailable && !permanently {
+      permanentDeleteTarget = entry
     } catch {
-      self.error = error.localizedDescription
+      self.error = host.words(for: error) ?? error.localizedDescription
     }
   }
 

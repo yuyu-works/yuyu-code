@@ -12,12 +12,17 @@ import UIKit
 struct BrowserLiveView: View {
   let session: SessionModel
 
+  private struct LocalControlOverride: Equatable {
+    let control: SessionBrowserTab.Control
+    let observedServerControl: SessionBrowserTab.Control?
+  }
+
   @State private var selectedTabId: String?
   @State private var allTabsOpen = false
   @State private var pageSize: BrowserPageSizePreset = .desktop
   @State private var addressText = ""
   @State private var editingAddress = false
-  @State private var localControlOverride: [String: SessionBrowserTab.Control] = [:]
+  @State private var localControlOverride: [String: LocalControlOverride] = [:]
   @State private var tapBubbleLocation: CGPoint?
   @State private var switching = false
   @State private var toast: MarketToast?
@@ -41,9 +46,17 @@ struct BrowserLiveView: View {
   /// Effective control state for `tab`: server-reported `control`, local override when taken over,
   /// or inferred from pending ask entries / agent turn activity.
   private func effectiveControl(for tab: SessionBrowserTab) -> SessionBrowserTab.Control {
-    if let override = localControlOverride[tab.id] { return override }
-    if let control = tab.control, control != .other { return control }
+    if let control = tab.control, control != .other {
+      if let override = localControlOverride[tab.id], override.observedServerControl == control {
+        if askPrompt(for: tab) != nil { return .asks }
+        return override.control
+      }
+      return control
+    }
     if askPrompt(for: tab) != nil { return .asks }
+    if let override = localControlOverride[tab.id], override.observedServerControl == tab.control {
+      return override.control
+    }
     if tab.active, tab.by == .agent || tab.allowed, session.session?.isActivelyRunning == true {
       return .agent
     }
@@ -175,6 +188,12 @@ struct BrowserLiveView: View {
     }
     .onChange(of: tabs.compactMap(\.webURL)) {
       Task { await loadFavicons() }
+    }
+    .onChange(of: tabs) {
+      reconcileLocalControlOverrides()
+    }
+    .onChange(of: session.session?.isActivelyRunning) {
+      reconcileLocalControlOverrides()
     }
   }
 
@@ -810,13 +829,37 @@ struct BrowserLiveView: View {
     dismiss()
   }
 
+  private func reconcileLocalControlOverrides() {
+    guard !localControlOverride.isEmpty else { return }
+    if session.session?.isActivelyRunning != true {
+      localControlOverride.removeAll()
+      return
+    }
+    let tabsById = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) })
+    localControlOverride = localControlOverride.filter { id, override in
+      guard let tab = tabsById[id] else { return false }
+      if askPrompt(for: tab) != nil { return false }
+      return tab.control == override.observedServerControl
+    }
+  }
+
   private func stopTurn() async {
     switching = true
     defer { switching = false }
     do {
       try await host.client.cancel(sessionId)
+      localControlOverride.removeAll()
     } catch {
       toast = MarketToast(text: host.words(for: error) ?? error.localizedDescription, ok: false)
+    }
+  }
+
+  /// The control RPC settles the action. Tab events take precedence over this background read.
+  private func refreshControlState() {
+    host.browserTabs.controlChanged(for: sessionId)
+    Task {
+      _ = await host.refreshBrowserTabs(for: sessionId)
+      reconcileLocalControlOverrides()
     }
   }
 
@@ -825,9 +868,10 @@ struct BrowserLiveView: View {
     defer { switching = false }
     do {
       try await host.client.browserTakeOver(sessionId, tabId: tab.id)
-      localControlOverride[tab.id] = .you
+      localControlOverride[tab.id] = LocalControlOverride(control: .you, observedServerControl: tab.control)
+      refreshControlState()
     } catch let error as HostRequestError where error.unknownMethod {
-      localControlOverride[tab.id] = .you
+      localControlOverride.removeValue(forKey: tab.id)
       toast = MarketToast(
         text: String(localized: "Live browser control needs a newer Kettu on \(host.displayName)."), ok: false)
     } catch {
@@ -841,10 +885,13 @@ struct BrowserLiveView: View {
     do {
       try await host.client.browserHandBack(sessionId)
       localControlOverride.removeValue(forKey: tab.id)
+      refreshControlState()
     } catch let error as HostRequestError where error.unknownMethod {
       localControlOverride.removeValue(forKey: tab.id)
     } catch {
+      localControlOverride.removeValue(forKey: tab.id)
       toast = MarketToast(text: host.words(for: error) ?? error.localizedDescription, ok: false)
+      refreshControlState()
     }
   }
 
@@ -919,6 +966,7 @@ struct BrowserLiveView: View {
   private func closeTab(_ tab: SessionBrowserTab) async {
     do {
       try await host.client.browserCloseTab(sessionId, tabId: tab.id)
+      localControlOverride.removeValue(forKey: tab.id)
       _ = await host.refreshBrowserTabs(for: sessionId)
     } catch let error as HostRequestError where error.unknownMethod {
       toast = MarketToast(
@@ -931,6 +979,7 @@ struct BrowserLiveView: View {
   private func revokeAccess(_ tab: SessionBrowserTab) async {
     do {
       try await host.client.browserRevokeAccess(sessionId, tabId: tab.id)
+      localControlOverride.removeValue(forKey: tab.id)
       _ = await host.refreshBrowserTabs(for: sessionId)
     } catch let error as HostRequestError where error.unknownMethod {
       toast = MarketToast(

@@ -510,6 +510,26 @@ describe('DaemonSignIn token refresh safety', () => {
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
   })
 
+  it('keeps the rotation pending while the account cannot be read', async () => {
+    const original = await readFile(file)
+    const api = new AccountApi('https://www.kettu.test', async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        await writeFile(file, '{')
+        return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 300 })
+      }
+      return json({ id: 'KR-7F3K22' })
+    })
+    const signIn = new DaemonSignIn(api, file, plainCipher, () => {})
+    expect(await signIn.submitReport(sampleUpload)).toMatchObject({ ok: true })
+    expect(await readFile(file, 'utf8')).toBe('{')
+    expect(await signIn.signedIn()).toBe(false)
+    expect(await signIn.flush(50)).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe('{')
+    await writeFile(file, original)
+    expect(await signIn.flush()).toBe(true)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
   it('resolves flush() immediately with true when nothing is pending (#8129)', async () => {
     const writeSpy = vi.fn(writeAccount)
     const signIn = new DaemonSignIn(
@@ -788,5 +808,114 @@ describe('DaemonSignIn token refresh safety', () => {
     // Release the hung write cleanly before afterEach removes the temp directory.
     writeGate.resolve()
     await hungSignIn.flush(0)
+  })
+
+  it('waits past 35s for a live cross-process lock, reloads rotated credentials, and fails closed on timeout (#12287)', async () => {
+    let clock = 1_700_000_000_000
+    await writeAccount(file, {
+      profile: { id: 'acct-1', email: 'me@example.com', name: null, avatarUrl: null },
+      subscription: 'active',
+      token: 'refresh-1',
+      encrypted: false,
+      plainText: true,
+    })
+
+    const lockPath = `${file}.refresh.lock`
+    const otherPid = process.pid + 50_000
+    const isPidRunning = vi.fn((pid: number) => pid === otherPid)
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: otherPid,
+        owner: 'other-live-daemon',
+        createdAt: clock,
+        updatedAt: clock,
+      }),
+      'utf8',
+    )
+
+    const refreshedTokens: string[] = []
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        const params = new URLSearchParams(String(init.body))
+        refreshedTokens.push(params.get('refresh_token') ?? '')
+        return json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 300 })
+      }
+      return json({ id: 'KR-7F3K2Z' })
+    })
+
+    const signIn = new DaemonSignIn(
+      new AccountApi('https://www.kettu.sh', fetchMock, () => clock),
+      file,
+      plainCipher,
+      () => {},
+      () => clock,
+      {
+        refreshLock: {
+          retryMs: 10,
+          isPidRunning,
+        },
+      },
+    )
+
+    const reportPromise = signIn.submitReport(sampleUpload)
+    await vi.waitFor(() => expect(isPidRunning).toHaveBeenCalledWith(otherPid))
+
+    // Still contended past the old 35s timeout: must not spend refresh-1 unlocked.
+    clock += 45_000
+    isPidRunning.mockClear()
+    await vi.waitFor(() => expect(isPidRunning).toHaveBeenCalledWith(otherPid))
+    expect(refreshedTokens).toEqual([])
+
+    // Holder persists rotated refresh-2 and releases the lock.
+    await writeAccount(file, {
+      profile: { id: 'acct-1', email: 'me@example.com', name: null, avatarUrl: null },
+      subscription: 'active',
+      token: 'refresh-2',
+      encrypted: false,
+      plainText: true,
+    })
+    await rm(lockPath, { force: true })
+
+    await expect(reportPromise).resolves.toEqual({ ok: true, id: 'KR-7F3K2Z' })
+    expect(refreshedTokens).toEqual(['refresh-2'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+
+    // Now verify fail-closed timeout when another live process never releases the lock.
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: otherPid,
+        owner: 'stuck-live-daemon',
+        createdAt: clock,
+        updatedAt: clock,
+      }),
+      'utf8',
+    )
+    const neverCalledFetch = vi.fn<AccountFetch>(async () => {
+      throw new Error('Refresh HTTP call must never run unlocked on lock timeout')
+    })
+    const timedOutSignIn = new DaemonSignIn(
+      new AccountApi('https://www.kettu.sh', neverCalledFetch, () => clock),
+      file,
+      plainCipher,
+      () => {},
+      () => clock,
+      {
+        refreshLock: {
+          waitMs: 5_000,
+          retryMs: 10,
+          isPidRunning,
+        },
+      },
+    )
+
+    isPidRunning.mockClear()
+    const timedOutReport = timedOutSignIn.submitReport(sampleUpload)
+    await vi.waitFor(() => expect(isPidRunning).toHaveBeenCalledWith(otherPid))
+    clock += 6_000
+    await expect(timedOutReport).resolves.toEqual({ ok: false, reason: 'failed' })
+    expect(neverCalledFetch).not.toHaveBeenCalled()
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
   })
 })

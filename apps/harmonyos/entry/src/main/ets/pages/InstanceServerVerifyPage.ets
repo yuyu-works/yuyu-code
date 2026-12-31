@@ -1227,6 +1227,7 @@ export struct InstanceCertVerifyPage {
     switch (code) {
       case 'invalid_config':
         return c.errorBadConfigText;
+      case 'cleanup_pending': return this.strings.storageClearFailed;
       case 'has_path_or_query':
         return c.errorHasPath;
       case 'not_https':
@@ -1403,7 +1404,6 @@ export struct InstanceCertVerifyPage {
       if (!result.ok || result.record === null) {
         this.confirmError = this.formatConfirmError(result.error);
         if (this.confirmError.length === 0) {
-          // The server is no longer as this page shows it.
           void this.runProbe();
         }
         return;

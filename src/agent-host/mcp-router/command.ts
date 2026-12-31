@@ -20,6 +20,13 @@ export interface CommandDeps {
   quitting?(): boolean
 }
 
+/** Extracts the command name from a missing-command error thrown by `startCommand`. */
+export function missingCommandOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const missing = (error as { missingCommand?: unknown }).missingCommand
+  return typeof missing === 'string' && missing.length > 0 ? missing : undefined
+}
+
 /** The command, started in `cwd`; rejects when it is not found or cannot start. */
 export async function startCommand(
   name: string,
@@ -38,7 +45,10 @@ export async function startCommand(
   })
   if (signal?.aborted || deps.quitting?.()) throw new Error('The server stopped')
   if (!file) {
-    throw Object.assign(new Error(`Command not found: ${command.command}`), { code: 'ENOENT' })
+    throw Object.assign(new Error(`Command not found: ${command.command}`), {
+      code: 'ENOENT' as const,
+      missingCommand: command.command,
+    })
   }
   const words = { command: file, args: command.args, env: {} }
   let spawned: SpawnedAgent

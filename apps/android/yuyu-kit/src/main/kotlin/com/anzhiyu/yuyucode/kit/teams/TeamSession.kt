@@ -81,6 +81,8 @@ internal data class SavedInvite(
     val facts: TeamFacts? = null,
     /** A record that the team has to have. */
     val anchor: SavedHead? = null,
+    /** Only the reference from a declined request. This cannot be used to claim an invitation. */
+    val retryId: String? = null,
 ) {
     val joinedBy: JoinedBy
         get() = when {
@@ -119,8 +121,12 @@ internal data class SavedTeam(
      * the ids of projects, and [WHOLE_TEAM].
      */
     val unwrapped: Set<String> = emptySet(),
-    /** The generations of keys that each device has which this phone let in, by [handedName]. */
+    /** Acknowledged generations for our approvals and partial project deliveries, by [handedName]. */
     val handed: Map<String, Set<Long>> = emptyMap(),
+    /** Isolated conflicts, by scope, device and epoch. Never treated as receipts. */
+    val conflicts: Map<String, Int> = emptyMap(),
+    /** Local progress only. Old caches start by checking the verified history once. */
+    val backfill: Map<String, ProjectBackfill> = emptyMap(),
     /** This phone was turned down, or has nothing to tell a scanned code by. Its next requests go by digits only. */
     val isDigitsOnly: Boolean = false,
     /** The devices that this phone was or asked to be, whose keys it has deleted. The records may still have one. */
@@ -135,6 +141,14 @@ internal data class SavedTeam(
     val clearingProject: String? = null,
     /** When the server last had no such team for this account while it was being put back from a backup. */
     val missingAtMs: Long? = null,
+    /** Where the next ordinary refresh starts in the server's list. Never a grant of access. */
+    val nextProject: String? = null,
+    /** While the resource lists are incomplete, the projects whose lists have already come in. */
+    val readResourceLists: Set<String> = emptySet(),
+    /** The inbox part of the total, retained while only project content is refreshed. */
+    val rejectedRequests: Int = 0,
+    /** A request the service said it approved. Only the checked records can admit this device. */
+    val approvedRequestId: String? = null,
 ) {
     fun encoded(): ByteArray = json.encodeToString(serializer(), this).toByteArray(Charsets.UTF_8)
 
@@ -208,6 +222,9 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     /** Elapsed time, including sleep. Only automatic reads wait. */
     var restoreCheckedAtMs: Long? = null
 
+    /** A rate-limited departure can resume in this login. Never persist these as receipts. */
+    var departure: DepartureProgress? = null
+
     /** The deadline on this run's elapsed clock, valid while saved.missingAtMs is set. */
     var restoreUntilMs = 0L
     var needsAbsenceCheck = false
@@ -255,6 +272,9 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
             checks = saved.checks - requests,
             dismissed = saved.dismissed - requests,
             handed = saved.handed.ofOthers(),
+            conflicts = saved.conflicts.ofOthers(),
+            backfill = saved.backfill - project,
+            readResourceLists = saved.readResourceLists - project,
             unwrapped = saved.unwrapped - project,
             // A sync has already set the count from its fresh list, including any new projects.
             view = saved.view.withoutProjects(setOf(project), recount = saved.clearingProject == project),
@@ -267,6 +287,12 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         val found = store.request(account, id)
         isRequestRead = true
         request = found
+        // A decline is saved before its request is erased. Finish that step after an interruption.
+        val last = saved.view.lastRequest
+        if (found != null && last?.reason == RequestEnd.DECLINED && last.id == found.id) {
+            dropRequest(store, account, keepDecline = true)
+            return
+        }
         val before = saved.view.request?.takeIf { it.id == found?.id }
         val owner = before?.checks?.firstOrNull { it.isOwner }?.account
         val shown = before?.takeIf { it.stage in SAID_ELSEWHERE } ?: found?.shown(account, owner)
@@ -280,12 +306,17 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         this.request = request
     }
 
-    fun dropRequest(store: TeamStore, account: String) {
+    fun dropRequest(store: TeamStore, account: String, keepDecline: Boolean = false) {
         // Once this phone is in, the keys of the request are its own.
         val lost = request?.deviceId.takeIf { keys.device == null }
         store.deleteRequest(account, id)
         forgetRequest()
-        saved = saved.copy(view = saved.view.copy(request = null), lost = saved.lost + listOfNotNull(lost).map(TeamIds::text))
+        val previous = saved.view.lastRequest?.takeIf { keepDecline && it.reason == RequestEnd.DECLINED }
+        saved = saved.copy(
+            view = saved.view.copy(request = null, lastRequest = previous),
+            approvedRequestId = null,
+            lost = saved.lost + listOfNotNull(lost).map(TeamIds::text),
+        )
     }
 
     private fun forgetRequest() {
@@ -352,6 +383,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         saved = left.copy(isClearing = true, lost = lost)
         leaveConfirmation?.discard()
         leaveConfirmation = null
+        departure = null
         leftToOthers.clear()
         reported.clear()
         keys = TeamKeys()

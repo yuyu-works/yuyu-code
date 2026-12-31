@@ -1,5 +1,5 @@
 import type { SavedInstanceRecord, TeamDesk, TeamInvitation, TeamPreview } from '../../../../../yuyu_kit/src/main/ets/index';
-import { readTeamInvitation, TeamObstacle } from '../../../../../yuyu_kit/src/main/ets/index';
+import { isPartOfTeamLink, readTeamInvitation, TeamObstacle } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { TeamStage, TeamStepFact, TeamStepView } from './YuyuTeamFlow';
 import { TeamFlow, teamStep, teamStepButton, teamStepFact } from './YuyuTeamFlow';
 
@@ -18,7 +18,7 @@ export class TeamInviteFlow extends TeamFlow {
   private previewServer = '';
   private previewAccount = '';
   private chosenId = '';
-  private invalid = false;
+  private invalid: '' | 'incomplete' | 'other' = '';
   private otherServer = false;
   /** The team that this phone has just asked to join. It opens once the pages may show. */
   private joinedId = '';
@@ -50,7 +50,8 @@ export class TeamInviteFlow extends TeamFlow {
     if (invite === null) {
       return teamStep({
         id: 'invite-entry', title: this.wordsFor('粘贴团队邀请', 'Paste a team invite'),
-        text: this.invalid ? this.wordsFor('请粘贴完整的邀请链接或邀请码。', 'Paste the full invite link or code.') : '',
+        text: this.invalid === 'incomplete' ? this.say('incompleteLink') :
+          this.invalid === 'other' ? this.wordsFor('请粘贴完整的邀请链接或邀请码。', 'Paste the full invite link or code.') : '',
         buttons: [teamStepButton('preview-input', this.wordsFor('查看邀请', 'View invite'), 'primary'), close],
       });
     }
@@ -161,7 +162,7 @@ export class TeamInviteFlow extends TeamFlow {
     switch (act) {
       case 'preview-input':
         this.invite = readTeamInvitation(id);
-        this.invalid = this.invite === null;
+        this.invalid = this.invite !== null ? '' : isPartOfTeamLink(id) ? 'incomplete' : 'other';
         void this.read();
         break;
       case 'select-invite-server':

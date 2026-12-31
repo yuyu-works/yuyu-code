@@ -79,7 +79,10 @@ it.each(['deleted', 'changed', 'cleared'])(
     const current = edit === 'cleared' ? undefined : { mode: 'only' as const, paths: [b] }
     settings.update({
       marketplace: {
-        skills: edit === 'deleted' ? [] : [{ ...skill, on: false, projects: current }],
+        skillsEdit:
+          edit === 'deleted'
+            ? { remove: [skill.id] }
+            : { put: [{ ...skill, on: false, projects: current }] },
         mcp: edit === 'deleted' ? [] : [{ ...server, on: false, projects: current }],
       },
     })

@@ -57,7 +57,7 @@ function currentSeat(): TeamSeat | null {
 }
 
 /** Needs the servers and the sign-in to be there. */
-export function initializeTeams(filesDir: string): void {
+export function initializeTeams(filesDir: string, demo: boolean = false): void {
   if (!TEAM_INSTANCES || desk !== null) {
     return;
   }
@@ -87,6 +87,7 @@ export function initializeTeams(filesDir: string): void {
   };
   instanceStore.onServerLeaving = (scopeKey: string): Promise<void> => teams.leave(scopeKey);
   instanceStore.onServerRemoved = (scopeKey: string): Promise<void> => teams.forget(scopeKey);
+  if (!demo) void instanceStore.retryRemovals();
   observeAccountState((): void => {
     void teams.follow(false);
   });

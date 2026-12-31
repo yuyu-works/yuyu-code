@@ -174,6 +174,11 @@ actor TestHost {
   /// The next welcome is not sent, and its connection ends, as when it was lost on the way.
   private var losingWelcome = false
 
+  // The desktop has taken over and rotated the resume token but its reply has not arrived.
+  private var withholdMoveWelcome = false
+  private(set) var withheldMoveWelcome = false
+  func withholdNextMoveWelcome() { withholdMoveWelcome = true }
+
   /// A device's session, which outlives its connection.
   struct DeviceSession: Sendable {
     var version: Int
@@ -416,6 +421,11 @@ actor TestHost {
     if let daemon { welcome["daemon"] = daemon }
     if version >= 2 { welcome["resume"] = .string(sessions[device]!.token) }
     if let resumed { welcome["resumed"] = ["request": .int(resumed)] }
+    if withholdMoveWelcome, promoted != nil || hello["resume"] != nil {
+      withholdMoveWelcome = false
+      withheldMoveWelcome = true
+      return resumed != nil
+    }
     if losingWelcome {
       losingWelcome = false
       transport.close()
@@ -577,11 +587,12 @@ actor TestHost {
       if standbyConnection === transport { standbyConnection = nil }
       let previous = current
       current = transport
+      // The old connection is gone before the new one gets its welcome.
+      if let previous, previous !== transport { previous.close() }
       guard try welcome(peer.device, on: transport, promoted: received) else {
         sessions[peer.device] = nil
         return transport.close()
       }
-      if let previous, previous !== transport { previous.close() }
       return
     case "request":
       if let id = value["id"]?.intValue, let last = sessions[peer.device]?.lastRequest {
@@ -606,6 +617,7 @@ actor TestHost {
         try send(late, on: previous)
       }
       current = transport
+      if withholdMoveWelcome, value["resume"] != nil, let previous, previous !== transport { previous.close() }
       if case .closing(let reason) = greeting { return try close(reason) }
       if let account, let named = value["account"]?.stringValue, named != account {
         return try close(.otherAccount)
@@ -1500,6 +1512,96 @@ private var shortSessionTiming: RemoteChannel.Timing {
     await channel.stop()
   }
 
+  @Test func resumeKeepsReadRemovalsButRequiresConfirmationForUnreadOnes() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    await setup.host.speak(2)
+    await setup.host.onRequest { _, _, _ in .success(.null) }
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let client = HostClient(channel: channel)
+    await setup.host.mute(true)
+    let read = Task { try await client.removeAgent("first", trash: false) }
+    try await waitFor { await setup.host.requests.contains { $0["method"] == "settings.removeAgent" } }
+    await setup.host.deafen(true)
+    let unread = Task { try await client.removeAgent("second", trash: false) }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == "settings.removeAgent" } }
+    let other = Task { try await channel.request("echo", "other") }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == "echo" } }
+    await setup.host.mute(false)
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    try await read.value
+    do {
+      try await unread.value
+      Issue.record("The second removal was replayed")
+    } catch let error as HostRequestError {
+      #expect(error.code == "stale")
+    }
+    #expect(try await other.value == "other")
+    let removals = await setup.host.requests.filter { $0["method"] == "settings.removeAgent" }
+    #expect(removals.count == 1)
+    #expect(removals.first?["params"]?["agentId"] == "first")
+    await channel.stop()
+  }
+
+  @Test(arguments: [false, true])
+  func resumeDoesNotRestoreSshExecutionAfterItWasRevoked(adding: Bool) async throws {
+    let read: JSONValue = adding ? [] : [["kind": "ssh", "serverId": "s", "level": "read"]]
+    let exec: JSONValue = [["kind": "ssh", "serverId": "s", "level": "exec"]]
+    try await checkResumedEdit(
+      "bots.update",
+      widen: ["botId": "bot", "baseGrants": read, "changes": ["grants": exec]],
+      narrow: ["botId": "bot", "baseGrants": exec, "changes": ["grants": read]])
+  }
+
+  @Test func resumeDoesNotEnableAnAccountDisabledAgain() async throws {
+    try await checkResumedEdit(
+      "settings.update",
+      widen: ["disabledAgentIds": ["a"], "patch": ["disabledAgents": ["b"]]],
+      narrow: ["disabledAgentIds": ["a"], "patch": ["disabledAgents": ["a", "b"]]])
+  }
+
+  private func checkResumedEdit(_ method: String, widen: JSONValue, narrow: JSONValue) async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    await setup.host.speak(2)
+    let history = Mutex([narrow])
+    await setup.host.onRequest { _, params, _ in
+      history.withLock { $0.append(params) }
+      return .success(.null)
+    }
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    await setup.host.mute(true)
+    let read = Task { try await channel.request(method, widen) }
+    try await waitFor { history.withLock { $0.last == widen } }
+    await setup.host.deafen(true)
+    let unread = Task { try await channel.request(method, widen) }
+    try await waitFor { await setup.host.unheard.contains { $0["params"] == widen } }
+    // Another device restored the original state before this connection resumed.
+    history.withLock { $0.append(narrow) }
+    let tightening = Task { try await channel.request(method, narrow) }
+    try await waitFor { await setup.host.unheard.contains { $0["params"] == narrow } }
+    await setup.host.mute(false)
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    _ = try await read.value
+    _ = try await tightening.value
+    do {
+      _ = try await unread.value
+      Issue.record("A stale permission increase was replayed")
+    } catch let error as HostRequestError {
+      #expect(error.code == "stale")
+    }
+    #expect(history.withLock { $0 } == [narrow, widen, narrow, narrow])
+    await channel.stop()
+  }
+
   @Test func failsRequestsInFlightWhenTheConnectionDropsThenReconnects() async throws {
     let setup = await Setup()
     let channel = setup.channel()
@@ -1547,6 +1649,48 @@ private var shortSessionTiming: RemoteChannel.Timing {
     try await waitFor { await setup.host.connections == 2 }
     #expect(ContinuousClock.now - started < .seconds(2))
     pending.cancel()
+    await channel.stop()
+  }
+
+  @Test func aCancelledCallWaitingForTheFirstConnectionNeverReachesTheHost() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    let channel = setup.channel { _ in
+      await gate.pass()
+      return await setup.host.connect()
+    }
+    let recorder = Recorder(channel.messages())
+    try await waitFor { gate.held == 1 }
+    let pending = Task { try await channel.request("echo", "cancelled") }
+    try await waitFor { await channel.queuedRequestCount == 1 }
+    pending.cancel()
+    gate.open()
+    try await recorder.until { $0.states.last == .connected }
+    await #expect(throws: CancellationError.self) { try await pending.value }
+    #expect(try await channel.request("echo", "kept") == "kept")
+    #expect(await setup.host.requests.map { $0["params"] } == ["kept"])
+    await channel.stop()
+  }
+
+  @Test func cancellingAfterTheHostReadTheCallStillCollectsItsReceiptOnResume() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    await setup.host.speak(2)
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    await setup.host.mute(true)
+    let pending = Task { try await channel.request("echo", "read") }
+    try await waitFor { await setup.host.requests.count == 1 }
+    pending.cancel()
+    await setup.host.mute(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    #expect(try await pending.value == "read")
+    #expect(await setup.host.requests.count == 1)
     await channel.stop()
   }
 
@@ -1710,7 +1854,7 @@ private var shortSessionTiming: RemoteChannel.Timing {
     var recorder: Recorder? = Recorder(channel.messages())
     try await recorder!.until { $0.states.last == .connected }
     recorder = nil
-    await #expect(throws: HostRequestError(code: "offline", message: "The host is offline.")) {
+    await #expect(throws: HostRequestError(code: "offline", message: "The host is offline.", unsentLocally: true)) {
       try await Task.sleep(for: .milliseconds(50))
       return try await channel.request("echo", .null)
     }
@@ -2283,7 +2427,8 @@ extension Setup {
     timing.relayWaitingAnswer = .seconds(5)
     let access = RemoteChannel.RelayAccess(main: mainRelay, token: { _ in "token-a" }, open: relays.open)
     let channel = RemoteChannel(
-      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { [device = setup.device] in device },
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [device = setup.device] in device },
       store: setup.store, relay: access, timing: timing,
       connect: { _ in
         await gate.pass()
@@ -2326,7 +2471,8 @@ extension Setup {
       try await waitFor { await setup.host.trialPads.isEmpty == false }
       #expect(await setup.host.triedOnSession == false)
       switch change {
-      case .drain: relays.sockets.first(where: { $0.url.host() == URL(string: mainRelay)?.host() && !$0.isClosed })?.drain()
+      case .drain:
+        relays.sockets.first(where: { $0.url.host() == URL(string: mainRelay)?.host() && !$0.isClosed })?.drain()
       case .network: await channel.networkChanged()
       case .manual: await channel.setRelayRoutePreference(.own)
       case .background: await channel.setForeground(false)

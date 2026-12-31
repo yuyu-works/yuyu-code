@@ -678,7 +678,7 @@ struct McpSettingsTab: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if entry["input"] == .bool(true) {
-              Button("Change…") { sheet = .keys(server) }.buttonStyle(.secondary(.small))
+              Button("Change…") { sheet = model.keysSheet(server) }.buttonStyle(.secondary(.small))
             }
           }
         }

@@ -34,7 +34,7 @@ class RequestDockLayoutTest {
     }
 
     @Test
-    fun unfoldingDoesNotSkipUnreadPagesOrAllowDoubleTaps() {
+    fun onlyFoldedSectionsInterceptApprovalAndPauseDoubleTaps() {
         var now = 0L
         val folds = RequestFolds(clockMs = { now })
         var pages = 0
@@ -43,21 +43,14 @@ class RequestDockLayoutTest {
         assertTrue(folds.interceptAllow(true))
         assertEquals(0, pages)
         assertFalse(folds.sectionsFolded)
-        assertTrue(folds.any)
-        assertFalse(folds.interceptAllow(false))
-        repeat(2) {
-            now += ANSWER_PAUSE_MS
-            assertTrue(folds.interceptAllow(true))
-        }
-        assertEquals(2, pages)
-        folds.onScrollDown = null
         assertFalse(folds.any)
+        assertFalse(folds.interceptAllow(false))
         assertTrue(folds.interceptAllow(true))
         now += ANSWER_PAUSE_MS
         assertFalse(folds.interceptAllow(true))
-
-        folds.onScrollDown = { pages++ }
-        assertTrue(folds.interceptAllow(true))
-        assertEquals(3, pages)
+        assertEquals(0, pages)
+        folds.scrollDown()
+        assertEquals(1, pages)
+        assertFalse(folds.interceptAllow(true))
     }
 }

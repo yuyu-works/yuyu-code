@@ -8,14 +8,27 @@
 import { modelOriginOf } from '../team-isolation'
 import { gitHostOf } from '../teams/git-url'
 import { compareClientVersions } from './protocol'
+import { OFFICIAL_INSTANCE_ID } from './types'
 import type {
   EffectiveInstancePolicy,
   InstanceDiscoveryDocument,
   InstancePolicyDocument,
+  InstancesSnapshot,
   ManagedDevicePolicy,
   PolicyBlockReason,
   SavedInstanceRecord,
 } from './types'
+
+/** A saved server alone does not put personal publishing under company policy. */
+export function allowsPagePublishing(
+  snapshot: Pick<InstancesSnapshot, 'activeInstanceId' | 'accounts' | 'effectivePolicy'> | null,
+): boolean {
+  if (!snapshot || snapshot.activeInstanceId === OFFICIAL_INSTANCE_ID) return true
+  const session = snapshot.accounts[snapshot.activeInstanceId]
+  // The company still owns the space while its sign-in waits for renewal.
+  if (session?.state !== 'signed-in' && session?.sessionEndsAt == null) return true
+  return snapshot.effectivePolicy.allowPublicSharing
+}
 
 /** Capabilities this client version actually enforces. */
 export const SUPPORTED_POLICY_CAPABILITIES: ReadonlySet<string> = new Set([
@@ -118,6 +131,7 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
       minimumClientVersion: '0.0.0',
       allowedModelEndpoints: [],
       allowedGitHosts: [],
+      ...(target && { allowedRelayOrigins: [] }),
       retentionDays: null,
       managedLocked: input.managedPolicyUnreadable === true,
       lockedInstanceOrigin: null,
@@ -268,6 +282,13 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
     serverPolicy?.allowNativePluginDownloads,
   )
 
+  // A device can only narrow the server's explicit grant. Both lists are canonical.
+  const allowedRelayOrigins = blockedReason
+    ? []
+    : (serverPolicy?.allowedRelayOrigins ?? []).filter(
+        (origin) => !managed?.allowedRelayOrigins || managed.allowedRelayOrigins.includes(origin),
+      )
+
   return {
     allowPersonalSpace,
     allowPublicEgress,
@@ -290,6 +311,7 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
       serverPolicy?.allowedGitHosts,
       gitHostOf,
     ),
+    ...(target && { allowedRelayOrigins }),
     retentionDays: serverPolicy?.retentionDays ?? null,
     managedLocked: Boolean(
       managed &&

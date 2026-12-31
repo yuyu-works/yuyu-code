@@ -63,7 +63,11 @@ import {
   cleanSyncedSkillDescription,
   isSyncBinaryFile,
   keepUnsyncedFiles,
+  readCustomSkillFilesForSync,
+  SYNC_CUSTOM_SKILL_MAX_FILE_BYTES,
+  SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES,
   validateSyncSkillRelativePath,
+  type CustomSkillSyncFsOps,
 } from './skill-sync-files'
 import type { MarketInspectLocalResult } from '@shared/market-inspect'
 import { RECENT_UPDATE_WINDOW_MS } from '@shared/skill-usage'
@@ -175,10 +179,6 @@ const PARTIAL = '.partial-'
 const RM_ASIDE = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
 /** An update check reads a repository's commit from GitHub's API at most this often. */
 const FOLDER_CHECK_MS = 60 * 60_000
-/** 自建纯文本 Skill 云同步单文件体积上限（与主进程 provider.ts 对齐：128 KB）。 */
-const SYNC_CUSTOM_SKILL_MAX_FILE_BYTES = 128 * 1024
-/** 自建纯文本 Skill 云同步单目录总体积上限（与主进程 provider.ts 对齐：512 KB）。 */
-const SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES = 512 * 1024
 const EMPTY = Buffer.alloc(0)
 /** Saves a changed skill in the settings; a rejection puts its folders back. */
 export type SaveSkill = (skill: MarketSkill) => Promise<unknown>
@@ -660,20 +660,26 @@ export class MarketSkillsService {
    * be read is added to `unavailable` instead, so half a skill never replaces a whole one.
    */
   async exportCustomSkillsForSync(
-    unavailable: SyncUnavailableItem[] = [],
+    unavailable?: SyncUnavailableItem[] | CustomSkillSyncFsOps,
   ): Promise<HostSyncCustomSkillInput[]> {
     const customSkills = this.deps.settings().filter((skill) => skill.source === 'local')
     const out: HostSyncCustomSkillInput[] = []
 
     for (const skill of customSkills) {
-      const read = await this.readCustomSkillFiles(this.managedSkillDir(skill))
+      const dir = this.managedSkillDir(skill)
+      const read = Array.isArray(unavailable)
+        ? await this.readCustomSkillFiles(dir)
+        : await readCustomSkillFilesForSync(dir, unavailable)
+      if (!read) continue
       if (typeof read === 'string') {
-        unavailable.push({
-          domain: 'skills',
-          itemId: `custom:${skill.id}`,
-          title: skill.name,
-          reason: read,
-        })
+        if (Array.isArray(unavailable)) {
+          unavailable.push({
+            domain: 'skills',
+            itemId: `custom:${skill.id}`,
+            title: skill.name,
+            reason: read,
+          })
+        }
         continue
       }
       out.push({
@@ -2900,6 +2906,15 @@ export class MarketSkillsService {
         return config
           ? readSkillFolders(agentId, [path.join(config, 'skills')], 1, isManagedTarget)
           : []
+      case 'doubao':
+        return readSkillFolders(agentId, [agents], 1, isManagedTarget)
+      case 'gitlab-duo':
+        return readSkillFolders(
+          agentId,
+          [...(config ? [path.join(config, 'skills')] : []), agents],
+          1,
+          isManagedTarget,
+        )
       default:
         return []
     }

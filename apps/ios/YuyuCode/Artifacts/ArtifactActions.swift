@@ -198,10 +198,13 @@ struct ArtifactMenuItems: View {
 /// share sheet asks for it; the page reads through the computer as it does on screen.
 struct ArtifactPNG: Transferable {
   let client: HostClient
+  let sourceHostId: String?
+  let sessionId: String?
   let id: String
   let version: Int
   let page: CanvasPage
   let title: String
+  var strict = false
 
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(exportedContentType: .png) { export in
@@ -212,11 +215,15 @@ struct ArtifactPNG: Transferable {
   }
 
   @MainActor private func render() async throws -> Data {
-    let handler = ArtifactSchemeHandler(client: client, artifactId: id)
-    handler.runtime = true
+    let handler = ArtifactSchemeHandler(
+      client: client, artifactId: id, sourceHostId: sourceHostId, sessionId: sessionId, strict: strict)
+    handler.runtime = sourceHostId == nil
     handler.reachable = { true }
     defer { handler.closeFrame() }
-    guard let configuration = await ArtifactWeb.configuration(handler),
+    // Read version metadata before configuring WebKit so strict artifacts start with `ownRuleList`.
+    let content = try await handler.content(version)
+    guard !content.isUnknown,
+      let configuration = await ArtifactWeb.configuration(handler),
       let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else { throw ArtifactFiles.failure }
     let guardian = ArtifactWebGuard(origin: handler.origin)
@@ -226,7 +233,10 @@ struct ArtifactPNG: Transferable {
     view.scrollView.contentInsetAdjustmentBehavior = .never
     // Behind the app's own views, so it draws unseen; a snapshot keeps a lowered alpha.
     window.insertSubview(view, at: 0)
-    defer { view.removeFromSuperview() }
+    defer {
+      guardian.retire(view)
+      view.removeFromSuperview()
+    }
     let url = handler.url(version: version, page: page)
     guardian.home = url
     let loaded = AsyncStream<Void> { continuation in

@@ -27,6 +27,14 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
 
+const COMMUNITY_LISTING_ID_RE = /^[a-z2-7]{10}$/;
+
+function communitySkillListingId(skillId: string): string | null {
+  if (!skillId.startsWith('kettu:')) return null;
+  const id = skillId.substring('kettu:'.length);
+  return COMMUNITY_LISTING_ID_RE.test(id) ? id : null;
+}
+
 @Component
 export struct MarketplaceSkillPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -156,31 +164,48 @@ export struct MarketplaceSkillPage {
     try {
       const updates = await this.store.checkMarketSkillUpdates(this.hostId);
       const hit = updates[this.skill.id];
-      if (hit !== undefined && hit.hasUpdate) {
-        const latest = hit.latest ?? '';
-        this.availableUpdateVersion = latest;
-        this.store.showToast(
-          latest.length > 0
-            ? this.ms().installedUpdateFoundToast.replace('{version}', latest)
-            : this.ms().installedStatusUpdateAvailable,
-          '',
-          undefined,
-          'sparkles',
-        );
-        return;
-      }
-      if (this.skill.source === 'kettu' && this.skill.origin.length > 0) {
-        const detail = await this.store.fetchCommunityListing(this.hostId, this.skill.origin);
-        const latest = detail?.version ?? '';
-        if (latest.length > 0 && latest !== this.skill.version) {
+      if (hit !== undefined) {
+        const hitError: string | null | undefined = hit.error;
+        if (hitError !== null && hitError !== undefined && hitError.length > 0) {
+          this.store.showToast(this.ms().installedUpdateCheckFailedToast, '', undefined, 'alert');
+          return;
+        }
+        if (hit.hasUpdate) {
+          const latest = hit.latest ?? '';
           this.availableUpdateVersion = latest;
           this.store.showToast(
-            this.ms().installedUpdateFoundToast.replace('{version}', latest),
+            latest.length > 0
+              ? this.ms().installedUpdateFoundToast.replace('{version}', latest)
+              : this.ms().installedStatusUpdateAvailable,
             '',
             undefined,
             'sparkles',
           );
           return;
+        }
+        this.availableUpdateVersion = '';
+        this.store.showToast(this.ms().installedUpToDateToast, '', undefined, 'check');
+        return;
+      }
+      if (this.skill.source === 'kettu') {
+        const listingId = communitySkillListingId(this.skill.id);
+        if (listingId !== null) {
+          const detail = await this.store.fetchCommunityListing(this.hostId, listingId);
+          if (detail === null) {
+            this.store.showToast(this.ms().installedUpdateCheckFailedToast, '', undefined, 'alert');
+            return;
+          }
+          const latest = detail.version ?? '';
+          if (latest.length > 0 && latest !== this.skill.version) {
+            this.availableUpdateVersion = latest;
+            this.store.showToast(
+              this.ms().installedUpdateFoundToast.replace('{version}', latest),
+              '',
+              undefined,
+              'sparkles',
+            );
+            return;
+          }
         }
       }
       this.availableUpdateVersion = '';

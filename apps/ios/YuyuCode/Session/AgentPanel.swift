@@ -13,6 +13,11 @@ struct AgentPanel: View {
   var agentOrder: [String] = []
   /// A turn runs, so what only changes between turns is held.
   var running = false
+  /// The session is still opening or agent options have not arrived yet.
+  var loading = false
+  /// True when the active agent reads from host agent options (new session / sub-session / Bot
+  /// pre-session / staged switch) rather than an already-loaded session snapshot.
+  var usesAgentOptions = true
   var activeProvider: SessionProviderView?
   /// The provider the session itself recorded; `activeProvider` when nil.
   var baseProvider: SessionProviderView?
@@ -35,6 +40,9 @@ struct AgentPanel: View {
   var openPage: ((HostPage) -> Void)?
 
   @State private var place: Place?
+  /// Latched initial other-agent ID when opened with `startsOnOthers`, so background option
+  /// refreshes cannot jump the selection while the drawer is open.
+  @State private var initialOtherId: String?
   @State private var showsMore = false
   @State private var wideEffort = false
   @State private var query = ""
@@ -42,6 +50,8 @@ struct AgentPanel: View {
   @State private var hint: String?
   /// What was chosen for agents only looked at, by agent.
   @State private var picks: [String: [String: ConfigValue]] = [:]
+  @State private var refreshingOptions = true
+  @State private var optionsRefreshFailed = false
   @Environment(AppModel.self) private var app
   @Environment(\.putAway) private var putAway
   @ScaledMetric(relativeTo: .callout) private var height: CGFloat = 494
@@ -56,12 +66,22 @@ struct AgentPanel: View {
     host.agents.inAgentOrder(agentOrder).menuAgents.filter { $0.disabled != true }
   }
 
+  private var initialAgentId: String {
+    if startsOnOthers, let initialOtherId, initialOtherId != agentId {
+      return initialOtherId
+    }
+    return AgentPanelSelection.initialAgentId(
+      activeAgentId: agentId,
+      startsOnOthers: startsOnOthers,
+      candidates: agents.map {
+        AgentPanelSelection.Candidate(id: $0.id, requiresOfficialSignIn: host.requiresOfficialSignIn($0))
+      }
+    )
+  }
+
   private var viewed: Place {
     if let place { return place }
-    if startsOnOthers, let other = agents.first(where: { $0.id != agentId && !host.requiresOfficialSignIn($0) }) {
-      return .agent(other.id)
-    }
-    return .agent(agentId)
+    return .agent(initialAgentId)
   }
 
   private func sources(_ id: String) -> ModelSources {
@@ -93,7 +113,32 @@ struct AgentPanel: View {
     }
     .drawerHeight(.half(height), fill: Palette.panel)
     .sensoryFeedback(.selection, trigger: place)
-    .task { await host.refreshAgentOptions() }
+    .onAppear {
+      if startsOnOthers, initialOtherId == nil {
+        let picked = initialAgentId
+        if picked != agentId { initialOtherId = picked }
+      }
+    }
+    .onChange(of: agentId) { _, _ in
+      place = nil
+      initialOtherId = nil
+    }
+    .onChange(of: startsOnOthers) { _, starts in
+      if !starts { initialOtherId = nil }
+    }
+    .task(id: host.state.isConnected) {
+      guard host.state.isConnected else {
+        refreshingOptions = false
+        optionsRefreshFailed = false
+        return
+      }
+      refreshingOptions = true
+      optionsRefreshFailed = false
+      let ok = await host.refreshAgentOptions()
+      guard !Task.isCancelled else { return }
+      refreshingOptions = false
+      optionsRefreshFailed = !ok
+    }
   }
 
   // MARK: The rail
@@ -118,7 +163,9 @@ struct AgentPanel: View {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
-        .onAppear { reader.scrollTo(agentId) }
+        .onAppear {
+          if case .agent(let id) = viewed { reader.scrollTo(id) }
+        }
       }
       Button {
         open(.agents)
@@ -174,6 +221,27 @@ struct AgentPanel: View {
     let signedOut = item.map(host.requiresOfficialSignIn) ?? false
     let short = sources.short(all)
     let total = all.reduce(0) { $0 + $1.entries.count }
+    let online = host.state.isConnected
+    let usesList = id != agentId || usesAgentOptions
+    let hasCachedOptions = host.agentOptions.contains { $0.agentId == id }
+    let listLoading =
+      usesList && online && !hasCachedOptions
+      && ((host.readingLists && !host.known.contains(.agentOptions)) || refreshingOptions)
+    let isLoading = (id == agentId && loading) || listLoading
+    let loadFailed =
+      usesList && online && !isLoading && optionsRefreshFailed
+      && !host.known.contains(.agentOptions) && !hasCachedOptions
+    let noModelsNotice = ModelPickerNoModelsNotice.resolve(
+      hasModels: !all.isEmpty,
+      loading: isLoading,
+      online: online,
+      signedOut: signedOut,
+      officialDisabled: sources.officialDisabled && all.isEmpty,
+      loadFailed: loadFailed,
+      agentId: id,
+      harnessId: item?.harnessId,
+      hostVersion: host.info.version
+    )
     if showsMore {
       more(id, sources: sources, all: all, total: total, short: short)
     } else {
@@ -190,21 +258,56 @@ struct AgentPanel: View {
         ) {
           Button("Agent settings") { open(.agent(id)) }
         }
+      } else if !online, all.isEmpty {
+        notice(id, title: Text("Computer offline"), line: Text(verbatim: host.displayName)) { EmptyView() }
+      } else if isLoading, all.isEmpty {
+        VStack(spacing: 8) {
+          ProgressView()
+          Text("Loading…").font(Typography.facts).foregroundStyle(Palette.ink3)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if loadFailed, all.isEmpty {
+        notice(
+          id,
+          title: Text(verbatim: host.agentName(id)),
+          line: Text("Could not refresh models. Reopen to retry.", tableName: "Yuyu")
+        ) {
+          if id != agentId {
+            Button("Use \(host.agentName(id))") {
+              choose?(id, picks[id] ?? [:], nil)
+              putAway()
+            }
+            .disabled(running || choose == nil)
+          }
+        }
       } else if all.isEmpty, id != agentId {
-        notice(id, title: Text(verbatim: host.agentName(id)), line: Text("Its models show here once it has run.")) {
+        let line: Text =
+          noModelsNotice == .updateHost
+          ? noModelsText(noModelsNotice)
+          : Text("Its models show here once it has run.")
+        notice(id, title: Text(verbatim: host.agentName(id)), line: line) {
           Button("Use \(host.agentName(id))") {
             choose?(id, picks[id] ?? [:], nil)
             putAway()
           }
           .disabled(running || choose == nil)
         }
-      } else if all.isEmpty, sources.effort == nil, sources.options.switches.isEmpty {
-        notice(id, title: Text(verbatim: host.agentName(id)), line: Text("It picks its own model.")) { EmptyView() }
       } else {
-        card(id, sources: sources, short: short, more: total - short.count)
+        card(id, sources: sources, short: short, more: total - short.count, noModelsNotice: noModelsNotice)
       }
     }
     foot(footWords(id, item: item, signedOut: signedOut, held: heldReason(short)))
+  }
+
+  private func noModelsText(_ notice: ModelPickerNoModelsNotice) -> Text {
+    switch notice {
+    case .updateHost:
+      Text("Update Yuyu Code on this computer to pick a model here.", tableName: "Yuyu")
+    case .agentManaged:
+      Text("No models to pick here. It uses the one set in the agent itself.", tableName: "Yuyu")
+    case .none:
+      Text(verbatim: "")
+    }
   }
 
   private func head(_ id: String, item: AgentStatus?, columns: Bool) -> some View {
@@ -257,29 +360,38 @@ struct AgentPanel: View {
     .accessibilityHidden(true)
   }
 
-  private func card(_ id: String, sources: ModelSources, short: [ModelSources.Entry], more: Int) -> some View {
+  private func card(
+    _ id: String, sources: ModelSources, short: [ModelSources.Entry], more: Int,
+    noModelsNotice: ModelPickerNoModelsNotice = .none
+  ) -> some View {
     GeometryReader { proxy in
       ScrollView {
         VStack(spacing: 0) {
-          ForEach(short) { row($0, of: id, sources: sources) }
-          if more > 0 {
-            Button {
-              withAnimation(.snappy(duration: 0.26)) { showsMore = true }
-            } label: {
-              HStack(spacing: 6) {
-                Text("More models").foregroundStyle(Palette.ink2)
-                Spacer()
-                Text(more, format: .number).monospacedDigit().foregroundStyle(Palette.ink3)
-                Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-              }
-              .font(Typography.scaled(15, relativeTo: .subheadline))
-              .padding(.horizontal, 13)
-              .frame(minHeight: 41)
-              .contentShape(Rectangle())
+          if short.isEmpty, more == 0, noModelsNotice != .none {
+            notice(id, title: Text(verbatim: host.agentName(id)), line: noModelsText(noModelsNotice)) {
+              EmptyView()
             }
-            .buttonStyle(RowPressStyle())
+          } else {
+            ForEach(short) { row($0, of: id, sources: sources) }
+            if more > 0 {
+              Button {
+                withAnimation(.snappy(duration: 0.26)) { showsMore = true }
+              } label: {
+                HStack(spacing: 6) {
+                  Text("More models").foregroundStyle(Palette.ink2)
+                  Spacer()
+                  Text(more, format: .number).monospacedDigit().foregroundStyle(Palette.ink3)
+                  Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
+                }
+                .font(Typography.scaled(15, relativeTo: .subheadline))
+                .padding(.horizontal, 13)
+                .frame(minHeight: 41)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(RowPressStyle())
+            }
+            Spacer(minLength: 0)
           }
-          Spacer(minLength: 0)
           settings(id, sources: sources)
         }
         .frame(minHeight: proxy.size.height)
@@ -358,6 +470,16 @@ struct AgentPanel: View {
   }
 
   private func pick(_ entry: ModelSources.Entry, of id: String, sources: ModelSources) {
+    if AgentPanelSelection.shouldDismissPendingModelRepick(
+      viewedAgentId: id,
+      activeAgentId: agentId,
+      entryId: entry.id,
+      chosenId: sources.chosenId,
+      modelOption: sources.modelOption
+    ) {
+      putAway()
+      return
+    }
     let selection = ModelMenuProviderSelection(
       provider: entry.provider, protocol: entry.protocol, modelId: entry.officialChoice?.value ?? entry.rawModelId,
       modelName: entry.title)
@@ -372,7 +494,7 @@ struct AgentPanel: View {
       if let choice = entry.officialChoice, let option = sources.modelOption {
         values[option.id] = .string(choice.value)
       }
-      choose?(id, values, entry.provider == nil ? nil : selection)
+      choose?(id, values, pickProvider != nil && AgentProviderRouting.supportsModelProviders(id) ? selection : nil)
     }
     putAway()
   }
@@ -791,7 +913,7 @@ struct AgentPanel: View {
   }
 
   private func limit(_ item: AgentStatus) -> CardWindow? {
-    host.planLimits(of: item).tightest(now: Date.now.timeIntervalSince1970 * 1000)
+    host.planLimits(of: item).leadTightest(now: Date.now.timeIntervalSince1970 * 1000)
   }
 
   private func open(_ page: HostPage) {

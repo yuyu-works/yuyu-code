@@ -73,8 +73,11 @@ struct BotDispatchSession: Identifiable {
 struct BotWorkSessionList: View {
   let item: HostBot?
   let rows: [BotDispatchSession]
+  let plan: BotListPlan<BotDispatchSession>
   let byProject: Bool
-  let searching: Bool
+  let expanded: Bool
+  let openGroups: Set<BotListGroup>
+  let toggle: (BotListGroup) -> Void
   var selecting = false
   @Binding var chosen: Set<String>
   @Environment(AppModel.self) private var app
@@ -86,8 +89,7 @@ struct BotWorkSessionList: View {
       return (row.host, session)
     }
     BotListSections(
-      rows, expanded: searching || selecting, status: { ($0.waiting, $0.running, $0.time) },
-      project: byProject ? { .init(host: $0.host.id, path: $0.path, name: $0.project) } : nil
+      plan: plan, expanded: expanded, openGroups: openGroups, toggle: toggle
     ) { row in
       entry(row)
     }
@@ -128,10 +130,17 @@ struct BotWorkSessionList: View {
 
 /// A stack in a project opens just that Bot's work here, grouped by date instead of project.
 struct BotWorkSessionsPage: View {
+  private struct ExpansionSync: Equatable {
+    let scope: String
+    let slots: [SessionListGroupSlot<BotListGroup>]
+    let searching: Bool
+  }
+
   let row: HomeRow
   @Environment(AppModel.self) private var app
   @State private var query = ""
   @State private var archived = false
+  @State private var expansion = SessionListExpansionState<String, BotListGroup>()
 
   var body: some View {
     if let host = row.host, let ref = row.botRef, let first = row.nodes.first {
@@ -140,24 +149,42 @@ struct BotWorkSessionsPage: View {
       let project = host.projects.first { $0.path == first.projectPath }
       let name = project?.name ?? String(localized: "No project")
       let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      let searching = !words.isEmpty
       let shown = row.nodes.filter { words.isEmpty || $0.matches(words) }
-      let count = host.archivedSessions.count { !$0.scratch && $0.projectPath == first.projectPath }
+      let dispatchRows = shown.map { BotDispatchSession(host: host, node: $0) }
+      let plan = BotListPlan(dispatchRows, status: { ($0.waiting, $0.running, $0.time) })
+      let slots = plan.slots
+      let openGroups = expansion.visibleExpanded(for: slots, scope: row.id, searching: searching)
+      let beforeCard = !shown.isEmpty && plan.startsWithCard(open: openGroups, expanded: searching)
+      let sync = ExpansionSync(scope: row.id, slots: slots, searching: searching)
+      let count = ArchivedSessionsModel.filter(
+        host.archivedSessions,
+        project: .project(first.projectPath),
+        botId: ref.botId
+      ).count
       List {
         if !host.state.isConnected { SessionListOffline(host: host) }
         if let home = item?.host, home !== host && !home.state.isConnected { SessionListOffline(host: home) }
-        SessionListSearch(query: $query, prompt: Text("Search ^[\(row.nodes.count) session](inflect: true)"))
+        SessionListSearch(
+          query: $query, prompt: Text("Search ^[\(row.nodes.count) session](inflect: true)"),
+          beforeCard: beforeCard)
         if shown.isEmpty {
           ContentUnavailableView.search(text: words).plainRow()
         } else {
           BotWorkSessionList(
-            item: item, rows: shown.map { BotDispatchSession(host: host, node: $0) },
-            byProject: false, searching: !words.isEmpty, chosen: .constant([]))
+            item: item, rows: dispatchRows, plan: plan, byProject: false,
+            expanded: searching, openGroups: openGroups,
+            toggle: { expansion.toggle($0, scope: row.id, groups: slots, searching: searching) },
+            chosen: .constant([]))
         }
         if count > 0 && words.isEmpty {
           SessionListMore(icon: .archive, title: Text("Archived sessions"), count: count) { archived = true }.plainRow()
         }
       }
       .sessionCardList()
+      .onChange(of: sync, initial: true) { _, next in
+        expansion.sync(scope: next.scope, groups: next.slots, searching: next.searching)
+      }
       .navigationTitle(row.botName(in: app))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -187,7 +214,7 @@ struct BotWorkSessionsPage: View {
         }
       }
       .navigationDestination(isPresented: $archived) {
-        ArchivedSessionsView(host: host, project: first.projectPath, repo: project?.isRepository == true)
+        ArchivedSessionsView(host: host, project: first.projectPath, repo: project?.isRepository == true, bot: ref)
       }
       .yuyuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) {
         if let item { BotListNewChat(item: item) }

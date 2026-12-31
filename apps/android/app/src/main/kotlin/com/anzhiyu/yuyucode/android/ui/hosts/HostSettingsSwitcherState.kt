@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
 
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
+import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.UsageLogStatus
 import com.anzhiyu.yuyucode.kit.model.UsageStatus
 
@@ -167,4 +169,107 @@ internal class UsageReimport(
                 latest.found == true && latest.locations.sorted() == log.locations.sorted() &&
                     latest.rows == log.rows && latest.first == log.first && latest.last == log.last
             } == true
+}
+
+/** Draft state for Settings -> General -> Light model -> Pinned model. */
+internal data class PinnedLightModelDraft(
+    val agentId: String = "",
+    val savedAgentId: String = "",
+    val savedModel: String = "",
+    val modelDraft: String = "",
+    val hostPinned: Boolean = false,
+    val agentAutoSelected: Boolean = false,
+) {
+    /** Saved model only applies while the chip for the saved agent is selected. */
+    val savedModelForSelectedAgent: String
+        get() = if (agentId.isNotBlank() && agentId == savedAgentId) savedModel.trim() else ""
+
+    /** Effective model ID to save: typed draft wins, falling back to saved model only for the same agent. */
+    val effectiveModelToSave: String
+        get() = modelDraft.trim().ifEmpty { savedModelForSelectedAgent }
+
+    val canSave: Boolean
+        get() = agentId.isNotBlank() && effectiveModelToSave.isNotEmpty() &&
+            (!hostPinned || effectiveModelToSave != savedModelForSelectedAgent)
+
+    private val isUntouched: Boolean
+        get() {
+            val trimmedDraft = modelDraft.trim()
+            if (agentId == savedAgentId && trimmedDraft == draftForSavedModel(savedModel).trim()) {
+                return true
+            }
+            return agentAutoSelected && trimmedDraft.isEmpty()
+        }
+
+    fun onSettingsChanged(lightModel: HostSettings.LightModel?, saving: Boolean = false): PinnedLightModelDraft {
+        if (lightModel !is HostSettings.LightModel.Pinned) return copy(hostPinned = false)
+        // A save can be broadcast before its reply, after the user has resumed editing.
+        return if (isUntouched && !saving) {
+            withSaved(lightModel.agentId, lightModel.model)
+        } else {
+            committed(lightModel.agentId, lightModel.model)
+        }
+    }
+
+    /** Updates draft state from a full host settings read while keeping the last pinned values when unpinned. */
+    fun withHostLightModel(lightModel: HostSettings.LightModel?): PinnedLightModelDraft =
+        if (lightModel is HostSettings.LightModel.Pinned) {
+            withSaved(lightModel.agentId, lightModel.model)
+        } else {
+            copy(hostPinned = false)
+        }
+
+    fun withSaved(agentId: String, model: String): PinnedLightModelDraft = PinnedLightModelDraft(
+        agentId = agentId,
+        savedAgentId = agentId,
+        savedModel = model,
+        modelDraft = draftForSavedModel(model),
+        hostPinned = true,
+        agentAutoSelected = false,
+    )
+
+    /** Applies the default chip when opening Pinned mode with no agent chosen yet. */
+    fun selectDefaultAgent(defaultAgentId: String): PinnedLightModelDraft {
+        if (agentId.isNotBlank() || defaultAgentId.isBlank()) return this
+        val nextDraft = if (defaultAgentId == savedAgentId) draftForSavedModel(savedModel) else ""
+        return copy(
+            agentId = defaultAgentId,
+            modelDraft = nextDraft,
+            agentAutoSelected = true,
+        )
+    }
+
+    fun selectAgent(nextAgentId: String): PinnedLightModelDraft {
+        if (nextAgentId == agentId) {
+            return if (agentAutoSelected) copy(agentAutoSelected = false) else this
+        }
+        val nextDraft = if (nextAgentId == savedAgentId) draftForSavedModel(savedModel) else ""
+        return copy(agentId = nextAgentId, modelDraft = nextDraft, agentAutoSelected = false)
+    }
+
+    fun withDraft(nextDraft: String): PinnedLightModelDraft = copy(
+        modelDraft = nextDraft,
+        agentAutoSelected = agentAutoSelected && nextDraft.isBlank(),
+    )
+
+    /** Records a confirmed save without clobbering any newer chip selection or draft edits. */
+    fun committed(agentId: String, model: String): PinnedLightModelDraft = copy(
+        savedAgentId = agentId,
+        savedModel = model,
+        hostPinned = true,
+        agentAutoSelected = if (this.agentId == agentId) false else agentAutoSelected,
+    )
+
+    /** Records a confirmed light-model save, clearing [hostPinned] when the host leaves Pinned mode. */
+    fun committed(lightModel: HostSettings.LightModel?): PinnedLightModelDraft =
+        if (lightModel is HostSettings.LightModel.Pinned) {
+            committed(lightModel.agentId, lightModel.model)
+        } else {
+            copy(hostPinned = false)
+        }
+
+    companion object {
+        internal fun draftForSavedModel(model: String): String =
+            if (AgentProviderRouting.decodeProviderModelChoice(model.trim()) != null) "" else model
+    }
 }
