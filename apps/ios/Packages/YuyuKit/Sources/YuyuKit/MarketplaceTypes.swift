@@ -300,6 +300,48 @@ public enum MarketOAuthBrowserState {
   }
 }
 
+/// The requirements and saved input names seen by one workflow on one connection.
+@MainActor @Observable public final class WorkflowMarketState {
+  public private(set) var settings: MarketSettings?
+  public let inputs = MarketInputNames()
+  @ObservationIgnored private(set) var reading: Task<Void, Never>?
+  @ObservationIgnored private(set) var refreshing: Task<Void, Never>?
+
+  public init() {}
+
+  public func receive(_ update: HostUpdate, from client: HostClient) {
+    switch update {
+    case .connected, .resumed, .foreground:
+      stop()
+      reading = Task { [weak self] in
+        let latest = try? await client.marketplace()
+        guard !Task.isCancelled else { return }
+        self?.settings = latest
+      }
+    case .event(let event) where event["type"]?.stringValue == "settings.changed":
+      reading?.cancel()
+      let previous = settings
+      settings = try? MarketSettings(hostSettings: event["settings"] ?? .null)
+      if let previous, previous.mcp == settings?.mcp { return }
+    case .event(let event) where event["type"]?.stringValue == "market.keysChanged": break
+    default: return
+    }
+    refreshing?.cancel()
+    inputs.replace(nil)
+    refreshing = Task { [inputs] in
+      guard !Task.isCancelled else { return }
+      await inputs.load(client)
+    }
+  }
+
+  public func stop() {
+    reading?.cancel()
+    refreshing?.cancel()
+    settings = nil
+    inputs.replace(nil)
+  }
+}
+
 /// A server Kettu keeps, in the host settings' `marketplace.mcp`.
 public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
   /// A missing read cannot establish whether a required input has been supplied.

@@ -5,10 +5,10 @@ import Testing
 @testable import YuyuKit
 
 private final class MarketplaceEditChannel: HostChannel {
-  private let handler: @Sendable (String, JSONValue) throws -> JSONValue
+  private let handler: @Sendable (String, JSONValue) async throws -> JSONValue
   private let calls = Mutex<[(method: String, params: JSONValue)]>([])
 
-  init(_ handler: @escaping @Sendable (String, JSONValue) throws -> JSONValue) {
+  init(_ handler: @escaping @Sendable (String, JSONValue) async throws -> JSONValue) {
     self.handler = handler
   }
 
@@ -16,7 +16,7 @@ private final class MarketplaceEditChannel: HostChannel {
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     calls.withLock { $0.append((method, params)) }
-    return try handler(method, params)
+    return try await handler(method, params)
   }
 
   func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
@@ -249,6 +249,65 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   #expect(server.missingRequiredInputs(in: ["other": ["API_KEY"]]) == true)
   #expect(server.missingRequiredInputs(in: [server.id: ["API_KEY"]]) == false)
   #expect(makeServer(id: "test", name: "Test").missingRequiredInputs(in: nil) == false)
+}
+
+@Test @MainActor func workflowUsesLiveServerRequirementsEvenWhenItsFirstReadArrivesLast() async {
+  func settings(_ name: String?, on: Bool = true) -> JSONValue {
+    let servers: [JSONValue] = name.map { key in
+      let server: JSONValue = [
+        "id": "local-mcpb:echo", "title": "Echo", "name": "echo", "source": "manual",
+        "version": "2", "on": .bool(on), "agents": "all",
+        "spec": ["type": "stdio", "command": "node", "args": [], "env": [
+          ["name": .string(key), "input": true, "required": true, "secret": true]
+        ]],
+      ]
+      return [server]
+    } ?? []
+    return ["marketplace": ["mcp": .array(servers), "skills": []]]
+  }
+  let start = AsyncStream<Void>.makeStream()
+  let gate = AsyncStream<Void>.makeStream()
+  let old = settings("OLD")
+  let names = Mutex<JSONValue>([:])
+  let channel = MarketplaceEditChannel { method, _ in
+    if method == "settings.get" {
+      start.continuation.yield(())
+      for await _ in gate.stream { break }
+      return old
+    }
+    return method == "market.keys" ? names.withLock { $0 } : [:]
+  }
+  let client = HostClient(channel: channel)
+  let page = WorkflowMarketState()
+  func change(_ row: JSONValue) {
+    page.receive(.event(["type": "settings.changed", "settings": row]), from: client)
+  }
+  func missing() -> Bool? {
+    page.settings?.workflowServer("echo")?.missingRequiredInputs(in: page.inputs.saved)
+  }
+  page.receive(.connected, from: client)
+  let initial = page.reading
+  for await _ in start.stream { break }
+  change(old)
+  #expect(missing() == nil)
+  page.receive(.event(["type": "market.keysChanged"]), from: client)
+  await page.refreshing?.value
+  #expect(missing() == true)
+  names.withLock { $0 = ["local-mcpb:echo": ["NEW"]] }
+  page.receive(.event(["type": "market.keysChanged"]), from: client)
+  await page.refreshing?.value
+  change(settings("NEW"))
+  await page.refreshing?.value
+  gate.continuation.finish()
+  await initial?.value
+  #expect(missing() == false)
+  change(settings("NEW", on: false))
+  #expect(page.settings?.workflowServer("echo")?.on == false)
+  change(settings(nil))
+  #expect(page.settings?.mcp.isEmpty == true)
+  page.stop()
+  #expect(page.settings == nil)
+  #expect(page.inputs.saved == nil)
 }
 
 @Test @MainActor func workflowAndFleetUseFreshKeyNamesFromEachComputer() async throws {

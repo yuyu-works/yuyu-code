@@ -18,6 +18,8 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
+import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOwnPlugins
@@ -137,6 +139,11 @@ private fun marketSettings(settings: JsonObject?, method: String): MarketSetting
     )
 }
 
+fun HostEvent.changedMarketSettings(): MarketSettings? = runCatching {
+    val part = (payload as? JsonObject)?.get("settings") as? JsonObject
+    marketSettings(part, "settings.changed")
+}.getOrNull()
+
 suspend fun HostClient.marketplace(): MarketSettings =
     marketSettings(channel.request("settings.get") as? JsonObject, "settings.get")
 
@@ -177,7 +184,9 @@ suspend fun HostClient.editExistingMarketServer(
     val expected = latest.mcpServerRevisions[shown.id]
     fun changed(): Nothing {
         onRefresh(latest)
-        throw HostRpcException("conflict", "Review the current server settings on the computer and try again.")
+        val message = if (HostMessage.showsChinese()) "请先核对电脑上这个服务器的最新设置，再试一次。"
+            else "Review the current server settings on the computer and try again."
+        throw HostRpcException("conflict", message)
     }
     if (current == null || expected.isNullOrEmpty()) changed()
     val next = when {

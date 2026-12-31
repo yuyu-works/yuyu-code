@@ -82,7 +82,6 @@ import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketConnections
 import com.anzhiyu.yuyucode.kit.client.marketHeldKeys
-import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.mcpCalls
 import com.anzhiyu.yuyucode.kit.client.mcpChecks
 import com.anzhiyu.yuyucode.kit.client.mcpInsight
@@ -146,9 +145,10 @@ fun McpServerDetailScreen(
     val agentNames = remember(hostUi.agents) { hostUi.agents.associate { it.id to it.name } }
     val allAgentIds = remember(hostUi.agents) { hostUi.agents.map { it.id }.ifEmpty { listOf("claude-code", "codex") } }
 
-    var settings by remember(host.id) { mutableStateOf(MarketSettings()) }
     var connection by remember(host.id, serverId) { mutableStateOf<MarketConnection?>(null) }
     val routes = hostUi.marketRoutes
+    val currentSettings = key(routes) { routes.settings.collectAsState().value }
+    val settings = currentSettings ?: MarketSettings()
     val keyNames = key(routes) { routes.keyNames.collectAsState().value }
     // Saved keys the computer asks about before it uses them; not in keyNames.
     var heldKeys by remember(host.id, routes) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
@@ -189,7 +189,7 @@ fun McpServerDetailScreen(
         loading = true
         error = null
         runCatching {
-            settings = runCatching { host.client.marketplace() }.getOrDefault(settings)
+            routes.reloadSettings(host.client)
             val conns = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
             connection = conns[serverId]
             reloadKeys()
@@ -240,10 +240,12 @@ fun McpServerDetailScreen(
     }
 
     suspend fun saveExisting(shown: MarketServer, updated: MarketServer) {
-        settings = host.client.editExistingMarketServer(
+        val accept = routes.settingsReceipt()
+        val saved = host.client.editExistingMarketServer(
             shown, updated, isCurrent = { host.state.value.marketRoutes === routes },
-            onRefresh = { settings = it },
+            onRefresh = accept,
         )
+        accept(saved)
         host.marketplaceState.markInstalledDirty()
     }
 
@@ -480,7 +482,8 @@ fun McpServerDetailScreen(
                     MarketGroupedCard {
                         Box(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = YuyuStrings.t("This MCP server is no longer installed on this computer."),
+                                text = if (currentSettings == null) YuyuStrings.t("Not checked yet")
+                                    else YuyuStrings.t("This MCP server is no longer installed on this computer."),
                                 style = YuyuType.body,
                                 color = colors.ink3,
                             )
@@ -1281,7 +1284,7 @@ fun McpServerDetailScreen(
             stage = stage,
             currentServers = settings.mcp,
             onStageChange = { reconnectStage = it },
-            onSettingsUpdated = { settings = it },
+            onSettingsUpdated = routes::savedSettings,
             onDismiss = {
                 reconnectStage = null
                 scope.launch { reloadDetail() }
@@ -1399,7 +1402,7 @@ fun McpServerDetailScreen(
             heldKeys = heldKeys[serverId].orEmpty().toSet(),
             onDismiss = { keyForm = null },
             onTargetChanged = { latest ->
-                settings = latest
+                routes.savedSettings(latest)
                 host.marketplaceState.markInstalledDirty()
                 scope.launch { reloadKeys() }
             },

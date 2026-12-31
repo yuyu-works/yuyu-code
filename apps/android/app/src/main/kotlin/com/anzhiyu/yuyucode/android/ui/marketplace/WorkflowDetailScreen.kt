@@ -87,7 +87,6 @@ import com.anzhiyu.yuyucode.kit.client.approveWorkflow
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.keepMyWorkflow
 import com.anzhiyu.yuyucode.kit.client.marketConnections
-import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.pinWorkflowStep
 import com.anzhiyu.yuyucode.kit.client.refreshWorkflow
 import com.anzhiyu.yuyucode.kit.client.removeWorkflow
@@ -167,7 +166,7 @@ fun WorkflowDetailScreen(
     val keyNames = key(routes) { routes.keyNames.collectAsState().value }
     val latestReloadSeq = remember(host.id, workflowId) { longArrayOf(0L) }
     val file = snapshot.file
-    var marketSettings by remember { mutableStateOf<MarketSettings?>(null) }
+    val marketSettings = key(routes) { routes.settings.collectAsState().value }
     var connections by remember { mutableStateOf<Map<String, MarketConnection>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
@@ -195,11 +194,10 @@ fun WorkflowDetailScreen(
                     if (baseline != null && remembered != null && MarketVersion.compare(remembered, baseline) <= 0) {
                         communityUpdateVersion = null
                     }
-                    val fetchedMarket = runCatching { host.client.marketplace() }.getOrNull()
+                    routes.reloadSettings(host.client)
                     val fetchedConnections = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
                     routes.reloadKeys(host.client)
                     if (snapshot.isCurrentRead(readToken)) {
-                        marketSettings = fetchedMarket
                         connections = fetchedConnections
                     }
                 }

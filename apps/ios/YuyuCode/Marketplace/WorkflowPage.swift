@@ -32,7 +32,15 @@ struct WorkflowPage: View {
   @State private var checking = false
   @State private var checked: String?
   /// What the computer keeps and how its servers are connected, for what it uses.
-  @State private var kept: MarketSettings?
+  @State private var market: WorkflowMarketState?
+  @State private var readingConnection: String?
+  private var marketConnection: String? {
+    host.state.isConnected ? "\(host.id):\(host.welcomeGeneration)" : nil
+  }
+  private var kept: MarketSettings? {
+    guard let marketConnection, readingConnection == marketConnection else { return nil }
+    return market?.settings
+  }
   @State private var connections: [String: MarketConnection] = [:]
 
   private var library: WorkflowLibrary { WorkflowLibrary.of(host) }
@@ -82,13 +90,25 @@ struct WorkflowPage: View {
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
     .task { await library.follow() }
-    .task(id: host.id) { await MarketplaceModel.of(host).followKeys() }
-    .task(id: host.state.isConnected) {
-      guard host.state.isConnected else { return }
-      async let settings = try? host.client.marketplace()
-      async let links = try? host.client.marketConnections()
-      kept = await settings
-      connections = await links ?? [:]
+    .task(id: marketConnection) {
+      guard let connection = marketConnection else { return }
+      let updates = host.updates()
+      let live = WorkflowMarketState()
+      market = live
+      readingConnection = connection
+      defer { live.stop() }
+      live.receive(.connected, from: host.client)
+      for await update in updates {
+        guard !Task.isCancelled, connection == marketConnection else { return }
+        live.receive(update, from: host.client)
+      }
+    }
+    .task(id: marketConnection) {
+      connections = [:]
+      guard let connection = marketConnection else { return }
+      let links = try? await host.client.marketConnections()
+      guard !Task.isCancelled, connection == marketConnection else { return }
+      connections = links ?? [:]
     }
     .drawer(item: $picking) { choice in
       if let entry { pinSheet(choice, entry: entry) }
@@ -538,7 +558,7 @@ struct WorkflowPage: View {
   private func serverState(_ server: MarketServer?) -> Text {
     guard kept != nil else { return Text("Not checked yet").foregroundStyle(Palette.ink3) }
     guard let server else { return Text("Not installed").foregroundStyle(Palette.warning) }
-    if let notice = MarketplaceModel.of(host).inputNotice(server) { return notice }
+    if let notice = MarketplaceModel.inputNotice(server, names: market?.inputs.saved) { return notice }
     guard server.spec.oauthFlow != nil else { return Text("Ready") }
     if case .connected? = connections[server.id] { return Text("Ready") }
     return Text("Not signed in").foregroundStyle(Palette.warning)

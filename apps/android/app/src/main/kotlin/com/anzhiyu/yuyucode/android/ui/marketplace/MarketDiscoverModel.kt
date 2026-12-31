@@ -3,7 +3,10 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.changedMarketSettings
 import com.anzhiyu.yuyucode.kit.client.marketKeys
+import com.anzhiyu.yuyucode.kit.client.marketplace
+import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CatalogSkill
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
@@ -106,6 +109,48 @@ class MarketRouteCache {
     private val names = MutableStateFlow<Map<String, List<String>>?>(null)
     internal val keyNames = names.asStateFlow()
     private var keyRead = 0L
+    private val latest = MutableStateFlow<MarketSettings?>(null)
+    internal val settings = latest.asStateFlow()
+    private var settingsRead = 0L
+
+    @Synchronized
+    internal fun savedSettings(next: MarketSettings?) {
+        ++settingsRead
+        latest.value = next
+    }
+
+    @Synchronized
+    internal fun settingsReceipt(): (MarketSettings) -> Unit {
+        val revision = settingsRead
+        return { next ->
+            synchronized(this) {
+                if (revision == settingsRead) savedSettings(next)
+            }
+        }
+    }
+
+    internal suspend fun reloadSettings(client: HostClient) {
+        val revision = synchronized(this) { ++settingsRead }
+        val next = runCatchingActive { client.marketplace() }.getOrNull()
+        synchronized(this) {
+            if (revision == settingsRead) latest.value = next
+        }
+    }
+
+    /** Invalidate in event order, before launching a read that can finish in any order. */
+    @Synchronized
+    internal fun marketEvent(event: HostEvent): Boolean {
+        if (event.name == "settings.changed") {
+            val before = latest.value
+            val next = event.changedMarketSettings()
+            savedSettings(next)
+            if (next != null && before?.mcp == next.mcp) return false
+        } else if (event.name != "market.keysChanged") return false
+        if (keyRead == 0L) return false
+        ++keyRead
+        names.value = null
+        return true
+    }
 
     @Synchronized
     internal fun savedKeys(next: Map<String, List<String>>) {

@@ -140,6 +140,59 @@ class MarketUpdateAllTest {
     }
 
     @Test
+    fun `live settings and key events update an open workflow and inspector despite late reads`() = runTest {
+        val id = "local-mcpb:echo"
+        val routes = MarketRouteCache()
+        fun server(key: String, on: Boolean = true) = """{
+            "id":"$id","source":"manual","name":"echo","title":"Echo","on":$on,
+            "spec":{"type":"stdio","command":"node","env":[{"name":"$key","input":true,"required":true}]}
+        }"""
+        fun settings(row: String) = """{"marketplace":{"mcp":[$row]}}"""
+        val late = CompletableDeferred<JsonElement>()
+        val started = CompletableDeferred<Unit>()
+        var names = "{}"
+        val client = HostClient(RecordingChannel { method, _ ->
+            when (method) {
+                "settings.get" -> { started.complete(Unit); late.await() }
+                "market.keys" -> Json.parseToJsonElement(names)
+                else -> error(method)
+            }
+        })
+        fun change(row: String) = routes.marketEvent(HostEvent(
+            "settings.changed", Json.parseToJsonElement("""{"settings":${settings(row)}}"""),
+        ))
+        suspend fun keys() {
+            if (routes.marketEvent(HostEvent("market.keysChanged", null))) routes.reloadKeys(client)
+        }
+        fun status() = workflowMcpUseState("echo", routes.settings.value, emptyMap(), routes.keyNames.value)
+        val read = launch { routes.reloadSettings(client) }
+        started.await()
+        routes.savedKeys(emptyMap())
+        assertTrue(change(server("OLD")))
+        assertTrue(status().unchecked)
+        keys()
+        assertFalse(status().ready)
+        assertFalse(status().unchecked)
+        val oldReceipt = routes.settingsReceipt()
+        val oldSettings = routes.settings.value!!
+        names = """{"$id":["NEW"]}"""
+        keys()
+        assertTrue(change(server("NEW")))
+        routes.reloadKeys(client)
+        late.complete(Json.parseToJsonElement(settings(server("OLD"))))
+        read.join()
+        oldReceipt(oldSettings)
+        assertTrue(status().ready)
+        assertEquals(false, routes.settings.value!!.mcp.single().missingRequiredInputs(routes.keyNames.value))
+        change(server("NEW", false))
+        assertFalse(status().ready)
+        change("")
+        assertTrue(routes.settings.value!!.mcp.isEmpty())
+        assertFalse(status().ready)
+        assertNull(MarketRouteCache().settings.value)
+    }
+
+    @Test
     fun `quick install and key events keep the workflow and market on the same computer`() = runTest {
         var names: String? = "{}"
         val channel = RecordingChannel { method, _ ->
