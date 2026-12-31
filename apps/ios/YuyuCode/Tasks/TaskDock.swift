@@ -16,8 +16,7 @@ struct TaskDock: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   static func needs(_ view: TaskView) -> [TaskNeed] {
-    guard view.status == .running else { return [] }
-    return view.needs.filter { if case .unknown = $0 { false } else { true } }
+    view.actionableNeeds()
   }
 
   static func index(of shown: String?, in needs: [TaskNeed]) -> Int {

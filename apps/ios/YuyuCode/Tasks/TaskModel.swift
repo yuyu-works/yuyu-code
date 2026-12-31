@@ -87,7 +87,9 @@ final class TaskPageModel {
     busy = true
     defer { busy = false }
     do {
-      view = try await request(host.client)
+      let next = try await request(host.client)
+      view = next
+      host.applyTaskSummary(next.summary)
       return true
     } catch {
       actionError = host.words(for: error)

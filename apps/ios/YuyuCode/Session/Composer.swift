@@ -1103,9 +1103,10 @@ struct ComposerArea: View {
             model.infoOpen = true
           }
           .layoutPriority(2)
-          if let usage = session.usage, usage.size > 0 || usage.pending == true {
+          if let usage = session.usage, usage.effectiveSize > 0 || usage.pending == true {
             let pending = usage.pending == true
-            let share = !pending && usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
+            let cap = usage.effectiveSize
+            let share = !pending && cap > 0 ? min(1, Double(usage.used) / Double(cap)) : 0
             let percent = Int((share * 100).rounded())
             Button {
               model.infoOpen = true

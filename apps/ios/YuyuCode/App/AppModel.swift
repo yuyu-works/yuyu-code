@@ -2587,6 +2587,42 @@ final class AppModel {
     return path[path.count - 2] == route
   }
 
+  /// Whether `ref` is already present on the active navigation stack or as the split detail root.
+  func hasInNavigationStack(_ ref: SessionRef) -> Bool {
+    if isRootBacking, let active = core.preferredNavigationWindow {
+      return active.hasInNavigationStack(ref)
+    }
+    if usesSplitSelection, selection == ref { return true }
+    return (paths[stack] ?? []).contains(.session(ref))
+  }
+
+  /// Returns to a workflow's originating conversation: pops back when it is already on the
+  /// navigation stack or split detail root, otherwise opens it directly.
+  func returnToOriginSession(_ ref: SessionRef) {
+    if isRootBacking, let active = core.preferredNavigationWindow {
+      active.returnToOriginSession(ref)
+      return
+    }
+    markWindowActiveIfForeground()
+    resignKeyboardInWindow()
+    if usesSplitSelection, selection == ref {
+      paths[stack] = []
+      return
+    }
+    let path = paths[stack] ?? []
+    if let idx = path.lastIndex(of: .session(ref)) {
+      paths[stack] = Array(path.prefix(through: idx))
+      return
+    }
+    prefetch(ref)
+    if usesSplitSelection {
+      paths[stack] = []
+      selection = ref
+    } else {
+      open(.session(ref))
+    }
+  }
+
   /// Opens New session as a page of the stack in front, in place of one already on top.
   func startNewSession(_ target: NewSessionTarget = NewSessionTarget()) {
     if isRootBacking, let active = core.preferredNavigationWindow {

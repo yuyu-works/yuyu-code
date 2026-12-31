@@ -67,6 +67,7 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
     let lastTurn = try #require(summary.lastTurn)
     #expect(unread(items(sent?["changed"]).first?["lastTurn"], lastTurn) == [])
     #expect(lastTurn.reason == .cancelled)
+    #expect(lastTurn.cancelledByUser == true)
     #expect(lastTurn.endedAt == 6000)
     #expect(lastTurn.workedMs == 700)
   }
