@@ -706,6 +706,17 @@ for (const lane of [false, true]) {
   });
 }
 
+test('a screen lock before ready keeps the configuration and only later pictures', async t => {
+  const f = await binary(t);
+  f.video(1, 0, 'config');
+  f.video(2);
+  f.control('notice', { code: 'screen_locked' });
+  f.video(3);
+  f.control('notice', { code: 'screen_locked' });
+  f.ready();
+  assert.deepEqual(f.packets.map(packet => packet.seq), [1, 3]);
+});
+
 test('a picture queued before sleep cannot wake the display when ready arrives', async t => {
   const f = await binary(t);
   f.video(1);

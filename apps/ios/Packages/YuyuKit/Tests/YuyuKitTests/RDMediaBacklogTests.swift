@@ -26,6 +26,54 @@ import Testing
     }
   }
 
+  @Test func lockRetiresPendingMediaAndRejectsLatePicturesOnBothRoutes() async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    let peer = try await host.start()
+    host.holdDecode = true
+    try peer.picture(40, frame: 1)
+    try await waitForMedia { host.decoding.count == 1 }
+    let pending = try #require(host.decoding.first)
+    let count = host.controls.count
+    try await host.say(["type": "notice", "code": "screen_locked", "afterSeq": 42])
+    try await waitForMedia { host.controls.count > count }
+    #expect(!pending.isCurrent)
+    host.holdDecode = false
+    try peer.picture(41, frame: 2)
+    try await host.picture(42)
+    try await waitForMedia { host.acks.contains { $0["seq"] == 42 } }
+    try peer.picture(43, frame: 3)
+    try await waitForMedia { host.pictures.last?.seq == 43 }
+    #expect(host.pictures.map(\.seq) == [1, 43])
+    #expect(!peer.closed && host.session.videoRoute == .p2p)
+    peer.event(.closed)
+    try await waitForMedia { host.session.videoRoute == .direct }
+    try await host.picture(44, kind: .config)
+    try await host.picture(45)
+    try await waitForMedia { host.pictures.last?.seq == 45 }
+    #expect(host.pictures.map(\.seq) == [1, 43, 44, 45])
+  }
+
+  @Test(arguments: [false, true])
+  func lockAndSleepKeepTheReliableWakeSignal(lockFirst: Bool) async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    try await host.ready()
+    try await host.picture(1)
+    try await waitForMedia { host.pictures.count == 1 }
+    let lock: JSONValue = ["type": "notice", "code": "screen_locked", "afterSeq": 2]
+    let sleep: JSONValue = ["type": "notice", "code": "display_asleep"]
+    try await host.say(lockFirst ? lock : sleep)
+    try await host.say(lockFirst ? sleep : lock)
+    try await host.barrier()
+    try await host.picture(2)
+    try await host.picture(3, kind: .delta)
+    try await host.picture(4)
+    try await waitForMedia { host.pictures.last?.seq == 4 }
+    #expect(host.pictures.map(\.seq) == [1, 3, 4])
+    #expect(host.pictures[1].kind == .delta)
+  }
+
   @Test func repairingAGapDeliversFortyWaitingPicturesInOrder() async throws {
     let host = try RDMediaDesktop()
     defer { host.close() }

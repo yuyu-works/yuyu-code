@@ -207,9 +207,16 @@ class RemoteDesktopVideoDecoderTest {
         override fun dequeueOutput(timeoutUs: Long): VideoOutputPollResult =
             pendingOutputs.pollFirst() ?: VideoOutputPollResult.TryAgainLater
 
+        var deferRendering = false
+        var rendered: () -> Unit = {}
+        override fun setOnFrameRenderedListener(listener: () -> Unit) {
+            rendered = listener
+        }
+
         override fun releaseOutputBuffer(index: Int, render: Boolean) {
             if (render) {
                 renderedOutputCount.incrementAndGet()
+                if (!deferRendering) rendered()
             }
         }
 
@@ -275,6 +282,33 @@ class RemoteDesktopVideoDecoderTest {
                 currentMaxInputSize = 4_000_000,
             ),
         )
+    }
+
+    @Test
+    fun `a picture reset waits for the new codec to render and accepts a key with the existing config`() {
+        val codecs = mutableListOf<FakeCodecInstance>()
+        var pictures = 0
+        val decoder = RemoteDesktopVideoDecoder(
+            onVideoSizeChanged = { _, _ -> },
+            onHardwareFrameRendered = { pictures++ },
+            onJpegFrameDecoded = { _, _, _ -> },
+            onHardwareDecoderUnavailable = {},
+            executor = InlineDecoderExecutor(),
+            codecFactory = VideoCodecFactory { _, config ->
+                FakeCodecInstance(config).also { it.deferRendering = true; codecs.add(it) }
+            },
+        )
+        decoder.attachDecoderSurface(FakeSurface(), 1280, 720)
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.CONFIG, 1, buildValidAvcC())) { _, _, _ -> }
+        val key = buildAvccAccessUnit(totalBytes = 128, nalHeader = 0x65)
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.KEY, 2, key)) { _, _, _ -> }
+        decoder.reset(preserveConfig = true)
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.KEY, 3, key)) { _, _, _ -> }
+        codecs[0].rendered()
+        assertEquals(0, pictures)
+        codecs[1].rendered()
+        assertEquals(1, pictures)
+        decoder.release()
     }
 
     @Test

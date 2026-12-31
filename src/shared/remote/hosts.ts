@@ -4,7 +4,7 @@
 import type { Platform } from '../platform'
 import { parseDirectAddress } from './address'
 import { DEVICE_ID, isDeviceName, normalizeDeviceName } from './device'
-import { isAccountId, isClientId, type DirectAddress } from './protocol'
+import { isAccountId, isClientId, type ClosingReason, type DirectAddress } from './protocol'
 import {
   isOwnRelayId,
   isRelayGroup,
@@ -427,7 +427,7 @@ export interface SshConnectionFailure {
 
 export type HostConnection =
   /** Trying the addresses, until the first try since the host was last online settles. */
-  | { state: 'connecting' }
+  | { state: 'connecting'; closing?: 'stopping' }
   /**
    * Welcomed, through the address whose handshake finished first, or through the relay at
    * `relay`, in the `region` its signed list names or, with `own`, the relay the host's owner runs;
@@ -453,6 +453,7 @@ export type HostConnection =
    */
   | {
       state: 'offline'
+      closing?: 'stopping'
       relay?: RelayProblem
       wslPaused?: WslPauseReason
       sshPaused?: SshPauseReason
@@ -461,6 +462,15 @@ export type HostConnection =
       retrying?: true
     }
   | { state: 'stopped'; reason: HostStop }
+
+/** An unanswered retry says nothing new about why the last connection ended. */
+export function offlineConnection(
+  previous: HostConnection,
+  reason: ClosingReason | null = null,
+): Extract<HostConnection, { state: 'offline' }> {
+  const closing = reason ?? ('closing' in previous ? previous.closing : undefined)
+  return closing === 'stopping' ? { state: 'offline', closing } : { state: 'offline' }
+}
 
 /** What this computer measured of the path to a host it is online with. */
 export interface PathTiming {
@@ -563,6 +573,8 @@ export interface HostsStatus {
    * out; absent from a main before accounts were kept.
    */
   otherAccount?: number
+  /** Local window notification only. Previously visible hosts just hidden by an account change. */
+  newlyFolded?: string[]
   /** Client-side relay nodes, measured RTTs, live usage flags, and active preference. */
   relayNodes?: ClientRelayNodes
 }
@@ -1364,6 +1376,7 @@ function parseConnection(value: unknown): HostConnection | null {
   if (typeof value !== 'object' || value === null) return null
   const {
     state,
+    closing,
     address,
     peer,
     relay,
@@ -1381,7 +1394,8 @@ function parseConnection(value: unknown): HostConnection | null {
     rtt,
     standbyRelay,
   } = value as Record<string, unknown>
-  if (state === 'connecting') return { state }
+  const goodbye = closing === 'stopping' ? { closing: 'stopping' as const } : {}
+  if (state === 'connecting') return { state, ...goodbye }
   if (state === 'offline') {
     const paused = WSL_PAUSE_REASONS.includes(wslPaused as string)
       ? (wslPaused as WslPauseReason)
@@ -1392,6 +1406,7 @@ function parseConnection(value: unknown): HostConnection | null {
     const parsedSshFailure = parseSshFailure(sshFailure)
     return {
       state,
+      ...goodbye,
       ...(RELAY_PROBLEMS.includes(relay as string) ? { relay: relay as RelayProblem } : {}),
       ...(paused ? { wslPaused: paused } : {}),
       ...(sshPause ? { sshPaused: sshPause } : {}),

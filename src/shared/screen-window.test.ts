@@ -17,6 +17,12 @@ const HANDOVER = {
 describe('parseScreenHandover', () => {
   it('takes what it knows and nothing else', () => {
     expect(parseScreenHandover({ ...HANDOVER, platform: 'win32' })?.platform).toBe('win32')
+    const watching = { ...HANDOVER, replaces: 'current', watchOnly: 'owner' }
+    expect(parseScreenHandover(watching)).toEqual(watching)
+    const resumed = { ...HANDOVER, choiceAt: 123.5 }
+    expect(parseScreenHandover(resumed)).toEqual(resumed)
+    expect(parseScreenHandover({ ...HANDOVER, choiceAt: Infinity })).toEqual(HANDOVER)
+    expect(parseScreenHandover({ ...HANDOVER, replaces: {}, watchOnly: true })).toEqual(HANDOVER)
     expect(parseScreenHandover({ ...HANDOVER, platform: 'unknown' })).toEqual(HANDOVER)
     expect(parseScreenHandover({ ...HANDOVER, preload: '/tmp/x.js' })).toEqual(HANDOVER)
     expect(parseScreenHandover({ ...HANDOVER, routeKind: 'rd-relay' })?.routeKind).toBe('rd-relay')

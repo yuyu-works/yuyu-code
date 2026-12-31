@@ -1,7 +1,16 @@
+import { encodeRemoteDesktopAudioPacket } from '../remote-desktop-audio'
+import {
+  encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_ID,
+  REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+} from '../remote-desktop'
+import { CLIP_WINDOW, ClipTransfer, clipFrame } from '../remote-desktop-clip'
+import { writeClipFrame } from '../remote-desktop-clip-lane'
+import { PictureWrites } from '../../remote-host/rd-picture-writes'
 // Data Lane 线缆消息严格校验器与 StreamMux 单流信用流控多路复用器单元测试。
 
 import { describe, expect, it, vi } from 'vitest'
-import { BYTES_PER_FRAME } from './channel'
+import { BYTES_PER_FRAME, STREAM_READ_BYTES } from './channel'
 import {
   DEFAULT_STREAM_WINDOW_BYTES,
   MAX_LANE_META_BYTES,
@@ -1386,4 +1395,751 @@ describe('StreamMux 单流信用流控与多路复用', () => {
       process.off('unhandledRejection', onUnhandled)
     }
   })
+})
+
+describe('desktop sound on a rate-limited link', () => {
+  function limit(initiator: StreamMux, responder: StreamMux, rate: number) {
+    const trace: [number, number][] = []
+    let free = 0
+    let peak = 0
+    const now = () => performance.now()
+    const buffered = () => Math.max(0, Math.ceil((free - now()) * rate))
+    // Each write occupies the FIFO until the sealed, padded bytes actually arrive.
+    const enqueue = (size: number, arrive: () => void) => {
+      free =
+        Math.max(free, now()) +
+        (Math.min(65519, 2 ** Math.max(8, Math.ceil(Math.log2(size)))) + 16) / rate
+      peak = Math.max(peak, buffered())
+      setTimeout(arrive, Math.ceil(free - now()))
+    }
+    const tx = responder.transport
+    tx.buffered = buffered
+    // Like the DataChannel low-water event, wake all writers at once.
+    let drain: Promise<void> | undefined
+    tx.drained = () => {
+      drain ??= new Promise<void>((resolve) => {
+        const check = () => {
+          const remaining = buffered() - 65536
+          if (remaining > 0) setTimeout(check, Math.ceil(remaining / rate))
+          else {
+            drain = undefined
+            resolve()
+          }
+        }
+        check()
+      })
+      return drain
+    }
+    tx.sendBytes = async (id, data, start) => {
+      if (start && !start()) return
+      trace.push([id, data.length])
+      enqueue(data.length + 7, () => initiator.handleBytes(id, data))
+    }
+    tx.sendJson = async (msg) => {
+      enqueue(100, () => initiator.handleJson(msg))
+    }
+    return { trace, peak: () => peak }
+  }
+
+  async function download(sender: MuxStream, bytes: Uint8Array, parts: number[], readMs: number) {
+    let offset = 0
+    while (offset < bytes.length) {
+      for (const size of parts) {
+        await sender.write(bytes.subarray(offset, offset + size))
+        offset += size
+      }
+      await new Promise((resolve) => setTimeout(resolve, readMs))
+    }
+    await sender.end()
+  }
+
+  function soundPacket(seq: number) {
+    return encodeRemoteDesktopAudioPacket({
+      flags: 0,
+      seq,
+      timestampUs: BigInt(performance.now() * 1000),
+      payload: new Uint8Array(240),
+    })
+  }
+
+  function keyFrame() {
+    return encodeRemoteDesktopVideoFrame({
+      kind: 'key',
+      seq: 1,
+      displayIndex: 0,
+      width: 1920,
+      height: 1080,
+      timestampUs: 0,
+      cursorIncluded: false,
+      hardwareEncoded: false,
+      payload: new Uint8Array(100_000 - REMOTE_DESKTOP_VIDEO_HEADER_BYTES),
+    })
+  }
+
+  it.each(
+    [2, 10].flatMap((mbps) => [
+      { mbps, kib: 4096, immediate: true },
+      ...[16, 32, 64, 4096].map((kib) => ({ mbps, kib, immediate: false })),
+    ]),
+  )(
+    'keeps a key frame and sound moving during a $mbps Mbps clipboard download ($kib KiB, immediate WANT: $immediate)',
+    async ({ mbps, kib, immediate }) => {
+      vi.useFakeTimers()
+      const { initiator, responder } = createLinkedMuxes({
+        responderOnIncoming: (request) => void request.accept(),
+      })
+      const open = (channel: string, initWindow?: number) =>
+        initiator.openStream(
+          { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel },
+          { initWindow },
+        )
+      await open('rd/control')
+      const video = await open('rd/video')
+      const audio = await open('rd/audio')
+      const clip = await open('rd/clip', CLIP_WINDOW)
+      const source = responder.getStream(clip.id)!
+      const picture = responder.getStream(video.id)!
+      const sound = responder.getStream(audio.id)!
+      limit(initiator, responder, mbps * 125)
+      const send = initiator.transport.sendJson
+      initiator.transport.sendJson = async (msg) => {
+        if (msg.type === 'lane.credit') await new Promise((done) => setTimeout(done, 2))
+        await send(msg)
+      }
+      let stalls = 0,
+        received = 0,
+        heard = 0,
+        copied = 0
+      let first = Infinity,
+        complete = Infinity
+      let previous = 0,
+        gap = 0,
+        keyGap = 0,
+        imageAt = Infinity
+      const pictures = new PictureWrites(responder.transport.buffered!, (_, stalled) => {
+        if (stalled) stalls++
+      })
+      const download = new ClipTransfer({
+        image: async () => {},
+        write: async (data) => {
+          await writeClipFrame(source, data)
+          await new Promise((done) => setTimeout(done, 1))
+        },
+      })
+      const receiver = new ClipTransfer({
+        write: (data) => writeClipFrame(clip, data),
+        image: async () => {
+          imageAt = performance.now()
+        },
+      })
+      try {
+        video.onData((part) => {
+          if (!received) first = performance.now()
+          received += part.length
+          if (received === 100_000) complete = performance.now()
+          video.consume(part.length)
+        })
+        audio.onData((packet) => {
+          const now = performance.now()
+          if (heard) {
+            gap = Math.max(gap, now - previous)
+            if (now >= 320) keyGap = Math.max(keyGap, now - previous)
+          }
+          previous = now
+          heard++
+          audio.consume(packet.length)
+        })
+        source.onData((data) => {
+          source.consume(data.length)
+          download.read(data)
+        })
+        clip.onData((part) => {
+          copied += part.length
+          clip.consume(part.length)
+          if (!immediate) receiver.read(part)
+        })
+        const image = new Uint8Array(kib * 1024)
+        image.set(Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001', 'hex'))
+        download.offer(image)
+        if (immediate) download.read(clipFrame(2, 2))
+        const key = keyFrame()
+        for (let tick = 0; tick < 200; tick++) {
+          void sound.write(soundPacket(tick))
+          if (tick === 16) pictures.push(key, (data, start) => picture.write(data, { start }))
+          await vi.advanceTimersByTimeAsync(20)
+        }
+        if (kib === 4096) {
+          expect(copied).toBeGreaterThan(512 * 1024)
+          expect.soft(first).toBeLessThan(mbps === 2 ? 750 : 400)
+          expect.soft(complete).toBeLessThan(mbps === 2 ? 1000 : 500)
+          // The image is still in flight at 320 ms. Keep the original busy-link bounds.
+          expect.soft(gap).toBeLessThanOrEqual(mbps === 2 ? 526 : 132)
+        } else {
+          expect(imageAt).toBeLessThan(320)
+          expect.soft(first).toBeLessThan(mbps === 2 ? 375 : 340)
+          expect.soft(complete).toBeLessThan(mbps === 2 ? 820 : 430)
+          // A full 32 KiB clipboard window itself occupies 131 ms at 2 Mbps.
+          expect.soft(gap).toBeLessThanOrEqual(mbps === 2 && kib >= 32 ? 136 : 100)
+          expect.soft(keyGap).toBeLessThanOrEqual(100)
+        }
+        expect.soft(received).toBe(key.length)
+        expect.soft(heard).toBeGreaterThanOrEqual(mbps === 2 ? 187 : 200)
+        expect(stalls).toBe(0)
+      } finally {
+        receiver.close()
+        download.close()
+        pictures.close()
+        responder.close()
+        initiator.close()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('refunds a queued clipboard fragment without counting it towards bulk traffic', async () => {
+    vi.useFakeTimers()
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const open = (channel: string) =>
+        initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+      const clip = await open('rd/clip')
+      const sender = responder.getStream(clip.id)!
+      const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+      const bulk = responder.getStream(file.id)!
+      const queued = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const send = responder.transport.sendBytes
+      responder.transport.sendBytes = async (id, data, start) => {
+        if (id === clip.id && data[1] === 3) {
+          queued.resolve()
+          await release.promise
+        }
+        if (!start || start()) await send(id, data)
+      }
+      const stop = clipFrame(4, 1)
+      await bulk.write(new Uint8Array(16383))
+      await sender.write(new Uint8Array(16384 - 8080))
+      const before = sender.sendCredit
+      const content = writeClipFrame(sender, clipFrame(3, 1, 0, new Uint8Array(8064)))
+      await queued.promise
+      expect(sender.sendCredit).toBe(before - 8080)
+      expect(responder.recentBulk).toBe(false)
+      const cancel = writeClipFrame(sender, stop)
+      release.resolve()
+      await Promise.all([content, cancel])
+      expect(sender.sendCredit).toBe(before - stop.length)
+      expect(responder.recentBulk).toBe(false)
+      await bulk.write(Uint8Array.of(1))
+      expect(responder.recentBulk).toBe(true)
+    } finally {
+      initiator.close()
+      responder.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts only uncredited bytes on the same clipboard stream', async () => {
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const open = () =>
+        initiator.openStream(
+          { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel: 'rd/clip' },
+          { initWindow: CLIP_WINDOW },
+        )
+      const a = await open()
+      const b = await open()
+      const sender = responder.getStream(a.id)!
+      await sender.write(new Uint8Array(16383))
+      await responder.getStream(b.id)!.write(Uint8Array.of(1))
+      expect(responder.recentBulk).toBe(false)
+      await sender.write(Uint8Array.of(1))
+      expect(responder.recentBulk).toBe(true)
+      a.onData((data) => a.consume(data.length))
+      await Promise.resolve()
+      expect(responder.recentBulk).toBe(false)
+      await sender.write(new Uint8Array(16384))
+      expect(responder.recentBulk).toBe(false)
+    } finally {
+      initiator.close()
+      responder.close()
+    }
+  })
+
+  it.each(['pull-file', 'push-file'])(
+    'keeps sound continuous across a key frame when listening starts during clipboard %s',
+    async (op) => {
+      vi.useFakeTimers()
+      const { initiator, responder } = createLinkedMuxes({
+        responderOnIncoming: (request) => void request.accept(),
+      })
+      const writes: Promise<void>[] = []
+      let stalls = 0
+      const pictures = new PictureWrites(
+        () => responder.transport.buffered!(),
+        (_, stalled) => {
+          if (stalled) stalls++
+        },
+      )
+      try {
+        const open = (channel: string) =>
+          initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+        await open('rd/control')
+        const video = await open('rd/video')
+        await open('rd/clip')
+        const bytes = fillPattern(160 * STREAM_READ_BYTES, 17)
+        const alias = 'rd-clip:' + 'a'.repeat(32) + ':0'
+        const upload = op === 'push-file'
+        const file = await initiator.openStream(
+          { kind: 'core', service: 'file-transfer' },
+          {
+            meta: upload
+              ? { op, targetDir: alias, filename: 'sample.bin', sizeBytes: bytes.length }
+              : { op, path: alias },
+          },
+        )
+        const peer = responder.getStream(file.id)!
+        const receiver = upload ? peer : file
+        const pieces: Uint8Array[] = []
+        receiver.onData((part) => {
+          pieces.push(part)
+          receiver.consume(part.length)
+        })
+        // Saturate the file direction on a duplex 50 Mbps link, including the audio open/ack.
+        limit(initiator, responder, 6250)
+        limit(responder, initiator, 6250)
+        writes.push(download(upload ? file : peer, bytes, [STREAM_READ_BYTES], 1))
+        await vi.advanceTimersByTimeAsync(100)
+        expect(pieces.length).toBeGreaterThan(0)
+        expect((upload ? initiator : responder).recentBulk).toBe(true)
+        const joining = open('rd/audio')
+        await vi.advanceTimersByTimeAsync(100)
+        const audio = await joining
+        const sound = responder.getStream(audio.id)!
+        const picture = responder.getStream(video.id)!
+        const heard: number[] = []
+        let previous = performance.now()
+        let gap = 0
+        audio.onData((packet) => {
+          const now = performance.now()
+          gap = Math.max(gap, now - previous)
+          previous = now
+          heard.push(new DataView(packet.buffer, packet.byteOffset).getUint32(4))
+          audio.consume(packet.length)
+        })
+        const key = keyFrame()
+        const parts: Uint8Array[] = []
+        let sent = 0
+        let first = Infinity
+        let complete = Infinity
+        video.onData((part) => {
+          if (!parts.length) first = performance.now() - sent
+          parts.push(part)
+          complete = performance.now() - sent
+          video.consume(part.length)
+        })
+        const before = pieces.length
+        for (let tick = 0; tick < 50; tick++) {
+          writes.push(sound.write(soundPacket(tick)))
+          if (tick === 16) {
+            sent = performance.now()
+            pictures.push(key, (data, start) => picture.write(data, { start }))
+          }
+          await vi.advanceTimersByTimeAsync(20)
+        }
+        expect(pieces.length).toBeGreaterThan(before)
+        expect(receiver.remoteEnded).toBe(false)
+        expect(first).toBeLessThan(100)
+        expect(complete).toBeLessThan(130)
+        expect(Buffer.from(concatBytes(parts)).equals(key)).toBe(true)
+        expect(stalls).toBe(0)
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(heard).toEqual(Array.from({ length: 50 }, (_, i) => i))
+        expect(gap).toBeLessThanOrEqual(100)
+        expect(receiver.remoteEnded).toBe(true)
+        await Promise.all(writes)
+        expect(Buffer.from(concatBytes(pieces)).equals(bytes)).toBe(true)
+      } finally {
+        void Promise.allSettled(writes)
+        pictures.close()
+        responder.close()
+        initiator.close()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each([false, true])(
+    'keeps pictures moving during a 10 Mbps download (listening: %s)',
+    async (listening) => {
+      vi.useFakeTimers()
+      const { initiator, responder } = createLinkedMuxes({
+        responderOnIncoming: (request) => void request.accept(),
+      })
+      const writes: Promise<void>[] = []
+      try {
+        const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+        const open = (channel: string) =>
+          initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+        const video = await open('rd/video')
+        const audio = listening ? await open('rd/audio') : null
+        const { trace } = limit(initiator, responder, 1250)
+        const pieces: Uint8Array[] = []
+        const sound: number[] = []
+        let pictures = 0
+        file.onData((data) => {
+          pieces.push(data)
+          file.consume(data.length)
+        })
+        video.onData((data) => {
+          pictures += data.length
+          video.consume(data.length)
+        })
+        audio?.onData((data) => {
+          sound.push(new DataView(data.buffer, data.byteOffset).getUint32(4))
+          audio.consume(data.length)
+        })
+
+        const size = 65_480
+        const bytes = fillPattern(112 * size, 17)
+        writes.push(download(responder.getStream(file.id)!, bytes, [size], 1))
+        await vi.advanceTimersByTimeAsync(320)
+        for (let second = 0; second < 4; second++) {
+          const before = pieces.length
+          const heard = sound.length
+          writes.push(responder.getStream(video.id)!.write(new Uint8Array(100_000)))
+          for (let tick = 0; tick < 50; tick++) {
+            if (audio) {
+              const packet = soundPacket(second * 50 + tick)
+              writes.push(responder.getStream(audio.id)!.write(packet))
+            }
+            await vi.advanceTimersByTimeAsync(20)
+          }
+          expect(file.remoteEnded).toBe(false)
+          expect(pieces.length).toBeGreaterThan(before)
+          expect(pictures).toBe((second + 1) * 100_000)
+          if (audio) expect(sound.length).toBeGreaterThan(heard)
+        }
+        await vi.advanceTimersByTimeAsync(3500)
+        expect(file.remoteEnded).toBe(true)
+        await Promise.all(writes)
+        expect(Buffer.from(concatBytes(pieces)).equals(bytes)).toBe(true)
+        if (audio) {
+          expect(sound).toEqual(Array.from({ length: 200 }, (_, i) => i))
+        } else {
+          // Every stream id and fragment length from the same fixture on dev (9941bb613d).
+          const expected = Array.from({ length: 112 }, () => [file.id, size])
+          for (const index of [9, 27, 50, 65]) {
+            expected.splice(index, 0, [video.id, 65512], [video.id, 34488])
+          }
+          expect(trace).toEqual(expected)
+        }
+      } finally {
+        void Promise.allSettled(writes)
+        responder.close()
+        initiator.close()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  for (const mbps of [10, 2]) {
+    it.each([false, true])(
+      `delivers a fresh picture during a ${mbps} Mbps directory download (listening: %s)`,
+      async (listening) => {
+        vi.useFakeTimers()
+        const { initiator, responder } = createLinkedMuxes({
+          responderOnIncoming: (request) => void request.accept(),
+        })
+        const writes: Promise<void>[] = []
+        try {
+          const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+          const open = (channel: string) =>
+            initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+          const control = await open('rd/control')
+          const video = await open('rd/video')
+          const audio = listening ? await open('rd/audio') : null
+          const sender = responder.getStream(video.id)!
+          const peer = responder.getStream(control.id)!
+          limit(initiator, responder, mbps * 125)
+          const pieces: Uint8Array[] = []
+          file.onData((part) => {
+            pieces.push(part)
+            file.consume(part.length)
+          })
+          const inputs: number[] = []
+          const replies: number[] = []
+          peer.onData((data) => inputs.push(data[0]!))
+          control.onData((data) => replies.push(data[0]!))
+          let heard = 0
+          audio?.onData((data) => {
+            heard++
+            audio.consume(data.length)
+          })
+          const frames: Uint8Array[] = []
+          video.onData((data) => {
+            frames.push(data)
+            video.consume(data.length)
+          })
+          await sender.write(Uint8Array.of(1))
+          await vi.advanceTimersByTimeAsync(10)
+          expect(frames.pop()).toEqual(Uint8Array.of(1))
+
+          // An archive writes a header, file contents and a descriptor separately for each item.
+          const parts = [64, 8192, 16]
+          const size = parts.reduce((sum, n) => sum + n, 0)
+          const bytes = fillPattern(1000 * size, 17)
+          const view = new DataView(bytes.buffer)
+          for (let i = 0; i < 1000; i++) view.setUint32(i * size, i)
+          writes.push(download(responder.getStream(file.id)!, bytes, parts, 1))
+          await vi.advanceTimersByTimeAsync(320)
+          const picture = fillPattern(100_000, 31)
+          // PictureWrites drops a picture that cannot start within 1500 ms.
+          const deadline = performance.now() + 1500
+          const start = () => performance.now() < deadline
+          const perSecond: number[] = []
+          for (let tick = 0; tick < 200; tick++) {
+            if (audio) writes.push(responder.getStream(audio.id)!.write(soundPacket(tick)))
+            if (tick === 0) writes.push(sender.write(picture, { start }))
+            if (tick % 5 === 0) {
+              const message = Uint8Array.of(tick / 5)
+              writes.push(control.write(message), peer.write(message))
+            }
+            await vi.advanceTimersByTimeAsync(20)
+            if (tick % 50 === 49) {
+              perSecond.push(heard)
+              heard = 0
+            }
+          }
+          expect(file.remoteEnded).toBe(false)
+          expect(pieces.length).toBeGreaterThan(0)
+          if (audio) expect.soft(Math.min(...perSecond), perSecond.join(', ')).toBeGreaterThan(0)
+          expect(Buffer.from(concatBytes(frames)).equals(picture)).toBe(true)
+          expect(inputs.length).toBeGreaterThan(0)
+          expect(replies.length).toBeGreaterThan(0)
+          await vi.advanceTimersByTimeAsync(75_000)
+          expect(file.remoteEnded).toBe(true)
+          await Promise.all(writes)
+          expect(Buffer.from(concatBytes(pieces)).equals(bytes)).toBe(true)
+          expect(inputs).toEqual(Array.from({ length: 40 }, (_, i) => i))
+          expect(replies).toEqual(inputs)
+        } finally {
+          void Promise.allSettled(writes)
+          responder.close()
+          initiator.close()
+          vi.useRealTimers()
+        }
+      },
+    )
+  }
+
+  it('finishes the current video write at full size when listening starts mid-frame', async () => {
+    const { initiator, responder, wire } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const open = (channel: string) =>
+        initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+      const video = await open('rd/video')
+      const sender = responder.getStream(video.id)!
+      const first = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const send = responder.transport.sendBytes
+      responder.transport.sendBytes = async (id, data) => {
+        await send(id, data)
+        first.resolve()
+        await release.promise
+      }
+      const picture = sender.write(new Uint8Array(2 * BYTES_PER_FRAME))
+      await first.promise
+      const audio = await open('rd/audio')
+      release.resolve()
+      await picture
+      const sizes = () =>
+        wire.filter((m) => m.stream === video.id && m.kind === 'bytes').map((m) => m.length)
+      expect(sizes()).toEqual([BYTES_PER_FRAME, BYTES_PER_FRAME])
+      await sender.write(new Uint8Array(16384))
+      expect(sizes().slice(2)).toEqual([8185, 8185, 14])
+      await audio.cancel()
+      await sender.write(new Uint8Array(16384))
+      expect(sizes().at(-1)).toBe(16384)
+    } finally {
+      initiator.close()
+      responder.close()
+    }
+  })
+
+  it('uses a 500 ms window after 16 KiB of non-desktop writes', async () => {
+    vi.useFakeTimers()
+    const { initiator, responder, wire } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const open = (channel: string) =>
+        initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+      const video = await open('rd/video')
+      const audio = await open('rd/audio')
+      const control = await open('rd/control')
+      const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+      const write = async (id: number, bytes: number) =>
+        responder.getStream(id)!.write(new Uint8Array(bytes))
+      const picture = async () => {
+        wire.length = 0
+        await write(video.id, 20_000)
+        return wire.filter((m) => m.kind === 'bytes').map((m) => m.length)
+      }
+      await write(file.id, 16 * 1024 - 1)
+      await write(control.id, 1)
+      await responder.getStream(audio.id)!.write(soundPacket(0))
+      expect(await picture()).toEqual([8185, 8185, 3630])
+      await vi.advanceTimersByTimeAsync(500)
+      await write(file.id, 1)
+      expect(await picture()).toEqual([8185, 8185, 3630])
+      await vi.advanceTimersByTimeAsync(500)
+      await write(file.id, 16 * 1024)
+      await vi.advanceTimersByTimeAsync(499)
+      expect(await picture()).toEqual([20_000])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await picture()).toEqual([8185, 8185, 3630])
+    } finally {
+      initiator.close()
+      responder.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts only ordinary writes in the last 500 ms, even across a window boundary', async () => {
+    vi.useFakeTimers()
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+      const inbox = await initiator.openStream({ kind: 'core', service: 'inbox' })
+      const sender = responder.getStream(file.id)!
+      await sender.write(Uint8Array.of(1))
+      await vi.advanceTimersByTimeAsync(250)
+      await sender.write(new Uint8Array(8192))
+      await vi.advanceTimersByTimeAsync(250)
+      await sender.write(new Uint8Array(8191))
+      expect(responder.recentBulk).toBe(false)
+      await vi.advanceTimersByTimeAsync(249)
+      await responder.getStream(inbox.id)!.write(Uint8Array.of(1))
+      expect(responder.recentBulk).toBe(true)
+      await vi.advanceTimersByTimeAsync(499)
+      expect(responder.recentBulk).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(responder.recentBulk).toBe(false)
+    } finally {
+      initiator.close()
+      responder.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('never treats ten seconds of small chat messages as a bulk transfer', async () => {
+    vi.useFakeTimers()
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const stream = await initiator.openStream({ kind: 'core', service: 'inbox' })
+      const sender = responder.getStream(stream.id)!
+      for (let i = 0; i < 200; i++) {
+        await sender.write(new Uint8Array(200))
+        expect(responder.recentBulk).toBe(false)
+        await vi.advanceTimersByTimeAsync(50)
+      }
+    } finally {
+      initiator.close()
+      responder.close()
+      vi.useRealTimers()
+    }
+  })
+
+  for (const rate of [16, 250]) {
+    it(`keeps video moving and limits audio delay at ${rate * 8} kbps`, async () => {
+      vi.useFakeTimers()
+      const sending = new Map<string, MuxStream>()
+      const { initiator, responder } = createLinkedMuxes({
+        initiatorWindow: 1_048_576,
+        responderOnIncoming: (req) => {
+          if (req.target.kind === 'plugin') sending.set(req.target.channel, req.accept())
+        },
+      })
+      try {
+        const { peak } = limit(initiator, responder, rate)
+        const open = (channel: string) =>
+          initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+        const opening = open('rd/video')
+        await vi.advanceTimersByTimeAsync(25)
+        const video = await opening
+        let received = 0
+        video.onData((chunk) => {
+          received += chunk.length
+          video.consume(chunk.length)
+        })
+        // The host has accepted audio before starting this key frame.
+        const joining = open('rd/audio')
+        await vi.advanceTimersByTimeAsync(0)
+        const picture = sending
+          .get('rd/video')!
+          .write(new Uint8Array(512 * 1024))
+          .catch(() => {})
+        await vi.advanceTimersByTimeAsync(rate === 16 ? 1200 : 90)
+        // Fail at the ACK deadline rather than awaiting a timer on a frozen clock.
+        const audio = await Promise.race([joining, Promise.resolve(null)])
+        if (!audio) {
+          void joining.catch(() => {})
+          throw new Error('Audio ACK still queued behind the key frame')
+        }
+        const arrivals: { seq: number; flags: number; delay: number }[] = []
+        audio.onData((chunk) => {
+          const header = new DataView(chunk.buffer, chunk.byteOffset)
+          arrivals.push({
+            seq: header.getUint32(4),
+            flags: chunk[1]!,
+            delay: performance.now() - Number(header.getBigUint64(8)) / 1000,
+          })
+          audio.consume(chunk.length)
+        })
+        const progress: number[] = []
+        for (let seq = 0; seq < 150; seq++) {
+          const bytes = encodeRemoteDesktopAudioPacket({
+            seq,
+            flags: 0,
+            timestampUs: BigInt(performance.now() * 1000),
+            payload: new Uint8Array(240),
+          })
+          const written = sending.get('rd/audio')!.write(bytes)
+          await vi.advanceTimersByTimeAsync(20)
+          void written.catch(() => {})
+          if (seq % 50 === 49) progress.push(received)
+        }
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(peak()).toBeLessThan(22 * 1024)
+        if (rate === 250) {
+          expect(received).toBe(512 * 1024)
+          await picture
+          expect(arrivals).toHaveLength(150)
+          expect(Math.max(...arrivals.map((a) => a.delay))).toBeLessThan(100)
+        } else {
+          expect(progress[1]).toBeGreaterThan(progress[0]!)
+          expect(progress[2]).toBeGreaterThan(progress[1]!)
+          expect(arrivals.length).toBeGreaterThan(1)
+          expect(arrivals.length).toBeLessThan(150)
+          expect(arrivals.some((a) => a.flags === 1)).toBe(true)
+          for (const [i, a] of arrivals.entries())
+            expect(a.flags).toBe(Number(a.seq !== (arrivals[i - 1]?.seq ?? -1) + 1))
+        }
+      } finally {
+        responder.close()
+        initiator.close()
+        vi.useRealTimers()
+      }
+    })
+  }
 })

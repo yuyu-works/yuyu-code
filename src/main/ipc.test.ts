@@ -1236,15 +1236,19 @@ describe('mayUse', () => {
       'themes:read-css',
       'remote-desktop:open-viewer',
       'remote-desktop:read-clipboard',
+      'remote-desktop:clipboard-sequence',
       'remote-desktop:write-clipboard',
+      'remote-desktop:clip-files',
       'remote-desktop:system-keys',
       'remote-desktop:open-accessibility',
       'screen-window:target',
+      'screen-window:sound',
       'screen-window:needs-consent',
       'screen-window:taken',
       'screen-window:failed',
       'screen-window:last-frame',
       'screen-window:give-back',
+      'screen-window:hand-back-marked',
       'screen-window:close-own',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(true)
@@ -1259,7 +1263,9 @@ describe('mayUse', () => {
       'remote-desktop:connect',
       'tray:open',
       'screen-windows:list',
+      'screen-window:sound-released',
       'screen-window:open',
+      'screen-window:hand-back',
       'screen-window:close',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(false)

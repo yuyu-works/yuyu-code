@@ -749,7 +749,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
 
   /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
   public var endsWithPicture: Bool {
-    Self.displayReady.ends?.contains(self) == true
+    self == .screenLocked || Self.displayReady.ends?.contains(self) == true
   }
 
   public var offersRetry: Bool { self == .captureFailed || self == .noActiveDisplay || self == .permissionLost }
@@ -872,7 +872,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
   case cursor(viewerId: String, cursor: RemoteDesktopCursorState)
   case displays(viewerId: String, displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
-  case notice(viewerId: String, code: RemoteDesktopNoticeCode, rawCode: String, message: String)
+  case notice(viewerId: String, code: RemoteDesktopNoticeCode, rawCode: String, message: String, afterSeq: Int? = nil)
   case stats(viewerId: String, stats: RemoteDesktopSessionStats)
   case closed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
   case other(type: String)
@@ -894,7 +894,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
     case .cursor(let viewerId, _),
       .displays(let viewerId, _, _),
       .modeChanged(let viewerId, _, _),
-      .notice(let viewerId, _, _, _),
+      .notice(let viewerId, _, _, _, _),
       .stats(let viewerId, _),
       .closed(let viewerId, _, _):
       viewerId
@@ -998,7 +998,8 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
       }
       let code = RemoteDesktopNoticeCode(rawValue: rawCode) ?? .unknown
       let message = json["message"]?.stringValue ?? ""
-      self = .notice(viewerId: viewerId, code: code, rawCode: rawCode, message: message)
+      self = .notice(
+        viewerId: viewerId, code: code, rawCode: rawCode, message: message, afterSeq: json["afterSeq"]?.intValue)
 
     case "remoteDesktop.stats":
       guard let viewerId = json["viewerId"]?.stringValue,

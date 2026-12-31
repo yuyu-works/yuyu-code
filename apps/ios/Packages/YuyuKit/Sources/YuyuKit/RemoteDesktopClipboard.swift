@@ -361,11 +361,11 @@ extension RemoteDesktopClipboardShare {
     case .control(.modeChanged(let id, let mode, _)) where id == viewer:
       controls = mode == .control
       if !controls { cancel() }
-    case .control(.notice(let code, _, _)):
+    case .control(.notice(let code, _, _, _)):
       share.notice(code)
       if share.screenLocked { cancel() }
     case .control(.clipboard(let part)):
-      guard enabled, let text = share.receive(part) else { return }
+      guard enabled, session.clipboardUnlocked, let text = share.receive(part) else { return }
       cancelTransfer()
       board.text = text
       share.took(change: board.changeCount)
@@ -400,6 +400,8 @@ extension RemoteDesktopClipboardShare {
 
   private func handlePaste(primary: RemoteDesktopModifier?) -> Bool {
     guard enabled, let session else { return false }
+    // While locked only a deliberate toolbar tap can read local text, never an image.
+    guard share.screenLocked ? primary != nil : session.clipboardUnlocked else { return false }
     let generation = pasteGeneration
     let focus = session.clipboardFocus
     let change = board.changeCount

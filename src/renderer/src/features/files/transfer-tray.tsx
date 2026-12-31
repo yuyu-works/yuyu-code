@@ -14,6 +14,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { CLIP_JOB_PREFIX } from '@shared/remote-desktop-files'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import { Bar } from '@renderer/components/ui/bar'
 import { hostRouteBadge } from '@renderer/features/settings/host-text'
@@ -41,9 +42,11 @@ function progressSummary(item: RemoteTransferItem, t: TFunction<['files', 'yuyu'
     if (item.failure) return t(`yuyu:transfers.failure.${item.failure}`)
     return item.error || t('transfer.error')
   }
+  if (item.state === 'unconfirmed') return t('yuyu:transfers.unconfirmed')
   if (item.phase) return t(`yuyu:transfers.${item.phase}`)
   if (item.state === 'cancelled') return t('transfer.cancelled')
   if (item.state === 'done') {
+    if (item.savedPath && item.id.startsWith(CLIP_JOB_PREFIX)) return t('yuyu:transfers.saved')
     const size = item.bytesTotal ?? item.bytesDone
     return size > 0
       ? t('transfer.doneWithSize', { size: formatStorageBytes(size) })
@@ -120,6 +123,8 @@ export function TransferTray() {
         <ul className="max-h-64 divide-y divide-border overflow-y-auto">
           {items.map((item) => {
             const pct = progressPercent(item)
+            const summaryClass =
+              item.state === 'unconfirmed' ? 'min-w-0 flex-1' : 'min-w-0 flex-1 truncate'
             const canReveal =
               !isWeb &&
               item.direction === 'download' &&
@@ -168,18 +173,22 @@ export function TransferTray() {
                       />
                     </button>
                   )}
-                  {item.state === 'error' && !isWeb && (
+                  {item.state === 'error' && item.retryable !== false && !isWeb && (
                     <button
                       type="button"
                       className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
                       title={t('yuyu:transfers.retry')}
                       aria-label={t('yuyu:transfers.retry')}
+                      onMouseDown={(event) => {
+                        if (item.retryable) event.preventDefault()
+                      }}
                       onClick={() => void retryTransfer(item.id)}
                     >
                       <HugeiconsIcon icon={RefreshIcon} size={13} strokeWidth={1.9} aria-hidden />
                     </button>
                   )}
-                  {item.state === 'running' ? (
+                  {item.state === 'running' && item.cancelable === false ? null : item.state ===
+                    'running' ? (
                     <button
                       type="button"
                       className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
@@ -208,9 +217,7 @@ export function TransferTray() {
                   />
                 )}
                 <div className="flex items-center justify-between gap-2 text-caption text-tertiary tabular">
-                  <span
-                    className={item.state === 'error' ? 'text-danger' : 'min-w-0 flex-1 truncate'}
-                  >
+                  <span className={item.state === 'error' ? 'text-danger' : summaryClass}>
                     {progressSummary(item, t)}
                   </span>
                   {item.state !== 'error' && <TransferRoute item={item} />}

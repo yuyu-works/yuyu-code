@@ -491,7 +491,7 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   case cursorState(RemoteDesktopCursorState)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
   case privacyChanged(RemoteDesktopPrivacy.State, removable: Bool)
-  case notice(code: RemoteDesktopNoticeCode, rawCode: String, message: String)
+  case notice(code: RemoteDesktopNoticeCode, rawCode: String, message: String, afterSeq: Int? = nil)
   case sessionStats(RemoteDesktopSessionStats)
   case sessionClosed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
   case sessionPong(id: Int, sentAtMs: Int64, hostTimeMs: Int64)
@@ -578,7 +578,7 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
       guard let rawCode = obj["code"]?.stringValue else { return nil }
       let code = RemoteDesktopNoticeCode(rawValue: rawCode) ?? .unknown
       let message = obj["message"]?.stringValue ?? ""
-      self = .notice(code: code, rawCode: rawCode, message: message)
+      self = .notice(code: code, rawCode: rawCode, message: message, afterSeq: obj["afterSeq"]?.intValue)
 
     case "session.stats":
       guard let stats = try? value.decode(as: RemoteDesktopSessionStats.self) else { return nil }
@@ -1187,6 +1187,8 @@ public final class RemoteDesktopBinarySession: Sendable {
   }
 
   /// The reader may already know about a lock before the UI receives its notice.
+  var clipboardUnlocked: Bool { state.withLock { $0.viewer?.locked == false } }
+
   var acceptsKeyboardPaste: Bool {
     state.withLock { $0.viewer?.images == true && $0.viewer?.controls == true && $0.viewer?.locked == false }
   }
@@ -1673,7 +1675,7 @@ public final class RemoteDesktopBinarySession: Sendable {
           if case .modeChanged(let id, let mode, _) = msg, id == path.viewerId {
             state.withLock { if $0.viewer?.path.viewerId == id { $0.viewer?.controls = mode == .control } }
           }
-          if case .notice(let code, _, _) = msg, code == .screenLocked || code == .screenUnlocked {
+          if case .notice(let code, _, _, _) = msg, code == .screenLocked || code == .screenUnlocked {
             state.withLock {
               if $0.viewer?.path.viewerId == path.viewerId { $0.viewer?.locked = code == .screenLocked }
             }

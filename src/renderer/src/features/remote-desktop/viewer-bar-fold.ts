@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '@renderer/stores/settings'
 
@@ -18,10 +18,10 @@ const FOLD_STEPS = [
   'shortcuts',
   'display',
   'readOnly',
+  'sound',
   'privacy',
   'status',
 ] as const
-const WITHOUT_PRIVACY = FOLD_STEPS.filter((step) => step !== 'privacy')
 export type ViewerBarFoldStep = (typeof FOLD_STEPS)[number]
 
 /** The computer's name is cut before anything folds, but not below this width. */
@@ -62,11 +62,18 @@ function spareWidth(bar: HTMLElement): number {
 export function useViewerBarFold(
   content: string,
   hasPrivacy: boolean,
+  hasSound = false,
 ): {
   barRef: RefObject<HTMLElement | null>
   folded: readonly ViewerBarFoldStep[]
 } {
-  const steps = hasPrivacy ? FOLD_STEPS : WITHOUT_PRIVACY
+  const steps = useMemo(
+    () =>
+      FOLD_STEPS.filter(
+        (step) => (hasPrivacy || step !== 'privacy') && (hasSound || step !== 'sound'),
+      ),
+    [hasPrivacy, hasSound],
+  )
   const barRef = useRef<HTMLElement>(null)
   const countRef = useRef(0)
   const [count, setCount] = useState(0)

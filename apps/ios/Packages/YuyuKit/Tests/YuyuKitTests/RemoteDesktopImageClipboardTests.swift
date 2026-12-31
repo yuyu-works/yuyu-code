@@ -1356,6 +1356,51 @@ private let png = Data(
     #expect(!host.messages.contains { $0["type"] == "clipboard" })
   }
 
+  @Test func lockedPanelPasteResetsWhenBindingANewViewer() async throws {
+    let old = try ClipDesktop()
+    defer { old.close() }
+    try await old.open()
+    try await old.say(["type": "notice", "code": "screen_locked"])
+    old.phone.bind(nil)
+    let fresh = try ClipDesktop(board: old.board, using: old.phone)
+    defer { fresh.close() }
+    try await fresh.open()
+    fresh.board.text = "new"
+    fresh.pasteFromPanel()
+    try await eventually { fresh.messages.contains { $0["type"] == "clipboard" } }
+    try await fresh.say(["type": "notice", "code": "screen_locked"])
+    fresh.board.changeCount += 1
+    try await fresh.exchange()
+    let reads = fresh.board.textReads
+    fresh.phone.typeWhileLocked = { [unowned fresh] in fresh.session.send(.input(.text($0))) }
+    fresh.pasteFromPanel()
+    try await eventually { fresh.messages.contains { $0["event"]?["text"] == "new" } }
+    #expect(fresh.board.textReads == reads + 1)
+  }
+
+  @Test func lockedPanelPasteReadsOnceAndTypesWithoutSharing() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    let text = String(repeating: "界", count: 1_299) + "😀end"
+    host.board.text = text
+    var typed: [String] = []
+    host.phone.typeWhileLocked = { typed.append($0) }
+    try await host.say(["type": "notice", "code": "screen_locked"])
+    try await host.exchange()
+    try await host.say(["type": "clipboard", "id": 2, "part": 0, "parts": 1, "text": "remote"])
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.board.textReads == 1 && host.board.imageRequests.isEmpty)
+    #expect(typed.count == 2 && typed.joined() == text)
+    #expect(host.offers.isEmpty && !host.messages.contains { $0["type"] == "clipboard" })
+    host.pasteFromPanel()
+    #expect(host.board.textReads == 2 && typed.joined() == text + text)
+    try await host.say(["type": "notice", "code": "screen_unlocked"])
+    host.pasteFromPanel()
+    try await eventually { host.messages.contains { $0["type"] == "clipboard" } }
+  }
+
   @Test(arguments: [RemoteDesktopModifier.meta, .ctrl], [true, false])
   func lockedKeyboardNeverReadsThePhone(_ modifier: RemoteDesktopModifier, mac: Bool) async throws {
     let host = try ClipDesktop()

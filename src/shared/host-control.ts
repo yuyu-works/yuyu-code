@@ -1833,6 +1833,7 @@ export type MainToRemoteHost =
         | {
             kind: 'push-file'
             localPath: string
+            expected?: import('./remote-desktop-files').FileVersion
             filename?: string
             targetDir?: string
             projectPath?: string

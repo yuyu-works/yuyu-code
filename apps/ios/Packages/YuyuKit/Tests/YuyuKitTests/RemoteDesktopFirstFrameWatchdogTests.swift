@@ -164,6 +164,23 @@ private final class VirtualWatchdogClock: Sendable {
     #expect(change.needsPicture)
   }
 
+  @Test func screenLockWaitsForANewPictureAcrossReconnect() {
+    var change = RemoteDesktopDisplaySwitch()
+    let decoding = change.generation
+    change.screenLocked()
+    #expect(change.generation != decoding)
+    #expect(change.coveredUntilPicture)
+    #expect(change.needsPicture)
+    change.reset()
+    #expect(change.awaitingFrame && change.coveredUntilPicture)
+    change.hostConfirmed()
+    #expect(change.awaitingFrame)
+    change.rendered()
+    #expect(!change.awaitingFrame && !change.coveredUntilPicture)
+    change.reset()
+    #expect(!change.awaitingFrame)
+  }
+
   @Test func displayChangeOrPictureOutranksALateSelectionReply() {
     var change = RemoteDesktopDisplaySwitch()
     change.begin()

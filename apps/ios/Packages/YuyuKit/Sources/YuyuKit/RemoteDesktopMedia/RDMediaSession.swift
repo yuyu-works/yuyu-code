@@ -195,6 +195,11 @@ final class RDMediaSession: @unchecked Sendable {
     let previous = displays.active?.index
     let known = displays.hasTarget
     let change = displays.receive(message, foreground: visible)
+    if change.coverPicture {
+      decoding.invalidate()
+      viewer.afterSeq = displays.afterSeq
+      lastAck = -Double.infinity
+    }
     if change.clearPicture || change.lostPicture {
       // A reliable delta can be the first wake signal. Disconnect already drops a media source.
       if !change.lostPicture { viewer.forgetDisplay() }

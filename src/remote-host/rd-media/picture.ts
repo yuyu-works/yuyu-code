@@ -33,6 +33,12 @@ export function decodePicture(
 export class VideoPackets {
   private pending = new Uint8Array(HEADER)
   private used = 0
+  private discarding = false
+
+  discardPartial(): void {
+    // Keep framing until the end of this packet, even if only part of its header arrived.
+    if (this.used) this.discarding = true
+  }
 
   push(
     chunk: Uint8Array,
@@ -58,6 +64,10 @@ export class VideoPackets {
         const bytes = this.pending
         this.pending = new Uint8Array(HEADER)
         this.used = 0
+        if (this.discarding) {
+          this.discarding = false
+          continue
+        }
         const packet = decodeRemoteDesktopVideoFrame(bytes)
         if (!packet) return false
         emit(bytes, packet)

@@ -5,7 +5,7 @@ import type { HostConnection } from './hosts'
 
 export type RemoteTransferDirection = 'download' | 'upload'
 export type RemoteTransferKind = 'file' | 'archive'
-export type RemoteTransferState = 'running' | 'done' | 'error' | 'cancelled'
+export type RemoteTransferState = 'running' | 'done' | 'error' | 'cancelled' | 'unconfirmed'
 
 /** What a running transfer does besides moving bytes. */
 export type RemoteTransferPhase = 'reconnecting' | 'verifying'
@@ -41,6 +41,8 @@ export interface RemoteTransferItem {
   bytesTotal: number | null
   state: RemoteTransferState
   savedPath?: string
+  retryable?: boolean
+  cancelable?: boolean
   phase?: RemoteTransferPhase
   route?: RemoteTransferRoute
   failure?: RemoteTransferFailure

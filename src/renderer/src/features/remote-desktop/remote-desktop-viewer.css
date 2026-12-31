@@ -299,7 +299,7 @@
 }
 
 /* Action buttons inside viewer bar & overlays */
-.k-rd-page .k-rd-btn {
+:is(.k-rd-page, .k-rd-banner) .k-rd-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -320,17 +320,17 @@
   transition: background-color 140ms ease;
 }
 
-.k-rd-page .k-rd-btn:hover:not(:disabled) {
+:is(.k-rd-page, .k-rd-banner) .k-rd-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-surface));
 }
 
-.k-rd-page .k-rd-btn[data-v='primary'] {
+:is(.k-rd-page, .k-rd-banner) .k-rd-btn[data-v='primary'] {
   background: var(--primary-from);
   box-shadow: none;
   color: var(--primary-foreground);
 }
 
-.k-rd-page .k-rd-btn[data-v='primary']:hover:not(:disabled) {
+:is(.k-rd-page, .k-rd-banner) .k-rd-btn[data-v='primary']:hover:not(:disabled) {
   background: var(--primary-hover-from);
 }
 
@@ -353,7 +353,7 @@
   margin-left: 6px;
 }
 
-.k-rd-page button:focus-visible {
+:is(.k-rd-page, .k-rd-banner) button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--focus) 50%, transparent);
   outline-offset: 1px;
 }
@@ -372,6 +372,7 @@
 .k-rd-header[data-fold~='shortcuts'] .k-rd-bar-shortcuts,
 .k-rd-header[data-fold~='display'] .k-rd-bar-display,
 .k-rd-header[data-fold~='readOnly'] .k-rd-bar-readonly,
+.k-rd-header[data-fold~='sound'] .k-rd-bar-sound,
 .k-rd-header[data-fold~='privacy'] .k-rd-bar-privacy,
 .k-rd-header[data-fold~='status'] .k-rd-back-pill > span,
 .k-rd-header[data-fold~='status'] .k-rd-stats > span {
@@ -518,6 +519,10 @@
   cursor: default;
 }
 
+.k-rd-canvas[data-readonly='true'][data-idle] {
+  cursor: none;
+}
+
 /* Read-only tag over the picture */
 .k-rd-viewport .k-rd-tag {
   position: absolute;
@@ -535,6 +540,39 @@
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   pointer-events: none;
+}
+
+.k-rd-viewport .k-rd-tag[data-side='bottom'] {
+  top: auto;
+  bottom: 10px;
+}
+
+.k-rd-viewport .k-rd-tag[data-side] {
+  max-height: calc(50% - 10px);
+  overflow: auto;
+  pointer-events: auto;
+  height: auto;
+  max-width: calc(100% - 20px);
+  flex-wrap: wrap;
+  padding: 4px 4px 4px 10px;
+}
+
+.k-rd-tag-toggle {
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  pointer-events: auto;
+}
+
+.k-rd-tag [role='status']:empty {
+  position: absolute;
+}
+
+.k-rd-click-guard {
+  position: absolute;
+  z-index: 4;
 }
 
 /* Percentages in the transform refer to the whole viewport, independent of the glyph size. */
@@ -633,6 +671,7 @@
   background: var(--bg-app);
 }
 
+.k-rd-overlay[data-locked],
 .k-rd-page[data-fullscreen] .k-rd-overlay:not([data-soft]) {
   background: var(--night);
 }
@@ -654,9 +693,20 @@
   box-shadow: var(--card-shadow);
   font-size: var(--text-small);
   color: var(--text-primary);
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  text-align: center;
   pointer-events: none;
   transform: translateX(-50%);
+}
+
+.k-rd-reconnect-hint {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .k-rd-overlay[data-passthrough] {

@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.view.Surface
 import com.anzhiyu.yuyucode.kit.model.AvccConfig
 import com.anzhiyu.yuyucode.kit.model.AvccConverter
@@ -118,6 +119,7 @@ internal interface VideoCodecInstance {
         isKeyFrame: Boolean,
     )
     fun dequeueOutput(timeoutUs: Long): VideoOutputPollResult
+    fun setOnFrameRenderedListener(listener: () -> Unit)
     fun releaseOutputBuffer(index: Int, render: Boolean)
     fun stop()
     fun release()
@@ -158,6 +160,10 @@ private class AndroidMediaCodecInstance(
             }
             else -> VideoOutputPollResult.TryAgainLater
         }
+    }
+
+    override fun setOnFrameRenderedListener(listener: () -> Unit) {
+        codec.setOnFrameRenderedListener({ _, _, _ -> listener() }, Handler(checkNotNull(Looper.myLooper())))
     }
 
     override fun releaseOutputBuffer(index: Int, render: Boolean) {
@@ -471,18 +477,19 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     }
 
     /** Clears decoder state across display switches or pause/resume transitions. */
-    fun reset() {
+    fun reset(preserveConfig: Boolean = false, onReset: () -> Unit = {}) {
         if (released.get()) return
         latestJpegSeq.set(Int.MIN_VALUE)
         executor.post {
             if (released.get()) return@post
             stopCodecLocked()
-            avccConfig = null
+            if (!preserveConfig) avccConfig = null
             outputWidth = 0
             outputHeight = 0
             maxInputSizeHint = 0
             maxInputSizeRejected = false
-            frameGate.onSurfaceOrCodecReset(preserveConfig = false)
+            frameGate.onSurfaceOrCodecReset(preserveConfig = preserveConfig)
+            onReset()
         }
     }
 
@@ -609,6 +616,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
 
         if (started != null) {
             codec = started
+            started.setOnFrameRenderedListener {
+                if (codec === started) onHardwareFrameRendered()
+            }
             configuredMaxInputSize = appliedMaxInputSize
             if (outputWidth != w || outputHeight != h) {
                 outputWidth = w
@@ -802,7 +812,6 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             instance.releaseOutputBuffer(readyIndices[i], false)
         }
         instance.releaseOutputBuffer(readyIndices[lastIdx], true)
-        onHardwareFrameRendered()
         return DrainOutcome(drainedAny = true, rendered = true)
     }
 
