@@ -36,7 +36,14 @@ function start() {
   const waiting: ((n: number | null) => void)[] = []
   const ask = () =>
     new Promise<number | null>((resolve) => {
-      waiting.push(resolve)
+      const deadline = setTimeout(() => {
+        stop()
+        child.kill()
+      }, 500)
+      waiting.push((value) => {
+        clearTimeout(deadline)
+        resolve(value)
+      })
       child.stdin.write('?')
     })
   const stop = () => {

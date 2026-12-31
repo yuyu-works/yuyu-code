@@ -1,3 +1,4 @@
+import { streamBytesForBudget, streamFrameBytes } from './remote/channel'
 import { iconSize, iconType } from './image-header'
 
 export const CLIP_CHANNEL = 'rd/clip'
@@ -61,7 +62,7 @@ export class ClipDecoder {
   private readonly head = new DataView(new ArrayBuffer(HEADER))
   private offset = 0
   private data: Uint8Array = new Uint8Array();
-  *push(chunk: Uint8Array, partial?: (id: number, offset: number) => void): Generator<Frame> {
+  *push(chunk: Uint8Array): Generator<Frame> {
     let at = 0
     while (at < chunk.length) {
       const h = this.head
@@ -92,8 +93,6 @@ export class ClipDecoder {
       this.data.set(chunk.subarray(at, at + take), this.offset - HEADER)
       at += take
       this.offset += take
-      if (take && this.offset < HEADER + this.data.length && h.getUint8(1) === CONTENT)
-        partial?.(h.getUint32(4), h.getUint32(8))
       if (this.offset === HEADER + this.data.length) {
         this.offset = 0
         yield {
@@ -115,21 +114,18 @@ export class ClipPace {
     const now = performance.now()
     if (now - this.last > 300) this.credit = 0
     this.last = now
-    // Seven picture bytes buy three clipboard bytes, with at most a small burst.
+    // Both streams are charged for padded channel frames, including their tags.
     this.credit = Math.min(32 * 1024, this.credit + (bytes * 3) / 7)
-  }
-  allow(bytes: number): boolean {
-    if (performance.now() - this.last > 300) return true
-    if (bytes > this.credit) return false
-    this.credit -= bytes
-    return true
   }
   async take(limit: number, current: () => boolean): Promise<number> {
     while (current()) {
       await new Promise<void>((resolve) => setTimeout(resolve, 2))
       if (performance.now() - this.last > 300) return limit
-      const bytes = Math.min(limit, Math.floor(this.credit) - HEADER)
-      if (bytes >= Math.min(256, limit) && this.allow(bytes + HEADER)) return bytes
+      const bytes = Math.min(limit, streamBytesForBudget(this.credit) - HEADER)
+      const cost = streamFrameBytes(bytes + HEADER)
+      if (cost > this.credit) continue
+      this.credit -= cost
+      return bytes
     }
     return 0
   }
@@ -152,7 +148,7 @@ export interface IncomingClip {
 }
 
 interface ClipOptions {
-  write(bytes: Uint8Array, localOnly?: boolean): Promise<void>
+  write(bytes: Uint8Array): Promise<void>
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
   nextId?(): number
   offered?(id: number): void
@@ -167,15 +163,7 @@ interface ClipOptions {
 }
 
 export class ClipTransfer {
-  private decoder = new ClipDecoder()
-  private withdrawn?: Promise<void>
-  reopened(): void {
-    this.decoder = new ClipDecoder()
-  }
-  /** A prefix of the current content frame actually left the transport. */
-  sent(id: number): void {
-    if (this.outgoing?.id === id) this.renew()
-  }
+  private readonly decoder = new ClipDecoder()
   private incoming?: Transfer
   private outgoing?: Transfer
   private next = 0
@@ -198,27 +186,20 @@ export class ClipTransfer {
     }
     this.cancel()
     const id = this.options.nextId?.() ?? (this.next = (this.next + 1) >>> 0)
-    const item = (this.outgoing = { id, bytes, offset: 0, paste, image })
+    this.outgoing = { id, bytes, offset: 0, paste, image }
     this.progress(0)
-    const begin = () => {
-      if (this.outgoing !== item || !this.active()) return
-      this.options.aim?.(id)
-      this.send(
-        clipFrame(OFFER, id, bytes.length, new TextEncoder().encode(JSON.stringify(image)), paste),
-      )
-    }
-    // A withdrawn prefix may need a fresh stream before even the target can be sent.
-    if (this.withdrawn) void this.withdrawn.then(begin)
-    else begin()
+    if (this.outgoing?.id !== id || !this.active()) return
+    this.options.aim?.(id)
+    this.send(
+      clipFrame(OFFER, id, bytes.length, new TextEncoder().encode(JSON.stringify(image)), paste),
+    )
     return id
   }
   read(chunk: Uint8Array): void {
     if (this.closed) return
     try {
-      for (const frame of this.decoder.push(chunk, (id, offset) => {
-        if (this.incoming?.id === id && this.incoming.offset === offset) this.renew()
-      })) {
-        if (!this.active()) {
+      for (const frame of this.decoder.push(chunk)) {
+        if (frame.kind !== CANCEL && !this.active()) {
           this.cancel()
           if (frame.kind === OFFER) this.send(clipFrame(CANCEL, frame.id))
           continue
@@ -267,11 +248,7 @@ export class ClipTransfer {
       return
     }
     if (kind === CANCEL) {
-      const out = this.outgoing
-      // A number may also belong to a new paste in the other direction. Never
-      // echo the peer's cancellation back across the wire.
-      if (out?.id === id && out.offset !== 0 && out.offset < out.bytes.length) this.stop(true)
-      else if (this.incoming?.id === id || out?.id === id) this.clear()
+      if (this.incoming?.id === id || this.outgoing?.id === id) this.clear()
       return
     }
     if (kind === WANT) {
@@ -363,20 +340,9 @@ export class ClipTransfer {
     if (notify) this.options.progress?.(null)
   }
   cancel(): void {
-    this.stop(false)
-  }
-  private stop(localOnly: boolean): void {
     const item = this.incoming ?? this.outgoing
     this.clear()
-    if (item && !this.closed) {
-      const done = this.options
-        .write(clipFrame(CANCEL, item.id), localOnly)
-        .catch(() => this.fail())
-      this.withdrawn = done
-      void done.then(() => {
-        if (this.withdrawn === done) this.withdrawn = undefined
-      })
-    }
+    if (item && !this.closed) this.send(clipFrame(CANCEL, item.id))
   }
   close(): void {
     this.closed = true

@@ -351,7 +351,6 @@ export function bridgeRemoteDesktopDataLane(
     video.host.connect(stream, options)
   }
   const optional = new Set<string>()
-  const resetting = new Map<string, Promise<void>>()
   let expected: string | null = REMOTE_DESKTOP_CONTROL_CHANNEL
   dedicated?.signal.addEventListener('abort', () => leaving.abort(), { once: true })
   // Main says goodbye on rd/control and closes both streams at once, on ports with no order between
@@ -402,8 +401,6 @@ export function bridgeRemoteDesktopDataLane(
     // An untrusted client cannot opt a phone or an ordinary relay into the capture controls.
     const meta =
       !key && request.meta?.media === true ? { ...request.meta, media: false } : request.meta
-    const clipKey = extra ? JSON.stringify([request.device.id, request.meta?.viewerId]) : undefined
-    if (clipKey && resetting.has(clipKey)) await resetting.get(clipKey)
     log('info', `${stage} opening`)
     const port = await openLanePort({
       device: { id: request.device.id, name: request.device.name },
@@ -432,7 +429,7 @@ export function bridgeRemoteDesktopDataLane(
       // One report per short interval, even for a burst of small media packets.
       let report: ReturnType<typeof setTimeout> | undefined
       let pictureBytes = 0
-      const sent =
+      const picture =
         request.via === 'relay' && channel === REMOTE_DESKTOP_VIDEO_CHANNEL
           ? (bytes: number) => {
               if (ended) return
@@ -464,19 +461,10 @@ export function bridgeRemoteDesktopDataLane(
               },
             )
           : undefined
-      const write = (
-        to: NonNullable<typeof stream>,
-        data: Uint8Array,
-        localOnly?: boolean,
-      ): void => {
+      const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
         if (!pictures) {
           if (extra) {
-            void writeClipFrame(
-              to,
-              data,
-              (id) => port.send({ type: 'lane.clipSent', id }),
-              localOnly,
-            )
+            void writeClipFrame(to, data)
               .then(() => {
                 if (!ended) port.send({ type: 'lane.written' })
               })
@@ -491,7 +479,7 @@ export function bridgeRemoteDesktopDataLane(
         }
         pictures.push(data, (part, start) =>
           to
-            .write(part, { signal: dedicated ? leaving.signal : undefined, start, sent })
+            .write(part, { signal: dedicated ? leaving.signal : undefined, start, picture })
             .then(reportBackpressure),
         )
       }
@@ -524,7 +512,7 @@ export function bridgeRemoteDesktopDataLane(
             if (!ended && !to.closed) port.send({ type: 'lane.side', data })
           },
           writeVideo: (bytes) => write(to, bytes),
-          sent,
+          picture,
           target: (next) => {
             port.send(
               next
@@ -602,20 +590,8 @@ export function bridgeRemoteDesktopDataLane(
           stream.onClose((error) => {
             closeMedia()
             if (extra && dedicated) optional.add(channel)
-            if (clipKey && error?.code === 'conflict') {
-              // The old port and a replacement open cross different IPC channels.
-              resetting.set(
-                clipKey,
-                new Promise<void>((resolve) =>
-                  port.onClose(() => {
-                    resetting.delete(clipKey)
-                    resolve()
-                  }),
-                ),
-              )
-            }
             port.send({ type: 'lane.close', ...(error ? { error } : {}) })
-            if (!clipKey || error?.code !== 'conflict') port.close()
+            port.close()
             if (!extra) dedicated?.release('device')
           })
           return
@@ -642,7 +618,7 @@ export function bridgeRemoteDesktopDataLane(
             reportBackpressure()
           } else if (stream) {
             reportBackpressure()
-            write(stream, msg.data, msg.localOnly)
+            write(stream, msg.data)
           } else {
             pendingFromMain.push(msg.data)
           }

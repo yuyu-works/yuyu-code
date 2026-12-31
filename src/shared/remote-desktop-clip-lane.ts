@@ -6,55 +6,28 @@ export type ClipEvent = {
   type: 'clip'
   viewerId: string
   open?: boolean
-  reopened?: boolean
-  sent?: number
   data?: Uint8Array
 }
 
-export type ClipWrite = (viewerId: string, data: Uint8Array, localOnly?: boolean) => Promise<void>
+export type ClipWrite = (viewerId: string, data: Uint8Array) => Promise<void>
 
 // Both ends pass complete frames through here, including cancellation from another
 // process. Keep the guard next to the mux: it may still be waiting for credit or drain.
-const pending = new WeakMap<
-  MuxStream,
-  { id: number; stop: AbortController; started: boolean; sent: number; length: number }
->()
-export async function writeClipFrame(
-  stream: MuxStream,
-  bytes: Uint8Array,
-  progress?: (id: number) => void,
-  localOnly?: boolean,
-): Promise<void> {
+const pending = new WeakMap<MuxStream, { id: number; stop: AbortController; started: boolean }>()
+export async function writeClipFrame(stream: MuxStream, bytes: Uint8Array): Promise<void> {
   if (bytes.length < 16) return stream.write(bytes)
   const id = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4)
   if (bytes[1] === 4) {
     const old = pending.get(stream)
-    if (old?.id === id) {
-      old.stop.abort()
-      if (old.started && old.sent < old.length) {
-        // The decoder has a prefix. No new frame can safely follow it.
-        return stream.cancel({ code: 'conflict', message: 'Interrupted clipboard frame' })
-      }
-    }
-    if (!localOnly) return stream.write(bytes)
-    return
+    // The mux serializes writes. Finish a started frame before the cancel marker.
+    if (old?.id === id && !old.started) old.stop.abort()
+    return stream.write(bytes)
   }
-  const item = { id, stop: new AbortController(), started: false, sent: 0, length: bytes.length }
+  const item = { id, stop: new AbortController(), started: false }
   pending.set(stream, item)
-  const signal = item.stop.signal
+  const { signal } = item.stop
   try {
-    await stream.write(bytes, {
-      signal,
-      dequeue: () => {
-        item.started = !signal.aborted
-        return item.started
-      },
-      sent: (n) => {
-        item.started = true
-        item.sent += n
-        if (n > 0 && item.sent < item.length && bytes[1] === 3) progress?.(id)
-      },
-    })
+    await stream.write(bytes, { signal, dequeue: () => (item.started = !signal.aborted) })
   } catch (error) {
     if (!signal.aborted) throw error
   } finally {
@@ -67,7 +40,6 @@ export class ViewerClipLane {
   private supported = false
   private started = false
   private stream?: MuxStream
-  private resetting?: PromiseWithResolvers<void>
   private tried = false
   private closed = false
   constructor(
@@ -95,7 +67,7 @@ export class ViewerClipLane {
     this.connect()
   }
   get connected(): boolean {
-    return !!(this.stream || this.resetting) && !this.closed
+    return !!this.stream && !this.closed
   }
   private connect(): void {
     if (!this.started || !this.supported || this.tried || this.closed) return
@@ -111,39 +83,18 @@ export class ViewerClipLane {
           return
         }
         this.stream = stream
-        const resetting = this.resetting
-        this.resetting = undefined
-        this.emit({
-          type: 'clip',
-          viewerId: this.id,
-          open: true,
-          ...(resetting ? { reopened: true } : {}),
-        })
-        resetting?.resolve()
+        this.emit({ type: 'clip', viewerId: this.id, open: true })
         stream.onData((data) => {
           stream.consume(data.length)
           if (this.stream === stream && !this.closed)
             this.emit({ type: 'clip', viewerId: this.id, data })
         })
-        stream.onClose((error) => {
-          if (this.stream !== stream || this.closed) return
-          if (error?.code !== 'conflict') return this.close()
-          this.stream = undefined
-          if (pending.get(stream)?.stop.signal.aborted)
-            this.resetting = Promise.withResolvers<void>()
-          else this.emit({ type: 'clip', viewerId: this.id, open: false })
-          this.tried = false
-          // cancel() notifies local listeners before posting the reset.
-          queueMicrotask(() => this.connect())
-        })
-        stream.onEnd?.(() => {
-          if (this.stream === stream) this.close()
-        })
+        stream.onClose(() => this.close())
+        stream.onEnd?.(() => this.close())
       })
       .catch(() => this.close())
   }
-  async write(id: string, data: Uint8Array, localOnly?: boolean): Promise<void> {
-    if (this.resetting) await this.resetting.promise
+  async write(id: string, data: Uint8Array): Promise<void> {
     if (
       !this.stream ||
       this.closed ||
@@ -154,13 +105,7 @@ export class ViewerClipLane {
       throw new Error('Clipboard stream unavailable')
     const stream = this.stream
     try {
-      await writeClipFrame(
-        stream,
-        data,
-        (sent) => this.emit({ type: 'clip', viewerId: id, sent }),
-        localOnly,
-      )
-      if (this.resetting) await this.resetting.promise
+      await writeClipFrame(stream, data)
     } catch (error) {
       if (this.stream !== stream) return
       this.close()
@@ -174,11 +119,6 @@ export class ViewerClipLane {
   close(): void {
     if (this.closed) return
     this.closed = true
-    if (this.resetting) {
-      this.resetting.resolve()
-      this.resetting = undefined
-      this.emit({ type: 'clip', viewerId: this.id, open: false })
-    }
     if (this.stream) {
       if (!this.stream.closed) void this.stream.cancel().catch(() => {})
       this.emit({ type: 'clip', viewerId: this.id, open: false })

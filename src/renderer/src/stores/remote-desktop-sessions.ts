@@ -253,7 +253,7 @@ function commitSnapshot(
   if (patch.mode === 'view' || (patch.phase && patch.phase !== 'live')) {
     entry.wheel?.stop()
     entry.moves.clear()
-    entry.clipboard.cancelInput()
+    entry.clipboard.cancelInput(true)
     if (patch.mode === 'view') entry.keyTracker.clear()
   }
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
@@ -830,7 +830,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 }
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
-  entry.clipboard.cancelInput()
+  entry.clipboard.cancelInput(true)
   clearTimeout(entry.privacyTimer)
   entry.wheel?.stop()
   entry.moves.clear()
@@ -1816,6 +1816,10 @@ export function pasteIntoRemoteDesktop(hostId: string | null, text: string, imag
   const shares = !!entry.binary && entry.snapshot.sharesClipboard
   const events = entry.clipboard.fromEvent(entry.keyTracker, shares, text, image)
   for (const event of events) sendInputToEntry(entry, event)
+}
+
+export function remoteDesktopWindowFocus(hostId: string | null, focused: boolean): void {
+  managed.get(remoteDesktopSessionKey(hostId))?.clipboard.windowFocus(focused)
 }
 
 /** The user turned to the computer's screen, perhaps with something copied elsewhere before. */

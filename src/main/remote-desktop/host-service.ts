@@ -1916,13 +1916,12 @@ export class RemoteDesktopHostService {
     }
 
     const sink: DataLaneOutputSink = {
-      write: async (data, localOnly) => {
+      write: async (data) => {
         if (closed || !acceptedStream || acceptedStream.closed) return
         const stream = acceptedStream
         if (pictures)
-          pictures.push(data, (part, start) => stream.write(part, { start, sent: sink.picture }))
-        else if (channel === CLIP_CHANNEL)
-          await writeClipFrame(stream, data, sink.clipSent, localOnly)
+          pictures.push(data, (part, start) => stream.write(part, { start, picture: sink.picture }))
+        else if (channel === CLIP_CHANNEL) await writeClipFrame(stream, data)
         else await stream.write(data)
       },
       close: (error) => {
@@ -1990,10 +1989,7 @@ export class RemoteDesktopHostService {
         acceptedStream?.consume(chunk.byteLength)
         for (const listener of [...dataListeners]) listener(chunk)
       })
-      acceptedStream.onClose((error) => {
-        sink.clipReset = error?.code === 'conflict'
-        notifyClosed()
-      })
+      acceptedStream.onClose(notifyClosed)
       attached.afterAccept()
     } catch (error) {
       closeWrites()
@@ -2051,13 +2047,12 @@ export class RemoteDesktopHostService {
           this.sharesClipboard() &&
           !this.screenLock.locked &&
           viewer.viewerId === this.activeControllerId,
-        (current, verify) =>
+        (current) =>
           this.sendPluginControl(
             viewer,
             { type: 'input', event: pasteKey(this.platform) },
             this.pauseAgentComputerUseIfNeeded(),
             current,
-            verify,
           ),
       )
       onLaneClosed = () => clip.close()
@@ -4071,7 +4066,6 @@ export class RemoteDesktopHostService {
     message: RemoteDesktopHostToPluginControl,
     after?: Promise<unknown>,
     current?: () => boolean,
-    verify?: () => Promise<void>,
   ): Promise<void> {
     const target = viewer.inputTarget
     const run = (): Promise<void> => {
@@ -4100,7 +4094,6 @@ export class RemoteDesktopHostService {
         return Promise.reject(error)
       }
     }
-    if (verify) return viewer.writes.send(() => verify().then(run), after ?? Promise.resolve())
     return viewer.writes.send(run, after)
   }
 

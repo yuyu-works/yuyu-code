@@ -379,9 +379,13 @@ describe('Paired Remote Desktop relay admission', () => {
     await open(23, clip, false, binding.viewerId, 2)
     await open(25, clip, true)
     await open(27, clip, false)
-    await lane.send({ type: 'stream.cancel', stream: 25 })
-    await open(29, { ...clip, channel: 'rd/other' }, false)
+    await lane.send({
+      type: 'stream.cancel',
+      stream: 25,
+      error: { code: 'conflict', message: 'Interrupted frame' },
+    })
     await open(31, clip, true)
+    await open(29, { ...clip, channel: 'rd/other' }, false)
     await open(33, clip, false)
     expect(rpc).not.toHaveBeenCalled()
     expect(wildcard).not.toHaveBeenCalled()

@@ -279,10 +279,10 @@ export class ViewerSession {
     }
   }
 
-  async writeClip(id: string, bytes: Uint8Array, localOnly?: boolean): Promise<void> {
+  async writeClip(id: string, bytes: Uint8Array): Promise<void> {
     if (this.over || !this.hands || this.hands !== this.shown || this.hands.viewer.id !== id)
       throw new Error('Clipboard route changed')
-    await this.hands.viewer.clip.write(id, bytes, localOnly)
+    await this.hands.viewer.clip.write(id, bytes)
   }
 
   /** What the window says to the host. */

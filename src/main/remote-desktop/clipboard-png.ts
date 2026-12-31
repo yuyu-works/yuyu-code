@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { MAX_IMAGE_BYTES } from '@shared/remote-desktop-clip'
+import { MAX_IMAGE_BYTES, imageInfo } from '@shared/remote-desktop-clip'
 import { powerShellScriptArgs } from '@shared/windows-shell'
 import { resolveWindowsPowerShellPath } from '../windows-locked-files'
 
@@ -56,7 +56,11 @@ try {
 `
 }
 
-function png(input?: Uint8Array, signal?: AbortSignal): Promise<Buffer | null | 'large'> {
+function png(
+  input?: Uint8Array,
+  signal?: AbortSignal,
+  maxBuffer = MAX_IMAGE_BYTES,
+): Promise<Buffer | null | 'large'> {
   return new Promise((resolve, reject) => {
     const win = process.platform === 'win32'
     if (!win && process.platform !== 'darwin') return reject(new Error('No system image reader'))
@@ -65,7 +69,7 @@ function png(input?: Uint8Array, signal?: AbortSignal): Promise<Buffer | null | 
       win
         ? ['-STA', ...powerShellScriptArgs(windows(!!input))]
         : ['-l', 'JavaScript', '-e', mac(!!input)],
-      { encoding: 'buffer', windowsHide: true, signal, maxBuffer: MAX_IMAGE_BYTES },
+      { encoding: 'buffer', windowsHide: true, signal, maxBuffer },
       (error, data) => {
         if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve('large')
         if (error) return reject(new Error('Could not process the clipboard image'))
@@ -78,16 +82,32 @@ function png(input?: Uint8Array, signal?: AbortSignal): Promise<Buffer | null | 
   })
 }
 
-export async function readSystemPng(): Promise<Blob | null | 'large'> {
-  const data = await png()
-  return data instanceof Uint8Array
-    ? new Blob([new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.length)], {
-        type: 'image/png',
-      })
-    : data
+export function readSystemPng(): Promise<Uint8Array | null | 'large'> {
+  return png()
 }
+
+// Linux viewers convert JPEGs in the renderer. Only the local PNG can exceed the wire limit.
+function pngLimit({ width, height }: { width: number; height: number }): number {
+  const pixels = width * height * 4
+  return pixels + Math.ceil(pixels / 20) + 65536
+}
+
+export function localImage(
+  bytes: Uint8Array,
+  platform: NodeJS.Platform,
+): ReturnType<typeof imageInfo> {
+  if (bytes.length <= MAX_IMAGE_BYTES) return imageInfo(bytes)
+  if (platform !== 'linux') return 'large'
+  const png = imageInfo(bytes.subarray(0, 24))
+  return png && png !== 'large' && png.mime === 'image/png' && bytes.length <= pngLimit(png)
+    ? png
+    : 'large'
+}
+
 export async function convertToPng(bytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
-  const data = await png(bytes, signal)
+  const info = imageInfo(bytes)
+  if (!info || info === 'large') throw new Error('Invalid clipboard image')
+  const data = await png(bytes, signal, pngLimit(info))
   if (!data || data === 'large') throw new Error('Could not convert image')
   return data
 }

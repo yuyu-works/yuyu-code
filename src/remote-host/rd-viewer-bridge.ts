@@ -86,7 +86,7 @@ export function attachRemoteDesktopViewerPort(
     else if (msg.type === 'clip' && session) {
       const reply = (ok: boolean) =>
         sendToRenderer({ type: 'clip.written', serial: msg.serial, ok })
-      void session.writeClip(msg.viewerId, msg.data, msg.localOnly).then(
+      void session.writeClip(msg.viewerId, msg.data).then(
         () => reply(true),
         () => reply(false),
       )

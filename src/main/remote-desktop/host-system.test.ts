@@ -19,6 +19,17 @@ vi.mock('electron', () => ({
   powerSaveBlocker: {},
 }))
 
+function clipboardPage(clipboard: Parameters<typeof registerPageClipboardIpc>[1]) {
+  const handlers = new Map<string, (caller: unknown, value: unknown) => Promise<void>>()
+  registerPageClipboardIpc(
+    ((channel: string, _arity: number, handler: never) => {
+      handlers.set(channel, handler)
+    }) as unknown as SafeIpcHandle,
+    clipboard,
+  )
+  return handlers.get('remote-desktop:write-clipboard')!
+}
+
 it('withdraws an IPC image before the shared clipboard queue releases it', async () => {
   const gate = Promise.withResolvers<void>()
   const entered = Promise.withResolvers<void>()
@@ -33,14 +44,7 @@ it('withdraws an IPC image before the shared clipboard queue releases it', async
     },
     write,
   }
-  const handlers = new Map<string, (caller: unknown, value: unknown) => Promise<void>>()
-  registerPageClipboardIpc(
-    ((channel: string, _arity: number, handler: never) => {
-      handlers.set(channel, handler)
-    }) as unknown as SafeIpcHandle,
-    clipboard,
-  )
-  const page = handlers.get('remote-desktop:write-clipboard')!
+  const page = clipboardPage(clipboard)
   const caller = { window: {} }
   const bytes = Uint8Array.from(
     Buffer.from(
@@ -61,6 +65,33 @@ it('withdraws an IPC image before the shared clipboard queue releases it', async
   expect(write).toHaveBeenCalledOnce()
 })
 
+it('accepts a locally expanded Linux PNG only within its pixel budget', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }))
+  try {
+    const write = vi.fn(async () => {})
+    const clipboard = {
+      read: async () => [],
+      write,
+      has: async () => false,
+      readText: async () => '',
+      writeText: async () => {},
+    }
+    const page = clipboardPage(clipboard)
+    const bytes = new Uint8Array(20 * 1024 * 1024 + 1)
+    bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82])
+    const header = new DataView(bytes.buffer)
+    header.setUint32(16, 3600)
+    header.setUint32(20, 2600)
+    const request = { bytes, expected: null, token: 'expanded' }
+    await page({ window: {} }, request)
+    header.setUint32(16, 1)
+    await expect(page({ window: {} }, request)).rejects.toThrow()
+    expect(write).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 it('orders a slow page image and host text on the same native clipboard', async () => {
   const started = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
@@ -79,24 +110,22 @@ it('orders a slow page image and host text on the same native clipboard', async 
     },
   }
   try {
-    const handlers = new Map<string, (event: never, ...args: unknown[]) => unknown>()
-    registerPageClipboardIpc(
-      ((channel: string, _: number, handler: never) =>
-        void handlers.set(channel, handler)) as unknown as SafeIpcHandle,
-      clipboard,
-    )
+    const page = clipboardPage(clipboard)
     const bytes = Uint8Array.from(
       Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
         'base64',
       ),
     )
-    const image = handlers.get('remote-desktop:write-clipboard')!({ window: {} } as never, {
-      bytes,
-      expected: null,
-      token: 'test',
-    })
-    await Promise.race([started.promise, image as Promise<void>])
+    const image = page(
+      { window: {} },
+      {
+        bytes,
+        expected: null,
+        token: 'test',
+      },
+    )
+    await Promise.race([started.promise, image])
     const text = ownClipboard(clipboard, 'linux').write('latest')
     expect.soft(writes).toEqual([])
     finish.resolve()

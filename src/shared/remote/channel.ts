@@ -109,6 +109,10 @@ export function streamBytesWithin(size: number): number {
  */
 export const STREAM_READ_BYTES = 8 * streamBytesWithin(8 * 1024)
 
+/** Cost of a stream slice after framing, padding and sealing. */
+export const streamFrameBytes = (bytes: number) => paddedSize(HEADER + STREAM_ID + bytes) + TAGLEN
+export const streamBytesForBudget = (budget: number) => streamBytesWithin(budget - TAGLEN)
+
 function checkLength(length: number): void {
   if (length > MAX_MESSAGE) throw new RangeError('Channel message is longer than 32 MiB')
 }

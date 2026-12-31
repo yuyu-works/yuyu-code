@@ -67,22 +67,28 @@ export class DesktopClipboard extends ViewerClipboard {
           ? 'meta'
           : 'ctrl'
         : undefined
+    if (this.captured && action === 'up' && key.code === 'KeyV') {
+      const down = tracker.plan('down', this.captured, { mode: 'control', captureShortcuts: true })
+      this.captured = undefined
+      const up = tracker.plan('up', key, { mode: 'control', captureShortcuts: true })
+      return { ...up, events: [...down.events, ...up.events] }
+    }
     const plan = tracker.plan(action, key, { mode: 'control', captureShortcuts, pasteModifier })
-    this.captured =
-      pasteModifier &&
-      action === 'down' &&
-      captureShortcuts &&
-      key.code === 'KeyV' &&
-      !plan.intercept &&
-      !key.isComposing &&
-      key.keyCode !== 229
-        ? key
-        : undefined
+    if (action === 'down')
+      this.captured =
+        pasteModifier &&
+        captureShortcuts &&
+        key.code === 'KeyV' &&
+        !plan.intercept &&
+        !key.isComposing &&
+        key.keyCode !== 229
+          ? key
+          : undefined
     return plan
   }
-  override cancelInput(): void {
+  override cancelInput(all = false): void {
     this.captured = undefined
-    super.cancelInput()
+    super.cancelInput(all)
   }
   fromEvent(tracker: RemoteDesktopKeyTracker, shares: boolean, text: string, image?: File) {
     const key = this.captured
@@ -91,7 +97,7 @@ export class DesktopClipboard extends ViewerClipboard {
       if (shares && this.supportsImages) void this.pasteImage(image)
     } else if (key) {
       return tracker.plan('down', key, { mode: 'control', captureShortcuts: true }).events
-    } else void this.paste(text, shares)
+    } else if (text) void this.paste(text, shares)
     return []
   }
 }

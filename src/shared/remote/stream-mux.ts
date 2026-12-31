@@ -3,7 +3,7 @@
 // 即时取消与可选发送端温和限速钩子。仅使用跨平台运行时原语，不依赖 Node.js。
 
 import { PortRequestError, type PortError } from '../port-rpc'
-import { BYTES_PER_FRAME, type ChannelMessage } from './channel'
+import { BYTES_PER_FRAME, streamFrameBytes, type ChannelMessage } from './channel'
 import {
   DEFAULT_STREAM_WINDOW_BYTES,
   LANE_CREDIT_THRESHOLD,
@@ -153,10 +153,10 @@ interface StreamWriteOptions {
   signal?: AbortSignal
   /** After waiting for credit, a producer may withdraw a write before its first byte only. */
   start?(): boolean
-  /** At the transport queue, before each reserved slice. */
+  /** At the transport queue, before the first reserved slice. */
   dequeue?(): boolean
-  /** Bytes accepted by the transport, excluding writes withdrawn while waiting for credit. */
-  sent?(bytes: number): void
+  /** Framed bytes of video actually handed to the transport. */
+  picture?(bytes: number): void
 }
 
 /** 一条多路复用的双向加密逻辑流。 */
@@ -448,20 +448,20 @@ class MuxStreamImpl implements MuxStream {
         const sendLen = Math.min(chunkLen, this._sendCredit)
         const slice = data.subarray(offset, offset + sendLen)
         this._sendCredit -= sendLen
+        const dequeue = !offset && options?.dequeue
         offset += sendLen
-        const dequeue = options?.dequeue
         if (dequeue) {
-          let withdrawn = false
+          let accepted = true
           await this.mux.transport.sendBytes(this.id, slice, () => {
-            withdrawn = this._closed || !dequeue()
-            return !withdrawn
+            accepted = !this._closed && dequeue()
+            return accepted
           })
-          if (withdrawn) {
+          if (!accepted) {
             this._sendCredit += sendLen
             return
           }
         } else await this.mux.transport.sendBytes(this.id, slice)
-        options?.sent?.(slice.byteLength)
+        options?.picture?.(streamFrameBytes(slice.byteLength))
       }
     }
 

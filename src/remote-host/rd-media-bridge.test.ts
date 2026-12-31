@@ -1,3 +1,4 @@
+import { streamFrameBytes } from '@shared/remote/channel'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortError } from '@shared/port-rpc'
 import { StreamMux, type MuxStream } from '@shared/remote/stream-mux'
@@ -207,14 +208,14 @@ describe('reliable picture backlog', () => {
           const message = raw as { type: string; bytes: number }
           return total + (message.type === 'lane.picture' ? message.bytes : 0)
         }, 0)
-      expect(credited()).toBe(first.byteLength)
+      expect(credited()).toBe(received.reduce((n, b) => n + streamFrameBytes(b.byteLength), 0))
       expect(pressure().at(-1)).toMatchObject({ stalled: false })
       send(frame('delta', 101))
       send(frame('key', 102))
       await vi.advanceTimersByTimeAsync(0)
       expect(Buffer.concat(received)).toEqual(Buffer.concat([first, frame('key', 102)]))
       await vi.advanceTimersByTimeAsync(50)
-      expect(credited()).toBe(Buffer.concat(received).byteLength)
+      expect(credited()).toBe(received.reduce((n, b) => n + streamFrameBytes(b.byteLength), 0))
     },
   )
 })

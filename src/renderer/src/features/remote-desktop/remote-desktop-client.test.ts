@@ -2207,64 +2207,92 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
   })
 
-  it('forwards captured text keys but never forwards V for an unavailable image lane', async () => {
-    vi.stubGlobal('window', { kettu: { client: 'desktop', platform: 'win32' } })
-    const t = await paintedSession()
-    t.control({
-      type: 'session.ready',
-      viewerId: 'v',
-      mode: 'control',
-      codec: 'jpeg',
-      width: 800,
-      height: 600,
-      hardware: false,
-      displays: screens,
-      activeDisplayIndex: 0,
-      clipboard: true,
-      capabilities: ['clipboard.image'],
-    })
-    const key = (action: 'up' | 'down') =>
+  const imageSharing = {
+    type: 'session.ready' as const,
+    viewerId: 'v',
+    mode: 'control' as const,
+    codec: 'jpeg' as const,
+    hardware: false,
+    width: 800,
+    height: 600,
+    displays: screens,
+    activeDisplayIndex: 0,
+    clipboard: true,
+    capabilities: ['clipboard.image'],
+  }
+  it.each(['darwin', 'win32'])(
+    'restores captured V for text or absent paste events and blocks unavailable images on %s',
+    async (platform) => {
+      vi.stubGlobal('window', { kettu: { client: 'desktop', platform } })
+      const t = await paintedSession()
+      t.control(imageSharing)
+      const v = (action: 'up' | 'down') =>
+        sendRemoteDesktopKeyEvent(
+          'pointer',
+          action,
+          {
+            code: 'KeyV',
+            ctrlKey: platform === 'win32',
+            metaKey: platform === 'darwin',
+            altKey: false,
+            shiftKey: false,
+          },
+          { captureShortcuts: true },
+        )
+      expect(v('down')).toBe(false)
+      pasteIntoRemoteDesktop('pointer', '', new File(['bytes'], 'image.png', { type: 'image/png' }))
+      v('up')
+      expect(t.inputs()).toEqual([])
+      expect(t.snapshot().clipboardNotice?.kind).toBe('imageUnavailable')
+      t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
+      expect(v('down')).toBe(false)
+      pasteIntoRemoteDesktop('pointer', 'local')
+      v('up')
+      expect(t.inputs()).toEqual(
+        ['down', 'up'].map((action) => ({
+          kind: 'key',
+          action,
+          code: 'KeyV',
+          modifiers: [platform === 'darwin' ? 'meta' : 'ctrl'],
+        })),
+      )
+      v('down')
       sendRemoteDesktopKeyEvent(
         'pointer',
-        action,
-        { code: 'KeyV', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        'up',
+        {
+          code: platform === 'darwin' ? 'MetaLeft' : 'ControlLeft',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+        },
         { captureShortcuts: true },
       )
-    expect(key('down')).toBe(false)
-    pasteIntoRemoteDesktop('pointer', '', new File(['bytes'], 'image.png', { type: 'image/png' }))
-    key('up')
-    expect(t.inputs()).toEqual([])
-    expect(t.snapshot().clipboardNotice?.kind).toBe('imageUnavailable')
-    t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
-    expect(key('down')).toBe(false)
-    pasteIntoRemoteDesktop('pointer', 'local')
-    key('up')
-    expect(t.inputs()).toEqual(
-      ['down', 'up'].map((action) => ({ kind: 'key', action, code: 'KeyV', modifiers: ['ctrl'] })),
-    )
-    expect(t.fake.sent.some((m) => m.type === 'clipboard')).toBe(false)
-    t.fake.emit({ type: 'clip', viewerId: 'v', open: false })
-    expect(key('down')).toBe(false)
-    expect(t.inputs()).toHaveLength(2)
-    disconnectRemoteDesktopSession('pointer')
-  })
-  it('cancels visible image progress once when switching a live display', async () => {
+      v('up')
+      v('down')
+      pasteIntoRemoteDesktop('pointer', '')
+      v('up')
+      v('down')
+      releaseRemoteDesktopInputs('pointer')
+      v('up')
+      expect(t.inputs()).toEqual(
+        ['down', 'up', 'down', 'up', 'down', 'up'].map((action) =>
+          expect.objectContaining({ action, code: 'KeyV' }),
+        ),
+      )
+      expect(t.fake.sent.some((m) => m.type === 'clipboard')).toBe(false)
+      t.fake.emit({ type: 'clip', viewerId: 'v', open: false })
+      expect(v('down')).toBe(false)
+      expect(t.inputs()).toHaveLength(6)
+      disconnectRemoteDesktopSession('pointer')
+    },
+  )
+  it('finishes receiving an image across a live display switch', async () => {
     const t = await paintedSession()
     const write = vi.fn(async () => {})
     t.fake.handle.writeClip = write
-    t.control({
-      type: 'session.ready',
-      viewerId: 'v',
-      mode: 'control',
-      codec: 'jpeg',
-      width: 800,
-      height: 600,
-      hardware: false,
-      displays: screens,
-      activeDisplayIndex: 0,
-      clipboard: true,
-      capabilities: ['clipboard.image'],
-    })
+    t.control(imageSharing)
     t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
     const offer = clipFrame(
       1,
@@ -2278,9 +2306,19 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     await vi.advanceTimersByTimeAsync(510)
     expect(t.snapshot().clipboardNotice?.kind).toBe('progress')
     await selectRemoteDesktopDisplay('pointer', 1)
-    expect(t.snapshot().clipboardNotice).toBeNull()
+    expect(t.snapshot().clipboardNotice?.kind).toBe('progress')
     expect(t.fake.sent.filter((m) => m.type === 'session.selectDisplay')).toHaveLength(1)
-    expect(write).toHaveBeenCalledTimes(2)
+    expect(write).toHaveBeenCalledTimes(1)
+    const image = new Uint8Array(256)
+    image.set(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    t.fake.emit({ type: 'clip', viewerId: 'v', data: clipFrame(3, 4, 0, image) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.snapshot().clipboardNotice?.kind).toBe('imageBlocked')
     t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
     t.frame(2, false, 1)
     await flushMicrotasks()

@@ -826,7 +826,7 @@ export type RemoteDesktopViewerInbound =
 
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
 export type RemoteDesktopViewerOutbound =
-  | { type: 'clip'; viewerId: string; data: Uint8Array; serial: number; localOnly?: boolean }
+  | { type: 'clip'; viewerId: string; data: Uint8Array; serial: number }
   | { type: 'rd-consent'; allow: boolean }
   | { type: 'control'; message: RemoteDesktopViewerToHostControl }
   | { type: 'close' }

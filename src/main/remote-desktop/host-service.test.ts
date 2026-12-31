@@ -8775,27 +8775,17 @@ describe('input and cursor copies across the desktop bridge', () => {
     await new Promise((resolve) => setTimeout(resolve, 360))
     expect(s.held.readImage).toHaveBeenCalledTimes(1)
   })
-  it('does not bounce a reencoded image after a click during its slow snapshot', async () => {
+  it('skips its own reencoded image without reading its contents', async () => {
     const s = await setup()
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
     s.held.reencode = true
-    const finish = Promise.withResolvers<void>()
-    s.held.readImage.mockImplementationOnce(async () => {
-      const own = s.held.image
-      await finish.promise
-      return own
-    })
     await s.client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
     s.viewer.write(down)
     s.viewer.write(up)
-    expect(await s.viewer.readUp(1000)).toBe(true)
-    finish.resolve()
     await new Promise((resolve) => setTimeout(resolve, 450))
+    expect(s.held.readImage).not.toHaveBeenCalled()
     expect(s.received).toHaveLength(0)
-    s.held.image = sample()
-    s.viewer.write(key)
-    await vi.waitFor(() => expect(s.received).toHaveLength(1))
   })
   it('does not echo an already committed image if cancellation beats native completion', async () => {
     const s = await setup()
@@ -8830,21 +8820,31 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.viewer.write(key)
     await vi.waitFor(() => expect(s.received).toEqual([other]))
   })
-  it('does not paste a newer host copy after waiting in the control queue', async () => {
+  it('keeps control writes free while waiting for the post-write change number', async () => {
     const s = await setup()
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
-    const gate = Promise.withResolvers<void>()
-    const viewer = s.service['viewers'].get(s.viewer.id)!
-    const wait = viewer.writes.send(async () => {}, gate.promise)
-    onTestFinished(() => gate.resolve())
+    const waiting = Promise.withResolvers<void>(),
+      gate = Promise.withResolvers<number>()
+    s.held.afterImage = async () => {
+      s.held.sequence.mockImplementationOnce(() => {
+        waiting.resolve()
+        return gate.promise
+      })
+    }
     await s.client.pasteImage(new Blob([sample()]))
-    await vi.waitFor(() => expect(s.images).toHaveLength(1))
-    s.held.image = null
-    gate.resolve()
-    await wait
+    await waiting.promise
+    try {
+      s.viewer.write(key)
+      s.viewer.write(down)
+      s.viewer.write({ type: 'input.releaseAll' })
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      await vi.waitFor(() => expect(s.inputs()).toContainEqual(down))
+      expect(s.inputs()).toContainEqual(key)
+    } finally {
+      gate.resolve(2)
+    }
     await s.service['clipboard']!.enqueue(async () => {})
     expect(pasteKeys(s)).toHaveLength(0)
-    expect(s.shown).not.toContainEqual({ type: 'clipboard.image', status: 'pasted', id: 1 })
   })
   it('preserves a host copy between request and last chunk', async () => {
     const s = await setup()
@@ -8983,7 +8983,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     },
   )
   it('measures added mouse queue time during a throttled 10 MiB paste', async () => {
-    const { viewer, client, clip, control, video, capture, images, held } = await setup()
+    const { viewer, client, clip, control, video, capture, images, held, service } = await setup()
     await vi.waitFor(() => expect(client.connected).toBe(true))
     // Incompressible pixels, prepared outside the measured interval.
     const pixels = new Uint32Array(2048 * 1664)
@@ -9070,6 +9070,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       active = true
       await client.pasteImage(new Blob([bytes]))
       await vi.waitFor(() => expect(images[0]?.length).toBe(bytes.length), { timeout: 18000 })
+      await service['clipboard']!.enqueue(async () => {})
     } finally {
       clearInterval(timer)
     }
@@ -9082,16 +9083,8 @@ describe('input and cursor copies across the desktop bridge', () => {
     for (const sample of samples) {
       expect(sample.queued).toBeGreaterThanOrEqual(sample.sent)
       expect(sample.handled).toBeGreaterThanOrEqual(sample.queued)
+      expect(sample.handled - sample.sent).toBeLessThanOrEqual(50)
     }
-    // Attribute scheduling jitter separately from time spent in the send queue.
-    const p95 = (load: boolean) => {
-      const waits = samples
-        .filter((s) => s.active === load)
-        .map((s) => s.handled - s.sent)
-        .sort((a, b) => a - b)
-      return waits[Math.ceil(waits.length * 0.95) - 1]!
-    }
-    expect(p95(true) - p95(false)).toBeLessThan(50)
     if (env.YUYU_RD_REAL_MACHINE === '1')
       expect(Math.max(...loaded.map((s) => s.handled - s.due))).toBeLessThan(50)
   }, 20000)

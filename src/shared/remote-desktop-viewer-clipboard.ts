@@ -1,8 +1,9 @@
 // The clipboard's text between this device and the computer whose screen it shows and controls.
 
+import { streamFrameBytes } from './remote/channel'
 import { type IncomingClip, ClipPace, ClipTransfer, MAX_IMAGE_BYTES } from './remote-desktop-clip'
 import type { ClipEvent, ClipWrite } from './remote-desktop-clip-lane'
-import type { RemoteDesktopInputEvent } from './remote-desktop'
+import { REMOTE_DESKTOP_VIDEO_HEADER_BYTES, type RemoteDesktopInputEvent } from './remote-desktop'
 import {
   ClipboardAssembler,
   clipboardParts,
@@ -43,6 +44,11 @@ export class ViewerClipboard {
   private nextImageId = 0
   private focus = 0
   private offeredFocus?: number
+  private away?: Promise<number | null>
+  windowFocus(focused: boolean): void {
+    if (focused) this.away = undefined
+    else this.away ??= this.deps.own.sequence?.().catch(() => null) ?? Promise.resolve(null)
+  }
   supportsImages = false
   private reading = 0
   private offered?: number
@@ -54,7 +60,7 @@ export class ViewerClipboard {
     return !!this.link
   }
   picture(bytes: number): void {
-    this.pace.picture(bytes)
+    this.pace.picture(streamFrameBytes(bytes + REMOTE_DESKTOP_VIDEO_HEADER_BYTES))
   }
   noteInput(event: RemoteDesktopInputEvent): void {
     if (
@@ -64,10 +70,6 @@ export class ViewerClipboard {
       this.focus++
   }
   lane(event: ClipEvent, write: ClipWrite): void {
-    if (event.viewerId === this.laneId && this.link) {
-      if (event.sent !== undefined) return this.link.sent(event.sent)
-      if (event.reopened) return this.link.reopened()
-    }
     if (event.open === true) {
       this.disconnect()
       this.laneId = event.viewerId
@@ -82,11 +84,11 @@ export class ViewerClipboard {
         offered: () => {
           this.reading++
         },
-        write: async (bytes, localOnly) => write(event.viewerId, bytes, localOnly),
+        write: (bytes) => write(event.viewerId, bytes),
         progress: (part) => this.progress(part),
         large: () => this.deps.say({ kind: 'large' }),
         failed: () => this.disconnect(),
-        sequence: this.deps.own.sequence,
+        sequence: this.deps.own.sequence ? () => this.away ?? this.deps.own.sequence!() : undefined,
         image: (bytes, offer) => this.acceptImage(bytes, offer),
       })
     } else if (this.laneId === event.viewerId) {
@@ -99,20 +101,24 @@ export class ViewerClipboard {
     if (!offer.current() || !this.deps.own.writeImage) return
     const turn = ++this.writes
     const current = () => turn === this.writes && offer.current()
-    const write = async () => {
-      await this.writeNewest({ bytes, expected: offer.stamp, signal: offer.signal })
+    const write = async (expected: number | null) => {
+      await this.writeNewest({ bytes, expected, signal: offer.signal })
       if (current()) {
         this.both = null
         this.deps.say(null)
       }
     }
     if (offer.stamp !== null) {
-      const pending = write()
+      const pending = write(offer.stamp)
       this.writing = pending.catch(() => {})
-      await pending
-      return
+      try {
+        await pending
+        return
+      } catch {
+        if (!current()) return
+      }
     }
-    // No trustworthy system change number. Only this click authorizes a write.
+    // A newer copy or an unknown change number requires an explicit click.
     await new Promise<void>((resolve) => {
       let busy = false
       const retire = () => {
@@ -124,7 +130,7 @@ export class ViewerClipboard {
         if (busy || !current()) return
         busy = true
         try {
-          const pending = write()
+          const pending = write(null)
           this.writing = pending.catch(() => {})
           await pending
           offer.signal.removeEventListener('abort', retire)
@@ -224,12 +230,12 @@ export class ViewerClipboard {
   }
 
   /** Stop pending reads and let the next display start its own queue. */
-  cancelInput(): void {
+  cancelInput(all = false): void {
     this.reading++
     this.offered = undefined
     this.revision++
     this.pasting = null
-    this.link?.cancel()
+    if (all || this.link?.sending) this.link?.cancel()
   }
 
   /** What was pasted and is not on its way yet. Input that follows it has to wait for it. */

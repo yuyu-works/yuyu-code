@@ -16,7 +16,7 @@ import { MediaTicks } from './ticks'
 
 interface HostOptions {
   writeVideo(bytes: Uint8Array): void
-  sent?(bytes: number): void
+  picture?(bytes: number): void
   target(rate: MediaLimits | null): void
   requestKey(): void
   limits?: MediaLimits
@@ -66,7 +66,7 @@ export class MediaHost {
             now: () => this.clock.now(),
             random: () => this.clock.random(),
             send: (p) => {
-              if (line.send(p) && p.length > HEADER) this.options.sent?.(p.length)
+              if (line.send(p) && p.length > HEADER) this.options.picture?.(p.length)
             },
           })
           if (this.limits) this.sender.setLimits(this.limits)
