@@ -247,6 +247,19 @@ test('a screen lock covers the canvas until the next draw, including across a qu
   assert.doesNotMatch(textOn(stage), /Locked/);
 });
 
+test('reconnecting takes priority over the lock notice without uncovering the canvas', () => {
+  for (const desktopLatency of [false, true]) {
+    const { stage, live } = desktop({ desktopLatency });
+    live({ screenLocked: true, lockCover: true });
+    stage.reconnecting = true;
+    assert.equal(textNodes(stage).filter(node => node.text === 'Reconnecting…').length, 1);
+    assert.doesNotMatch(textOn(stage), /Locked/);
+    assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black' &&
+      t.width?.[0] === '100%' && t.height?.[0] === '100%'));
+    assert.equal(stage.canSendInput(), false);
+  }
+});
+
 test('an automatic retry keeps the canvas, zoom and video surface', () => {
   const f = desktop();
   const before = f.see().canvas;

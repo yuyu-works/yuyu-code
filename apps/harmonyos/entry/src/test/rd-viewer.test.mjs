@@ -885,14 +885,46 @@ test('a sleeping display wakes only on presentation of a fresh picture', async t
   assert.equal(f.messages.filter(m => m.type === 'video.requestKeyframe').length, 1);
 });
 
-test('locking during wake releases held keys and waits for the fresh draw before more input', async t => {
+test('a numbered lock allows keyframe recovery on the login screen before unlock', async t => {
   const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.lockCover, false);
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  const before = requests();
+  f.now += 1000;
+  f.viewer.decodeFailed();
+  assert.equal(requests(), before + 1);
+  f.control('notice', { code: 'screen_unlocked' });
+  assert.equal(requests(), before + 1);
+});
+
+test('a locked sleeping computer without a frame boundary can still wake on mouse movement', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.emit('notice', { code: 'display_asleep' });
+  f.emit('notice', { code: 'screen_locked' });
+  f.viewer.input(move);
+  f.viewer.input(enterKey);
+  f.viewer.input(buttonEvent('click'));
+  assert.deepEqual(f.sent('input').map(m => m.event), [move]);
+});
+
+test('locking during wake releases held keys and allows only wake moves until the fresh draw', async t => {
+  const f = await binary(t);
+  const inputs = () => f.messages.filter(m => m.type === 'input').map(m => m.event);
   f.ready();
   f.control('notice', { code: 'display_asleep' });
   f.viewer.input(keyEvent('ShiftLeft', 'down'));
   f.control('notice', { code: 'screen_locked', afterSeq: 1 });
   f.viewer.input(keyEvent('ShiftLeft', 'up'));
   f.viewer.input(move);
+  f.viewer.input(enterKey);
+  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down'), move]);
   f.video(1);
   f.control('notice', { code: 'screen_unlocked' });
   f.viewer.input(move);
@@ -901,10 +933,11 @@ test('locking during wake releases held keys and waits for the fresh draw before
   assert.equal(f.messages.filter(m => m.type === 'input.releaseAll').length, 1);
   assert.deepEqual(f.packets.map(p => p.seq), [2]);
   assert.equal(f.state.hasPicture, false);
+  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down'), move, move]);
   f.presented();
   f.viewer.input(move);
   assert.equal(f.state.hasPicture, true);
-  assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [keyEvent('ShiftLeft', 'down'), move]);
+  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down'), move, move, move]);
 });
 
 test('initial sleep allows wake input and releases, then waits for the new picture', async t => {
@@ -4153,10 +4186,11 @@ test('locking the computer stops the rest of a paste even after a quick unlock',
   assert.deepEqual(f.actions().map(m => m.part), [0]);
 });
 
-test('a locked computer gets keyboard input but no paste despite other notices until unlock', async t => {
+test('a locked computer gets pasted text as input despite other notices until unlock', async t => {
   const f = await clipboardLane(t);
   f.paste('shared');
   await setImmediate();
+  assert.equal(f.actions()[0].type, 'clipboard');
   f.control('notice', { code: 'screen_locked' });
   f.control('notice', { code: 'encoder_fallback' });
   f.video(2);
@@ -4165,9 +4199,11 @@ test('a locked computer gets keyboard input but no paste despite other notices u
   await setImmediate();
   f.paste('new');
   await setImmediate();
-  assert.equal(f.actions().length, 1);
+  assert.deepEqual(f.actions().slice(1).map(m => m.event), [
+    { kind: 'text', text: 'shared' }, { kind: 'text', text: 'new' },
+  ]);
   f.viewer.input(enterKey);
-  assert.deepEqual(f.actions()[1].event, enterKey);
+  assert.deepEqual(f.actions().at(-1).event, enterKey);
   f.control('notice', { code: 'screen_unlocked' });
   f.paste('new');
   await setImmediate();
@@ -4177,22 +4213,47 @@ test('a locked computer gets keyboard input but no paste despite other notices u
   assert.equal(f.actions().at(-1).event.code, 'KeyV');
 });
 
-test('a tap while locked cannot start a phone read or defer it until unlock', async t => {
+test('a login paste stays keyboard-only if the computer unlocks during the read', async t => {
   const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
   let reads = 0;
+  const tap = () => f.viewer.paste('darwin', () => { reads++; return read.promise; });
+  f.control('notice', { code: 'screen_locked' });
+  tap();
+  f.video(2);
+  tap();
+  assert.equal(reads, 0);
+  f.presented();
+  tap();
+  assert.equal(reads, 1);
+  f.receive(12, 0, 1, 'locked');
+  f.control('notice', { code: 'screen_unlocked' });
+  read.resolve({ text: 'late', shareable: true });
+  await setImmediate();
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.actions().map(m => m.event), [{ kind: 'text', text: 'late' }]);
+  f.paste('late');
+  await setImmediate();
+  assert.equal(f.actions()[1].type, 'clipboard');
+});
+
+test('locking again stops the remaining login paste pieces even after a fresh draw', async t => {
+  const f = await clipboardLane(t);
   f.control('notice', { code: 'screen_locked' });
   f.video(2);
   f.presented();
-  f.viewer.paste('darwin', async () => { reads++; return { text: 'late', shareable: true }; });
-  f.receive(12, 0, 1, 'locked');
-  f.control('notice', { code: 'screen_unlocked' });
+  const gate = Promise.withResolvers();
+  f.inputHold = gate.promise;
+  const first = 'a'.repeat(4096);
+  f.paste(first + 'last');
   await setImmediate();
-  assert.equal(reads, 0);
-  assert.deepEqual(f.writes, []);
-  assert.deepEqual(f.actions(), []);
-  f.paste('late');
+  assert.equal(f.actions().length, 1);
+  f.control('notice', { code: 'screen_locked' });
+  f.video(3);
+  f.presented();
+  gate.resolve();
   await setImmediate();
-  assert.equal(f.actions()[0].type, 'clipboard');
+  assert.deepEqual(f.actions().map(m => m.event), [{ kind: 'text', text: first }]);
 });
 
 test('a screen lock forgets partial and confirmed copies without stopping a phone write', async t => {

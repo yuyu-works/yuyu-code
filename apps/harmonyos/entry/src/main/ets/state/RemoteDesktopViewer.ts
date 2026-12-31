@@ -1093,7 +1093,7 @@ export class RemoteDesktopViewer {
         this.output.watching?.() === false) return;
     } else if (!this.canRecover()) return;
     if (reason === 'startup' && (this.streaming() || this.pictureQueued)) return;
-    if ((this.state.screenLocked && (!this.state.lockCover || reason === 'startup')) || this.screenSaver) {
+    if ((this.state.screenLocked && this.afterSeq < 0 && (!this.state.lockCover || reason === 'startup')) || this.screenSaver) {
       this.pendingRecovery = reason;
       return;
     }
@@ -1237,9 +1237,9 @@ export class RemoteDesktopViewer {
   }
 
   private canInput(event?: RemoteDesktopInputEvent): boolean {
-    if (this.closed || this.locked || !this.state.control || this.missingDisplay || this.state.lockCover) return false;
+    if (this.closed || this.locked || !this.state.control || this.missingDisplay) return false;
     if (event?.kind === 'mouseMove' && this.waitingForWake()) return true;
-    if (!this.streaming()) return false;
+    if (this.state.lockCover || !this.streaming()) return false;
     if (!this.interruption) return !this.presentation;
     if ((event?.kind === 'key' || event?.kind === 'mouseButton') && event.action === 'up') return true;
     if (!this.waitingForWake()) return false;
@@ -1249,7 +1249,7 @@ export class RemoteDesktopViewer {
 
   // Start the read in the button tap, even if another paste still has parts to send.
   paste(platform: string, read: DesktopPasteReader): void {
-    if (this.state.screenLocked || !this.canInput()) return;
+    if (!this.canInput()) return;
     this.previousDisplayRead?.clear();
     this.previousDisplayRead = undefined;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
