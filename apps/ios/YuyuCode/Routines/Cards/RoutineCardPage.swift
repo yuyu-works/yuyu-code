@@ -348,7 +348,7 @@ private struct RoutineNextCard: View {
 
   @ViewBuilder private func next(_ now: Date) -> some View {
     let words = RoutineCardSchedule.words(routine.schedule, clock: clock)
-    if case .owed(let wait, let pause) = routine.activity {
+    if let (wait, pause) = routine.owedWait {
       Text(verbatim: RoutineFormat.waitingTitle(wait))
       subtitle(Text(verbatim: RoutineFormat.waitingNotice(wait, pause: pause, on: host, now: now)))
     } else {
