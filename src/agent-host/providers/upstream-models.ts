@@ -57,8 +57,17 @@ function expired(model: ProviderModel, now: number): ProviderModel {
   return rest
 }
 
+/** Removes any stale `missingUpstream` state (e.g. custom models saved by an earlier version). */
+function clearMissing(model: ProviderModel): ProviderModel {
+  if (!model.missingUpstream && model.missingSince === undefined) return model
+  const rest = { ...model }
+  delete rest.missingUpstream
+  delete rest.missingSince
+  return rest
+}
+
 /**
- * Whether a model the provider stopped listing stays: one the user added or a preset has always,
+ * Whether a preset or synced model the provider stopped listing stays: a preset always, a synced
  * one whose details the user edited until they delete it or connect to another catalog, and any
  * other synced one while its tick says something the user chose and may want back.
  */
@@ -129,13 +138,12 @@ export function mergeUpstreamModels(
       : { ...model, missingUpstream: true, missingSince: options.now }
 
   if (listed.length === 0) {
-    const gone = (model: ProviderModel) =>
-      complete && !model.missingUpstream && (options.isLocal || options.aliasIds?.has(model.id))
-    return {
-      changed: storedModels.some(gone),
-      models: storedModels.map((m) => (gone(m) ? missing(m) : m)),
-      renamed: {},
-    }
+    const models = storedModels.map((model) => {
+      if (model.source === 'custom') return clearMissing(model)
+      if (!complete || model.missingUpstream) return model
+      return options.isLocal || options.aliasIds?.has(model.id) ? missing(model) : model
+    })
+    return { changed: models.some((model, i) => model !== storedModels[i]), models, renamed: {} }
   }
 
   const upstreamById = new Map<string, ProviderDiscoveredModel>()
@@ -169,6 +177,11 @@ export function mergeUpstreamModels(
     if (!match) {
       // An earlier version listed the models no agent can run on.
       if (model.source === 'synced' && !isAgentModel(model.id)) continue
+      // Manually added models exist precisely because `/v1/models` may not advertise them.
+      if (model.source === 'custom') {
+        nextModels.push(withPublicContext(clearMissing(model)))
+        continue
+      }
       if (!complete) nextModels.push(withPublicContext(model))
       else if (staysMissing(model, options, policy)) nextModels.push(missing(model))
       continue
@@ -249,7 +262,7 @@ export function reconcileModelSync(
   for (const model of migrated) {
     if (upstreamIds.has(model.id)) {
       unchanged.push(model.id)
-    } else if (options.complete) {
+    } else if (options.complete && model.source !== 'custom') {
       missing.push(model.id)
     }
   }
@@ -257,8 +270,8 @@ export function reconcileModelSync(
   let modelsChanged = Object.keys(renamed).length > 0
   const models = migrated.map((model) => {
     const copy = structuredClone(model)
-    if (upstreamIds.has(copy.id)) {
-      if (copy.missingUpstream) {
+    if (upstreamIds.has(copy.id) || copy.source === 'custom') {
+      if (copy.missingUpstream || copy.missingSince !== undefined) {
         delete copy.missingUpstream
         delete copy.missingSince
         modelsChanged = true

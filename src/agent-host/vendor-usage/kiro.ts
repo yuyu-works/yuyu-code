@@ -2,6 +2,7 @@
 // bonus credits and paid overage, with the access token the CLI keeps in its SQLite database. The
 // database is opened read-only, and an expired token is never renewed.
 
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { withAgySqliteReadOnly } from '../acp/agy-sqlite'
@@ -185,8 +186,14 @@ type InspectedKiroTokens =
 function inspectTokens(rows: StoredRows | null, now: number): InspectedKiroTokens {
   let expired = false
   let renewable = false
-  for (const row of rows?.tokens ?? []) {
-    const stored = row === null ? null : object(parseSignIn(row))
+  const tokens = (rows?.tokens ?? []).map((row) => (row ? object(parseSignIn(row)) : null))
+  const arn = rows?.profile ? profileOf(object(parseSignIn(rows.profile))?.arn)?.arn : null
+  // Resolve the active profile before checking expiry. A different live sign-in cannot replace it.
+  const matched = arn && tokens.find((token) => profileOf(token?.profile_arn)?.arn === arn)
+  const workspace = tokens[1]
+  const selected = matched || (arn && workspace && !workspace.profile_arn ? workspace : null)
+  for (const stored of selected ? [selected] : tokens) {
+    if (arn && stored?.profile_arn && profileOf(stored.profile_arn)?.arn !== arn) continue
     const secret = text(stored?.access_token)
     const refresh = text(stored?.refresh_token)
     const refreshUntil = time(
@@ -274,5 +281,11 @@ export async function readKiroUsage(place: SignInPlace): Promise<VendorUsage> {
   }
   const usage = parseKiroUsage(reply, place.now)
   if (!usage) throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
-  return usage
+  const identity = profile?.arn ?? text(token.start_url) ?? text(token.client_id)
+  return identity
+    ? {
+        ...usage,
+        accountId: createHash('sha256').update(['kiro', identity].join('\0')).digest('hex'),
+      }
+    : usage
 }
