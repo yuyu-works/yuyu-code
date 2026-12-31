@@ -1315,7 +1315,7 @@ class RemoteDesktopBinarySession internal constructor(
             val live = synchronized(lock) {
                 if (_closed || first.isClosed) return@synchronized false
                 videoStream = video
-                audio = RemoteDesktopAudioPath(path, viewerId)
+                audio = RemoteDesktopAudioPath(path, viewerId, first, video)
                 openClipLocked()
                 pendingVideo = null
                 node = path.rdNode

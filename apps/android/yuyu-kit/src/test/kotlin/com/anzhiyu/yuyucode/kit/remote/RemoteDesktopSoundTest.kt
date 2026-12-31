@@ -13,8 +13,10 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVoicePlayback
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class RemoteDesktopSoundTest {
@@ -43,6 +47,7 @@ class RemoteDesktopSoundTest {
     private var saved = false
     private val failures = mutableListOf<RemoteDesktopAudioFailure>()
     private val outputCount = AtomicInteger()
+    @Volatile private var onClose: () -> Unit = {}
     private val played = Channel<ShortArray>(Channel.UNLIMITED)
     private var initialFocus = RemoteDesktopAudioFocus.State.GRANTED
     private var focusChange: ((RemoteDesktopAudioFocus.State) -> Unit)? = null
@@ -57,10 +62,13 @@ class RemoteDesktopSoundTest {
 
     private fun output(): RemoteDesktopAudioOutput = object : RemoteDesktopAudioOutput {
         init { check(outputCount.incrementAndGet() == 1) }
-        override fun decode(payload: ByteArray) = ShortArray(1920) { 800 }
+        override fun decode(payload: ByteArray) = ShortArray(1920) { (payload.single() * 800).toShort() }
         override fun play(samples: ShortArray) { played.trySend(samples) }
         override fun reset() = Unit
-        override fun close() { outputCount.decrementAndGet() }
+        override fun close() {
+            onClose()
+            outputCount.decrementAndGet()
+        }
     }
 
     private fun exercise(
@@ -212,6 +220,58 @@ class RemoteDesktopSoundTest {
     }
 
     @Test
+    fun unrecognizedErrorsNotifyOnceWithoutReopeningOrStoppingThePair() = exercise {
+        open()
+        for (step in 0..2) {
+            sound.toggle()
+            val request = audioRequest()
+            when (step) {
+                0 -> request.reject(HostRpcException("timeout", "Open timed out"))
+                1 -> request.accept().cancel(HostRpcException("unavailable", "Stream ended"))
+                else -> {
+                    val stream = request.accept()
+                    awaitCondition { outputCount.get() == 1 }
+                    stream.cancel(HostRpcException("another_error", "Unknown stream error"))
+                }
+            }
+            awaitCondition { !sound.selected }
+            assertFalse(sound.selected)
+            assertFalse(saved)
+            assertEquals(List(step + 1) { RemoteDesktopAudioFailure.FAILED }, failures)
+            assertPair()
+            assertTrue(incoming.tryReceive().isFailure)
+        }
+        delay(1100)
+        assertTrue(incoming.tryReceive().isFailure)
+        assertEquals(3, failures.size)
+    }
+
+    @Test
+    fun cleanCancelKeepsPreferenceWithoutErrorOrRetry() = exercise(enabled = true) {
+        open()
+        val stream = audioRequest().accept()
+        awaitCondition { outputCount.get() == 1 }
+        stream.cancel()
+        awaitCondition { !sound.selected }
+        assertPair()
+        delay(1100)
+        assertTrue(saved)
+        assertTrue(failures.isEmpty())
+        assertTrue(incoming.tryReceive().isFailure)
+    }
+
+    @Test
+    fun laneLossWhileOpeningDoesNotReportAnAudioError() = exercise(enabled = true) {
+        open()
+        audioRequest()
+        connection.close()
+        awaitCondition { session.isClosed }
+        sound.awaitQuiet()
+        assertTrue(saved)
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test
     fun closingDuringRetryCannotReopenTheOldViewer() = exercise(enabled = true) {
         open()
         val old = session.viewerId
@@ -330,6 +390,63 @@ class RemoteDesktopSoundTest {
             assertPair()
         } finally {
             host.cancel()
+        }
+    }
+
+    @Test
+    fun oneMuxWriteKeepsTheFirstWordWhenTheBufferOverflows() = exercise(enabled = true) {
+        open()
+        val audio = audioRequest().accept()
+        val frames = ByteBuffer.allocate(11 * 17)
+        (listOf(1, 0) + (2..10)).forEachIndexed { index, level ->
+            frames.put(1).put(0).putShort(1).putInt(index).putLong(index * 20_000L).put(level.toByte())
+        }
+        audio.write(frames.array())
+        for (level in 1..10) assertEquals(level * 800, played.receive()[960].toInt())
+        sound.toggle()
+        assertPair()
+    }
+
+    @Test
+    fun sheetMicrophoneWaitsForStreamAndOutputThenResumesOnlyOnce() = exercise(enabled = true) {
+        val desktop = RemoteDesktopVoicePlayback()
+        val remove = desktop.register(sound::setSpeaking, sound::awaitQuiet)
+        val releasing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            open()
+            val original = audioRequest().accept()
+            awaitCondition { outputCount.get() == 1 }
+            onClose = {
+                releasing.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            desktop.setSpeaking(true)
+            val microphone = async(start = CoroutineStart.UNDISPATCHED) { desktop.awaitQuiet() }
+            awaitCondition { releasing.count == 0L }
+            assertFalse(microphone.isCompleted)
+            release.countDown()
+            microphone.await()
+            assertEquals(0, outputCount.get())
+            assertPair()
+            assertTrue(original.isClosed)
+            desktop.setSpeaking(true)
+            desktop.setSpeaking(false)
+            assertTrue(incoming.tryReceive().isFailure)
+            desktop.setSpeaking(false)
+            audioRequest().accept()
+            awaitCondition { outputCount.get() == 1 }
+            assertTrue(incoming.tryReceive().isFailure)
+            desktop.setSpeaking(true)
+            desktop.awaitQuiet()
+            sound.headphonesRemoved()
+            desktop.setSpeaking(false)
+            assertFalse(saved)
+            assertPair()
+            assertTrue(incoming.tryReceive().isFailure)
+        } finally {
+            release.countDown()
+            remove()
         }
     }
 

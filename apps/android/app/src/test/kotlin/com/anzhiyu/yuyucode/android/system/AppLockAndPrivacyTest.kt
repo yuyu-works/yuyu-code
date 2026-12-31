@@ -8,6 +8,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.core.app.NotificationCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.DesktopSoundLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -252,6 +256,65 @@ class AppLockAndPrivacyTest {
             assertFalse(controller.isTerminalLocked())
         } finally {
             Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun desktopResumeReadsTheCurrentLockBeforeTheUiCanObserveIt() = runTest {
+        var now = 1000L
+        val host = FakePromptHost()
+        val lock = AppLockController(
+            prefs = FakeAppLockPrefs(
+                mutableMapOf(AppLockController.KEY_LOCK_APP to true),
+                mutableMapOf(AppLockController.KEY_LOCK_DELAY_SECONDS to 5),
+            ),
+            authenticateOutcome = { _, _, _, done -> done(BiometricAuthOutcome.Confirmed) },
+            nowMs = { now },
+        )
+        lock.unlockInternal(host, "Unlock")
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        val events = mutableListOf<Boolean>()
+        val observer = DesktopSoundLifecycle(owner.lifecycle, lock, { false }) { events += it }
+        val watching = observer.watch(backgroundScope)
+        owner.lifecycle.addObserver(observer)
+        try {
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            runCurrent()
+            assertFalse(events.last())
+            owner.lifecycle.currentState = Lifecycle.State.CREATED
+            lock.onEnterBackground()
+            runCurrent()
+            assertTrue(events.last())
+            now += 6000
+            lock.onEnterForeground()
+            assertTrue(lock.locked.value)
+            events.clear()
+            // Resume and a screen-on notification can both run before the lock collector.
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            observer.refresh()
+            runCurrent()
+            assertTrue(events.isNotEmpty())
+            assertTrue(events.all { it })
+            lock.unlockInternal(host, "Unlock")
+            runCurrent()
+            assertEquals(1, events.count { !it })
+            assertFalse(events.last())
+
+            owner.lifecycle.currentState = Lifecycle.State.CREATED
+            lock.onEnterBackground()
+            runCurrent()
+            events.clear()
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertTrue(events.last())
+            lock.onEnterForeground()
+            runCurrent()
+            assertFalse(events.last())
+        } finally {
+            watching.cancel()
+            owner.lifecycle.removeObserver(observer)
         }
     }
 

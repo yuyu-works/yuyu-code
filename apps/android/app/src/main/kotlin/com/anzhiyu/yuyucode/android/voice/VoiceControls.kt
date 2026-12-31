@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -68,6 +69,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.composer.VoiceDraft
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVoicePlayback
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -182,6 +184,9 @@ internal class VoiceInput(
     }
 }
 
+// A tablet sheet and the desktop behind it have separate compositions but share this activity.
+internal val LocalDesktopPlayback = staticCompositionLocalOf<RemoteDesktopVoicePlayback?> { null }
+
 /** [draftHostOnline] is null for remote control, which has only a temporary preview. */
 @Composable
 internal fun rememberVoiceInput(
@@ -190,13 +195,16 @@ internal fun rememberVoiceInput(
     draft: VoiceDraft? = null,
     draftHostOnline: Boolean? = null,
     draftHost: HostModel? = draft?.host,
-    playback: VoicePlaybackGate? = null,
     onResult: (String, Boolean) -> Unit,
 ): VoiceInput {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onResult)
+    val desktop = LocalDesktopPlayback.current
+    val playback = remember(desktop) {
+        desktop?.let { VoicePlaybackGate(it::setSpeaking, it::awaitQuiet) }
+    }
     val account = app?.account
     val session = key(account) { account?.voiceSessions?.collectAsState()?.value }
     val voice = remember(app, isSample, session, draftHost, draft?.save, playback) {

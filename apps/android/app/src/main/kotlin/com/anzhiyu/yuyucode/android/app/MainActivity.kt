@@ -19,6 +19,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -52,7 +53,9 @@ import com.anzhiyu.yuyucode.android.ui.common.AppOrientationLock
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.main.BootClock
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
+import com.anzhiyu.yuyucode.android.voice.LocalDesktopPlayback
 import com.anzhiyu.yuyucode.kit.model.ExternalShortcutDestination
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVoicePlayback
 import com.anzhiyu.yuyucode.kit.push.PushNotice
 import com.anzhiyu.yuyucode.kit.yuyu.BootGate
 import java.util.Locale
@@ -405,7 +408,10 @@ internal fun AppLockGate(
                 .then(if (obscured || locked) Modifier.blur(20.dp) else Modifier)
                 .then(if (locked) Modifier.clearAndSetSemantics { } else Modifier),
         ) {
-            CompositionLocalProvider(LocalAppLocked provides locked) {
+            CompositionLocalProvider(
+                LocalAppLocked provides locked,
+                LocalDesktopPlayback provides remember { RemoteDesktopVoicePlayback() },
+            ) {
                 content()
             }
         }

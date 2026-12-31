@@ -33,11 +33,13 @@ enum class RemoteDesktopAudioFailure(val code: String) {
 class RemoteDesktopAudioPath internal constructor(
     private val lane: ClientDataLane,
     private val viewerId: String,
+    private val control: MuxStream,
+    private val video: MuxStream,
 ) {
     private var reader: Job? = null
     private var stream: MuxStream? = null
     @Volatile private var retired = false
-    internal val live get() = !retired && !lane.isClosed
+    internal val live get() = !retired && !lane.isClosed && !control.isClosed && !video.isClosed
 
     internal fun retire() {
         val (job, opened) = synchronized(this) {
@@ -48,7 +50,9 @@ class RemoteDesktopAudioPath internal constructor(
         opened?.cancel()
     }
 
-    internal suspend fun listen(createOutput: suspend () -> RemoteDesktopAudioOutput): RemoteDesktopAudioFailure? {
+    // Keep unknown wire codes distinct from a clean end until retry policy has been applied.
+    internal suspend fun listen(createOutput: suspend () -> RemoteDesktopAudioOutput): String? {
+        if (!live) return null
         val job = currentCoroutineContext().job
         synchronized(this) {
             if (retired || reader != null) return null
@@ -66,14 +70,14 @@ class RemoteDesktopAudioPath internal constructor(
                 stream = audio
             }
             job.ensureActive()
-            if (audio.isClosed) return RemoteDesktopAudioFailure.entries.find { it.code == audio.finalError?.code }
+            if (audio.isClosed) return audio.finalError?.code
             createOutput().use { output -> return read(audio, RemoteDesktopAudioBuffer(output)) }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: HostRpcException) {
-            return RemoteDesktopAudioFailure.entries.find { it.code == failure.code }
+            return failure.code
         } catch (_: Exception) {
-            return RemoteDesktopAudioFailure.FAILED
+            return RemoteDesktopAudioFailure.FAILED.code
         } finally {
             opened?.cancel()
             synchronized(this) {
@@ -86,7 +90,7 @@ class RemoteDesktopAudioPath internal constructor(
     // One coroutine owns decoding, playout and disposal. When the queue dries up, sleep on
     // the stream indefinitely. A timeout must never discard a concurrently arriving packet.
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun read(audio: MuxStream, buffer: RemoteDesktopAudioBuffer): RemoteDesktopAudioFailure? {
+    private suspend fun read(audio: MuxStream, buffer: RemoteDesktopAudioBuffer): String? {
         fun now() = System.nanoTime() / 1_000_000L
         var due: Long? = null
         while (true) {
@@ -114,7 +118,7 @@ class RemoteDesktopAudioPath internal constructor(
                     audio.consume(event.data.size)
                 }
                 MuxStreamEvent.End -> return null
-                is MuxStreamEvent.Closed -> return RemoteDesktopAudioFailure.entries.find { it.code == event.error?.code }
+                is MuxStreamEvent.Closed -> return event.error?.code
             }
         }
     }
@@ -249,7 +253,7 @@ class RemoteDesktopSound(
                     }
                 }
                 if (current !== path || !current.live) return@launch
-                if (error == RemoteDesktopAudioFailure.FAILED && attempt == 0) continue
+                if (error == RemoteDesktopAudioFailure.FAILED.code && attempt == 0) continue
                 listener = null
                 if (error == null) {
                     // A clean end can precede a handoff. Keep the choice for the next viewer.
@@ -257,12 +261,46 @@ class RemoteDesktopSound(
                     update()
                 } else {
                     choose(false)
-                    onFailure(error)
+                    onFailure(RemoteDesktopAudioFailure.entries.find { it.code == error } ?: RemoteDesktopAudioFailure.FAILED)
                 }
                 return@launch
             }
         }
         listener = job
         job.start()
+    }
+}
+
+/** One activity's microphones and its visible desktop players, all registered on the UI thread. */
+class RemoteDesktopVoicePlayback {
+    private class Player(val pause: (Boolean) -> Unit, val quiet: suspend () -> Unit)
+    private val players = mutableSetOf<Player>()
+    private val stopping = mutableSetOf<Player>()
+    private var microphones = 0
+
+    fun register(pause: (Boolean) -> Unit, quiet: suspend () -> Unit): () -> Unit {
+        val player = Player(pause, quiet)
+        players += player
+        if (microphones > 0) {
+            stopping += player
+            pause(true)
+        }
+        // A disposed player may still be flushing when a sheet starts listening.
+        return { players.remove(player) }
+    }
+
+    fun setSpeaking(value: Boolean) {
+        if (value) {
+            if (++microphones != 1) return
+            stopping.addAll(players)
+        } else {
+            if (microphones == 0 || --microphones != 0) return
+            stopping.clear()
+        }
+        for (player in players) player.pause(value)
+    }
+
+    suspend fun awaitQuiet() {
+        for (player in stopping.toList()) player.quiet()
     }
 }
