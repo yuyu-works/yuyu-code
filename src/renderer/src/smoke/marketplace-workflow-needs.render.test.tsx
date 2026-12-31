@@ -224,7 +224,16 @@ describe.each([
   },
 )
 
-it.each(['remaining', 'unsupported', 'missing', 'changed source', 'repaired'])(
+const railScenarios = [
+  'remaining',
+  'unsupported',
+  'missing',
+  'changed source',
+  'repaired',
+  'failed once',
+  'failed again',
+]
+it.each(railScenarios)(
   'chooses the current workflow in the computer rail before confirming (%s)',
   async (scenario) => {
     applyLanguage('en')
@@ -270,9 +279,16 @@ it.each(['remaining', 'unsupported', 'missing', 'changed source', 'repaired'])(
         },
       })
     }
+    const failRead = (error: string) => {
+      useWorkflowsStore.setState(({ byHost }) => ({
+        byHost: { ...byHost, [id]: { ...byHost[id]!, error } },
+      }))
+    }
     library(scenario === 'unsupported' ? readable : first)
     vi.spyOn(useWorkflowsStore.getState(), 'load').mockImplementation(async (host) => {
-      if (host === id && scenario === 'remaining') library(second)
+      if (host !== id) return
+      if (scenario === 'remaining' || scenario === 'failed once') library(second)
+      if (scenario === 'failed again') failRead('still offline')
     })
     const request = vi.spyOn(scope, 'request')
     if (scenario === 'unsupported') request.mockRejectedValue({ code: 'unknown_method' })
@@ -321,14 +337,22 @@ it.each(['remaining', 'unsupported', 'missing', 'changed source', 'repaired'])(
       if (scenario === 'missing') library({ ...first, id: 'other' })
       if (scenario === 'changed source') library({ ...first, origin: null, source: 'file' })
       if (scenario === 'unsupported') library(first)
+      if (scenario === 'failed once' || scenario === 'failed again') failRead('offline')
     })
     await open()
-    if (scenario === 'missing' || scenario === 'changed source') {
+    if (scenario === 'missing' || scenario === 'changed source' || scenario === 'failed again') {
       expect(queryProtectedOverlayLayers('[role="dialog"]')).toHaveLength(0)
       expect(request).not.toHaveBeenCalled()
+      const warning = screen.queryByText(/Couldn’t read the workflows/, {
+        selector: '.ui-ts__title',
+      })
+      if (scenario === 'failed again') expect(warning?.textContent).toContain('still offline')
+      else expect(warning).toBeNull()
       return
     }
-    await confirm(first)
+    expect(queryProtectedOverlayLayers('[role="dialog"]')).toHaveLength(1)
+    expect(request).not.toHaveBeenCalled()
+    await confirm(scenario === 'failed once' ? second : first)
     if (scenario === 'remaining') {
       await open()
       await confirm(second)

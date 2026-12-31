@@ -286,6 +286,20 @@ export function ComputerRail({
     }
   }
 
+  const requestRemoval = async (computer: ComputerFacts, read: ThingRead) => {
+    const target = removalTarget(computer, read)
+    if (target) return setRemoving(target)
+    if (read.source.kind !== 'workflow') return
+
+    await useWorkflowsStore.getState().load(computer.id)
+    const refreshed = removalTarget(computer, read)
+    if (refreshed) return setRemoving(refreshed)
+    const error = useWorkflowsStore.getState().byHost[workflowsKey(computer.id)]?.error
+    if (error) {
+      toast(t('marketplace:workflow.readFailed', { error }), undefined, { tone: 'warning' })
+    }
+  }
+
   const computerMenu = (computer: ComputerFacts, read: ThingRead | null): ReactNode => (
     <MoreMenu
       name={computer.name}
@@ -302,7 +316,7 @@ export function ComputerRail({
           icon: Delete02Icon,
           danger: true,
           divider: true,
-          onSelect: () => setRemoving(removalTarget(computer, read)),
+          onSelect: () => void requestRemoval(computer, read),
         },
       ]}
     />
