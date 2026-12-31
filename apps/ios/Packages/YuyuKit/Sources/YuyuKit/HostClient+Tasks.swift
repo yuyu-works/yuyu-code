@@ -209,17 +209,24 @@ public struct WorkflowRemoval: Sendable {
     self.entry = entry
   }
 
+  public enum Availability: Sendable { case hidden, onComputer, available }
+
   public static func canRemove(_ entry: WorkflowEntry, supportsBrokenRemoval: Bool = true) -> Bool {
+    availability(entry, supportsBrokenRemoval: supportsBrokenRemoval) == .available
+  }
+
+  public static func availability(_ entry: WorkflowEntry, supportsBrokenRemoval: Bool = true) -> Availability {
     guard entry.source != .official, entry.source != .unknown, entry.origin != .unknown,
       entry.approval != .official
-    else { return false }
-    if entry.workflow != nil { return true }
+    else { return .hidden }
+    if entry.workflow != nil { return .available }
+    guard !entry.problems.isEmpty, !entry.problems.contains(where: { $0.code == "workflowFile.fileGone" })
+    else { return .hidden }
     guard supportsBrokenRemoval, entry.id.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil,
       let file = entry.file, file.hasPrefix("/") || file.hasPrefix("\\\\") || file.prefixMatch(of: #/[A-Za-z]:[\\/]/#) != nil,
-      entry.hash.wholeMatch(of: /[0-9a-f]{64}/) != nil,
-      entry.approval != .unknown, !entry.problems.isEmpty
-    else { return false }
-    return !entry.problems.contains { $0.code == "workflowFile.fileGone" }
+      entry.hash.wholeMatch(of: /[0-9a-f]{64}/) != nil, entry.approval != .unknown
+    else { return .onComputer }
+    return .available
   }
 
   private struct Receipt: Decodable { let remaining: Bool }

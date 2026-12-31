@@ -54,7 +54,7 @@ struct WorkflowPage: View {
               .disabled(!host.state.isConnected || removalTask != nil)
           }
         }
-        if entry.source != .official && !canOfferRemoval(entry) {
+        if WorkflowRemoval.availability(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id) == .onComputer {
           lead(yuyuVersionText("Remove this workflow file on that computer."))
         }
         if let workflow = entry.workflow {

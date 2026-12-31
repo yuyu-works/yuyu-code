@@ -14,18 +14,26 @@ import kotlinx.serialization.json.put
 class WorkflowRemoval(private val hostId: String, val entry: WorkflowEntry) {
     enum class Outcome { DISMISS, REFRESH, CHANGED, ON_COMPUTER }
 
+    enum class Availability { HIDDEN, ON_COMPUTER, AVAILABLE }
+
     companion object {
-        fun canRemove(entry: WorkflowEntry, supportsBrokenRemoval: Boolean = true): Boolean {
+        fun canRemove(entry: WorkflowEntry, supportsBrokenRemoval: Boolean = true): Boolean =
+            availability(entry, supportsBrokenRemoval) == Availability.AVAILABLE
+
+        fun availability(entry: WorkflowEntry, supportsBrokenRemoval: Boolean = true): Availability {
             if (entry.source == WorkflowSource.OFFICIAL || entry.source == WorkflowSource.UNKNOWN ||
                 entry.origin == WorkflowOrigin.Unknown || !entry.plugin.isNullOrBlank() ||
                 entry.approval == WorkflowApproval.OFFICIAL
-            ) return false
-            if (entry.workflow != null) return true
-            val file = entry.file ?: return false
-            return supportsBrokenRemoval && entry.id.matches(Regex("[a-z0-9][a-z0-9-]{0,63}")) &&
+            ) return Availability.HIDDEN
+            if (entry.workflow != null) return Availability.AVAILABLE
+            if (entry.problems.isEmpty() || entry.problems.any { it.code == "workflowFile.fileGone" }) {
+                return Availability.HIDDEN
+            }
+            val file = entry.file ?: return Availability.ON_COMPUTER
+            val removable = supportsBrokenRemoval && entry.id.matches(Regex("[a-z0-9][a-z0-9-]{0,63}")) &&
                 (file.startsWith("/") || file.startsWith("\\\\") || Regex("""^[A-Za-z]:[\\/]""").containsMatchIn(file)) &&
-                entry.hash.matches(Regex("[0-9a-f]{64}")) && entry.approval != WorkflowApproval.UNKNOWN &&
-                entry.problems.isNotEmpty() && entry.problems.none { it.code == "workflowFile.fileGone" }
+                entry.hash.matches(Regex("[0-9a-f]{64}")) && entry.approval != WorkflowApproval.UNKNOWN
+            return if (removable) Availability.AVAILABLE else Availability.ON_COMPUTER
         }
     }
 

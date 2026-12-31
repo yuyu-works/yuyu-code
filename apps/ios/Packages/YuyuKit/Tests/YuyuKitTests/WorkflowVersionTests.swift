@@ -875,6 +875,7 @@ private func pendingReadJSON(
     let entry = try broken()
     let removal = WorkflowRemoval(hostID: "desk", entry: entry)
     #expect(WorkflowRemoval.canRemove(entry))
+    #expect(WorkflowRemoval.availability(entry) == .available)
     #expect(!WorkflowRemoval.canRemove(entry, supportsBrokenRemoval: false))
     for remaining in [true, false] {
       let channel = CallRecorder(["workflows.removeBroken": ["remaining": .bool(remaining)]])
@@ -898,6 +899,8 @@ private func pendingReadJSON(
       let retry = CallRecorder(errors: ["workflows.removeBroken": HostRequestError(code: code, message: "")])
       let outcome = try await removal.confirm(on: HostClient(channel: retry), hostID: "desk", current: entry)
       #expect(outcome == (code == "conflict" ? .changed : .onComputer))
+      let availability = WorkflowRemoval.availability(entry, supportsBrokenRemoval: outcome != .onComputer)
+      #expect(availability == (code == "conflict" ? .available : .onComputer))
       #expect(retry.requests.map(\.method) == ["workflows.removeBroken"])
       #expect(retry.last?.params == channel.last?.params)
     }
@@ -911,14 +914,27 @@ private func pendingReadJSON(
     noHash.hash = ""
     var noFile = try broken()
     noFile.file = nil
-    var raw = try #require(entryJSON().objectValue)
+    var raw = try #require(entryJSON(hash: hash).objectValue)
     raw["source"] = "plugin"
-    raw["origin"] = ["kind": "plugin"]
+    raw["origin"] = ["kind": "plugin", "pluginId": "build", "name": "Ship", "plugin": "Build"]
     let plugin = try JSONValue.object(raw).decode(as: WorkflowEntry.self)
-    var brokenPlugin = try broken()
-    brokenPlugin.source = plugin.source
-    brokenPlugin.origin = plugin.origin
-    for entry in [gone, noHash, noFile, plugin, brokenPlugin] {
+    #expect(plugin.usable)
+    raw["workflow"] = .null
+    raw["problems"] = [["at": "", "message": "Bad YAML"]]
+    let brokenPlugin = try JSONValue.object(raw).decode(as: WorkflowEntry.self)
+    var official = try broken()
+    official.source = .official
+    var noDiagnosis = try broken()
+    noDiagnosis.problems = []
+    let hidden = [plugin, brokenPlugin, gone, official, noDiagnosis]
+    for entry in hidden {
+      #expect(WorkflowRemoval.availability(entry) == .hidden)
+      #expect(WorkflowRemoval.availability(entry, supportsBrokenRemoval: false) == .hidden)
+    }
+    for entry in [noHash, noFile] {
+      #expect(WorkflowRemoval.availability(entry) == .onComputer)
+    }
+    for entry in hidden + [noHash, noFile] {
       #expect(!WorkflowRemoval.canRemove(entry))
       let removal = WorkflowRemoval(hostID: "desk", entry: entry)
       let outcome = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)

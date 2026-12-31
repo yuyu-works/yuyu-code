@@ -63,23 +63,45 @@ class WorkflowRemovalTest {
         channel.fail("workflows.removeBroken", "conflict")
         assertEquals(WorkflowRemoval.Outcome.CHANGED, removal.confirm(client, "desk", broken))
         channel.fail("workflows.removeBroken", "unknown_method")
-        assertEquals(WorkflowRemoval.Outcome.ON_COMPUTER, removal.confirm(client, "desk", broken))
+        val refusal = removal.confirm(client, "desk", broken)
+        assertEquals(WorkflowRemoval.Outcome.ON_COMPUTER, refusal)
+        assertEquals(
+            WorkflowRemoval.Availability.ON_COMPUTER,
+            WorkflowRemoval.availability(broken, supportsBrokenRemoval = refusal != WorkflowRemoval.Outcome.ON_COMPUTER),
+        )
         assertEquals(List(4) { "workflows.removeBroken" }, channel.recorded.map { it.method })
         assertEquals(1, channel.recorded.map { it.params }.distinct().size)
     }
 
     @Test
     fun missingIdentityAndPluginAreProtected() = runBlocking {
+        val source = """
+            "id":"ship","name":"Ship","source":"plugin","approval":"approved","enabled":true,
+            "origin":{"kind":"plugin","pluginId":"build","name":"Ship","plugin":"Build"},
+            "file":"/workflows/ship.yaml","hash":"${broken.hash}"
+        """.trimIndent()
         val plugin = YuyuJson.decodeFromString<WorkflowEntry>(
-            """{"id":"ship","name":"Ship","source":"plugin","origin":{"kind":"plugin"},"approval":"approved"}""",
+            """{$source,"workflow":{"format":2,"name":"Ship","steps":[{"id":"plan","name":"Plan","prompt":"Plan","by":"agent"}]}}""",
         )
-        for (entry in listOf(
+        assertTrue(plugin.usable)
+        val brokenPlugin = YuyuJson.decodeFromString<WorkflowEntry>(
+            """{$source,"workflow":null,"problems":[{"at":"","message":"Bad YAML"}]}""",
+        )
+        val hidden = listOf(
+            plugin, brokenPlugin, valid.copy(plugin = "owner"), broken.copy(plugin = "owner"),
+            broken.copy(origin = WorkflowOrigin.Unknown), broken.copy(source = WorkflowSource.OFFICIAL),
+            broken.copy(problems = emptyList()),
             broken.copy(problems = listOf(WorkflowProblem("", "Gone", "workflowFile.fileGone"))),
-            broken.copy(hash = ""), broken.copy(file = null), broken.copy(file = "ship.yaml"),
-            valid.copy(plugin = "owner"), broken.copy(origin = WorkflowOrigin.Unknown),
-            broken.copy(source = plugin.source, origin = plugin.origin),
-            valid.copy(source = plugin.source, origin = plugin.origin),
-        )) {
+        )
+        val onComputer = listOf(broken.copy(hash = ""), broken.copy(file = null), broken.copy(file = "ship.yaml"))
+        for (entry in hidden) {
+            assertEquals(WorkflowRemoval.Availability.HIDDEN, WorkflowRemoval.availability(entry))
+            assertEquals(WorkflowRemoval.Availability.HIDDEN, WorkflowRemoval.availability(entry, supportsBrokenRemoval = false))
+        }
+        for (entry in onComputer) {
+            assertEquals(WorkflowRemoval.Availability.ON_COMPUTER, WorkflowRemoval.availability(entry))
+        }
+        for (entry in hidden + onComputer) {
             assertFalse(WorkflowRemoval.canRemove(entry))
             val result = WorkflowRemoval("desk", entry).confirm(client, "desk", entry)
             assertEquals(WorkflowRemoval.Outcome.ON_COMPUTER, result)

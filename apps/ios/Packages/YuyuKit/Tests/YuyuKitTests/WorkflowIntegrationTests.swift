@@ -22,7 +22,10 @@ import Testing
     }
     #expect(page.contains("guard !removalDisabled"))
     #expect(page.contains("WorkflowRemoval.canRemove(entry"))
-    #expect(page.contains("Remove this workflow file on that computer."))
+    let hint = try #require(page.range(of: "lead(yuyuVersionText(\"Remove this workflow file on that computer.\"))"))
+    let condition = page[..<hint.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last
+    #expect(condition?.trimmingCharacters(in: .whitespaces) ==
+      "if WorkflowRemoval.availability(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id) == .onComputer {")
     #expect(page.contains("if target.entry.workflow == nil"))
     #expect(page.contains("Only this damaged workflow file will be removed."))
     #expect(page.contains("Its file and its pins are removed."))

@@ -109,7 +109,6 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowApproval
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowFile
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
-import com.anzhiyu.yuyucode.kit.model.WorkflowSource
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
 import com.anzhiyu.yuyucode.kit.model.WorkflowVersionDiff
 import com.anzhiyu.yuyucode.kit.model.WorkflowVersionReviewPolicy
@@ -222,8 +221,12 @@ fun WorkflowDetailScreen(
     val locale = if (YuyuStrings.isChinese()) "zh-CN" else "en"
     val communityOrigin = entry?.origin as? WorkflowOrigin.Community
     val canRefresh = entry?.origin is WorkflowOrigin.GitHub
-    val canDelete = entry != null && entry.id == workflowId &&
-        WorkflowRemoval.canRemove(entry, supportsBrokenRemoval)
+    val removalAvailability = if (entry != null && entry.id == workflowId) {
+        WorkflowRemoval.availability(entry, supportsBrokenRemoval)
+    } else {
+        WorkflowRemoval.Availability.HIDDEN
+    }
+    val canDelete = removalAvailability == WorkflowRemoval.Availability.AVAILABLE
 
     Column(
         modifier = Modifier
@@ -655,7 +658,7 @@ fun WorkflowDetailScreen(
                         }
                     }
 
-                    if (!canDelete && entry.source != WorkflowSource.OFFICIAL) {
+                    if (removalAvailability == WorkflowRemoval.Availability.ON_COMPUTER) {
                         item {
                             Text(
                                 text = YuyuStrings.t("Remove this workflow file on that computer."),

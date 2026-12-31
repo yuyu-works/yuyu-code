@@ -22,9 +22,16 @@ class WorkflowVersionGuardTest {
     @Test
     fun workflowRemovalMenuAndPromptUseTheConfirmedFile() {
         val detail = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/WorkflowDetailScreen.kt").readText()
-        assertTrue(detail.substringAfter("val canDelete =").substringBefore("Column(").contains("WorkflowRemoval.canRemove(entry"))
+        val eligibility = detail.substringAfter("val removalAvailability =").substringBefore("Column(")
+        assertTrue(eligibility.contains("WorkflowRemoval.availability(entry, supportsBrokenRemoval)"))
+        assertTrue(eligibility.contains("val canDelete = removalAvailability == WorkflowRemoval.Availability.AVAILABLE"))
         assertTrue(detail.substringAfter("if (canDelete)").substringBefore("LazyColumn(").contains("confirmRemove = WorkflowRemoval(host.id, entry)"))
-        assertTrue(detail.contains("Remove this workflow file on that computer."))
+        val hint = detail.substringBefore("text = YuyuStrings.t(\"Remove this workflow file on that computer.\")")
+        assertTrue(hint != detail)
+        assertEquals(
+            "(removalAvailability == WorkflowRemoval.Availability.ON_COMPUTER) {",
+            hint.substringAfterLast("if ").lineSequence().first().trim(),
+        )
         val prompt = detail.substringAfter("if (removal.entry.workflow == null)").substringBefore("AlertDialog(")
         assertTrue(prompt.contains("Only this damaged workflow file will be removed."))
         assertTrue(prompt.contains("This workflow will be deleted from this computer."))
