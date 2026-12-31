@@ -77,7 +77,8 @@ internal class RemoteDesktopInput(
             event !is RemoteDesktopInputEvent.MouseButton -> ordered(event)
             event.action == RemoteDesktopMouseAction.DOWN ->
                 press(event.button, Source.MOUSE, event.modifiers, event.x, event.y, event.clicks ?: 1)
-            else -> release(event.button, Source.MOUSE)
+            event.action == RemoteDesktopMouseAction.UP -> release(event.button, Source.MOUSE)
+            else -> send(event)
         }
     }
 

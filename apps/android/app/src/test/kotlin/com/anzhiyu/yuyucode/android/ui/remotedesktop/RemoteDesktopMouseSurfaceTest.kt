@@ -30,6 +30,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOUBLE_CLICK
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOWN
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.UP
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.MIDDLE
@@ -185,6 +186,47 @@ class RemoteDesktopMouseSurfaceTest {
         assertTrue(sent.isEmpty())
         assertEquals(start, view)
         assertFalse(surface.overPicture)
+    }
+
+    private fun leftClick() {
+        dispatch(MotionEvent.ACTION_DOWN, 200f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_UP, 200f)
+    }
+
+    @Test
+    fun legacyMacKeepsBothPressPairsAndGetsADoubleClickAfterTheSecondUp() = scene {
+        takesClicks = false
+        area.value = area.value.copy(mac = true)
+        idle()
+        repeat(2) { leftClick() }
+        val buttons = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP, DOWN, UP, DOUBLE_CLICK), buttons.map { it.action })
+        assertTrue(buttons.all { "clicks" !in it.toJson() })
+        assertEquals(0.5, requireNotNull(buttons.last().x), 0.0001)
+        assertEquals(0.5, requireNotNull(buttons.last().y), 0.0001)
+    }
+
+    @Test
+    fun legacyClickThenDragDoesNotBecomeADoubleClick() = scene {
+        takesClicks = false
+        area.value = area.value.copy(mac = true)
+        idle()
+        leftClick()
+        dispatch(MotionEvent.ACTION_DOWN, 200f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_MOVE, 240f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_MOVE, 200f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_UP, 200f)
+        val buttons = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP, DOWN, UP), buttons.map { it.action })
+        assertTrue(buttons.all { "clicks" !in it.toJson() })
+    }
+
+    @Test
+    fun aClickCountingComputerGetsNoExtraDoubleClick() = scene {
+        repeat(2) { leftClick() }
+        val buttons = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP, DOWN, UP), buttons.map { it.action })
+        assertEquals(listOf(1, 1, 2, 2), buttons.map { it.clicks })
     }
 
     @Test

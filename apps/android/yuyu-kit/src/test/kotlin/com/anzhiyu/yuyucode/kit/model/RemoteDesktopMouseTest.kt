@@ -5,6 +5,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Wheel
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOUBLE_CLICK
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOWN
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.UP
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.LEFT
@@ -118,8 +119,28 @@ class RemoteDesktopMouseTest {
             point(Kind.BUTTON, 1, clicks = false)
             point(Kind.BUTTON, clicks = false)
         }
-        assertEquals(listOf(DOWN, UP, DOWN, UP), buttons.map { it.action })
+        assertEquals(listOf(DOWN, UP, DOWN, UP, DOUBLE_CLICK), buttons.map { it.action })
         assertTrue(buttons.all { "clicks" !in it.toJson() })
+    }
+
+    @Test
+    fun legacyPairsRestartAfterAWheelAnotherButtonOrACancel() {
+        fun click(mask: Int = 1) {
+            point(Kind.BUTTON, mask, clicks = false)
+            point(Kind.BUTTON, clicks = false)
+        }
+        click()
+        point(Kind.SCROLL, clicks = false, wheel = DesktopMouseWheel(0f, 1f, 40f, 40f, false))
+        click()
+        click(2)
+        click(2)
+        click()
+        point(Kind.BUTTON, 1, clicks = false)
+        mouse.cancel()
+        assertTrue(buttons.none { it.action == DOUBLE_CLICK })
+        sent.clear()
+        repeat(4) { click() }
+        assertEquals(List(2) { listOf(DOWN, UP, DOWN, UP, DOUBLE_CLICK) }.flatten(), buttons.map { it.action })
     }
 
     @Test

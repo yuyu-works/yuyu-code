@@ -120,6 +120,12 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
             reset()
             return viewport
         }
+        val left = RemoteDesktopMouseButton.LEFT
+        val candidate = press
+        if (!takesClicks && candidate?.button == left) {
+            val drag = left in held && (kind == Kind.EXIT || atX != candidate.x || atY != candidate.y)
+            if (drag || kind == Kind.SCROLL || buttons and (RIGHT or MIDDLE) != 0) press = null
+        }
         if (kind == Kind.EXIT) {
             leave()
             return viewport
@@ -129,9 +135,22 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         if (kind == Kind.BUTTON || kind == Kind.MOVE && pressing) previous = buttons
         for (button in RemoteDesktopMouseButton.entries) {
             if (button in held && buttons and bit(button) == 0) {
+                val legacy = !takesClicks && held[button] == null
                 release(button)
                 press?.takeIf { it.button == button }?.let {
-                    if (time - it.time in 0..420L) it.lifted = time else press = null
+                    if (time - it.time !in 0..420L) {
+                        press = null
+                    } else if (legacy && button == left && it.count % 2 == 0) {
+                        // Older hosts need the explicit double click after both ordinary pairs.
+                        press = null
+                        if (kind == Kind.BUTTON && area.contains(atX, atY, viewport)) {
+                            val at = area.aim(atX, atY, viewport)
+                            send(MouseButton(left, RemoteDesktopMouseAction.DOUBLE_CLICK,
+                                at.cursorX.toDouble(), at.cursorY.toDouble(), modifiers))
+                        }
+                    } else {
+                        it.lifted = time
+                    }
                 }
             }
         }
@@ -199,6 +218,9 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         if (dx == 0f && dy == 0f) return view
         val moved = area.bounded(view).applyDirectPan(-dx / area.width, -dy / area.height)
         if (moved == view) return view
+        // Edge panning drags the desktop under a stationary pressed button.
+        val left = RemoteDesktopMouseButton.LEFT
+        if (left in held && held[left] == null) press = null
         val aimed = area.aim(x, y, moved)
         send(MouseMove(aimed.cursorX.toDouble(), aimed.cursorY.toDouble()))
         return aimed
