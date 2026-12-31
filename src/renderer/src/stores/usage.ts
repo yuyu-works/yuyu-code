@@ -704,6 +704,7 @@ function tileOf(
   hosts: readonly (string | null)[],
   scope: UsageScope,
   today: number,
+  removed = false,
 ): Pick<UsageStore, 'tile' | 'tileMissing'> {
   const range = { from: addDays(today, 1 - TILE_SPARK_DAYS), to: addDays(today, 1) }
   const { tile: shown, tileMissing: missing, hostFilter } = useUsageStore.getState()
@@ -721,6 +722,14 @@ function tileOf(
     const kept = tileReading(host, scope, today)
     const online = reachable(host)
     if (online && !kept.days && kept.firstReadAt !== null) {
+      // After a deletion the previous total is invalid. Sum the remaining readings
+      // without naming a new computer before its first read is due.
+      if (
+        removed &&
+        waiting.tile &&
+        (kept.firstReadAt === undefined || kept.firstReadAt + FIRST_TILE_WAIT_MS > Date.now())
+      )
+        continue
       // Selection can precede dispatch. Only the first request starts the clock.
       if (kept.firstReadAt === undefined) return waiting
       waitUntil = Math.max(waitUntil, kept.firstReadAt + FIRST_TILE_WAIT_MS)
@@ -782,7 +791,7 @@ function offlinePage(
 }
 
 /** Publish the selection and its exact snapshot together, including on account jumps. */
-function selectedPage(filters: UsageFilters, generation: number) {
+function selectedPage(filters: UsageFilters, generation: number, removed = false) {
   const hosts = usageHosts()
   const now = Date.now()
   const today = dayOf(now)
@@ -816,7 +825,7 @@ function selectedPage(filters: UsageFilters, generation: number) {
   return {
     page,
     preview,
-    ...tileOf(hosts, filters.scope, today),
+    ...tileOf(hosts, filters.scope, today, removed),
     loading: targets.length > 0,
     error: null,
   }
@@ -1590,7 +1599,7 @@ export function followUsageHosts(): () => void {
     void loadToday()
   }
 
-  const followPage = (): void => {
+  const followPage = (removed = false): void => {
     const others = otherHosts(useHostsStore.getState())
     const currentFilter = useUsageStore.getState().hostFilter
     const safeFilter = pruneUsageHostFilter(others, currentFilter)
@@ -1616,7 +1625,7 @@ export function followUsageHosts(): () => void {
     // It may be newer than (or too large for) the range cache.
     if (changedSelection || !pageOpen) {
       const { filters, generations } = useUsageStore.getState()
-      useUsageStore.setState(selectedPage(filters, generations.figures))
+      useUsageStore.setState(selectedPage(filters, generations.figures, removed))
     }
     if (pageOpen) void loadUsagePage()
   }
@@ -1631,8 +1640,10 @@ export function followUsageHosts(): () => void {
     if (state.status !== previous.status || state.kept !== previous.kept) {
       // A disconnected host still owns its readings. Forget them when it is removed.
       const known = new Map(otherHosts(state).map((host) => [host.id, host.connection.state]))
+      let removed = false
       for (const { id, connection } of otherHosts(previous)) {
         if (!known.has(id)) {
+          removed = true
           keptPages.clear(id)
           keptToday.delete(id)
           invalidateTiles(id, 'forget')
@@ -1642,7 +1653,7 @@ export function followUsageHosts(): () => void {
         }
       }
       followSidebar()
-      followPage()
+      followPage(removed)
     }
   })
   const offSettings = useSettingsStore.subscribe((state, previous) => {

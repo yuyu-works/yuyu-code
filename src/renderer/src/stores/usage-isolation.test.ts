@@ -1133,6 +1133,52 @@ describe('usage changes across computers', () => {
     },
   )
 
+  it.each([true, false])(
+    'drops a deleted computer during another first read (online first: %s)',
+    async (onlineFirst) => {
+      record(null, 10)
+      record('remote', 71)
+      record('second', 11)
+      await loadUsagePage()
+      expect(useUsageStore.getState().tile?.todayTokens).toBe(81)
+      usagePageShown(false)
+      const gate = Promise.withResolvers<void>()
+      const normal = hostAt.getMockImplementation()!
+      hostAt.mockImplementation((...args) =>
+        args[0] === 'second' && args[1] === 'usage.summary'
+          ? gate.promise.then(() => normal(...args))
+          : normal(...args),
+      )
+      if (onlineFirst) setOffline(false, false)
+      const readings: (number | undefined)[] = []
+      const off = useUsageStore.subscribe((s) => readings.push(s.tile?.todayTokens))
+      try {
+        setOffline(true, onlineFirst ? false : undefined, 'absent')
+        if (!onlineFirst) setOffline(true, false, 'absent')
+        usagePageShown(true)
+        await vi.advanceTimersByTimeAsync(1999)
+        expect(useUsageStore.getState()).toMatchObject({
+          tile: { todayTokens: 10 },
+          tileMissing: [],
+        })
+        await vi.advanceTimersByTimeAsync(1)
+        expect(useUsageStore.getState()).toMatchObject({
+          tile: { todayTokens: 10 },
+          tileMissing: ['second'],
+        })
+        gate.resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(useUsageStore.getState()).toMatchObject({
+          tile: { todayTokens: 21 },
+          tileMissing: [],
+        })
+        expect([...new Set(readings)]).toEqual([10, 21])
+      } finally {
+        off()
+      }
+    },
+  )
+
   it('keeps the selected sidebar and the other offline breakdown when a peer stops', async () => {
     sidebar.hostFilter = 'remote'
     record(null, 10)
