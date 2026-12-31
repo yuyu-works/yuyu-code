@@ -236,7 +236,7 @@ private fun BalanceAmount(row: ProviderRow, old: Boolean) {
 
 @Composable
 private fun BalanceCard(
-    row: ProviderRow, modifier: Modifier, edit: () -> Unit, website: () -> Unit, retry: () -> Unit,
+    row: ProviderRow, modifier: Modifier, loading: Boolean, edit: () -> Unit, website: () -> Unit, retry: () -> Unit,
 ) {
     val r = row.reading
     val colors = usageColors
@@ -278,13 +278,13 @@ private fun BalanceCard(
         when (r.kind) {
             "out" -> UsagePill(words("Top up", "去充值"), Modifier.fillMaxWidth(), click = website)
             "key" -> UsagePill(words("Replace key", "更换密钥"), Modifier.fillMaxWidth(), enabled = row.online, click = edit)
-            "unread" -> UsagePill(words("Read balance", "查询余额"), enabled = row.online, click = retry)
+            "unread" -> UsagePill(words("Read balance", "查询余额"), enabled = row.online && !loading, loading = loading, click = retry)
             "failed" -> UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     UsageCaption(words("Couldn’t read", "没读到"), color = colors.red)
                     if (r.old != null) PreviousReading(r.at)
                 }
-                UsagePill(words("Retry", "重试"), enabled = row.online, click = retry)
+                UsagePill(words("Retry", "重试"), enabled = row.online && !loading, loading = loading, click = retry)
             }
             else -> UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -347,10 +347,14 @@ internal fun LazyListScope.balances(
             for (key in keys) {
                 val row = data.rows.getValue(key)
                 val tile = if (columns == 1) Modifier.weight(1f) else Modifier.weight(1f).fillMaxHeight()
-                BalanceCard(row, tile, { edit(row) }, { scope.launch { website(row, context) } },
+                val target = row.target
+                val host = app.hostById(target.hostId)
+                val loading = host?.balanceRequests?.inFlight?.collectSliceAsState(target.provider.id) {
+                    target.provider.id in it
+                }?.value == true
+                BalanceCard(row, tile, loading, { edit(row) }, { scope.launch { website(row, context) } },
                     { scope.launch {
-                        val target = row.target
-                        val reading = app.hostById(target.hostId)?.refreshUsageBalance(target.provider)
+                        val reading = host?.refreshUsageBalance(target.provider)
                         if (reading == null || !reading.error.isNullOrEmpty()) {
                             balanceRefreshFailure(listOf(target.provider.name), YuyuStrings.isChinese())?.let { app.showToast(it) }
                         }

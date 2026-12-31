@@ -3,37 +3,68 @@ package com.anzhiyu.yuyucode.android.app
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.HostProviderBalance
 import com.anzhiyu.yuyucode.kit.model.refreshedBalance
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal suspend fun MutableStateFlow<HostUiState>.refreshUsageBalance(
-    provider: HostModelProvider, epoch: Long? = value.onlineEpoch, active: () -> Boolean = { true },
-    read: suspend () -> HostProviderBalance?,
-): HostProviderBalance? {
-    if (epoch == null || value.onlineEpoch != epoch) return null
-    val current = value.providers.firstOrNull { it.id == provider.id } ?: return null
-    if (provider.copy(status = current.status, balance = current.balance) != current) return null
-    val answer = try {
-        withTimeoutOrNull(30_000L) { read() }
-    } catch (_: Exception) {
-        null
+// Each computer owns its requests. Card retries and page refreshes await the same reply.
+internal class BalanceRequests(
+    private val state: MutableStateFlow<HostUiState>, private val active: () -> Boolean = { true },
+) {
+    private val pending = MutableStateFlow<Map<String, CompletableDeferred<HostProviderBalance?>>>(emptyMap())
+    val inFlight = pending.asStateFlow()
+
+    suspend fun refresh(
+        provider: HostModelProvider, epoch: Long? = state.value.onlineEpoch, read: suspend () -> HostProviderBalance?,
+    ): HostProviderBalance? {
+        if (epoch == null || state.value.onlineEpoch != epoch) return null
+        val current = state.value.providers.firstOrNull { it.id == provider.id } ?: return null
+        if (provider.copy(status = current.status, balance = current.balance) != current) return null
+        val id = provider.id
+        val own = CompletableDeferred<HostProviderBalance?>()
+        val request = pending.updateAndGet { if (id in it) it else it + (id to own) }.getValue(id)
+        if (request !== own) {
+            val result = request.await() ?: return null
+            val latest = state.value
+            return result.takeIf { latest.onlineEpoch == epoch && current.copy(balance = it) in latest.providers }
+        }
+        var result: HostProviderBalance? = null
+        try {
+            result = readAndApply(current, epoch, read)
+            return result
+        } finally {
+            pending.update { it - id }
+            own.complete(result)
+        }
     }
-    // A request timeout is a failed reading. Cancelling the whole page is not.
-    currentCoroutineContext().ensureActive()
-    val result = refreshedBalance(answer, current.balance)
-    val reading = result.copy(phoneRefreshFailed = !result.error.isNullOrEmpty())
-    while (active()) {
-        val state = value
-        if (state.onlineEpoch != epoch) return null
-        val index = state.providers.indexOf(current)
-        if (index < 0) return null
-        val updated = state.providers.toMutableList()
-        updated[index] = current.copy(balance = reading)
-        if (compareAndSet(state, state.copy(providers = updated))) return reading
+
+    private suspend fun readAndApply(
+        current: HostModelProvider, epoch: Long, read: suspend () -> HostProviderBalance?,
+    ): HostProviderBalance? {
+        val answer = try {
+            withTimeoutOrNull(30_000L) { read() }
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        val result = refreshedBalance(answer, current.balance)
+        val reading = result.copy(phoneRefreshFailed = !result.error.isNullOrEmpty())
+        while (active()) {
+            val snapshot = state.value
+            if (snapshot.onlineEpoch != epoch) return null
+            val index = snapshot.providers.indexOf(current)
+            if (index < 0) return null
+            val updated = snapshot.providers.toMutableList()
+            updated[index] = current.copy(balance = reading)
+            if (state.compareAndSet(snapshot, snapshot.copy(providers = updated))) return reading
+        }
+        return null
     }
-    return null
 }
 
 // A list read after a timeout can repeat the last successful value. A status check alone
