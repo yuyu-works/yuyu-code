@@ -182,7 +182,8 @@ export function TransferTray() {
                       <HugeiconsIcon icon={RefreshIcon} size={13} strokeWidth={1.9} aria-hidden />
                     </button>
                   )}
-                  {item.state === 'running' ? (
+                  {item.state === 'running' && item.cancelable === false ? null : item.state ===
+                    'running' ? (
                     <button
                       type="button"
                       className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"

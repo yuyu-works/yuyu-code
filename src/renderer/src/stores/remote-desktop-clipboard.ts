@@ -125,7 +125,7 @@ export async function pasteOnDevice(
 ): Promise<void> {
   const image = files.find(isImage)
   if (text && (image || !files.length)) return viewer.paste(text, shares)
-  if (shares && viewer.filesConnected) return viewer.paste(text, shares, true, image)
+  if (shares && viewer.filesConnected) return viewer.paste(text, shares, files, image)
   if (text) return viewer.paste(text, shares)
   if (shares && image && viewer.supportsImages) await viewer.pasteImage(image)
 }

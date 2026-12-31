@@ -317,6 +317,8 @@ describe('ownClipboard', () => {
     expect(await own.read()).toEqual({ kind: 'text', text })
     text = 'file:///tmp/clip%20name.txt'
     expect(await own.read()).toEqual({ kind: 'none' })
+    text = 'file://other-computer/share/item'
+    expect(await own.read()).toEqual({ kind: 'none' })
   })
   it('checks formats and private marks before requesting a 4000 x 3000 screenshot asynchronously', async () => {
     let format = false,

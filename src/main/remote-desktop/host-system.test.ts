@@ -1,3 +1,8 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { FileShelf, PageFiles } from './clipboard-files'
+import { reportClipboardTransfer } from './clipboard-transfers'
 import { fileShelf } from './file-clipboard-system'
 import { clipboardSequence } from './clipboard-sequence'
 import type { SafeIpcHandle } from '../native-plugins/ipc'
@@ -35,6 +40,48 @@ function clipboardPage(clipboard: Parameters<typeof registerPageClipboardIpc>[1]
   return handlers.get('remote-desktop:write-clipboard')!
 }
 
+it.each(['none', 'changed', 'stable'])(
+  'delivers the download independently of the native clipboard (%s)',
+  async (mode) => {
+    const { clipboard } = await import('electron')
+    const dir = await mkdtemp(join(tmpdir(), 'rd-download-'))
+    const dest = join(dir, 'out')
+    const shelf = new FileShelf({
+      ...fileShelf.system,
+      data: () => dir,
+      downloads: () => dest,
+      mark: async () => {},
+    })
+    const saved = vi.fn()
+    const page = new PageFiles(shelf, {
+      startFileTransfer({ op, transferId }) {
+        if (op.kind !== 'pull-file') throw Error('Unexpected operation')
+        void writeFile(op.destPath, 'x').then(() =>
+          reportClipboardTransfer({ id: transferId, state: 'done' }, saved),
+        )
+        return true
+      },
+      cancelFileTransfer() {},
+    })
+    vi.mocked(clipboard.write).mockClear()
+    vi.mocked(clipboardSequence).mockResolvedValueOnce(mode === 'none' ? null : 7)
+    if (mode === 'changed') vi.mocked(clipboardSequence).mockResolvedValueOnce(8)
+    try {
+      const result = await page.request(1, {
+        op: 'transfer',
+        hostId: 'host',
+        token: 'e'.repeat(32),
+        offer: { kind: 'files', count: 1, names: ['asset'], total: 1 },
+      })
+      expect(result).toBe(mode === 'stable' ? 'done' : 'downloaded')
+      expect(clipboard.write).toHaveBeenCalledTimes(mode === 'stable' ? 1 : 0)
+      expect(saved).toHaveBeenCalledWith(join(dest, 'asset'), undefined)
+      expect(await readFile(join(dest, 'asset'), 'utf8')).toBe('x')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+)
 it.each(['copy', 'cancel', 'normal'])(
   'rechecks a queued file write behind text on %s',
   async (why) => {

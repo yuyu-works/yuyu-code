@@ -1,6 +1,11 @@
 // The clipboard's text between this computer and the device that controls it.
 
-import { localClipboardFiles, HostClipboardFiles, type FileShelf } from './clipboard-files'
+import {
+  localClipboardFiles,
+  UnsupportedFiles,
+  HostClipboardFiles,
+  type FileShelf,
+} from './clipboard-files'
 import type { FileStatus } from '@shared/remote-desktop-files'
 import { convertToPng, localImage, readSystemPng } from './clipboard-png'
 import { clipboardSequence } from './clipboard-sequence'
@@ -106,7 +111,13 @@ export function ownClipboard(
       const held = await readOpenText(platform, clipboard)
       if (held === null) return { kind: 'private' }
       const text = held.replaceAll('\r\n', '\n')
-      if (!text || (await localClipboardFiles(clipboard)).length) return { kind: 'none' }
+      if (!text) return { kind: 'none' }
+      try {
+        if ((await localClipboardFiles(clipboard)).length) return { kind: 'none' }
+      } catch (error) {
+        if (error instanceof UnsupportedFiles) return { kind: 'none' }
+        throw error
+      }
       return text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS
         ? { kind: 'long' }
         : { kind: 'text', text }
@@ -388,7 +399,7 @@ export class ClipboardShare {
   cancelInput(): void {
     const clip = this.peer?.clip?.()
     clip?.blur()
-    if (!clip?.link.sending) clip?.link.cancel()
+    if (!clip?.link.sending && !clip?.files?.activeBatch) clip?.link.cancel()
     this.assembler = new ClipboardAssembler()
     this.newest?.abort()
   }

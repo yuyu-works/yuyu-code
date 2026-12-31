@@ -274,7 +274,7 @@ export class ViewerClipboard {
     this.revision++
     this.pasting = null
     this.files?.dismiss()
-    if (all || this.link?.sending || this.files?.pasting) this.link?.cancel()
+    if (all || this.link?.sending) this.link?.cancel()
   }
 
   /** What was pasted and is not on its way yet. Input that follows it has to wait for it. */
@@ -283,15 +283,17 @@ export class ViewerClipboard {
   }
 
   /** The user pasted `text`. The computer gets it on its clipboard and pastes it, if it `shares`. */
-  async paste(text: string, shares: boolean, probeFiles = false, image?: Blob): Promise<void> {
+  async paste(text: string, shares: boolean, eventFiles?: File[], image?: Blob): Promise<void> {
     const generation = this.generation
     const focus = this.focus
     const before = this.pasting
+    const files = eventFiles && this.files
+    const inspected = files?.inspect(eventFiles, true)
     let sending: Promise<void> | undefined
     const pasting = (async () => {
       await before
       if (generation !== this.generation) return
-      if (probeFiles && (await this.files?.paste(undefined, focus))) return
+      if (files && (await files.paste(undefined, focus, inspected))) return
       if (generation !== this.generation) return
       if (text) {
         this.files?.dismiss()

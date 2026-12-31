@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtemp, readFile, writeFile, mkdir, symlink, readdir, utimes, rm } from 'node:fs/promises'
-import { join, basename } from 'node:path'
+import { rename, lstat } from 'node:fs/promises'
+import { join, basename, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ClipboardShare } from './clipboard'
 import { FileShelf, HostClipboardFiles, PageFiles } from './clipboard-files'
@@ -11,7 +12,29 @@ import { grantFiles, resolveFiles, fileStillSelected } from '../../remote-host/c
 import type { RemoteHost } from '../remote-host'
 import { reportClipboardTransfer } from './clipboard-transfers'
 
+const disk = vi.hoisted(() => ({ linkError: '', cross: false, fail: '' }))
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    link: async (from: string, to: string) => {
+      if (disk.linkError) throw Object.assign(Error('no links'), { code: disk.linkError })
+      return fs.link(from, to)
+    },
+    rename: async (from: string, to: string) => {
+      if (disk.cross && dirname(from) !== dirname(to))
+        throw Object.assign(Error('volume'), { code: 'EXDEV' })
+      if (to === disk.fail) throw Object.assign(Error('full'), { code: 'ENOSPC' })
+      return fs.rename(from, to)
+    },
+  }
+})
 async function fixture() {
+  onTestFinished(() => {
+    disk.linkError = ''
+    disk.cross = false
+    disk.fail = ''
+  })
   const root = await mkdtemp(join(tmpdir(), 'rd-clip-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   const download = join(root, 'download')
@@ -21,6 +44,7 @@ async function fixture() {
   const opened: string[] = []
   const system = {
     read: async () => [] as string[],
+    sequence: async (): Promise<number | null> => 7,
     write: async (paths: string[]) => {
       written.push(paths)
     },
@@ -50,7 +74,7 @@ describe('desktop clipboard files', () => {
       const mark = f.system.mark
       f.system.mark = async (p) => {
         await mark(p)
-        expect.soft(offer.names).not.toContain(basename(p))
+        expect.soft(paths).toContain(p)
         if (mode === 'cancel') current = false
         if (f.marks.length === 2 && (mode === 'mark' || mode === 'disk'))
           throw Object.assign(new Error('mark failed'), {
@@ -106,6 +130,34 @@ describe('desktop clipboard files', () => {
       expect(result).toMatchObject({ failure: 'changed' })
     },
   )
+  it.each(['same', 'other', 'same name', 'private', 'no path'])(
+    'matches paste event paths to the current system list (%s)',
+    async (mode) => {
+      const f = await fixture()
+      const a = join(f.root, 'a')
+      const b = mode === 'same' ? a : join(f.download, mode === 'same name' ? 'a' : 'b')
+      await writeFile(a, 'A')
+      await writeFile(b, 'B')
+      const list = Promise.withResolvers<string[]>()
+      f.system.read = vi.fn(() => list.promise)
+      const page = new PageFiles(f.shelf, {
+        startFileTransfer: vi.fn(),
+        cancelFileTransfer: vi.fn(),
+      })
+      const lookup = page.request(
+        1,
+        { op: 'inspect', hostId: 'h', paste: true },
+        mode === 'no path' ? undefined : [a],
+      )
+      list.resolve(mode === 'private' ? [] : [b])
+      const result = await lookup
+      expect.soft(f.system.read).toHaveBeenCalledOnce()
+      if (mode === 'same' || mode === 'no path')
+        expect(result).toMatchObject({ offer: { names: [basename(b)] } })
+      else expect(result).toBe('pasteAgain')
+    },
+  )
+
   it('keeps a recent selection usable if an older inspection finishes last', async () => {
     const f = await fixture()
     const first = join(f.root, 'first'),
@@ -158,6 +210,38 @@ describe('desktop clipboard files', () => {
       await page.request(1, { op: 'cancel', token })
       await task.catch(() => {})
     }
+  })
+
+  it('shows a saved download without claiming a clipboard write and reports an unsupported list without a batch', async () => {
+    const say = vi.fn()
+    const client = new ViewerClipboard({
+      hostId: 'h',
+      own: {
+        read: async () => ({ kind: 'none' }),
+        write: async () => {},
+        files: async () => 'downloaded',
+      },
+      say,
+      send() {},
+      type() {},
+      fileAction() {},
+    })
+    const peer = new ClipTransfer({
+      image: async () => {},
+      files: { offered() {}, cancel() {}, want() {} },
+      write: async (data) => client.lane({ type: 'clip', viewerId: 'v', data }, async () => {}),
+    })
+    client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, async () => {})
+    peer.offerFiles({ kind: 'files', count: 1, names: ['note'], total: 1 }, false, () => {})
+    const notice = say.mock.lastCall?.[0]
+    expect(notice?.kind).toBe('files')
+    notice.accept()
+    client.fileStatus({ type: 'clipboard.files', status: 'ready', id: 1, token: 'a'.repeat(32) })
+    await vi.waitFor(() => expect(say).toHaveBeenLastCalledWith({ kind: 'downloaded' }))
+    client.fileStatus({ type: 'clipboard.files', status: 'failed', id: 0 })
+    expect(say).toHaveBeenLastCalledWith({ kind: 'unsupportedFiles' })
+    peer.close()
+    client.reset()
   })
 
   it('tells the viewer about folders and never starts a transfer', async () => {
@@ -244,6 +328,38 @@ describe('desktop clipboard files', () => {
     expect(await task).toBe('done')
     await page.request(1, { op: 'settle', token: 'e'.repeat(32), success: true })
   })
+  it('settles a cancelled upload when the last transfer reply crosses cancellation', async () => {
+    const done = Promise.withResolvers<'done'>()
+    const actions: unknown[] = []
+    const say = vi.fn()
+    const requests: unknown[] = []
+    const client = new ViewerClipboard({
+      hostId: 'h',
+      say,
+      send() {},
+      type() {},
+      fileAction: (m) => actions.push(m),
+      own: {
+        read: async () => ({ kind: 'none' }),
+        write: async () => {},
+        files: async (r) => {
+          requests.push(r)
+          if (r.op === 'inspect')
+            return { source: 'a', offer: { kind: 'files', count: 1, total: 1, names: ['a'] } }
+          return r.op === 'transfer' ? done.promise : null
+        },
+      },
+    })
+    client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, async () => {})
+    await client.pasteFiles()
+    const token = 'a'.repeat(32)
+    client.fileStatus({ type: 'clipboard.files', id: 1, status: 'ready', token })
+    say.mock.lastCall?.[0].cancel()
+    done.resolve('done')
+    await vi.waitFor(() => expect(requests.at(-1)).toEqual({ op: 'settle', token, success: false }))
+    expect(actions).toEqual([])
+    client.reset()
+  })
   it('retries a disconnected paste in place without restarting its batch', async () => {
     const f = await fixture()
     const file = join(f.root, 'source')
@@ -283,6 +399,8 @@ describe('desktop clipboard files', () => {
     const token = 'c'.repeat(32)
     client.fileStatus({ type: 'clipboard.files', id: 1, status: 'ready', token })
     await vi.waitFor(() => expect(notices.at(-1)?.kind).toBe('fileRetry'))
+    client.cancelInput()
+    expect(cancel).not.toHaveBeenCalled()
     await page.request(2, { op: 'retry', token })
     expect(retry).not.toHaveBeenCalled()
     const notice = notices.at(-1)
@@ -291,8 +409,11 @@ describe('desktop clipboard files', () => {
       notice.retry()
     }
     await vi.waitFor(() =>
-      expect(actions).toEqual([{ type: 'clipboard.files', id: 1, action: 'done' }]),
+      expect(actions).toEqual([{ type: 'clipboard.files', id: 1, action: 'store' }]),
     )
+    expect(notices.at(-1)).not.toHaveProperty('cancel')
+    if (notice?.kind === 'fileRetry') notice.cancel()
+    expect(await page.request(1, { op: 'cancel', token })).toBe('failed')
     expect(start).toHaveBeenCalledTimes(1)
     expect(retry).toHaveBeenCalledExactlyOnceWith(start.mock.calls[0]![0].transferId)
     expect(cancel).not.toHaveBeenCalled()
@@ -300,31 +421,214 @@ describe('desktop clipboard files', () => {
     expect(notices.at(-1)).toBeNull()
     client.reset()
   })
-  it('only rolls back files still belonging to this download if clipboard commit fails', async () => {
+  it.each(['none', 'busy', 'changed', 'write', 'ok'])(
+    'keeps a completed download when clipboard is %s',
+    async (mode) => {
+      const f = await fixture()
+      const saved = vi.fn()
+      const page = new PageFiles(f.shelf, {
+        startFileTransfer({ transferId, op }) {
+          if (op.kind !== 'pull-file') throw Error('Unexpected operation')
+          void writeFile(op.destPath, 'x').then(() =>
+            reportClipboardTransfer({ id: transferId, state: 'done' }, saved),
+          )
+          return true
+        },
+        cancelFileTransfer() {},
+      })
+      f.system.sequence = async () => {
+        if (mode === 'busy') throw Error('busy')
+        return mode === 'none' ? null : 7
+      }
+      const write = vi.fn(async () => {
+        if (mode === 'changed' || mode === 'write') throw Error('Clipboard unavailable')
+      })
+      f.system.write = write
+      const result = await page.request(1, {
+        op: 'transfer',
+        token: '2'.repeat(32),
+        hostId: 'h',
+        offer: { kind: 'files', count: 1, names: ['a'], total: 1 },
+      })
+      expect.soft(result).toBe(mode === 'ok' ? 'done' : 'downloaded')
+      expect.soft(write).toHaveBeenCalledTimes(mode === 'busy' || mode === 'none' ? 0 : 1)
+      expect.soft(saved).toHaveBeenCalledWith(join(f.download, 'a'), undefined)
+      expect(await readFile(join(f.download, 'a'), 'utf8')).toBe('x')
+    },
+  )
+
+  it.each(['ENOTSUP', 'EPERM', 'EXDEV', 'rollback'])(
+    'publishes without links on %s and never overwrites old files',
+    async (mode) => {
+      const f = await fixture()
+      disk.linkError = mode === 'rollback' ? 'EPERM' : mode
+      disk.cross = mode === 'EXDEV'
+      const offer = { kind: 'files' as const, count: 2, names: ['a', 'b'], total: 2 }
+      const paths = await f.shelf.stage(offer)
+      await Promise.all(paths.map((path) => writeFile(path, 'x')))
+      await mkdir(join(f.download, 'a'))
+      const first = join(f.download, 'a (1)')
+      if (mode === 'rollback') disk.fail = join(f.download, 'b')
+      const result = f.shelf.finish(paths, offer, true, () => true)
+      if (mode === 'rollback') {
+        await expect(result).rejects.toMatchObject({ code: 'ENOSPC' })
+        expect(await readdir(f.download)).toEqual(['a'])
+      } else {
+        expect(await result).toEqual([first, join(f.download, 'b')])
+        expect(await readFile(first, 'utf8')).toBe('x')
+        expect(f.marks).toEqual(expect.arrayContaining(paths))
+        expect(f.marks).toHaveLength(disk.cross ? 4 : 2)
+        expect(await readdir(f.download)).toHaveLength(3)
+      }
+    },
+  )
+
+  it('only rolls back published names that still belong to this batch', async () => {
     const f = await fixture()
     const offer = { kind: 'files' as const, count: 2, names: ['a', 'b'], total: 2 }
-    const page = new PageFiles(f.shelf, {
-      startFileTransfer({ transferId, op }) {
-        if (op.kind !== 'pull-file') throw Error('Unexpected operation')
-        void writeFile(op.destPath, 'x').then(() =>
-          reportClipboardTransfer({ id: transferId, state: 'done' }),
-        )
-        return true
-      },
-      cancelFileTransfer() {},
-    })
-    f.system.write = async (paths) => {
-      await rm(paths[0]!)
-      await writeFile(paths[0]!, 'other')
-      throw Object.assign(new Error('Write failed'), { code: 'ENOSPC' })
-    }
-    const result = await page
-      .request(1, { op: 'transfer', token: '2'.repeat(32), offer, hostId: 'h' })
-      .catch(() => 'failed')
-    expect.soft(result).toMatchObject({ failure: 'disk_full' })
-    expect.soft(await readdir(f.download)).toEqual(['a'])
+    const paths = await f.shelf.stage(offer)
+    await Promise.all(paths.map((path) => writeFile(path, 'x')))
+    await expect(
+      f.shelf.finish(
+        paths,
+        offer,
+        true,
+        () => true,
+        async (result) => {
+          await rename(result[0]!, join(f.root, 'original'))
+          await writeFile(result[0]!, 'other')
+          throw Error('cancelled')
+        },
+      ),
+    ).rejects.toThrow('cancelled')
+    expect(await readdir(f.download)).toEqual(['a'])
     expect(await readFile(join(f.download, 'a'), 'utf8')).toBe('other')
   })
+
+  it.each(['owned', 'replacement'])(
+    'cleans only a recorded cross-volume temporary file on restart (%s)',
+    async (mode) => {
+      const f = await fixture()
+      const offer = { kind: 'files' as const, count: 1, names: ['a'], total: 1 }
+      const paths = await f.shelf.stage(offer)
+      const batch = dirname(paths[0]!)
+      await writeFile(paths[0]!, 'x')
+      const user = join(f.download, '.rd-clip-user')
+      await writeFile(user, 'keep')
+      disk.linkError = 'EXDEV'
+      disk.cross = true
+      let inspected = false
+      f.system.mark = async (path) => {
+        if (path === paths[0]) return
+        expect.soft(dirname(path)).toBe(f.download)
+        const info = await lstat(path, { bigint: true })
+        const records = await Promise.all(
+          (await readdir(batch)).map((n) => readFile(join(batch, n), 'utf8')),
+        )
+        expect
+          .soft(
+            records.some(
+              (s) =>
+                s.includes(path) && s.includes(String(info.ino)) && s.includes(String(info.dev)),
+            ),
+          )
+          .toBe(true)
+        if (mode === 'replacement') {
+          await rename(path, path + '.original')
+          await writeFile(path, 'other')
+          await rm(path + '.original')
+        }
+        const old = new Date(0)
+        await utimes(batch, old, old)
+        await new FileShelf(f.system).clean()
+        if (mode === 'owned') await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+        else expect(await readFile(path, 'utf8')).toBe('other')
+        inspected = true
+        throw Error('stopped')
+      }
+      await expect(f.shelf.finish(paths, offer, true, () => true)).rejects.toThrow('stopped')
+      expect(inspected).toBe(true)
+      expect(await readFile(user, 'utf8')).toBe('keep')
+      expect(await readdir(f.download)).toHaveLength(mode === 'owned' ? 1 : 2)
+    },
+  )
+
+  it.each(['count', 'names', 'folder', 'remote', 'transient'])(
+    'retires stale grants only for a definite unsupported copy (%s)',
+    async (mode) => {
+      const f = await fixture()
+      const a = join(f.root, 'a')
+      const long = join(f.root, 'z'.repeat(148))
+      await writeFile(a, 'a')
+      await writeFile(long, 'long')
+      let stamp = 1
+      const status = vi.fn(),
+        grant = vi.fn()
+      const files = new HostClipboardFiles(f.shelf, {
+        active: () => true,
+        sequence: async () => stamp,
+        deliver: vi.fn(),
+        status,
+        grant,
+      })
+      const frames: number[] = []
+      const link = new ClipTransfer({
+        files,
+        write: async (data) => {
+          frames.push(data[1]!)
+        },
+        image: async () => {},
+      })
+      const clip = { link, files, aim() {}, start() {}, close() {}, picture() {}, blur() {} }
+      const share = new ClipboardShare(
+        {
+          read: async () => ({ kind: 'none' }),
+          sequence: async () => stamp,
+          write: async () => {},
+        },
+        vi.fn(),
+      )
+      const peer = { viewerId: 'v', clip: () => clip, send: vi.fn() }
+      share.follow(peer)
+      onTestFinished(() => {
+        share.follow(null)
+        link.close()
+      })
+      const poll = () => share['look'](peer, true)
+      await poll()
+      stamp++
+      f.system.read = async () => [a]
+      await poll()
+      expect(frames).toEqual([1])
+      stamp++
+      f.system.read = async () => {
+        if (mode === 'transient') throw Error('busy')
+        if (mode === 'folder') return [f.download]
+        if (mode === 'remote') return ['relative']
+        return mode === 'names' ? Array(40).fill(long) : Array(129).fill(a)
+      }
+      await poll()
+      await poll()
+      files.want(1)
+      if (mode === 'transient') {
+        expect(grant).toHaveBeenCalledWith(expect.objectContaining({ paths: [a] }))
+        expect(frames).toEqual([1])
+      } else {
+        expect.soft(frames).toEqual([1, 4])
+        expect.soft(status).toHaveBeenCalledTimes(1)
+        expect
+          .soft(status)
+          .toHaveBeenCalledWith(
+            expect.objectContaining({ id: 0, status: mode === 'folder' ? 'folder' : 'failed' }),
+          )
+        expect(grant).not.toHaveBeenCalledWith(expect.objectContaining({ paths: [a] }))
+        stamp++
+      }
+      f.system.read = async () => [a]
+      await poll()
+      expect(frames.filter((kind) => kind === 1)).toHaveLength(2)
+    },
+  )
 
   it('uses the first file read as a baseline and prompts once per new copy of the same item', async () => {
     const f = await fixture()
@@ -627,7 +931,7 @@ describe('desktop clipboard files', () => {
         expect(f.opened).toEqual([])
         if (notice?.kind === 'dropped') notice.show()
         expect(f.opened[0]).toContain(f.download)
-        expect(f.marks[0]).toContain(join(f.download, '.rd-clip-'))
+        expect(f.marks[0]).toContain('rd-clipboard')
         expect(f.written).toEqual([])
       } else {
         await vi.waitFor(() => expect(f.written).toHaveLength(1))

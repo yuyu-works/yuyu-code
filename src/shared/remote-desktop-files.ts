@@ -69,7 +69,7 @@ export type FileStatus = {
   failure?: RemoteTransferFailure
 }
 export type PageFileRequest =
-  | { op: 'inspect'; hostId: string }
+  | { op: 'inspect'; hostId: string; paste?: boolean }
   | { op: 'cancel'; token: string }
   | { op: 'retry'; token: string }
   | { op: 'settle'; token: string; success: boolean; failure?: RemoteTransferFailure }
@@ -79,6 +79,8 @@ export type FileResult =
   | FileSelection
   | { failure: RemoteTransferFailure; updated?: FileSelection }
   | 'folder'
+  | 'pasteAgain'
+  | 'downloaded'
   | 'done'
   | 'failed'
   | 'cancelled'

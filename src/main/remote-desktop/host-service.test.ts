@@ -8591,6 +8591,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       await entered.promise
       try {
         if (change === 'copy') s.held.image = sample()
+        if (change === 'blur' || change === 'write' || change === 'select') s.client.cancelInput()
         if (change === 'blur' || change === 'write') s.viewer.write({ type: 'input.releaseAll' })
         if (change === 'click') s.viewer.write(down)
         if (change === 'select') s.viewer.write({ type: 'session.selectDisplay', displayIndex: 1 })
@@ -8610,22 +8611,15 @@ describe('input and cursor copies across the desktop bridge', () => {
       } finally {
         resume.resolve()
       }
-      if (change === 'read-only' || change === 'takeover' || change === 'select') {
+      if (change === 'read-only' || change === 'takeover') {
         await new Promise((resolve) => setTimeout(resolve, 60))
         expect(written).toEqual([])
       } else {
-        await vi.waitFor(() =>
-          expect(s.shown.some((m) => m.type === 'clipboard.files' && m.status !== 'ready')).toBe(
-            true,
-          ),
-        )
+        const status = change === 'normal' ? 'done' : change === 'copy' ? 'failed' : 'stored'
+        const receipt = expect.objectContaining({ type: 'clipboard.files', status })
+        await vi.waitFor(() => expect(s.shown).toContainEqual(receipt))
         expect(written).toHaveLength(change === 'copy' ? 0 : 1)
-        expect(s.shown).toContainEqual(
-          expect.objectContaining({
-            type: 'clipboard.files',
-            status: change === 'normal' ? 'done' : change === 'copy' ? 'failed' : 'stored',
-          }),
-        )
+        if (status === 'stored') expect(s.notices).toContainEqual({ kind: 'fileStored' })
       }
       expect(
         s.inputs().filter((m) => m.event.kind === 'key' && m.event.code === 'KeyV'),

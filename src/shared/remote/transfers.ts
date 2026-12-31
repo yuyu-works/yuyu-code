@@ -42,6 +42,7 @@ export interface RemoteTransferItem {
   state: RemoteTransferState
   savedPath?: string
   retryable?: boolean
+  cancelable?: boolean
   phase?: RemoteTransferPhase
   route?: RemoteTransferRoute
   failure?: RemoteTransferFailure

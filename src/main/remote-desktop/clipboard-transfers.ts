@@ -7,10 +7,11 @@ import { TransferFailure } from '../../remote-host/transfer-run'
 type Start = Parameters<RemoteHost['startFileTransfer']>[0]
 type Report = Pick<RemoteTransferItem, 'id' | 'state' | 'failure'>
 type Failure = RemoteTransferFailure | 'cancelled'
-type Saved = (path?: string, failure?: Failure) => void
+type Saved = (path?: string, failure?: Failure | 'handoff') => void
 // A late transport event for a retired clipboard job must never enter the ordinary tray.
 const CLIP_JOB = 'rd-clip-'
-const waiting = new Map<string, (item: Report, saved?: Saved) => void>()
+const waiting = new Map<string, ((item: Report, saved?: Saved) => void) | null>()
+export const handedOff = (id: string) => waiting.get(id) === null
 export function reportClipboardTransfer(item: Report, saved?: Saved): boolean {
   const receive = waiting.get(item.id)
   if (!receive) return false
@@ -29,13 +30,23 @@ export function clipboardTransferEvent(
   item: RemoteTransferItem,
   publish: (item: RemoteTransferItem) => void,
 ): boolean {
-  if (!waiting.has(item.id)) return item.id.startsWith(CLIP_JOB)
+  if (!waiting.get(item.id)) return item.id.startsWith(CLIP_JOB)
   const clean = { ...item }
   delete clean.savedPath
   delete clean.error
   if (item.state !== 'running') delete clean.phase
   if (
     !reportClipboardTransfer(item, (path, failure) => {
+      if (failure === 'handoff') {
+        publish({
+          ...clean,
+          state: 'running',
+          phase: 'verifying',
+          cancelable: false,
+          updatedAt: Date.now(),
+        })
+        return
+      }
       delete clean.failure
       publish({
         ...clean,
@@ -68,6 +79,14 @@ export class ClipboardBatch {
     private readonly progress?: FileProgress,
   ) {}
   current = () => !this.ended
+
+  handoff(): void {
+    this.awaitingReceipt = true
+    for (const [id, saved] of this.staged) {
+      waiting.set(id, null)
+      saved?.(undefined, 'handoff')
+    }
+  }
 
   retry(): boolean {
     const id = this.retryId

@@ -141,6 +141,9 @@
     "clipboard": {
       "files_other": "那边复制了 {{count}} 个文件，共 {{size}}",
       "confirmFiles_other": "要把这 {{count}} 个文件送到那边吗？共 {{size}}",
+      "pasteAgain": "复制的文件已变化，请再粘贴一次。",
+      "downloaded": "已存到下载目录",
+      "unsupportedFiles": "这份文件清单太长或包含不支持的文件。",
       "fileProgress": "正在传文件",
       "folder": "暂时只能传文件，请去掉文件夹再试。",
       "fileFailed": "文件没有传过去，请重试。",

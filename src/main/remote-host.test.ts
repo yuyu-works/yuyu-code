@@ -257,34 +257,56 @@ it.each([true, false])(
         show() {},
       })
       const page = new PageFiles(shelf, host)
-      const selection = await page.request(1, { op: 'inspect', hostId: 'h' })
-      if (!selection || typeof selection === 'string' || !('source' in selection))
-        throw Error('No selection')
+      const start = async (viewer: number, token: string) => {
+        const selection = await page.request(viewer, { op: 'inspect', hostId: 'h' }, [file])
+        if (!selection || typeof selection === 'string' || !('source' in selection))
+          throw Error('No selection')
+        const from = child.posted.length
+        const ready = page.request(viewer, { op: 'transfer', token, hostId: 'h', ...selection })
+        const job = () =>
+          child.posted.slice(from).find((m) => m.type === 'remote-host:file-transfer-start')
+        await vi.waitFor(() => expect(job()).toBeDefined())
+        return { ready, id: job()!.transferId }
+      }
       const token = '9'.repeat(32)
-      const ready = page.request(1, { op: 'transfer', token, hostId: 'h', ...selection })
-      const job = () => child.posted.find((m) => m.type === 'remote-host:file-transfer-start')
-      await vi.waitFor(() => expect(job()).toBeDefined())
-      const id = job()!.transferId
+      const { ready, id } = await start(1, token)
+      const item: RemoteTransferItem = {
+        id,
+        state: 'done',
+        hostId: 'h',
+        direction: 'upload',
+        kind: 'file',
+        name: 'sample',
+        bytesDone: 7,
+        bytesTotal: 7,
+        startedAt: 1,
+        updatedAt: 2,
+        savedPath: join(dir, 'stage'),
+      }
+      child.emit({ type: 'remote-host:file-transfer-event', item })
+      expect(await ready).toBe('done')
+      const pending = { id, state: 'running', phase: 'verifying', cancelable: false }
+      expect.soft(items.at(-1)).toMatchObject(pending)
+
+      // The other window still has a cancellable upload to the same host.
+      const other = await start(2, '8'.repeat(32))
       child.emit({
         type: 'remote-host:file-transfer-event',
-        item: {
-          id,
-          state: 'done',
-          hostId: 'h',
-          direction: 'upload',
-          kind: 'file',
-          name: 'sample',
-          bytesDone: 7,
-          bytesTotal: 7,
-          startedAt: 1,
-          updatedAt: 2,
-          savedPath: join(dir, 'stage'),
-        },
+        item: { ...item, id: other.id, state: 'running', bytesDone: 1 },
       })
-      expect(await ready).toBe('done')
-      expect.soft(items.at(-1)).toMatchObject({ state: 'running', phase: 'verifying' })
+      expect(items.at(-1)).not.toMatchObject({ cancelable: false })
+      host.cancelFileTransfer(id)
+      expect(await page.request(1, { op: 'cancel', token })).toBe('failed')
+      host.cancelFileTransfer(other.id)
+      expect(await other.ready).toBe('cancelled')
+      expect(items.at(-1)).toMatchObject({ id: other.id, state: 'cancelled' })
+      expect.soft(items.filter((i) => i.id === id).at(-1)).toMatchObject(pending)
+      const cancels = child.posted.filter((m) => m.type === 'remote-host:file-transfer-cancel')
+      expect
+        .soft(cancels)
+        .toEqual([{ type: 'remote-host:file-transfer-cancel', transferId: other.id }])
       await page.request(1, { op: 'settle', token, success })
-      expect.soft(items.at(-1)?.state).toBe(success ? 'done' : 'error')
+      expect.soft(items.at(-1)).toMatchObject({ id, state: success ? 'done' : 'error' })
       expect(JSON.stringify(items)).not.toContain(dir)
       expect(host.retryFileTransfer(id)).toBe(false)
     } finally {
@@ -315,6 +337,7 @@ it.each(['deliver', 'full', 'cancel', 'clear', 'dismiss', 'late'] as const)(
         downloads: () => destination,
         read: async () => [],
         write: written,
+        sequence: async () => 7,
         mark,
         show() {},
       }),
@@ -369,6 +392,7 @@ it.each(['deliver', 'full', 'cancel', 'clear', 'dismiss', 'late'] as const)(
       } else {
         await marking.promise
         expect(items.at(-1)).toMatchObject({ state: 'running', phase: 'verifying' })
+        expect(items.at(-1)).not.toMatchObject({ cancelable: false })
         if (mode === 'cancel') host.cancelFileTransfer(id)
         resume.resolve()
       }

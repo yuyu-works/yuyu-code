@@ -89,12 +89,9 @@ const UPLOAD_FILE_MODE = 0o600
 const UPLOAD_RM_RETRY_OPTIONS = { force: true, maxRetries: 3, retryDelay: 50 } as const
 const HARDLINK_UNSUPPORTED_CODES = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'])
 const HARDLINK_FALLBACK_CODES = new Set([
+  ...HARDLINK_UNSUPPORTED_CODES,
   'EPERM',
   'EACCES',
-  'EXDEV',
-  'ENOTSUP',
-  'EOPNOTSUPP',
-  'ENOSYS',
   'EINVAL',
   'EMLINK',
 ])
@@ -193,21 +190,9 @@ export interface TransferWriteHandle {
   close(): Promise<void>
 }
 
-export interface UploadFinalizeFs {
-  link: typeof link
-  lstat: typeof lstat
-  open: typeof open
-  rename: typeof rename
-  rm: typeof rm
-}
-
-const DEFAULT_UPLOAD_FINALIZE_FS: UploadFinalizeFs = {
-  link,
-  lstat,
-  open,
-  rename,
-  rm,
-}
+const RENAME_FS = { lstat, open, rename, rm }
+const DEFAULT_UPLOAD_FINALIZE_FS = { ...RENAME_FS, link }
+export type UploadFinalizeFs = typeof DEFAULT_UPLOAD_FINALIZE_FS
 
 export interface HostFileTransferServiceOptions {
   getInboxConfig: () => RemoteInboxSettings
@@ -1190,13 +1175,15 @@ export class HostFileTransferService {
   }
 }
 
-async function commitUploadWithoutOverwrite(
+export async function commitUploadWithoutOverwrite(
   partPath: string,
   root: string,
   safeName: string,
-  fsOps: UploadFinalizeFs,
+  fsOps: typeof RENAME_FS & { link?: typeof link } = RENAME_FS,
 ): Promise<{ savedName: string; savedPath: string }> {
-  let hardLinkUnsupported = false
+  // Clipboard batches reserve and rename. Ordinary uploads can try a hard link first.
+  let tryLink = fsOps.link
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW
   for (let i = 0; i < MAX_COLLISION_ATTEMPTS; i++) {
     const candidate = formatCollisionFilename(safeName, i)
     const dest = path.join(root, candidate)
@@ -1204,40 +1191,26 @@ async function commitUploadWithoutOverwrite(
       throw new Error('Resolved destination path escaped target directory')
     }
 
-    if (!hardLinkUnsupported) {
+    if (tryLink) {
       try {
-        await fsOps.link(partPath, dest)
+        await tryLink(partPath, dest)
         await fsOps.rm(partPath, UPLOAD_RM_RETRY_OPTIONS).catch(() => {})
         return { savedName: candidate, savedPath: dest }
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code
-        if (code === 'EEXIST' || code === 'EISDIR') {
-          continue
-        }
-        if (!code || !HARDLINK_FALLBACK_CODES.has(code)) {
-          throw error
-        }
-        if (HARDLINK_UNSUPPORTED_CODES.has(code)) {
-          hardLinkUnsupported = true
-        }
+        if (code === 'EEXIST' || code === 'EISDIR') continue
+        if (!code || !HARDLINK_FALLBACK_CODES.has(code)) throw error
+        if (HARDLINK_UNSUPPORTED_CODES.has(code)) tryLink = undefined
       }
     }
 
-    // Fallback when hard links are unsupported (e.g. FAT32/exFAT/SMB) or blocked by a directory
-    // collision: atomically reserve an exclusive placeholder so rename never clobbers an existing
-    // file, directory, or symlink.
+    // Reserve the name exclusively before renaming on volumes without hard links.
     let placeholder: FileHandle
     try {
-      placeholder = await fsOps.open(
-        dest,
-        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
-        UPLOAD_FILE_MODE,
-      )
+      placeholder = await fsOps.open(dest, flags, UPLOAD_FILE_MODE)
     } catch (openErr) {
       const openCode = (openErr as NodeJS.ErrnoException | undefined)?.code
-      if (openCode === 'EEXIST' || openCode === 'EISDIR') {
-        continue
-      }
+      if (openCode === 'EEXIST' || openCode === 'EISDIR') continue
       if (openCode === 'EPERM' || openCode === 'EACCES') {
         const existing = await fsOps.lstat(dest).catch(() => null)
         if (existing) continue
@@ -1246,11 +1219,6 @@ async function commitUploadWithoutOverwrite(
     }
     try {
       await placeholder.close()
-    } catch (closeErr) {
-      await fsOps.rm(dest, UPLOAD_RM_RETRY_OPTIONS).catch(() => {})
-      throw closeErr
-    }
-    try {
       await fsOps.rename(partPath, dest)
       return { savedName: candidate, savedPath: dest }
     } catch (renameErr) {
@@ -1786,7 +1754,8 @@ export class FileDownload {
     options: Parameters<FileDownload['run']>[0] & object,
   ): Promise<string> {
     const sha256 = this.hasher.copy().digest('hex')
-    if (this.pieces < 2) return sha256
+    const clipboard = clipboardPath(this.params.path)
+    if (!clipboard && this.pieces < 2) return sha256
     options.onPhase?.('verifying')
     let stream: MuxStream
     try {
@@ -1803,7 +1772,7 @@ export class FileDownload {
       )
     } catch (error) {
       // A host up to 0.2.0 cannot say; each piece came from a file of the same size and time.
-      if (portErrorCode(error) === 'invalid_params') return sha256
+      if (!clipboard && portErrorCode(error) === 'invalid_params') return sha256
       throw error
     }
     const letGo = endWithAttempt(stream, attempt)
@@ -1818,6 +1787,11 @@ export class FileDownload {
       )
       await stream.end().catch(() => {})
       const { sizeBytes, mtimeMs } = this.source!
+      if (
+        clipboard &&
+        (result.sizeBytes !== sizeBytes || result.mtimeMs !== mtimeMs || result.sha256 !== sha256)
+      )
+        throw new TransferFailure('changed', 'The selected file changed')
       if (result.sizeBytes !== sizeBytes || result.mtimeMs !== mtimeMs) {
         throw new SourceChanged('The file changed on the host')
       }

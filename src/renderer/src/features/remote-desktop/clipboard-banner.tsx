@@ -32,6 +32,9 @@ export function ClipboardBanner({
         'folder',
         'fileFailed',
         'fileStored',
+        'pasteAgain',
+        'downloaded',
+        'unsupportedFiles',
         'dropped',
       ].includes(notice.kind)
     )

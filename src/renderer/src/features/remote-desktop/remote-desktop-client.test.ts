@@ -6164,6 +6164,27 @@ describe('clipboard files on the viewing device', () => {
     expect(write).toHaveBeenCalledTimes(1)
     expect(write.mock.calls[0]![1][1]).toBe(1)
   })
+  it('captures paste files immediately and asks to paste again on a changed selection', async () => {
+    const file = new File(['a'], 'same.txt')
+    const say = vi.fn()
+    const files = vi.fn(async () => 'pasteAgain' as const)
+    const write = vi.fn(async () => {})
+    const client = new ViewerClipboard({
+      hostId: 'h',
+      own: { read: async () => ({ kind: 'none' }), write: async () => {}, files },
+      send() {},
+      type() {},
+      fileAction() {},
+      say,
+    })
+    client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, write)
+    const task = pasteOnDevice(client, true, '', [file])
+    expect.soft(files).toHaveBeenCalledWith({ op: 'inspect', hostId: 'h', paste: true }, [file])
+    await task
+    expect(say).toHaveBeenCalledWith({ kind: 'pasteAgain' })
+    expect(write).not.toHaveBeenCalled()
+    client.reset()
+  })
   it('preserves the original image target while checking for files', async () => {
     const check = Promise.withResolvers<null>()
     const client = new ViewerClipboard({

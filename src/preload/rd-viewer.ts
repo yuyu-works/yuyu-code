@@ -34,8 +34,12 @@ export const ownClipboard: PageClipboard = {
     for (let i = 0; i < drop.length; i++) {
       const file = drop[i]
       if (!(file instanceof File)) return 'failed'
-      paths.push(webUtils.getPathForFile(file))
+      const path = webUtils.getPathForFile(file)
+      if (path) paths.push(path)
     }
+    if (request.op === 'inspect' && request.paste && !paths.length)
+      return invoke('remote-desktop:clip-files', request, undefined)
+    if (paths.length !== drop.length) return 'failed'
     return invoke('remote-desktop:clip-files', request, paths)
   },
   read: () => invoke('remote-desktop:read-clipboard'),

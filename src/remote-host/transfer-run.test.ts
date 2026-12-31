@@ -11,6 +11,7 @@ import {
   readFile,
   rm,
   stat,
+  utimes,
   writeFile,
 } from 'node:fs/promises'
 import type { NetworkInterfaceInfo } from 'node:os'
@@ -538,6 +539,82 @@ describe('a transfer whose connection is lost', () => {
       } finally {
         inspect.mockRestore()
         release()
+        await jobs.stop()
+      }
+    },
+  )
+
+  it.each(['unchanged', 'new mtime', 'restored mtime', 'ordinary download'])(
+    'verifies only clipboard downloads over one connection (%s)',
+    async (mode) => {
+      const clipboard = mode !== 'ordinary download'
+      const rewrite = mode === 'new mtime' || mode === 'restored mtime'
+      const selected = new Date(Date.UTC(2024, 0, 1))
+      const original = Buffer.alloc(1024 * KB, 'A')
+      let file = ''
+      let rewritten = false
+      const env = await setup({
+        beforePullWrite: async (sent) => {
+          if (rewrite && !rewritten && sent > 160 * KB) {
+            rewritten = true
+            await writeFile(file, Buffer.alloc(original.length, 'B'))
+            const modified = mode === 'new mtime' ? new Date(Date.UTC(2024, 0, 2)) : selected
+            await utimes(file, selected, modified)
+          }
+          return true
+        },
+      })
+      env.actAs('desktop')
+      const name = 'copy.bin'
+      file = path.join(env.remote, name)
+      const destPath = path.join(env.local, name)
+      await writeFile(file, original)
+      await utimes(file, selected, selected)
+      const { size, mtimeMs } = await stat(file)
+      const token = 'f'.repeat(32)
+      const release = clipboard
+        ? fileGrants.grantFiles('desktop', {
+            token,
+            direction: 'download',
+            paths: [file],
+            versions: [{ size, mtimeMs }],
+          })
+        : undefined
+      const items: RemoteTransferItem[] = []
+      const jobs = new TransferJobs({
+        open: env.open,
+        readyRelay: async () => {},
+        routeOf: (lane) => {
+          env.lanes.push(lane)
+          return null
+        },
+        changed: (item) => items.push(item),
+        log: () => {},
+        timing,
+      })
+      try {
+        const source = clipboard ? 'rd-clip:' + token + ':0' : file
+        await jobs.start({
+          type: 'remote-host:file-transfer-start',
+          hostId: env.host.id,
+          transferId: 'pull',
+          op: { kind: 'pull-file', name, path: source, destPath },
+        })
+        expect(rewritten).toBe(rewrite)
+        expect(new Set(env.lanes).size).toBe(1)
+        expect(env.asked.map(({ op }) => op)).toEqual(
+          clipboard ? ['pull-file', 'hash-file'] : ['pull-file'],
+        )
+        if (rewrite) {
+          expect(items.at(-1)).toMatchObject({ state: 'error', failure: 'changed' })
+          expect(items.some((item) => item.state === 'done')).toBe(false)
+          expect(await readdir(env.local)).toEqual([])
+        } else {
+          expect(items.at(-1)).toMatchObject({ state: 'done', bytesDone: size })
+          expect(await readFile(destPath)).toEqual(original)
+        }
+      } finally {
+        release?.()
         await jobs.stop()
       }
     },
