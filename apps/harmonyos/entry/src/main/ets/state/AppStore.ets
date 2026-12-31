@@ -4457,6 +4457,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       sessionOrder: p.sessionOrder,
       repositories: p.repositories,
       ignoreRepositories: p.ignoreRepositories,
+      worktreeDefault: p.worktreeDefault,
       isRepository: p.isRepository,
     };
     if (pinned && pinnedAt !== undefined) {

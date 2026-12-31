@@ -7177,6 +7177,9 @@ function mapProject(value: unknown): Project | undefined {
     out.ignoreRepositories = project.ignoreRepositories
       .filter((p: unknown): p is string => typeof p === 'string' && p.length > 0);
   }
+  if (project.worktreeDefault === 'local' || project.worktreeDefault === 'worktree') {
+    out.worktreeDefault = project.worktreeDefault;
+  }
   if (pinnedAt !== undefined) out.pinnedAt = pinnedAt;
   if (pinScope !== undefined) out.pinScope = pinScope;
   if (archivedAt !== undefined) out.archivedAt = archivedAt;
