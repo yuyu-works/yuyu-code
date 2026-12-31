@@ -62,6 +62,10 @@ internal class RemoteDesktopMediaPath(
     private var mode: RemoteDesktopMode? = null
     private var controller: String? = null
     private var screen: Int? = null
+    private var screenId: Int? = null
+    private var present = false
+    private var unplugged = false
+    private val frames = RemoteDesktopMediaFrames(lock, emit)
     private var repeats: Job? = null
     private val display = MediaDisplay { emit(RemoteDesktopBinaryInbound.Video(it)) }
     private val cursor = MediaCursor()
@@ -69,9 +73,8 @@ internal class RemoteDesktopMediaPath(
     private val live get() = scope.isActive && !control.isClosed && !lane.isClosed
 
     fun video(packet: RemoteDesktopVideoPacket) {
-        if (!live) return
-        display.video(packet)
-        if (!paused && packet.kind != RemoteDesktopFrameKind.CONFIG) seen = true
+        if (!live || unplugged || present && packet.displayIndex != screen) return
+        if (display.video(packet) && !paused) seen = true
     }
 
     fun pictureShown() {
@@ -80,22 +83,36 @@ internal class RemoteDesktopMediaPath(
         start()
     }
 
+    private fun updateScreen(displays: List<RemoteDesktopDisplay>, index: Int) {
+        val selected = displays.firstOrNull { it.index == index }
+        val id = selected?.id?.takeIf { it >= 0 }
+        val changed = screen != null && (screen != index || present != (selected != null) ||
+            screenId != null && id != null && screenId != id)
+        if (changed) {
+            reset()
+            display.restart()
+        }
+        // Legacy ready messages may omit the list. Only a previously known
+        // display going missing proves that there is no picture to accept.
+        unplugged = selected == null && (present || unplugged)
+        present = selected != null
+        screen = index
+        screenId = id ?: screenId.takeUnless { changed }
+    }
+
     fun receive(json: JsonObject, message: Message): Boolean {
         when (message) {
             is Message.SessionReady -> if (message.viewerId == viewerId) {
                 val capable = json.str("codec") == "h264" && "video.rate" in message.capabilities
-                if (ready && (!capable || screen != message.activeDisplayIndex || mode != message.mode ||
+                updateScreen(message.displays, message.activeDisplayIndex)
+                if (ready && (!capable || mode != message.mode ||
                         controller != message.activeController?.viewerId)) reset()
                 controller = message.activeController?.viewerId
-                screen = message.activeDisplayIndex
                 ready = capable
                 mode = message.mode
                 start()
             }
-            is Message.DisplaysChanged -> {
-                if (screen != null && screen != message.activeDisplayIndex) reset()
-                screen = message.activeDisplayIndex
-            }
+            is Message.DisplaysChanged -> updateScreen(message.displays, message.activeDisplayIndex)
             is Message.ModeChanged -> if (message.viewerId == viewerId &&
                 (mode != message.mode || controller != message.activeController?.viewerId)) {
                 controller = message.activeController?.viewerId
@@ -118,7 +135,12 @@ internal class RemoteDesktopMediaPath(
                 paused = message.paused
                 reset()
             }
-            is Control.SessionSelectDisplay -> reset()
+            is Control.SessionSelectDisplay -> {
+                reset()
+                display.restart()
+                screen = message.displayIndex
+                screenId = null
+            }
             is Control.SessionSetQuality -> {
                 quality = message.quality
                 reset()
@@ -159,6 +181,7 @@ internal class RemoteDesktopMediaPath(
 
     fun reset() {
         epoch++
+        frames.discard()
         cycle?.cancel()
         cycle = null
         pong = null
@@ -221,9 +244,18 @@ internal class RemoteDesktopMediaPath(
                 opened = { synchronized(lock) { if (valid()) copies.open(true) } },
                 show = { picture ->
                     synchronized(lock) {
-                        if (valid() && display.media(picture) && switched == null) {
-                            switched = clock()
-                            params.mediaChanged(true)
+                        if (valid() && !unplugged && (!present || picture.frame.displayIndex == screen)) {
+                            display.media(picture) { accepted ->
+                                if (!frames.offer(accepted)) {
+                                    reset()
+                                    display.restart()
+                                    emit(RemoteDesktopBinaryInbound.ResetDecoder)
+                                    write(Control.VideoRequestKeyframe.toJson())
+                                } else if (switched == null) {
+                                    switched = clock()
+                                    params.mediaChanged(true)
+                                }
+                            }
                         }
                     }
                 },

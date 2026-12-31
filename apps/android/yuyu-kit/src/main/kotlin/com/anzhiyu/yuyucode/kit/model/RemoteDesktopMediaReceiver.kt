@@ -254,30 +254,47 @@ internal class MediaDisplay(private val show: (RemoteDesktopVideoPacket) -> Unit
     private var last: Int? = null
     private var media: Boolean? = null
 
-    fun video(packet: RemoteDesktopVideoPacket) {
+    private var needsConfig = false
+
+    fun video(packet: RemoteDesktopVideoPacket): Boolean {
         if (packet.kind == RemoteDesktopFrameKind.CONFIG) {
             config = packet
-            return
+            return false
         }
         val c = config.takeIf { packet.kind == RemoteDesktopFrameKind.KEY }
         config = null
-        display(false, packet, c)
+        if (needsConfig && c == null && packet.kind != RemoteDesktopFrameKind.JPEG) return false
+        return display(false, MediaPicture(packet, c), ::present)
     }
 
-    fun media(p: MediaPicture) = display(true, p.frame, p.config)
+    fun media(p: MediaPicture, deliver: (MediaPicture) -> Unit = ::present) =
+        !needsConfig && display(true, p, deliver)
+
+    fun restart() {
+        config = null
+        media = null
+        needsConfig = true
+    }
+
+    private fun present(p: MediaPicture) {
+        p.config?.let(show)
+        show(p.frame)
+    }
 
     fun back() {
         if (media == true) media = null
     }
 
-    private fun display(source: Boolean, frame: RemoteDesktopVideoPacket, c: RemoteDesktopVideoPacket?): Boolean {
+    private fun display(source: Boolean, picture: MediaPicture, deliver: (MediaPicture) -> Unit): Boolean {
+        val frame = picture.frame
+        val c = picture.config
         if (last?.let { !newerMedia(frame.seq.toInt(), it) } == true) return false
         if (frame.kind == RemoteDesktopFrameKind.DELTA && source != media) return false
         if (c != null && !mediaMatches(c, frame)) return false
         last = frame.seq.toInt()
         media = source
-        if (c != null) show(c)
-        show(frame)
+        needsConfig = false
+        deliver(picture)
         return true
     }
 }

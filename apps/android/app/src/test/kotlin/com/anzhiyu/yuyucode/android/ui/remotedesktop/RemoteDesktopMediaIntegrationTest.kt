@@ -33,6 +33,9 @@ class RemoteDesktopMediaIntegrationTest {
     private var opened = 0
     private var sequence = 0
     private var frame = 0
+    private var serial = 0
+    private val rendered = AtomicLong()
+    private val reports = AtomicLong()
     private val state get() = controller.uiState.value
     private val sdp = "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:v\r\na=rtpmap:96 H264/90000\r\n"
     private val factory = RemoteDesktopMediaFactory { callbacks, _ ->
@@ -41,7 +44,10 @@ class RemoteDesktopMediaIntegrationTest {
         object : RemoteDesktopMediaPeer {
             override fun answer(sdp: String) = callbacks.open()
             override fun candidate(value: String) = Unit
-            override fun send(packet: ByteArray) { trackOpen.complete(Unit) }
+            override fun send(packet: ByteArray) {
+                if (packet[12].toInt() == 2) reports.incrementAndGet()
+                trackOpen.complete(Unit)
+            }
             override fun close() { closed.complete(Unit) }
         }
     }
@@ -78,10 +84,10 @@ class RemoteDesktopMediaIntegrationTest {
         )))
     }
 
-    private fun wire(kind: RemoteDesktopFrameKind): ByteArray {
+    private fun wire(kind: RemoteDesktopFrameKind, size: Int = 64): ByteArray {
         val payload = when (kind) {
             RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
-            RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(64, nalHeader = 0x41)
+            RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(size, nalHeader = 0x41)
             else -> buildAvccAccessUnit(64)
         }
         sequence++
@@ -94,15 +100,28 @@ class RemoteDesktopMediaIntegrationTest {
         video.write(wire(RemoteDesktopFrameKind.CONFIG) + wire(RemoteDesktopFrameKind.KEY))
     }
 
-    private fun media(key: Boolean) {
+    private fun media(key: Boolean, size: Int = 64) {
         val data = if (key) wire(RemoteDesktopFrameKind.CONFIG) + wire(RemoteDesktopFrameKind.KEY)
-            else wire(RemoteDesktopFrameKind.DELTA)
-        val packet = ByteBuffer.allocate(52 + data.size)
-        packet.put(0x80.toByte()).put(96).position(12)
-        packet.put(1).put(if (key) 1.toByte() else 0.toByte()).put(0).put(1).put(1).put(0).put(0).put(0)
-        packet.putInt(++frame).putInt(frame).putInt(data.size)
-        packet.putDouble(10.0).putDouble(15.0).putShort(25).putShort(1).put(data)
-        events.packet(packet.array())
+            else wire(RemoteDesktopFrameKind.DELTA, size)
+        val shards = (data.size + 1059) / 1060
+        val blocks = (shards + 47) / 48
+        val bytes = (data.size + shards - 1) / shards
+        frame++
+        for (block in 0 until blocks) {
+            val start = shards * block / blocks
+            val count = shards * (block + 1) / blocks - start
+            repeat(count) { index ->
+                val packet = ByteBuffer.allocate(52 + bytes)
+                packet.put(0x80.toByte()).put(96).position(12)
+                packet.put(1).put(if (key) 1.toByte() else 0.toByte()).put(block.toByte()).put(blocks.toByte())
+                packet.put(count.toByte()).put(0).put(index.toByte()).put(0)
+                packet.putInt(++serial).putInt(frame).putInt(data.size)
+                packet.putDouble(10.0).putDouble(15.0).putShort(25).putShort(1)
+                val at = bytes * (start + index)
+                packet.put(data, at, minOf(bytes, data.size - at))
+                events.packet(packet.array())
+            }
+        }
     }
 
     private suspend fun probe(ms: Int) {
@@ -119,7 +138,14 @@ class RemoteDesktopMediaIntegrationTest {
     private fun live(ms: Int = 25, test: suspend () -> Unit): Unit = runBlocking {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val path = createInMemoryDataLaneHarness(owner, media = true) { incoming.trySend(it) }
-        val h = ui.createHarness(media = factory, metered = { expensive }, decoderExecutor = decoder)
+        val h = ui.createHarness(
+            media = factory, metered = { expensive }, decoderExecutor = decoder,
+            codecFactory = VideoCodecFactory { _, config ->
+                RemoteDesktopVideoDecoderTest.FakeCodecInstance(
+                    config, inputCapacity = 1024, onReleaseOutputHook = { rendered.incrementAndGet() },
+                )
+            },
+        )
         controller = h.controller
         requireNotNull(h.transport).openReal = { params ->
             opened++
@@ -150,7 +176,7 @@ class RemoteDesktopMediaIntegrationTest {
                     line.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj("type" to "media.answer", "sdp" to sdp)))
                     trackOpen.await()
                     media(key = true)
-                    pump { state.mediaActive && controller.decoder.pendingDecodeCount == 0 }
+                    pump { state.mediaActive && rendered.get() == 2L }
                 } else assertNull(withTimeoutOrNull(100) { incoming.receive() })
                 test()
             }
@@ -181,9 +207,10 @@ class RemoteDesktopMediaIntegrationTest {
             assertFalse(control.isClosed)
             controller.sendInput(RemoteDesktopInputEvent.Key("KeyB", RemoteDesktopKeyAction.PRESS))
             assertEquals("KeyB", take("input").obj("event").str("code"))
+            val before = rendered.get()
             video = next.accept()
             reliable()
-            pump { old.isClosed }
+            pump { old.isClosed && rendered.get() > before }
             ui.runCurrent()
             assertEquals(viewer, state.viewerId)
             assertTrue(state.canControl)
@@ -193,6 +220,103 @@ class RemoteDesktopMediaIntegrationTest {
         assertEquals(1, opened)
         assertFalse(control.isClosed)
     }
+
+    private suspend fun cursor(shape: String) {
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "cursor.state", "x" to 0.25, "y" to 0.5, "shape" to shape, "visible" to true,
+        )))
+    }
+
+    private suspend fun advance(ms: Long) {
+        val before = reports.get()
+        time.addAndGet(ms)
+        while (!closed.isCompleted && reports.get() == before) delay(2)
+    }
+
+    private fun overload(blockUi: Boolean, size: Int, limit: Int) = live {
+        val shown = rendered.get()
+        decoder.blocked = !blockUi
+        repeat(limit) { i ->
+            media(key = false, size = size)
+            if (!blockUi) pump { controller.decoder.pendingDecodeCount == i + 1 }
+            if (i == 2) cursor("crosshair")
+            advance(700)
+            assertFalse(closed.isCompleted)
+        }
+        media(key = false, size = size)
+        closed.await()
+        pump { state.cursorShape == "crosshair" && controller.decoder.pendingDecodeCount == 0 }
+        assertFalse(state.mediaActive)
+        assertTrue(state.canControl)
+        controller.sendInput(RemoteDesktopInputEvent.Key("KeyC"))
+        assertEquals("KeyC", take("input").obj("event").str("code"))
+        decoder.blocked = false
+        assertEquals(shown, rendered.get())
+        video.write(wire(RemoteDesktopFrameKind.DELTA) + wire(RemoteDesktopFrameKind.KEY))
+        reliable()
+        pump { rendered.get() > shown }
+        assertEquals(shown + 1, rendered.get())
+        assertFalse(control.isClosed)
+    }
+
+    @Test fun stalledUiDropsStaleFramesButKeepsControls() = overload(true, 64, 12)
+    @Test fun stalledDecoderLimitsFramesThroughConsumption() = overload(false, 64, 12)
+    @Test fun stalledDecoderHitsByteLimitBeforeFrameLimit() = overload(false, 1_000_000, 8)
+
+    @Test fun stillPictureWithKeepalivesDoesNotFallBack() = live {
+        repeat(8) {
+            val ping = ByteBuffer.allocate(17)
+            ping.put(0x80.toByte()).put(96).position(12)
+            ping.put(3).putInt(frame)
+            events.packet(ping.array())
+            advance(900)
+        }
+        ui.runCurrent()
+        assertTrue(state.mediaActive)
+        assertFalse(closed.isCompleted)
+        assertEquals(2L, rendered.get())
+    }
+
+    private fun switchDisplay(type: String, replacement: Int?) = live {
+        displays(type, 1)
+        cursor("ibeam")
+        pump { state.cursorShape == "ibeam" }
+        assertFalse(closed.isCompleted)
+        assertTrue(state.canControl)
+        val before = rendered.get()
+        decoder.blocked = true
+        media(key = false)
+        pump { controller.decoder.pendingDecodeCount == 1 }
+        displays(type, replacement)
+        closed.await()
+        pump { !state.canControl }
+        val old = events
+        media(key = true)
+        decoder.blocked = false
+        if (replacement == null) {
+            reliable()
+            cursor("arrow")
+            pump { state.cursorShape == "arrow" }
+            assertFalse(state.canControl)
+            displays("displays.changed", 2)
+        }
+        pump { state.activeDisplay?.id == 2 }
+        assertFalse(state.canControl)
+        assertEquals(before, rendered.get())
+        video.write(wire(RemoteDesktopFrameKind.KEY))
+        reliable()
+        pump { state.canControl }
+        assertEquals(before + 1, rendered.get())
+        probe(25)
+        assertEquals("rd/media", (incoming.receive().target as LaneTarget.Plugin).channel)
+        old.failed()
+        assertTrue(state.canControl)
+    }
+
+    @Test fun changedDisplayIdRetiresOldTrackBeforeInput() = switchDisplay("displays.changed", 2)
+    @Test fun repeatedReadyWithNewIdRetiresOldTrackBeforeInput() = switchDisplay("session.ready", 2)
+    @Test fun unpluggedDisplayStopsOldTrackUntilReliablePicture() = switchDisplay("displays.changed", null)
+    @Test fun emptyReadyStopsOldTrackUntilReliablePicture() = switchDisplay("session.ready", null)
 
     @Test fun qualityPreservesHeldKeysOnFastReliableVideo() = changeQuality(24)
     @Test fun qualityPreservesHeldKeysOnActiveMedia() = changeQuality(25)

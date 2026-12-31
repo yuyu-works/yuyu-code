@@ -650,12 +650,13 @@ class DataLaneAndRemoteDesktopBinaryTest {
                         }
                     }
                     is RemoteDesktopBinaryInbound.Video -> {
-                        sawVideoPacket = event.packet
+                        val packet = checkNotNull(event.packet)
+                        sawVideoPacket = packet
                         rdSession.send(
                             RemoteDesktopViewerToHostControl.VideoAck(
-                                seq = event.packet.seq.toInt(),
+                                seq = packet.seq.toInt(),
                                 recvAtUs = 500_000L,
-                                bytes = event.packet.wireByteCount,
+                                bytes = packet.wireByteCount,
                             ),
                         )
                     }

@@ -126,7 +126,7 @@ class RemoteDesktopMediaSessionTest {
         val first = Base64.getDecoder().decode(vectors.arr("shards")!!.first().str("bytes")!!)
         events.packet(feedback.copyOf(12) + first)
         for (seq in listOf(1u, 2u))
-            assertEquals(seq, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet.seq)
+            assertEquals(seq, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet?.seq)
         assertTrue(active.receive())
         return stream
     }
@@ -338,7 +338,11 @@ class RemoteDesktopMediaSessionTest {
         assertEquals("session.selectDisplay", read(control).str("type"))
         events.open()
         events.failed()
-        reliable(4)
+        val config = RemoteDesktopVideoPacket(RemoteDesktopFrameKind.CONFIG, 2, false, true, 3u, 1uL, 1280, 720, byteArrayOf(1))
+        val key = config.copy(kind = RemoteDesktopFrameKind.KEY, seq = 4u)
+        video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(config) + RemoteDesktopBinaryCodec.encodeVideoPacket(key))
+        assertEquals(config, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet)
+        assertEquals(key, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet)
         assertTrue(active.tryReceive().isFailure)
     }
 

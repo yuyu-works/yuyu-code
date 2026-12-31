@@ -109,7 +109,10 @@ internal class DecodedPicture(
     val jpeg: Bitmap? = null,
     val width: Int? = null,
     val height: Int? = null,
-)
+    private val current: (() -> Boolean)? = null,
+) {
+    val valid get() = current?.invoke() != false
+}
 
 internal sealed interface VideoOutputPollResult {
     data class Buffer(val frame: VideoOutputFrame) : VideoOutputPollResult
@@ -419,13 +422,20 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     fun submitFrame(
         frame: RemoteDesktopFrame,
         onProcessed: (seq: Int, decodeMs: Double?, rendered: Boolean) -> Unit,
+    ) = submitFrame(frame, null, onProcessed)
+
+    fun submitFrame(
+        frame: RemoteDesktopFrame,
+        current: (() -> Boolean)?,
+        onProcessed: (seq: Int, decodeMs: Double?, rendered: Boolean) -> Unit,
     ) {
         if (released.get()) {
             onProcessed(frame.seq, null, false)
             return
         }
         val submitResetGen = resetGeneration.get()
-        val payloadCopy = frame.data.copyOf()
+        // Reassembled media payloads have one owner until onProcessed.
+        val payloadCopy = if (current != null) frame.data else frame.data.copyOf()
         if (frame.kind == RemoteDesktopFrameKind.JPEG) {
             while (true) {
                 val cur = latestJpegSeq.get()
@@ -434,7 +444,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         }
         pendingFrames.incrementAndGet()
         val task = PendingFrameTask(frame.seq, onProcessed) {
-            if (resetGeneration.get() != submitResetGen) {
+            if (resetGeneration.get() != submitResetGen || current?.invoke() == false) {
                 onProcessed(frame.seq, null, false)
                 return@PendingFrameTask
             }
@@ -486,7 +496,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                         timestampUs = frame.timestampUs,
                         frameWidth = frame.width,
                         frameHeight = frame.height,
-                        picture = DecodedPicture(submitResetGen, frame.cursorIncluded),
+                        picture = DecodedPicture(submitResetGen, frame.cursorIncluded, current = current),
                     )
                     if (!outcome.inputQueued && !outcome.recoveryTriggered && resetGeneration.get() == submitResetGen) {
                         frameGate.onSurfaceOrCodecReset(preserveConfig = avccConfig != null)
@@ -855,10 +865,10 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         val output = newest ?: return DrainOutcome(drainedAny = drainedAny, rendered = false)
         val picture = picturesByPts.remove(output.presentationTimeUs)
             ?: DecodedPicture(configGeneration, cursorIncluded = false)
-        val stale = picture.generation != submitResetGen || resetGeneration.get() != picture.generation
+        val stale = !picture.valid || picture.generation != submitResetGen || resetGeneration.get() != picture.generation
         instance.releaseOutputBuffer(output.index, !stale)
         // A switch may invalidate the surface while releaseOutputBuffer blocks.
-        if (stale || resetGeneration.get() != picture.generation || released.get()) {
+        if (stale || !picture.valid || resetGeneration.get() != picture.generation || released.get()) {
             return DrainOutcome(drainedAny = true, rendered = false)
         }
         onPicture(picture)

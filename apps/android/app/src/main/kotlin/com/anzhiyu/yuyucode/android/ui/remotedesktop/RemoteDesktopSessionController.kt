@@ -65,7 +65,6 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopReceiveAckScheduler
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.UNKNOWN_REMOTE_DESKTOP_NOTICE_MS
 import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEffect
@@ -261,7 +260,7 @@ internal class RemoteDesktopSessionController(
         }
         val onPicture: (DecodedPicture) -> Unit = { picture ->
             postToMain {
-                if (stopped || decoder.currentResetGeneration != picture.generation) return@postToMain
+                if (stopped || !picture.valid || decoder.currentResetGeneration != picture.generation) return@postToMain
                 pictureCame(picture)
             }
         }
@@ -1009,8 +1008,11 @@ internal class RemoteDesktopSessionController(
                         handleBinaryControl(event.message, gen)
                     }
 
-                    is RemoteDesktopBinaryInbound.Video -> {
-                        handleBinaryVideo(event.packet, session, gen)
+                    is RemoteDesktopBinaryInbound.Video -> handleBinaryVideo(event, session, gen)
+                    RemoteDesktopBinaryInbound.ResetDecoder -> {
+                        ackScheduler.reset()
+                        lastVideoSeq = null
+                        decoder.reset()
                     }
 
                     is RemoteDesktopBinaryInbound.FallbackRpc -> {
@@ -1177,12 +1179,14 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun handleBinaryVideo(
-        packet: RemoteDesktopVideoPacket,
+        video: RemoteDesktopBinaryInbound.Video,
         session: RemoteDesktopBinarySessionHandle,
         gen: Int,
     ) {
         if (stopped || generation != gen) return
 
+        val packet = video.packet ?: return
+        val current = video.current
         val recvAtUs = elapsedRealtimeNanos() / 1_000L
         val nowMs = recvAtUs / 1_000L
         val wireBytes = packet.wireByteCount
@@ -1205,7 +1209,8 @@ internal class RemoteDesktopSessionController(
             )
         }
 
-        if (!_uiState.value.acceptsFrame(packet.displayIndex)) {
+        if (!_uiState.value.acceptsFrame(packet.displayIndex) || current?.invoke() == false) {
+            video.processed()
             return
         }
 
@@ -1217,9 +1222,10 @@ internal class RemoteDesktopSessionController(
         }
 
         val activeViewerId = _uiState.value.viewerId ?: session.viewerId
-        decoder.submitFrame(packet.asFrame(activeViewerId)) { seq, decodeMs, _ ->
+        decoder.submitFrame(packet.asFrame(activeViewerId), current) { seq, decodeMs, _ ->
+            video.processed()
             postToMain {
-                if (stopped || generation != gen) return@postToMain
+                if (stopped || generation != gen || current?.invoke() == false) return@postToMain
                 val activeBin = binarySession ?: return@postToMain
                 // Flush any deferred receive-acks once decoder backlog drops to <= 2.
                 val drained = ackScheduler.onDecoderQueueDrained(decoder.pendingDecodeCount)

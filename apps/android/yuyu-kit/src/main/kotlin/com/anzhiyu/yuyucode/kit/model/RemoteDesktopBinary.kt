@@ -945,7 +945,20 @@ sealed class RemoteDesktopBinaryInbound {
         val rdNodeName: String? = null,
     ) : RemoteDesktopBinaryInbound()
     data class Control(val message: RemoteDesktopHostToViewerControl) : RemoteDesktopBinaryInbound()
-    data class Video(val packet: RemoteDesktopVideoPacket) : RemoteDesktopBinaryInbound()
+    /** Retired media events release their payload even while the UI is suspended. */
+    class Video internal constructor(
+        packet: RemoteDesktopVideoPacket,
+        val current: (() -> Boolean)?,
+        private val release: ((Video) -> Unit)?,
+    ) : RemoteDesktopBinaryInbound() {
+        constructor(packet: RemoteDesktopVideoPacket) : this(packet, null, null)
+        @Volatile var packet: RemoteDesktopVideoPacket? = packet
+            private set
+
+        fun processed() { release?.invoke(this) }
+        internal fun discard() { packet = null }
+    }
+    data object ResetDecoder : RemoteDesktopBinaryInbound()
     /** Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC. */
     data class FallbackRpc(val routeKind: RemoteDesktopRouteKind, val replaces: String? = null) : RemoteDesktopBinaryInbound()
     data class Error(val error: HostRpcException) : RemoteDesktopBinaryInbound()
