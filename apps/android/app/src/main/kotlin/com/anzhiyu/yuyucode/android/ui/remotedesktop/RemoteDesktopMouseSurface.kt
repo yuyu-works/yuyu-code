@@ -86,6 +86,7 @@ internal class DesktopMouseSurface(
     private var area = DesktopMouseArea(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
     private var nativeDevice = 0
     private var pad = false
+    private var indirectFinger = false
     private var pinch: Float? = null
     private var swipe: DesktopMouseWheel? = null
 
@@ -131,11 +132,14 @@ internal class DesktopMouseSurface(
         nativeDevice = event.deviceId
         pinch = null
         swipe = null
-        pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+        indirectFinger = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
+            (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD))
+        pad = indirectFinger || event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
             (event.actionMasked == MotionEvent.ACTION_SCROLL && event.device?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true)
         if (Build.VERSION.SDK_INT < 34) return
-        when (event.classification) {
-            MotionEvent.CLASSIFICATION_PINCH -> {
+        when {
+            event.classification == MotionEvent.CLASSIFICATION_PINCH ||
+                (pad && event.getAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR) > 0f) -> {
                 val axis = MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR
                 var factor = 1f
                 for (i in 0 until event.historySize) {
@@ -143,7 +147,7 @@ internal class DesktopMouseSurface(
                 }
                 pinch = factor * (event.getAxisValue(axis).takeIf { it > 0f } ?: 1f)
             }
-            MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE -> {
+            event.classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE -> {
                 fun sum(axis: Int): Float {
                     var distance = event.getAxisValue(axis)
                     for (i in 0 until event.historySize) distance += event.getHistoricalAxisValue(axis, i)
@@ -158,9 +162,13 @@ internal class DesktopMouseSurface(
     }
 
     fun pointer(event: PointerEvent) {
-        val change = event.changes.firstOrNull { it.type == PointerType.Mouse } ?: return
+        input.touchpadSample = indirectFinger && (event.changes.size == 1 || pinch != null || swipe != null)
+        val change = event.changes.firstOrNull {
+            it.type == PointerType.Mouse || it.type == PointerType.Touch && input.touchpadSample
+        } ?: return
         val cancelled = change.isConsumed && !change.pressed && change.previousPressed
-        change.consume()
+        if (input.touchpadSample) event.changes.filter { it.type == PointerType.Touch }.forEach { it.consume() }
+        else change.consume()
         if (nativeDevice == unplugged) return
         if (cancelled) return stop()
         if (deviceId != nativeDevice && (event.type == PointerEventType.Release || event.type == PointerEventType.Exit)) return
@@ -203,7 +211,9 @@ internal class DesktopMouseSurface(
 
     // A second button can change without a touch down/up or even a pixel of pointer movement.
     fun buttonEvent(event: MotionEvent): Boolean {
-        if (!mouse.pressing || event.deviceId != deviceId || event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) return false
+        if (!mouse.pressing || event.deviceId != deviceId) return false
+        if (event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE &&
+            !(indirectFinger && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER)) return false
         val mask = when (event.actionMasked) {
             MotionEvent.ACTION_BUTTON_PRESS -> event.buttonState or event.actionButton
             MotionEvent.ACTION_BUTTON_RELEASE -> event.buttonState and event.actionButton.inv()

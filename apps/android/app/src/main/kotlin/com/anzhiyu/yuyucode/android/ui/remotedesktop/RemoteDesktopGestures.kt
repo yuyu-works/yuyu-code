@@ -140,6 +140,8 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     val taps = RemoteDesktopTaps(input.takesClicks)
     var revision = input.mouse.revision
     fun mouseMoved() = revision != input.mouse.revision
+    fun PointerInputChange.fromMouse() = isConsumed &&
+        (type == PointerType.Mouse || type == PointerType.Touch && input.touchpadSample)
     val trackpad = RemoteDesktopTrackpadTouch(taps)
     var aim = TapAim(at = null, modifiers = emptyList())
     var clock: Job? = null
@@ -299,7 +301,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     awaitEachGesture {
         // The mouse modifier handles and consumes physical mouse changes on the initial pass.
         var firstDown = awaitFirstDown(requireUnconsumed = false)
-        while (firstDown.type == PointerType.Mouse && firstDown.isConsumed) {
+        while (firstDown.fromMouse()) {
             firstDown = awaitFirstDown(requireUnconsumed = false)
         }
         if (mouseMoved()) taps.forget()
@@ -468,7 +470,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
         try {
             while (true) {
                 val event = awaitPointerEvent()
-                val fingers = event.changes.filterNot { it.type == PointerType.Mouse && it.isConsumed }
+                val fingers = event.changes.filterNot { it.fromMouse() }
                 if (fingers.isEmpty()) continue
                 val pressed = fingers.filter { it.pressed }
                 val time = fingers[0].uptimeMillis

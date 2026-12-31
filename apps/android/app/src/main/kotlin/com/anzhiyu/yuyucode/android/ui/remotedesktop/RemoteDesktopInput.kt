@@ -33,6 +33,9 @@ internal class RemoteDesktopInput(
 ) {
     enum class Source { PICTURE, KEY, MOUSE }
 
+    // Some touchpads use a finger tool with a mouse source. Set during the initial event pass.
+    var touchpadSample = false
+
     /** Presses of the left key in a row, which all go with the modifiers of the first one. */
     private class Presses(
         val count: Int,

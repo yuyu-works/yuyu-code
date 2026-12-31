@@ -86,18 +86,24 @@ class RemoteDesktopMouseSurfaceTest {
     private fun dispatch(
         action: Int, x: Float, mask: Int = 0, meta: Int = 0,
         tool: Int = MotionEvent.TOOL_TYPE_MOUSE, generic: Boolean = false,
+        touchpad: Boolean = false, pinch: Float = 0f,
     ) {
         val now = SystemClock.uptimeMillis()
         val props = MotionEvent.PointerProperties().apply { id = 0; toolType = tool }
         val coords = MotionEvent.PointerCoords().apply {
             this.x = x + origin.x
             y = 200f + origin.y
+            if (pinch > 0f) setAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, pinch)
             if (action == MotionEvent.ACTION_SCROLL) {
                 setAxisValue(MotionEvent.AXIS_VSCROLL, 1f)
                 setAxisValue(MotionEvent.AXIS_HSCROLL, -1f)
             }
         }
-        val source = if (tool == MotionEvent.TOOL_TYPE_MOUSE) InputDevice.SOURCE_MOUSE else InputDevice.SOURCE_TOUCHSCREEN
+        val source = when {
+            tool == MotionEvent.TOOL_TYPE_MOUSE || touchpad -> InputDevice.SOURCE_MOUSE
+            tool == MotionEvent.TOOL_TYPE_STYLUS -> InputDevice.SOURCE_STYLUS
+            else -> InputDevice.SOURCE_TOUCHSCREEN
+        }
         val event = MotionEvent.obtain(now, now, action, 1, arrayOf(props), arrayOf(coords), meta, mask,
             1f, 1f, 2, 0, source, 0)
         try {
@@ -166,6 +172,25 @@ class RemoteDesktopMouseSurfaceTest {
         dispatch(MotionEvent.ACTION_SCROLL, 100f)
         assertFalse(surface.overPicture)
         assertEquals(listOf(DOWN, UP, DOWN, UP), sent.filterIsInstance<MouseButton>().map { it.action })
+        assertTrue(sent.none { it is Wheel })
+    }
+
+    @Test
+    fun trackpadPinchIsLocalAndPenStillUsesTouchMode() = scene {
+        dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_STYLUS)
+        dispatch(MotionEvent.ACTION_UP, 100f, tool = MotionEvent.TOOL_TYPE_STYLUS)
+        assertFalse(surface.connected)
+        assertEquals(0.25f, view.cursorX, 0.0001f)
+        val clicks = sent.filterIsInstance<MouseButton>().size
+        assertEquals(1, clicks)
+        fun pad(action: Int, x: Float, scale: Float) =
+            dispatch(action, x, tool = MotionEvent.TOOL_TYPE_FINGER, touchpad = true, pinch = scale)
+        pad(MotionEvent.ACTION_DOWN, 100f, 1f)
+        pad(MotionEvent.ACTION_MOVE, 101f, 2f)
+        pad(MotionEvent.ACTION_UP, 101f, 1f)
+        assertTrue(surface.connected)
+        assertEquals(2f, view.zoom, 0.001f)
+        assertEquals(clicks, sent.filterIsInstance<MouseButton>().size)
         assertTrue(sent.none { it is Wheel })
     }
 
