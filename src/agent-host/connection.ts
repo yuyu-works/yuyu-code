@@ -1405,7 +1405,12 @@ export interface AgentConnection {
    * The agent's own sessions its process has open, for an agent that keeps each until it exits,
    * whatever Kettu does with it: one opened again goes on with the MCP servers it was opened with.
    */
-  readonly keptOpen?: { has(sessionId: string): boolean; forget?(sessionId: string): void }
+  readonly keptOpen?: {
+    has(sessionId: string): boolean
+    forget?(sessionId: string): void
+    /** Drop unclaimed history while keeping the open session available for a quiet attach. */
+    discardReplay?(sessionId: string): void
+  }
   /**
    * yuyu: Whether it is sure to leave MCP tools out of a request to `model` until the model asks for
    * them. Missing where its harness does the same for every model, as `defersMcpTools` says.

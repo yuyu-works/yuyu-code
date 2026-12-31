@@ -42694,6 +42694,7 @@ export class SessionManager {
       let clearedAnyInterrupted = false
       const clearedDirtyIds: string[] = []
       for (const item of all) {
+        this.replays.discardUnclaimed(item)
         this.atLimit.dropContinue(item.id)
         this.dropFromUpdateAutoResumeQueue(item.id)
         this.releaseUpdateAutoResumeSlot(item.id)
@@ -48912,6 +48913,8 @@ export class SessionManager {
   /** Forgets a deleted session, with the live one a read or a send brought back meanwhile. */
   private forgetDeleted(sessionId: string, deferActivityRefresh = false): void {
     const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (record) this.replays.discardUnclaimed(record)
     if (live) this.dropLive(live)
     this.forget(sessionId, false, deferActivityRefresh)
   }
@@ -49042,7 +49045,10 @@ export class SessionManager {
       .filter((record): record is SessionRecord => record !== undefined)
     if (records.length === 0) return
     await this.closeAll(records, true)
-    for (const record of records) this.atLimit.dropContinue(record.id)
+    for (const record of records) {
+      this.replays.discardUnclaimed(record)
+      this.atLimit.dropContinue(record.id)
+    }
     this.deps.events.ended(records.map((record) => record.id))
   }
 

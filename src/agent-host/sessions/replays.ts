@@ -145,6 +145,13 @@ export class Replays {
 
   constructor(private readonly host: ReplaysHost) {}
 
+  discardUnclaimed(record: SessionRecord): void {
+    for (const { agentId, acpSessionId } of [record, ...(record.earlier ?? [])]) {
+      if (!acpSessionId || harnessOf(agentId) !== 'doubao') continue
+      this.host.deps.agents.runtime(agentId)?.connection.keptOpen?.discardReplay?.(acpSessionId)
+    }
+  }
+
   /** A replay begins: `signal` aborts once it is to stop, and `end` says that it is over. */
   begin(live: Live): { signal: AbortSignal; end: () => void } {
     const abort = new AbortController()
