@@ -222,6 +222,8 @@ data class WorkflowTaskInterruption(
     val detail: String? = null,
     /** Null when the computer does not support continuing this state or manual config is required. */
     val continueAction: WorkflowContinueAction?,
+    val retryNeed: TaskNeed? = null,
+    val waitingSince: Double? = null,
 )
 
 /**
@@ -581,6 +583,8 @@ fun resolveWorkflowTaskInterruption(
             roundId = stuck.roundId,
             stepSessionId = sessionIdFor(stuck.stepId, round),
             stepHostId = hostIdFor(stuck.stepId, round),
+            retryNeed = stuck,
+            waitingSince = view?.waiting?.firstOrNull { it.stepId == stuck.stepId }?.since,
             stuckReason = stuck.reason,
             detail = stuck.detail,
             continueAction = action,
@@ -605,6 +609,8 @@ fun resolveWorkflowTaskInterruption(
             roundId = round?.id,
             stepSessionId = sessionIdFor(merge.stepId, round),
             stepHostId = hostIdFor(merge.stepId, round),
+            retryNeed = merge,
+            waitingSince = view?.waiting?.firstOrNull { it.stepId == merge.stepId }?.since,
             detail = merge.error,
             continueAction = action,
         )
@@ -630,6 +636,8 @@ fun resolveWorkflowTaskInterruption(
             roundId = round?.id,
             stepSessionId = sessionIdFor(blocked.stepId, round),
             stepHostId = hostIdFor(blocked.stepId, round),
+            retryNeed = blocked,
+            waitingSince = view?.waiting?.firstOrNull { it.stepId == blocked.stepId }?.since,
             blockedReason = blocked.reason,
             continueAction = action,
         )

@@ -480,19 +480,20 @@ fun SessionScreen(
             ref = summary?.task,
         )
     }
-    val owningTaskTracker = remember(host.id, owningWorkflowTask?.id) {
+    val workflowEpoch = hostState.onlineEpoch
+    val owningTaskTracker = remember(host, workflowEpoch, owningWorkflowTask?.id) {
         OwningWorkflowTaskViewTracker(fetchTask = { id -> host.client.task(id) })
     }
-    var owningTaskView by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<TaskView?>(null) }
-    var workflowContinueBusy by remember(host.id, owningWorkflowTask?.id) { mutableStateOf(false) }
-    var workflowContinueError by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<String?>(null) }
+    var owningTaskView by remember(owningTaskTracker) { mutableStateOf<TaskView?>(null) }
+    var workflowContinueBusy by remember(owningTaskTracker) { mutableStateOf(false) }
+    var workflowContinueError by remember(owningTaskTracker) { mutableStateOf<String?>(null) }
     val shouldLoadOwningTaskView = shouldFetchOwningWorkflowTaskView(
         task = owningWorkflowTask,
         isOnline = isOnline,
         isArchived = isArchived,
     )
     LaunchedEffect(
-        host.id,
+        owningTaskTracker,
         owningWorkflowTask?.id,
         owningWorkflowTask?.status,
         owningWorkflowTask?.error,
@@ -2680,6 +2681,10 @@ fun SessionScreen(
                                             hostVersion = hostState.effectiveVersion,
                                             localeKey = localeKey,
                                             unsupportedMethods = hostState.unsupportedTaskMethods,
+                                            canSend = {
+                                                workflowEpoch != null && host.state.value.onlineEpoch == workflowEpoch &&
+                                                    app.hostById(host.id) === host && host.isOnline && !app.lock.locked.value
+                                            },
                                         )
                                     ) {
                                         WorkflowContinueResult.Cancelled -> Unit
@@ -2696,7 +2701,6 @@ fun SessionScreen(
                                             if (res.view != null) {
                                                 app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
                                             }
-                                            app.showToast(YuyuStrings.t("Already continued"))
                                         }
                                         is WorkflowContinueResult.Failed -> {
                                             workflowContinueError = res.message

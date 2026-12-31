@@ -765,6 +765,44 @@ class WorkflowTaskRecoveryTest {
         assertFalse(shown.copy(archivedAt = 4_000.0).matchesWorkflowStop(shown))
     }
 
+    @Test
+    fun `continue cannot retry a replacement blocked request with the same round`() = runTest {
+        fun blocked(tool: String, since: Int) = taskViewJson(
+            "running", "stopped",
+            """[{"kind":"blocked","stepId":"backend","reason":{"kind":"tools","missing":["$tool"]}}]""",
+            needsYou = true,
+        ).replace("\"needs\":", """ "waiting":[{"stepId":"backend","since":$since}],"needs":""")
+        val shown = HostClient(FixtureChannel().respondJson("tasks.get", blocked("git", 1))).task("task-1")
+        val card = resolveWorkflowTaskInterruption(shown.summary, shown, hostVersion = "0.2.18")!!
+        assertEquals(BlockedReason.Tools(listOf("git")), card.blockedReason)
+        val replaced = blocked("git", 1).replace(
+            """{"kind":"blocked","stepId":"backend","reason":{"kind":"tools","missing":["git"]}}""",
+            """{"kind":"stuck","stepId":"backend","roundId":"r2","reason":"no_report"}""",
+        )
+        for (live in listOf(blocked("files", 1), blocked("git", 2), replaced, blocked("git", 1))) {
+            val channel = FixtureChannel().respondJson("tasks.get", live)
+                .respondJson("tasks.retry", taskViewJson("running", "working"))
+            HostClient(channel).continueInterruptedWorkflow(card, hostVersion = "0.2.18")
+            assertEquals(if (live == blocked("git", 1)) 1 else 0, channel.recorded.count { it.method == "tasks.retry" })
+        }
+        fun beforeFirstRound(tool: String): String {
+            val json = YuyuJson.parseToJsonElement(blocked(tool, 1)) as JsonObject
+            return JsonObject(json + ("rounds" to kotlinx.serialization.json.JsonArray(emptyList()))).toString()
+        }
+        val first = HostClient(FixtureChannel().respondJson("tasks.get", beforeFirstRound("git"))).task("task-1")
+        val waiting = resolveWorkflowTaskInterruption(first.summary, first, hostVersion = "0.2.18")!!
+        assertNull(waiting.roundId)
+        val changed = FixtureChannel().respondJson("tasks.get", beforeFirstRound("files"))
+        HostClient(changed).continueInterruptedWorkflow(waiting, hostVersion = "0.2.18")
+        assertEquals(listOf("tasks.get"), changed.recorded.map { it.method })
+
+        val reconnect = FixtureChannel().respondJson("tasks.get", blocked("git", 1))
+        HostClient(reconnect).continueInterruptedWorkflow(
+            card, hostVersion = "0.2.18", canSend = { reconnect.recorded.isEmpty() },
+        )
+        assertEquals(listOf("tasks.get"), reconnect.recorded.map { it.method })
+    }
+
     private fun taskViewJson(
         status: String,
         roundState: String,

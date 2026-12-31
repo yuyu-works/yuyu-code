@@ -28,7 +28,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -40,7 +39,6 @@ import com.anzhiyu.yuyucode.android.ui.tasks.taskBlockedElsewhereText
 import com.anzhiyu.yuyucode.android.ui.tasks.taskBlockedReasonText
 import com.anzhiyu.yuyucode.kit.client.WorkflowContinueOutcome
 import com.anzhiyu.yuyucode.kit.client.continueInterruptedWorkflow
-import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.model.CircuitBreakerKind
 import com.anzhiyu.yuyucode.kit.model.SessionInterruptedBannerState
 import com.anzhiyu.yuyucode.kit.model.StuckReason
@@ -49,7 +47,6 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowContinueAction
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowInterruptionKind
 import com.anzhiyu.yuyucode.kit.model.WorkflowTaskInterruption
-import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
 
 /** Result of invoking the host RPC that continues an interrupted or stopped workflow task. */
 internal sealed interface WorkflowContinueResult {
@@ -71,23 +68,10 @@ internal suspend fun executeWorkflowContinue(
     unsupportedMethods: Set<String> = emptySet(),
     note: String? = null,
     unlimited: Boolean = false,
+    canSend: () -> Boolean = { true },
 ): WorkflowContinueResult {
+    if (!canSend()) return WorkflowContinueResult.Cancelled
     if (!host.answers.verifyAllow(allows = true)) return WorkflowContinueResult.Cancelled
-    // The client rereads reopen/retrigger targets. Retry and extension also need a live match.
-    if (interruption.continueAction == WorkflowContinueAction.RETRY_STEP ||
-        interruption.continueAction == WorkflowContinueAction.EXTEND_CIRCUIT_BREAKER
-    ) {
-        val fresh = runCatchingActive { host.client.task(interruption.taskId) }.getOrElse {
-            return WorkflowContinueResult.Failed(it.message ?: YuyuStrings.t("Something went wrong"))
-        }
-        val current = resolveWorkflowTaskInterruption(fresh.summary, fresh, hostVersion, localeKey, unsupportedMethods)
-        if (current == null || current.taskId != interruption.taskId || current.stepId != interruption.stepId ||
-            current.roundId != interruption.roundId || current.continueAction != interruption.continueAction ||
-            current.circuitBreakerNeed?.copy(elapsedMs = 0.0) != interruption.circuitBreakerNeed?.copy(elapsedMs = 0.0)
-        ) {
-            return WorkflowContinueResult.AlreadyContinued(fresh)
-        }
-    }
     return when (
         val outcome = host.client.continueInterruptedWorkflow(
             interruption = interruption,
@@ -96,6 +80,7 @@ internal suspend fun executeWorkflowContinue(
             unsupportedMethods = unsupportedMethods,
             note = note,
             unlimited = unlimited,
+            canSend = canSend,
         )
     ) {
         is WorkflowContinueOutcome.Continued -> {
@@ -104,7 +89,7 @@ internal suspend fun executeWorkflowContinue(
         }
         is WorkflowContinueOutcome.AlreadyContinued -> {
             host.refreshAll()
-            WorkflowContinueResult.AlreadyContinued(outcome.view)
+            if (!canSend()) WorkflowContinueResult.Cancelled else WorkflowContinueResult.AlreadyContinued(outcome.view)
         }
         is WorkflowContinueOutcome.MethodUnsupported -> {
             if (outcome.method.isNotEmpty()) {
