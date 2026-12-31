@@ -3473,7 +3473,7 @@ class HostModel(
             if (loadedProviders != null || loadedAgentProviders != null) {
                 _state.update { cur ->
                     cur.copy(
-                        providers = loadedProviders?.retainingBalanceFailures(cur.providers) ?: cur.providers,
+                        providers = loadedProviders?.mergingBalances(cur.providers) ?: cur.providers,
                         agentProviders = loadedAgentProviders ?: cur.agentProviders,
                     )
                 }
@@ -3758,11 +3758,9 @@ class HostModel(
         val mainModel: String,
     )
 
-    internal val balanceRequests = BalanceRequests(_state) { scope.isActive }
-
     internal suspend fun refreshUsageBalance(
         provider: HostModelProvider, epoch: Long? = _state.value.onlineEpoch,
-    ): HostProviderBalance? = balanceRequests.refresh(provider, epoch) {
+    ): HostProviderBalance? = _state.refreshUsageBalance(provider, epoch, active = { scope.isActive }) {
         client.refreshProviderBalance(provider.id)
     }
 
@@ -3780,7 +3778,7 @@ class HostModel(
                 }
             }
             if (shouldApply) {
-                _state.update { it.copy(providers = loaded.retainingBalanceFailures(it.providers)) }
+                _state.update { it.copy(providers = loaded.mergingBalances(it.providers)) }
             }
         }
     }
