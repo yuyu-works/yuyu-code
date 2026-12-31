@@ -54,19 +54,21 @@ public struct RemoteDesktopHardwareKeys: Sendable {
   @MainActor public mutating func forwardKeyboardKey(
     usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
     modifiers: [RemoteDesktopModifier], composing: Bool, canControl: Bool, hostIsMacOS: Bool,
-    clipboard: RemoteDesktopViewerClipboard, paste: () -> Void,
+    clipboard: RemoteDesktopViewerClipboard, sticky: [RemoteDesktopModifier], paste: () -> Void,
     sendKey: (String, RemoteDesktopInputEvent.KeyAction, [RemoteDesktopModifier]) -> Void
   ) -> Bool {
+    let mapped = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS)
+    // The toolbar keys already use the host's layout. Leave modified shortcuts to sendKey.
+    let plain = sticky.allSatisfy { mapped.contains($0) }
     if handlesPaste(
-      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: modifiers,
-      composing: composing, canControl: canControl && clipboard.handlesKeyboardPaste, paste: paste)
+      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: mapped,
+      composing: composing, canControl: canControl && plain && clipboard.handlesKeyboardPaste, paste: paste)
     {
       return true
     }
     let event = self.event(
       usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
-      modifiers: RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS),
-      composing: composing, canControl: canControl)
+      modifiers: mapped, composing: composing, canControl: canControl)
     guard case .key(let code, let edge, let held)? = event else { return false }
     sendKey(code, edge, held)
     return true

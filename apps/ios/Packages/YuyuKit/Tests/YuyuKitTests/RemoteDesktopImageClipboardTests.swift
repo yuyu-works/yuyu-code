@@ -247,7 +247,11 @@ private let png = Data(
   func key(_ action: RemoteDesktopInputEvent.KeyAction, _ modifiers: [RemoteDesktopModifier], code: String = "KeyV") {
     let sent = keys.forwardKeyboardKey(
       usage: code == "KeyV" ? 25 : 6, action: action, special: nil, letterOrDigit: code, modifiers: modifiers,
-      composing: false, canControl: true, hostIsMacOS: mac, clipboard: phone, paste: pasteFromPanel
+      composing: false, canControl: true, hostIsMacOS: mac, clipboard: phone, sticky: sticky.activeModifiers,
+      paste: {
+        _ = self.sticky.consumeForInput()
+        self.pasteFromPanel()
+      }
     ) { code, edge, held in
       var merged = held
       if edge != .up {
@@ -436,6 +440,24 @@ private let png = Data(
     try await host.sendImage(12)
     try await eventually { host.board.written == ["public.png"] }
     #expect(host.board.image == png && !host.phone.paste())
+  }
+
+  @Test func oneShotShiftAppliesToPhysicalPasteOnly() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.sticky.tap(.shift, at: 1)
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    host.key(.down, [.meta], code: "KeyC")
+    host.key(.up, [], code: "KeyC")
+    try await host.flushInput()
+    let expected: [RemoteDesktopInputEvent] = [
+      .key(code: "KeyV", action: .down, modifiers: [.meta, .shift]), .key(code: "KeyV", action: .up),
+      .key(code: "KeyC", action: .down, modifiers: [.meta]), .key(code: "KeyC", action: .up),
+    ]
+    #expect(host.keyEvents == expected.map { $0.json })
+    #expect(host.board.imageReads == 0 && host.offers.isEmpty)
   }
 
   @Test func recognizesImageReceipts() throws {

@@ -1005,7 +1005,11 @@ final class RemoteDesktopStream {
     hardwareKeys.forwardKeyboardKey(
       usage: usage, action: action, special: special, letterOrDigit: letterOrDigit, modifiers: modifiers,
       composing: composing, canControl: canControl, hostIsMacOS: hostIsMacOS,
-      clipboard: clipboard, paste: { self.sendMacro(.paste) },
+      clipboard: clipboard, sticky: stickyModifiers.activeModifiers,
+      paste: {
+        _ = self.stickyModifiers.consumeForInput()
+        self.sendMacro(.paste)
+      },
       sendKey: { self.sendKey(code: $0, action: $1, extraModifiers: $2) })
   }
 
