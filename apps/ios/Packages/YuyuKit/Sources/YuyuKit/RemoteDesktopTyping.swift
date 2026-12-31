@@ -58,11 +58,12 @@ public struct RemoteDesktopHardwareKeys: Sendable {
     sendKey: (String, RemoteDesktopInputEvent.KeyAction, [RemoteDesktopModifier]) -> Void
   ) -> Bool {
     let mapped = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS)
-    // The toolbar keys already use the host's layout. Leave modified shortcuts to sendKey.
-    let plain = sticky.allSatisfy { mapped.contains($0) }
+    // Toolbar modifiers are already in the host's layout. Consume them only on the path that wins.
+    var combined = mapped
+    for modifier in sticky where !combined.contains(modifier) { combined.append(modifier) }
     if handlesPaste(
-      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: mapped,
-      composing: composing, canControl: canControl && plain && clipboard.handlesKeyboardPaste, paste: paste)
+      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: combined,
+      composing: composing, canControl: canControl && clipboard.handlesKeyboardPaste, paste: paste)
     {
       return true
     }

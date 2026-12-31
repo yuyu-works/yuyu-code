@@ -1131,6 +1131,44 @@ private let png = Data(
     #expect(host.offers.last?.paste == true)
   }
 
+  @Test(arguments: [true, false])
+  func armedHostModifierCombinesWithPhysicalV(mac: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = mac
+    try await host.open()
+    let primary: RemoteDesktopModifier = mac ? .meta : .ctrl
+    for physical in [[RemoteDesktopModifier](), [primary]] {
+      host.board.changeCount += 1
+      host.board.text = "local"
+      host.sticky.tap(primary, at: 1)
+      host.key(.down, physical)
+      host.key(.down, physical)
+      host.key(.up, [])
+      #expect(!host.sticky.hasActiveModifiers)
+    }
+    try await host.flushInput()
+    #expect(host.messages.filter { $0["type"] == "clipboard" && $0["text"] == "local" }.count == 2)
+    #expect(host.board.textReads == 2 && host.keyEvents.isEmpty)
+    host.sticky.tap(.alt, at: 2)
+    host.key(.down, [primary])
+    host.key(.up, [])
+    host.sticky.tap(.shift, at: 3)
+    host.sticky.tap(.shift, at: 3.1)
+    host.key(.down, [primary])
+    host.key(.up, [])
+    host.key(.down, [primary], code: "KeyC")
+    host.key(.up, [], code: "KeyC")
+    try await host.flushInput()
+    let expected: [RemoteDesktopInputEvent] = [
+      .key(code: "KeyV", action: .down, modifiers: [primary, .alt]), .key(code: "KeyV", action: .up),
+      .key(code: "KeyV", action: .down, modifiers: [primary, .shift]), .key(code: "KeyV", action: .up),
+      .key(code: "KeyC", action: .down, modifiers: [primary, .shift]), .key(code: "KeyC", action: .up),
+    ]
+    #expect(host.keyEvents == expected.map { $0.json })
+    #expect(host.sticky.activeModifiers == [.shift] && host.board.textReads == 2)
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
