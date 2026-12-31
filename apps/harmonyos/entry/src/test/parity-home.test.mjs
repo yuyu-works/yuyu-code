@@ -562,7 +562,9 @@ test('workflow steps include future and human steps without a session target', (
     ] };
   const picked = [];
   const page = makePage({ input: input({ tasks: [task] }), onOpenSession: (...args) => picked.push(args) });
-  assert.ok(all(page, 'Row').some(row => row.accessibilityText?.[0] === 'Step 1 of 2'));
+  const step = all(page, 'Row').find(row => row.accessibilityText?.[0] === 'Step 1 of 2');
+  assert.equal(step.flexShrink[0], 0);
+  assert.equal(textNodes(page).find(node => node.text === ' · 1/2').set.maxLines[0], 1);
   unfoldSteps(page);
   assert.match(textOn(page), /Compile.*Round 2.*Human Not reached/);
   assert.equal(controls(page).some(c => c.label.includes('Human')), false);

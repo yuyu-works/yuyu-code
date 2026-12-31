@@ -164,6 +164,7 @@ struct HomeCardTag: View {
       Group {
         if inline {
           HStack(spacing: 0) {
+            Text(verbatim: " · ")
             title.monospacedDigit().padding(.trailing, 3)
             HomeDisclosure(open: expanded)
           }
@@ -211,16 +212,16 @@ struct HomeCardLabel: View {
           .foregroundStyle(Palette.ink).multilineTextAlignment(.leading)
           .lineLimit(size.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true)
           .allowsHitTesting(false).accessibilityHidden(open != nil)
-        if let tag, end.isRunning {
+        if let tag, !tag.inline, end.isRunning {
           VStack(alignment: .leading, spacing: 5) {
             statusLine
             tag
           }
         } else if let tag, tag.inline, !size.isAccessibilitySize {
           HStack(spacing: 0) {
-            statusLine
-            Text(verbatim: " · ").font(Typography.scaled(13.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3).accessibilityHidden(true)
+            detail.text.font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3).lineLimit(1).fixedSize(horizontal: false, vertical: true)
+              .allowsHitTesting(false).accessibilityHidden(open != nil)
             tag.fixedSize()
           }
         } else if let tag {

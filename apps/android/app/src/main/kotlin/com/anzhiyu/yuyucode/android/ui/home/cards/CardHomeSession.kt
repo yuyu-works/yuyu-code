@@ -143,6 +143,7 @@ internal fun CardSessionTree(
     HomeSessionCard(
         title = title, subtitle = subtitle.text, agentId = agent, modifier = modifier,
         progress = subtitle.progress, spokenSubtitle = subtitle.spoken,
+        inlineStep = run != null && unfolds && tagTitle == null,
         onClick = onOpen, onLongClick = onLongClick, waiting = if (unseen) 0 else waiting, running = running && !unseen,
         unread = if (open) node.ownUnread else unread, stacked = batch, tone = tone, dimmed = offline,
         mark = {
@@ -155,7 +156,7 @@ internal fun CardSessionTree(
         tag = if (!unfolds && !hasAgents) null else ({
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (tagTitle != null) HomeCardTag(tagTitle, open) { expanded = !expanded }
-                else if (run != null && unfolds) HomeStepTag(run.stepNumber, steps.size, open, running) { expanded = !expanded }
+                else if (run != null && unfolds) HomeStepTag(run.stepNumber, steps.size, open) { expanded = !expanded }
                 if (hasAgents) AgentListTag(agents, onSession)
             }
         }),

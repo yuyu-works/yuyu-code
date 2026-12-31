@@ -81,6 +81,7 @@ internal fun HomeSessionCard(
     stacked: Boolean = false,
     progress: String? = null,
     spokenSubtitle: String = subtitle,
+    inlineStep: Boolean = false,
     tone: HomeLineTone = when {
         waiting > 0 -> HomeLineTone.Waiting
         running -> HomeLineTone.Strong
@@ -122,7 +123,8 @@ internal fun HomeSessionCard(
                     )
                     HomeCardSubtitle(
                         subtitle, tone, tag, if (stacked) homeCountLine(subtitle, running, waiting > 0) else null,
-                        running = running && !stacked, progress = progress, spoken = spokenSubtitle,
+                        running = running && !stacked && !inlineStep, inlineStep = inlineStep,
+                        progress = progress, spoken = spokenSubtitle,
                     )
                 }
                 Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
@@ -215,9 +217,9 @@ private fun TelegramPlane() {
     }
 }
 
-/** A running card must not change height whenever its command changes. */
+/** With large text a card's tag has a line of its own. */
 @Composable
-internal fun homeTagWraps(running: Boolean): Boolean = running || LocalDensity.current.fontScale > 1.2f
+internal fun homeTagWraps(): Boolean = LocalDensity.current.fontScale > 1.2f
 
 /** [counts] is the line of a stack, which counts what it holds. */
 @Composable
@@ -227,6 +229,7 @@ private fun HomeCardSubtitle(
     tag: (@Composable () -> Unit)?,
     counts: AnnotatedString?,
     running: Boolean,
+    inlineStep: Boolean,
     progress: String?,
     spoken: String,
 ) {
@@ -242,9 +245,10 @@ private fun HomeCardSubtitle(
         }
         addStyle(SpanStyle(color, fontWeight = FontWeight.Medium), 0, text.substringBefore(" · ").length)
     }
-    val wrapTag = tag != null && homeTagWraps(running)
+    val wrapTag = tag != null && (running || homeTagWraps())
     val scale = LocalDensity.current.fontScale
     val lines = when {
+        inlineStep -> if (wrapTag) 2 else 1
         stacked -> if (scale > 1.3f) 2 else 1
         scale > 1.3f -> 3
         scale > 1f -> 2
@@ -287,7 +291,7 @@ internal fun HomeCardTag(label: String, expanded: Boolean, onClick: () -> Unit) 
 
 /** A workflow's place among its steps, which unfolds them. */
 @Composable
-internal fun HomeStepTag(at: Int, total: Int, expanded: Boolean, running: Boolean, onClick: () -> Unit) {
+internal fun HomeStepTag(at: Int, total: Int, expanded: Boolean, onClick: () -> Unit) {
     val spoken = YuyuStrings.tf("Step %lld of %lld", at, total)
     Row(
         Modifier.heightIn(min = 20.dp).clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClick = onClick)
@@ -296,7 +300,7 @@ internal fun HomeStepTag(at: Int, total: Int, expanded: Boolean, running: Boolea
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Text(
-            (if (homeTagWraps(running)) "" else "· ") + "$at/$total", Modifier.clearAndSetSemantics {},
+            (if (homeTagWraps()) "" else "· ") + "$at/$total", Modifier.clearAndSetSemantics {},
             color = Palette.colors.ink3, fontSize = 13.5.sp, lineHeight = 18.sp, maxLines = 1,
         )
         Disclosure(expanded)

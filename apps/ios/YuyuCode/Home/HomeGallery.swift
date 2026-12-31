@@ -870,7 +870,7 @@
       withNewChat.chats = chats + [BotChat(id: "new", kind: .user, createdAt: now, updatedAt: now)]
       answers["bots.newChat"] = try? JSONValue(encoding: BotNewChatResult(chatId: "new", bot: withNewChat))
       answers["tasks.list"] = []
-      if cards && mac {
+      if mac && (cards || page == "home-commands") {
         answers["tasks.list"] = .array([.object(taskSummary(now))])
         answers["tasks.get#\(taskId)"] = taskView(now)
       }
@@ -887,7 +887,7 @@
         info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
     }
 
-    /// -KettuGallery home-commands: compare the same command with and without a tag, then an idle row.
+    /// -KettuGallery home-commands: two long commands, an idle row and a workflow with inline progress.
     private static func commandSessions(path: String, now: Double) -> [Session] {
       let command = """
         cd 'Demo && Samples' && cd web; npm run test -- --reporter=verbose
@@ -1606,6 +1606,12 @@
     private static let taskId = "t-export-shortcut"
 
     private static var stepNames: [(String, String)] {
+      if page == "home-commands" {
+        return [
+          ("spec", "定方案"), ("design", "检查不同屏幕尺寸下导航栏和菜单的布局"), ("build", "写代码"),
+          ("review", "检查代码"), ("test", "写测试"),
+        ]
+      }
       if page == "home-cards" {
         return [
           ("spec", "定方案"), ("design", "设计界面"), ("build", "写代码"), ("review", "检查代码"), ("test", "写测试"), ("ship", "合并"),
@@ -1617,24 +1623,26 @@
       ]
     }
 
-    /// Spec ran from 22 to 16 minutes ago, Design from 16 until it handed in 8 minutes ago.
+    /// Design is still working in home-commands. Other samples have a review waiting.
     private static func taskSummary(_ now: Double) -> JSONObject {
       let at = now - 8 * 60_000
+      let designing = page == "home-commands"
       let times: [(Double, Double)] = [(now - 22 * 60_000, now - 16 * 60_000), (now - 16 * 60_000, at)]
       let steps: [JSONValue] = stepNames.enumerated().map { index, step in
         [
           "id": .string(step.0), "name": .string(step.1),
-          "state": .string(index == 0 ? "done" : index == 1 ? "needs_you" : "not_reached"),
+          "state": .string(index == 0 ? "done" : index == 1 ? (designing ? "running" : "needs_you") : "not_reached"),
           "rounds": .int(index < 2 ? 1 : 0), "agentId": index < 2 ? "claude-code" : nil,
           "sessionId": index < 2 ? .string("g-step-\(step.0)") : nil,
-          "startedAt": index < 2 ? .double(times[index].0) : nil, "endedAt": index < 2 ? .double(times[index].1) : nil,
+          "startedAt": index < 2 ? .double(times[index].0) : nil,
+          "endedAt": index == 0 || (index == 1 && !designing) ? .double(times[index].1) : nil,
         ]
       }
       return [
-        "id": .string(taskId), "projectPath": .string(page == "home-cards" ? "/官网" : tracker),
-        "title": page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
+        "id": .string(taskId), "projectPath": .string(page == "home-cards" || designing ? "/官网" : tracker),
+        "title": designing ? "调整导航栏布局" : page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
         "workflowId": "feature-development", "workflowName": "Feature development", "status": "running",
-        "end": nil, "steps": .array(steps), "at": 2, "needsYou": true, "error": false, "running": true,
+        "end": nil, "steps": .array(steps), "at": 2, "needsYou": .bool(!designing), "error": false, "running": true,
         "branch": "kettu/export-shortcut", "worktreePath": nil, "agents": ["claude-code"], "pinnedAt": nil,
         "archivedAt": nil, "unread": false, "createdAt": .double(at - 3_600_000), "updatedAt": .double(at),
       ]
@@ -1642,6 +1650,7 @@
 
     private static func taskView(_ now: Double) -> JSONValue {
       let at = now - 8 * 60_000
+      let designing = page == "home-commands"
       var view = taskSummary(now)
       view["text"] = "Add an export shortcut to the habit list."
       view["pace"] = "balanced"
@@ -1665,18 +1674,20 @@
       view["notes"] = []
       view["rounds"] = [
         [
-          "id": "r-design", "stepId": "design", "n": 1, "state": "reviewing",
+          "id": "r-design", "stepId": "design", "n": 1, "state": designing ? "working" : "reviewing",
           "by": ["agentId": "claude-code", "model": "opus", "effort": nil], "pickedBy": ["kind": "first"],
           "reason": nil, "sessionId": "g-step-design", "branch": "kettu/export-shortcut",
-          "queuedAt": .double(now - 16 * 60_000), "startedAt": .double(now - 16 * 60_000), "endedAt": .double(at),
-          "outcome": "Done", "note": nil,
-          "document": ["artifactId": "art_gallery", "version": 1, "title": "Export shortcut design"], "sentBack": nil,
+          "queuedAt": .double(now - 16 * 60_000), "startedAt": .double(now - 16 * 60_000),
+          "endedAt": designing ? nil : .double(at),
+          "outcome": designing ? nil : "Done", "note": nil,
+          "document": designing ? nil : ["artifactId": "art_gallery", "version": 1, "title": "Export shortcut design"],
+          "sentBack": nil,
           "stuck": nil, "asking": false, "merge": nil,
         ]
       ]
       view["waiting"] = []
       view["arrows"] = []
-      view["needs"] = [["kind": "review", "stepId": "design", "roundId": "r-design"]]
+      view["needs"] = designing ? [] : [["kind": "review", "stepId": "design", "roundId": "r-design"]]
       return .object(view)
     }
 
