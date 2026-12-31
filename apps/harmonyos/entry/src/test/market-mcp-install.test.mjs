@@ -27,6 +27,7 @@ function install(previous = [old]) {
     relayRegions: { officialPinOf: () => null, setHostRoutePreference() {}, accountChanged() {} },
   });
   const state = { A: [], B: structuredClone(previous), writes: [], cancelled: [], done: [] };
+  state.revision = '1'.repeat(64);
   state.disk = disk;
   state.messages = [];
   store.showToast = text => state.messages.push(text);
@@ -40,14 +41,21 @@ function install(previous = [old]) {
     if (method === 'settings.update') {
       const patch = structuredClone(params.patch.marketplace);
       if (state.legacy && patch.mcpEdit) throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
+      if (patch.mcpExpectedRevision !== undefined &&
+        (patch.mcpExpectedRevision !== state.revision || !state[host].some(row => row.id === patch.mcpEdit.put[0].id))) {
+        throw new HostCallError('invalid_params', 'Server changed or removed');
+      }
       state.writes.push(host);
+      state.revision = String(state.writes.length + 1).repeat(64);
       if (patch.mcp) state[host] = patch.mcp;
       for (const server of patch.mcpEdit?.put ?? []) {
         state[host] = state[host].filter(s => s.id !== server.id).concat(server);
       }
       for (const id of patch.mcpEdit?.remove ?? []) state[host] = state[host].filter(s => s.id !== id);
     }
-    return { marketplace: { mcp: structuredClone(state[host]) } };
+    const result = { marketplace: { mcp: structuredClone(state[host]) } };
+    if (!state.legacy && !state.noRevision) result.mcpServerRevisions = { [old.id]: state.revision };
+    return result;
   };
   const { MarketplaceInstallSheet } = load('components/MarketplaceInstallSheet.ets', {
     ...deps, ...strings, scaledFont: n => n, DARK_PALETTE: { app: 'dark' },
@@ -164,9 +172,8 @@ test('new MCP inputs use the rechecked target version only when the host supplie
 });
 
 test('cancel, closing the sheet and failed sign-in restore the original raw entry on its computer', async () => {
-  for (const exit of ['cancel', 'close', 'error', 'connect', 'legacy']) {
+  for (const exit of ['cancel', 'close', 'error', 'connect']) {
     const s = install();
-    s.legacy = exit === 'legacy';
     if (exit === 'connect') s.page.store.marketConnect = async () => { throw new Error('offline'); };
     const pending = s.page.submitInstall();
     await settle();
@@ -185,6 +192,129 @@ test('cancel, closing the sheet and failed sign-in restore the original raw entr
     assert.deepEqual(s.writes, ['B', 'B']);
     assert.deepEqual(s.done, []);
   }
+});
+
+test('cancel checks the installation revision even if the computer changes after the last read', async () => {
+  for (const edit of ['disable', 'delete', 'unsupported']) {
+    const s = install();
+    await replace(s);
+    const rev = s.revision;
+    const calls = [];
+    const { store } = s.page;
+    const request = store.requestHost;
+    store.requestHost = async (...args) => {
+      if (args[1] === 'settings.update') {
+        calls.push([args[2].patch.marketplace, args[5]]);
+        if (edit === 'unsupported') throw new HostCallError('invalid_params', 'marketplace.mcpEdit');
+        if (edit === 'delete') s.B = [];
+        else s.B[0].on = false;
+        s.revision = '3'.repeat(64);
+      }
+      return request(...args);
+    };
+    await s.page.cancelAndRollback();
+    await reconnect(s);
+    assert.deepEqual(calls, [[{ mcpEdit: { put: [old] }, mcpExpectedRevision: rev }, 'noReplay']], edit);
+    assert.deepEqual(s.writes, ['B']);
+    if (edit === 'delete') assert.deepEqual(s.B, []);
+    else {
+      assert.equal(s.B[0].title, 'New');
+      assert.equal(s.B[0].on, edit === 'unsupported');
+    }
+    assert.equal(s.page.restorePending, false);
+    assert.match(s.messages.at(-1), /computer/i);
+  }
+});
+
+test('a matching key destination and identical contents cannot replace a missing or changed install revision', async () => {
+  for (const change of ['changed', 'missing at install', 'missing at cancel', 'malformed']) {
+    const s = install();
+    const request = s.page.store.requestHost;
+    s.page.store.requestHost = async (...args) => {
+      const reply = await request(...args);
+      reply.mcpKeyTargetVersions = { [old.id]: 'a'.repeat(64) };
+      if (args[1] === 'settings.update' && change === 'missing at install') delete reply.mcpServerRevisions;
+      if (change === 'malformed') reply.mcpServerRevisions = { [old.id]: 'invalid' };
+      return reply;
+    };
+    await replace(s);
+    assert.equal(s.page.stage, 'device', change);
+    if (change === 'changed') s.revision = '3'.repeat(64);
+    if (change === 'missing at cancel') s.noRevision = true;
+    await s.page.cancelAndRollback();
+    assert.deepEqual(s.writes, ['B'], change);
+    assert.equal(s.B[0].title, 'New');
+    assert.match(s.messages.at(-1), /computer/i);
+  }
+});
+
+test('conditional cancellation restores the original input names once even if the reply is lost', async () => {
+  for (const lost of [false, true]) {
+    const entry = { ...old, spec: { ...old.spec, headers: [{ name: 'Workspace', input: true }] } };
+    const s = install([entry]);
+    s.page.item.specRaw.oauth = { flow: 'device' };
+    const { store } = s.page;
+    const request = store.requestHost;
+    let names = ['Workspace'];
+    let held;
+    store.requestHost = async (...args) => {
+      if (args[1] === 'market.keys') return { [old.id]: names };
+      const reply = await request(...args);
+      if (args[1] !== 'settings.update') return reply;
+      if (s.writes.length === 1) {
+        held = { revision: s.revision, names };
+        names = [];
+        return reply;
+      }
+      const patch = args[2].patch.marketplace;
+      if (patch.mcpExpectedRevision === held.revision) names = held.names;
+      if (lost) throw new Error('reply lost');
+      return null;
+    };
+    await replace(s);
+    assert.deepEqual((await store.fetchMcpKeys('B'))[old.id], []);
+    await s.page.cancelAndRollback();
+    if (lost) await reconnect(s);
+    assert.deepEqual(s.B, [entry]);
+    assert.deepEqual((await store.fetchMcpKeys('B'))[old.id], ['Workspace']);
+    assert.deepEqual(s.writes, ['B', 'B']);
+    assert.equal(s.page.change, null);
+  }
+});
+
+test('an older computer can replace servers unless the new spec drops a saved input', async () => {
+  for (const kind of ['saved', 'held', 'retained', 'empty', 'no held method']) {
+    const entry = { ...old, spec: { ...old.spec, headers: [{ name: 'Workspace', input: true }] } };
+    const s = install([entry]);
+    s.noRevision = true;
+    if (kind === 'retained') s.page.item.specRaw.headers = [{ name: 'Workspace', input: true, required: false }];
+    s.page.store.fetchMcpKeys = async () => ({ [old.id]: ['saved', 'retained'].includes(kind) ? ['Workspace'] : [] });
+    s.page.store.fetchMcpHeldKeys = async () => {
+      if (kind === 'no held method') throw new HostCallError('unknown_method', 'market.heldKeys');
+      return { [old.id]: kind === 'held' ? ['Workspace'] : [] };
+    };
+    await replace(s);
+    if (kind !== 'saved' && kind !== 'held') {
+      assert.equal(s.page.stage, 'device', s.page.errorText);
+      assert.deepEqual(s.writes, ['B']);
+    } else {
+      assert.deepEqual(s.writes, [], kind);
+      assert.deepEqual(s.B, [entry]);
+      assert.match(s.page.errorText, /computer/i);
+    }
+  }
+});
+
+test('legacy list writes can still install a replacement but cannot authorize a restore', async () => {
+  const s = install();
+  s.legacy = true;
+  await replace(s);
+  assert.equal(s.page.stage, 'device', s.page.errorText);
+  const installed = structuredClone(s.B);
+  await s.page.cancelAndRollback();
+  assert.deepEqual(s.B, installed);
+  assert.deepEqual(s.writes, ['B']);
+  assert.match(s.messages.at(-1), /computer/i);
 });
 
 test('a fresh server survives cancellation, failure and reconnection', async () => {
@@ -340,7 +470,7 @@ test('a later edit survives reconnection and the user hears why it was kept', as
   assert.equal(s.messages.length, 1);
 });
 
-test('a replacement applied before a lost reply is restored even without the sheet', async () => {
+test('a lost installation receipt cannot borrow the revision returned on reconnection', async () => {
   const s = install();
   const request = s.page.store.requestHost;
   s.page.store.requestHost = async (...args) => {
@@ -356,7 +486,9 @@ test('a replacement applied before a lost reply is restored even without the she
   await settle();
   assert.deepEqual(s.writes, ['B']);
   await reconnect(s);
-  assert.deepEqual(s.B, [old]);
+  assert.equal(s.B[0].title, 'New');
+  assert.deepEqual(s.writes, ['B']);
+  assert.match(s.messages.at(-1), /computer/i);
   assert.deepEqual(s.done, []);
 });
 
@@ -494,8 +626,10 @@ for (const stop of ['locked', 'queued', 'sent']) {
     assert.equal(store.mcpInstalls.get('B')?.size ?? 0, 0);
     await reconnect(s);
     if (stop === 'sent') {
-      assert.deepEqual(s.B, [old]);
-      assert.deepEqual(s.writes, ['B', 'B']);
+      assert.equal(s.B[0].title, 'New');
+      assert.deepEqual(s.writes, ['B']);
+      assert.deepEqual(reads, ['B', 'B', 'B']);
+      assert.match(s.messages.at(-1), /computer/i);
     } else {
       assert.equal(s.B[0]?.title, 'New');
       assert.deepEqual(reads, ['B', 'B'], 'no recovery read after local rejection');
@@ -504,7 +638,7 @@ for (const stop of ['locked', 'queued', 'sent']) {
   });
 }
 
-test('an uncertain host error after settings were applied still restores the original', async () => {
+test('an uncertain host error after installation leaves an unverified write in place', async () => {
   for (const code of ['internal', 'timeout', 'unexpected_error']) {
     const s = install();
     const { store } = s.page;
@@ -517,8 +651,9 @@ test('an uncertain host error after settings were applied still restores the ori
       return reply;
     };
     await replace(s);
-    assert.deepEqual(s.B, [old], code);
-    assert.deepEqual(s.writes, ['B', 'B']);
+    assert.equal(s.B[0].title, 'New', code);
+    assert.deepEqual(s.writes, ['B']);
+    assert.match(s.messages.at(-1), /computer/i);
     assert.equal(s.page.change, null);
     assert.deepEqual(s.done, []);
   }
@@ -540,7 +675,7 @@ test('an uncertain error mentioning mcpEdit cannot trigger a legacy write', asyn
   assert.equal(s.page.change, null);
 });
 
-test('an offline readback after an acknowledged update still needs restoration', async () => {
+test('an offline installation readback cannot authorize a restore after reconnecting', async () => {
   const s = install();
   const request = s.page.store.requestHost;
   s.page.store.requestHost = async (...args) => {
@@ -554,7 +689,9 @@ test('an offline readback after an acknowledged update still needs restoration',
   await replace(s);
   assert.equal(s.page.restorePending, true);
   await reconnect(s);
-  assert.deepEqual(s.B, [old]);
+  assert.equal(s.B[0].title, 'New');
+  assert.deepEqual(s.writes, ['B']);
+  assert.match(s.messages.at(-1), /computer/i);
 });
 
 function holdRequest(s, method) {
@@ -593,7 +730,7 @@ test('a reconnect during a restore waits for the old read and makes just one fre
     read.fail(new Error('host_restarted'));
     await cancel;
     await settle();
-    assert.equal(reads, 1);
+    assert.equal(reads, failAgain ? 1 : 2);
     assert.equal(s.page.restorePending, failAgain);
     if (!failAgain) assert.deepEqual(s.B, [old]);
   }
@@ -617,7 +754,7 @@ test('a reconnect while locked defers the entire restore until unlock', async ()
   assert.deepEqual(calls, []);
   store.setDesktopLocked(false);
   await settle();
-  assert.deepEqual(calls, ['settings.get', 'settings.update']);
+  assert.deepEqual(calls, ['settings.get', 'settings.update', 'settings.get']);
   assert.deepEqual(s.B, [old]);
   assert.equal(s.page.restorePending, false);
 });
@@ -683,7 +820,7 @@ test('only a keyTargets difference counts as restored with a warning, even after
       s.B[0].keyTargets = { workspace: 'updated' };
       if (outcome === 'different title') s.B[0].title = 'Changed';
       if (outcome === 'lost reply') throw new Error('host_restarted');
-      return { marketplace: { mcp: structuredClone(s.B) } };
+      return reply;
     };
     await s.page.cancelAndRollback();
     if (outcome === 'lost reply') {

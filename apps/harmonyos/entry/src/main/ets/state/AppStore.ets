@@ -423,6 +423,7 @@ import {
   McpImportChoice,
   McpInstanceInfo,
   McpLibraryServer,
+  McpSpecHeaderOrEnv,
   McpMarketConnection,
   McpOpenConnectResult,
   McpServerInsight,
@@ -518,6 +519,7 @@ import {
   WorktreeSavedCommits,
   CommunityListingDetail,
   CommunityWorkflowDetail,
+  DiscoverMcpInputField,
   InspectedPluginPlan,
   KeptMarketSkill,
   MarketplaceInstalledRawSources,
@@ -539,6 +541,7 @@ import {
   parseCommunityListingDetail,
   parseCommunityWorkflowDetail,
   parseInspectedPluginPlan,
+  parseDiscoverMcpInputs,
   orderedContents,
   parseKeptMarketSkill,
   parseKeptMarketSkillsFromSettings,
@@ -774,6 +777,7 @@ import {
   buildMcpConnectParams,
   buildMcpEditPutParams,
   buildMcpEditRemoveParams,
+  buildMcpRestoreParams,
   buildMcpImportChoicesParams,
   buildMcpLoginIdParams,
   buildMcpNoticeParams,
@@ -22418,25 +22422,61 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
     if (!current()) return;
     if (!servers || this.isAppLocked()) throw new Error(copy.restoreFailed);
-    const found = servers.find((s: McpLibraryServer): boolean => s.id === change.id)?.raw ?? null;
+    const row = servers.find((s: McpLibraryServer): boolean => s.id === change.id);
+    const found = row?.raw ?? null;
     // A lost reply can mean either write (installation or restoration) already took effect.
     if (this.finishIfRestored(change, found)) return;
-    const ours = change.verified ? orderedContents(found) === orderedContents(change.written)
-      : found !== null && matchesMcpInstall(found, change.written);
-    if (!ours) {
+    if (change.previous === null) return;
+    const revision = change.writtenRevision;
+    const changed = orderedContents(found) !== orderedContents(change.written) ||
+      (revision !== undefined && row?.serverRevision !== undefined && row.serverRevision !== revision);
+    if (changed || !revision || !row?.serverRevision) {
       this.finishMcpInstall(change);
-      this.showToast(copy.restoreChanged, '', undefined, 'alert');
+      this.showToast(changed ? copy.restoreChanged : copy.restoreUnverified, '', undefined, 'alert');
       return;
     }
-    if (change.previous === null) return;
-    const reply = await this.editDiscoverServer(change.hostId, change.id, found, change.previous,
-      (): boolean => current() && !this.isAppLocked());
+    try {
+      await this.requestHost(change.hostId, 'settings.update',
+        buildMcpRestoreParams(change.previous, revision), undefined,
+        (): boolean => current() && !this.isAppLocked(), 'noReplay');
+    } catch (err) {
+      if (!(err instanceof HostCallError) || (!this.mcpWriteNotApplied(err) && err.code !== 'conflict')) {
+        throw err as Error;
+      }
+      if (!current()) return;
+      this.finishMcpInstall(change);
+      this.showToast(copy.restoreUnverified, '', undefined, 'alert');
+      return;
+    }
     if (!current()) return;
     if (this.isAppLocked()) throw new Error(copy.restoreFailed);
-    const restored = mcpInstallServers(reply ?? await this.requestHost(change.hostId, 'settings.get'));
+    const restored = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
     if (!current()) return;
     const server = restored?.find((s: McpLibraryServer): boolean => s.id === change.id)?.raw ?? null;
     if (!restored || this.isAppLocked() || !this.finishIfRestored(change, server)) throw new Error(copy.restoreFailed);
+  }
+
+  private async checkLegacyMcpInputs(hostId: string, server: McpLibraryServer, spec: Object,
+    current: () => boolean): Promise<void> {
+    const kept = parseDiscoverMcpInputs(spec).map((field: DiscoverMcpInputField): string => field.name);
+    const fields = server.spec.type === 'stdio' ? server.spec.env : server.spec.headers;
+    const removed = fields.filter((field: McpSpecHeaderOrEnv): boolean => field.input && !kept.includes(field.name));
+    if (removed.length === 0) return;
+    const check = (names: string[]): void => {
+      if (removed.some((field: McpSpecHeaderOrEnv): boolean => names.includes(field.name))) {
+        throw new Error(marketControls(this.effectiveAppLanguage()).replaceOnComputer);
+      }
+    };
+    const saved = await this.fetchMcpKeys(hostId);
+    if (!current()) return;
+    check(saved[server.id] ?? []);
+    try {
+      const held = await this.fetchMcpHeldKeys(hostId);
+      if (current()) check(held[server.id] ?? []);
+    } catch (err) {
+      if (err instanceof HostCallError && (err.code === 'unknown_method' || err.code === 'method_not_found')) return;
+      throw err as Error;
+    }
   }
 
   async installDiscoverMcpServer(
@@ -22470,9 +22510,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (orderedContents(same?.raw ?? null) !== reviewed) throw new Error(error);
     } else if (same) {
       if (!await confirm(same) || !current()) return null;
+      if (!same.serverRevision && !id.startsWith('local-mcpb:')) {
+        await this.checkLegacyMcpInputs(hostId, same, specRaw, current);
+        if (!current()) return null;
+      }
       const latest = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
       const found = latest?.find((s: McpLibraryServer): boolean => s.id === id);
-      if (!same.raw || JSON.stringify(found?.raw) !== JSON.stringify(same.raw)) throw new Error(error);
+      if (!same.raw || same.serverRevision !== found?.serverRevision ||
+        JSON.stringify(found?.raw) !== JSON.stringify(same.raw)) throw new Error(error);
     }
     if (!current()) return null;
     const previous = same?.raw ?? null;
@@ -22489,9 +22534,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!this.hasMcpInstall(change)) throw new Error(error);
     // A settings.changed event can leave only the acknowledgement in the update reply.
     const settings = updated ?? await this.requestHost(hostId, 'settings.get');
-    const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id)?.raw;
-    if (!this.hasMcpInstall(change) || !written || !matchesMcpInstall(written, entry)) throw new Error(error);
-    change.written = written;
+    const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id);
+    if (!this.hasMcpInstall(change) || !written?.raw || !matchesMcpInstall(written.raw, entry)) throw new Error(error);
+    change.written = written.raw;
+    change.writtenRevision = written.serverRevision;
     change.verified = true;
     return change;
   }
