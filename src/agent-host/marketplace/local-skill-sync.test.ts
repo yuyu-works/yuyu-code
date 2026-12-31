@@ -345,6 +345,32 @@ describe('a local skill updated by another computer', () => {
     expect(await syncOne(service)).toMatchObject({ status: 'failed' })
     expect(await read(service)).toContain('From another computer.')
   })
+
+  it.each(['empty', 'malformed', 'denied'])(
+    'only an explicit reload replaces a pulled skill when its source record is %s',
+    async (damage, context) => {
+      if (damage === 'denied' && (process.platform === 'win32' || process.getuid?.() === 0)) {
+        context.skip()
+      }
+      const service = makeService()
+      const folder = await install(service, 'alpha')
+      await receive(service, 'Peer.', [{ relativePath: 'notes.md', content: 'Peer notes' }])
+      await put(folder, { 'notes.md': 'Local notes' })
+      const dir = service.managedSkillDir(kept[0]!)
+      const record = path.join(path.dirname(dir), '.local-source')
+      if (damage === 'denied') await chmod(record, 0)
+      else await writeFile(record, damage === 'empty' ? '' : 'broken')
+
+      expect(await stateOf(service)).toMatchObject({ state: 'unreadable' })
+      expect(await syncOne(service)).toMatchObject({ status: 'failed' })
+      expect(await read(service, 'notes.md')).toBe('Peer notes')
+      await service.reloadSkill(kept[0]!.id, save)
+      expect(await read(service, 'notes.md')).toBe('Local notes')
+      expect(await stateOf(makeService())).toEqual({ state: 'same' })
+      await put(folder, { 'notes.md': 'Edited' })
+      expect(await stateOf(service)).toEqual({ state: 'changed' })
+    },
+  )
 })
 
 describe('comparing a skill with its local source', () => {

@@ -1188,7 +1188,7 @@ export class MarketSkillsService {
     if (state === 'there') {
       return this.changeSkill(id, async () => {
         const read = await this.readSource(current)
-        const saved = await readDigest(this.managedSkillDir(current))
+        const saved = await readDigest(this.managedSkillDir(current)).catch(() => null)
         if (saved === 'pending' && (await this.matches(current, read, true))) return current
         return this.replaceCopy(current, read, save)
       })
