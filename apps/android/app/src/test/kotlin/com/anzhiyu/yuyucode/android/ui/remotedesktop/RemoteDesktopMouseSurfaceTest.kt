@@ -67,6 +67,7 @@ class RemoteDesktopMouseSurfaceTest {
     private var view = TrackpadViewportState()
     private var origin = Offset.Zero
     private val allowed = mutableStateOf(true)
+    private val wakes = mutableListOf<MouseMove>()
     private val area = mutableStateOf(DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f))
     private val display = mutableStateOf(0)
     private lateinit var surface: DesktopMouseSurface
@@ -84,6 +85,7 @@ class RemoteDesktopMouseSurfaceTest {
                 surface = rememberDesktopMouse(
                     input, scroll, area.value, allowed.value, "viewer", display.value,
                     { allowed.value }, { view }, { view = it }, { armed }, { armed = emptyList() },
+                    wake = { wakes += it },
                 )
                 Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
                     .desktopMouse(surface)
@@ -96,6 +98,7 @@ class RemoteDesktopMouseSurfaceTest {
                     })
             }
             idle(200)
+            owner.windowFocusChanged(true)
             check()
         } finally {
             owner.close()
@@ -149,6 +152,27 @@ class RemoteDesktopMouseSurfaceTest {
             event.recycle()
         }
         idle()
+    }
+
+    @Test
+    fun onlyRealHoverMovementCanAskToWakeWithoutPanning() = scene {
+        allowed.value = false
+        view = view.copy(zoom = 2f)
+        val start = view
+        idle()
+        dispatch(MotionEvent.ACTION_HOVER_ENTER, 100f)
+        dispatch(MotionEvent.ACTION_DOWN, 200f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_UP, 200f)
+        dispatch(MotionEvent.ACTION_SCROLL, 300f)
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 500f)
+        assertTrue(wakes.isEmpty())
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 399f)
+        idle(400)
+        val aim = area.value.aim(399f, 200f, start)
+        assertEquals(listOf(MouseMove(aim.cursorX.toDouble(), aim.cursorY.toDouble())), wakes)
+        assertTrue(sent.isEmpty())
+        assertEquals(start, view)
+        assertFalse(surface.overPicture)
     }
 
     @Test

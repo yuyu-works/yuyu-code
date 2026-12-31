@@ -500,6 +500,9 @@ fun RemoteDesktopScreen(
                 minOf(layout.clear.bottom, maxHeight.value - covered), session.activeDisplay, isMacHost,
             ),
             enabled = canControl && !panelOpen && !voiceShown,
+            wake = if (session.canWake(localTouchLocked) && !panelOpen && !voiceShown) {
+                { move -> if (!app.lock.locked.value) controller.wakeDisplay(localTouchLocked, move) }
+            } else null,
             viewerId = session.viewerId,
             display = session.activeDisplayIndex,
             canControl = { controller.acceptsPointer && !localTouchLocked && !panelOpen && !app.lock.locked.value },

@@ -563,11 +563,11 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    /** A single unmodified press, never a replay of the touch or the keyboard's armed modifiers. */
-    fun wakeDisplay(localTouchLocked: Boolean) {
-        if (stopped || !_uiState.value.canWake(localTouchLocked)) return
+    fun wakeDisplay(localTouchLocked: Boolean, movement: RemoteDesktopInputEvent.MouseMove? = null) {
+        if (stopped || pausedByLifecycle || binarySession?.pendingMode == RemoteDesktopMode.VIEW) return
+        if (!_uiState.value.canWake(localTouchLocked)) return
         _uiState.update { it.copy(wakeRequested = true) }
-        dispatchSingleInput(RemoteDesktopInputEvent.Key("ShiftLeft"))
+        dispatchSingleInput(movement ?: RemoteDesktopInputEvent.Key("ShiftLeft"))
     }
 
     /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */

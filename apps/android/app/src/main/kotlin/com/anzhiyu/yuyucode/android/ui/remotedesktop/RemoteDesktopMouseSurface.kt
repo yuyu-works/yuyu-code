@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
 import com.anzhiyu.yuyucode.kit.model.DesktopMouseWheel
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
@@ -69,6 +70,7 @@ internal class DesktopMouseSurface(
     private val show: (TrackpadViewportState) -> Unit,
     private val armed: () -> List<RemoteDesktopModifier>,
     private val consume: () -> Unit,
+    private val wake: (MouseMove) -> Unit,
 ) {
     private val mouse get() = input.mouse
     private var pan: Job? = null
@@ -91,6 +93,8 @@ internal class DesktopMouseSurface(
     private var verticalDp = 0f
     private var area = DesktopMouseArea(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
     private var nativeDevice = 0
+    private var hoverPosition: Offset? = null
+    private var hoverMoved = false
     private var pad = false
     private var indirectFinger = false
     private var pinch: Float? = null
@@ -151,6 +155,11 @@ internal class DesktopMouseSurface(
     // Compose 1.8 exposes buttons and keyboard state but not the underlying device or gesture axes.
     // Read the batch here, never retain a pooled MotionEvent.
     fun observe(event: MotionEvent) {
+        // Compose can replay a stationary hover on relayout and synthesize enters before clicks.
+        val position = Offset(event.rawX, event.rawY)
+        hoverMoved = event.actionMasked == MotionEvent.ACTION_HOVER_MOVE && event.buttonState == 0 &&
+            event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE && (event.deviceId != nativeDevice || position != hoverPosition)
+        hoverPosition = position
         nativeDevice = event.deviceId
         pinch = null
         pinchOffset = Offset.Zero
@@ -222,6 +231,15 @@ internal class DesktopMouseSurface(
         }
         val x = position.x / density
         val y = position.y / density
+        if (hoverMoved && (kind == Kind.MOVE || kind == Kind.ENTER) && !allowed() && pinch == null && swipe == null) {
+            hoverMoved = false
+            val view = viewport()
+            if (area.contains(x, y, view)) {
+                val at = area.aim(x, y, view)
+                wake(MouseMove(at.cursorX.toDouble(), at.cursorY.toDouble()))
+            }
+            return stop()
+        }
         if (kind != Kind.EXIT) pinch?.let { factor ->
             val view = viewport()
             if (area.contains(x, y, view)) {
@@ -325,6 +343,7 @@ internal fun rememberDesktopMouse(
     enabled: Boolean, viewerId: String?, display: Int, canControl: () -> Boolean,
     viewport: () -> TrackpadViewportState, show: (TrackpadViewportState) -> Unit,
     armed: () -> List<RemoteDesktopModifier>, consume: () -> Unit,
+    wake: ((MouseMove) -> Unit)? = null,
 ): DesktopMouseSurface {
     val activity = LocalActivity.current as? MainActivity
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -334,10 +353,15 @@ internal fun rememberDesktopMouse(
     val scope = rememberCoroutineScope()
     val permitted = rememberUpdatedState(canControl)
     val current = rememberUpdatedState(enabled)
+    val wakeNow = rememberUpdatedState(wake)
     val surface = remember(input, lifecycle) {
         DesktopMouseSurface(scope, input, scroll, {
             current.value && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && permitted.value()
-        }, viewport, show, armed, consume)
+        }, viewport, show, armed, consume) { move ->
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && view.hasWindowFocus()) {
+                wakeNow.value?.invoke(move)
+            }
+        }
     }
     SideEffect { surface.layout(area, scale, ViewConfiguration.get(context)) }
     DisposableEffect(surface, enabled, viewerId, display, area.display?.id) {
