@@ -8686,13 +8686,13 @@ describe('input and cursor copies across the desktop bridge', () => {
     s
       .inputs()
       .filter((m) => m.type === 'input' && m.event.kind === 'key' && m.event.code === 'KeyV')
-  async function holdChunk(s: Awaited<ReturnType<typeof setup>>, kind = 3) {
+  async function holdChunk(s: Awaited<ReturnType<typeof setup>>, kind = 3, from = s.clip.viewer) {
     const stopped = Promise.withResolvers<void>(),
       resume = Promise.withResolvers<void>()
-    const write = s.clip.viewer.write.bind(s.clip.viewer)
+    const write = from.write.bind(from)
     // Keep the stream ordered. Only control messages and media copies can pass a held chunk.
     let tail = Promise.resolve()
-    s.clip.viewer.write = (bytes) =>
+    from.write = (bytes) =>
       (tail = tail.then(async () => {
         if (bytes[1] === kind) {
           stopped.resolve()
@@ -9005,6 +9005,30 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'PrintScreen' } })
     await vi.waitFor(() => expect(s.received).toEqual([s.held.image]), { timeout: 1750 })
   })
+  it('keeps a host image in flight during text sync on refocus', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s, 3, s.clip.host)
+    s.client.windowFocus(false)
+    await Promise.resolve()
+    s.local.text = 'copied while away'
+    s.local.stamp++
+    const image = new Uint8Array(19_010)
+    image.set(sample())
+    s.held.image = image
+    s.viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'PrintScreen' } })
+    await hold.stopped
+    s.client.windowFocus(true)
+    s.paste.resolve()
+    await s.client.offer()
+    await vi.waitFor(() => expect(s.held.last).toBe(s.local.text))
+    hold.resume()
+    await vi.waitFor(() => expect(s.notices.at(-1)?.kind).toBe('imageBlocked'))
+    expect(s.received).toHaveLength(0)
+    const notice = s.notices.at(-1)
+    if (notice?.kind === 'imageBlocked') await notice.retry()
+    expect(s.received).toEqual([image])
+  })
+
   it('offers a copied image again after the clipboard held text', async () => {
     const s = await setup()
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
@@ -9222,6 +9246,23 @@ describe('input and cursor copies across the desktop bridge', () => {
     if (env.YUYU_RD_REAL_MACHINE === '1')
       expect(Math.max(...loaded.map((s) => s.handled - s.due))).toBeLessThan(50)
   }, 20000)
+  it('accepts a replacement clipboard stream before the old close arrives', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const port = createMemoryPortPair()
+    const messages: unknown[] = []
+    port.client.onMessage((message) => messages.push(message))
+    const meta = { viewerId: s.viewer.id, v: 1 }
+    s.service.connectDataLanePort(s.caller, 'rd/clip', meta, port.host)
+    await vi.waitFor(() => expect(messages).not.toHaveLength(0))
+    expect(messages[0]).toMatchObject({ type: 'lane.ack', ok: true })
+    await s.clip.viewer.cancel()
+    s.held.image = sample()
+    s.viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'PrintScreen' } })
+    await vi.waitFor(() => expect(messages[1]).toMatchObject({ type: 'lane.data' }))
+    port.client.close()
+  })
+
   it('pastes a viewer image over a separate stream, leaving control alive if it closes', async () => {
     const { viewer, client, images, capture, clip } = await setup()
     await vi.waitFor(() => expect(client.connected).toBe(true))
@@ -9382,20 +9423,21 @@ describe('input and cursor copies across the desktop bridge', () => {
       },
     }
     const shown: RemoteDesktopHostToViewerControl[] = []
+    const local = { text: '', stamp: 1 }
     const client = new ViewerClipboard({
       hostId: 'host',
       fileAction: (message) => viewer.write(message),
       own: {
         files: files?.call,
-        sequence: async () => 1,
-        read: async () => ({ kind: 'none' }),
+        sequence: async () => local.stamp,
+        read: async () => (local.text ? { kind: 'text', text: local.text } : { kind: 'none' }),
         write: async () => {},
         writeImage: async (bytes) => {
           received.push(bytes)
         },
       },
       aim: (id) => viewer.write({ type: 'clipboard.target', id }),
-      send() {},
+      send: (part) => viewer.write(part),
       type() {},
       say(m) {
         notices.push(m)
@@ -9481,6 +9523,8 @@ describe('input and cursor copies across the desktop bridge', () => {
       capture,
       images,
       held,
+      local,
+      caller,
       received,
       notices,
       client,

@@ -27,6 +27,7 @@ interface Pending {
   drop?: boolean
   accepted: boolean
   handedOff?: boolean
+  stamp?: Promise<number | null>
   focus: number
 }
 
@@ -44,6 +45,7 @@ export class ViewerFiles {
     private readonly active: () => boolean,
     private readonly aim: (id: number) => void,
     private readonly synced: () => void,
+    private readonly sequence?: () => Promise<number | null>,
   ) {}
   inspect(files?: unknown[], paste = false) {
     return this.call(
@@ -107,6 +109,7 @@ export class ViewerFiles {
       accept: () => {
         if (batch !== this.batch || !this.active() || batch.accepted) return
         batch.accepted = true
+        batch.stamp = this.sequence?.().catch(() => null)
         this.progress()
         this.link().wantFiles(id)
       },
@@ -190,9 +193,12 @@ export class ViewerFiles {
         },
       })
     }
+    const expected = batch.stamp ? await batch.stamp : undefined
+    if (this.batch !== batch || !this.active()) return
     const result = await this.call(
       {
         op: 'transfer',
+        expected,
         hostId: this.hostId,
         offer,
         source,

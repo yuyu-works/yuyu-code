@@ -2268,6 +2268,33 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     clipboard: true,
     capabilities: ['clipboard.image'],
   }
+  it.each(['MetaLeft', 'ControlLeft'])(
+    'forwards captured V before another key goes down with %s',
+    async (modifier) => {
+      const mac = modifier === 'MetaLeft'
+      vi.stubGlobal('window', { kettu: { client: 'desktop', platform: mac ? 'darwin' : 'win32' } })
+      const t = await paintedSession()
+      t.control(imageSharing)
+      const keys = [modifier, 'KeyV', 'KeyC']
+      const key = (action: 'down' | 'up', code: string) => {
+        const held = action === 'down' || code !== modifier
+        sendRemoteDesktopKeyEvent(
+          'pointer',
+          action,
+          { code, ctrlKey: held && !mac, metaKey: held && mac, altKey: false, shiftKey: false },
+          { captureShortcuts: true },
+        )
+      }
+      for (const code of keys) key('down', code)
+      for (const code of ['KeyV', 'KeyC', modifier]) key('up', code)
+      expect(t.inputs()).toEqual([
+        ...keys.map((code) => expect.objectContaining({ code, action: 'down' })),
+        ...['KeyV', 'KeyC', modifier].map((code) =>
+          expect.objectContaining({ code, action: 'up' }),
+        ),
+      ])
+    },
+  )
   it.each(['darwin', 'win32'])(
     'restores captured V for text or absent paste events and blocks unavailable images on %s',
     async (platform) => {

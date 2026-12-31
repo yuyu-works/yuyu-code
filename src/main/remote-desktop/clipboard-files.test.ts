@@ -214,12 +214,15 @@ describe('desktop clipboard files', () => {
 
   it('shows a saved download without claiming a clipboard write and reports an unsupported list without a batch', async () => {
     const say = vi.fn()
+    let stamp = 1
+    const files = vi.fn(async () => 'downloaded' as const)
     const client = new ViewerClipboard({
       hostId: 'h',
       own: {
         read: async () => ({ kind: 'none' }),
         write: async () => {},
-        files: async () => 'downloaded',
+        sequence: async () => stamp,
+        files,
       },
       say,
       send() {},
@@ -236,8 +239,14 @@ describe('desktop clipboard files', () => {
     const notice = say.mock.lastCall?.[0]
     expect(notice?.kind).toBe('files')
     notice.accept()
+    stamp++
     client.fileStatus({ type: 'clipboard.files', status: 'ready', id: 1, token: 'a'.repeat(32) })
     await vi.waitFor(() => expect(say).toHaveBeenLastCalledWith({ kind: 'downloaded' }))
+    expect(files).toHaveBeenCalledWith(
+      expect.objectContaining({ expected: 1 }),
+      undefined,
+      expect.any(Function),
+    )
     client.fileStatus({ type: 'clipboard.files', status: 'failed', id: 0 })
     expect(say).toHaveBeenLastCalledWith({ kind: 'unsupportedFiles' })
     peer.close()

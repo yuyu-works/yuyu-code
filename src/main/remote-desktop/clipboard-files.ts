@@ -474,7 +474,10 @@ export class PageFiles {
         return 'failed'
       this.sources.delete(r.source)
     }
-    const stamp = !source ? this.shelf.system.sequence?.().catch(() => null) : undefined
+    const stamp =
+      !source && r.expected === undefined
+        ? this.shelf.system.sequence?.().catch(() => null)
+        : r.expected
     const batch = new ClipboardBatch(page, this.host, progress)
     this.running.set(r.token, batch)
     try {

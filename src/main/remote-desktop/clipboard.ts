@@ -225,7 +225,6 @@ export class ClipboardShare {
   private writing: Promise<void> | null = null
   private pasteUntil = 0
   private focus = 0
-  private initial?: Promise<void>
   private lastChange?: Promise<number | null>
   private tail = Promise.resolve()
   /** Serialize both formats through the paste itself, not just the native write. */
@@ -251,10 +250,10 @@ export class ClipboardShare {
       version !== 1 ||
       !viewer.clipboard ||
       !viewer.dataLaneControl ||
-      viewer.dataLaneVideo?.controlId !== viewer.dataLaneControl.id ||
-      viewer.clip
+      viewer.dataLaneVideo?.controlId !== viewer.dataLaneControl.id
     )
       throw new PortRequestError({ code: 'forbidden', message: 'Invalid clipboard stream' })
+    viewer.clip?.close()
     const pace = viewer.caller.via === 'relay' ? new ClipPace() : undefined
     let target: { id: number; focus: number; input: ViewerRecord['inputTarget'] } | undefined
     let started = false
@@ -390,9 +389,8 @@ export class ClipboardShare {
     this.peer = peer
     this.assembler = new ClipboardAssembler()
     this.stopLooking()
-    this.known = { kind: 'none' }
     this.lastChange = peer?.clip?.() ? this.sequence() : undefined
-    this.initial = peer ? this.look(peer, false) : undefined
+    if (peer) void this.look(peer, false)
   }
 
   /** Never finish a paste with pieces from another screen or control stream. */
@@ -429,7 +427,7 @@ export class ClipboardShare {
   receive(part: RemoteDesktopClipboardPart): CameText | null {
     const text = this.assembler.push(part)
     if (text === null) return null
-    this.peer?.clip?.()?.link.cancel()
+    if (part.paste) this.peer?.clip?.()?.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
     return { text, paste: part.paste === true, signal: this.newest?.signal }
@@ -481,7 +479,6 @@ export class ClipboardShare {
   }
 
   private async look(peer: ClipboardPeer, send: boolean): Promise<void> {
-    if (send) await this.initial
     let now: ClipboardText
     let writes: number
     let turn: number

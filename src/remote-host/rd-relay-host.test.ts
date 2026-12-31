@@ -403,6 +403,34 @@ describe('Paired Remote Desktop relay admission', () => {
     expect(await (await env.connect(true, data)).answered).toBe(false)
   })
 
+  it.each(['port', 'ack'])('allows a clipboard retry after a failed %s', async (failure) => {
+    let attempts = 0
+    const { lane } = await watch({
+      openRemoteDesktopLanePort: async ({ channel }) => {
+        const fail = channel === 'rd/clip' && ++attempts === 1
+        if (fail && failure === 'port') return null
+        const [remote, main] = memoryPorts()
+        main.send({
+          type: 'lane.ack',
+          ok: !fail,
+          ...(fail && { error: { code: 'forbidden', message: 'Unavailable' } }),
+        })
+        return remote
+      },
+    })
+    for (const stream of [5, 7]) {
+      await lane.send({
+        type: 'lane.open',
+        target: { ...controlTarget, channel: 'rd/clip' },
+        stream,
+        initWindow: 32_768,
+        meta: { viewerId: binding.viewerId, v: 1 },
+      })
+      await received(lane, expect.objectContaining({ type: 'lane.ack', stream, ok: stream === 7 }))
+    }
+    expect(attempts).toBe(2)
+  })
+
   it.each(['logout', 'unpair', 'withdrawal'])('releases on %s', async (cause) => {
     const register = vi.fn<(binding: RdRelayBinding, signal: AbortSignal) => Promise<null>>(
       async () => null,

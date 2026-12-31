@@ -73,7 +73,14 @@ export type PageFileRequest =
   | { op: 'cancel'; token: string }
   | { op: 'retry'; token: string }
   | { op: 'settle'; token: string; success: boolean; failure?: RemoteTransferFailure }
-  | { op: 'transfer'; token: string; hostId: string; source?: string; offer: FileOffer }
+  | {
+      op: 'transfer'
+      token: string
+      hostId: string
+      source?: string
+      offer: FileOffer
+      expected?: number | null
+    }
 export type FileSelection = { offer: FileOffer; source: string }
 export type FileResult =
   | FileSelection

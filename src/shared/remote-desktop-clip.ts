@@ -115,8 +115,8 @@ export class ClipPace {
     const now = performance.now()
     if (now - this.last > 300) this.credit = 0
     this.last = now
-    // Both streams are charged for padded channel frames, including their tags.
-    this.credit = Math.min(32 * 1024, this.credit + (bytes * 3) / 7)
+    // Leave room for extra padding when stream credit splits a clipboard frame.
+    this.credit = Math.min(32 * 1024, this.credit + (bytes * 2) / 5)
   }
   async take(limit: number, current: () => boolean): Promise<number> {
     while (current()) {

@@ -46,25 +46,34 @@ describe('ClipboardShare', () => {
     return { clipboard, share, sent, peer, warn }
   }
 
-  it('keeps the first read private even when an ordinary click beats its reply', async () => {
+  it('sends copied text on schedule while the first read is pending', async () => {
     const board = new FakeClipboard()
     const first = Promise.withResolvers<ClipboardText>()
     const read = vi.fn(board.read).mockReturnValueOnce(first.promise)
     const send = vi.fn()
     const share = new ClipboardShare({ ...board, read }, vi.fn())
     share.follow({ viewerId: 'a', send })
-    await vi.advanceTimersByTimeAsync(0)
-    share.noteInput({ kind: 'mouseButton', action: 'up', button: 'left' })
-    await vi.advanceTimersByTimeAsync(110)
-    first.resolve(board.held)
-    await vi.advanceTimersByTimeAsync(1500)
-    expect(send).not.toHaveBeenCalled()
-    expect(read).toHaveBeenCalledTimes(5)
+    await vi.advanceTimersByTimeAsync(1)
     board.held = { kind: 'text', text: 'after' }
     share.noteInput(COPY)
-    await vi.advanceTimersByTimeAsync(1700)
-    expect(send).toHaveBeenCalledExactlyOnceWith(clipboardParts(0, 'after')[0])
+    await vi.advanceTimersByTimeAsync(100)
+    expect.soft(send).toHaveBeenCalledExactlyOnceWith(clipboardParts(0, 'after')[0])
+    await vi.advanceTimersByTimeAsync(50)
+    first.resolve(board.held)
+    await vi.advanceTimersByTimeAsync(1350)
+    expect(read).toHaveBeenCalledTimes(5)
+    expect(send).toHaveBeenCalledOnce()
   })
+
+  it('keeps known text across a failed first read for another viewer', async () => {
+    const { clipboard, share, peer, sent } = await setUp()
+    vi.spyOn(clipboard, 'read').mockRejectedValueOnce(Error('busy'))
+    share.follow({ ...peer, viewerId: 'b' })
+    share.noteInput({ kind: 'mouseButton', action: 'up', button: 'left' })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(sent).toEqual([])
+  })
+
   it('sends the first text copied after an initial clipboard read failed', async () => {
     const board = new FakeClipboard()
     const share = new ClipboardShare(

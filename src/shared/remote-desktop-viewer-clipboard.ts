@@ -59,10 +59,17 @@ export class ViewerClipboard {
   private nextOfferId = 0
   private focus = 0
   private offeredFocus?: number
-  private away?: Promise<number | null>
+  private away?: { stamp: number | null }
   windowFocus(focused: boolean): void {
     if (focused) this.away = undefined
-    else this.away ??= this.deps.own.sequence?.().catch(() => null) ?? Promise.resolve(null)
+    else if (!this.away) {
+      this.away = { stamp: null }
+      const away = this.away
+      void this.deps.own.sequence?.().then(
+        (n) => (away.stamp = n),
+        () => {},
+      )
+    }
   }
   supportsImages = false
   private reading = 0
@@ -101,6 +108,7 @@ export class ViewerClipboard {
           () => {
             this.both = null
           },
+          this.deps.own.sequence,
         )
       }
       this.link = new ClipTransfer({
@@ -120,7 +128,9 @@ export class ViewerClipboard {
         progress: (part) => this.progress(part),
         large: () => this.deps.say({ kind: 'large' }),
         failed: () => this.disconnect(),
-        sequence: this.deps.own.sequence ? () => this.away ?? this.deps.own.sequence!() : undefined,
+        sequence: this.deps.own.sequence
+          ? () => (this.away ? Promise.resolve(this.away.stamp) : this.deps.own.sequence!())
+          : undefined,
         image: (bytes, offer) => this.acceptImage(bytes, offer),
       })
     } else if (this.laneId === event.viewerId) {
@@ -286,6 +296,11 @@ export class ViewerClipboard {
   async paste(text: string, shares: boolean, eventFiles?: File[], image?: Blob): Promise<void> {
     const generation = this.generation
     const focus = this.focus
+    if (text) {
+      this.files?.dismiss()
+      this.link?.cancel()
+      this.reading++
+    }
     const before = this.pasting
     const files = eventFiles && this.files
     const inspected = files?.inspect(eventFiles, true)
@@ -295,12 +310,8 @@ export class ViewerClipboard {
       if (generation !== this.generation) return
       if (files && (await files.paste(undefined, focus, inspected))) return
       if (generation !== this.generation) return
-      if (text) {
-        this.files?.dismiss()
-        this.link?.cancel()
-        this.reading++
-        await this.pasteNow(text, shares, generation)
-      } else if (image && shares) sending = this.pasteImage(image, focus)
+      if (text) await this.pasteNow(text, shares, generation)
+      else if (image && shares) sending = this.pasteImage(image, focus)
     })()
     this.pasting = pasting
     try {
