@@ -12,6 +12,7 @@ import {
   groupPluginAllowances,
   isHostVersionKnownOlderThan,
   listPluginPermissions,
+  orderedContents,
   pickMemoryBackendText,
 } from '@yuyu/kit';
 import type {
@@ -36,6 +37,7 @@ import { TurnDots } from './TurnDots';
 import type { AppStore } from '../state/AppStore';
 import { showAppAlert } from '../state/AppAlert';
 import { HostCallError } from '../state/HostSessions';
+import { mcpInstallServers } from '../state/McpProtocol';
 import type { McpInstallChange } from '../state/McpProtocol';
 import { formatRpcFailure } from '../yuyu/YuyuServerCopy';
 import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets, pluginInstallLabel, replacementVersion } from '../state/PluginInstallBatch';
@@ -1038,6 +1040,7 @@ export struct MarketplaceAddFolderSheet {
   @State private bundleValues: Record<string, string> = {};
   @State private committedBundle: LocalBundleServer | null = null;
   private bundleChange: McpInstallChange | null = null;
+  private reviewedBundle: string = '';
   private bundleGuard: () => boolean = (): boolean => false;
 
   aboutToDisappear(): void {
@@ -1069,6 +1072,7 @@ export struct MarketplaceAddFolderSheet {
     this.bundlePlan = null;
     this.bundleValues = {};
     this.committedBundle = null;
+    this.reviewedBundle = '';
     if (!this.busy) void this.releaseBundleChange();
   }
 
@@ -1104,8 +1108,8 @@ export struct MarketplaceAddFolderSheet {
         }
         this.pluginPlan = plan;
       } else {
-        const version = this.store.hostDetailsByHost?.[host]?.version?.trim() || this.store.hostById(host)?.version;
-        if (isHostVersionKnownOlderThan(version, '0.2.19')) {
+        const version = this.store.hostById(host)?.version;
+        if (isHostVersionKnownOlderThan(version, '0.2.20')) {
           throw new Error(formatRpcFailure('unknown_method', undefined, undefined, this.strings.language, undefined, this.hostName));
         }
         this.bundleGuard = this.store.hostWriteGuard(host);
@@ -1116,6 +1120,10 @@ export struct MarketplaceAddFolderSheet {
         }
         if (plan === null) {
           throw new Error(this.strings.language === 'zh-CN' ? '未能读取 .mcpb 扩展包。' : 'Could not prepare this MCP bundle.');
+        }
+        if (plan.token && !plan.serverId?.startsWith('local-mcpb:')) {
+          void this.store.cancelBundle(host, plan.token).catch((): void => {});
+          throw new Error(formatRpcFailure('unknown_method', undefined, undefined, this.strings.language, undefined, this.hostName));
         }
         let vals: Record<string, string> = {};
         for (let i = 0; i < plan.inputs.length; i++) {
@@ -1180,9 +1188,23 @@ export struct MarketplaceAddFolderSheet {
 
     // Commit consumes the token. A failed registration or key write can retry on this computer.
     if (!this.committedBundle) {
+      const existing = mcpInstallServers(await this.store.requestHost(host, 'settings.get'));
+      if (!current()) return false;
+      if (!existing || !plan.serverId) throw new Error(copy.serverChanged);
+      const same = existing.find((item: McpLibraryServer): boolean => item.id === plan.serverId);
+      if ((same?.title ?? null) !== (plan.replaces ?? null)) throw new Error(copy.serverChanged);
+      const reviewed = orderedContents(same?.raw ?? null);
+      if (same) {
+        if (!await this.confirmBundleReplacement(same, plan.name, current) || !current()) return false;
+        const latest = mcpInstallServers(await this.store.requestHost(host, 'settings.get'));
+        if (!current()) return false;
+        const found = latest?.find((item: McpLibraryServer): boolean => item.id === plan.serverId);
+        if (!found || orderedContents(found.raw ?? null) !== reviewed) throw new Error(copy.serverChanged);
+      }
       const made = await this.store.commitBundle(host, token, args, current) as LocalBundleServer | null;
       if (!current()) return false;
-      if (!made?.spec || !made.id?.startsWith('local-mcpb:')) throw new Error(copy.serverChanged);
+      if (!made?.spec || made.id !== plan.serverId) throw new Error(copy.serverChanged);
+      this.reviewedBundle = reviewed;
       this.committedBundle = made;
     }
     const server = this.committedBundle;
@@ -1190,9 +1212,8 @@ export struct MarketplaceAddFolderSheet {
     if (!change) {
       try {
         change = await this.store.installDiscoverMcpServer(host, server.id, server.title, 'manual', server.version,
-          server.spec, 'all', (old: McpLibraryServer): Promise<boolean> =>
-            this.confirmBundleReplacement(old, server.title, current), current,
-          (writing: McpInstallChange): void => { this.bundleChange = writing; });
+          server.spec, 'all', (): Promise<boolean> => Promise.resolve(false), current,
+          (writing: McpInstallChange): void => { this.bundleChange = writing; }, this.reviewedBundle);
       } catch (err) {
         await this.releaseBundleChange();
         if (err instanceof HostCallError && err.hostText.includes('must be manual: and a UUID')) {

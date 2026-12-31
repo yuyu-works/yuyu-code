@@ -85,6 +85,34 @@ test('changing computers requires consent for the exact existing server before w
   assert.equal(s.B[0].on, true);
 });
 
+test('the installed sheet checks required keys on its own computer before offering a trial', async () => {
+  const s = install([]);
+  s.page.item.oauthFlow = null;
+  s.page.item.specRaw.headers = [{ name: 'KEY', input: true, required: true, secret: true }];
+  s.page.inputValues = { KEY: 'sample' };
+  let names = { [old.id]: ['KEY'] };
+  s.page.store.fetchMcpKeys = async id => {
+    assert.equal(id, 'B');
+    if (!names) throw new Error('offline');
+    return names;
+  };
+  await s.page.submitInstall();
+  await settle();
+  assert.equal(s.page.stage, 'ready', s.page.errorText);
+  assert.equal(s.page.readyKeyNote, '');
+  names = {};
+  s.event('A', { type: 'market.keysChanged', raw: {} });
+  await settle();
+  assert.equal(s.page.readyKeyNote, '');
+  s.event('B', { type: 'market.keysChanged', raw: {} });
+  await settle();
+  assert.equal(s.page.readyKeyNote, s.page.ms().installedStatusNeedsSetup);
+  names = null;
+  s.event('B', { type: 'market.keysChanged', raw: {} });
+  await settle();
+  assert.equal(s.page.readyKeyNote, 'Not checked yet');
+});
+
 test('new servers save inputs before sign-in and replacements wait for success', async () => {
   for (const replacing of [false, true]) {
     const s = install(replacing ? [old] : []);
@@ -257,7 +285,7 @@ async function replace(s) {
   await pending;
 }
 
-async function reconnect(s, id = 'B') {
+async function reconnect(s, id = 'B', version) {
   s.offline = false;
   const { store } = s.page;
   for (const method of ['refreshHostAgents', 'refreshHostModelProviders', 'refreshHostProjects', 'syncRelayPrefer',
@@ -267,7 +295,7 @@ async function reconnect(s, id = 'B') {
     store[method] = async () => {};
   }
   store.clients.set(id, { wire: { identify() {} }, setConnected() {}, cancelCalls() {} });
-  store.connected({ id, name: id, route: 'direct', platform: 'darwin', addresses: [] }, false, 'phone');
+  store.connected({ id, name: id, version, route: 'direct', platform: 'darwin', addresses: [] }, false, 'phone');
   await settle();
 }
 
@@ -1077,10 +1105,15 @@ test('an expired browser login cannot finish while its replacement is starting',
   assert.equal(s.page.earlyResults.size, 0);
 });
 
-async function localBundle(version = '0.2.19') {
+async function localBundle(version = '0.2.20', previous, replacement = false) {
   const s = install([]);
   const { store } = s.page;
   store.hosts[1].version = version;
+  if (previous) {
+    store.hostDetailsByHost = { B: { version: previous } };
+    await reconnect(s, 'B', version);
+    assert.equal(store.hostDetailsByHost.B, undefined);
+  }
   const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', {
     ...kit, ...mcp, ...market, ...copy, ...sessions, ...strings, formatRpcFailure, yuyuUiCopy, DARK_PALETTE: {},
   });
@@ -1095,13 +1128,17 @@ async function localBundle(version = '0.2.19') {
     spec: { type: 'stdio', command: 'node', args: ['echo.js', 'room'],
       env: [{ name: 'ECHO_KEY', input: true, secret: true, required: true }] },
   };
+  if (replacement) s.B = [{ ...old, id: server.id, source: 'manual', terminal: false,
+    projects: { mode: 'only', paths: ['/mine'] }, run: { idleMinutes: 12 } }];
   const request = store.requestHost;
   const calls = [];
   store.requestHost = async (host, method, params) => {
     assert.equal(host, 'B');
     if (method === 'market.bundlePrepareLocal') {
       s.prepared = true;
-      return { token: 'once', name: 'Echo', version: server.version, type: 'node', inputs: [
+      s.preview = params.review;
+      return { serverId: server.id, replaces: s.B[0]?.title ?? null,
+        token: 'once', name: 'Echo', version: server.version, type: 'node', inputs: [
         { key: 'channel', args: true }, { key: 'key', env: 'ECHO_KEY', secret: true, required: true },
       ] };
     }
@@ -1110,11 +1147,17 @@ async function localBundle(version = '0.2.19') {
     if (method === 'settings.update' && s.reject) throw new HostCallError('invalid_params', s.reject);
     if (method === 'marketplace.setKeys' && s.keyError) throw new Error('sample-secret');
     const result = await request(host, method, params);
+    if (method === 'settings.update' && params.patch.marketplace.mcpEdit?.put) {
+      const entry = s.B[0];
+      assert.equal(entry.source, 'registry');
+      entry.source = 'manual';
+      result.marketplace.mcp = structuredClone(s.B);
+    }
     if (method === 'settings.get') result.mcpKeyTargetVersions = { [server.id]: 'b'.repeat(64) };
     return result;
   };
   await sheet.handleContinue();
-  if (version !== '0.2.19') return { s, sheet, calls };
+  if (version !== '0.2.20') return { s, sheet, calls };
   assert.equal(sheet.bundlePlan?.token, 'once', sheet.errorText);
   sheet.bundleValues = { channel: ' room ', key: 'sample-secret' };
   return { s, sheet, server, calls };
@@ -1204,20 +1247,63 @@ test('a required local bundle key must be filled before consuming the token', as
 });
 
 test('a local reinstall preserves the latest restrictions and unknown settings on its computer', async () => {
-  const { s, sheet, server } = await localBundle();
-  const previous = { ...old, id: server.id, source: 'manual', terminal: false,
-    projects: { mode: 'only', paths: ['/mine'] }, run: { idleMinutes: 12 } };
-  s.B = [previous];
+  const { s, sheet, server, calls } = await localBundle('0.2.20', undefined, true);
+  const previous = structuredClone(s.B[0]);
   const installing = sheet.confirmInstall();
   await settle();
+  assert.deepEqual(calls, []);
   s.dialog.secondaryButton.action();
   await installing;
   assert.deepEqual(s.done, ['added'], sheet.errorText);
   assert.deepEqual(s.B, [{ ...previous, ...server }]);
 });
 
+test('closing after approved registration and a key error keeps the registered program', async () => {
+  const { s, sheet, server, calls } = await localBundle('0.2.20', undefined, true);
+  s.keyError = true;
+  const pending = sheet.confirmInstall();
+  await settle();
+  s.dialog.secondaryButton.action();
+  await pending;
+  assert.match(sheet.errorText, /key/i);
+  sheet.aboutToDisappear();
+  await settle();
+  assert.deepEqual(s.B[0].spec, server.spec);
+  assert.equal(calls.filter(([method]) => method === 'settings.update').length, 1);
+});
+
+test('the current handshake supersedes details from either side of an upgrade', async () => {
+  const up = await localBundle('0.2.20', '0.2.18');
+  assert.equal(up.s.prepared, true);
+  const down = await localBundle('0.2.18', '0.2.20');
+  assert.match(down.sheet.errorText, /update/i);
+  assert.ok(!down.s.prepared);
+  assert.deepEqual(down.calls, []);
+  assert.deepEqual(down.s.writes, []);
+});
+
+test('declining, closing or changing a local replacement never consumes its token', async () => {
+  for (const action of ['cancel', 'close', 'edit']) {
+    const { s, sheet, calls } = await localBundle('0.2.20', undefined, true);
+    const original = structuredClone(s.B);
+    const pending = sheet.confirmInstall();
+    await settle();
+    assert.deepEqual(calls, []);
+    assert.equal(s.preview, true);
+    assert.match(s.dialog.message, /Original/);
+    if (action === 'close') sheet.aboutToDisappear();
+    if (action === 'edit') s.B[0].title = 'Edited';
+    if (action === 'cancel') s.dialog.primaryButton.action();
+    else s.dialog.secondaryButton.action();
+    await pending;
+    assert.ok(calls.every(([method]) => method === 'market.bundleCancel'));
+    if (action !== 'edit') assert.deepEqual(s.B, original);
+    assert.deepEqual(s.done, []);
+  }
+});
+
 test('old computers are stopped before even staging a local file', async () => {
-  for (let patch = 14; patch <= 18; patch++) {
+  for (let patch = 14; patch <= 19; patch++) {
     const { sheet, s, calls } = await localBundle('0.2.' + patch);
     assert.match(sheet.errorText, /update/i);
     assert.ok(!s.prepared);

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // The Marketplace of a host, as its agent host and settings speak it (`src/shared/marketplace.ts`):
 // the MCP servers its catalog lists and the ones Kettu keeps on the host, and the skills. Keys
@@ -269,6 +270,33 @@ public enum MarketOAuthBrowserState {
       return requestError.unknownMethod
     }
     return error != nil
+  }
+}
+
+/// A host's input names. Dropping the connection or saving keys invalidates any older read.
+@MainActor @Observable public final class MarketInputNames {
+  public private(set) var saved: [String: [String]]?
+  public private(set) var held: [String: [String]] = [:]
+  @ObservationIgnored private var revision = 0
+
+  public init() {}
+
+  public func replace(_ names: [String: [String]]?) {
+    revision &+= 1
+    saved = names
+    if names == nil { held = [:] }
+  }
+
+  public func load(_ client: HostClient) async {
+    replace(nil)
+    let read = revision
+    async let pending = try? client.marketHeldKeys()
+    let names = try? await client.marketKeys()
+    guard !Task.isCancelled, revision == read else { return }
+    saved = names
+    let waiting = await pending
+    guard !Task.isCancelled, revision == read else { return }
+    held = waiting ?? [:]
   }
 }
 
@@ -828,6 +856,10 @@ public struct MarketSettings: Hashable, Sendable, Codable {
   public var skills: [MarketSkill]
   /// 被用户关闭的 Kettu 内置 Skill 名称列表（与桌面端 `settings-schema.ts` 的 `disabledBuiltinSkills` 保持一致）。
   public var disabledBuiltinSkills: [String]?
+
+  public func workflowServer(_ reference: String) -> MarketServer? {
+    mcp.first { $0.name == reference } ?? mcp.first { $0.id == reference }
+  }
 
   public init(hostSettings: JSONValue) throws {
     self = try (hostSettings["marketplace"] ?? .null).decode()

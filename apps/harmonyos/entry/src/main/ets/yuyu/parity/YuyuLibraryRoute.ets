@@ -54,13 +54,14 @@ async function installedOn(store: AppStore, id: string): Promise<InstalledRead> 
     read('settings.get'), read('mcp.status'), read('market.mcpChecks'), read('market.connections'),
     read('market.mcpToolChanges'), read('market.discoverMcp'), read('plugins.list'), read('market.skills', cached),
     read('workflows.list'), read('market.communityInstalled'), read('themes.get'), read('market.checkSkillUpdates'),
+    read('market.keys').catch((): null => null),
   ]);
   if (values[2] === null && values[3] === null && values[4] === null && values[5] === null &&
     values[7] === null && values[9] === null && values[11] === null) throw new Error('unknown_method');
   const sources: MarketplaceInstalledRawSources = {
     settings: values[0], mcpStatus: values[1], mcpChecks: values[2], connections: values[3],
     mcpToolChanges: values[4], mcpDiscovery: values[5], plugins: values[6], skills: values[7],
-    workflows: values[8], communityInstalled: values[9], themes: values[10],
+    workflows: values[8], communityInstalled: values[9], themes: values[10], mcpKeys: values[12],
   };
   return { summary: buildInstalledSummary(sources), skills: parseSkillUpdatesResult(values[11]) };
 }

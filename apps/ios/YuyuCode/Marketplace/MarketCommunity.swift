@@ -820,10 +820,12 @@ struct BundleSheet: View {
           }
           .marketRowInsets(tight: true)
           .listRowSeparator(.hidden, edges: .bottom)
-          Label {
-            Self.twoLines(Text("Downloaded and checked"), checked.font(Typography.facts))
-          } icon: {
-            Image(icon: .shieldCheck).foregroundStyle(Palette.success)
+          if plan.localFile != true {
+            Label {
+              Self.twoLines(Text("Downloaded and checked"), checked.font(Typography.facts))
+            } icon: {
+              Image(icon: .shieldCheck).foregroundStyle(Palette.success)
+            }
           }
         }
         Section {
@@ -880,7 +882,8 @@ struct BundleSheet: View {
 
   /// The listing the plan came from, read when it was opened, with its bundle.
   private var source: (listing: MarketListing, bundle: BundleRef)? {
-    model.listings.values.lazy.compactMap { read -> (MarketListing, BundleRef)? in
+    guard plan.localFile != true else { return nil }
+    return model.listings.values.lazy.compactMap { read -> (MarketListing, BundleRef)? in
       if case .read(.listed(let listing, _, let bundle?)) = read, listing.name == plan.name { return (listing, bundle) }
       return nil
     }.first

@@ -2,6 +2,12 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
+import com.anzhiyu.yuyucode.kit.model.MarketServer
+import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.McpSpec
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
 import java.io.File
@@ -74,6 +80,62 @@ class MarketUpdateAllTest {
             runMcpUpdateCheck(other) { reported = true }
             assertTrue(reported)
         }
+    }
+
+    @Test
+    fun `quick install and key events keep the workflow and market on the same computer`() = runTest {
+        var names: String? = "{}"
+        val channel = RecordingChannel { method, _ ->
+            Json.parseToJsonElement(when (method) {
+                "settings.update" -> """{"marketplace":{}}"""
+                "marketplace.setKeys" -> """{"demo/echo":["KEY"]}"""
+                "market.keys" -> names ?: error("offline")
+                else -> error(method)
+            })
+        }
+        val client = HostClient(channel)
+        val routes = MarketRouteCache()
+        val srv = MarketServer("demo/echo", "echo", "Echo", "registry", spec = McpSpec(
+            Json.parseToJsonElement("""{"type":"stdio","command":"echo","env":[{"name":"KEY","input":true,"required":true}]}"""),
+        ))
+        routes.reloadKeys(client)
+        assertEquals(true, srv.missingRequiredInputs(routes.keyNames.value))
+        val install = MarketServerInstall(client, srv.id)
+        assertTrue(install.install(mapOf("KEY" to "test"), {}, onKeysSaved = routes::savedKeys) { srv })
+        assertEquals(false, srv.missingRequiredInputs(routes.keyNames.value))
+        val done = McpInstallFlowStage.Ready(srv.id, srv.title, null, "all", "try")
+        fun completion() = done.missingInputs(listOf(srv), routes.keyNames.value)
+        assertEquals(false, completion())
+        assertTrue(workflowMcpUseState(srv.name, null, emptyMap(), null).unchecked)
+        val local = srv.copy(id = "local-mcpb:echo", source = "manual")
+        fun row(server: MarketServer = local) = workflowMcpUseState(
+            server.name, MarketSettings(mcp = listOf(server)), emptyMap(), routes.keyNames.value,
+        )
+        suspend fun change(reply: String?) {
+            names = reply
+            routes.keysChanged(client)
+        }
+        run {
+            val deferred = CompletableDeferred<JsonElement>()
+            val started = CompletableDeferred<Unit>()
+            val slow = HostClient(RecordingChannel { _, _ -> started.complete(Unit); deferred.await() })
+            val load = launch { routes.reloadKeys(slow) }
+            started.await()
+            change("{}")
+            deferred.complete(Json.parseToJsonElement("""{"local-mcpb:echo":["KEY"]}"""))
+            load.join()
+        }
+        assertFalse(row().ready)
+        assertFalse(row().unchecked)
+        assertEquals(true, completion())
+        change("""{"local-mcpb:echo":["KEY"]}""")
+        assertTrue(row().ready)
+        assertFalse(row(local.copy(on = false)).ready)
+        assertNull(MarketRouteCache().keyNames.value)
+        change(null)
+        assertNull(completion())
+        assertFalse(row().ready)
+        assertTrue(row().unchecked)
     }
 
     private fun samplePlugin(

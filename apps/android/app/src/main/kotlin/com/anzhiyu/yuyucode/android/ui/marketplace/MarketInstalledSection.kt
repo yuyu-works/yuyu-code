@@ -1690,7 +1690,7 @@ internal fun AddFromFolderSheet(
                                         onPluginPlanReady(plan)
                                     }
                                     "bundle" -> {
-                                        val plan = host.client.bundlePrepareLocal(trimmed, host.state.value.effectiveVersion)
+                                        val plan = host.client.bundlePrepareLocal(trimmed, host.currentKnownHost.version)
                                             ?: kotlin.error(YuyuStrings.t("Update on your computer"))
                                         onDismiss()
                                         onBundlePlanReady(plan)

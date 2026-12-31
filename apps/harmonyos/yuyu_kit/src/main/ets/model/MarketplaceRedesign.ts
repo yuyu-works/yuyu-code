@@ -232,6 +232,8 @@ export interface BundleInputField {
 
 /** Parsed `market.bundlePrepare` / `market.bundlePrepareLocal` response. */
 export interface ParsedBundlePlan {
+  serverId?: string | null;
+  replaces?: string | null;
   token: string | null;
   name: string;
   version: string;
@@ -1488,6 +1490,8 @@ export function parseBundlePlan(raw: Object | null | undefined): ParsedBundlePla
   }
 
   return {
+    serverId: optStrOf(rec['serverId']),
+    replaces: optStrOf(rec['replaces']),
     token: optStrOf(rec['token']),
     name,
     version: strOf(rec['version']),

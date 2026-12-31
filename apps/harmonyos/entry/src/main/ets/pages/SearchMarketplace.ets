@@ -2402,7 +2402,7 @@ export struct SearchMarketplace {
     const warning = item.kind === 'mcp' && item.status === 'error'
       ? marketplaceAttentionReason(item, this.strings.language) : '';
     return JSON.stringify([this.activeHostId, item.kind, item.id, item.name, item.version,
-      item.status, this.updateOnComputer(item), warning]);
+      item.status, item.attentionKind, item.isProblem, this.updateOnComputer(item), warning]);
   }
 
   private attentionTagText(item: MarketplaceInstalledItem): string {

@@ -47,12 +47,14 @@ class MarketServerInstallTest {
             .respondJson("market.bundlePrepareLocal", """{"name":"Echo","token":"local"}""")
             .respondJson("market.bundlePrepare", """{"name":"Echo","token":"market"}""")
         val client = HostClient(channel)
-        for (patch in 14..18) {
+        for (patch in 14..19) {
             assertEquals(null, client.bundlePrepareLocal("/echo.mcpb", "0.2.$patch"))
         }
         assertTrue(channel.recorded.isEmpty())
         assertEquals("market", client.bundlePrepare("abcdefghij").token)
-        assertEquals("local", client.bundlePrepareLocal("/echo.mcpb", "0.2.19")?.token)
+        assertEquals("local", client.bundlePrepareLocal("/echo.mcpb", "0.2.20")?.token)
+        assertEquals(null, client.bundlePrepareLocal("/echo.mcpb", "0.2.18"))
+        assertEquals(listOf("market.bundlePrepare", "market.bundlePrepareLocal"), channel.recorded.map { it.method })
     }
 
     @Test
@@ -113,6 +115,7 @@ class MarketServerInstallTest {
         assertTrue(install.install(emptyMap(), emptyList(), {}))
         val edit = channel.recorded.last().params["patch"]!!.jsonObject["marketplace"]!!.jsonObject
         val added = edit["mcpEdit"]!!.jsonObject["put"]!!.jsonArray.single().jsonObject
+        assertEquals("registry", added.str("source"))
         assertEquals("private", added.str("name"))
         assertEquals("New", added.str("title"))
         assertEquals("new", added["spec"]!!.jsonObject.str("command"))
@@ -154,11 +157,15 @@ class MarketServerInstallTest {
             val patch = channel.recorded.last().params["patch"]!!.jsonObject["marketplace"]!!.jsonObject
             val added = patch["mcpEdit"]!!.jsonObject["put"]!!.jsonArray.single().jsonObject
             assertEquals(id, added.str("id"))
-            assertEquals(source, added.str("source"))
+            assertEquals(if (source == "manual") "registry" else source, added.str("source"))
             assertFalse(added.toString().contains("sample"))
+            val saved = buildJsonObject {
+                for ((key, value) in added) put(key, value)
+                put("source", source)
+            }
             channel.respondJson(
                 "settings.update",
-                """{"marketplace":{"mcp":[$added]},"mcpKeyTargetVersions":{"$id":"v2"}}""",
+                """{"marketplace":{"mcp":[$saved]},"mcpKeyTargetVersions":{"$id":"v2"}}""",
             ).respondJson("marketplace.setKeys", "{}")
             assertTrue(submit())
             assertEquals(id, installed.single().id)

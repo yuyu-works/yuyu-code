@@ -260,6 +260,7 @@ export struct McpServerPage {
   private runtimeConnection: number = -1;
   private runtimeTimer: number = -1;
   private insightRevision: number = 0;
+  private keysRevision: number = 0;
   private instanceRevision: number = 0;
   private alive: boolean = false;
 
@@ -312,7 +313,15 @@ export struct McpServerPage {
     this.runtimeTimer = -1;
   }
 
+  private forgetKeys(): void {
+    this.keysRevision++;
+    this.keysKnown = false;
+    this.configuredKeys = [];
+    this.heldKeys = [];
+  }
+
   private visibilityChanged(): void {
+    this.forgetKeys();
     if (!this.alive) return;
     this.cancelRuntimeTimer();
     this.loadGeneration++;
@@ -429,6 +438,7 @@ export struct McpServerPage {
   }
 
   private targetChanged(): void {
+    this.forgetKeys();
     this.cancelRuntimeTimer();
     const generation = ++this.loadGeneration;
     this.runtimeConnection = -1;
@@ -486,6 +496,7 @@ export struct McpServerPage {
     const previousConnection = this.connection;
     const previousTools = this.toolChanges;
     const insightRevision = ++this.insightRevision;
+    const keysRevision = ++this.keysRevision;
     const connection = this.store.hostConnectionGeneration(this.hostId);
     this.runtimeConnection = connection;
     try {
@@ -526,8 +537,11 @@ export struct McpServerPage {
       if (this.toolChanges === previousTools) {
         this.toolChanges = results[5].find((c: McpToolChangesFull): boolean => c.serverId === this.serverId) ?? null;
       }
-      this.keysKnown = results[6] !== null;
-      this.configuredKeys = results[6]?.[this.serverId] ?? [];
+      if (keysRevision === this.keysRevision) {
+        this.keysKnown = results[6] !== null;
+        this.configuredKeys = results[6]?.[this.serverId] ?? [];
+        this.heldKeys = results[9]?.[this.serverId] ?? [];
+      }
       this.terminalRows = results[7];
       const recentCalls = results[8];
       let latest = 0;
@@ -535,8 +549,6 @@ export struct McpServerPage {
         if (recentCalls[i].at > latest) latest = recentCalls[i].at;
       }
       this.lastCallAt = latest;
-      const held = results[9];
-      if (held !== null) this.heldKeys = held[this.serverId] ?? [];
     } catch {
       if (this.alive && generation === this.loadGeneration && previous === this.server) this.loadFailed = true;
     } finally {
@@ -561,16 +573,15 @@ export struct McpServerPage {
   }
 
   private async refreshKeys(): Promise<void> {
-    try {
-      const map = await this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> | null => null);
-      if (!this.alive) return;
-      this.keysKnown = map !== null;
-      this.configuredKeys = map?.[this.serverId] ?? [];
-      const held = await this.store.fetchMcpHeldKeys(this.hostId);
-      if (this.alive) this.heldKeys = held[this.serverId] ?? [];
-    } catch {
-      // Ignore transient refresh failure.
-    }
+    const generation = this.loadGeneration;
+    const revision = ++this.keysRevision;
+    const current = (): boolean => this.runtimeCurrent(generation) && revision === this.keysRevision;
+    const map = await this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> | null => null);
+    if (!current()) return;
+    this.keysKnown = map !== null;
+    this.configuredKeys = map?.[this.serverId] ?? [];
+    const held = await this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null);
+    if (current()) this.heldKeys = held?.[this.serverId] ?? [];
   }
 
   private async refreshTerminalRows(): Promise<void> {
@@ -699,15 +710,21 @@ export struct McpServerPage {
       });
       if (!current()) return false;
       // A local address or command edit cannot reuse the previous target version.
-      if (submitted && latest.keyTargetVersion !== undefined &&
-        (settingsFields(latest).command !== submitted.command || settingsFields(latest).url !== submitted.url)) {
+      const local = id.startsWith('local-mcpb:');
+      if (submitted && (local || (latest.keyTargetVersion !== undefined &&
+        (settingsFields(latest).command !== submitted.command || settingsFields(latest).url !== submitted.url)))) {
         const saved = await this.readLibrary(host);
         if (!current()) return false;
         if (!saved) {
           this.loadFailed = true;
           return false;
         }
-        this.displayServer(saved.find((server: McpLibraryServer): boolean => server.id === id) ?? null, submitted);
+        const actual = saved.find((server: McpLibraryServer): boolean => server.id === id) ?? null;
+        if (local && (!actual || JSON.stringify(settingsFields(actual)) !== JSON.stringify(settingsFields(next)))) {
+          this.errorText = marketControls(this.strings.language).restoreChanged;
+          return false;
+        }
+        this.displayServer(actual, submitted);
       } else {
         this.displayServer(next, submitted);
       }

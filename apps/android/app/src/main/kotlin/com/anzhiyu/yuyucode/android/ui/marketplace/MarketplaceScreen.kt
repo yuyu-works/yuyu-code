@@ -248,6 +248,7 @@ fun MarketplaceScreen(
     val marketStore = activeHost.marketplaceState
     // Synchronously leaves out what was read before a disconnect or a change of account.
     val routes = hostUi.marketRoutes
+    val keyNames = key(routes) { routes.keyNames.collectAsState().value }
     val revision = hostUi.marketPublishedRevision
     val keptState by marketStore.state.collectAsState()
     val marketState = remember(keptState, routes) { keptState.keptFor(routes) }
@@ -936,7 +937,7 @@ fun MarketplaceScreen(
                                 installedPlugins = installedPlugins,
                                 ownPlugins = ownPlugins,
                                 settings = settings,
-                                keyNames = marketState.keyNames,
+                                keyNames = keyNames,
                                 connections = connections,
                                 mcpStatus = mcpStatus,
                                 mcpChecks = mcpChecks,

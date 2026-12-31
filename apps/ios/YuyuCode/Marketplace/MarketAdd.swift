@@ -444,7 +444,7 @@ private struct UnifiedFolderAddPage: View {
     bundleError = nil
     defer { preparingBundle = false }
     do {
-      let version = model.host.admin.details?.version ?? model.host.info.version
+      let version = model.host.info.version
       guard let plan = try await model.host.client.bundlePrepareLocal(path: filePath, hostVersion: version) else {
         bundleError = yuyuText("Update on your computer.")
         return

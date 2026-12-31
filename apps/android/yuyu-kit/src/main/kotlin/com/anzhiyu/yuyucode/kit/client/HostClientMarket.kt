@@ -455,7 +455,7 @@ suspend fun HostClient.bundlePrepare(id: String): BundlePlan =
 
 /** Known old releases can stage files but cannot register the resulting server. */
 suspend fun HostClient.bundlePrepareLocal(path: String, hostVersion: String?): BundlePlan? {
-    if (isHostVersionKnownOlderThan(hostVersion, "0.2.19")) return null
+    if (isHostVersionKnownOlderThan(hostVersion, "0.2.20")) return null
     return bundlePrepareLocal(path)
 }
 

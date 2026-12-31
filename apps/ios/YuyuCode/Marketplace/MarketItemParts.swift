@@ -234,9 +234,18 @@ private struct MarketPlacesFollowed: ViewModifier {
 }
 
 extension MarketplaceModel {
+  func inputNotice(_ server: MarketServer) -> Text? {
+    if !server.on { return Text("Off") }
+    switch server.missingRequiredInputs(in: keys) {
+    case true?: return Text("Needs setup").foregroundStyle(Palette.warning)
+    case nil: return Text("Not checked yet").foregroundStyle(Palette.ink3)
+    case false?: return nil
+    }
+  }
+
   /// How a server stands here, for its computer's row.
   func state(of server: MarketServer) -> Text {
-    if !server.on { return Text("Off") }
+    if let notice = inputNotice(server) { return notice }
     switch McpLibrary.of(host).state(of: server, connection: connections[server.id]) {
     case .needsSignIn?: return Text("Needs sign-in").foregroundStyle(Palette.warning)
     case .error?:

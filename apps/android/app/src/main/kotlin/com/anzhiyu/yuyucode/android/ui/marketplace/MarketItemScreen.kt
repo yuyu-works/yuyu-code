@@ -178,7 +178,10 @@ internal sealed interface McpInstallFlowStage {
         val account: String?,
         val agentSummary: String,
         val tryPrompt: String,
-    ) : McpInstallFlowStage
+    ) : McpInstallFlowStage {
+        fun missingInputs(servers: List<MarketServer>, names: Map<String, List<String>>?): Boolean? =
+            servers.firstOrNull { it.id == serverId }?.missingRequiredInputs(names)
+    }
 }
 
 internal fun mcpReconnectStage(
@@ -2486,6 +2489,7 @@ internal fun MarketMcpInstallFlowSheet(
                                         keyInputs.toMap(), onSettingsUpdated,
                                         isCurrent = { attempt.isCurrent && !app.lock.locked.value },
                                         onKeysNeeded = { onKeysNeeded(installKeysNotice(stage.title)) },
+                                        onKeysSaved = routes::savedKeys,
                                     ) {
                                         MarketServer(
                                             id = stage.serverId,
@@ -2861,6 +2865,8 @@ internal fun MarketMcpInstallFlowSheet(
                 }
 
                 is McpInstallFlowStage.Ready -> {
+                    val names = key(routes) { routes.keyNames.collectAsState().value }
+                    val missing = stage.missingInputs(currentServers, names)
                     MarketSheetHeader(title = YuyuStrings.t("Installed"), onClose = onDismiss)
                     Column(
                         modifier = Modifier
@@ -2880,7 +2886,11 @@ internal fun MarketMcpInstallFlowSheet(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = YuyuStrings.tf("%@ is ready", stage.title),
+                            text = when (missing) {
+                                null -> YuyuStrings.t("Not checked yet")
+                                true -> YuyuStrings.t("Needs keys")
+                                false -> YuyuStrings.tf("%@ is ready", stage.title)
+                            },
                             style = YuyuType.pageTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.Medium),
                             color = colors.ink,
                             textAlign = TextAlign.Center,
@@ -2899,7 +2909,7 @@ internal fun MarketMcpInstallFlowSheet(
                                 hostUi.name,
                             )
                         }
-                        Text(
+                        if (missing == false) Text(
                             text = bodyMsg,
                             style = YuyuType.body.copy(fontSize = 15.sp, lineHeight = 21.sp),
                             color = colors.ink2,
@@ -2907,7 +2917,7 @@ internal fun MarketMcpInstallFlowSheet(
                         )
                     }
 
-                    Column(
+                    if (missing == false) Column(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -2954,7 +2964,7 @@ internal fun MarketMcpInstallFlowSheet(
                             variant = MarketPillButtonVariant.Plain,
                             onClick = onDismiss,
                         )
-                        MarketPillButton(
+                        if (missing == false) MarketPillButton(
                             text = YuyuStrings.t("Try it in a new session"),
                             variant = MarketPillButtonVariant.Primary,
                             modifier = Modifier.weight(1f),

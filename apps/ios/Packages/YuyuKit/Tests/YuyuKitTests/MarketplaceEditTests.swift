@@ -192,8 +192,17 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
         throw HostRequestError(code: "invalid_params", message: "Registration refused")
       }
       let put = try #require(params["patch"]?["marketplace"]?["mcpEdit"]?["put"])
-      return ["marketplace": ["mcp": put, "skills": []]]
+      guard case .array(let entries) = put, var item = entries.first?.objectValue else {
+        throw HostRequestError(code: "invalid_params", message: "Missing server")
+      }
+      #expect(item["source"] == "registry")
+      item["source"] = "manual"
+      return [
+        "marketplace": ["mcp": [.object(item)], "skills": []],
+        "mcpKeyTargetVersions": ["local-mcpb:echo-1234abcd": "registered"],
+      ]
     case "marketplace.setKeys":
+      #expect(params["expectedTargetVersion"] == "registered")
       return [:]
     default:
       throw HostRequestError(code: "unknown_method", message: method)
@@ -206,14 +215,15 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
       let server = try await attempt.commit(client, token: "once", args: ["room": "home"])
       let latest = try await client.marketplace()
       let entry = server.installEntry(in: latest.mcp, agents: .all)
-      let saved = try await client.editMarketServers(put: [entry])
+      let saved = try await client.registerLocalBundle(entry, in: latest)
       let result = try JSONValue(encoding: #require(saved.mcp.first))
       for key in ["id", "name", "on", "agents", "terminal", "projects", "toolsOff", "run"] {
         #expect(result[key] == previous[key])
       }
       #expect(result["title"] == "New")
       #expect(result["version"] == "2")
-      _ = try await client.setMarketKeys(serverId: server.id, values: ["KEY": "sample"])
+      _ = try await client.setMarketKeys(
+        serverId: server.id, values: ["KEY": "sample"], expectedTargetVersion: saved.mcpKeyTargetVersions[server.id])
     } catch let error as HostRequestError {
       #expect(n == 1 && error.message == "Registration refused")
       #expect(attempt.committed != nil)
@@ -241,18 +251,66 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   #expect(makeServer(id: "test", name: "Test").missingRequiredInputs(in: nil) == false)
 }
 
+@Test @MainActor func workflowAndFleetUseFreshKeyNamesFromEachComputer() async throws {
+  let raw: JSONValue = [
+    "id": "local-mcpb:echo", "title": "Echo", "name": "echo", "source": "manual",
+    "version": "1", "on": true, "agents": "all",
+    "spec": ["type": "stdio", "command": "node", "args": [], "env": [
+      ["name": "KEY", "input": true, "required": true, "secret": true]
+    ]],
+  ]
+  let server: MarketServer = try raw.decode()
+  let installed = MarketSettings(mcp: [server])
+  #expect(installed.workflowServer(server.name) == server)
+  #expect(installed.workflowServer(server.id) == server)
+  let reply = Mutex<JSONValue?>(["local-mcpb:echo": ["KEY"]])
+  let channel = MarketplaceEditChannel { method, _ in
+    guard method == "market.keys", let result = reply.withLock({ $0 }) else {
+      throw HostRequestError(code: "unknown_method", message: method)
+    }
+    return result
+  }
+  let client = HostClient(channel: channel)
+  let primary = MarketplaceEditChannel { method, _ in
+    method == "market.keys" ? ["local-mcpb:echo": ["KEY"]] : [:]
+  }
+  let first = MarketInputNames()
+  let second = MarketInputNames()
+  await first.load(HostClient(channel: primary))
+  await second.load(client)
+  #expect(installed.workflowServer(server.name)?.missingRequiredInputs(in: second.saved) == false)
+  var disabled = server
+  disabled.on = false
+  #expect(MarketSettings(mcp: [disabled]).workflowServer(server.name)?.on == false)
+  second.replace(nil)
+  #expect(server.missingRequiredInputs(in: second.saved) == nil)
+  reply.withLock { $0 = [:] }
+  await second.load(client)
+  #expect(server.missingRequiredInputs(in: second.saved) == true)
+  #expect(installed.workflowServer(server.id)?.missingRequiredInputs(in: first.saved) == false)
+  reply.withLock { $0 = nil }
+  await second.load(client)
+  #expect(server.missingRequiredInputs(in: second.saved) == nil)
+  #expect(primary.recorded.filter { $0.method == "market.keys" }.count == 1)
+  #expect(channel.recorded.filter { $0.method == "market.keys" }.count == 3)
+}
+
 @Test func oldComputersDoNotStageLocalFilesButStillPrepareMarketplaceBundles() async throws {
   let channel = MarketplaceEditChannel { _, _ in
     ["token": "stage", "name": "Echo", "version": "1", "type": "node", "runs": "node", "inputs": []]
   }
   let client = HostClient(channel: channel)
-  for patch in 14...18 {
+  for patch in 14...19 {
     let plan = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.\(patch)")
     #expect(plan == nil)
   }
   #expect(channel.recorded.isEmpty)
-  _ = try await client.bundlePrepare("abcdefghij")
-  _ = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.19")
+  let catalog = try await client.bundlePrepare("abcdefghij")
+  let local = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.20")
+  #expect(catalog.localFile != true)
+  #expect(local?.localFile == true)
+  let downgraded = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.18")
+  #expect(downgraded == nil)
   #expect(channel.recorded.map(\.method) == ["market.bundlePrepare", "market.bundlePrepareLocal"])
 }
 

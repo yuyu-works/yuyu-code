@@ -319,7 +319,9 @@ internal fun MarketDetailSheet(
                                     error = null
                                     scope.launch {
                                         runCatchingActive {
-                                            val saved = form.install(keyInputs.toMap(), onSettingsUpdated, ::current) {
+                                            val saved = form.install(
+                                                keyInputs.toMap(), onSettingsUpdated, ::current, onKeysSaved = routes::savedKeys,
+                                            ) {
                                                 MarketServer(
                                                     id = srv.id,
                                                     name = form.nameFor(settings.mcp),
@@ -916,6 +918,7 @@ internal fun BundleConfigSheet(
                             val saved = install.install(
                                 values.toMap(), currentServers, onInstalled, ::current,
                                 onKeysNeeded = { onKeysNeeded(installKeysNotice(plan.name)) },
+                                onKeysSaved = routes::savedKeys,
                             )
                             if (saved) onComplete() else error = installKeysError(plan.name)
                         }.onFailure {

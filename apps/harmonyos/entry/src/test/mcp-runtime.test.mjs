@@ -44,6 +44,17 @@ function inspector(t, overrides = {}) {
   return { page, store, timers, events, connections, tick };
 }
 
+test('a late initial key read cannot undo a newer change event', async t => {
+  const late = Promise.withResolvers();
+  const { page, store, events } = inspector(t, { fetchMcpKeys: () => late.promise });
+  store.fetchMcpKeys = async () => ({});
+  events.forEach(send => send('A', { type: 'market.keysChanged', raw: {} }));
+  await settle();
+  late.resolve({ example: ['KEY'] });
+  await settle();
+  assert.deepEqual(page.configuredKeys, []);
+});
+
 test('MCP check steps follow the latest event, including zero, missing and sub-second timings', async t => {
   const late = Promise.withResolvers();
   const { page, events } = inspector(t, { fetchMcpChecks: () => late.promise });

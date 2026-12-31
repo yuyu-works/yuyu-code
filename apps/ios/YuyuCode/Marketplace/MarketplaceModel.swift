@@ -163,9 +163,13 @@ final class MarketplaceModel {
   private(set) var skills: MarketSkills?
   private(set) var skillsError: String?
   private(set) var kept: MarketSettings?
-  var keys: [String: [String]]?
+  private let inputNames = MarketInputNames()
+  var keys: [String: [String]]? {
+    get { inputNames.saved }
+    set { inputNames.replace(newValue) }
+  }
   /// The keys the computer holds until they are confirmed there, by server; not in `keys`.
-  private(set) var heldKeys: [String: [String]] = [:]
+  var heldKeys: [String: [String]] { inputNames.held }
   private(set) var connections: [String: MarketConnection] = [:]
   private(set) var status: McpStatus?
   private(set) var search: MarketSearch?
@@ -210,6 +214,8 @@ final class MarketplaceModel {
   private(set) var keptRead = false
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
+  @ObservationIgnored private var keyFollowers = 0
+  @ObservationIgnored private var keyTask: Task<Void, Never>?
 
   /// Whether this computer's Marketplace settings are actively kept in sync via `followKept()`.
   var isFollowingKept: Bool { followers > 0 }
@@ -266,19 +272,20 @@ final class MarketplaceModel {
 
   /// Reads everything at once, then follows the host's changes while the page shows.
   func open(allowPublic: Bool = true) async {
+    beginFollowingKeys()
+    defer { endFollowingKeys() }
     let events = host.events()
     async let a: Void = allowPublic ? loadCatalog() : ()
     async let b: Void = kettuPlugins.load()
     async let j: Void = kettuPlugins.loadOwn()
     async let c: Void = loadSkills()
     async let d: Void = loadKept()
-    async let e: Void = loadKeys()
     async let f: Void = loadConnections()
     async let g: Void = loadStatus()
     async let h: Void = allowPublic ? loadCommunityInstalled() : ()
     async let i: Void = allowPublic ? loadAccount() : ()
     async let k: Void = ThemeStore.shared.refresh(from: host)
-    _ = await (a, b, c, d, e, f, g, h, i, j, k)
+    _ = await (a, b, c, d, f, g, h, i, j, k)
     if allowPublic { Task { await checkSkillUpdates() } }
     for await event in events { await take(event, allowPublic: allowPublic) }
   }
@@ -293,7 +300,6 @@ final class MarketplaceModel {
       return
     }
     switch event["type"]?.stringValue {
-    case "market.keysChanged": await loadKeys()
     case "market.publishedChanged":
       guard allowPublic else { return }
       await loadAccount()
@@ -328,6 +334,8 @@ final class MarketplaceModel {
   }
 
   private func followKept() async {
+    beginFollowingKeys()
+    defer { endFollowingKeys() }
     followers += 1
     if following == nil {
       following = Task { [weak self] in await self?.runKept() }
@@ -346,7 +354,7 @@ final class MarketplaceModel {
     await readKept()
     for await update in updates {
       switch update {
-      case .connected, .foreground: await readKept()
+      case .connected, .resumed, .foreground: await readKept()
       case .event(let event): await take(event)
       default: break
       }
@@ -374,7 +382,8 @@ final class MarketplaceModel {
     async let f: Void = allowPublic ? refreshCommunity() : ()
     async let g: Void = allowPublic ? loadAccount() : ()
     async let h: Void = ThemeStore.shared.refresh(from: host)
-    _ = await (a, b, c, d, e, f, g, h)
+    async let i: Void = loadKeys()
+    _ = await (a, b, c, d, e, f, g, h, i)
   }
 
   func loadCatalog(refresh: Bool = false) async {
@@ -404,9 +413,43 @@ final class MarketplaceModel {
     kept = read
   }
 
-  func loadKeys() async {
-    keys = try? await host.client.marketKeys()
-    if let read = try? await host.client.marketHeldKeys() { heldKeys = read }
+  /// Several pages can show the same computer. Share one subscription, including its initial read.
+  private func beginFollowingKeys() {
+    keyFollowers += 1
+    guard keyTask == nil else { return }
+    keys = nil
+    keyTask = Task { [weak self] in
+      guard let self else { return }
+      let updates = host.updates()
+      await loadKeys()
+      for await update in updates {
+        switch update {
+        case .connected, .resumed, .foreground: await loadKeys()
+        case .event(let event) where event["type"]?.stringValue == "market.keysChanged": await loadKeys()
+        default: break
+        }
+      }
+    }
+  }
+
+  private func endFollowingKeys() {
+    keyFollowers -= 1
+    if keyFollowers == 0 {
+      keyTask?.cancel()
+      keyTask = nil
+      keys = nil
+    }
+  }
+
+  func followKeys() async {
+    beginFollowingKeys()
+    defer { endFollowingKeys() }
+    while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+  }
+
+  private func loadKeys() async {
+    guard host.state.isConnected, !Task.isCancelled else { return }
+    await inputNames.load(host.client)
   }
 
   /// The inputs of a kept server the computer has a value for, used or not.
@@ -827,14 +870,16 @@ final class MarketplaceModel {
   }
 
   func putServers(_ put: [MarketServer] = [], remove: [String] = []) async throws {
-    try await editServersByID(put: { _ in put }, remove: remove)
+    _ = try await editServersByID(put: { _ in put }, remove: remove)
   }
 
+  @discardableResult
   func editServersByID(
     localBundle: Bool = false,
     put: @escaping @MainActor ([MarketServer]) -> [MarketServer], remove: [String] = []
-  ) async throws {
+  ) async throws -> MarketSettings {
     let revision = accountRevision
+    var saved: MarketSettings?
     try await host.saves.run("market/servers") { [self] in
       let current: MarketSettings
       if localBundle {
@@ -845,15 +890,20 @@ final class MarketplaceModel {
       }
       guard canEditMarketplace && accountRevision == revision else { throw CancellationError() }
       let changed = put(current.mcp)
-      if localBundle, let entry = changed.first, current.mcp.contains(entry) {
-        kept = current
-        return
-      }
       guard !changed.isEmpty || !remove.isEmpty else { throw CancellationError() }
-      kept = try await host.client.editMarketServers(put: changed, remove: remove) {
+      let canWrite: @MainActor @Sendable () -> Bool = {
         self.canEditMarketplace && self.accountRevision == revision
       }
+      if localBundle, let entry = changed.first {
+        saved = try await host.client.registerLocalBundle(entry, in: current, canWrite: canWrite)
+      } else {
+        saved = try await host.client.editMarketServers(put: changed, remove: remove, canWrite: canWrite)
+      }
+      guard canWrite() else { throw CancellationError() }
+      kept = saved
     }
+    guard let saved, accountRevision == revision else { throw CancellationError() }
+    return saved
   }
 
   func putSkills(_ put: [MarketSkill] = [], remove: [String] = []) async throws {
@@ -923,8 +973,9 @@ final class MarketplaceModel {
     busy.insert(server.id)
     defer { busy.remove(server.id) }
     var replacing = false
+    let registered: MarketSettings
     do {
-      try await editServersByID(localBundle: server.source == "manual") { list in
+      registered = try await editServersByID(localBundle: server.source == "manual") { list in
         replacing = server.source == "manual" && list.contains { $0.id == server.id }
         return [server.installEntry(in: list, agents: agents)]
       }
@@ -940,7 +991,9 @@ final class MarketplaceModel {
     let filled = values.filter { !$0.value.isEmpty }
     if !filled.isEmpty {
       do {
-        keys = try await host.client.setMarketKeys(serverId: server.id, values: filled)
+        keys = try await host.client.setMarketKeys(
+          serverId: server.id, values: filled,
+          expectedTargetVersion: server.source == "manual" ? registered.mcpKeyTargetVersions[server.id] : nil)
       } catch {
         keys = nil
         if server.source == "manual", let onFailure {

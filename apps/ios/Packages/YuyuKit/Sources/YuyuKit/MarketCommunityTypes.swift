@@ -558,6 +558,7 @@ public struct BundleInput: Hashable, Sendable, Codable {
 
 /// A bundle unpacked on the host and checked, waiting for Install; nothing of it has run.
 public struct BundlePlan: Hashable, Sendable, Codable {
+  public var localFile: Bool?
   /// Names the unpacked folder for commit or cancel; nil when it cannot install.
   public var token: String?
   public var name: String

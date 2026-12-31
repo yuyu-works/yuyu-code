@@ -33,6 +33,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,7 +81,6 @@ import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketConnections
 import com.anzhiyu.yuyucode.kit.client.marketHeldKeys
-import com.anzhiyu.yuyucode.kit.client.marketKeys
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.mcpCalls
 import com.anzhiyu.yuyucode.kit.client.mcpChecks
@@ -147,9 +147,10 @@ fun McpServerDetailScreen(
 
     var settings by remember(host.id) { mutableStateOf(MarketSettings()) }
     var connection by remember(host.id, serverId) { mutableStateOf<MarketConnection?>(null) }
-    var keyNames by remember(host.id) { mutableStateOf<Map<String, List<String>>?>(null) }
+    val routes = hostUi.marketRoutes
+    val keyNames = key(routes) { routes.keyNames.collectAsState().value }
     // Saved keys the computer asks about before it uses them; not in keyNames.
-    var heldKeys by remember(host.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var heldKeys by remember(host.id, routes) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var check by remember(host.id, serverId) { mutableStateOf<McpCheck?>(null) }
     var insight by remember(host.id, serverId) { mutableStateOf<McpServerInsight?>(null) }
     var instances by remember(host.id, serverId) { mutableStateOf<List<McpInstanceInfo>>(emptyList()) }
@@ -179,7 +180,7 @@ fun McpServerDetailScreen(
     val server = remember(settings.mcp, serverId) { settings.mcp.firstOrNull { it.id == serverId } }
 
     suspend fun reloadKeys() {
-        keyNames = runCatching { host.client.marketKeys() }.getOrNull()
+        routes.reloadKeys(host.client)
         heldKeys = runCatching { host.client.marketHeldKeys() }.getOrDefault(heldKeys)
     }
 
@@ -206,10 +207,10 @@ fun McpServerDetailScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, serverId) { reloadDetail() }
+    LaunchedEffect(host.id, serverId, routes) { reloadDetail() }
 
     // Live events for connection, health checks, and tool diffs
-    LaunchedEffect(host.id, serverId) {
+    LaunchedEffect(host.id, serverId, routes) {
         host.channel.events.collect { raw ->
             val obj = raw.payload as? JsonObject ?: return@collect
             MarketConnectionChange.fromEvent(obj)?.takeIf { it.serverId == serverId }?.let {
@@ -1400,7 +1401,7 @@ fun McpServerDetailScreen(
                 scope.launch { reloadKeys() }
             },
             onSaved = { updatedKeys ->
-                keyNames = updatedKeys
+                routes.savedKeys(updatedKeys)
                 keyForm = null
                 app.showToast(YuyuStrings.t("Keys saved"))
                 scope.launch {

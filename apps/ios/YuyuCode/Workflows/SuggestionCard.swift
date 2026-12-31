@@ -185,6 +185,9 @@ struct SuggestionCard: View {
       SuggestionAnswers(card: card, model: model, cards: cards).padding(.top, 14)
     }
     .yuyuProtectedSurface()
+    .task(id: needsMcpKeys) {
+      if needsMcpKeys { await MarketplaceModel.of(host).followKeys() }
+    }
     .task(
       id: card.answer.isWaiting && !save && !card.tools.isEmpty
         ? "\(card.id)/\(host.state.isConnected)" : nil
@@ -233,6 +236,10 @@ struct SuggestionCard: View {
   }
 
   /// The tools it needs that are not yet kept and on, with what each still needs.
+  private var needsMcpKeys: Bool {
+    card.answer.isWaiting && !save && card.tools.contains { $0.kind == "mcp" }
+  }
+
   @ViewBuilder private var tools: some View {
     ForEach(card.tools, id: \.ref) { tool in
       let state = cards.state(of: tool)
@@ -261,6 +268,8 @@ struct SuggestionCard: View {
         case .keys:
           Button("Needs keys") { app.open(.marketplace(hostId: host.id, tab: .installed)) }
             .buttonStyle(.plain).foregroundStyle(Palette.warning)
+        case .unchecked:
+          Text("Not checked yet").foregroundStyle(Palette.ink3)
         case .atStart:
           Text("Installed at start").foregroundStyle(Palette.ink3)
         case .ready:

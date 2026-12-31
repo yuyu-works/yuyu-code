@@ -155,7 +155,6 @@ internal data class MarketplaceUiSnapshot(
 
     val settings: MarketSettings = MarketSettings(),
     val connections: Map<String, MarketConnection> = emptyMap(),
-    val keyNames: Map<String, List<String>>? = null,
     val mcpStatus: McpStatus? = null,
     val mcpChecks: Map<String, McpCheck> = emptyMap(),
     val mcpInsights: Map<String, McpServerInsight> = emptyMap(),
@@ -200,7 +199,6 @@ internal data class MarketplaceUiSnapshot(
         communityError = null,
         communityQueryEpoch = communityQueryEpoch + 1L,
         communityInstalledState = null,
-        keyNames = null,
         ownPlugins = null,
         published = null,
         hasLoadedOnce = false,

@@ -15,6 +15,7 @@ import {
   isNotFoundRpcError,
   isUnknownMethodError,
   listPluginPermissions,
+  missingMcpInputs,
   parseDiscoverMcpInputs,
   pickMemoryBackendText,
   resolveMarketplaceLocalizedText,
@@ -116,6 +117,9 @@ export struct MarketplaceInstallSheet {
 
   // OAuth flow state
   @State private installedServerId: string = '';
+  @State private readyKeyNote: string = '';
+  private readyServer?: Object;
+  private readyKeysRead: number = 0;
   private change: McpInstallChange | null = null;
   private earlyResults: Map<string, MarketWireEvent> = new Map();
   private restartingLogin: McpInstallChange | null = null;
@@ -163,6 +167,9 @@ export struct MarketplaceInstallSheet {
     this.initMcpInputDefaults();
 
     this.unsubHostEvents = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
+      if (ev.type === 'market.keysChanged' && hId === this.selectedHostId && this.stage === 'ready') {
+        void this.checkReadyKeys();
+      }
       if (hId !== this.change?.hostId || this.restorePending || this.closing) return;
       const parsed = parseMarketWireEvent(ev.type, ev.raw);
       if (!parsed || parsed.kind !== 'market.connectionChanged' || parsed.serverId !== this.installedServerId) return;
@@ -533,6 +540,19 @@ export struct MarketplaceInstallSheet {
     await this.rollbackInstall(true);
   }
 
+  private async checkReadyKeys(): Promise<void> {
+    const server = this.readyServer;
+    if (!server || missingMcpInputs(server, undefined) === false) return;
+    const read = ++this.readyKeysRead;
+    const gen = this.prepareGen;
+    const host = this.selectedHostId;
+    this.readyKeyNote = marketControls(this.lang).notCheckedYet;
+    const names = await this.store.fetchMcpKeys(host).catch((): Record<string, string[]> | null => null);
+    if (read !== this.readyKeysRead || gen !== this.prepareGen || host !== this.selectedHostId ||
+      this.stage !== 'ready' || !names) return;
+    this.readyKeyNote = missingMcpInputs(server, names[this.installedServerId] ?? []) ? this.ms().installedStatusNeedsSetup : '';
+  }
+
   private async finishServerInstall(): Promise<void> {
     const change = this.change;
     if (!change) return;
@@ -561,6 +581,8 @@ export struct MarketplaceInstallSheet {
       } else {
         this.finishedCleanly = true;
         this.stage = 'ready';
+        this.readyServer = change.written;
+        void this.checkReadyKeys();
         this.onInstalled(change.hostId);
       }
     } catch (err) {
@@ -2061,6 +2083,21 @@ export struct MarketplaceInstallSheet {
         }
         .width('100%')
         .padding({ left: 20, right: 20, top: 8, bottom: 24 });
+      } else if (this.stage === 'ready' && this.readyKeyNote.length > 0) {
+        Column({ space: 14 }) {
+          Text(this.readyKeyNote)
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontColor(this.palette.ink);
+          Button(this.ms().actionDone)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontColor(this.palette.onFill)
+            .backgroundColor(this.palette.control)
+            .onClick((): void => this.onClose());
+        }
+        .width('100%')
+        .padding(20);
       } else if (this.stage === 'ready') {
         // Ready screen (m-hos-ready.png)
         Column({ space: 14 }) {

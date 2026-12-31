@@ -82,6 +82,7 @@ struct WorkflowPage: View {
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
     .task { await library.follow() }
+    .task(id: host.id) { await MarketplaceModel.of(host).followKeys() }
     .task(id: host.state.isConnected) {
       guard host.state.isConnected else { return }
       async let settings = try? host.client.marketplace()
@@ -503,7 +504,7 @@ struct WorkflowPage: View {
     if !servers.isEmpty || !skills.isEmpty {
       Section {
         ForEach(servers, id: \.self) { name in
-          let server = kept?.mcp.first { $0.name == name || $0.id == name }
+          let server = kept?.workflowServer(name)
           let shown = YuyuBrand.workflowServerUse(name: name, installedTitle: server?.title)
           useRow(
             art: server.map { MarketTileArt.of(.kept($0)) } ?? .glyph(MarketTileArt.server),
@@ -535,8 +536,9 @@ struct WorkflowPage: View {
   }
 
   private func serverState(_ server: MarketServer?) -> Text {
+    guard kept != nil else { return Text("Not checked yet").foregroundStyle(Palette.ink3) }
     guard let server else { return Text("Not installed").foregroundStyle(Palette.warning) }
-    if !server.on { return Text("Off") }
+    if let notice = MarketplaceModel.of(host).inputNotice(server) { return notice }
     guard server.spec.oauthFlow != nil else { return Text("Ready") }
     if case .connected? = connections[server.id] { return Text("Ready") }
     return Text("Not signed in").foregroundStyle(Palette.warning)

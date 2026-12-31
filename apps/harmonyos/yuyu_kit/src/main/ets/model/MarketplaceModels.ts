@@ -1694,7 +1694,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
           attention.mcpKeys++;
         } else if (missing !== false) {
           status = 'needs_setup';
-          needsAttention = true;
+          needsAttention = missing === true;
           if (missing) attentionKind = 'needs_setup';
         } else if (connState === 'needs-reconnect' || checkState === 'needs-sign-in') {
           status = 'needs_sign_in';
@@ -1743,7 +1743,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
           (standing.state === 'listed' || standing.state === 'unlisted') &&
           compareMarketplaceVersions(standing.current, version) > 0) {
           updateVersion = standing.current;
-          if (!needsAttention) {
+          if (!needsAttention && status !== 'needs_setup') {
             status = 'update_available';
             needsAttention = true;
             attentionReason = `v${standing.current}`;
@@ -1757,7 +1757,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         ? 'all'
         : (Array.isArray(srv['agents']) ? asStringArray(srv['agents']) : 'all');
       const isProblem = status === 'needs_sign_in' || status === 'error' || status === 'needs_review' ||
-        status === 'needs_setup';
+        (status === 'needs_setup' && attentionKind !== undefined);
       items.push({
         id: itemId,
         kind: 'mcp',
@@ -1783,7 +1783,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         listingId,
         origin: specInfo.runsHint,
         agents: srvAgents,
-        isProblem: isProblem || updateVersion !== null,
+        isProblem: isProblem || (updateVersion !== null && status !== 'needs_setup'),
         hasUpdate: updateVersion !== null,
         changedToolsCount: changedTools,
       });

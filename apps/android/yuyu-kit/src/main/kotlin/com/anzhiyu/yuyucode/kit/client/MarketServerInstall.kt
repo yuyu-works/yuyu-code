@@ -48,7 +48,8 @@ class MarketServerInstall(
             ?: if (latest != null) added.copy(name = nameFor(latest.mcp)) else added
         var uncertain: Exception? = null
         val updated = if (latest != null && entry == previous) latest else try {
-            client.editMarketServers(put = listOf(entry), isCurrent = current)
+            val wire = if (latest != null) entry.copy(source = "registry") else entry
+            client.editMarketServers(put = listOf(wire), isCurrent = current)
         } catch (error: Exception) {
             checkPage()
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
@@ -77,6 +78,7 @@ class MarketServerInstall(
         onRegistered: (MarketSettings) -> Unit,
         isCurrent: () -> Boolean = { true },
         onKeysNeeded: () -> Unit = {},
+        onKeysSaved: (Map<String, List<String>>) -> Unit = {},
         prepare: suspend () -> MarketServer,
     ): Boolean {
         val sheet = currentCoroutineContext().job
@@ -104,13 +106,13 @@ class MarketServerInstall(
         if (filled.isEmpty()) return true
         val saved = try {
             client.setMarketKeys(id, filled, targetVersion)
-            true
         } catch (_: Exception) {
             // An error returned by a host may echo the input.
-            false
+            null
         }
         if (!current()) throw CancellationException()
-        return saved
+        if (saved != null) onKeysSaved(saved)
+        return saved != null
     }
 }
 
@@ -134,6 +136,7 @@ class MarketBundleInstall(
         onRegistered: (MarketSettings) -> Unit,
         isCurrent: () -> Boolean = { true },
         onKeysNeeded: () -> Unit = {},
+        onKeysSaved: (Map<String, List<String>>) -> Unit = {},
     ): Boolean {
         currentCoroutineContext().ensureActive()
         if (!sameHost() || !isCurrent()) throw CancellationException()
@@ -146,7 +149,7 @@ class MarketBundleInstall(
             committed = pair
             pair
         }
-        return install.install(split.env, onRegistered, isCurrent, onKeysNeeded) {
+        return install.install(split.env, onRegistered, isCurrent, onKeysNeeded, onKeysSaved) {
             MarketServer(
                 id = server.id,
                 name = install.nameFor(currentServers),

@@ -513,5 +513,7 @@ test('the installed shelf distinguishes missing keys from an unreadable fresh ke
   assert.equal(page.attentionTagText(missing), yuyuUiCopy('en').attentionNeedsSetup);
   const unread = row(kit.mergeInstalledSources({ settings, mcpKeys: null }, ready).sources);
   assert.notEqual(unread.status, 'ready');
+  assert.equal(unread.isProblem, false);
+  assert.equal(unread.needsAttention, false);
   assert.equal(page.attentionTagText(unread), 'Not checked yet');
 });

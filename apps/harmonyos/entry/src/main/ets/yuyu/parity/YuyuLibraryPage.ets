@@ -1,3 +1,4 @@
+import { marketControls } from '../YuyuMarketText';
 import { image } from '@kit.ImageKit';
 import { formatTerminalNameList, marketplaceAttentionReason, workflowStepAt } from '@yuyu/kit';
 import type { ArtifactSummary, MarketplaceInstalledItem, Routine, TaskViewSummary } from '@yuyu/kit';
@@ -309,6 +310,9 @@ export struct YuyuLibraryPage {
   private marketNote(row: LibraryItem): string {
     const m = marketplaceStrings(this.strings.language);
     const item = row.item;
+    if (item.kind === 'mcp' && item.status === 'needs_setup' && !item.attentionKind) {
+      return marketControls(this.strings.language).notCheckedYet;
+    }
     if (item.isProblem) return marketplaceAttentionReason(item, this.strings.language) || m.installedNeedsAttentionTitle;
     const kind = marketplaceCategoryLabel(item.kind, m);
     return row.updateAvailable ? kind + ' · ' + m.installedStatusUpdateAvailable : kind;
