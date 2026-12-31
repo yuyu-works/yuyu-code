@@ -962,14 +962,11 @@ final class HostModel: Identifiable {
   func remember(_ known: KnownHost) {
     if account != known.account {
       if account != nil { previousShareAgents = nil }
-      // Reset delta sync cursor when the host switches accounts so cursors are never reused across accounts.
-      if account != nil || known.account != nil {
-        cache.resetSessionsRevision()
-        hasLiveSessionSync = false
-        hasLiveBotsSync = false
-        hasCompleteAgentList = false
-      }
       account = known.account
+      // A sign-in can arrive on its own, without another welcome or connection change.
+      invalidateSessionList()
+      hasLiveBotsSync = false
+      hasCompleteAgentList = false
     }
     if refusedAccount != known.refusedAccount { refusedAccount = known.refusedAccount }
     if relayId != known.relay?.id { relayId = known.relay?.id }
@@ -1113,6 +1110,7 @@ final class HostModel: Identifiable {
     if isOffline { triedAgain = true }
     switch connectionRecovery.retry(hasRemote: remote != nil, forceReconnect: isRestartingForUpdate) {
     case .none:
+      retryMissingSessionList(manual: true)
       if state.isConnected && needsSessionAccountPick { readResumedSettings() }
       return
     case .retryTransport:
@@ -2741,8 +2739,7 @@ final class HostModel: Identifiable {
       } else {
         screens.releaseKept()
         for id in screens.sessionIds { sessionModels[id]?.resync() }
-        cache.markSessionsNeedSync(resetRevision: true)
-        scheduleSessionsRefresh(forceFull: true)
+        invalidateSessionList()
       }
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
@@ -3322,6 +3319,25 @@ final class HostModel: Identifiable {
     boardListRecovery = BoardListRecovery()
   }
 
+  /// An online reset always owns a replacement read. Offline hosts read on connection.
+  private func invalidateSessionList() {
+    cache.resetSessionsRevision()
+    hasLiveSessionSync = false
+    note([:], of: [.sessions])
+    resetBoardListRetry()
+    scheduleSessionsRefresh(forceFull: true)
+  }
+
+  /// A screen can take over a tap's claim without the host ever losing its last screen.
+  /// Only a real appearance or Home's Retry can start another round after exhaustion.
+  func retryMissingSessionList(manual: Bool = false) {
+    guard state.isConnected, app?.foreground != false, gaps[.sessions] != nil,
+      reloadTask == nil, sessionsRefreshTask == nil, manual || boardListRetry == nil
+    else { return }
+    resetBoardListRetry()
+    scheduleSessionsRefresh(forceFull: true)
+  }
+
   private func updateBoardListRetry() {
     let visible = state == .connected && app?.foreground != false && !screens.sessionIds.isEmpty
     let missing = !boardListReady || gaps[.sessions] != nil
@@ -3349,23 +3365,16 @@ final class HostModel: Identifiable {
   /// `resync`), deferring cleanly while a full `reload()` is in flight.
   private func scheduleSessionsRefresh(forceFull: Bool) {
     guard state == .connected else { return }
+    if forceFull { sessionsRefreshForceFull = true }
     if reloadTask != nil || sessionsRefreshTask != nil {
       sessionsRefreshPending = true
-      if forceFull { sessionsRefreshForceFull = true }
       return
     }
-    sessionsRefreshPending = false
-    sessionsRefreshForceFull = false
-    let initialFull = forceFull
     sessionsRefreshTask = Task { [weak self] in
       guard let self else { return }
-      var runFull = initialFull
       while !Task.isCancelled, self.state == .connected {
-        await self.refreshSessionsOnce(forceFull: runFull)
-        guard !Task.isCancelled, self.state == .connected, self.sessionsRefreshPending else { break }
-        runFull = self.sessionsRefreshForceFull
-        self.sessionsRefreshPending = false
-        self.sessionsRefreshForceFull = false
+        await self.refreshSessionsOnce()
+        guard self.sessionsRefreshPending else { break }
       }
       guard !Task.isCancelled else { return }
       self.sessionsRefreshTask = nil
@@ -3374,12 +3383,37 @@ final class HostModel: Identifiable {
     updateBoardListRetry()
   }
 
-  private func refreshSessionsOnce(forceFull: Bool) async {
-    let supportsDelta = features.contains(sessionListDeltaFeature)
-    let syncToken = cache.beginSessionsSync(
-      supportsDelta: supportsDelta,
-      forceFull: forceFull || !hasLiveSessionSync || !cache.loaded
-    )
+  /// Both readers consume everything requested before they start. An invalidation
+  /// during the await supersedes this token and queues one more full read.
+  private func beginSessionsSync() -> SessionsSyncToken {
+    let forceFull = sessionsRefreshForceFull || !hasLiveSessionSync
+    sessionsRefreshPending = false
+    sessionsRefreshForceFull = false
+    return cache.beginSessionsSync(supportsDelta: features.contains(sessionListDeltaFeature), forceFull: forceFull)
+  }
+
+  private func applySessionList(_ sync: SessionListSync, token: SessionsSyncToken, clearPrepared: Bool) -> Bool {
+    let before = cache.summaries
+    guard cache.finishSessionsSync(token, sync: sync, clearPrepared: clearPrepared) else { return false }
+    hasLiveSessionSync = sync.failure == nil && cache.boardListReady
+    if hasLiveSessionSync {
+      note([:], of: [.sessions])
+    } else {
+      note([.sessions: sync.failure == nil ? .whole : .part], of: [.sessions])
+    }
+    let removed = sync.explicitlyRemovedSessionIds
+    discardDrafts(of: removed)
+    forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
+    if sync.runState {
+      reportsRunState = true
+    } else if sync.delta?.full != false {
+      reportsRunState = false
+    }
+    return true
+  }
+
+  private func refreshSessionsOnce() async {
+    let syncToken = beginSessionsSync()
     do {
       let synced = try await client.sessionsSync(since: syncToken.since)
       guard !Task.isCancelled, state == .connected else {
@@ -3387,24 +3421,18 @@ final class HostModel: Identifiable {
         return
       }
       let before = cache.summaries
-      if cache.finishSessionsSync(syncToken, sync: synced, clearPrepared: false) {
-        hasLiveSessionSync = synced.failure == nil
+      if applySessionList(synced, token: syncToken, clearPrepared: false) {
         if hasLiveSessionSync { cachedAt = nil }
-        note(synced.failure == nil ? [:] : [.sessions: .part], of: [.sessions])
-        let removed = synced.explicitlyRemovedSessionIds
-        discardDrafts(of: removed)
-        forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
-        if synced.runState {
-          reportsRunState = true
-        } else if synced.delta?.full != false {
-          reportsRunState = false
-        }
         saveLists()
         deleteSavedThreads(of: cache.deletedSessions(since: before))
         readAhead?.synced()
       }
     } catch {
-      cache.cancelSessionsSync(syncToken)
+      guard cache.cancelSessionsSync(syncToken), !Task.isCancelled, state.isConnected,
+        !(error is CancellationError), (error as? HostRequestError)?.isConnectionLost != true,
+        !boardListReady || gaps[.sessions] != nil
+      else { return }
+      note([.sessions: .whole], of: [.sessions])
     }
   }
 
@@ -3430,10 +3458,7 @@ final class HostModel: Identifiable {
       self.reloadTask = nil
       self.readingLists = false
       if self.sessionsRefreshPending, self.state == .connected {
-        let forceFull = self.sessionsRefreshForceFull
-        self.sessionsRefreshPending = false
-        self.sessionsRefreshForceFull = false
-        self.scheduleSessionsRefresh(forceFull: forceFull)
+        self.scheduleSessionsRefresh(forceFull: self.sessionsRefreshForceFull)
       } else {
         self.updateBoardListRetry()
       }
@@ -3444,13 +3469,7 @@ final class HostModel: Identifiable {
   /// Reads each list for itself. One that cannot be read stays as it was and is named in `gaps`;
   /// the others are taken, and the computer stays connected.
   private func readLists(generation: Int, inPlace: Bool) async {
-    // When the host supports `session-list-delta`, send the last synced revision once we have
-    // a live baseline; otherwise pass since=0 to obtain the initial full list and revision.
-    let supportsDelta = features.contains(sessionListDeltaFeature)
-    let syncToken = cache.beginSessionsSync(
-      supportsDelta: supportsDelta,
-      forceFull: !hasLiveSessionSync || !cache.loaded
-    )
+    let syncToken = beginSessionsSync()
     var accountsAt = cache.accountRevision
     var accountConnection = welcomeGeneration
     var lists = await client.lists(since: syncToken.since)
@@ -3464,26 +3483,14 @@ final class HostModel: Identifiable {
       hasLiveBotsSync = false
     }
     let beforeSessions = cache.summaries
-    // Only a list read whole is a baseline for the next delta.
-    hasLiveSessionSync = false
     var sessionsRead = false
     var deletedSessions: Set<String> = []
     if case .success(let sessions) = lists.sessions {
-      sessionsRead = true
-      if cache.finishSessionsSync(syncToken, sync: sessions, clearPrepared: !inPlace) {
-        hasLiveSessionSync = sessions.failure == nil
-        let removed = sessions.explicitlyRemovedSessionIds
-        discardDrafts(of: removed)
-        forgetPictures(ofSessionsDeletedSince: beforeSessions, explicitlyRemoved: removed)
-        deletedSessions.formUnion(cache.deletedSessions(since: beforeSessions))
-      }
-      if sessions.runState {
-        reportsRunState = true
-      } else if sessions.delta?.full != false {
-        reportsRunState = false
-      }
-    } else {
-      cache.cancelSessionsSync(syncToken)
+      sessionsRead = applySessionList(sessions, token: syncToken, clearPrepared: !inPlace)
+      if sessionsRead { deletedSessions = cache.deletedSessions(since: beforeSessions) }
+    } else if cache.cancelSessionsSync(syncToken), !lists.isInterrupted {
+      hasLiveSessionSync = false
+      note([.sessions: .whole], of: [.sessions])
     }
     var metadataLists = lists
     metadataLists.sessions = .failure(CancellationError())
@@ -3506,7 +3513,7 @@ final class HostModel: Identifiable {
     }
     // Read again once the connection is back.
     guard !lists.isInterrupted else { return }
-    note(lists.gaps, of: [.sessions, .projects, .agents, .agentOptions])
+    note(lists.gaps, of: [.projects, .agents, .agentOptions])
 
     // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
     var botsConnection = welcomeGeneration

@@ -286,15 +286,18 @@ public struct HostCache: Sendable {
     activeSessionsSyncEpoch = epoch
     // The connection can deliver events before the reload task starts.
     bufferedSessionEvents = sinceAsked.removeValue(forKey: .sessions)?.ordered ?? []
-    let since: Int? = supportsDelta ? (forceFull || !loaded ? 0 : (sessionsRevision ?? 0)) : nil
+    let since: Int? = supportsDelta ? (forceFull || !boardListReady ? 0 : (sessionsRevision ?? 0)) : nil
     return SessionsSyncToken(epoch: epoch, since: since)
   }
 
   /// Clears buffered concurrent events if an in-flight `sessions.list` sync fails or is cancelled.
-  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) {
-    guard activeSessionsSyncEpoch == token.epoch else { return }
+  /// Only a failure of the current read can leave a gap to retry.
+  @discardableResult
+  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) -> Bool {
+    guard activeSessionsSyncEpoch == token.epoch else { return false }
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
+    return true
   }
 
   /// Finishes a `sessions.list` sync, applying the response and replaying any newer live events that

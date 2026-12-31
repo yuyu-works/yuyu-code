@@ -55,6 +55,23 @@ import Testing
     #expect(cache.boardListReady)
   }
 
+  @Test func invalidatedListKeepsRequestingFullUntilComplete() throws {
+    var cache = HostCache()
+    cache.load(sessions: [try child("a")], projects: [], agents: [], agentOptions: [])
+    cache.resetSessionsRevision()
+    for full in [false, true] {
+      let token = cache.beginSessionsSync(supportsDelta: true)
+      #expect(token.since == 0)
+      let delta = SessionListDelta(revision: 42, full: full, changed: [try child("a")], removed: [])
+      let sync = SessionListSync(delta: delta, sessions: delta.changed, runState: true)
+      let accepted = cache.finishSessionsSync(token, sync: sync)
+      #expect(accepted)
+      #expect(cache.boardListReady == full)
+    }
+    let next = cache.beginSessionsSync(supportsDelta: true)
+    #expect(next.since == 42)
+  }
+
   @Test func globalResyncWaitsForCurrentListEvenWhenSnapshotArrivesFirst() throws {
     var cache = HostCache()
     let list = SessionListSync(delta: nil, sessions: [try child("p", parent: "root"), try child("a")], runState: true)

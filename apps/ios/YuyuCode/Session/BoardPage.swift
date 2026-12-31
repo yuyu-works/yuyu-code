@@ -122,6 +122,7 @@ struct BoardList: View {
       .padding(.bottom, 24)
     }
     .scrollDisabled(!pulledUp)
+    .onAppear { host.retryMissingSessionList() }
     .task(id: SubSessionDetails.key(host, agents)) { await details.refresh(host, agents) }
     .task(id: asks.key(waiting.map { AskSource(host: host, sessionId: $0.id, changedAt: $0.updatedAt) })) {
       await asks.refresh(waiting.map { AskSource(host: host, sessionId: $0.id, changedAt: $0.updatedAt) })

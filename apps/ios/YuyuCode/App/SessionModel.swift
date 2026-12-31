@@ -823,6 +823,7 @@ final class SessionModel {
   /// `screen` shows this session; each screen that does holds its own watch on it.
   func appear(_ screen: UUID) async {
     host.screens.appear(screen, sessionId: id)
+    host.retryMissingSessionList()
     host.screenChanged(id)
     if let tapClaim { releaseTap(tapClaim) }
     if thread == nil { drawCached() }
