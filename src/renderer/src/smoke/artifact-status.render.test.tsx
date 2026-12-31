@@ -1,7 +1,16 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DIAGRAM_FILE } from '@shared/diagram/format'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import ArtifactsPage from '@renderer/features/artifacts/artifacts-page'
+import {
+  artifactsHostClosed,
+  artifactsHostOpened,
+  refreshHostArtifacts,
+  setArtifactsFilter,
+  useArtifactsStore,
+} from '@renderer/stores/artifacts'
+import { useViewStore } from '@renderer/stores/view'
 import ArtifactViewer from '@renderer/features/artifacts/artifact-viewer'
 import { ViewerBar, type BarProps } from '@renderer/features/artifacts/viewer-bar'
 import { NO_SHELL, ShellContext } from '@renderer/features/artifacts/viewer-shell-context'
@@ -51,6 +60,66 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+})
+
+it('retries only the selected host without losing an empty search', async () => {
+  const original = window.kettu.hosts
+  let failed = false
+  const request = vi.fn(async (hostId: string, method: string, params?: { deleted?: boolean }) => {
+    if (hostId !== 'studio' || method !== 'artifacts.list') return []
+    if (failed) throw new Error('Studio unavailable')
+    return params?.deleted
+      ? []
+      : [
+          {
+            id,
+            title: 'Report',
+            project: '/p',
+            sessionId: 'running',
+            version: 1,
+            pages: 1,
+            files: 1,
+            size: 10,
+            createdAt: 1,
+            updatedAt: 1,
+            deletedAt: null,
+            seen: 1,
+            editing: [],
+          },
+        ]
+  })
+  Object.defineProperty(window.kettu, 'hosts', {
+    value: new Proxy(original, {
+      get: (target, key) => (key === 'request' ? request : Reflect.get(target, key)),
+    }),
+    configurable: true,
+  })
+  useViewStore.setState({ hostFilter: 'studio' })
+  artifactsHostOpened('studio')
+  try {
+    const page = render(
+      <TooltipProvider delay={0}>
+        <ArtifactsPage deleted={false} />
+      </TooltipProvider>,
+    )
+    await waitFor(() => expect(useArtifactsStore.getState().hostsRead).toContain('studio'))
+    act(() => setArtifactsFilter('missing phrase'))
+    failed = true
+    act(() => refreshHostArtifacts('studio'))
+    await page.findByText(/Studio unavailable/)
+    request.mockClear()
+    failed = false
+    fireEvent.click(page.getByRole('button', { name: i18n.t('common:actions.retry') }))
+    await waitFor(() => expect(page.queryByText(/Studio unavailable/)).toBeNull())
+    expect(request.mock.calls.map(([host]) => host)).toEqual(['studio', 'studio', 'studio'])
+    expect(useArtifactsStore.getState().filter).toBe('missing phrase')
+  } finally {
+    cleanup()
+    artifactsHostClosed('studio')
+    setArtifactsFilter('')
+    useViewStore.setState({ hostFilter: null })
+    Object.defineProperty(window.kettu, 'hosts', { value: original, configurable: true })
+  }
 })
 
 it.each(['wide', 'narrow'] as const)(

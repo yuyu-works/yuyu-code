@@ -407,7 +407,7 @@ export function SwarmPane({
       const source = taskById.get(task.id)
       const approval = source?.approval
       if (!approval) return
-      void answerSwarmApproval(approval, approve, () => {
+      void answerSwarmApproval(approval, approve, ctx.coordinatorSessionId, () => {
         const target = useSessionsStore.getState().byId[approval.sessionId]
         if (!target) return
         onOpenSession?.()
@@ -440,7 +440,7 @@ export function SwarmPane({
         }
       })
     },
-    [onOpenSession, panel, taskById],
+    [ctx.coordinatorSessionId, onOpenSession, panel, taskById],
   )
 
   const laneLabels = useMemo<Partial<AgentLanesLabels>>(
