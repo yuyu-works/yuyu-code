@@ -948,6 +948,39 @@ class NewSessionLogicTest {
     )
 
     @Test
+    fun onlyAnUntouchedAutomaticFormCanFollowAnotherComputer() {
+        val rig = submitHostRig(listOf(agent("codex", "Codex")))
+        try {
+            val host = rig.host
+            fun form(text: String = "") = NewSessionFormState(
+                host.id, null, true, "codex", null, text, emptyList(), emptyList(), null,
+            )
+            val empty = NewSessionAttachmentsState()
+            val automatic = form()
+            assertTrue(automatic.canFollowAnotherHost(empty))
+            assertFalse(form("draft").canFollowAnotherHost(empty))
+            assertFalse(automatic.canFollowAnotherHost(empty.copy(processing = 1)))
+            val file = SubmitTestAttachmentStorage().stage("1", "one.png")
+            assertFalse(automatic.canFollowAnotherHost(empty.copy(items = listOf(file))))
+            automatic.switchHost(host, host.id, host.state.value, host.state.value)
+            assertFalse(automatic.canFollowAnotherHost(empty))
+        } finally {
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun automaticAgentCannotSubmitToAnotherComputer() {
+        val codex = agent("codex", "Codex")
+        val b = HostUiState("b", "B", agents = listOf(codex), settingsReadFinished = true)
+        val submission = SessionSubmission(codex, null)
+        assertTrue(submission.matches(b))
+        assertEquals(NewSessionSubmitStop.SelectionChanged, newSessionSubmitStop(
+            true, b, b.connectionEpoch, b.id, "a", "a", null, null, codex.id, codex.id, submission,
+        ))
+    }
+
+    @Test
     fun submitNewSession_disconnectDuringPrepareShowsOfflineAndKeepsDraft() = runBlocking {
         val codex = agent("codex", "Codex")
         val setOptionGate = CompletableDeferred<Unit>()
