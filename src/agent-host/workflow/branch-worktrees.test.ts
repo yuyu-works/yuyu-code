@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   readlink,
   realpath,
@@ -225,6 +226,92 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
     expect(result.removed).toBe(false)
     expect(await readFile(file, 'utf8')).toBe('private')
+  })
+
+  describe('accented ignored paths', () => {
+    const composed = 'caf\u00e9'
+    const decomposed = 'cafe\u0301'
+
+    beforeEach(async () => {
+      if (process.platform === 'darwin') git(repo, 'config', 'core.precomposeunicode', 'true')
+      await writeFile(path.join(repo, '.gitignore'), 'build/\n')
+      git(repo, 'add', '.gitignore')
+      git(repo, 'commit', '-qm', 'ignore builds')
+    })
+
+    it.each([
+      ['NFD', decomposed],
+      ['NFC', composed],
+    ] as const)(
+      'keeps and identifies a private config under a collapsed %s directory',
+      async (_, name) => {
+        const record = worktree('accented')
+        const target = { projectPath: repo, record, into: [] }
+        const build = path.join(record.path, name, 'build')
+        await mkdir(build, { recursive: true })
+        const diskName = (await readdir(record.path)).find(
+          (entry) => entry.normalize('NFC') === composed,
+        )!
+        const gitName = process.platform === 'darwin' ? composed : name
+        for (const config of ['.env', '.env.local']) {
+          const file = path.join(record.path, diskName, 'build', config)
+          await writeFile(file, 'private')
+          expect(git(record.path, 'status', '--porcelain', '-z', '--ignored=matching')).toBe(
+            '!! ' + gitName + '/build/\0',
+          )
+          expect(await worktrees.remove(target, 'delete')).toMatchObject({
+            removed: false,
+            kept: [{ message: expect.stringContaining(file) }],
+          })
+          const shown = await worktrees.inspect(target)
+          await expect(
+            worktrees.remove(target, 'delete', { ...shown, hiddenWork: '' }),
+          ).rejects.toMatchObject({
+            code: 'conflict',
+            message: expect.stringContaining(file),
+            data: { hiddenWork: expect.any(String) },
+          })
+          expect(await readFile(file, 'utf8')).toBe('private')
+          await rm(file)
+        }
+      },
+    )
+
+    it('matches project copies by content across accent spellings on macOS', async () => {
+      const record = worktree('copy')
+      const target = { projectPath: repo, record, into: [] }
+      const copy = path.join(repo, composed, 'build')
+      const build = path.join(record.path, decomposed, 'build')
+      await mkdir(copy, { recursive: true })
+      await mkdir(build, { recursive: true })
+      await writeFile(path.join(copy, '.env.local'), 'project')
+      const file = path.join(build, '.env.local')
+      await writeFile(file, 'private')
+      const shown = await worktrees.inspect(target)
+      await expect(
+        worktrees.remove(target, 'delete', { ...shown, hiddenWork: '' }),
+      ).rejects.toMatchObject({
+        data: { hiddenWork: expect.any(String) },
+      })
+      expect(await readFile(file, 'utf8')).toBe('private')
+      await writeFile(file, 'project')
+      expect((await worktrees.remove(target, 'delete')).removed).toBe(process.platform === 'darwin')
+      expect(await readFile(path.join(copy, '.env.local'), 'utf8')).toBe('project')
+    })
+
+    it('keeps an independent checkout beneath an accented tracked directory', async () => {
+      const record = worktree('nested')
+      const folder = path.join(record.path, decomposed)
+      await mkdir(folder)
+      await commit(record.path, decomposed + '/tracked')
+      git(repo, 'merge', '-q', '--ff-only', record.branch)
+      const notes = await repository(path.join(folder, 'build', 'notes'))
+      const head = git(notes, 'rev-parse', 'HEAD')
+      const result = await worktrees.remove({ projectPath: repo, record, into: [] }, 'delete')
+      expect(result.removed).toBe(false)
+      expect(git(notes, 'show', head + ':a.txt')).toBe('a.txt')
+      expect(await readFile(path.join(notes, 'a.txt'), 'utf8')).toBe('a.txt\n')
+    })
   })
 
   async function leftover() {

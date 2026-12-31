@@ -1041,6 +1041,25 @@ describe('incomplete worktree registrations', () => {
     expect(await isThere(gitDir)).toBe(true)
   })
 
+  it.runIf(PLATFORM === 'darwin')(
+    'keeps a deinitialized store with a decomposed accent on disk',
+    async () => {
+      const work = await makeWork(['app'])
+      const name = 'caf\u00e9'
+      git(work.at, 'submodule', '--quiet', 'add', work.origin, name)
+      git(work.at, 'commit', '-q', '-m', 'add module')
+      const modules = path.join(git(work.at, 'rev-parse', '--absolute-git-dir'), 'modules')
+      const oid = git(path.join(work.at, name), 'rev-parse', 'HEAD')
+      git(work.at, 'submodule', 'deinit', '-f', name)
+      const store = path.join(modules, name.normalize('NFD'))
+      await rename(path.join(modules, name), path.join(modules, 'temp'))
+      await rename(path.join(modules, 'temp'), store)
+      await writeFile(path.join(work.at, 'extra'), 'ordinary change')
+      await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+      expect(hasCommit(store, oid)).toBe(true)
+    },
+  )
+
   it('keeps the object store after deinit when HEAD is missing', async () => {
     const work = await makeWork(['app'])
     const part = await addPart(work.at, work.origin)

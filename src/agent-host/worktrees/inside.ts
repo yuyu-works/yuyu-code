@@ -14,7 +14,12 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
-import { completeIgnoredList, ignoredFileInfo, ignoredPaths } from '../git/ignored-files'
+import {
+  completeIgnoredList,
+  gitNameKey,
+  ignoredFileInfo,
+  ignoredPaths,
+} from '../git/ignored-files'
 import { t } from '../i18n'
 import type { RemovalGuard } from './task-removal'
 import { isInside, pathKey, samePath } from '../paths'
@@ -494,7 +499,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       'HEAD:.gitmodules',
       '--list',
     )
-    return keys.split('\0').includes(`submodule.${name}.path`)
+    const wanted = gitNameKey(`submodule.${name}.path`, platform)
+    return keys.split('\0').some((key) => gitNameKey(key, platform) === wanted)
   }
 
   const look = async (folder: string, modules = false): Promise<HiddenWork | null> => {
