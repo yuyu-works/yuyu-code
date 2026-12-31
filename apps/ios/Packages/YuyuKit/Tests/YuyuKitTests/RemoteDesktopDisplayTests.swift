@@ -408,6 +408,26 @@ import Testing
     #expect(movement == .mouseMoveRel(dx: 3, dy: -2) && repeatMove == nil && screen.needsPicture)
   }
 
+  @Test func duplicateSleepKeepsPendingLegacyMotionOnlyForThisWait() throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    _ = screen.receive(try rpc(0, id: 1), foreground: true)
+    screen.rendered()
+    _ = try notice(.displayAsleep, rpc: true, screen: &screen, atUs: 100_000)
+    let motion = RemoteDesktopViewport.Point(x: 1, y: 0)
+    let event = screen.wake(hasControl: true, foreground: true, motion: motion)
+    let token = screen.generation
+    _ = try notice(.displayAsleep, rpc: true, screen: &screen, atUs: 110_000)
+    #expect(screen.generation != token && screen.wakeGeneration == token)
+    #expect(event == .mouseMoveRel(dx: 1, dy: 0) && !screen.canWake(hasControl: true, foreground: true))
+    _ = try notice(.displayReady, rpc: true, screen: &screen, atUs: 120_000)
+    #expect(screen.wakeGeneration == nil)
+    _ = try notice(.displayAsleep, rpc: true, screen: &screen, atUs: 130_000)
+    _ = screen.wake(hasControl: true, foreground: true, motion: motion)
+    #expect(screen.wakeGeneration != token)
+    screen.begin(index: 1)
+    #expect(screen.wakeGeneration == nil)
+  }
+
   @Test(arguments: [true, false])
   func recoveryAllowsRestartedClocksAndUntimedVideo(restarted: Bool) throws {
     var screen = RemoteDesktopDisplaySwitch()

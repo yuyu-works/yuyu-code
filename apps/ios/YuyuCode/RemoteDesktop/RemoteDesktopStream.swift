@@ -306,8 +306,8 @@ final class RemoteDesktopStream {
     } else {
       let token = displayGeneration
       Task { [weak self] in
-        guard let self, self.viewerId == viewerId, self.displayGeneration == token,
-          self.displaySwitch.wakeSent, self.hasControl, self.foreground
+        guard let self, self.viewerId == viewerId, self.displaySwitch.wakeGeneration == token,
+          self.hasControl, self.foreground
         else { return }
         try? await self.client.input(viewerId: viewerId, event: event)
       }

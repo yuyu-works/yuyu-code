@@ -43,7 +43,9 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   private var missing = false
   /// The host's condition survives dismissing or replacing the banner.
   public private(set) var unavailable: RemoteDesktopNoticeCode?
-  public private(set) var wakeSent = false
+  /// Duplicate sleep notices invalidate decodes, but not a wake queued for the same wait.
+  public private(set) var wakeGeneration: Int?
+  public var wakeSent: Bool { wakeGeneration != nil }
   // A list or ready can hide the wake prompt before any fresh picture has arrived.
   private(set) var lostAtUs: Int64?
   public private(set) var displays: [RemoteDesktopDisplay] = []
@@ -114,13 +116,15 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     hasControl: Bool, foreground: Bool, motion: RemoteDesktopViewport.Point? = nil
   ) -> RemoteDesktopInputEvent? {
     guard canWake(hasControl: hasControl, foreground: foreground) else { return nil }
+    let event: RemoteDesktopInputEvent
     if let motion {
       guard motion.x.isFinite, motion.y.isFinite, motion.x != 0 || motion.y != 0 else { return nil }
-      wakeSent = true
-      return .mouseMoveRel(dx: motion.x, dy: motion.y)
+      event = .mouseMoveRel(dx: motion.x, dy: motion.y)
+    } else {
+      event = .key(code: "ShiftLeft", action: .press)
     }
-    wakeSent = true
-    return .key(code: "ShiftLeft", action: .press)
+    wakeGeneration = generation
+    return event
   }
 
   private mutating func notice(_ code: RemoteDesktopNoticeCode, foreground: Bool, atUs: Int64) -> Change {
@@ -141,7 +145,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   private mutating func endWait() {
     unavailable = nil
-    wakeSent = false
+    wakeGeneration = nil
   }
 
   /// A general status has no active index. It can offer an initial list, never restore a removed target.
@@ -182,6 +186,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   public mutating func begin(index: Int? = nil) {
     if let index {
+      endWait()
       activeIndex = index
       hasTarget = true
       missing = false

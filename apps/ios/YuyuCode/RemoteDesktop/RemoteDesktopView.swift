@@ -164,20 +164,14 @@ struct RemoteDesktopView: View {
         viewport: $viewport
       )
 
-      if stream.canWake {
-        stateOverlay(layout)
-          .gesture(RemoteDesktopWakeHover(stream: stream))
-          .gesture(RemoteDesktopWakeDrag(stream: stream))
-      } else if showsState {
-        stateOverlay(layout)
-      }
+      if showsState { wakeSurface(stateOverlay(layout)) }
 
       if showsMouseKeys, stream.canControl, !showsState, !panelOpen, !typing, !dictating {
         RemoteDesktopMouseKeys(layout: layout, stream: stream)
           .transition(.opacity)
       }
 
-      if panelOpen { panelCloser }
+      if panelOpen { wakeSurface(panelCloser) }
 
       if showsLatency, !showsRouteCard {
         RemoteDesktopLatencyLabel(
@@ -229,6 +223,17 @@ struct RemoteDesktopView: View {
       picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
     }
     return picture.offsetBy(dx: -layout.latency.minX, dy: -layout.latency.minY)
+  }
+
+  /// The panel can stay open after a display selection. Its dismissal surface then covers the wake card.
+  @ViewBuilder private func wakeSurface<Content: View>(_ surface: Content) -> some View {
+    if stream.canWake {
+      surface
+        .gesture(RemoteDesktopWakeHover(stream: stream))
+        .gesture(RemoteDesktopWakeDrag(stream: stream))
+    } else {
+      surface
+    }
   }
 
   /// The computer's picture closes the panel over it, by a tap or a slide, and hears nothing of it.
