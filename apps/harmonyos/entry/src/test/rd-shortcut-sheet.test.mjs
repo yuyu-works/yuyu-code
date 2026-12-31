@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as kit from '@yuyu/kit';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const words = load('yuyu/DesktopShortcutStrings.ets', kit);
@@ -89,6 +89,10 @@ test('the system keyboard replaces the main key and only Try sends the draft', (
   press('⌃ Control');
   assert.equal(tagged('Column', 'Control').accessibilitySelected[0], false);
   assert.equal(tagged('Column', 'Shift').accessibilitySelected[0], true);
+  const toggle = tagged('Column', 'Command').constraintSize[0];
+  assert.ok(toggle.minWidth >= 44 && toggle.minHeight >= 44);
+  const arrow = tagged('Text', '上方向键').constraintSize[0];
+  assert.ok(arrow.minWidth >= 44 && arrow.minHeight >= 44);
   assert.ok(disabled('加上'));
   key.onChange[0]('7');
   assert.ok(!disabled('加上'));
@@ -97,6 +101,7 @@ test('the system keyboard replaces the main key and only Try sends the draft', (
   assert.equal(key.onWillInsert[0]({ insertValue: 'Kettle' }), false);
   assert.ok(disabled('加上'));
   assert.equal(key.onWillInsert[0]({ insertValue: 'k' }), false);
+  key.onChange[0]('');
   name.onChange[0]('  提交代码  ');
   assert.deepEqual([edits, sent], [[], []]);
   press('在电脑上试一下');
@@ -168,6 +173,9 @@ test('a live language, OS or settings change refreshes labels without stale rows
   assert.deepEqual(edits, []);
   sheet.items = [{ ...sheet.items[0], name: 'Revised' }];
   assert.ok(tagged('Row', 'Shortcut, Revised'));
+  const revised = textNodes(sheet).find(node => node.text === 'Revised');
+  assert.deepEqual(revised.set.wordBreak, ['WordBreak.BREAK_ALL']);
+  assert.equal(revised.set.maxLines, undefined);
   tagged('Stack', 'Remove Revised').onClick[0]();
   assert.deepEqual(edits, [[]]);
   assert.ok(!disabled('Create a shortcut'));

@@ -35,6 +35,7 @@ async function desktop(t, {
   hostId = 'one', saved = new Map(), choices = new DesktopChoices(), retry = false,
   capabilities = ['audio.listen'], supported = () => true, mode = 'control',
   node, route = node ? 'rdRelay' : 'direct', early = false, asleep = false, output = true, system, voice,
+  platform = 'darwin', settings = { remoteDesktop: { shortcuts: {} } },
 } = {}) {
   const f = { opens: [], controls: [], frames: [], players: [], notices: [], upstream: [], held: [], peak: 0 };
   const decoder = new RemoteDesktopControlDecoder();
@@ -177,6 +178,9 @@ async function desktop(t, {
     const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
       ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
+      ...load('state/DesktopShortcutSettings.ets', { ...parts, currentHostStorageScope: () => 'official' }),
+      ...load('yuyu/DesktopShortcutStrings.ets', parts),
+      desktopHaptic: () => { f.taps = (f.taps ?? 0) + 1; }, backSteps: new BackSteps(),
       DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
       RemoteDesktopVideoController: class {
         submit(packet) { view.video(packet); }
@@ -190,7 +194,15 @@ async function desktop(t, {
       ...voice?.parts,
     });
     const store = {
-      hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
+      hostById: () => ({ name: 'Test', platform }), hostPlugins: () => [], desktopConnection: () => binding,
+      hostPairingKey: () => hostId, onHostEvent: () => () => {},
+      async requestHost(id, method, params) {
+        assert.equal(id, hostId);
+        if (method === 'settings.get') return settings;
+        assert.equal(method, 'settings.update');
+        f.patch = params.patch;
+        return settings;
+      },
       hostConnectionGeneration: () => 1,
     };
     f.stage = open(DesktopStage, { store, hostId, language: 'en', palette: {}, phone: true, choices, retry });
@@ -215,6 +227,52 @@ async function desktop(t, {
   if (node) assert.equal(f.id, phone.nodeViewerId);
   return f;
 }
+
+for (const [platform, os] of [['darwin', 'mac'], ['win32', 'windows']]) {
+  test('the ' + os + ' strip and Try send independent chords through the live desktop session', async t => {
+    const spec = JSON.parse(readFileSync(new URL('../../../../../src/shared/remote/rd-shortcut-vectors.json',
+      import.meta.url), 'utf8'));
+    const f = await desktop(t, { system: soundSystem(), platform });
+    const stage = f.stage;
+    const received = () => f.controls.filter(m => m.type === 'input').map(m => m.event);
+    assert.deepEqual(stage.shortcutItems, spec.defaults);
+    assert.ok(stage.displayedPlan().shortcuts);
+    stage.sticky.tap('alt', 1, true);
+    stage.sticky.tap('ctrl', 2, true);
+    const expected = [];
+    for (const item of stage.shortcutItems) {
+      stage.pressShortcut(item, 0);
+      expected.push(...spec.cases.find(c => c.os === os && c.item.id === item.id).events);
+    }
+    stage.editShortcuts();
+    assert.ok(stage.shortcutStep);
+    const custom = spec.cases.find(c => c.os === os && c.item.key);
+    stage.pressShortcut(custom.item, stage.shortcutStep);
+    expected.push(...custom.events);
+    stage.shortcutSettings.update([custom.item]);
+    assert.deepEqual(f.patch, { remoteDesktop: { shortcuts: { [os]: [custom.item] } } });
+    stage.closeShortcuts();
+    await setImmediate();
+    assert.deepEqual(received(), expected);
+    assert.equal(f.taps, 6);
+    assert.equal(stage.sticky.modeOf('ctrl'), 'locked');
+    assert.equal(stage.sticky.modeOf('alt'), 'locked');
+    f.viewer.disconnected('cut');
+    stage.pressShortcut(custom.item, 0);
+    await setImmediate();
+    assert.deepEqual(received(), expected);
+    assert.equal(stage.shortcutSettings, undefined);
+  });
+}
+
+test('a live view-only desktop never exposes or sends shortcut keys', async t => {
+  const f = await desktop(t, { system: soundSystem(), mode: 'view' });
+  assert.equal(f.stage.displayedPlan().shortcuts, undefined);
+  assert.equal(f.stage.shortcutSettings, undefined);
+  f.stage.pressShortcut({ id: 'copy' }, 0);
+  await setImmediate();
+  assert.equal(f.controls.filter(m => m.type === 'input').length, 0);
+});
 
 for (const pause of ['worker', 'callback', 'renderer']) {
   for (const pattern of ['middle', 'loss', 'tail', 'loud']) {

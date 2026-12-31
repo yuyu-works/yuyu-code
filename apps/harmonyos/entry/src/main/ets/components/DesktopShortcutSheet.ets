@@ -140,8 +140,7 @@ export struct DesktopShortcutSheet {
   }
 
   private typeKey(text: string): void {
-    if (text === '') this.code = '';
-    else if (/^[a-zA-Z]$/.test(text)) this.code = 'Key' + text.toUpperCase();
+    if (/^[a-zA-Z]$/.test(text)) this.code = 'Key' + text.toUpperCase();
     else if (/^[0-9]$/.test(text)) this.code = 'Digit' + text;
     else if (text === ' ') this.code = 'Space';
   }
@@ -284,7 +283,10 @@ export struct DesktopShortcutSheet {
           return false;
         })
         .onChange((text: string): void => {
-          if (text !== this.keyText(this.code)) this.typeKey(text.slice(-1));
+          // Some keyboards report the empty edit after a rejected insertion.
+          // Deletion is handled above. A hardware key may skip onWillInsert.
+          const previous = this.keyText(this.code);
+          if (text !== previous) this.typeKey(text.startsWith(previous) ? text.slice(previous.length) : text);
         });
     }.width('100%').constraintSize({ minHeight: 92 }).padding(8)
     .backgroundColor(this.palette.raised).borderRadius(16);

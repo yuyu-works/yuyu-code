@@ -313,6 +313,7 @@ export interface DesktopControlsStrings {
   pointerSpeed: string;
   buttons: string;
   showLatency: string;
+  showShortcuts: string;
   shortcuts: string;
   copy: string;
   paste: string;
@@ -378,6 +379,7 @@ const EN_CONTROLS: DesktopControlsStrings = {
   pointerSpeed: 'Pointer speed',
   buttons: 'Show mouse buttons',
   showLatency: 'Show latency',
+  showShortcuts: 'Show shortcuts',
   shortcuts: 'Shortcuts',
   copy: 'Copy',
   paste: 'Paste',
@@ -444,6 +446,7 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   pointerSpeed: '指针速度',
   buttons: '显示鼠标按键',
   showLatency: '显示延迟',
+  showShortcuts: '显示快捷键',
   shortcuts: '快捷键',
   copy: '复制',
   paste: '粘贴',

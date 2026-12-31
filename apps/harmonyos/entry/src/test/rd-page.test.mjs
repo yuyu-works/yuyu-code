@@ -28,8 +28,18 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     flush: async () => {},
   }) } });
   prefs.initializeAppearancePrefs({});
-  const draws = name => props => { drawn[name] = props; };
+  const box = { position: () => box, width: () => box, height: () => box };
+  const draws = name => props => { drawn[name] = props; return box; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    backSteps: new BackSteps(),
+    DesktopShortcutSettings: class {
+      constructor(_store, _id, platform, changed) {
+        this.os = kit.shortcutOS(platform);
+        this.update = changed;
+      }
+      start() { this.update(kit.shortcutsFor(undefined, this.os)); }
+      close() {}
+    },
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
     relayRegions: { async refreshDesktopNodes() {} },
     ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
@@ -49,6 +59,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
       input(event) { sent.push(event); }
     },
     RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),
+    DesktopShortcutStrip: draws('strip'), DesktopShortcutSheet: draws('editor'),
   });
   const store = { hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => ({
     observe(listener) { notify = listener; return () => { notify = undefined; }; },
@@ -77,6 +88,83 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     },
   };
 }
+
+test('the shortcut switch remembers both orientations and reserves room only for a visible strip', () => {
+  const kept = {};
+  const f = desktop(kept);
+  const resize = (w, h, aspect) => {
+    Object.assign(f.stage, { areaWidth: w, areaHeight: h, windowWidth: w, windowHeight: h });
+    f.stage.videoSize = { width: aspect, height: 1 };
+    f.stage.arrange();
+  };
+  const reserved = () => !!f.see().controls.plan.shortcuts;
+  assert.equal(reserved(), false);
+  f.live({ hasPicture: true });
+  resize(390, 844, 16 / 9);
+  assert.equal(reserved(), true);
+  f.choose('onShortcuts', false);
+  assert.equal(reserved(), false);
+  resize(844, 390, 4 / 3);
+  assert.equal(reserved(), true);
+  assert.equal(f.see().strip.vertical, true);
+  resize(844, 390, 21 / 9);
+  assert.equal(reserved(), false);
+  f.choose('onShortcuts', true);
+  assert.equal(reserved(), true);
+  assert.equal(kept.desktopShortcuts, false);
+  assert.equal(kept.desktopShortcutsWide, true);
+  resize(390, 844, 16 / 9);
+  assert.equal(reserved(), false);
+  f.choose('onShortcuts', true);
+  const later = desktop(kept);
+  later.live({ hasPicture: true });
+  assert.ok(later.see().controls.plan.shortcuts);
+  for (const name of ['ime', 'panel', 'reconnecting', 'zoomed', 'voiceStep']) {
+    later.stage[name] = true;
+    assert.equal(later.stage.displayedPlan(), later.stage.plan, name);
+    later.stage[name] = false;
+  }
+  for (const flag of [{ control: false }, { screenLocked: true }, { hasPicture: false }, { phase: 'opening' }]) {
+    later.live({ hasPicture: true, ...flag });
+    assert.equal(later.stage.displayedPlan(), later.stage.plan);
+    assert.equal(later.stage.shortcutSettings, undefined);
+  }
+});
+
+test('long press opens the shortcut editor without sending and revocation invalidates the draft', () => {
+  const { DesktopShortcutStrip } = load('components/DesktopShortcutStrip.ets', {
+    ...parts, ...load('yuyu/DesktopShortcutStrings.ets', kit),
+  });
+  const f = desktop();
+  f.stage.language = 'zh-CN';
+  f.live({ hasPicture: true });
+  const strip = open(DesktopShortcutStrip, f.see().strip);
+  const stacks = all(strip, 'Stack');
+  assert.equal(stacks[0].accessibilityText[0], '快捷键，复制');
+  assert.ok(stacks.every(key => key.width[0] >= 44 && key.height[0] >= 44));
+  const copy = controls(strip)[0];
+  copy.hold();
+  copy.press();
+  assert.equal(f.sent.length, 0);
+  const editor = f.see().editor;
+  assert.equal(f.see().canvas.canControl, false);
+  editor.onEdit([{ id: 'undo' }]);
+  editor.onClose();
+  assert.deepEqual(f.see().strip.items, [{ id: 'undo' }]);
+  stacks.at(-1).onClick[0]();
+  assert.ok(f.stage.shortcutStep);
+  const again = f.see().editor;
+  editor.onTry({ id: 'paste' });
+  f.live({ hasPicture: true, control: false });
+  again.onTry({ id: 'copy' });
+  again.onEdit([{ id: 'paste' }]);
+  assert.equal(f.stage.shortcutStep, 0);
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.stage.shortcutItems, []);
+  strip.vertical = true;
+  assert.ok(textOn(strip).includes('切换\n应用'));
+  assert.ok(all(strip, 'Stack').every(key => key.width[0] === 58 && key.height[0] === 48));
+});
 
 test('direct touch starts without a pointer and mouse buttons, and each mode keeps its own choice', () => {
   const kept = {};
@@ -1011,10 +1099,10 @@ function pastePanel(images = false) {
   return { f, panel, phone, pastes, notices, tap };
 }
 
-test('both system paste buttons prefer text, respect the private scope and defer reading the photo', async () => {
+test('system paste prefers text, respects the private scope and defers reading the photo', async () => {
   const { panel, phone, pastes } = pastePanel(true);
   const buttons = all(panel, 'PasteButton');
-  assert.equal(buttons.length, 2);
+  assert.equal(buttons.length, 1);
   for (const button of buttons) {
     button.onClick[0]({}, 0);
     assert.equal(phone.reads, pastes.length);

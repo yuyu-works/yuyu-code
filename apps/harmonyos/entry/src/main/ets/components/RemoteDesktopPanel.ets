@@ -1,12 +1,10 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { desktopPaste } from '../state/DesktopPasteboard';
-import type { RdNode, RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
+import type { RdNode, RemoteDesktopQuality } from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import {
-  DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTextScale, desktopTileWidth,
+  DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTileWidth,
 } from '../state/RemoteDesktopLayout';
-import { toolbarMacro } from '../state/RemoteDesktopToolbarInput';
-import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
 import type { DesktopPaste, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopControlsStrings, desktopStrings } from '../yuyu/RemoteDesktopStrings';
@@ -28,7 +26,6 @@ export interface DesktopFact {
 
 const QUALITIES: RemoteDesktopQuality[] = ['smooth', 'auto', 'crisp', 'native'];
 const PULL_TO_CLOSE: number = 56;
-const SHORTCUT_GAP: number = 8;
 
 @Component
 struct DesktopTile {
@@ -110,7 +107,7 @@ struct DesktopSegments {
 export struct RemoteDesktopPanel {
   @Prop palette: ThemePalette;
   @Prop language: string;
-  @Prop platform: string;
+  @Prop showsShortcuts: boolean = true;
   @Prop aside: boolean;
   @Prop room: number;
   @Prop bottom: number;
@@ -146,7 +143,7 @@ export struct RemoteDesktopPanel {
   onNode: (node?: RdNode) => void = () => {};
   onPaste: (read: DesktopPasteReader) => void = () => {};
   @Prop canPasteImage: boolean = false;
-  onInput: (event: RemoteDesktopInputEvent) => void = () => {};
+  onShortcuts: (shown: boolean) => void = () => {};
   onLeave: () => void = () => {};
   onRotate: () => void = () => {};
   // Also asks for control, and takes it from someone else.
@@ -360,39 +357,17 @@ export struct RemoteDesktopPanel {
     }.width('100%').margin({ top: 8 }).borderRadius(13).backgroundColor(this.palette.raised);
   }
 
-  // Four Chinese characters stay on one line. "Switch App" may take two.
-  private shortcutScale(): number {
-    return desktopTextScale((this.room - 2 * DESKTOP_PANEL_SIDE - 3 * SHORTCUT_GAP) / 4 - 6, 13, 4.1);
-  }
-
-  @Builder
-  private Shortcut(code: ToolbarMacro, label: string) {
-    Text(label).layoutWeight(1).height(48).padding({ left: 3, right: 3 })
-      .fontSize(13).maxFontScale(this.shortcutScale()).maxLines(2).textAlign(TextAlign.Center).fontWeight(FontWeight.Medium)
-      .fontColor(this.palette.ink).borderRadius(13).backgroundColor(this.palette.raised)
-      .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) } })
-      .onClick((): void => this.onInput(toolbarMacro(this.platform, code)));
-  }
-
   @Builder
   private Shortcuts() {
-    Row({ space: SHORTCUT_GAP }) {
-      this.Shortcut('KeyC', this.copy().copy);
-      if (this.canPasteImage) {
-        PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
-          .layoutWeight(1).height(48).fontSize(13).maxFontScale(this.shortcutScale()).fontColor(this.palette.ink)
-          .borderRadius(13).backgroundColor(this.palette.raised)
-          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
-            if (result === PasteButtonOnClickResult.SUCCESS && this.open && this.live && this.control) {
-              this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
-            }
-          });
-      } else {
-        this.Shortcut('KeyV', this.copy().paste);
-      }
-      this.Shortcut('KeyZ', this.copy().undo);
-      this.Shortcut('Tab', this.copy().switchApp);
-    }.width('100%');
+    Row() {
+      Text(this.copy().showShortcuts).layoutWeight(1).fontSize(14).maxFontScale(1.5).fontColor(this.palette.ink);
+      Toggle({ type: ToggleType.Switch, isOn: this.showsShortcuts })
+        .selectedColor(this.palette.switchOn).hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
+    }
+    .width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 10 })
+    .borderRadius(13).backgroundColor(this.palette.raised)
+    .accessibilityGroup(true).accessibilityText(this.copy().showShortcuts).accessibilityChecked(this.showsShortcuts)
+    .onClick((): void => this.onShortcuts(!this.showsShortcuts));
     Column() {
       Row({ space: 10 }) {
         Text(this.canPasteImage ? this.copy().pastePhoneContent : this.copy().pastePhone)

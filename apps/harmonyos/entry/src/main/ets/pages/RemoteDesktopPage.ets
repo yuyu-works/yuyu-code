@@ -2,13 +2,17 @@ import { connection } from '@kit.NetworkKit';
 import { call, observer } from '@kit.TelephonyKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
-import { harmonyKeyCodeToW3C } from '@yuyu/kit';
+import { harmonyKeyCodeToW3C, shortcutEvents, shortcutKey, shortcutOS, shortcutsFor } from '@yuyu/kit';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
   DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
-  RdNode, RelayPreference, RemoteDesktopVideoPacket, ViewerNetwork,
+  RemoteDesktopShortcut, RdNode, RelayPreference, ShortcutOS, RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
+import { DesktopShortcutSheet } from '../components/DesktopShortcutSheet';
+import { DesktopShortcutStrip } from '../components/DesktopShortcutStrip';
+import { DesktopShortcutSettings } from '../state/DesktopShortcutSettings';
+import { desktopShortcutStrings } from '../yuyu/DesktopShortcutStrings';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
 import { desktopHaptic, RemoteDesktopControls } from '../components/RemoteDesktopControls';
 import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
@@ -24,6 +28,7 @@ import {
   STATUS_BAR_HIDDEN_KEY, TOP_INSET_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
 import {
+  APPEARANCE_KEY_DESKTOP_SHORTCUTS, APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE,
   APPEARANCE_KEY_DESKTOP_LATENCY, APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER,
   APPEARANCE_KEY_DESKTOP_POINTER_SPEED, APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
@@ -35,7 +40,7 @@ import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STA
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
 import type { DesktopCursorShape } from '../state/RemoteDesktopPointer';
 import { desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
-import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
+import type { DesktopLayout, DesktopRect, DesktopSize, DesktopSpace } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -214,6 +219,15 @@ struct DesktopStage {
   @State private fullHeight: number = 0;
   @State private plan: DesktopLayout =
     desktopLayout({ width: 390, height: 840, top: 0, bottom: 0, side: 0, aspect: 0 });
+  @State private shortcutPlan: DesktopLayout = this.plan;
+  @State private shortcutItems: RemoteDesktopShortcut[] = [];
+  @State private shortcutOS: ShortcutOS = 'windows';
+  @State private shortcutStep: number = 0;
+  @State private portraitKeys: boolean = true;
+  @State private landscapeKeys: boolean = true;
+  private forceSideColumn: boolean = false;
+  private shortcutSettings?: DesktopShortcutSettings;
+  private shortcutsLoaded: boolean = false;
   @State private stickyRevision: number = 0;
   @State private resetId: number = 0;
   @State private zoom: number = 1;
@@ -249,6 +263,9 @@ struct DesktopStage {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.portraitKeys = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_SHORTCUTS, true);
+    this.landscapeKeys = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE, true);
+    this.forceSideColumn = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE, false);
     this.showsLatency = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_LATENCY, true);
     this.trackpad = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_POINTER, this.phone || this.windowWidth < 600);
     this.pointerSpeed = loadStoredNumberPref(APPEARANCE_KEY_DESKTOP_POINTER_SPEED, 1);
@@ -271,6 +288,7 @@ struct DesktopStage {
     if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
       this.choices.allowed?.() === false) return;
     this.closeVoice();
+    this.stopShortcuts();
     this.desktopOutput = undefined;
     this.viewer?.close('paused');
     this.openViewer(true);
@@ -322,6 +340,8 @@ struct DesktopStage {
         if (state.phase !== 'live') this.answerSwitch?.(false);
         if (this.info.imagePercent !== state.imagePercent) this.imageProgress(state.imagePercent);
         this.info = state;
+        if (!this.shortcutAccess()) this.stopShortcuts();
+        else if (!this.shortcutSettings) this.loadShortcuts();
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
           this.reconnect?.pictureCame();
@@ -386,6 +406,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.stopShortcuts();
     this.imageProgress();
     this.closeVoice();
     this.answerSwitch?.(false);
@@ -398,6 +419,7 @@ struct DesktopStage {
 
   private pause(): void {
     this.pasteHeld = false;
+    this.stopShortcuts();
     this.closeVoice();
     if (this.security.locked) this.cancelResume();
     else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
@@ -410,6 +432,7 @@ struct DesktopStage {
     if (this.security.locked || !this.foreground || this.inactive) this.answerSwitch?.(false);
     if (this.security.locked || !this.foreground) this.pause();
     else if (this.inactive) {
+      this.closeShortcuts();
       // The recording bar distinguishes a microphone permission dialog from an interruption.
       if (this.preview !== null || this.voiceError) this.closeVoice();
       this.release();
@@ -454,11 +477,98 @@ struct DesktopStage {
     // While the phone turns, the window and the area can still have different sizes.
     this.fullHeight = Math.abs(this.windowWidth - this.areaWidth) < 2 ?
       desktopHeight(this.areaHeight, this.windowHeight) : this.areaHeight;
-    this.plan = desktopLayout({
+    const space: DesktopSpace = {
       width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
       showsLatency: this.showsLatency,
       aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
-    });
+    };
+    this.plan = desktopLayout(space);
+    space.shortcuts = true;
+    space.buttons = this.buttons();
+    space.shortcutCount = this.shortcutItems.length;
+    space.forceSideColumn = this.forceSideColumn;
+    this.shortcutPlan = desktopLayout(space);
+  }
+
+  private shortcutAccess(): boolean {
+    return this.visible && this.foreground && !this.security.locked && this.info.phase === 'live' &&
+      this.info.control && this.info.hasPicture && !this.info.askingHost && !this.info.approval &&
+      !this.info.screenLocked && this.choices.allowed?.() !== false;
+  }
+
+  private loadShortcuts(): void {
+    this.shortcutOS = shortcutOS(this.platform());
+    const settings = new DesktopShortcutSettings(this.store, this.hostId, this.platform(),
+      (items: RemoteDesktopShortcut[]): void => {
+        if (this.shortcutSettings !== settings) return;
+        this.shortcutItems = items;
+        this.shortcutsLoaded = true;
+        this.arrange();
+      }, (): void => {
+        if (this.shortcutSettings !== settings || !this.shortcutAccess()) return;
+        if (!this.shortcutsLoaded) {
+          this.shortcutItems = shortcutsFor(undefined, this.shortcutOS);
+          this.arrange();
+        }
+        showAppToast(desktopShortcutStrings(this.language).failed);
+      });
+    this.shortcutSettings = settings;
+    settings.start();
+  }
+
+  private closeShortcuts(): void {
+    if (!this.shortcutStep) return;
+    backSteps.close(this.shortcutStep);
+    this.shortcutStep = 0;
+  }
+
+  private stopShortcuts(): void {
+    this.closeShortcuts();
+    if (!this.shortcutSettings) return;
+    this.shortcutSettings.close();
+    this.shortcutSettings = undefined;
+    this.shortcutsLoaded = false;
+    this.shortcutItems = [];
+  }
+
+  private showsShortcuts(): boolean {
+    if (this.areaWidth <= this.fullHeight) return this.portraitKeys;
+    return this.landscapeKeys && !!this.shortcutPlan.shortcuts;
+  }
+
+  private showShortcuts(shown: boolean): void {
+    const wide = this.areaWidth > this.fullHeight;
+    if (wide) {
+      this.landscapeKeys = shown;
+      this.forceSideColumn = shown;
+    } else this.portraitKeys = shown;
+    writeAppearancePref(wide ? APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE : APPEARANCE_KEY_DESKTOP_SHORTCUTS, shown);
+    this.arrange();
+  }
+
+  private displayedPlan(): DesktopLayout {
+    return this.showsShortcuts() && this.shortcutAccess() && this.chrome && !this.panel && !this.ime &&
+      !this.voiceStep && !this.zoomed && !this.inactive && !this.reconnecting && !this.switchPrompt &&
+      !this.shortcutStep && (this.shortcutsLoaded || this.shortcutItems.length > 0) ? this.shortcutPlan : this.plan;
+  }
+
+  private editShortcuts(): void {
+    if (!this.displayedPlan().shortcuts || backSteps.covered) return;
+    if (!this.shortcutsLoaded) {
+      this.shortcutSettings?.start();
+      return;
+    }
+    this.gestures?.stopGlide();
+    this.shortcutStep = backSteps.open((): void => this.closeShortcuts(), false, true);
+  }
+
+  private pressShortcut(item: RemoteDesktopShortcut, step: number): void {
+    if (step !== this.shortcutStep || !this.shortcutAccess() || !this.canSendInput() ||
+      this.reconnecting || (!step && !this.displayedPlan().shortcuts)) return;
+    desktopHaptic();
+    this.gestures?.stopGlide();
+    // A shortcut owns its whole chord, independent of the keyboard's sticky modifiers.
+    for (const event of shortcutEvents(shortcutKey(item, this.shortcutOS))) this.viewer?.input(event);
   }
 
   private motion(): number { return this.store.reduceMotion ? 0 : 220; }
@@ -481,7 +591,7 @@ struct DesktopStage {
   }
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
-    if (this.voiceStep || !this.canSendInput()) return;
+    if (this.voiceStep || this.shortcutStep || !this.canSendInput()) return;
     // Typing ends a glide. The system keyboard does not tell of its touches.
     if (!canvas) this.gestures?.stopGlide();
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
@@ -503,7 +613,7 @@ struct DesktopStage {
   }
 
   private pasteKey(event: KeyEvent): boolean {
-    if (!this.info.canPasteImage || this.voiceStep || !this.canSendInput() ||
+    if (!this.info.canPasteImage || this.voiceStep || this.shortcutStep || !this.canSendInput() ||
       harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
     if (event.type !== KeyType.Down) {
       const held = this.pasteHeld;
@@ -639,6 +749,7 @@ struct DesktopStage {
   private choosePointer(pointer: boolean): void {
     this.release();
     this.trackpad = pointer;
+    this.arrange();
     writeAppearancePref(APPEARANCE_KEY_DESKTOP_POINTER, pointer);
     desktopHaptic();
   }
@@ -654,6 +765,7 @@ struct DesktopStage {
   private showButtons(shown: boolean): void {
     if (this.trackpad) this.pointerButtons = shown;
     else this.touchButtons = shown;
+    this.arrange();
     writeAppearancePref(
       this.trackpad ? APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS : APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, shown);
   }
@@ -1027,11 +1139,11 @@ struct DesktopStage {
       .fontColor(this.info.poor && !this.info.askingHost ? '#624600' : Color.White)
       .backgroundColor(this.info.poor && !this.info.askingHost ? '#FFF0BF' : '#B3000000')
       .padding(this.plan.sideways ? 2 : 6).borderRadius(13)
-      .width(this.plan.sideways ? this.plan.latency.width - 4 : 'auto')
-      .constraintSize({ maxWidth: this.plan.latency.width, minHeight: 22, maxHeight: 40 })
+      .width(this.plan.sideways ? this.displayedPlan().latency.width - 4 : 'auto')
+      .constraintSize({ maxWidth: this.displayedPlan().latency.width, minHeight: 22, maxHeight: 40 })
       .position({
-        x: this.plan.latency.x + (this.plan.sideways ? 2 : 8),
-        y: this.plan.latency.y + (this.plan.sideways ? this.plan.latency.height - 24 : 24),
+        x: this.displayedPlan().latency.x + (this.plan.sideways ? 2 : 8),
+        y: this.displayedPlan().latency.y + (this.plan.sideways ? this.displayedPlan().latency.height - 24 : 24),
       }).markAnchor({ y: '50%' })
       .onClick((): void => {
         this.ime = false;
@@ -1061,7 +1173,7 @@ struct DesktopStage {
     .width(desktopNoticeBounds(this.plan, this.panel).width).height('100%')
     .position({ x: desktopNoticeBounds(this.plan, this.panel).x, y: 0 })
     .padding({
-      top: this.top + (this.latencyWords() && !this.plan.sideways && this.plan.latency.y === this.top ? 48 : 10),
+      top: this.top + (this.latencyWords() && !this.plan.sideways && this.displayedPlan().latency.y === this.top ? 48 : 10),
     })
     .hitTestBehavior(HitTestMode.None);
     if (this.info.phase !== 'live' && !this.reconnecting && !this.info.askingHost) {
@@ -1159,7 +1271,7 @@ struct DesktopStage {
   @Builder
   private Panel() {
     RemoteDesktopPanel({
-      palette: this.dark, language: this.language, platform: this.platform(), aside: this.plan.aside,
+      palette: this.dark, language: this.language, showsShortcuts: this.showsShortcuts(), aside: this.plan.aside,
       room: this.plan.panel.width, bottom: this.plan.sideways ? this.bottom : 0, motion: this.motion(),
       computer: this.store.hostById(this.hostId)?.name ?? this.copy().title,
       connection: this.connection(), facts: this.facts(), live: this.info.phase === 'live', holder: this.holder(),
@@ -1175,7 +1287,7 @@ struct DesktopStage {
       canListen: this.info.canListen, listening: this.info.listening,
       canPasteImage: this.info.canPasteImage,
       onSound: (): void => this.viewer?.toggleAudio(),
-      onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
+      onShortcuts: (shown: boolean): void => this.showShortcuts(shown),
       onPaste: (read: DesktopPasteReader): void => {
         if (!this.canSendInput()) return;
         this.gestures?.stopGlide();
@@ -1207,6 +1319,34 @@ struct DesktopStage {
   }
 
   @Builder
+  private ShortcutStrip() {
+    DesktopShortcutStrip({
+      os: this.shortcutOS, language: this.language, items: this.shortcutItems,
+      vertical: this.shortcutPlan.sideways, room: this.shortcutPlan.shortcuts!.width,
+      onPress: (item: RemoteDesktopShortcut): void => this.pressShortcut(item, 0),
+      onEdit: (): void => this.editShortcuts(),
+    }).position({ x: this.shortcutPlan.shortcuts!.x, y: this.shortcutPlan.shortcuts!.y })
+      .width(this.shortcutPlan.shortcuts!.width).height(this.shortcutPlan.shortcuts!.height);
+  }
+
+  @Builder
+  private ShortcutEditor(step: number) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column().height('100%').width('100%').backgroundColor('#66000000')
+        .onClick((): void => this.closeShortcuts());
+      DesktopShortcutSheet({
+        os: this.shortcutOS, language: this.language, items: this.shortcutItems, palette: this.dark,
+        bottom: this.bottom, height: this.areaHeight - this.top,
+        onEdit: (items: RemoteDesktopShortcut[]): void => {
+          if (this.shortcutStep === step && this.shortcutAccess() && !this.inactive) this.shortcutSettings?.update(items);
+        },
+        onTry: (item: RemoteDesktopShortcut): void => this.pressShortcut(item, step),
+        onClose: (): void => { if (this.shortcutStep === step) this.closeShortcuts(); },
+      }).width(Math.min(480, this.areaWidth - 2 * this.side));
+    }.width('100%').height(this.areaHeight);
+  }
+
+  @Builder
   private Chrome() {
     if (this.panel) {
       // A touch on the picture closes the panel.
@@ -1217,7 +1357,7 @@ struct DesktopStage {
       this.Keys();
     } else {
       RemoteDesktopControls({
-        palette: this.dark, language: this.language, plan: this.plan, ready: this.ready(),
+        palette: this.dark, language: this.language, plan: this.displayedPlan(), ready: this.ready(),
         buttons: !this.voiceStep && this.buttons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
         panelOpen: this.panel, motion: this.motion(),
         onView: (view: ToolbarView): void => {
@@ -1261,9 +1401,9 @@ struct DesktopStage {
         }
       } else {
         RemoteDesktopCanvas({
-          controller: this.video, videoSize: this.videoSize, free: this.plan.free,
+          controller: this.video, videoSize: this.videoSize, free: this.displayedPlan().free,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
-          canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
+          canControl: !this.voiceStep && !this.shortcutStep && this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,
@@ -1275,7 +1415,7 @@ struct DesktopStage {
           onView: (zoom: number, picture: DesktopRect): void => {
             this.zoom = zoom;
             this.zoomed = zoom > 1;
-            this.shaded = overlaps(picture, this.plan.bar);
+            this.shaded = overlaps(picture, this.displayedPlan().bar);
           },
           onGestures: (gestures: RemoteDesktopGestures): void => { this.gestures = gestures; },
         });
@@ -1285,9 +1425,17 @@ struct DesktopStage {
           this.Notices();
           if (this.chrome || this.info.phase !== 'live') {
             this.Chrome();
+            if (this.displayedPlan().shortcuts) {
+              this.ShortcutStrip();
+            }
           }
           if (this.latencyWords()) {
             this.Latency();
+          }
+          if (this.shortcutStep) {
+            ForEach([this.shortcutStep], (step: number) => {
+              this.ShortcutEditor(step);
+            }, (step: number): string => step.toString());
           }
           if (this.voiceStep && !this.waitingForSilence && !this.security.locked && this.foreground) {
             ForEach([this.voiceStep], (step: number) => {
