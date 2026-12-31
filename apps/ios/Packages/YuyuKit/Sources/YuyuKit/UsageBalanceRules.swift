@@ -128,7 +128,8 @@ extension UsagePageRules {
     }
     func title() -> BalanceTitle {
       let balances = sums { $0.amount }
-      let limits = balances.isEmpty ? sums { $0.kind == "quota" ? $0.left : nil } : []
+      let hasWallet = values.contains { $0.amount != nil }
+      let limits = hasWallet ? [] : sums { $0.kind == "quota" ? $0.left : nil }
       if out + keys > 0 {
         let amounts = balances.isEmpty ? limits : balances
         return BalanceTitle(
@@ -137,7 +138,7 @@ extension UsagePageRules {
       if !balances.isEmpty { return BalanceTitle(kind: "sum", sums: balances, failed: failed) }
       if !limits.isEmpty { return BalanceTitle(kind: "keys", sums: limits, failed: failed) }
       let kinds = Set(values.map(\.kind))
-      if kinds.contains("keyQuota") { return BalanceTitle(kind: "keys", failed: failed) }
+      if !hasWallet, kinds.contains("keyQuota") { return BalanceTitle(kind: "keys", failed: failed) }
       let kind =
         kinds.contains("unlimited")
         ? "unlimited"

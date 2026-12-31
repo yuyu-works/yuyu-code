@@ -38,6 +38,21 @@ import YuyuKit
     }
   }
 
+  @Test func separateWalletsNeverFallBackToKeyQuota() {
+    var key = source("key", 8, preset: "other").provider
+    key.balance?.limit = 20
+    let quota = Source(hostId: "key", provider: key, online: true, agents: [])
+    let mixed = [source("a", 30), source("b", 25, suffix: "5678"), quota]
+    let result = UsageBalanceAccounts(mixed)
+    #expect(result.cards.count == 3 && result.hasSeparateBalances)
+    #expect(result.page.title.sums?.isEmpty != false)
+    #expect(result.page.title.kind != "keys")
+    #expect(result.accountCount == 0)
+    #expect(UsageBalanceAccounts([quota]).page.title.sums?.map(\.amount) == [8])
+    let independent = UsageBalanceAccounts(mixed + [source("c", 5, preset: "third")])
+    #expect(independent.page.title.sums?.map(\.amount) == [5])
+  }
+
   @Test func unknownWalletsWithDifferentKeysHaveNoCombinedTotal() {
     for amount in [30.0, 25.0] {
       let result = UsageBalanceAccounts([
