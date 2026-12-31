@@ -115,7 +115,9 @@ internal fun ShortcutMaker(
                 Box(
                     Modifier.sizeIn(minWidth = 46.dp, minHeight = 44.dp).clip(RoundedCornerShape(11.dp))
                         .background(if (selected) accent else SheetFill)
-                        .toggleable(selected, role = Role.Button) { onChange(draft.copy(code = if (it) code else null)) }
+                        .toggleable(selected, role = Role.Button) {
+                            onChange(draft.copy(key = if (it) RemoteShortcutKey(code) else null))
+                        }
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {

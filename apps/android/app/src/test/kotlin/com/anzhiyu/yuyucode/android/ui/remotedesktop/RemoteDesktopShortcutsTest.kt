@@ -287,6 +287,22 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
+    fun replacingASymbolKeepsOnlyManuallySelectedModifiers() {
+        val shift = RemoteDesktopModifier.SHIFT
+        val ctrl = RemoteDesktopModifier.CTRL
+        fun ShortcutDraft.recorded() = checkNotNull(item()).resolve(mac = true)
+        val question = ShortcutDraft().type("?")
+        assertEquals(RemoteShortcutKey("Slash", listOf(shift)), question.recorded())
+        assertEquals(RemoteShortcutKey("KeyK"), question.type("k").recorded())
+        assertEquals(RemoteShortcutKey("KeyK", listOf(ctrl)), question.toggle(ctrl).type("k").recorded())
+        assertEquals(RemoteShortcutKey("Slash"), question.toggle(shift).recorded())
+        assertEquals(RemoteShortcutKey("Tab"), question.copy(key = RemoteShortcutKey("Tab")).recorded())
+        assertTrue(question.type("").modifiers.isEmpty())
+        val manual = ShortcutDraft().toggle(shift).type("?")
+        assertEquals(RemoteShortcutKey("KeyK", listOf(shift)), manual.type("k").recorded())
+    }
+
+    @Test
     fun trialIsIndependentOfTheKeyboardAndDoesNotSaveUntilAdded() = runTest {
         val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
         try {
@@ -310,7 +326,7 @@ class RemoteDesktopShortcutsTest {
             assertTrue(saved.isEmpty())
             val list = h.list()
             list.add(trial)
-            list.add(checkNotNull(draft.copy(code = "F12", name = "Build").item()))
+            list.add(checkNotNull(draft.copy(key = RemoteShortcutKey("F12"), name = "Build").item()))
             assertEquals("Build", h.list().items(h.host.state.value).last().label(false))
             assertEquals("Digit2", draft.type("2").code)
             assertTrue(draft.copy(name = "x".repeat(17)).item() == null)

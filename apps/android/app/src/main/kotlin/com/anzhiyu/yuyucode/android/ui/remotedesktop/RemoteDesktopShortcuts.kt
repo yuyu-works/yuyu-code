@@ -105,18 +105,22 @@ internal val shortcutModifiers = listOf(
 )
 
 internal data class ShortcutDraft(
-    val modifiers: List<RemoteDesktopModifier> = emptyList(),
-    val code: String? = null,
+    private val selected: List<RemoteDesktopModifier> = emptyList(),
+    val key: RemoteShortcutKey? = null,
     val name: String = "",
 ) {
+    val code = key?.code
+    val modifiers = shortcutModifiers.filter { it in selected || it in key?.modifiers.orEmpty() }
+
     fun toggle(modifier: RemoteDesktopModifier) = copy(
-        modifiers = shortcutModifiers.filter { (it in modifiers) != (it == modifier) },
+        selected = if (modifier in modifiers) selected - modifier else selected + modifier,
+        key = key?.copy(modifiers = key.modifiers - modifier),
     )
 
     fun type(text: String): ShortcutDraft {
-        if (text.isEmpty()) return copy(code = null)
-        val key = keyOf(text.last()) ?: return this
-        return copy(code = key.code, modifiers = shortcutModifiers.filter { it in modifiers || it in key.modifiers })
+        if (text.isEmpty()) return copy(key = null)
+        val typed = keyOf(text.last()) ?: return this
+        return copy(key = typed)
     }
 
     fun item(): RemoteShortcut? {
