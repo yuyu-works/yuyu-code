@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  renameSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -1009,6 +1010,61 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
       // Replaced backup copy is also intact and usable.
       const undone = await library.undoApprove('draft', replaced.replacedCopy!)
       expect(undone.workflow?.steps[0]?.prompt).toBe('Mine.')
+    },
+  )
+
+  it('rejects different malformed UTF-8 bytes with identical decoded text', async () => {
+    const { dir, library } = await makeLibrary(tempDir())
+    mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'pair.yaml')
+    const bytes = (value: number) => Buffer.concat([Buffer.from(BROKEN_YAML), Buffer.from([value])])
+    writeFileSync(file, bytes(255))
+    const [broken] = await library.list()
+    writeFileSync(file, bytes(254))
+    await expect(library.removeBroken('pair', file, broken!.hash)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(readFileSync(file)).toEqual(bytes(254))
+  })
+
+  it.each(['edited', 'swapped', 'occupied'])(
+    'preserves a file changed after the last read: %s',
+    async (scenario) => {
+      const { dir, library } = await makeLibrary(tempDir())
+      mkdirSync(dir, { recursive: true })
+      const file = path.join(dir, 'pair.yaml')
+      writeFileSync(file, BROKEN_YAML)
+      const [broken] = await library.list()
+      const internal = library as unknown as {
+        readOne(id: string, files: string[]): Promise<{ file: string }>
+      }
+      const read = internal.readOne.bind(library)
+      const replacement = scenario === 'swapped' ? BROKEN_YAML : VALID_WORKFLOW('Recovered')
+      let staged = ''
+      internal.readOne = async (id, files) => {
+        const result = await read(id, files)
+        if (result.file === file) {
+          if (scenario === 'swapped') {
+            writeFileSync(file + '.new', replacement)
+            renameSync(file + '.new', file)
+          } else writeFileSync(file, replacement)
+        } else if (scenario === 'occupied') {
+          staged = result.file
+          writeFileSync(file, 'new owner', { flag: 'wx' })
+        }
+        return result
+      }
+      const removal = library.removeBroken('pair', file, broken!.hash)
+      await expect(removal).rejects.toMatchObject({ code: 'conflict' })
+      if (scenario === 'occupied') {
+        expect(staged).not.toBe('')
+        await expect(removal).rejects.toThrow(staged)
+        expect(readFileSync(file, 'utf8')).toBe('new owner')
+        expect(readFileSync(staged, 'utf8')).toBe(replacement)
+      } else {
+        expect(readFileSync(file, 'utf8')).toBe(replacement)
+        expect(readdirSync(dir)).toEqual(['pair.yaml'])
+      }
     },
   )
 

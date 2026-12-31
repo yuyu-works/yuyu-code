@@ -9,7 +9,19 @@
 
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
-import { lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import {
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  unlink,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { isAgentId } from '@shared/agents'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
@@ -439,6 +451,7 @@ export function unusableText(name: string, problems: readonly WorkflowProblem[])
 }
 
 interface Read {
+  info?: Stats
   id: string
   file: string
   text: string | null
@@ -687,7 +700,7 @@ export class WorkflowLibrary {
         ) {
           throw new HostError('conflict', t('workflow.changedSinceDelete'))
         }
-        await rm(shown.file)
+        await this.deleteConfirmedFile(shown)
         const remaining = (await this.matchingFilesStrict(workflowId)).length > 0
         if (!remaining) {
           this.approvedSynced.delete(workflowId)
@@ -708,6 +721,45 @@ export class WorkflowLibrary {
         this.deps.changed?.()
       }
     })
+  }
+
+  private async deleteConfirmedFile(shown: Read): Promise<void> {
+    const conflict = () => new HostError('conflict', t('workflow.changedSinceDelete'))
+    if (!shown.info || !(await lstat(this.deps.dir)).isDirectory()) throw conflict()
+    const dir = await mkdtemp(path.join(this.deps.dir, '.delete-'))
+    const staged = path.join(dir, path.basename(shown.file))
+    try {
+      await rename(shown.file, staged)
+      try {
+        const info = await lstat(staged)
+        if (!info.isFile() || info.dev !== shown.info.dev || info.ino !== shown.info.ino)
+          throw conflict()
+        const moved = await this.readOne(shown.id, [staged])
+        const last = await lstat(staged)
+        if (
+          moved.hash !== shown.hash ||
+          moved.workflow ||
+          !moved.problems.length ||
+          last.dev !== info.dev ||
+          last.ino !== info.ino ||
+          last.ctimeMs !== info.ctimeMs
+        )
+          throw conflict()
+        await unlink(staged)
+      } catch (error) {
+        // A rename back could overwrite an editor's newer save. Link only into a vacant name.
+        try {
+          await link(staged, shown.file)
+          await unlink(staged)
+        } catch {
+          throw new HostError('conflict', t('workflow.deletePreserved', { file: staged }))
+        }
+        throw error
+      }
+    } finally {
+      // Never remove the contents of a staging folder on failure.
+      await rmdir(dir).catch(() => {})
+    }
   }
 
   private checkRemovable(workflowId: string): void {
@@ -1576,7 +1628,7 @@ export class WorkflowLibrary {
     const files = candidates ?? (await this.matchingFilesOf(id))
     for (const file of files) {
       let info: Stats
-      let text: string
+      let bytes: Buffer
       try {
         info = await stat(file)
         if (info.size > WORKFLOW_FILE_BYTES) {
@@ -1592,7 +1644,7 @@ export class WorkflowLibrary {
             ],
           }
         }
-        text = await readFile(file, 'utf8')
+        bytes = await readFile(file)
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         if (code === 'ENOENT') continue
@@ -1608,6 +1660,7 @@ export class WorkflowLibrary {
           ],
         }
       }
+      const text = bytes.toString('utf8')
       const read = parseWorkflow(text, this.deps.log)
       return {
         id,
@@ -1615,7 +1668,8 @@ export class WorkflowLibrary {
         text,
         workflow: read.workflow,
         problems: read.problems,
-        hash: workflowHash(text),
+        info,
+        hash: createHash('sha256').update(bytes).digest('hex'),
         mtimeMs: Number.isFinite(info.mtimeMs) ? info.mtimeMs : null,
       }
     }
