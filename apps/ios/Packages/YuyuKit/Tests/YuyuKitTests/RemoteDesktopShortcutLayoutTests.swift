@@ -153,6 +153,44 @@ import Testing
     }
   }
 
+  @Test(arguments: [
+    CGSize(width: 390, height: 844), CGSize(width: 844, height: 390), CGSize(width: 667, height: 375),
+    CGSize(width: 640, height: 240), CGSize(width: 600, height: 600), CGSize(width: 640, height: 700),
+    CGSize(width: 800, height: 820), CGSize(width: 1024, height: 768),
+  ])
+  func toolbarChangesWithTheSwitchInsideActionsAndStaysThere(_ size: CGSize) {
+    let safe = Layout.Insets(bottom: 14)
+    func layout(
+      enabled: Bool, panel: Bool, latency: Bool = false, ready: Bool = false, height: CGFloat = 44
+    ) -> Layout {
+      Layout(
+        size: size, safe: safe, video: ready ? CGSize(width: 1024, height: 768) : CGSize(width: 1920, height: 1080),
+        cutoutOnRight: false, showsLatency: latency, showsShortcuts: enabled,
+        shortcutHeight: height, panelOpen: panel, eligible: ready)
+    }
+    let off = layout(enabled: false, panel: true)
+    let on = layout(enabled: true, panel: true)
+    if on.form == .sideways && size.height > 240 {
+      #expect(on.toolbarContent.minY == 52 && off.toolbarContent.minY == 0)
+    }
+    if on.form == .roomy && size.width <= 640 { #expect(on.toolbar.minX > off.toolbar.minX) }
+    for ready in [false, true] {
+      for latency in [false, true] {
+        let disabled = layout(enabled: false, panel: true, latency: latency, ready: ready)
+        let closed = layout(enabled: false, panel: false, latency: latency, ready: ready)
+        #expect(disabled.toolbarContent == closed.toolbarContent && disabled.toolbar == closed.toolbar)
+        for panel in [true, false] {
+          for height: CGFloat in [44, 80] {
+            let current = layout(enabled: true, panel: panel, latency: latency, ready: ready, height: height)
+            #expect(current.toolbar == on.toolbar && current.toolbarContent == on.toolbarContent)
+            #expect(current.latency.height == on.latency.height)
+            if panel || !ready { #expect(current.shortcuts == nil) }
+          }
+        }
+      }
+    }
+  }
+
   @Test func disabledShortcutsKeepTheOriginalLatencyAndReconnectTarget() {
     for size in [CGSize(width: 667, height: 375), CGSize(width: 320, height: 568), CGSize(width: 600, height: 820)] {
       let video = CGSize(width: 1920, height: 1080)

@@ -66,8 +66,8 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
     let form: Form = min(size.width, size.height) >= 600 ? .roomy : size.width > size.height ? .sideways : .upright
     self.form = form
 
-    var toolbar: CGRect
-    var toolbarContent: CGRect
+    let toolbar: CGRect
+    let toolbarContent: CGRect
     switch form {
     case .upright:
       toolbar = CGRect(
@@ -75,20 +75,32 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
       toolbarContent = toolbar
     case .sideways:
       let clear = cutoutOnRight ? safe.right : min(safe.right, 8)
-      let black = (size.width - Self.picture(of: video, in: size).width) / 2 - clear
-      let width = min(76, max(64, black))
+      // With shortcuts enabled, keep the same four targets while the first picture
+      // arrives, the host changes resolution or the latency reading disappears.
+      let width: CGFloat
+      if showsShortcuts {
+        width = 76
+      } else {
+        let black = (size.width - Self.picture(of: video, in: size).width) / 2 - clear
+        width = min(76, max(64, black))
+      }
       toolbar = CGRect(x: size.width - clear - width, y: 0, width: width + clear, height: size.height)
       // The delay goes above the buttons, low enough to clear the screen's round corner. When the
       // toolbar hugs the round right edge, reserve the full bottom safe inset so the bottom label
       // clears the corner curve under display zoom and large text.
-      let preferredTop = showsLatency ? max(8, safe.right / 2) + Self.latencyHeight + 4 : 0
-      let bottom = cutoutOnRight ? (showsLatency ? safe.bottom / 2 : 0) : safe.bottom
+      let reserveLatency = showsShortcuts || showsLatency
+      let preferredTop = reserveLatency ? max(8, safe.right / 2) + Self.latencyHeight + 4 : 0
+      let bottom = cutoutOnRight ? (reserveLatency ? safe.bottom / 2 : 0) : safe.bottom
       let top = showsShortcuts && size.height - bottom - preferredTop < 4 * 44 ? 0 : preferredTop
       toolbarContent = CGRect(x: toolbar.minX, y: top, width: width, height: size.height - top - bottom)
     case .roomy:
       let width = min(480, size.width - safe.left - safe.right - 32)
-      toolbar = CGRect(
-        x: (size.width - width) / 2, y: size.height - max(safe.bottom, 8) - 64, width: width, height: 64)
+      let centered = (size.width - width) / 2
+      let left = showsShortcuts ? max(centered, safe.left + 112) : centered
+      let room = showsShortcuts ? min(width, size.width - safe.right - left - 16) : width
+      // Leave space for a large-text row even while Actions covers it.
+      let bottom = size.height - max(safe.bottom, 8) - (showsShortcuts ? 8 : 0)
+      toolbar = CGRect(x: left, y: bottom - 64, width: room, height: 64)
       toolbarContent = toolbar
     }
     let edge = size.width - safe.right
@@ -99,7 +111,7 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
     let covers = Self.covers(of: size, around: free, shrinksVideo: form == .roomy)
     let picture = Self.picture(of: video, in: size, clearOf: covers)
     var strip: CGRect?
-    if showsShortcuts {
+    if showsShortcuts && eligible && !panelOpen {
       let current = Self.picture(of: video, in: size, clearOf: covers, viewport: viewport)
       let height = max(44, shortcutHeight)
       switch form {
@@ -121,17 +133,11 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
         }
       case .roomy:
         // Even a narrow tablet window gets room to scroll beside the four toolbar buttons.
-        let center = size.height - max(safe.bottom, 8) - max(height, toolbar.height) / 2
-        let left = max(toolbar.minX, safe.left + 112)
-        let row = CGRect(x: safe.left + 8, y: center - height / 2, width: left - safe.left - 16, height: height)
-        toolbar.origin = CGPoint(x: left, y: center - toolbar.height / 2)
-        toolbar.size.width = min(toolbar.width, edge - left - 16)
-        toolbarContent = toolbar
+        let row = CGRect(
+          x: safe.left + 8, y: toolbar.midY - height / 2, width: toolbar.minX - safe.left - 16, height: height)
         if row.minY > safe.top, viewport.scale == 1 || current.maxY <= row.minY { strip = row }
       }
     }
-    // Opening Actions removes the strip, but its button must stay under the same finger.
-    if panelOpen || !eligible { strip = nil }
     self.shortcuts = strip
     self.toolbar = toolbar
     self.toolbarContent = toolbarContent
