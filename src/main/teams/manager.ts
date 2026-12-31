@@ -2176,6 +2176,13 @@ export class TeamManager {
       }
       local.secrets = settled
     }
+    if (
+      localState.removedInfo?.deviceRevoked &&
+      !local.secrets?.pendingEnrollment &&
+      !local.secrets?.device
+    ) {
+      return asSaved('online')
+    }
     localState.removedInfo = null
     delete localState.leftVoluntarily
     delete localState.missingInRestoreAt

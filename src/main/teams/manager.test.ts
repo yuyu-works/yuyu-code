@@ -4185,6 +4185,11 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(summaryOf(second, teamId)?.removedInfo?.deviceRevoked).toBe('self')
     expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
     const restarted = makeManager(secondDevDir, ownerId)
+    const signedOut = { myDeviceStatus: 'removed', removedInfo: { deviceRevoked: 'self' } }
+    await restarted.syncAllTeams()
+    expect(summaryOf(restarted, teamId)).toMatchObject(signedOut)
+    await restarted.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(restarted, teamId)).toMatchObject(signedOut)
     drop = { path: /./, how: 'network' }
     await restarted.syncAllTeams()
     expect(summaryOf(restarted, teamId)?.removedInfo?.deviceRevoked).toBe('self')
