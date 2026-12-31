@@ -274,6 +274,7 @@ export function parseHostModelProvider(raw: unknown): HostModelProvider | undefi
   return {
     id,
     name: str(o.name) || id,
+    icon: optStr(o.icon),
     presetId: optStr(o.presetId) ?? optStr(o.preset),
     category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.kind)),
     enabled: o.disabled !== true && bool(o.enabled, true),
@@ -320,6 +321,9 @@ export function parseProviderPreset(raw: unknown): ProviderPreset | undefined {
     id,
     name: str(o.name) || id,
     zhName: optStr(o.zhName),
+    icon: optStr(o.icon),
+    consoleName: optStr(o.consoleName),
+    zhConsoleName: optStr(o.zhConsoleName),
     category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.catalogGroup)),
     website: optStr(o.website),
     apiKeyUrl: optStr(o.keyUrl) ?? optStr(o.apiKeyUrl),
@@ -808,8 +812,9 @@ export async function discoverConfigProviders(rpc: ProvidersRpcCaller): Promise<
 export async function importDiscoveredProvider(
   rpc: ProvidersRpcCaller,
   item: DiscoveredConfigProvider,
+  name: string = item.name,
 ): Promise<HostModelProvider | undefined> {
-  const params: WireObject = { agentId: item.agentId, discoveredId: item.id, name: item.name, bindAgent: true };
+  const params: WireObject = { agentId: item.agentId, discoveredId: item.id, name, bindAgent: true };
   return parseHostModelProvider(obj(await rpc('providers.import', params as Object))?.provider);
 }
 
