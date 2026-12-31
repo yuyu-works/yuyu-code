@@ -111,8 +111,6 @@ export struct TeamStepPage {
       onTap: (): void => {
         if (button.act === 'preview-input') {
           const text = this.inviteText;
-          this.inviteText = '';
-          this.onInviteText('');
           this.onPress(button.act, text);
         } else {
           this.onPress(button.act, button.id);
