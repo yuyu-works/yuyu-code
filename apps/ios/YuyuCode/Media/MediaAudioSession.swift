@@ -12,6 +12,7 @@ final class MediaAudioSessionCoordinator {
   private var interruptionBeganHandlers: [MediaAudioPlaybackOwner: () -> Void] = [:]
   private var interruptionEndedHandlers: [MediaAudioPlaybackOwner: (Bool) -> Void] = [:]
   private var routeUnavailableHandlers: [MediaAudioPlaybackOwner: () -> Void] = [:]
+  private var voiceHandlers: [MediaAudioPlaybackOwner: (Bool) -> Void] = [:]
   private var observers: [NSObjectProtocol] = []
 
   var hasActivePlayback: Bool {
@@ -57,6 +58,38 @@ final class MediaAudioSessionCoordinator {
     routeUnavailableHandlers[owner] = onRouteOldDeviceUnavailable
   }
 
+  func registerDesktop(_ sound: RemoteDesktopAudioListener, owner: MediaAudioPlaybackOwner) {
+    registerLifecycleHandlers(
+      for: owner,
+      onInterruptionBegan: { [weak sound] in sound?.interruptionBegan() },
+      onInterruptionEnded: { [weak sound] in sound?.interruptionEnded(shouldResume: $0) },
+      onRouteOldDeviceUnavailable: { [weak sound] in sound?.headphonesRemoved() })
+    voiceHandlers[owner] = { [weak sound] in sound?.setSpeaking($0) }
+    sound.setSpeaking(VoiceInputController.holdsAudioSession)
+    sound.beginPlayback = { [weak self, weak sound] in
+      if VoiceInputController.holdsAudioSession {
+        sound?.setSpeaking(true)
+        return false
+      }
+      return self?.beginPlayback(for: owner) { [weak sound] in
+        sound?.preempted()
+      } ?? false
+    }
+    sound.endPlayback = { [weak self] in self?.endPlayback(for: owner) }
+  }
+
+  func unregisterDesktop(_ owner: MediaAudioPlaybackOwner) {
+    interruptionBeganHandlers[owner] = nil
+    interruptionEndedHandlers[owner] = nil
+    routeUnavailableHandlers[owner] = nil
+    voiceHandlers[owner] = nil
+  }
+
+  /// Stop the desktop before the microphone opens, even when no category notification arrives.
+  func voiceInputChanged(_ active: Bool) {
+    for handler in voiceHandlers.values { handler(active) }
+  }
+
   /// Marks `owner` as actively playing, activates `.playback` for its preferred mode, and preempts
   /// any other active foreground playback owner so voice clips and videos do not overlap.
   /// Returns false if voice input is using the microphone.
@@ -70,7 +103,10 @@ final class MediaAudioSessionCoordinator {
       preemptHandlers[owner] = onPreempt
     }
     let action = state.beginPlayback(for: owner)
-    apply(action)
+    guard apply(action) else {
+      endPlayback(for: owner)
+      return false
+    }
     for preempt in othersToPreempt {
       preempt()
     }
@@ -133,13 +169,21 @@ final class MediaAudioSessionCoordinator {
     }
   }
 
-  private func apply(_ action: MediaAudioSessionAction) {
+  @discardableResult
+  private func apply(_ action: MediaAudioSessionAction) -> Bool {
     // Playback notifications can arrive after voice input has taken over the shared session.
-    guard !VoiceInputController.holdsAudioSession else { return }
+    guard !VoiceInputController.holdsAudioSession else { return false }
     let session = AVAudioSession.sharedInstance()
     switch action {
     case .none:
       break
+    case .activatePlayback(mode: .mixWithOthers):
+      do {
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try session.setActive(true)
+      } catch {
+        return false
+      }
     case .activatePlayback(let mode):
       let avMode: AVAudioSession.Mode = mode == .moviePlayback ? .moviePlayback : .default
       try? session.setCategory(.playback, mode: avMode)
@@ -149,5 +193,6 @@ final class MediaAudioSessionCoordinator {
     case .configureAmbient:
       try? session.setCategory(.ambient, options: [.mixWithOthers])
     }
+    return true
   }
 }

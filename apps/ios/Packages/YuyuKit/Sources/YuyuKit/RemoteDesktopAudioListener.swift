@@ -86,6 +86,12 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     reconcile()
   }
 
+  /// Another player in this app took the session. Keep the saved choice for the next visit.
+  public func preempted() {
+    wanted = false
+    reconcile()
+  }
+
   public func interruptionBegan() {
     interrupted = true
     reconcile()
