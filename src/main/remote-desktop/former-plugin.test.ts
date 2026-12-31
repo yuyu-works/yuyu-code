@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cpSync, existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
 import { hostSettingsPart } from '@shared/remote/host-admin'
@@ -281,13 +281,17 @@ describe('what the Remote Desktop plugin left', () => {
     ['in use', IN_USE, true],
     ['switched off', SWITCHED_OFF, false],
   ])('ends the same wherever the power goes, for a plugin that was %s', async (_, entry, on) => {
+    // The settings lock uses the real path even when the temp folder is a symlink.
+    data = await realpath(data)
     await leave(entry)
     // The disk as it is before each change of it, and after the last.
     const cuts: string[] = []
     const changes: string[] = []
     disk.before = async (path) => {
+      // A delayed settings retry from another test must not take a cut of this folder.
+      if (!path.startsWith(data + sep)) return
       const cut = join(root, `cut-${cuts.length}`)
-      await cp(data, cut, { recursive: true })
+      cpSync(data, cut, { recursive: true })
       cuts.push(cut)
       changes.push(path)
     }
@@ -298,6 +302,7 @@ describe('what the Remote Desktop plugin left', () => {
     for (const before of changes.slice(0, settingsWrite))
       expect(before).toMatch(/^.*settings\.json\.lock(?:\.kettu-[a-f0-9]+\.tmp)?$/)
     expect(changes).toEqual(expect.arrayContaining([pluginFiles(), registryFile()]))
+    expect(new Set(cuts).size).toBe(cuts.length)
     for (const at of [...cuts, data]) {
       const settings = await start(at)
       expect(isOn(settings)).toBe(on)
