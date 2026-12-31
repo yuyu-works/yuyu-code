@@ -3071,8 +3071,10 @@ fun NewRoutineScreen(
                         val newAgentEntry = hState?.agentOptions?.firstOrNull { it.agentId == agentId }
                         val modelOpt = newAgentEntry?.config
                             ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+                        val bot = stagedDraft?.botId?.takeIf { stagedHostId == selectedHost?.id }?.let { hState?.bot(it) }
+                        val preview = selection.previewOptions(bot, newAgentEntry)
                         val pickedVal = modelOpt?.let { opt ->
-                            (selection.options.firstOrNull { it.id == opt.id }?.value as? ConfigValue.Text)?.value
+                            (preview.firstOrNull { it.id == opt.id }?.value as? ConfigValue.Text)?.value
                                 ?: (opt.value as? ConfigValue.Text)?.value
                         }
                         val newRoutineModelChoices = hState?.selectableModelChoices(agentId, pickedVal).orEmpty()
@@ -3113,7 +3115,7 @@ fun NewRoutineScreen(
                         val newEffortOpt = hState?.selectableEffortOption(agentId, pickedVal)
                         if (newEffortOpt != null && !newEffortOpt.choices.isNullOrEmpty()) {
                             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                            val pickedEffort = (selection.options.firstOrNull { it.id == newEffortOpt.id }?.value as? ConfigValue.Text)?.value
+                            val pickedEffort = (preview.firstOrNull { it.id == newEffortOpt.id }?.value as? ConfigValue.Text)?.value
                                 ?: (newEffortOpt.value as? ConfigValue.Text)?.value
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
