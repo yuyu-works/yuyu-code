@@ -357,6 +357,8 @@ export interface AgentInit {
 }
 
 export interface SessionSetup {
+  /** The old mode was refused and the session reopened with a safe choice. */
+  doubaoModeFallback?: string
   config: ConfigOption[]
   /** The version of the harness's program that runs the session, when the agent says. */
   harnessVersion?: string
@@ -1399,7 +1401,7 @@ export interface AgentConnection {
    * The agent's own sessions its process has open, for an agent that keeps each until it exits,
    * whatever Kettu does with it: one opened again goes on with the MCP servers it was opened with.
    */
-  readonly keptOpen?: { has(sessionId: string): boolean }
+  readonly keptOpen?: { has(sessionId: string): boolean; forget?(sessionId: string): void }
   /**
    * yuyu: Whether it is sure to leave MCP tools out of a request to `model` until the model asks for
    * them. Missing where its harness does the same for every model, as `defersMcpTools` says.
