@@ -5,7 +5,7 @@ import { emptyParts } from '../main/ets/state/UsageTypes.ts';
 import { ProviderBoard } from '../main/ets/yuyu/parity/ProviderBoard.ts';
 import { usageWords } from '../main/ets/yuyu/parity/YuyuUsageText.ts';
 
-function board(copies, language = 'en') {
+function board(copies, language = 'en', failed = []) {
   const hosts = [], providers = {}, bindings = {};
   for (const [host, options] of Object.entries(copies)) {
     const { preset = 'demo', name = 'Demo', suffix = '4321', endpoint, online = true,
@@ -20,7 +20,7 @@ function board(copies, language = 'en') {
     const config = { bindings: [{ providerId: id }] };
     bindings[host] = { common: config, [host]: config };
   }
-  return new ProviderBoard(hosts, providers, bindings, null, language);
+  return new ProviderBoard(hosts, providers, bindings, null, language, failed);
 }
 
 test('synced balances use the latest success, union agents and target the right computer', () => {
@@ -170,4 +170,15 @@ test('the balance tile dates an old amount by its last success', () => {
   }, {}, null, 'en', [JSON.stringify(['h', 'p', at])]);
   assert.match(stale.summary, /Last read .*10:37/);
   assert.match(board({ a: { at, error: 'timeout' } }, 'zh-CN').summary, /上次读取.*10:37/);
+});
+
+test('the newest valid copy can be offline when its online refresh target times out', () => {
+  const copies = { a: { at: 1 }, b: { at: 2, total: 30, online: false }, c: { at: 3, total: 50, error: 'bad', online: false } };
+  const data = board(copies, 'en', [JSON.stringify(['a', 'provider-a', 1])]);
+  assert.equal(data.total, '$30.00');
+  assert.equal(data.page.title.failed, 1);
+  assert.equal(data.cards[0].host, 'a');
+  assert.equal(data.cards[0].read.old, 30);
+  assert.equal(data.cards[0].read.at, 2);
+  assert.equal(board(copies).cards[0].read.amount, 30);
 });

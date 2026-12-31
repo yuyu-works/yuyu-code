@@ -1,3 +1,4 @@
+import { usagePage } from './usage-page-fixture.mjs';
 import { refreshModelProviderBalance, listProviderPresets } from '../main/ets/state/ProvidersProtocol.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -1758,4 +1759,39 @@ test('another quota notice from the original host replaces an in-page selection'
   assert.equal(f.props().initialHostId, 'a');
   await settle();
   assert.equal(f.board().today, 32);
+});
+
+test('balance timeout keeps the latest valid amount on the tile and the retry row', async t => {
+  const at = Date.now() - 60000;
+  const provider = (total, fetchedAt) => ({
+    id: 'p', name: 'Studio', enabled: true, presetId: 'demo', balanceReader: 'custom', last4: '4321',
+    balance: { total, currency: 'CNY', scope: 'account', fetchedAt },
+  });
+  const hostProvidersByHost = { a: [provider(30, at)], c: [provider(10, at - 86400000)] };
+  const f = route(t, '', new Map(), {
+    hosts: [{ id: 'a', name: 'Online' }, { id: 'c', name: 'Offline' }],
+    hostProvidersByHost, providersForHost: id => hostProvidersByHost[id],
+    agentProvidersByHost: {}, refreshHostProviders: async () => true,
+  });
+  await settle();
+  const render = () => open(usagePage(), { ...f.props(), store: f.store, openQuota: true, palette: {} });
+  const [item] = render().providers.cards;
+  assert.equal(item.read.amount, 30);
+  const calls = [];
+  f.store.requestHost = async (host, method) => {
+    calls.push([host, method]);
+    throw new Error('timeout');
+  };
+  await f.page.readBalances([item]);
+  assert.deepEqual(calls, [['a', 'providers.refreshBalance']]);
+  const page = render();
+  assert.equal(page.providers.total, '¥30.00');
+  assert.equal(page.providers.cards.length, 1);
+  const [row] = page.providers.cards;
+  assert.equal(row.host, 'a');
+  assert.equal(row.read.old, 30);
+  assert.equal(row.read.at, at);
+  const text = textOn(page);
+  assert.match(text, /¥30\.00.*Studio.*¥30\.00.*Could not read.*Last read .*\d\d:\d\d.*Retry/);
+  assert.doesNotMatch(text, /¥10\.00|Left in account/);
 });

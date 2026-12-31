@@ -57,7 +57,7 @@ interface Copy {
   service: string;
   vendor: string;
   currency: string;
-  failed: boolean;
+  refreshFailed: boolean;
 }
 
 function vendorKey(provider: HostModelProvider): string | undefined {
@@ -77,7 +77,11 @@ function newer(a: Copy, b: Copy): Copy {
   const left = a.provider.balance;
   const right = b.provider.balance;
   if (!!left !== !!right) return left ? a : b;
-  if (a.failed !== b.failed) return a.failed ? b : a;
+  // A timed-out request says nothing about the validity of a cached amount.
+  const validLeft = !!left && !left.error && (left.unlimited || (left.total ?? left.remaining) != null);
+  const validRight = !!right && !right.error && (right.unlimited || (right.total ?? right.remaining) != null);
+  if (validLeft !== validRight) return validLeft ? a : b;
+  if (!!left?.error !== !!right?.error) return left?.error ? b : a;
   const at = left?.fetchedAt ?? left?.updatedAt ?? 0;
   const bt = right?.fetchedAt ?? right?.updatedAt ?? 0;
   if (at !== bt) return at > bt ? a : b;
@@ -87,7 +91,7 @@ function newer(a: Copy, b: Copy): Copy {
 function reading(copy: Copy, id: string): UsageProvider {
   const b = copy.provider.balance;
   const balance = b && copy.currency ? { ...b, currency: copy.currency } : b;
-  return { id, reader: copy.provider.balanceReader, balance, failed: copy.failed };
+  return { id, reader: copy.provider.balanceReader, balance, failed: copy.refreshFailed };
 }
 
 export class ProviderBoard {
@@ -135,8 +139,8 @@ export class ProviderBoard {
           // A loading copy can inherit one known currency, never guess between two.
           currencies.set(service, known === undefined || known === currency ? currency : '');
         }
-        const failed = !!item.balance?.error || failedReads.includes(JSON.stringify([host.id, item.id, item.balance?.fetchedAt]));
-        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, vendor, currency, failed });
+        const refreshFailed = failedReads.includes(JSON.stringify([host.id, item.id, item.balance?.fetchedAt]));
+        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, vendor, currency, refreshFailed });
       }
     }
 
@@ -166,6 +170,8 @@ export class ProviderBoard {
       const item = target.provider;
       const agents = new Set<string>();
       for (const copy of group) for (const agent of copy.agents) agents.add(agent);
+      // The retry target can be online even when the freshest cache is offline.
+      source.refreshFailed = source.refreshFailed || target.refreshFailed;
       const value = reading(source, id);
       sources.push(value);
       rows.set(id, { id, host: target.host.id, hostName: names.get(item.name)! > 1 ? target.host.name : '',
