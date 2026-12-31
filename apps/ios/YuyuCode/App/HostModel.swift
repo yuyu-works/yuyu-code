@@ -3010,7 +3010,7 @@ final class HostModel: Identifiable {
     case .disabled(let id, _), .remove(let id):
       guard confirmed.count == 1, confirmed.first?.id == id else { throw failed }
       if case .remove = change {
-        expectedLoginId = confirmed.first?.removalLoginID
+        expectedLoginId = confirmed.first?.sessionLoginID
         guard expectedLoginId != nil else { throw failed }
       }
     }

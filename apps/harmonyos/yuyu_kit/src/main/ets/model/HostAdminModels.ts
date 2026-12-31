@@ -873,7 +873,6 @@ export interface AgentApiKeyInfo {
 
 export interface AgentAccountInfo {
   id?: string;
-  kind?: string;
   signedIn: boolean;
   email?: string;
   plan?: string;
@@ -1025,7 +1024,6 @@ export interface RichAgentStatus {
   account?: AgentAccountInfo;
   /** The host explicitly reports no account, key or sign-in mechanism. */
   accountFree?: boolean;
-  canVerifyLogin?: boolean;
   signIn?: 'unknown' | 'signed-in' | 'required' | 'expired';
   credentialExpired?: boolean;
   /**

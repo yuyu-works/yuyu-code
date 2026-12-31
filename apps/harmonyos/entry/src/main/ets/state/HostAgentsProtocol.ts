@@ -25,7 +25,6 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, isHostVersionKnownOlderThan, parseHostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { AGENT_DOT_COLORS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
-import { yuyuAgentText } from '../yuyu/YuyuAgentText';
 
 type WireObject = Record<string, unknown>;
 
@@ -78,8 +77,7 @@ function parseAccount(v: unknown): AgentAccountInfo | undefined {
   if (o === undefined) return undefined;
   return {
     id: optStr(o.id),
-    kind: optStr(o.kind),
-    signedIn: bool(o.signedIn, o.kind !== 'none' && (optStr(o.email) !== undefined || optStr(o.label) !== undefined)),
+    signedIn: bool(o.signedIn, optStr(o.email) !== undefined || optStr(o.label) !== undefined),
     email: optStr(o.email),
     plan: optStr(o.tier),
     label: optStr(o.label) ?? optStr(o.name),
@@ -319,7 +317,6 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     releaseVersion,
     apiKey: parseApiKey(o.apiKey),
     account: parseAccount(o.account),
-    canVerifyLogin: o.canVerifyLogin === true,
     accountFree: stateStr === 'ready' && o.account === null && o.apiKey === null && signIn === 'unknown' && o.canLogout === false &&
       o.supportsLogout !== true && Array.isArray(o.authMethods) && o.authMethods.length === 0 &&
       o.signInWaits !== true && !o.subscription && !o.gateway ? true : undefined,
@@ -430,8 +427,8 @@ export async function runHostHarnessUninstall(
   allAgents: ReadonlyArray<HostUninstallAgentEntry>,
   ops: HostHarnessUninstallOps,
   removeProgram: boolean = false,
-  language: string = 'en',
 ): Promise<string | undefined> {
+  const uninstallError = await ops.uninstall(harnessId, removeProgram);
   const registeredIds: string[] = [];
   for (let i = 0; i < allAgents.length; i++) {
     const candidate = allAgents[i];
@@ -440,11 +437,6 @@ export async function runHostHarnessUninstall(
       registeredIds.push(candidate.id);
     }
   }
-  // Every added Codex account needs its own confirmation, even on an older computer.
-  if (harnessId === 'codex' && registeredIds.some((id: string): boolean => id !== harnessId)) {
-    throw new Error(yuyuAgentText(language).removeCodexAccountsFirst);
-  }
-  const uninstallError = await ops.uninstall(harnessId, removeProgram);
   for (let i = 0; i < registeredIds.length; i++) {
     await ops.removeAgent(registeredIds[i]);
   }

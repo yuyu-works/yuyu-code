@@ -164,18 +164,6 @@ internal fun AgentStatus.sessionLoginId(): String? {
     return hash.joinToString("", "legacy:") { "%02x".format(it) }
 }
 
-/** A display label can identify a session choice, but cannot confirm an added Codex login. */
-internal fun AgentStatus.removalLoginId(): String? {
-    if (!id.startsWith("codex~")) return sessionLoginId()
-    if (canVerifyLogin != true) return null
-    val login = account ?: return null
-    val identified = !login.id.isNullOrBlank() || !login.email.isNullOrBlank()
-    val signedOut = "signed-out:$id"
-    if (login.kind == "none") return signedOut.takeIf { signIn == "required" && !identified }
-    if (login.kind != "account" || !identified || signIn == "unknown" || signIn == "required") return null
-    return sessionLoginId()?.takeUnless { it == signedOut }
-}
-
 internal fun NewSessionTarget.initialAccountChoice(current: AgentStatus?): SessionAccountChoice =
     if (draftIsTyped || shareLogin != null) SessionAccountChoice(shareLogin?.accountId)
     else current?.let { SessionAccountChoice(it) } ?: SessionAccountChoice(null)

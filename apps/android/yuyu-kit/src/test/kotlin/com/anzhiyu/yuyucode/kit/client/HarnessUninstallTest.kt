@@ -5,19 +5,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
-import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
-import com.anzhiyu.yuyucode.kit.model.AgentAccount
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 
 class HarnessUninstallTest {
@@ -123,77 +119,12 @@ class HarnessUninstallTest {
         assertTrue(customOverride.isInstalledHarness)
     }
 
-    private val codex = AgentStatus(id = "codex", name = "Codex", state = "available", registered = true)
-    private val work = AgentStatus(
-        id = "codex~work", name = "Work", state = "ready", harnessId = "codex", registered = true,
-        account = AgentAccount("account", "Pro", id = "work"), signIn = "signed-in", canVerifyLogin = true,
-    )
-
-    @Test
-    fun `registered Codex accounts require individual removal before any uninstall request`() = runTest {
-        for (snapshot in listOf(
-            listOf(codex, work),
-            listOf(work),
-            listOf(codex.copy(registered = false), work.copy(canVerifyLogin = null, registered = null)),
-            listOf(work.copy(account = null, signIn = "unknown", hidden = true)),
-        )) {
-            for (removeProgram in listOf(true, false)) {
-                val channel = FixtureChannel()
-                val result = HostClient(channel).uninstallHarnessAndUpdateSettings("codex", snapshot, removeProgram)
-                assertEquals("Verify and remove each added Codex account before uninstalling Codex.", result.error)
-                assertTrue(channel.recorded.isEmpty())
-            }
-        }
-    }
-
-    @Test
-    fun `an old host listing an added Codex account after confirmation receives no writes`() = runTest {
-        val channel = FixtureChannel().respond(
-            "agents.list", YuyuJson.encodeToJsonElement(listOf(codex, work.copy(canVerifyLogin = null))),
-        )
-        val result = HostClient(channel).uninstallHarnessAndUpdateSettings("codex", listOf(codex), true)
-        assertEquals("Verify and remove each added Codex account before uninstalling Codex.", result.error)
-        assertEquals(listOf("agents.list"), channel.recorded.map { it.method })
-    }
-
-    @Test
-    fun `Codex uninstall stops if the fresh list fails`() = runTest {
-        val channel = FixtureChannel().fail("agents.list", "unavailable")
-        val error = runCatching {
-            HostClient(channel).uninstallHarnessAndUpdateSettings("codex", listOf(codex), true)
-        }.exceptionOrNull()
-        assertEquals("unavailable", (error as? HostRpcException)?.code)
-        assertEquals(listOf("agents.list"), channel.recorded.map { it.method })
-    }
-
-    @Test
-    fun `Codex without added registrations completes the uninstall and updates settings`() = runTest {
-        val agents = listOf(codex, work.copy(registered = false))
-        val channel = FixtureChannel()
-            .respond("agents.list", YuyuJson.encodeToJsonElement(agents))
-            .respondJson("agents.uninstall", "{}")
-            .respondOk("settings.removeAgent")
-            .respond("settings.update", minimalSettingsResponse())
-        val result = HostClient(channel).uninstallHarnessAndUpdateSettings("codex", agents, true)
-        assertNull(result.error)
-        assertEquals(
-            listOf("agents.list", "agents.uninstall", "settings.removeAgent", "settings.update"),
-            channel.recorded.map { it.method },
-        )
-        assertEquals("codex", channel.recorded[1].params.str("agentId"))
-        assertEquals("codex", channel.recorded[2].params.str("agentId"))
-        assertEquals(false, channel.recorded[2].params["trash"]?.jsonPrimitive?.booleanOrNull)
-        val patch = channel.recorded[3].params["patch"]!!.jsonObject["agents"]!!.jsonObject["codex"]!!.jsonObject
-        assertEquals(true, patch["uninstalled"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(false, patch["enabled"]?.jsonPrimitive?.booleanOrNull)
-    }
-
     @Test
     fun `uninstallHarnessAndUpdateSettings unregisters harness agents and writes uninstalled patch`() = runTest {
         val channel = FixtureChannel()
             .handle("agents.uninstall") {
                 buildJsonObject {
-                    put("command", JsonPrimitive("brew uninstall opencode"))
+                    put("command", JsonPrimitive("brew uninstall codex"))
                     put("error", JsonPrimitive("brew exited 1"))
                 }
             }
@@ -201,20 +132,20 @@ class HarnessUninstallTest {
             .handle("settings.update") { minimalSettingsResponse() }
 
         val agents = listOf(
-            AgentStatus(id = "opencode", name = "OpenCode", state = "available", harnessId = "opencode", registered = true),
-            AgentStatus(id = "opencode~work", name = "Work", state = "available", harnessId = "opencode", isDefault = false, registered = true),
-            AgentStatus(id = "opencode~work", name = "Work", state = "available", isDefault = false, hidden = true),
-            AgentStatus(id = "opencode~off", name = "Off", state = "available", harnessId = "opencode", isDefault = false, registered = false),
-            AgentStatus(id = "codex~work", name = "Work", state = "available", harnessId = "codex", registered = true),
+            AgentStatus(id = "codex", name = "Codex", state = "available", harnessId = "codex", registered = true),
+            AgentStatus(id = "codex~work", name = "Work", state = "available", harnessId = "codex", isDefault = false, registered = true),
+            AgentStatus(id = "codex~work", name = "Work", state = "available", isDefault = false, hidden = true),
+            AgentStatus(id = "codex~off", name = "Off", state = "available", harnessId = "codex", isDefault = false, registered = false),
+            AgentStatus(id = "claude-code", name = "Claude", state = "available", harnessId = "claude-code", registered = true),
         )
 
         val result = HostClient(channel).uninstallHarnessAndUpdateSettings(
-            harnessId = "opencode",
+            harnessId = "codex",
             agents = agents,
             removeProgram = true,
         )
 
-        assertEquals("brew uninstall opencode", result.command)
+        assertEquals("brew uninstall codex", result.command)
         assertEquals("brew exited 1", result.error)
         assertEquals(
             listOf("agents.uninstall", "settings.removeAgent", "settings.removeAgent", "settings.update"),
@@ -222,18 +153,18 @@ class HarnessUninstallTest {
         )
 
         val uninstallParams = channel.recorded[0].params
-        assertEquals("opencode", uninstallParams.str("agentId"))
+        assertEquals("codex", uninstallParams.str("agentId"))
         assertEquals(true, uninstallParams["removeProgram"]?.jsonPrimitive?.booleanOrNull)
 
-        assertEquals("opencode", channel.recorded[1].params.str("agentId"))
+        assertEquals("codex", channel.recorded[1].params.str("agentId"))
         assertEquals(false, channel.recorded[1].params["trash"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("opencode~work", channel.recorded[2].params.str("agentId"))
+        assertEquals("codex~work", channel.recorded[2].params.str("agentId"))
         assertEquals(false, channel.recorded[2].params["trash"]?.jsonPrimitive?.booleanOrNull)
 
         val patch = channel.recorded[3].params["patch"]!!.jsonObject
-        val opencodePatch = patch["agents"]!!.jsonObject["opencode"]!!.jsonObject
-        assertEquals(true, opencodePatch["uninstalled"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(false, opencodePatch["enabled"]?.jsonPrimitive?.booleanOrNull)
+        val codexPatch = patch["agents"]!!.jsonObject["codex"]!!.jsonObject
+        assertEquals(true, codexPatch["uninstalled"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(false, codexPatch["enabled"]?.jsonPrimitive?.booleanOrNull)
     }
 
     @Test

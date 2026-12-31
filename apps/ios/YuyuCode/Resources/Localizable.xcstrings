@@ -120539,16 +120539,6 @@
           }
         }
       }
-    },
-    "Verify and remove each added Codex account before uninstalling Codex.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先逐个核实并移除附加的 Codex 账号，再卸载 Codex。"
-          }
-        }
-      }
     }
   },
   "version": "1.0"

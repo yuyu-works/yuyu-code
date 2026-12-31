@@ -25,7 +25,6 @@ export interface YuyuAgentText {
   removeAccount: string;
   removeTitle: string;
   removeMessage: string;
-  removeCodexAccountsFirst: string;
   compactWindow: string;
   compactAt: string;
   compactReserve: string;
@@ -66,7 +65,6 @@ const EN: YuyuAgentText = {
   removeAccount: 'Remove from this computer',
   removeTitle: 'Remove {name}?',
   removeMessage: 'Running sessions for this account on {host} will stop. History, files and the program will stay. You will stay signed in.',
-  removeCodexAccountsFirst: 'Verify and remove each added Codex account before uninstalling Codex.',
   compactWindow: 'Auto-compact window',
   compactAt: 'Auto-compact at',
   compactReserve: 'Kept free before compacting',
@@ -107,7 +105,6 @@ const ZH: YuyuAgentText = {
   removeAccount: '从这台电脑移除',
   removeTitle: '移除{name}？',
   removeMessage: '只从「{host}」移除此账号。正在运行的会话会停下，保留会话记录和文件，不退出登录，也不卸载程序。',
-  removeCodexAccountsFirst: '请先逐个核实并移除附加的 Codex 账号，再卸载 Codex。',
   compactWindow: '自动压缩窗口',
   compactAt: '自动压缩时机',
   compactReserve: '压缩前保留的空间',

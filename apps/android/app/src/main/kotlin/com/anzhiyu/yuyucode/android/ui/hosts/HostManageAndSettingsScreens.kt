@@ -861,7 +861,7 @@ private fun HostHarnessesManagePage(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                error = app.harnessError(t.message) ?: YuyuStrings.t("Action failed")
+                error = t.message ?: YuyuStrings.t("Action failed")
                 reload()
             } finally {
                 busyIds = busyIds - agentId
@@ -1217,7 +1217,7 @@ private fun HostHarnessesManagePage(
                                 removeProgram = removeCli,
                             )
                             if (!res.error.isNullOrBlank()) {
-                                error = app.harnessError(res.error)
+                                error = res.error
                             } else {
                                 app.showToast(YuyuStrings.t("Uninstalled"))
                             }
@@ -1576,7 +1576,7 @@ fun HarnessDetailScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                error = app.harnessError(t.message) ?: YuyuStrings.t("Action failed")
+                error = t.message ?: YuyuStrings.t("Action failed")
                 reload()
             } finally {
                 busy = false
@@ -1866,7 +1866,7 @@ fun HarnessDetailScreen(
                                 removeProgram = removeCli,
                             )
                             if (!res.error.isNullOrBlank()) {
-                                error = app.harnessError(res.error)
+                                error = res.error
                             } else {
                                 app.showToast(YuyuStrings.t("Uninstalled"))
                                 onBack()

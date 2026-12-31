@@ -1011,84 +1011,6 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     return try value.decode(as: AgentStatus.self)
   }
 
-  @MainActor @Test func codexUninstallChecksTheComputerBeforeRemovingTheProgram() async throws {
-    let base = try account("codex")
-    var added = try account("codex~work")
-    for canVerify in [true, nil] as [Bool?] {
-      added.canVerifyLogin = canVerify
-      for agents in [[base, added], [added]] {
-        let channel = RecordingChannel(["agents.list": try JSONValue(encoding: agents), "agents.uninstall": [:]])
-        do {
-          _ = try await HostClient(channel: channel).uninstallHarness("codex", removeProgram: true)
-          Issue.record("Expected a request to verify the added Codex account")
-        } catch let error as HostRequestError {
-          #expect(error.message == ShownLanguage.localized("Verify and remove each added Codex account before uninstalling Codex."))
-        }
-        #expect(channel.requests.map(\.method) == ["agents.list"])
-      }
-    }
-  }
-
-  @MainActor @Test func codexGroupWaitsForIndividualRemovalOnAnyComputer() async throws {
-    let base = try account("codex")
-    let added = try account("codex~work")
-    for (shown, fresh) in [([base, added], [base]), ([added], [added]), ([base], [base, added])] {
-      let channel = RecordingChannel([
-        "agents.list": try JSONValue(encoding: fresh), "agents.uninstall": [:], "settings.update": settings,
-      ])
-      let client = HostClient(channel: channel)
-      do {
-        _ = try await client.uninstallHarnessGroup(
-          "codex", harnessId: "codex", removeProgram: false, registeredAgents: { shown },
-          update: { _ = try await client.updateHostSettings($0) })
-        Issue.record("Expected to keep the Codex group installed")
-      } catch let error as HostRequestError {
-        #expect(error.code == "invalid_params")
-      }
-      #expect(channel.requests.map(\.method) == (shown.contains(added) ? [] : ["agents.list"]))
-    }
-  }
-
-  @MainActor @Test func codexGroupRechecksThePageAfterReadingTheComputer() async throws {
-    let base = try account("codex")
-    let added = try account("codex~work")
-    let channel = RecordingChannel(["agents.list": try JSONValue(encoding: [base]), "agents.uninstall": [:]])
-    let client = HostClient(channel: channel)
-    do {
-      _ = try await client.uninstallHarnessGroup(
-        "codex", harnessId: "codex", removeProgram: true,
-        registeredAgents: { channel.requests.isEmpty ? [base] : [base, added] },
-        update: { _ in Issue.record("Unexpected settings change") })
-      Issue.record("Expected to keep the Codex group installed")
-    } catch let error as HostRequestError {
-      #expect(error.code == "invalid_params")
-    }
-    #expect(channel.requests.map(\.method) == ["agents.list"])
-  }
-
-  @MainActor @Test func uninstallingCodexAloneAndOtherHarnessesFinishesTheGroup() async throws {
-    let base = try account("codex")
-    var removed = try account("codex~work")
-    removed.registered = false
-    let others = try [account("claude-code"), account("claude-code~work")]
-    for (id, group) in [("codex", [base]), ("claude-code", others)] {
-      let channel = RecordingChannel([
-        "agents.list": try JSONValue(encoding: [base, removed] + others), "agents.uninstall": [:], "settings.update": settings,
-      ])
-      let client = HostClient(channel: channel)
-      _ = try await client.uninstallHarnessGroup(
-        id, harnessId: id, removeProgram: true, registeredAgents: { group },
-        update: { _ = try await client.updateHostSettings($0) })
-      let expected = (id == "codex" ? ["agents.list"] : []) + ["agents.uninstall"]
-        + group.map { _ in "settings.removeAgent" } + ["settings.update"]
-      #expect(channel.requests.map(\.method) == expected)
-      let removals = channel.requests.filter { $0.method == "settings.removeAgent" }
-      let removedAgents: [JSONValue] = group.map { ["agentId": .string($0.id), "trash": false] }
-      #expect(removals.map(\.params) == removedAgents)
-      #expect(channel.requests.last?.params == ["patch": .object(HostSettingsPatch().uninstalled(id).json)])
-    }
-  }
-
   @MainActor @Test func changedDefaultReachesPreparationAndCreation() async throws {
     let a = try account("codex~a")
     let b = try account("codex~b")
@@ -1556,74 +1478,17 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(channel.requests[4].params == ["agentId": "codex~c", "trash": false])
   }
 
-  @Test func removalRequiresTheComputerToVerifyAnAddedCodexLogin() throws {
-    let shown = try account("codex~work")
-    let removal = AccountChange.remove(shown.id)
-    #expect(!removal.accepts([shown], in: [shown]))
-    var fresh = shown
-    fresh.canVerifyLogin = true
-    #expect(removal.accepts([shown], in: [fresh]))
-    #expect(!removal.accepts([fresh], in: [shown]))
-    #expect(AccountChange.disabled(shown.id, true).accepts([shown], in: [shown]))
-  }
-
-  @Test func removalRejectsUnknownOrConflictingCodexLogins() throws {
-    var target = try account("codex~work")
-    target.canVerifyLogin = true
-    let removal = AccountChange.remove(target.id)
-    target.account?.id = "signed-out:codex~work"
-    #expect(!removal.accepts([target], in: [target]))
-    target.account?.id = nil
-    #expect(!removal.accepts([target], in: [target]))
-    target.account?.kind = "none"
-    #expect(!removal.accepts([target], in: [target]))
-    target.signIn = nil
-    #expect(!removal.accepts([target], in: [target]))
-    target.signIn = "required"
-    target.account?.email = "work@example.test"
-    #expect(!removal.accepts([target], in: [target]))
-    target.account?.email = nil
-    target.account?.id = "login"
-    #expect(!removal.accepts([target], in: [target]))
-    target.account = nil
-    #expect(!removal.accepts([target], in: [target]))
-  }
-
-  @Test func removalConfirmsOnlyTheShownSignedOutCodexRegistration() async throws {
-    var signedIn = try account("codex~work")
-    signedIn.canVerifyLogin = true
-    var target = signedIn
-    target.account?.kind = "none"
-    target.account?.id = nil
-    target.signIn = "required"
-    let removal = AccountChange.remove(target.id)
-    #expect(removal.accepts([target], in: [target]))
-    #expect(!removal.accepts([target], in: [signedIn]))
-    #expect(!AccountChange.remove("codex~other").accepts([target], in: [target]))
-    var older = target
-    older.canVerifyLogin = nil
-    #expect(!removal.accepts([target], in: [older]))
-    let channel = RecordingChannel(["settings.get": settings])
-    let current = try settings.decode(as: HostSettings.self)
-    _ = try await HostClient(channel: channel).changeAccount(removal, from: current, expectedLoginId: target.removalLoginID)
-    #expect(channel.requests.first?.params == [
-      "agentId": "codex~work", "trash": false, "expectedLoginId": "signed-out:codex~work",
-    ])
-  }
-
   @Test func removalCarriesTheConfirmedLoginAndRequiresReviewIfItChanged() async throws {
     var target = try account("codex~work")
     let current = try settings.decode(as: HostSettings.self)
     let channel = RecordingChannel(["settings.get": settings])
     let client = HostClient(channel: channel)
-    _ = try await client.changeAccount(.remove(target.id), from: current, expectedLoginId: target.removalLoginID)
+    _ = try await client.changeAccount(.remove(target.id), from: current, expectedLoginId: target.sessionLoginID)
     #expect(channel.requests.first?.params == [
       "agentId": "codex~work", "trash": false, "expectedLoginId": "login-codex~work",
     ])
     target.account?.id = nil
-    target.account?.email = "work@example.test"
-    let legacy = try #require(target.removalLoginID)
-    #expect(legacy == target.sessionLoginID)
+    let legacy = try #require(target.sessionLoginID)
     #expect(legacy.hasPrefix("legacy:"))
     let refused = RecordingChannel(failure: "invalid_params")
     do {

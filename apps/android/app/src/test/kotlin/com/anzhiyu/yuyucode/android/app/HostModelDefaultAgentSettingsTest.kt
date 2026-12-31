@@ -119,7 +119,6 @@ class HostModelDefaultAgentSettingsTest {
         name = name,
         state = "ready",
         isDefault = isDefault,
-        canVerifyLogin = id.startsWith("codex~"),
     )
 
     @Test
@@ -382,65 +381,8 @@ class HostModelDefaultAgentSettingsTest {
     }
 
     @Test
-    fun signedOutCodexRemovalConfirmsTheRegistrationWithoutTrashingItsFolder() = runBlocking {
-        val target = readyAgent("codex~work", "Work", false).copy(
-            account = AgentAccount("none", "Not signed in"), signIn = "required",
-        )
-        val channel = SettingsHostChannel("""{"general":{"defaultAgent":null},"disabledAgents":[]}""", listOf(target))
-        val host = HostModel(knownHost = testKnownHost("Test", 0x26), channel = channel, deviceCache = null,
-            dispatcher = Dispatchers.Unconfined)
-        try {
-            channel.onWrite = { channel.agents = emptyList() }
-            host.changeAccount(AccountAction.Remove, target) { true }
-            assertEquals("settings.removeAgent", channel.writes.single().first)
-            assertEquals(
-                YuyuJson.parseToJsonElement("""{"agentId":"codex~work","trash":false,"expectedLoginId":"signed-out:codex~work"}"""),
-                channel.writes.single().second,
-            )
-        } finally {
-            host.stop()
-        }
-    }
-
-    @Test
-    fun codexRemovalRequiresAnUnchangedAndVerifiableLoginState() = runBlocking {
-        val none = AgentAccount("none", "Not signed in")
-        val target = readyAgent("codex~work", "Work", false).copy(account = none, signIn = "required")
-        val channel = SettingsHostChannel("""{"general":{"defaultAgent":null},"disabledAgents":[]}""", listOf(target))
-        val host = HostModel(knownHost = testKnownHost("Test", 0x27), channel = channel, deviceCache = null,
-            dispatcher = Dispatchers.Unconfined)
-        try {
-            for (unverified in listOf(
-                target.copy(canVerifyLogin = null),
-                target.copy(account = null),
-                target.copy(signIn = "unknown"),
-                target.copy(signIn = "signed-in"),
-                target.copy(account = none.copy(id = "other")),
-                target.copy(account = none.copy(email = "other@example.invalid")),
-                target.copy(account = AgentAccount("account", "Pro"), signIn = "signed-in"),
-                target.copy(account = AgentAccount("account", "Pro", id = "other"), signIn = "unknown"),
-                target.copy(account = AgentAccount("account", "Pro", id = "signed-out:codex~work"), signIn = "signed-in"),
-            )) {
-                channel.agents = listOf(unverified)
-                val result = runCatching { host.changeAccount(AccountAction.Remove, unverified) { true } }
-                assertTrue(result.exceptionOrNull() is AccountConfirmationChanged)
-                assertTrue(channel.writes.isEmpty())
-            }
-            channel.agents = listOf(target.copy(account = AgentAccount("account", "Pro", id = "other"), signIn = "signed-in"))
-            val changed = runCatching { host.changeAccount(AccountAction.Remove, target) { true } }
-            assertTrue(changed.exceptionOrNull() is AccountConfirmationChanged)
-            assertTrue(channel.writes.isEmpty())
-        } finally {
-            host.stop()
-        }
-    }
-
-    @Test
-    fun legacyHostCanDisableButMustNotRemoveAnUnverifiedCodexLogin() = runBlocking {
-        val target = readyAgent("codex~work", "Work", false).copy(
-            account = AgentAccount("account", "Work", id = "login"),
-            canVerifyLogin = null,
-        )
+    fun legacyHostAppliesAccountWritesIgnoringNewFields() = runBlocking {
+        val target = readyAgent("codex~work", "Work", false).copy(account = AgentAccount("account", "Work", id = "login"))
         val initial = """{"general":{"defaultAgent":null},"disabledAgents":["other"]}"""
         val channel = SettingsHostChannel(initial, listOf(target))
         val host = HostModel(knownHost = testKnownHost("Test", 0x25), channel = channel, deviceCache = null,
@@ -459,13 +401,10 @@ class HostModelDefaultAgentSettingsTest {
                 channel.agents = channel.agents.filterNot { it.id == id }
                 channel.settingsJson = initial
             }
-            val result = runCatching {
-                host.changeAccount(AccountAction.Remove, target.copy(disabled = true)) { true }
-            }
-            assertTrue(result.exceptionOrNull() is AccountConfirmationChanged)
-            assertEquals(listOf("settings.update"), channel.writes.map { it.first })
-            assertEquals(setOf("other", target.id), host.state.value.disabledAgentIds)
-            assertEquals(target.id, channel.agents.single().id)
+            host.changeAccount(AccountAction.Remove, target.copy(disabled = true)) { true }
+            assertEquals(listOf("settings.update", "settings.removeAgent"), channel.writes.map { it.first })
+            assertEquals(setOf("other"), host.state.value.disabledAgentIds)
+            assertTrue(channel.agents.isEmpty())
         } finally {
             host.stop()
         }

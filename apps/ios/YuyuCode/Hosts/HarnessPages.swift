@@ -813,10 +813,11 @@ private struct HarnessUninstallDrawer: View {
     Task {
       defer { busy = false }
       do {
-        let result = try await host.client.uninstallHarnessGroup(
-          harness.id, harnessId: harness.harnessKey, removeProgram: removeProgram,
-          registeredAgents: { host.harnessAgents(harness.harnessKey) },
-          update: { try await host.admin.update($0) })
+        let result = try await host.client.uninstallHarness(harness.id, removeProgram: removeProgram)
+        for agent in host.harnessAgents(harness.harnessKey) {
+          try await host.client.removeAgent(agent.id, trash: false)
+        }
+        try await host.admin.update(HostSettingsPatch().uninstalled(harness.harnessKey))
         putAway()
         done(result)
       } catch {

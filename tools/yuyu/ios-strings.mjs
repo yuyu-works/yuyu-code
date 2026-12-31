@@ -253,11 +253,6 @@ export const DEVICE_LIMIT_RETRY = {
 // Only the account screen uses "Subscription plan" on iOS. Android uses it for providers.
 export const MOBILE_ACCOUNT_TEXT = [
   [
-    'Verify and remove each added Codex account before uninstalling Codex.',
-    'Verify and remove each added Codex account before uninstalling Codex.',
-    '请先逐个核实并移除附加的 Codex 账号，再卸载 Codex。',
-  ],
-  [
     'Requires Kettu Pro. Supports Remote Desktop video streaming.',
     'Requires Yuyu Code Pro. Supports Remote Desktop video streaming.',
     '需要鱼鱼 Code Pro，支持远程桌面视频流。',

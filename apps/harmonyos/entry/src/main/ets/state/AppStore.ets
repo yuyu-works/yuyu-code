@@ -1982,7 +1982,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return agents.length === 1 && agents[0].id === menu[0].id ? agents[0] : undefined;
   }
 
-  sessionLoginId(hostId: string, agentId: string, forRemoval: boolean = false): string | undefined {
+  sessionLoginId(hostId: string, agentId: string): string | undefined {
     const row = this.hostRichAgent(hostId, agentId);
     if (!row || row.registered === false) return undefined;
     if (row.account?.id) return row.account.id;
@@ -1991,10 +1991,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!email && !name) return undefined;
     try {
       const digest = cryptoFramework.createMd('SHA256');
-      if (forRemoval && !email) return undefined;
-      const identity = forRemoval ? agentId + '\nemail:' + email :
-        JSON.stringify([agentId, email ? 'email' : 'name', email || name]);
-      digest.updateSync({ data: utf8Encode(identity) });
+      digest.updateSync({ data: utf8Encode(JSON.stringify([agentId, email ? 'email' : 'name', email || name])) });
       return 'legacy:' + encodeHex(digest.digestSync().data);
     } catch {
       return undefined;
@@ -20841,26 +20838,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       let settings = (await client.call(client.wire.getHostSettings())).hostSettings;
       if (!valid() || settings?.disabledAgents === undefined) throw new Error('stale');
-      let expectedLoginId: string | undefined = undefined;
       // Re-read even when the id still exists. A sign-in can change without a navigation event.
       if (agentId) {
         const list = await client.call(client.wire.listAgents());
         const fresh = list.richAgents?.find((a: RichAgentStatus): boolean => a.id === agentId);
         if (!sameHostAccount(target, fresh) || (action === 'default' && !eligibleForDefault(fresh, settings))) {
           throw new Error('stale');
-        }
-        if (action === 'remove' && agentId.startsWith('codex~')) {
-          if (!target?.canVerifyLogin || !fresh?.canVerifyLogin || !valid()) throw new Error('stale');
-          const account = fresh.account;
-          if (account?.kind === 'none') {
-            if (fresh.signIn !== 'required' || account.id || account.email || account.signedIn) throw new Error('stale');
-            expectedLoginId = 'signed-out:' + agentId;
-          } else {
-            if (fresh.signIn === 'required' || fresh.signIn === 'unknown' ||
-              account?.id?.startsWith('signed-out:')) throw new Error('stale');
-            expectedLoginId = this.sessionLoginId(hostId, agentId, true);
-          }
-          if (!expectedLoginId) throw new Error('stale');
         }
       }
       if (action === 'enable' || action === 'disable') {
@@ -20871,7 +20854,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const ready = (): boolean => valid() && settings === this.hostSettingsByHost[hostId];
       if (!ready()) throw new Error('stale');
       if (action === 'remove') {
-        await client.call(client.wire.removeAgent(agentId, false, expectedLoginId), undefined, ready, 'noReplay');
+        await client.call(client.wire.removeAgent(agentId, false), undefined, ready, 'noReplay');
         await client.call(client.wire.getHostSettings());
       } else {
         if (action === 'default' && settings.general.defaultAgent === undefined) throw new Error('unsupported');
@@ -20992,15 +20975,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<string | undefined> {
     const client = this.requireHostClient(hostId);
     const current = this.hostWriteGuard(hostId);
-    const status = findLiveAgentStatus(this.allAgentsByHost[hostId], agentId);
-    const harnessId = this.hostRichAgent(hostId, agentId)?.harnessId ?? harnessKeyForAgent(agentId, status);
-    // The computer may have added another registration while confirmation was open.
-    if (harnessId === 'codex') {
-      await this.availableAgents(hostId);
-      if (!current() || !this.allAgentsByHost[hostId]?.some((a: LiveAgentStatus): boolean =>
-        harnessKeyForAgent(a.id, a) === harnessId)) throw new Error(this.fallbackError('request_failed'));
-    }
     const allAgents = this.allAgentsByHost[hostId] ?? [];
+    const status = findLiveAgentStatus(allAgents, agentId);
+    const harnessId = this.hostRichAgent(hostId, agentId)?.harnessId ?? harnessKeyForAgent(agentId, status);
     // Keep all three writes on the connection and account that confirmed the uninstall.
     const ops: HostHarnessUninstallOps = {
       uninstall: async (id: string, removeCli: boolean): Promise<string | undefined> => {
@@ -21017,7 +20994,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       },
     };
     try {
-      return await runHostHarnessUninstall(harnessId, allAgents, ops, removeProgram, this.effectiveAppLanguage());
+      return await runHostHarnessUninstall(harnessId, allAgents, ops, removeProgram);
     } finally {
       if (current()) await this.refreshHostAgents(hostId);
     }
