@@ -72,7 +72,7 @@ public struct RemoteDesktopClipboardShare: Sendable {
   }
 
   private var nextId = 0
-  private var screenLocked = false
+  private(set) var screenLocked = false
   /// The `changeCount` of what the computer's clipboard has too.
   private var both: Int?
   private var comingId = -1
@@ -132,5 +132,337 @@ public struct RemoteDesktopClipboardShare: Sendable {
   /// This device's clipboard holds a text of the computer's now.
   public mutating func took(change: Int) {
     both = change
+  }
+}
+
+extension RemoteDesktopClipboardShare {
+  func alreadyShared(_ change: Int) -> Bool { both == change }
+}
+
+/// Only the adapter knows about the phone's pasteboard. Image work can suspend, so both
+/// adapters must check cancellation immediately before committing a change.
+@MainActor public protocol RemoteDesktopPasteboard: AnyObject, Sendable {
+  var changeCount: Int { get }
+  var hasStrings: Bool { get }
+  var hasImages: Bool { get }
+  var isPrivate: Bool { get }
+  var text: String? { get set }
+  func readImage(change: Int) async -> Data?
+  func writeImage(_ bytes: Data, type: String, ifCurrent: @escaping @Sendable () -> Bool) async -> Int?
+}
+
+/// One clipboard for the current desktop. Text travels over control, images over an optional
+/// sibling stream. A new viewer, even of the same computer, starts without a shared copy.
+@MainActor public final class RemoteDesktopViewerClipboard {
+  public enum Notice: Equatable, Sendable {
+    case progress(Int), stored, large, long
+  }
+
+  public var onNotice: ((Notice?) -> Void)?
+  public var typeWhileLocked: ((String) -> Void)?
+
+  private let board: any RemoteDesktopPasteboard
+  private weak var session: RemoteDesktopBinarySession?
+  private var viewer: String?
+  private var shares = false
+  private var controls = false
+  private var active = true
+  private var images = false
+  private var share = RemoteDesktopClipboardShare()
+  private var pace = RDClipPace()
+  private var reader: Task<Void, Never>?
+  private var stream: MuxStream?
+  private var transfer: Transfer?
+  private var work: Task<Void, Never>?
+  private var timer: Task<Void, Never>?
+  private var shown: Int?
+  // The computer numbers its offers from 1. Cancel frames don't specify a direction.
+  private var next = 0x8000_0000
+
+  @MainActor private final class Transfer {
+    let id: Int
+    let change: Int?
+    var image: RDClipImage?
+    var bytes = Data()
+    var total = 0
+    var offset = 0
+    var announced = false
+    var started = false
+
+    init(_ id: Int, change: Int? = nil) {
+      self.id = id
+      self.change = change
+    }
+
+    var percent: Int { total == 0 ? 0 : min(99, offset * 100 / total) }
+  }
+
+  public init(board: any RemoteDesktopPasteboard) { self.board = board }
+
+  isolated deinit { disconnect() }
+
+  var connected: Bool { stream != nil }
+  private var enabled: Bool {
+    active && shares && controls && viewer != nil && session?.clipboardViewer == viewer
+  }
+
+  private var canTransfer: Bool {
+    guard enabled, !share.screenLocked, let stream else { return false }
+    return session?.canShareImage(on: stream) == true
+  }
+
+  public func bind(_ next: RemoteDesktopBinarySession?) {
+    disconnect()
+    session = next
+    viewer = nil
+    share = RemoteDesktopClipboardShare()
+    pace = RDClipPace()
+    shares = false
+    controls = false
+    images = false
+  }
+
+  /// Losing local control, including when leaving the foreground, invalidates reads as well.
+  public func setActive(_ value: Bool) {
+    active = value
+    if !active { cancel() }
+  }
+
+  public func receive(_ event: RemoteDesktopBinaryInbound, from session: RemoteDesktopBinarySession) {
+    guard self.session === session else { return }
+    switch event {
+    case .phase(.live, _): connect()
+    case .control(.sessionReady(let id, let mode, _, _, _, _, _, _, _, _, let clipboard, let capabilities)):
+      if viewer != id { bind(session) }
+      viewer = id
+      shares = clipboard
+      controls = mode == .control
+      images = clipboard && capabilities.names.contains("clipboard.image")
+      if !images { disconnect() }
+      if !controls { cancel() }
+      connect()
+    case .control(.modeChanged(let id, let mode, _)) where id == viewer:
+      controls = mode == .control
+      if !controls { cancel() }
+    case .control(.notice(let code, _, _)):
+      share.notice(code)
+      if share.screenLocked { cancel() }
+    case .control(.clipboard(let part)):
+      guard enabled, let text = share.receive(part) else { return }
+      cancel()
+      board.text = text
+      share.took(change: board.changeCount)
+    case .control(.clipboardImage(let status, let id)):
+      guard canTransfer else { return }
+      if status == .large && id == nil { return onNotice?(.large) ?? () }
+      guard let item = transfer, item.announced, let change = item.change, item.id == id else { return }
+      if status != .large { share.took(change: change) }
+      clear()
+      if status == .stored { onNotice?(.stored) }
+      if status == .large { onNotice?(.large) }
+    case .video(let packet): pace.picture(packet.wireByteCount)
+    case .control(.sessionClosed), .videoEnded, .asking, .closed, .error, .fallbackRpc: bind(nil)
+    default: break
+    }
+  }
+
+  /// True when the paste is handled here. Otherwise leave the computer its usual shortcut.
+  @discardableResult public func paste() -> Bool {
+    guard enabled, let session else { return false }
+    let change = board.changeCount
+    if transfer?.change == change { return true }
+    if share.alreadyShared(change) { return false }
+    if board.hasStrings {
+      guard !board.isPrivate else { return false }
+      cancel()
+      let result = share.paste(change: change) { board.text }
+      switch result {
+      case .shortcut: return false
+      case .tooLong: onNotice?(.long)
+      case .type(let pieces): for piece in pieces { typeWhileLocked?(piece) }
+      case .carry(let parts): for part in parts { session.send(.clipboard(part)) }
+      }
+      return true
+    }
+    guard canTransfer, board.hasImages, !board.isPrivate else { return false }
+    cancel()
+    let item = Transfer(next, change: change)
+    next = (next + 1) & 0xffff_ffff
+    start(item)
+    let focus = session.clipboardFocus
+    work = Task { [weak self, board] in
+      do {
+        guard let bytes = await board.readImage(change: change), !Task.isCancelled else { throw CancellationError() }
+        let (image, data) = try await RDClipImage.prepare(bytes)
+        guard let self, self.transfer === item else { return }
+        guard self.canTransfer, board.changeCount == change, let stream = self.stream else { return self.cancel() }
+        item.total = data.count
+        item.bytes = data
+        item.image = image
+        session.targetClipboard(item.id, on: stream) { [weak self] sent in
+          Task { @MainActor in
+            guard let self, self.transfer === item else { return }
+            guard sent, self.canTransfer, let body = try? JSONEncoder().encode(image) else { return self.clear() }
+            item.announced = true
+            self.send(.init(.offer, item.id, value: item.total, paste: focus == session.clipboardFocus, data: body))
+          }
+        }
+      } catch {
+        guard let self, self.transfer === item else { return }
+        self.clear()
+        if case RDClipImage.Failure.large = error { self.onNotice?(.large) }
+      }
+    }
+    return true
+  }
+
+  private func connect() {
+    guard images, let session, let viewer, session.clipboardViewer == viewer, reader == nil else { return }
+    reader = Task { [weak self] in
+      do {
+        let stream = try await session.openClipboard(for: viewer)
+        guard !Task.isCancelled, self?.session === session, self?.viewer == viewer else {
+          return stream.cancel()
+        }
+        self?.stream = stream
+        var decoder = RDClipDecoder()
+        for await event in stream.events {
+          guard !Task.isCancelled, let self, self.stream === stream else { return }
+          guard case .data(let bytes) = event else { break }
+          for frame in try decoder.push(bytes) { self.receive(frame) }
+          stream.consume(bytes.count)
+        }
+      } catch {
+        // This optional stream cannot affect sound, text, input or the picture.
+      }
+      if !Task.isCancelled { self?.disconnect() }
+    }
+  }
+
+  private func disconnect() {
+    reader?.cancel()
+    reader = nil
+    stream?.cancel()
+    stream = nil
+    clear()
+  }
+
+  private func send(_ frame: RDClipFrame) {
+    guard let stream else { return }
+    Task { [weak self] in
+      do { try await stream.write(frame.encoded) } catch { if self?.stream === stream { self?.disconnect() } }
+    }
+  }
+
+  private func receive(_ frame: RDClipFrame) {
+    guard canTransfer else {
+      cancel()
+      if frame.kind == .offer { send(.init(.cancel, frame.id)) }
+      return
+    }
+    if frame.kind == .offer {
+      cancel()
+      guard let image = try? JSONDecoder().decode(RDClipImage.self, from: frame.data), image.kind == "image" else {
+        return
+      }
+      guard image.supported, (1...RDClipImage.maxBytes).contains(frame.value) else {
+        return send(.init(.cancel, frame.id))
+      }
+      let item = Transfer(frame.id)
+      item.image = image
+      item.total = frame.value
+      item.announced = true
+      item.bytes.reserveCapacity(frame.value)
+      start(item)
+      send(.init(.want, item.id))
+      return
+    }
+    guard let item = transfer, item.id == frame.id else { return }
+    switch frame.kind {
+    case .offer: break
+    case .cancel: clear()
+    case .want:
+      guard item.change != nil, item.announced, !item.started else { return }
+      item.started = true
+      transmit(item)
+    case .content:
+      guard item.change == nil, let image = item.image else { return }
+      guard frame.value == item.offset, item.offset + frame.data.count <= item.total else { return cancel() }
+      item.bytes.append(frame.data)
+      item.offset += frame.data.count
+      progress(item)
+      guard item.offset == item.total, let stream, let session else { return }
+      work = Task { [weak self, board] in
+        guard await image.matches(item.bytes), !Task.isCancelled, self?.transfer === item,
+          self?.canTransfer == true,
+          let change = await board.writeImage(
+            item.bytes, type: image.type, ifCurrent: { session.canShareImage(on: stream) })
+        else {
+          if self?.transfer === item { self?.cancel() }
+          return
+        }
+        guard let self, self.transfer === item, self.canTransfer else { return }
+        self.share.took(change: change)
+        self.clear()
+      }
+    }
+  }
+
+  private func transmit(_ item: Transfer) {
+    guard let stream else { return }
+    // Let a partially written frame finish if the user cancels. Cancelling a write in the
+    // middle would leave its remaining body ahead of the next header on this stream.
+    Task { [weak self] in
+      while let self, self.transfer === item, self.canTransfer, item.offset < item.total {
+        let end = min(item.total, item.offset + 8064)
+        let size = end - item.offset + 16
+        try? await Task.sleep(for: .milliseconds(2))
+        guard self.transfer === item, self.canTransfer else { return }
+        guard self.pace.allow(size) else { continue }
+        let frame = RDClipFrame(.content, item.id, value: item.offset, data: item.bytes.subdata(in: item.offset..<end))
+        do { try await stream.write(frame.encoded) } catch {
+          if self.stream === stream { self.disconnect() }
+          return
+        }
+        guard self.transfer === item else { return }
+        item.offset = end
+        self.progress(item)
+        if end == item.total { item.bytes = Data() }
+      }
+    }
+  }
+
+  private func start(_ item: Transfer) {
+    transfer = item
+    timer = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+      guard let self, self.transfer === item else { return }
+      self.shown = item.percent
+      self.onNotice?(.progress(item.percent))
+    }
+  }
+
+  private func progress(_ item: Transfer) {
+    guard shown != nil, shown != item.percent else { return }
+    shown = item.percent
+    onNotice?(.progress(item.percent))
+  }
+
+  public func cancel() {
+    if let item = transfer, item.announced { send(.init(.cancel, item.id)) }
+    clear()
+  }
+
+  private func clear() {
+    timer?.cancel()
+    timer = nil
+    work?.cancel()
+    work = nil
+    transfer?.bytes = Data()
+    transfer = nil
+    if shown != nil {
+      shown = nil
+      onNotice?(nil)
+    }
   }
 }
