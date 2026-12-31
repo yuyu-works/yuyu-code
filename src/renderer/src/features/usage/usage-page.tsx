@@ -153,7 +153,7 @@ import {
   useQuotaAccount,
   type QuotaAccount,
 } from './quota-windows'
-import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
+import { sameReading, usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { SubscriptionEdits } from './use-subscription-edit'
 import { UsageNames, useUsageNames, useUsageName, usageList } from './yuyu-names'
 import { AgentFilterControl } from './yuyu-picker'
@@ -239,6 +239,15 @@ export default function UsagePage() {
   )
 }
 
+// Hosts return their complete account lists on every range. Keep the references while
+// the lists match so a new range does not rebuild or sort all subscription cards.
+function useAccountList<T>(value: T): T {
+  const [last, setLast] = useState(value)
+  if (sameReading(last, value)) return last
+  setLast(value)
+  return value
+}
+
 function Page() {
   const { t } = useTranslation('usage')
   const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
@@ -283,12 +292,13 @@ function Page() {
   const hasPage = page !== null
   // Both tabs share a single read pass. Only the initial tab sets its starting priorities.
   const [initialView] = useState(view)
-  const source = usePlanQuota(page?.used ?? NO_USED, initialView)
-  const agents = page?.summary.agents ?? NO_AGENTS
+  const byHost = useAccountList(page?.used ?? NO_USED)
+  const source = usePlanQuota(byHost, initialView)
+  const agents = useAccountList(page?.summary.agents ?? NO_AGENTS)
   const { quota, hidden, toggleNames, name } = useUsageNames(source, agents)
   const board = useBoard(quota)
   const wallets = useWallets(quota)
-  const account = useQuotaAccount(quota, page?.used ?? NO_USED)
+  const account = useQuotaAccount(quota, byHost)
   useFollowQuotaWindow(account)
   useFollowAccountPlaces(account)
   const places = useUsageStore((s) => s.accountChip?.places)
@@ -299,9 +309,11 @@ function Page() {
   )
   const waiting = useWaiting(page) && !away
 
+  const daily = page?.summary.days
+  const starts = page?.starts
   const allDays = useMemo(
-    () => (page ? dayTotals(page.summary, page.starts, 'all') : NO_TOTALS),
-    [page],
+    () => (daily && starts ? dayTotals({ days: daily }, starts, 'all') : NO_TOTALS),
+    [daily, starts],
   )
   const used = useMemo(
     () => new Set(allDays.filter((d) => d.total > 0).map((d) => d.day)),
@@ -421,19 +433,20 @@ function Page() {
       ? ({ '--corner-controls': `${cornerControlsWidth}px` } as CSSProperties)
       : undefined
 
+  const { showSlot } = board
+  const openSlot = useCallback(
+    (slot: number) => {
+      showSlot(slot)
+      switchView('quota')
+    },
+    [showSlot, switchView],
+  )
   const overview = wallets.only ? (
     wallets.all.length ? (
       <WalletStrip data={wallets} />
     ) : null
   ) : (
-    <StatisticsPlans
-      items={board.top}
-      now={quota.now}
-      onSlot={(slot) => {
-        board.showSlot(slot)
-        switchView('quota')
-      }}
-    />
+    <StatisticsPlans items={board.top} now={quota.now} onSlot={openSlot} />
   )
   let panelBody: ReactNode
   if (view === 'quota') {

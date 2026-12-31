@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { count, states, resetRows, dueRows } from '@shared/yuyu/usage-accounts'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
@@ -219,7 +219,7 @@ export function Side({ items, now, onSlot, stats = false }: Props & { stats?: bo
   )
 }
 
-export function StatisticsPlans({ items, now, onSlot }: Props) {
+export const StatisticsPlans = memo(function StatisticsPlans({ items, now, onSlot }: Props) {
   if (!items.length) return null
   return (
     <section className="y-stats">
@@ -244,4 +244,4 @@ export function StatisticsPlans({ items, now, onSlot }: Props) {
       </div>
     </section>
   )
-}
+})
