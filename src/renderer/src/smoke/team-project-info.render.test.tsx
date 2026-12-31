@@ -832,6 +832,39 @@ it.each([true, false])(
   },
 )
 
+it('lets a lead add an accepted invitee directly from the project notice', async () => {
+  const setProjectMemberRole = vi.fn().mockResolvedValue({ ok: true })
+  const page = await openPage({ setProjectMemberRole })
+  const team = useTeamsStore.getState().snapshot!.byTeamId.team!
+  const update = (pendingInvitees: string[]) => {
+    const members = [{ accountId: 'guest', displayName: 'Robin', status: 'active', role: 'member' }]
+    const projects = [{ ...team.projects[0], pendingInvitees }]
+    act(() =>
+      useTeamsStore.setState({
+        snapshot: {
+          byTeamId: { team: { ...team, members, projects } },
+        } as unknown as TeamsSnapshot,
+      }),
+    )
+  }
+  update(['guest'])
+  const notice = /Robin accepted the invitation/
+  expect(page.getByText(notice)).toBeTruthy()
+  const add = page
+    .getAllByRole('button', { name: 'Add to project' })
+    .find((button) => !button.hasAttribute('disabled'))
+  fireEvent.click(add!)
+  await settle()
+  expect(setProjectMemberRole).toHaveBeenCalledExactlyOnceWith({
+    teamId: 'team',
+    projectId: 'project',
+    accountId: 'guest',
+    role: 'member',
+  })
+  update([])
+  expect(page.queryByText(notice)).toBeNull()
+})
+
 it('lets a project lead republish the displayed name and description unchanged', async () => {
   const updateProjectMetadata = vi.fn(async () => ({ ok: true as const, data: undefined }))
   const { getByText, getByDisplayValue } = await openPage({ updateProjectMetadata })
