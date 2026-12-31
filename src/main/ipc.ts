@@ -156,6 +156,7 @@ import {
   parseRotateProjectRecoveryInput,
   parseRotateTeamRecoveryInput,
   parseSetProjectMemberRoleInput,
+  parseTeamFormRequest,
   parseUpdateProjectMetadataInput,
   parseUuidField,
   parseWithdrawResourceInput,
@@ -1961,6 +1962,10 @@ export function registerIpcHandlers({
   handle('teams:set-active', 1, (_, teamId) =>
     requireTeams().setActiveTeam(teamId === null ? null : parseUuidField(teamId, 'teamId')),
   )
+  handle('teams:form-draft', 1, (_, raw) => {
+    const input = parseTeamFormRequest(raw)
+    return requireTeams(input.form === 'team' ? 'create' : undefined).formDraft(input)
+  })
   handle('teams:prepare-recovery-code', 1, (_, kind) => {
     if (kind !== 3 && kind !== 4) throw new TypeError('Recovery code kind must be 3 or 4')
     return requireTeams().prepareRecoveryCode(kind)

@@ -69,6 +69,16 @@ test('pasting just the last part of an invitation explains what is missing witho
   assert.equal(world.seen.length, calls);
 });
 
+test('the invitation preview does not promise team tasks in either language', async () => {
+  const { flows, screen } = await invited();
+  assert.ok(screen.lines.includes('加入团队'));
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+  screen.language = 'en';
+  flows.update();
+  assert.ok(screen.lines.includes('Join team'));
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+});
+
 test('an invitation says what it is for, and the team opens once it is used', async () => {
   const { app, joined, screen, world } = await invited();
   assert.deepEqual(screen.lines.slice(0, 5), ['支付组', '服务器', '山雀内网', '邀请人', '林晓']);
@@ -120,4 +130,23 @@ test('the team does not open for somebody else who has signed in since', async (
   flows.update();
   await calm();
   assert.deepEqual(joined, []);
+});
+
+test('a team invitation can lead to updates without retrying the claim', async () => {
+  const { flows, joined, screen, world } = await invited();
+  world.answer = async ({ path }) => path.endsWith('/claim') ?
+    { status: 426, body: '{"error":"client_upgrade_required"}' } : null;
+  let checked = 0;
+  flows.host.openUpdates = () => { checked++; };
+  screen.tap('加入团队');
+  await calm();
+  assert.ok(screen.lines.includes('这个团队用到了新版功能，更新鱼鱼 Code 后再打开'));
+  await screen.passes(10_000);
+  assert.deepEqual([joined, world.count('/claim'), world.alarms], [[], 1, []]);
+  screen.language = 'en';
+  flows.update();
+  assert.ok(screen.lines.includes('This team uses a newer feature. Update Yuyu Code to open it again.'));
+  screen.tap('Check for updates');
+  assert.equal(checked, 1);
+  assert.equal(screen.view, null);
 });

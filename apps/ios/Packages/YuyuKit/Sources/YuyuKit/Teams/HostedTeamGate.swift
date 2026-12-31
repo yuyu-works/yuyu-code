@@ -6,6 +6,7 @@ import Synchronization
 public final class HostedTeamGate {
   private var account: String?
   private var last: TimeInterval?
+  private var requiresUpdate = false
   public init() {}
 
   public static func matches(_ owner: PairingAccount, _ id: String?) -> Bool {
@@ -43,8 +44,8 @@ public final class HostedTeamGate {
     _ id: String?, enabled: Bool = YuyuBrand.HOSTED_TEAMS,
     now: TimeInterval = ProcessInfo.processInfo.systemUptime
   ) -> Bool {
-    if account != id { account = id; last = nil; lastRead = nil }
-    guard enabled, id != nil, last.map({ now - $0 >= 1800 }) ?? true else { return false }
+    if account != id { account = id; last = nil; lastRead = nil; requiresUpdate = false }
+    guard enabled, id != nil, !requiresUpdate, last.map({ now - $0 >= 1800 }) ?? true else { return false }
     last = now
     return true
   }
@@ -53,6 +54,7 @@ public final class HostedTeamGate {
     _ id: String, answer: HostedTeamListing, cached: Bool, remember: (Bool) -> Void
   ) -> Bool {
     guard account == id else { return false }
+    if answer.requiresUpdate { requiresUpdate = true }
     if let allowed = answer.allowed, cached != allowed { remember(allowed) }
     return answer.allowed ?? cached
   }
@@ -61,10 +63,12 @@ public final class HostedTeamGate {
 /// The first sync uses the reply that opened the team section, without a second GET.
 public final class HostedTeamListing: Sendable {
   let allowed: Bool?
+  public let requiresUpdate: Bool
   private let first: Mutex<[TeamWire.Team]?>
 
-  init(_ allowed: Bool?, teams: [TeamWire.Team]? = nil) {
+  init(_ allowed: Bool?, teams: [TeamWire.Team]? = nil, requiresUpdate: Bool = false) {
     self.allowed = allowed
+    self.requiresUpdate = requiresUpdate
     first = Mutex(teams)
   }
 
@@ -82,6 +86,7 @@ extension TeamServer {
       let answer: TeamWire.Teams = try await send("GET", "/api/v1/teams", retryUnauthorized: false, hostedProbe: true)
       return HostedTeamListing(true, teams: answer.teams)
     } catch {
+      if error == .updateRequired { return HostedTeamListing(nil, requiresUpdate: true) }
       if case .refused(let reason) = error, reason.status == 404 { return HostedTeamListing(false) }
       return HostedTeamListing(nil)
     }

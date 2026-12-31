@@ -273,6 +273,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     if (!canTrust || !probe?.normalizedOrigin || !discovery) return
     const api = window.kettu?.instances
     if (!api) return
+    const page = useViewStore.getState().main
     setSaving(true)
     setSaveError(null)
     try {
@@ -294,6 +295,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         return
       }
       applyInstancesSnapshot(result.snapshot)
+      if (page !== useViewStore.getState().main) return
       // Trusting a new certificate is all that a sign-in the app keeps going was waiting for.
       const needsSignIn = !isKeptSignIn(result.snapshot.accounts[result.instance.id])
       if (returnToInvite) {

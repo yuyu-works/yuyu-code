@@ -22,6 +22,7 @@ import {
   cellName,
   columnIndex,
   columnName,
+  compactFormats,
   DEFAULT_COLUMN_WIDTH,
   DEFAULT_ROW_HEIGHT,
   EXCEL_LAST_COLUMN,
@@ -235,16 +236,18 @@ type KeptOfCell = Pick<ResolvedCell, 'text'> &
   }
 
 /** What of a sheet the grid has no place for, by the sheet's id. */
-export type KeptOfSheet = Pick<WorkbookSheet, 'charts' | 'hidden' | 'protection'> & {
+export type KeptOfSheet = Pick<WorkbookSheet, 'charts' | 'hidden' | 'protection' | 'formats'> & {
   /** Where rows or columns hidden to Excel's last one, past the grid, start. */
   endless?: { rows?: number; columns?: number }
 }
 
-export function keptOfSheet(sheet: WorkbookSheet): KeptOfSheet {
+export function keptOfSheet(sheet: WorkbookSheet, book?: Workbook): KeptOfSheet {
+  const formats = book && compactFormats(book, sheet)
   const { charts, hidden, protection } = sheet
   const rows = hiddenSpans(sheet, 'rows').at(-1)
   const columns = hiddenSpans(sheet, 'columns').at(-1)
   return {
+    ...(formats && { formats }),
     ...(charts?.length && { charts }),
     ...(hidden && { hidden }),
     ...(protection && { protection }),
@@ -570,7 +573,9 @@ export function workbookOf(
         ICellData | null | undefined,
       ][]) {
         const colIndex = Number(colKey)
-        if (!cell || colIndex >= SHEET_LIMITS.columns || total >= SHEET_LIMITS.cells) continue
+        // Keep the first excess cell so workbook validation refuses the save. Stopping at
+        // the limit would turn a new cell near the top into a deletion at the bottom.
+        if (!cell || colIndex >= SHEET_LIMITS.columns || total > SHEET_LIMITS.cells) continue
         const style = styleOf(typeof cell.s === 'string' ? named[cell.s] : cell.s, face)
         const { text, error, unlocked, hideFormula } = (cell.custom ?? {}) as KeptOfCell
         if (unlocked) style.unlocked = true
@@ -642,6 +647,7 @@ export function workbookOf(
     const its = kept.get(id)
     if (its?.charts && its.charts.length > 0) out.charts = its.charts
     if (its?.protection) out.protection = its.protection
+    if (its?.formats) out.formats = its.formats
     if (sheet.hidden === BooleanNumber.TRUE) out.hidden = its?.hidden ?? true
     const hiddenRows = hiddenOf('rows', sheet.rowData, sheet.rowCount, its?.endless?.rows)
     if (hiddenRows.length > 0) out.hiddenRows = hiddenRows

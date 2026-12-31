@@ -334,6 +334,18 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// `stable` or `beta`; nil from hosts with one channel.
     public var channel: String?
 
+    public enum ChannelSummary: Equatable, Sendable {
+      case stable, beta, mixed
+    }
+
+    public static func channelSummary(_ channels: [String?]) -> ChannelSummary? {
+      let reported = Set(channels.compactMap { $0 })
+      if reported.isEmpty { return nil }
+      if reported == ["stable"] { return .stable }
+      if reported == ["beta"] { return .beta }
+      return .mixed
+    }
+
     /// Returns the `updates.automatic` value to send for one computer when the fleet
     /// "Update by itself" switch is toggled to `on`, or nil when this computer already matches.
     public static func automaticMode(from current: String, enabling on: Bool) -> String? {

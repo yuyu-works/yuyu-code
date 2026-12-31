@@ -102,6 +102,7 @@ type InviteFlowState =
       kind: 'error'
       code: InviteActionErrorCode
       teamErrorCode?: TeamErrorCode
+      retryAfterMs?: number
       origin?: string
       instanceId?: string
       minimumClientVersion?: string | null
@@ -333,6 +334,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
               kind: 'error',
               code: mapped.code,
               teamErrorCode: mapped.teamErrorCode,
+              retryAfterMs: chainRes.ok ? undefined : chainRes.retryAfterMs,
               origin: server?.origin,
               instanceId: server?.id,
             })
@@ -430,7 +432,8 @@ function InviteFlow({ initialLink }: InvitePageProps) {
   }
 
   const handleClaim = async (alarmId?: string) => {
-    if (flow.kind !== 'preview' || isWeb) return
+    if (flow.kind !== 'preview' || isWeb || submitting) return
+    const page = useViewStore.getState().main
     const teamsApi = window.kettu?.teams
     const instancesApi = window.kettu?.instances
     setSubmitting('claim')
@@ -440,13 +443,21 @@ function InviteFlow({ initialLink }: InvitePageProps) {
         const joined = await teamsApi.joinAndEnrollFromInvite(link.trim(), chosenInstance, alarmId)
         if (joined.ok && joined.data) {
           await syncAllTeams()
+          if (page !== useViewStore.getState().main) return
           await selectActiveTeam(joined.data.teamId)
-          openTeamDevices(joined.data.teamId)
+          if (page === useViewStore.getState().main) openTeamDevices(joined.data.teamId)
           return
         }
         if (!joined.ok && joined.code === 'scope_locked') {
-          applyTeamsSnapshot(await teamsApi.snapshot())
-          return
+          const current = await teamsApi.snapshot()
+          applyTeamsSnapshot(current)
+          // Only an alarm offers a confirmation on the preview itself.
+          const summary = current.byTeamId[flow.preview.teamId]?.summary
+          if (
+            summary?.instanceId === flow.preview.instanceId &&
+            summary.lockState.level === 'alarm'
+          )
+            return
         }
         // Never fall back to legacy claimInvite when chain verification or enrollment failed.
         const mapped = mapTeamErrorToInviteError(joined.ok ? 'service' : joined.code)
@@ -454,6 +465,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
           kind: 'error',
           code: mapped.code,
           teamErrorCode: mapped.teamErrorCode,
+          retryAfterMs: joined.ok ? undefined : joined.retryAfterMs,
           origin: flow.preview.origin,
           instanceId: flow.preview.instanceId,
         })
@@ -702,6 +714,17 @@ function InviteFlow({ initialLink }: InvitePageProps) {
         primary: pasteAgain,
       }
     }
+    if (err.teamErrorCode === 'client_upgrade_required' || err.code === 'client_upgrade_required') {
+      return {
+        title: t('teamInstances.home.upgradeTitle'),
+        body: tw('teamWorkspace.errors.client_upgrade_required'),
+        primary: (
+          <Button size="md" onClick={() => openSettings('about')}>
+            {t('teamInstances.common.checkForUpdates')}
+          </Button>
+        ),
+      }
+    }
     if (err.teamErrorCode === 'anchor_mismatch') {
       return {
         title: tw('teamWorkspace.inviteExtra.errAnchorMismatchTitle'),
@@ -745,7 +768,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     if (err.teamErrorCode && err.code === 'service') {
       return {
         title: t('teamInstances.invite.errServiceTitle'),
-        body: formatTeamError(tw, err.teamErrorCode),
+        body: formatTeamError(tw, { code: err.teamErrorCode, retryAfterMs: err.retryAfterMs }),
         primary: (
           <Button size="md" onClick={() => void loadPreview()}>
             {t('teamInstances.common.retry')}

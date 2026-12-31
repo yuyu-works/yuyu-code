@@ -31,6 +31,36 @@ function rich(dataStream: string, more: Partial<ICellData> = {}): ICellData {
   return { v: null, p: { id: 'd', documentStyle: {}, body: { dataStream } }, ...more } as ICellData
 }
 
+it('refuses a cell over the workbook limit instead of dropping the last saved value', () => {
+  const width = SHEET_LIMITS.cells / SHEET_LIMITS.rows
+  const row = Object.fromEntries(Array.from({ length: width }, (_, i) => [i, { v: 1 }]))
+  const cellData = Object.fromEntries(Array.from({ length: SHEET_LIMITS.rows }, (_, i) => [i, row]))
+  cellData[0] = { ...row, [width]: { v: 2 } }
+  const data = {
+    id: 'workbook',
+    sheetOrder: ['s'],
+    sheets: { s: { id: 's', name: 'Data', cellData } },
+  } as unknown as IWorkbookData
+  const book = workbookOf(data, {}, FACE, new Map())
+  expect(book.sheets[0]?.cells.T10000).toBe(1)
+  expect(parseWorkbook(workbookText(book))).toHaveProperty('problems')
+})
+
+it('keeps a large named format and the last value when saving an older workbook', () => {
+  const sheet = {
+    name: 'Data',
+    cells: { IV10000: 7 },
+    formats: [{ range: 'A1:IV10000', style: 'b' }],
+  }
+  const book: Workbook = { sheets: [sheet], styles: { b: { bold: true } } }
+  const data = univerData(book, FACE) as IWorkbookData
+  const kept = new Map([[sheetId(0), keptOfSheet(sheet, book)]])
+  const saved = workbookOf(data, book, FACE, kept)
+  expect(values(saved)).toEqual([7])
+  expect(compareWorkbooks(book, saved)).toEqual([])
+  expect(saved.sheets[0]?.formats).toEqual([{ range: 'A1:IV10000', style: { bold: true } }])
+})
+
 describe('a cell the grid keeps as rich text', () => {
   it('is saved with all of its lines', () => {
     expect(values(saved(rich('ONE\rTWO\r\n')))).toEqual(['ONE\nTWO'])

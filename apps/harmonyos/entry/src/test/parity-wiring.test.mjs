@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
+import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
+import { localizeTurnFailedTitle } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
@@ -136,6 +138,34 @@ test('a cold classic demo keeps shortcuts pending without a real computer read',
   shortcut('overview');
   assert.equal(page.topRoute(), undefined);
   assert.equal(JSON.parse(page.pendingDeepLink).link.kind, 'overview');
+});
+
+test('routine pauses open the sending computer’s list in the current shell', () => {
+  const { page, store, link } = phone(true);
+  link(kit.parseExternalDeepLink(kit.buildNotificationDeepLinkUri({ kind: 'routine', hostId: 'b' })));
+  assert.deepEqual(page.topRoute().parity, { kind: 'routines', hostId: 'b' });
+  assert.equal(store.selectedHostId, 'a');
+});
+
+test('an ended workflow notifies unless its page is in front', t => {
+  const told = [];
+  const { page, store } = coldPhone(t, {
+    resolveLanguage: () => 'en', notificationController: { publishTurnEvent: input => told.push(input.taskId) },
+  });
+  page.aboutToAppear();
+  const ended = (foreground, hostId = 'a') => {
+    told.length = 0;
+    store.onTurnCompleted({ hostId, hostName: 'Mac', sessionId: '', taskId: 't1', sessionTitle: 'Done', summaryText: '', isError: false },
+      foreground, null);
+    return told.join();
+  };
+  assert.equal(ended(true), 't1');
+  page.navStack = [{ id: 1, kind: 'task_detail', hostId: 'a', taskId: 't1' }];
+  assert.equal(ended(true), '');
+  assert.equal(ended(false), 't1');
+  assert.equal(ended(true, 'b'), 't1', 'the same id on another computer');
+  page.navStack = [...page.navStack, { id: 2, kind: 'session', hostId: 'a' }];
+  assert.equal(ended(true), 't1');
 });
 
 test('a rejected computer read shows Home with the pairing recovery action', async t => {
@@ -666,20 +696,21 @@ test('usage never selects Computers, changes the global computer or replaces its
   page.openSettings();
   const source = page.topRoute();
   assert.deepEqual(source.parity, { kind: 'you' });
-  const check = (hostId, open) => {
+  const check = (hostId, open, quota = true) => {
     open();
-    assert.deepEqual(page.topRoute().parity, { kind: 'usage', hostId });
+    assert.deepEqual(page.topRoute().parity, quota ? { kind: 'usage', hostId, openQuota: true } :
+      { kind: 'usage', hostId });
     assert.equal(page.currentTab, 2);
     assert.equal(store.selectedHostId, 'a');
     assert.equal(page.onBackPress(), true);
     assert.equal(page.topRoute(), source);
   };
-  check('a', () => page.switchToTab(3));
+  check('a', () => page.switchToTab(3), false);
   check('', () => page.switchToUsageForHost(''));
   check('b', () => link({ kind: 'usage', hostId: 'b', agentId: 'g' }));
   check('b', () => link({ kind: 'usage', notificationId: 9, hostId: 'b', action: 'open' }));
   check('b', () => link({ kind: 'usage', cardOwner: 'me' }));
-  check('a', () => { shortcut('usage'); shortcut('usage'); });
+  check('a', () => { shortcut('usage'); shortcut('usage'); }, false);
   link({ kind: 'usage', cardOwner: 'other' });
   assert.equal(page.topRoute(), source);
   assert.deepEqual(calls, []);
@@ -1602,7 +1633,9 @@ test('the same overview, shortcut and usage card occupy one route per destinatio
   const card = () => link({ kind: 'usage', cardOwner: 'me' });
   card();
   const usage = page.topRoute();
+  assert.equal(usage.parity.openQuota, true);
   card();
+  assert.ok(usage.parity.visit);
   page.pushShell({ kind: 'usage', hostId: 'a' });
   assert.deepEqual(page.navStack, [need, usage]);
   page.pushShell({ kind: 'usage', hostId: 'b' });
@@ -1918,6 +1951,31 @@ function routedChat(width, enabled = true) {
   }
   return { page, store, show, link };
 }
+
+test('MCP notices in Bot chats open the server on the session computer and return to the chat', () => {
+  const { NoticeCard } = load('components/NoticeCard.ets', { ...parts, ...recoveryText, localizeTurnFailedTitle });
+  for (const host of ['a', 'b']) {
+    const { page, show } = routedChat(390);
+    page.openBotChat(host, 'helper', 'side');
+    const source = page.topRoute();
+    const chat = show();
+    const before = page.navStack.length;
+    const notice = Object.assign(new NoticeCard.struct(), {
+      entry: { id: 'n', kind: 'notice', text: 'MCP', severity: 'error', mcpServer: { id: 'calendar' } },
+      palette: {}, lang: 'en',
+      onOpenMcpServer: chat.onOpenMcpServer && (id => chat.onOpenMcpServer(host, id)),
+    });
+    const open = controls(notice).find(button => button.label.includes('Open server'));
+    assert.ok(open);
+    open.press();
+    const target = page.topRoute();
+    assert.equal(page.navStack.length, before + 1);
+    assert.deepEqual([target.kind, target.hostId, target.mcpServerId], ['mcp_server', host, 'calendar']);
+    page.onBackPress();
+    assert.equal(page.topRoute(), source);
+    assert.equal(show().resolvedFullSessionId(), host + '/sess-side');
+  }
+});
 
 test('opening a routine in a Bot chat returns to that chat on Back', () => {
   for (const width of [390, 1366]) {
@@ -3336,5 +3394,68 @@ test('every page closes by its own route', () => {
     const body = source.slice(from, source.indexOf('\n  }\n', from));
     assert.doesNotMatch(body, /this\.popRoute\(\)/, name);
     assert.match(body, /this\.closePage\(route\)/, name);
+  }
+});
+
+test('a completed child form only opens its session while it is the current page', () => {
+  for (const state of ['front', 'covered', 'gone', 'replacement', 'account']) {
+    const { page, store, show, accountSession } = heldPages(['NewSubSessionPage']);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const form = page.topRoute();
+    const done = show('NewSubSessionPage').onCreated;
+    if (state === 'covered') page.openSessionInStack('b/other');
+    if (state === 'gone' || state === 'replacement') page.popRoute();
+    if (state === 'replacement') page.openSubSessionPage('a/parent', 'newSubSession');
+    if (state === 'account') accountSession.sessionGeneration++;
+    const stack = page.navStack;
+    const current = page.topRoute();
+    page.sidebarOpenCompact = state === 'gone';
+    done('a/child');
+    if (state === 'front') {
+      assert.equal(page.topRoute().sessionId, 'a/child');
+      assert.equal(store.activeSessionId, 'a/child');
+    } else {
+      assert.equal(page.topRoute(), current, state);
+      assert.notEqual(store.activeSessionId, 'a/child');
+      if (state !== 'covered') assert.equal(page.navStack, stack, state);
+      if (state === 'gone') assert.equal(page.sidebarOpenCompact, true);
+    }
+    if (state !== 'account') assert.ok(!page.navStack.includes(form));
+  }
+});
+
+test('a late child creation leaves a new draft mounted on the same route', () => {
+  for (const split of [false, true]) {
+    const { page, store, show } = heldPages(['NewSubSessionPage'], split);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const route = page.topRoute();
+    const first = show('NewSubSessionPage');
+    const sent = first.onVisit?.();
+    page.openSessionInStack('b/other');
+    assert.equal(page.popRoute(), true);
+    const next = show('NewSubSessionPage');
+    const editing = next.onVisit?.();
+    first.onCreated('a/first', sent);
+    assert.equal(page.topRoute(), route);
+    assert.notEqual(store.activeSessionId, 'a/first');
+    next.onCreated('a/second', editing);
+    assert.equal(page.topRoute().sessionId, 'a/second');
+    assert.equal(store.activeSessionId, 'a/second');
+  }
+});
+
+test('removing a Bot reveals the previous chat even when both hosts use the same Bot ID', () => {
+  for (const id of ['same', 'other']) {
+    const { page, store, show } = heldPages(['BotSettingsPage', 'BotChatPage']);
+    page.openBotChat('a', 'same', 'side');
+    const previous = page.topRoute();
+    page.openBotChat('b', id, 'main');
+    store.activeSessionId = 'b/thread';
+    page.openBotSettings('b', id);
+    show('BotSettingsPage').onDeleted();
+    assert.deepEqual(page.navStack, [previous]);
+    assert.deepEqual([page.activeBotHostId, page.activeBotId], ['a', 'same']);
+    assert.equal(show('BotChatPage').chatId, 'side');
+    assert.equal(store.activeSessionId, null);
   }
 });

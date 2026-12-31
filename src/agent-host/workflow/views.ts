@@ -180,6 +180,10 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
   return needs
 }
 
+/** Whether the user is told of these needs. A step's session that asks tells of that by itself. */
+export const needsTold = (needs: readonly TaskNeed[]): boolean =>
+  needs.some((need) => need.kind !== 'asking' || Boolean(need.question))
+
 export function summaryOf(task: TaskRecord): TaskSummary {
   const locale = currentLocale()
   const steps: TaskStepSummary[] = task.workflow.steps.map((step) => {

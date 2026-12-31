@@ -674,13 +674,13 @@ export function OverviewInboxView({
         <span className="k-oi-row__m">
           <span className="k-oi-row__top">
             {isUnreadNews && <i className="k-oi-dot" aria-label={t('inbox.status.unread')} />}
-            <b className="k-oi-row__title" dir="auto">
+            <b className="k-oi-row__title" dir="auto" title={item.headline}>
               {item.headline}
             </b>
             {timeText && <time className="k-oi-row__time">{timeText}</time>}
           </span>
           <span className="k-oi-row__bot">
-            <small className="k-oi-row__sub" dir="auto">
+            <small className="k-oi-row__sub" dir="auto" title={item.subtitle}>
               {item.subtitle}
             </small>
             {item.isMuted ? (
@@ -994,11 +994,11 @@ function WaitingReaderHeader({
       <span className="k-ib-top__mark">
         <InboxItemMark item={item} size={17} botSize={22} />
       </span>
-      <b className="k-ib-top__name" dir="auto">
+      <b className="k-ib-top__name" dir="auto" title={item.sourceName}>
         {item.sourceName}
       </b>
       {subtitle && (
-        <span className="k-ib-top__sub" dir="auto">
+        <span className="k-ib-top__sub" dir="auto" title={subtitle}>
           {subtitle}
         </span>
       )}
@@ -1517,7 +1517,7 @@ function WaitingRoutineReader({
                   {spec.label}
                 </span>
                 {spec.detail && (
-                  <span className="k-ib-att__detail" dir="auto">
+                  <span className="k-ib-att__detail" dir="auto" title={spec.detail}>
                     {spec.detail}
                   </span>
                 )}
@@ -1690,7 +1690,11 @@ function FloatingUndoPill({
       <span className="k-oi-undo__icon" aria-hidden="true">
         <Icon icon={icon} size={15} stroke={2.2} />
       </span>
-      <span className="k-oi-undo__label" dir="auto">
+      <span
+        className="k-oi-undo__label"
+        dir="auto"
+        title={titleText && detailText ? titleText : fallbackLabel}
+      >
         {titleText && detailText ? (
           <>
             <span className="k-oi-undo__title">{titleText}</span>
