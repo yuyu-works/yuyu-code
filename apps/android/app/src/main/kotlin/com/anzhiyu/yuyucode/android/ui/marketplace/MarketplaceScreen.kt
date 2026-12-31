@@ -116,7 +116,6 @@ import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CommunityDirectory
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
-import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.CommunityListing
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.InstalledTheme
@@ -152,7 +151,7 @@ private data class McpImportSheetState(
 private class MarketplaceModalState {
     var showHostPicker by mutableStateOf(false)
     var installFlowStage by mutableStateOf<McpInstallFlowStage?>(null)
-    var bundlePlan by mutableStateOf<Pair<CommunityItem, BundlePlan>?>(null)
+    var bundlePlan by mutableStateOf<BundlePlan?>(null)
     var pluginPlan by mutableStateOf<PluginPlan?>(null)
     var showAddMenu by mutableStateOf(false)
     var addSheetMode by mutableStateOf<String?>(null)
@@ -507,7 +506,7 @@ fun MarketplaceScreen(
                                 when {
                                     detail?.bundle != null -> {
                                         val plan = activeHost.client.bundlePrepare(ci.id)
-                                        modals.bundlePlan = ci to plan
+                                        modals.bundlePlan = plan
                                     }
                                     detail?.server != null -> {
                                         val srv = detail.server!!
@@ -1481,13 +1480,12 @@ private fun MarketplaceModalHost(
         }
     }
 
-    modals.bundlePlan?.let { (ci, plan) ->
+    modals.bundlePlan?.let { plan ->
         BundleConfigSheet(
             app = app,
             pageScope = scope,
             onKeysNeeded = onError,
             host = activeHost,
-            item = ci,
             plan = plan,
             currentServers = settings.mcp,
             onDismiss = {
@@ -1497,7 +1495,7 @@ private fun MarketplaceModalHost(
             onInstalled = onSettingsUpdated,
             onComplete = {
                 modals.bundlePlan = null
-                app.showToast(YuyuStrings.tf("%@ installed", ci.name))
+                app.showToast(YuyuStrings.tf("%@ installed", plan.name))
                 onReloadCore()
             },
         )
@@ -1565,7 +1563,7 @@ private fun MarketplaceModalHost(
             hostName = hostName,
             onSkillAdded = ::skillAdded,
             onPluginPlanReady = { plan -> modals.pluginPlan = plan },
-            onBundlePlanReady = { item, plan -> modals.bundlePlan = item to plan },
+            onBundlePlanReady = { plan -> modals.bundlePlan = plan },
             onOpenWorkflowManual = { modals.addSheetMode = "workflow" },
             onDismiss = { modals.showFolderAddSheet = false },
         )

@@ -100,7 +100,6 @@ import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CatalogSkill
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
-import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.CommunityListing
 import com.anzhiyu.yuyucode.kit.model.CommunityWorkflow
 import com.anzhiyu.yuyucode.kit.model.ConnectStart
@@ -279,7 +278,7 @@ private fun MarketItemContent(
     var confirmUrl by remember { mutableStateOf<String?>(null) }
 
     var installFlowStage by remember { mutableStateOf<McpInstallFlowStage?>(null) }
-    var bundlePlan by remember { mutableStateOf<Pair<CommunityItem, BundlePlan>?>(null) }
+    var bundlePlan by remember { mutableStateOf<BundlePlan?>(null) }
     var pluginPlan by remember { mutableStateOf<PluginPlan?>(null) }
     var snackbarState by remember { mutableStateOf<Pair<String, (() -> Unit)?>?>(null) }
     var showSkillAgentsSheet by remember { mutableStateOf<String?>(null) }
@@ -578,16 +577,13 @@ private fun MarketItemContent(
             }
             // Community MCP (bundle or server spec)
             itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Mcp -> {
-                val ci = communityItem ?: listed?.listing?.let {
-                    CommunityItem(id = it.id, handle = it.handle, slug = it.slug, name = it.name, kind = it.kind, description = it.description)
-                }
                 when {
-                    listed?.bundle != null && ci != null -> {
+                    listed?.bundle != null -> {
                         busy = true
                         scope.launch {
                             runCatching {
                                 val plan = activeHost.client.bundlePrepare(itemId)
-                                bundlePlan = ci to plan
+                                bundlePlan = plan
                             }.onFailure { error = it.message }
                             busy = false
                         }
@@ -1182,13 +1178,12 @@ private fun MarketItemContent(
     }
 
     // Bundle (.mcpb) form sheet
-    bundlePlan?.let { (ci, plan) ->
+    bundlePlan?.let { plan ->
         BundleConfigSheet(
             app = app,
             pageScope = scope,
             onKeysNeeded = { error = it },
             host = activeHost,
-            item = ci,
             plan = plan,
             currentServers = settings.mcp,
             onDismiss = {
@@ -1201,7 +1196,7 @@ private fun MarketItemContent(
             },
             onComplete = {
                 bundlePlan = null
-                app.showToast(YuyuStrings.tf("%@ installed", ci.name))
+                app.showToast(YuyuStrings.tf("%@ installed", plan.name))
                 scope.launch { reload() }
             },
         )

@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.kit.client
 
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.BundlePlan
+import com.anzhiyu.yuyucode.kit.model.CatalogServer
+import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
@@ -103,5 +106,50 @@ class MarketServerInstall(
         }
         if (!current()) throw CancellationException()
         return saved
+    }
+}
+
+/** Commit consumes the token. Keep the returned server and its registration for retries on this form. */
+class MarketBundleInstall(
+    private val client: HostClient,
+    private val plan: BundlePlan,
+    private val pageScope: CoroutineScope? = null,
+    private val sameHost: () -> Boolean = { true },
+) {
+    private var committed: Pair<CatalogServer, MarketServerInstall>? = null
+    val registration: MarketServerInstall? get() = committed?.second
+
+    fun needsHostUpdate(error: Throwable): Boolean =
+        committed?.first?.id?.startsWith("local-mcpb:") == true && error is HostRpcException &&
+            error.hostMessage.contains("must be manual: and a UUID")
+
+    suspend fun install(
+        values: Map<String, String>,
+        currentServers: List<MarketServer>,
+        onRegistered: (MarketSettings) -> Unit,
+        isCurrent: () -> Boolean = { true },
+        onKeysNeeded: () -> Unit = {},
+    ): Boolean {
+        currentCoroutineContext().ensureActive()
+        if (!sameHost() || !isCurrent()) throw CancellationException()
+        val split = plan.split(values)
+        val (server, install) = committed ?: run {
+            val added = client.bundleCommit(requireNotNull(plan.token), split.args)
+            currentCoroutineContext().ensureActive()
+            if (!sameHost() || !isCurrent()) throw CancellationException()
+            val pair = added to MarketServerInstall(client, added.id, pageScope, sameHost)
+            committed = pair
+            pair
+        }
+        return install.install(split.env, onRegistered, isCurrent, onKeysNeeded) {
+            MarketServer(
+                id = server.id,
+                name = install.nameFor(currentServers),
+                title = server.title,
+                source = if (CommunityIds.listingOf(server.id) != null) "kettu" else "manual",
+                version = server.version.ifBlank { null },
+                spec = server.spec,
+            )
+        }
     }
 }

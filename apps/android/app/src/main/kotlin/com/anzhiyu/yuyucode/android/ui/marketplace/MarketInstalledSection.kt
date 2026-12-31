@@ -69,7 +69,6 @@ import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
-import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillConflictStrategy
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillImportResult
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
@@ -1504,7 +1503,7 @@ internal fun AddFromFolderSheet(
     hostName: String,
     onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     onPluginPlanReady: (PluginPlan) -> Unit,
-    onBundlePlanReady: (CommunityItem, BundlePlan) -> Unit,
+    onBundlePlanReady: (BundlePlan) -> Unit,
     onOpenWorkflowManual: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1686,15 +1685,8 @@ internal fun AddFromFolderSheet(
                                     }
                                     "bundle" -> {
                                         val plan = host.client.bundlePrepareLocal(trimmed)
-                                        val item = CommunityItem(
-                                            id = "local-bundle",
-                                            handle = "",
-                                            slug = "local-bundle",
-                                            name = plan.name.ifBlank { trimmed.substringAfterLast('/') },
-                                            kind = "mcp-server",
-                                        )
                                         onDismiss()
-                                        onBundlePlanReady(item, plan)
+                                        onBundlePlanReady(plan)
                                     }
                                     else -> {
                                         val (updated, saved) = skillInstall.install(SkillSource.Local(trimmed)) {

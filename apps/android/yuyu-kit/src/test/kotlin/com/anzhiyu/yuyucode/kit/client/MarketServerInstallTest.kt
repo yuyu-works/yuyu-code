@@ -2,6 +2,8 @@ package com.anzhiyu.yuyucode.kit.client
 
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.BundleInput
+import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.McpSpec
@@ -10,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -23,6 +26,54 @@ class MarketServerInstallTest {
         spec = McpSpec(buildJsonObject { put("command", "demo") }),
     )
     private val registered = """{"marketplace":{},"mcpKeyTargetVersions":{"demo/github":"v2"}}"""
+
+    @Test
+    fun `bundle registration retries use the committed id and save only environment values afterwards`() = runTest {
+        for ((id, source) in listOf("local-mcpb:echo-1234abcd" to "manual", "kettu:abcdefghij" to "kettu")) {
+            val plan = BundlePlan(
+                token = "once", name = "Echo", version = "1.0.0",
+                inputs = listOf(
+                    BundleInput("room", "Room", type = "string", args = true),
+                    BundleInput("key", "Key", type = "string", secret = true, env = "ECHO_KEY"),
+                ),
+            )
+            val channel = FixtureChannel().respondJson(
+                "market.bundleCommit",
+                """{"id":"$id","title":"Echo","version":"1.0.0","publisher":"Demo","spec":{"type":"stdio","command":"node","args":["echo.js"],"env":[]}}""",
+            ).fail("settings.update", "invalid_params", "must be manual: and a UUID")
+            val install = MarketBundleInstall(HostClient(channel), plan)
+            var installed: List<MarketServer> = emptyList()
+            suspend fun submit() = install.install(
+                mapOf("room" to " home ", "key" to "sample"), installed, { installed = it.mcp },
+            )
+            val failure = runCatching { submit() }.exceptionOrNull()
+            assertTrue(failure is HostRpcException)
+            assertEquals(source == "manual", install.needsHostUpdate(requireNotNull(failure)))
+            assertTrue(installed.isEmpty())
+            assertEquals(listOf("market.bundleCommit", "settings.update"), channel.recorded.map { it.method })
+            assertEquals(buildJsonObject { put("room", "home") }, channel.recorded.first().params["values"])
+            val patch = channel.recorded.last().params["patch"]!!.jsonObject["marketplace"]!!.jsonObject
+            val added = patch["mcpEdit"]!!.jsonObject["put"]!!.jsonArray.single().jsonObject
+            assertEquals(id, added.str("id"))
+            assertEquals(source, added.str("source"))
+            assertFalse(added.toString().contains("sample"))
+            channel.respondJson(
+                "settings.update",
+                """{"marketplace":{"mcp":[$added]},"mcpKeyTargetVersions":{"$id":"v2"}}""",
+            ).respondJson("marketplace.setKeys", "{}")
+            assertTrue(submit())
+            assertEquals(id, installed.single().id)
+            assertEquals(source, installed.single().source)
+            assertEquals(
+                listOf("market.bundleCommit", "settings.update", "settings.update", "marketplace.setKeys"),
+                channel.recorded.map { it.method },
+            )
+            val keys = channel.recorded.last().params
+            assertEquals("v2", keys.str("expectedTargetVersion"))
+            assertEquals(id, keys["patch"]!!.jsonObject.str("serverId"))
+            assertEquals(buildJsonObject { put("ECHO_KEY", "sample") }, keys["patch"]!!.jsonObject["values"])
+        }
+    }
 
     @Test
     fun `registers before sending only filled keys to the returned version`() = runTest {
