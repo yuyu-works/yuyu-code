@@ -61,7 +61,9 @@ vi.mock('@shared/remote/web-data-lane', () => ({
   },
 }))
 vi.mock('./media', () => ({ mediaRequest: () => null }))
+const clearPlanLimitNotices = vi.hoisted(() => vi.fn())
 vi.mock('./push', () => ({
+  clearPlanLimitNotices,
   closeNotifications: async () => {},
   forgetPushHost: async () => {},
 }))
@@ -199,6 +201,7 @@ describe('the other computers of a page', () => {
     link.become({ kind: 'stopped', reason: 'removed' } as { kind: string })
     link.become(connected(studio))
     expect(link.stopped).toBe(true)
+    expect(clearPlanLimitNotices).toHaveBeenCalledWith(link)
     expect(kept).toHaveLength(before)
     expect(heard).toHaveLength(1)
   })
