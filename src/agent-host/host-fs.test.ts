@@ -71,8 +71,51 @@ describe('HostFsService (fs.*)', () => {
     expect(withHidden.entries.map((e) => e.name)).toContain('.secret')
   })
 
+  it('counts visible entries before slicing and reports totals only for partial listings', async () => {
+    const { home, service } = await createHarness()
+    await writeFile(path.join(home, '.secret'), '')
+    const partial = await service.listDir({ path: home, limit: 1 })
+    expect(partial).toMatchObject({ truncated: true, total: 2 })
+    expect(partial.entries).toHaveLength(1)
+    const full = await service.listDir({ path: home, limit: 2 })
+    expect(full.truncated).toBe(false)
+    expect(full.total).toBeUndefined()
+    expect(await service.listDir({ path: home, limit: 2, includeHidden: true })).toMatchObject({
+      truncated: true,
+      total: 3,
+    })
+  })
+
+  it('accepts only one new folder name under the selected parent', async () => {
+    const { home, service } = await createHarness()
+    for (const name of ['Documents/a', 'a\\b', '..', '.', ' . . ', 'a..b', '  ', '...']) {
+      await expect(service.mkdir(home + path.sep + name, home)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+    }
+    expect(await readdir(path.join(home, 'Documents'))).toEqual([])
+    await service.mkdir(path.join(home, '.notes 2'), home + path.sep)
+    expect(await readdir(home)).toContain('.notes 2')
+  })
+
+  it('checks legacy folder requests before resolving dots or creating missing parents', async () => {
+    const { home, service } = await createHarness()
+    const parent = path.join(home, 'Documents')
+    for (const name of ['../outside', '..\\outside', 'new/child', ' . ', 'a..b', '   ']) {
+      await expect(service.mkdir(parent + path.sep + name)).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringMatching(/folder/i),
+      })
+    }
+    expect(await readdir(parent)).toEqual([])
+    expect(await readdir(home)).not.toContain('outside')
+    await service.mkdir(path.join(parent, 'A.B'))
+    expect(await readdir(parent)).toEqual(['A.B'])
+  })
+
   it('supports stat, read, version-checked write, mkdir, rename and delete', async () => {
     const { home, service, trashed } = await createHarness()
+    await mkdir(path.join(home, 'work'))
     const subDir = path.join(home, 'work', 'nested')
     await service.mkdir(subDir)
 

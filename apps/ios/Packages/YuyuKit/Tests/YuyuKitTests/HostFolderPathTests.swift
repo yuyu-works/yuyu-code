@@ -33,6 +33,13 @@ private final class DrivesStubChannel: HostChannel, Sendable {
 }
 
 @Suite struct HostFolderPathTests {
+  @Test func singleFolderNames() {
+    for name in ["", "   ", ".", "..", " . . ", "a..b", "a/b", "a\\b", "a\0b"] {
+      #expect(!HostFolderPath.isValidNewFolderName(name))
+    }
+    #expect(HostFolderPath.isValidNewFolderName(".notes 2"))
+  }
+
   @Test func detectsPlatformFromSystemAndFallbackPath() {
     #expect(HostFolderPlatform.detect(system: "macOS 26.1 (arm64)") == .macOS)
     #expect(HostFolderPlatform.detect(system: "darwin") == .macOS)

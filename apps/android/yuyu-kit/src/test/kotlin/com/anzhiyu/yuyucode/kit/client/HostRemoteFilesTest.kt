@@ -399,6 +399,8 @@ class HostRemoteFilesTest {
                     buildJsonObject {
                         put("path", "/sent")
                         put("entries", JsonArray(emptyList()))
+                        put("truncated", true)
+                        put("total", 2100)
                     }
                 }
                 else -> error(method)
@@ -418,6 +420,7 @@ class HostRemoteFilesTest {
         val success = client.readHostDirectory(denied.path, roots = denied.roots)
         assertNull(success.error)
         assertTrue(success.listing!!.entries.isEmpty())
+        assertEquals(2100, success.listing?.total)
         assertEquals(listOf("fs.roots", "fs.roots", "fs.listDir", "fs.listDir"), channel.requests.map { it.first })
     }
 

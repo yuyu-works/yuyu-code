@@ -326,6 +326,9 @@ test('isValidNewFolderName rejects empty, dot segments, and path separators', ()
   assert.equal(isValidNewFolderName('   '), false);
   assert.equal(isValidNewFolderName('.'), false);
   assert.equal(isValidNewFolderName('..'), false);
+  assert.equal(isValidNewFolderName('a..b'), false);
+  assert.equal(isValidNewFolderName(' . . '), false);
+  assert.equal(isValidNewFolderName('.notes 2'), true);
   assert.equal(isValidNewFolderName('a/b'), false);
   assert.equal(isValidNewFolderName('a\\b'), false);
   assert.equal(isValidNewFolderName('bad\u0000name'), false);
