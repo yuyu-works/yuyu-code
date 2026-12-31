@@ -19,6 +19,16 @@ public final class HostedTeamGate {
     YuyuBrand.HOSTED_TEAMS && text.contains("://") && TeamInvitation(text) != nil
   }
 
+  public enum Input: Equatable { case invite, approval }
+
+  /// A deliberate paste on Add Computer follows the same rules as a scan. An invitation can
+  /// start sign-in, but a device approval requires access to teams on this account.
+  public static func input(_ text: String, enabled: Bool, sample: Bool) -> Input? {
+    guard !sample else { return nil }
+    if enabled, TeamSync.isApprovalCode(text) { return .approval }
+    return acceptsInvite(text) ? .invite : nil
+  }
+
   public enum InviteStep: Equatable { case signIn, load, unsupported }
 
   /// A native link names a server by ID. Only the official service may resolve it in hosted mode.

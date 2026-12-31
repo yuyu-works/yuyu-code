@@ -358,6 +358,21 @@ struct HostedTeamGateTests {
     #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: false, official: false) == .unsupported)
   }
 
+  @Test func firstPasteAndScanRecognizeTheSameTeamLinks() {
+    let world = TeamWorld()
+    let sent = world.invite(world.somebody("唐棠"))
+    for link in [sent.app, sent.web] {
+      #expect(HostedTeamGate.input(link, enabled: false, sample: false) == .invite)
+      #expect(HostedTeamGate.input(link, enabled: true, sample: true) == nil)
+    }
+    for text in [sent.code, "K7M9-P4X2", "https://example.com/"] {
+      #expect(HostedTeamGate.input(text, enabled: true, sample: false) == nil)
+    }
+    let approval = "yuyu-team-enroll:invalid"
+    #expect(HostedTeamGate.input(approval, enabled: false, sample: false) == nil)
+    #expect(HostedTeamGate.input(approval, enabled: true, sample: false) == .approval)
+  }
+
   @Test func foregroundUsesOnlyTheRestOfTheMinute() {
     let gate = HostedTeamGate()
     gate.didRead(now: 100)
