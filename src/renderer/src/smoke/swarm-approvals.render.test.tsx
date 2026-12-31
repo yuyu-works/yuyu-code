@@ -14,6 +14,9 @@ import { createRef } from 'react'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSwarmDrawer } from '@renderer/features/bots/bot-swarm-drawer'
 import {
+  dismissStaleRequest,
+  isDismissed,
+  useInboxRequests,
   inboxHostOpened,
   markRequestAnsweredOptimistic,
   observeInboxSessionSummary,
@@ -791,6 +794,79 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
       after: null,
     }
   }
+
+  it.each(['success', 'failure'])(
+    'ignores same-count swarm %s after an overview read',
+    async (scenario) => {
+      const old = makeTool({})
+      const fresh = makeTool({ permission: { ...old.permission!, version: 2 } })
+      seedSwarm({ [WORKER_ID]: [old] })
+      const summary = useSessionsStore.getState().byId[WORKER_ID]!
+      const store = useInboxRequestsStore.getState
+      store().invalidateSession(WORKER_ID)
+      const delayed = Promise.withResolvers<unknown>()
+      const read = vi
+        .fn()
+        .mockReturnValueOnce(delayed.promise)
+        .mockResolvedValue({ entries: [fresh] })
+      const request = (method: string) =>
+        method === 'sessions.requests' ? read() : new Promise(() => {})
+      Object.defineProperty(window, 'kettu', {
+        configurable: true,
+        value: new Proxy(kettu, {
+          get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+        }),
+      })
+      const receive = vi.spyOn(useSuggestionsStore.getState(), 'receive')
+      const page = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+      await settle()
+      page.unmount()
+      function Overview() {
+        useInboxRequests('en', [summary])
+        return null
+      }
+      const overview = render(<Overview />)
+      await settle()
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(store().bySession[WORKER_ID]?.entries).toEqual([fresh])
+      overview.unmount()
+      if (scenario === 'failure') delayed.reject(new Error('late'))
+      else
+        delayed.resolve({
+          entries: [old],
+          suggestions: [{ id: 'old', answer: { kind: 'waiting' } }],
+        })
+      await settle()
+      expect(receive).not.toHaveBeenCalled()
+      expect(store().bySession[WORKER_ID]).toMatchObject({ entries: [fresh], error: null })
+    },
+  )
+
+  it('dismisses only the answered version after the count drops before its receipt', () => {
+    const old = makeTool({})
+    const next = makeTool({ id: 'next' })
+    seedSwarm({ [WORKER_ID]: [old, next] })
+    const summary = useSessionsStore.getState().byId[WORKER_ID]!
+    observeInboxSessionSummary(summary)
+    const store = useInboxRequestsStore.getState
+    store().setBucket(WORKER_ID, {
+      signature: 'old',
+      version: store().versions[WORKER_ID] ?? 0,
+      entries: [old, next],
+      askedAt: {},
+      suggestions: [],
+      loaded: true,
+      error: null,
+    })
+    observeInboxSessionSummary({ ...summary, permissionCount: 1 })
+    dismissStaleRequest(WORKER_ID, old.id, old.permission!.requestId)
+    const bucket = store().bySession[WORKER_ID]!
+    expect(bucket.entries).toEqual([next])
+    expect(isDismissed(old, bucket.dismissed)).toBe(true)
+    expect(
+      isDismissed(makeTool({ permission: { ...old.permission!, version: 2 } }), bucket.dismissed),
+    ).toBe(false)
+  })
 
   it.each(['success', 'failure', 'zero', 'archived'])(
     'ignores a late swarm reply after %s',

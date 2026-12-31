@@ -280,11 +280,11 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
 }))
 
-export function inboxReadCurrent(sessionId: string, version: number): boolean {
+function inboxReadCurrent(sessionId: string, version: number): boolean {
   return (useInboxRequestsStore.getState().versions[sessionId] ?? 0) === version
 }
 
-function fetchSessionRequests(
+export function fetchSessionRequests(
   sessionId: string,
   signature: string,
   revision: string,
@@ -304,7 +304,11 @@ function fetchSessionRequests(
         clearSessionRetry(sessionId)
         const suggestions = result.suggestions ?? []
         const receive = useSuggestionsStore.getState().receive
-        for (const suggestion of suggestions) receive(suggestion)
+        for (const suggestion of suggestions) {
+          if (!current()) return
+          receive(suggestion)
+        }
+        if (!current()) return
         useInboxRequestsStore.getState().setBucket(sessionId, {
           signature,
           version,
@@ -690,12 +694,13 @@ export function dismissStaleRequest(
 ): void {
   const store = useInboxRequestsStore.getState()
   const summary = useSessionsStore.getState().byId[sessionId]
-  const bucket = store.bySession[sessionId]
   if (!summary || summary.archivedAt !== null || userWaitingCount(summary) <= 0 || !entryId) {
     store.invalidateSession(sessionId, { clearBucket: true, bumpVersion: true })
     return
   }
-  if (bucket || requestId) {
+  useInboxRequestsStore.setState((state) => {
+    const bucket = state.bySession[sessionId]
+    if (!bucket && !requestId) return state
     const current = bucket ?? {
       signature: '',
       entries: [],
@@ -709,8 +714,8 @@ export function dismissStaleRequest(
     const entries = current.entries.filter(
       (entry) => entry.id !== entryId || (requestId && !isDismissed(entry, dismissed)),
     )
-    store.setBucket(sessionId, { ...current, entries, dismissed })
-  }
+    return { bySession: { ...state.bySession, [sessionId]: { ...current, entries, dismissed } } }
+  })
   store.invalidateSession(sessionId, { clearBucket: false, bumpVersion: true })
 }
 
