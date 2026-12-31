@@ -25,6 +25,11 @@ export const NOTICE_MS = 200
 export const CHANGE_MS = 1000
 /** How many sessions are settled at a time, so queries are answered in between. */
 const SETTLE_SESSIONS = 40
+// Even a synchronous reader gives the inbox a turn between whole files. Limit work in both
+// directions so a busy reader and a stream of queries can each keep making progress.
+const IMPORT_ROWS = 256
+const IMPORT_FILES = 8
+const REQUESTS_PER_BATCH = 4
 
 export interface ScanOutcome {
   results: ScanResult[]
@@ -96,15 +101,19 @@ function throttle(run: () => void, ms: number): { call(): void; flush(): void } 
 /** How many messages of the readers are remembered. */
 const MOST_SAID = 2_000
 
+type Reply = (message: UsageReply) => void
+
 export function startUsageService(
   file: string,
   readers: readonly LogReader[],
-  reply: (message: UsageReply) => void,
+  channel: Reply | { reply: Reply; receive(): UsageRequest | undefined },
   now?: () => number,
   reclaimOptions?: UsageReclaimOptions,
   walFolding?: WalFoldingOptions,
   realpath?: RealpathFn,
 ): (request: UsageRequest) => void {
+  const { reply, receive } =
+    typeof channel === 'function' ? { reply: channel, receive: undefined } : channel
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     reply({ type: 'log', level, message })
   let db: UsageDb | null = null
@@ -195,6 +204,7 @@ export function startUsageService(
     agents: readonly AgentId[],
     signal?: AbortSignal,
   ): Promise<void> {
+    if (closed || signal?.aborted) return
     try {
       for (const agentId of new Set(agents.map(settledWith))) {
         if (store.settleUnlogged(agentId) > 0) changed.call()
@@ -214,6 +224,8 @@ export function startUsageService(
   async function scan(store: UsageDb, request: ScanRequest): Promise<ScanOutcome> {
     const controller = new AbortController()
     scanning = controller
+    let batchRows = 0
+    let batchFiles = 0
     progress = { files: 0, bytes: 0, doneFiles: 0, doneBytes: 0 }
     progressed.call()
     const results: ScanResult[] = []
@@ -268,6 +280,20 @@ export function startUsageService(
           storedCursors: () => store.cursorsOf(agentId),
           commit: (rows, cursor, totals) => {
             if (store.write(rows, cursor, totals) > 0) changed.call()
+            batchRows += rows.length
+            batchFiles++
+            if (!receive || (batchRows < IMPORT_ROWS && batchFiles < IMPORT_FILES)) return
+            batchRows = 0
+            batchFiles = 0
+            // Never expose a partial file or skip over an earlier write. The same handler as
+            // the event loop keeps destructive requests behind their usual scan barriers.
+            for (let i = 0; i < REQUESTS_PER_BATCH; i++) {
+              const next = receive()
+              if (!next) break
+              handle(next)
+              controller.signal.throwIfAborted()
+              if (next.op === 'summary') break
+            }
           },
           plan: (files, bytes) => {
             progress!.files += files
@@ -282,7 +308,10 @@ export function startUsageService(
           log: (level, message) => logOnce(level, `${agentId}: ${message}`),
         }
         try {
-          results.push({ agentId, found: await reader.scan(context), error: null })
+          const found = await reader.scan(context)
+          // A reader may catch the abort to finish its own cleanup and return normally.
+          controller.signal.throwIfAborted()
+          results.push({ agentId, found, error: null })
         } catch (error) {
           if (controller.signal.aborted) {
             cancelled = true
@@ -305,7 +334,7 @@ export function startUsageService(
     return { results, cancelled }
   }
 
-  return (request) => {
+  function handle(request: UsageRequest): void {
     const answer = (run: () => unknown): void => {
       try {
         reply({ type: 'result', id: request.id, value: run() })
@@ -532,4 +561,5 @@ export function startUsageService(
         return
     }
   }
+  return handle
 }

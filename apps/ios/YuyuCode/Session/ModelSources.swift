@@ -22,6 +22,7 @@ struct SessionProviderNotice: Equatable, Sendable {
   let mode: Mode
   let previousProvider: SessionProviderView?
   let previousModelValue: String
+  var defaultChange: ProviderDefaultChange?
 }
 
 /// The models an agent can run, from wherever they come: its own account or the providers it signed

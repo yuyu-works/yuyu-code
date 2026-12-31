@@ -110,6 +110,7 @@ export interface YuyuUiCopy {
   thirdPartyNotices: string;
   noticeLoadFailed: string;
   searchPresets: string;
+  providerGetKey: string;
   memoryProviderReady: string;
   // Large-file & unified diff notices
   diffBinaryNotice: string;
@@ -230,6 +231,7 @@ const EN: YuyuUiCopy = {
   thirdPartyNotices: 'Third-party notices',
   noticeLoadFailed: 'Couldn’t load {name}',
   searchPresets: 'Search presets',
+  providerGetKey: 'Get an API key from {console}',
   memoryProviderReady: 'Available',
   diffBinaryNotice: 'A binary file’s change is not shown.',
   diffSameNotice: 'Both sides of this file are the same now.',
@@ -348,6 +350,7 @@ const ZH: YuyuUiCopy = {
   thirdPartyNotices: '第三方许可声明',
   noticeLoadFailed: '无法加载 {name}',
   searchPresets: '搜索预设',
+  providerGetKey: '去{console}获取 API 密钥',
   memoryProviderReady: '可用',
   diffBinaryNotice: '不显示二进制文件的更改。',
   diffSameNotice: '此文件两侧的内容现在相同。',

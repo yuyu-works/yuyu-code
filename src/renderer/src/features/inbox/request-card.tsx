@@ -457,10 +457,11 @@ export function RequestCard({
     : otherHosts.length
       ? hostName(null)
       : null
-  const contextLine = [hostLabel, project].filter(Boolean).join(', ')
+  const separator = t('inbox.meta.sep')
+  const contextLine = [hostLabel, project].filter(Boolean).join(separator)
   const contextTitle = [hostLabel ?? hostName(null), project && hostPath(current.projectPath)]
     .filter(Boolean)
-    .join(', ')
+    .join(separator)
   const bot =
     current.source !== 'task' && current.summary.bot?.botId
       ? (botsById[current.summary.bot.botId] ?? null)
@@ -499,7 +500,7 @@ export function RequestCard({
           )}
         </span>
         <span className="k-ib-pop__meta">
-          <span className="k-ib-pop__title" dir="auto">
+          <span className="k-ib-pop__title" dir="auto" title={current.subtitleSession}>
             {current.subtitleSession}
           </span>
           {contextLine && (

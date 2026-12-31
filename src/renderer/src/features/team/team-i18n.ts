@@ -8,7 +8,7 @@ import { teamCopyKey } from './hosted-copy'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import type enYuyu from '@shared/locales/en/yuyu.json'
-import type { TeamErrorCode } from '@shared/teams'
+import type { TeamActionResult, TeamErrorCode } from '@shared/teams'
 import { i18n as appI18n } from '@renderer/lib/i18n'
 
 type TeamTree = (typeof enYuyu)['teamInstances']
@@ -74,12 +74,16 @@ export function useTeamText(hosted = false): {
   return { t: translate, i18n }
 }
 
+type TeamError = Pick<Extract<TeamActionResult, { ok: false }>, 'code' | 'retryAfterMs' | 'limit'>
+
 export function formatTeamError(
   t: TeamWorkspaceTranslate,
-  code: TeamErrorCode | undefined,
-  limit?: number,
+  failure: TeamErrorCode | TeamError | undefined,
 ): string {
+  const { code, retryAfterMs, limit } = typeof failure === 'object' ? failure : { code: failure }
   switch (code) {
+    case 'client_upgrade_required':
+      return t('teamWorkspace.errors.client_upgrade_required')
     case 'keyring_unavailable':
       return t('teamWorkspace.errors.keyring_unavailable')
     case 'desktop_only':
@@ -147,6 +151,11 @@ export function formatTeamError(
     case 'device_limit':
       return t('teamWorkspace.errors.device_limit')
     case 'rate_limited':
+      if (retryAfterMs && retryAfterMs > 0) {
+        return retryAfterMs < 60_000
+          ? t('teamWorkspace.errors.retrySeconds', { count: Math.ceil(retryAfterMs / 1000) })
+          : t('teamWorkspace.errors.retryMinutes', { count: Math.ceil(retryAfterMs / 60_000) })
+      }
       return t('teamWorkspace.errors.rate_limited')
     case 'too_many_requests':
       return t('teamWorkspace.errors.too_many_requests')
@@ -191,8 +200,8 @@ export function useTeamWorkspaceText(hosted = false): {
 }
 
 /** For a paused team or project that was checked again and stays paused. */
-export function formatResyncError(t: TeamWorkspaceTranslate, code: TeamErrorCode): string {
-  return code === 'scope_locked'
+export function formatResyncError(t: TeamWorkspaceTranslate, failure: TeamError): string {
+  return failure.code === 'scope_locked'
     ? t('teamWorkspace.devices.resyncFailed')
-    : formatTeamError(t, code)
+    : formatTeamError(t, failure)
 }

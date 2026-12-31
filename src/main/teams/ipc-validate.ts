@@ -10,6 +10,8 @@ import type {
   PublishResourceInput,
   RegisterRepoInput,
   RestoreMemberInput,
+  TeamFormFields,
+  TeamFormRequest,
   TeamRecoveryMode,
   TeamResourceKind,
   TeamResourceScope,
@@ -123,6 +125,93 @@ function parseConfirmedGroups(
     const groupValue = parseStringField(obj.value, `${label}[${idx}].value`, 16, 1)
     return { index, value: groupValue }
   })
+}
+
+function parseDraftBase(raw: unknown) {
+  const { version, digestHex } = asPlainObject(raw, 'resource version')
+  if (
+    typeof version !== 'number' ||
+    !Number.isSafeInteger(version) ||
+    version < 1 ||
+    typeof digestHex !== 'string' ||
+    !HEX_64_RE.test(digestHex)
+  ) {
+    throw new TypeError('Invalid resource version')
+  }
+  return { version, digestHex }
+}
+
+// Pick only the fields that belong to each editor, even if a caller sent the whole form.
+export function parseTeamFormFields(form: TeamFormRequest['form'], raw: unknown): TeamFormFields {
+  const fields = asPlainObject(raw, 'values')
+  const name = parseStringField(fields.name, 'name', 1024, 0)
+  if (form === 'team') return { name }
+  if (form === 'project') {
+    return {
+      name,
+      description: parseOptionalStringField(fields.description, 'description', 4096),
+      ...(fields.attemptId !== undefined && {
+        attemptId: parseUuidField(fields.attemptId, 'attemptId'),
+      }),
+    }
+  }
+  const { kind } = fields
+  if (kind !== 'skill' && kind !== 'prompt') throw new TypeError('Invalid resource kind')
+  return {
+    name,
+    kind,
+    summary: parseOptionalStringField(fields.summary, 'summary', 2048),
+    body: parseStringField(fields.body, 'body', 524288, 0),
+    ...(fields.base !== undefined && { base: parseDraftBase(fields.base) }),
+  }
+}
+
+export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
+  const input = asPlainObject(raw, 'teamForm')
+  const { form } = input
+  if (form !== 'team' && form !== 'project' && form !== 'resource') {
+    throw new TypeError('Invalid team form')
+  }
+  const values = input.values === undefined ? undefined : parseTeamFormFields(form, input.values)
+  const discard = parseOptionalBooleanField(input.discard, 'discard')
+  let preflight: TeamFormRequest['preflight']
+  if (input.preflight !== undefined) {
+    if (form !== 'resource' || values || discard) throw new TypeError('Invalid publication check')
+    const check = asPlainObject(input.preflight, 'preflight')
+    preflight = {
+      id: parseUuidField(check.id, 'preflight.id'),
+      values: parseTeamFormFields('resource', check.values),
+    }
+  }
+  let changed: Partial<TeamFormFields> | undefined
+  if (input.changed !== undefined) {
+    const patch = asPlainObject(input.changed, 'changed')
+    const fields = Object.keys(patch) as (keyof TeamFormFields)[]
+    if (
+      !values ||
+      discard ||
+      !fields.length ||
+      fields.some((key) => key === 'base' || !Object.hasOwn(values, key))
+    ) {
+      throw new TypeError('Invalid team draft fields')
+    }
+    const before = parseTeamFormFields(form, { ...values, ...patch })
+    changed = Object.fromEntries(fields.map((key) => [key, before[key]]))
+  }
+  return {
+    form,
+    instanceId: parseStringField(input.instanceId, 'instanceId', 128),
+    myAccountId: parseUuidField(input.myAccountId, 'myAccountId'),
+    teamId: form === 'team' ? undefined : parseUuidField(input.teamId, 'teamId'),
+    projectId:
+      form === 'resource' ? parseOptionalUuidField(input.projectId, 'projectId') : undefined,
+    resourceId:
+      form === 'resource' ? parseOptionalUuidField(input.resourceId, 'resourceId') : undefined,
+    values,
+    changed,
+    discard,
+    ...(preflight && { preflight }),
+  }
 }
 
 export function parseCreateTeamInput(raw: unknown): CreateTeamInput {
@@ -353,6 +442,15 @@ export function parseCreateProjectInput(raw: unknown): CreateProjectInput {
       : undefined
   return {
     teamId: parseUuidField(obj.teamId, 'CreateProjectInput.teamId'),
+    ...(obj.instanceId !== undefined && {
+      instanceId: parseStringField(obj.instanceId, 'CreateProjectInput.instanceId', 128),
+    }),
+    ...(obj.myAccountId !== undefined && {
+      myAccountId: parseUuidField(obj.myAccountId, 'CreateProjectInput.myAccountId'),
+    }),
+    ...(obj.attemptId !== undefined && {
+      attemptId: parseUuidField(obj.attemptId, 'CreateProjectInput.attemptId'),
+    }),
     name: parseStringField(obj.name, 'CreateProjectInput.name', 128),
     ...(description !== undefined ? { description } : {}),
     enableProjectRecovery,
@@ -476,6 +574,8 @@ export function parsePublishResourceInput(raw: unknown): PublishResourceInput {
     kind: kind as TeamResourceKind,
     name: parseStringField(obj.name, 'PublishResourceInput.name', 128),
     body: parseStringField(obj.body, 'PublishResourceInput.body', 262_144),
+    ...(obj.checkId !== undefined && { checkId: parseUuidField(obj.checkId, 'checkId') }),
+    ...(obj.reviewed !== undefined && { reviewed: parseDraftBase(obj.reviewed) }),
     ...(summary !== undefined ? { summary } : {}),
   }
 }

@@ -29,8 +29,9 @@ final class SessionModel {
     SessionBoardWork(
       id: id, summaries: host.summaries, index: host.homeIndex,
       tasks: session?.id == id ? session?.background ?? [] : [],
-      live: host.state.isConnected && host.loaded && host.cachedAt == nil && host.gaps[.sessions] == nil
-        && cachedAt == nil && !retryingSnapshot && session?.id == id,
+      connected: host.signal == .online, connecting: host.boardConnecting, loaded: host.boardListReady,
+      listCached: host.cachedAt != nil, listGap: host.gaps[.sessions] != nil, sessionCached: cachedAt != nil,
+      retryingSnapshot: retryingSnapshot, sessionMatches: session?.id == id,
       hasSwarm: hasSwarm, swarmMembers: swarmMembers, watched: host.screens.isWatched(id),
       needsRead: needsRead, awaitingSnapshot: awaitingSnapshot)
   }
@@ -822,6 +823,7 @@ final class SessionModel {
   /// `screen` shows this session; each screen that does holds its own watch on it.
   func appear(_ screen: UUID) async {
     host.screens.appear(screen, sessionId: id)
+    host.retryMissingSessionList()
     host.screenChanged(id)
     if let tapClaim { releaseTap(tapClaim) }
     if thread == nil { drawCached() }
@@ -2668,20 +2670,18 @@ final class SessionModel {
 
     // Remember agent default selection when this agent uses custom providers.
     let agentConfig = host.agentProviderConfig(for: currentAgentId)
-    if let provider = selection.provider {
-      if agentConfig.bindings.contains(where: { $0.providerId == provider.id }) {
-        host.rememberAgentModelSelection(
-          agentId: currentAgentId,
-          choice: .provider(provider.id, model: selection.modelId)
-        )
+    let defaultChoice: AgentDefaultProviderChoice? =
+      if let provider = selection.provider {
+        agentConfig.bindings.contains { $0.providerId == provider.id }
+          ? .provider(provider.id, model: selection.modelId) : nil
+      } else if !officialDisabled, agentConfig.defaultSelection?.kind == .provider || !agentConfig.bindings.isEmpty {
+        .official(model: selection.modelId)
+      } else {
+        nil
       }
-    } else if !officialDisabled,
-      agentConfig.defaultSelection?.kind == .provider || !agentConfig.bindings.isEmpty
-    {
+    let defaultChange = defaultChoice.flatMap {
       host.rememberAgentModelSelection(
-        agentId: currentAgentId,
-        choice: .official(model: selection.modelId)
-      )
+        agentId: currentAgentId, choice: $0, replacing: priorSameProtocolNotice?.defaultChange)
     }
 
     switch decision {
@@ -2729,7 +2729,8 @@ final class SessionModel {
           targetTitle: host.switchTitle(selection, agentId: currentAgentId),
           mode: .sameProtocol,
           previousProvider: originalPreviousProvider,
-          previousModelValue: originalPreviousModel
+          previousModelValue: originalPreviousModel,
+          defaultChange: defaultChange
         )
       } else {
         providerSwitchNotice = nil
@@ -2807,7 +2808,7 @@ final class SessionModel {
       optimisticProvider = .some(previousProvider)
       Task {
         do {
-          _ = try await host.client.setSessionProvider(id, provider: previousProvider, sameProtocol: true)
+          try await host.client.undoProviderSwitch(id, provider: previousProvider, defaultChange: notice.defaultChange)
           try? await Task.sleep(for: .milliseconds(350))
           if providerSwitchToken == token {
             optimisticProvider = nil

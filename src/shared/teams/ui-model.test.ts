@@ -112,6 +112,14 @@ describe('teamWorkspace UI models & locale invariants', () => {
     expect(teamSwitcherStatusKind({ ...summary, connection: 'partial' })).toBe('pending-approvals')
     expect(teamSwitcherStatusKind({ ...summary, connection: 'offline' })).toBe('offline')
     expect(teamSwitcherStatusKind({ ...summary, connection: 'signed-out' })).toBe('signed-out')
+    expect(
+      teamSwitcherStatusKind({
+        ...summary,
+        connection: 'offline',
+        updateRequired: true,
+        lockState: { level: 'alarm' },
+      }),
+    ).toBe('locked')
   })
 
   it('offers to compare records whenever the server is being restored', () => {

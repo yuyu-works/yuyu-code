@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState, type PointerEvent, type UIEvent } from 'react'
+import { memo, useCallback, useMemo, useState, type PointerEvent } from 'react'
 import { ArrowDown01Icon, Cancel01Icon, FilterIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
@@ -11,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, cost, costs, exactCount, percent, tokens } from '@renderer/lib/format'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
+import { BreakdownTable } from './breakdown-table'
 import { ChartTip, TipRow } from './chart'
 import { COMPOSITION, PART_COLOR } from './plot'
 import {
@@ -42,10 +43,7 @@ const DONUT = 92
 const DONUT_STROKE = 13
 /** The room between two of the donut's parts, along its ring. */
 const DONUT_GAP = 1.5
-/** 展开全量明细时每次增量挂载的行数，避免上千个项目一次性撑爆 DOM 与 subgrid 排版。 */
-const EXPAND_BATCH_SIZE = 60
-/** 滚动容器距底部小于该像素值时自动追加下一批明细行。 */
-const EXPAND_PREFETCH_PX = 120
+const PREVIEW_NAMES = 12
 
 interface Line {
   key: string
@@ -63,7 +61,7 @@ interface Line {
   /** The third column otherwise: the cost, an amount per currency. */
   costs?: readonly Amount[]
   /** What a folded line holds. */
-  folded?: string[]
+  folded?: { names: string[]; remaining: number }
 }
 
 /**
@@ -143,7 +141,6 @@ export function BreakdownCard({
     },
     [expanded, onExpandedChange],
   )
-  const [visibleCount, setVisibleCount] = useState(EXPAND_BATCH_SIZE)
   // 仅保存当前激活的环形图分片键及提示位置：表格内划过多个“其余项”行时 donutKey 恒为 REST_KEY，可跳过整表重渲染。
   const [hover, setHover] = useState<{ donutKey: string; at: DOMRect | null } | null>(null)
   const counted = kind === 'requests' || kind === 'turns'
@@ -151,11 +148,10 @@ export function BreakdownCard({
   const formatCost = useCallback((value: number) => cost(value, currency.code), [currency.code])
   const format = kind === 'cost' && grouping !== 'type' ? formatCost : formatCount
 
-  const { donutLines, allLines, canExpand, all } = useMemo((): {
+  const { donutLines, allRows, lineFor } = useMemo((): {
     donutLines: Line[]
-    allLines: Line[]
-    canExpand: boolean
-    all: number
+    allRows: readonly { key: string }[]
+    lineFor: (index: number, showAll: boolean) => Line
   } => {
     if (grouping === 'type') {
       const kinds: Line[] = COMPOSITION.filter((part) => facts.parts[part] > 0).map((part) => ({
@@ -165,7 +161,7 @@ export function BreakdownCard({
         color: PART_COLOR[part],
         value: facts.parts[part],
       }))
-      return { donutLines: kinds, allLines: kinds, canExpand: false, all: kinds.length }
+      return { donutLines: kinds, allRows: kinds, lineFor: (index) => kinds[index]! }
     }
     const rows =
       grouping === 'model'
@@ -190,7 +186,6 @@ export function BreakdownCard({
           ? (row.name ?? t('breakdown.noProject'))
           : (row.name ?? t('breakdown.unknownModel'))
     const folded = foldRows(rows)
-    const hasRest = folded.rest !== null
     const toLine = (row: BreakdownRow, i: number, inRest: boolean): Line => ({
       key: row.key,
       donutKey: inRest ? REST_KEY : row.key,
@@ -208,28 +203,37 @@ export function BreakdownCard({
     })
 
     const top: Line[] = folded.rows.map((row, i) => toLine(row, i, false))
-    const full: Line[] = rows.map((row, i) => toLine(row, i, hasRest && i >= BREAKDOWN_ROWS))
     if (folded.rest) {
-      const others = rows.slice(BREAKDOWN_ROWS)
       top.push({
         key: REST_KEY,
         donutKey: REST_KEY,
         label: t(`breakdown.others.${grouping}`, { count: folded.rest.count }),
         color: REST,
         value: folded.rest.value,
-        ...sideOf(others),
-        folded: others.map((row) => nameOf(row)),
       })
     }
-    return { donutLines: top, allLines: full, canExpand: hasRest, all: rows.length }
+    // The ring needs the total for the tail. Only mounted rows need prices or a tooltip.
+    const lineFor = (index: number, showAll: boolean): Line => {
+      if (!folded.rest || index < BREAKDOWN_ROWS) return top[index]!
+      if (showAll) return toLine(rows[index]!, index, true)
+      const others = rows.slice(BREAKDOWN_ROWS)
+      return {
+        ...top[index]!,
+        ...sideOf(others),
+        folded: {
+          names: others.slice(0, PREVIEW_NAMES).map(nameOf),
+          remaining: Math.max(0, others.length - PREVIEW_NAMES),
+        },
+      }
+    }
+    return { donutLines: top, allRows: rows, lineFor }
   }, [grouping, summary, agent, metric, scope, facts.parts, currencies, color, t, usageAgentName])
 
+  const all = allRows.length
+  const canExpand = all > donutLines.length
   const showAll = expanded && canExpand
-  const visibleLines = useMemo(
-    () => (showAll ? allLines.slice(0, visibleCount) : donutLines),
-    [showAll, allLines, visibleCount, donutLines],
-  )
-  const remaining = showAll ? Math.max(0, allLines.length - visibleLines.length) : 0
+  const rows = showAll ? allRows : donutLines
+  const lineAt = useCallback((index: number) => lineFor(index, showAll), [lineFor, showAll])
   const total = useMemo(
     () => donutLines.reduce((sum, line) => sum + (line.value ?? 0), 0),
     [donutLines],
@@ -249,30 +253,13 @@ export function BreakdownCard({
   const handleGroupingChange = (next: Grouping) => {
     setGrouping(next)
     setExpanded(false)
-    setVisibleCount(EXPAND_BATCH_SIZE)
     setHover(null)
   }
 
   const handleExpandAll = useCallback(() => {
     setExpanded(true)
-    setVisibleCount(EXPAND_BATCH_SIZE)
     setHover(null)
   }, [setExpanded])
-
-  const handleLoadMore = useCallback(() => {
-    setVisibleCount((count) => Math.min(allLines.length, count + EXPAND_BATCH_SIZE))
-  }, [allLines.length])
-
-  const handleScroll = useCallback(
-    (event: UIEvent<HTMLDivElement>) => {
-      if (!showAll || remaining <= 0) return
-      const el = event.currentTarget
-      if (el.scrollHeight - el.scrollTop - el.clientHeight <= EXPAND_PREFETCH_PX) {
-        setVisibleCount((count) => Math.min(allLines.length, count + EXPAND_BATCH_SIZE))
-      }
-    },
-    [showAll, remaining, allLines.length],
-  )
 
   const handleRowHover = useCallback((donutKey: string) => {
     setHover((prev) =>
@@ -393,55 +380,42 @@ export function BreakdownCard({
               </span>
             </div>
           </div>
-          <div
-            className="k-u-bd__scroll"
-            data-expanded={showAll || undefined}
-            onScroll={showAll ? handleScroll : undefined}
+          <BreakdownTable
+            key={showAll ? 'expanded' : 'folded'}
+            count={rows.length}
+            columns={grouping === 'type' ? 3 : 4}
+            expanded={showAll}
+            header={
+              <>
+                <th scope="col">{t(`breakdown.groups.${grouping}`)}</th>
+                <th scope="col">{t(`metrics.${grouping === 'type' ? 'tokens' : kind}`)}</th>
+                {grouping !== 'type' && (
+                  <th scope="col">{t(kind === 'cost' ? 'metrics.tokens' : 'metrics.cost')}</th>
+                )}
+                <th scope="col">{t('breakdown.share')}</th>
+              </>
+            }
           >
-            <table className="k-u-bd__table" data-cols={grouping === 'type' ? 3 : 4}>
-              <thead>
-                <tr>
-                  <th scope="col">{t(`breakdown.groups.${grouping}`)}</th>
-                  <th scope="col">{t(`metrics.${grouping === 'type' ? 'tokens' : kind}`)}</th>
-                  {grouping !== 'type' && (
-                    <th scope="col">{t(kind === 'cost' ? 'metrics.tokens' : 'metrics.cost')}</th>
-                  )}
-                  <th scope="col">{t('breakdown.share')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleLines.map((line) => {
-                  const selected = canDrill && !line.folded && selectedKey === line.key
-                  const rowActive = fromDonutKey !== null && line.donutKey === fromDonutKey
-                  const rowDim = fromDonutKey !== null && !rowActive
-                  return (
-                    <BreakdownTableRow
-                      key={line.key}
-                      line={line}
-                      grouping={grouping}
-                      kind={kind}
-                      total={total}
-                      all={all}
-                      canDrill={canDrill && !line.folded}
-                      selected={selected}
-                      rowActive={rowActive}
-                      rowDim={rowDim}
-                      format={format}
-                      formatCount={formatCount}
-                      onHover={handleRowHover}
-                      onDrill={handleDrill}
-                      onExpand={handleExpandAll}
-                    />
-                  )
-                })}
-              </tbody>
-            </table>
-            {remaining > 0 && (
-              <button type="button" className="k-u-bd__more" onClick={handleLoadMore}>
-                {t('breakdown.andMore', { count: remaining })}
-              </button>
+            {(index) => (
+              <BreakdownTableRow
+                key={rows[index]!.key}
+                index={index}
+                lineAt={lineAt}
+                grouping={grouping}
+                kind={kind}
+                total={total}
+                all={all}
+                drillable={canDrill}
+                matchesSelection={selectedKey === rows[index]!.key}
+                fromDonutKey={fromDonutKey}
+                format={format}
+                formatCount={formatCount}
+                onHover={handleRowHover}
+                onDrill={handleDrill}
+                onExpand={handleExpandAll}
+              />
             )}
-          </div>
+          </BreakdownTable>
           {shared && <p className="k-u-bd__note">{t('breakdown.sharedTurns')}</p>}
           {canExpand && (
             <button
@@ -450,7 +424,6 @@ export function BreakdownCard({
               aria-expanded={showAll}
               onClick={() => {
                 setExpanded((open) => !open)
-                setVisibleCount(EXPAND_BATCH_SIZE)
                 setHover(null)
               }}
             >
@@ -505,30 +478,30 @@ function useCostsText(): (amounts: readonly Amount[]) => string {
 
 /** 经 memo 隔离的单行明细，环形图悬停切换时仅重渲染受影响行。 */
 const BreakdownTableRow = memo(function BreakdownTableRow({
-  line,
+  index,
+  lineAt,
   grouping,
   kind,
   total,
   all,
-  canDrill,
-  selected,
-  rowActive,
-  rowDim,
+  drillable,
+  matchesSelection,
+  fromDonutKey,
   format,
   formatCount,
   onHover,
   onDrill,
   onExpand,
 }: {
-  line: Line
+  index: number
+  lineAt: (index: number) => Line
   grouping: Grouping
   kind: MetricKind
   total: number
   all: number
-  canDrill: boolean
-  selected: boolean
-  rowActive: boolean
-  rowDim: boolean
+  drillable: boolean
+  matchesSelection: boolean
+  fromDonutKey: string | null
   format: (value: number) => string
   formatCount: (value: number) => string
   onHover: (donutKey: string) => void
@@ -537,6 +510,11 @@ const BreakdownTableRow = memo(function BreakdownTableRow({
 }) {
   const { t } = useTranslation('usage')
   const costsText = useCostsText()
+  const line = useMemo(() => lineAt(index), [lineAt, index])
+  const canDrill = drillable && !line.folded
+  const selected = canDrill && matchesSelection
+  const rowActive = fromDonutKey !== null && line.donutKey === fromDonutKey
+  const rowDim = fromDonutKey !== null && !rowActive
   const clickable = canDrill || Boolean(line.folded)
   const onRowClick = canDrill
     ? () => onDrill(line.key, selected)
@@ -545,6 +523,7 @@ const BreakdownTableRow = memo(function BreakdownTableRow({
       : undefined
   const row = (
     <tr
+      aria-rowindex={index + 2}
       data-on={rowActive || undefined}
       data-dim={rowDim || undefined}
       data-clickable={clickable || undefined}
@@ -648,10 +627,10 @@ const BreakdownTableRow = memo(function BreakdownTableRow({
     <Tooltip>
       <TooltipTrigger render={row} />
       <TooltipContent className="max-w-72 flex-col items-start">
-        {line.folded.slice(0, 12).map((name, index) => (
+        {line.folded.names.map((name, index) => (
           <span key={`${index}-${name}`}>{name}</span>
         ))}
-        {line.folded.length > 12 && t('breakdown.andMore', { count: line.folded.length - 12 })}
+        {line.folded.remaining > 0 && t('breakdown.andMore', { count: line.folded.remaining })}
       </TooltipContent>
     </Tooltip>
   ) : (

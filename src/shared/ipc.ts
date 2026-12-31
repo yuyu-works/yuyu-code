@@ -14,6 +14,8 @@ import type {
   TrustServerResult,
 } from './instances'
 import type {
+  TeamFormFields,
+  TeamFormRequest,
   TeamRestoredList,
   TeamsApi,
   TeamsSnapshot,
@@ -306,6 +308,8 @@ export interface UnsavedFile {
  * with unsaved files.
  */
 export interface QuitRequest {
+  /** Save just this page's listed files after the user chose Save in the quit dialog. */
+  saveOnly?: true
   id: number
   /** `restart`: the user asked for one, as to turn debug mode on or off. */
   reason: 'quit' | 'update' | 'restart' | 'close'
@@ -520,7 +524,7 @@ export interface IpcInvokeContract
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
   // true stops the work and goes on, false stays, 'background' closes the windows and keeps it running.
   'app:respond-quit': {
-    args: [id: number, answer: boolean | 'background' | 'when-idle']
+    args: [id: number, answer: boolean | 'save' | 'background' | 'when-idle']
     result: void
   }
   'app:restart': { args: []; result: void }
@@ -828,6 +832,7 @@ export interface IpcInvokeContract
     result: Awaited<ReturnType<TeamsApi['syncTeam']>>
   }
   'teams:set-active': { args: [teamId: string | null]; result: TeamsSnapshot }
+  'teams:form-draft': { args: [input: TeamFormRequest]; result: TeamFormFields | null }
   'teams:prepare-recovery-code': {
     args: [kind: 3 | 4]
     result: Awaited<ReturnType<TeamsApi['prepareRecoveryCode']>>
@@ -1583,10 +1588,12 @@ export interface IpcSendContract
   'app:confirm-quit-unhandled': [id: number]
   /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
   'app:confirm-quit-shown': [id: number]
+  /** A responsive page started work that may still be waiting for the host at the deadline. */
+  'app:flush-before-quit-started': [id: number]
   /** The page finished flushing pending work requested by `app:flush-before-quit`. */
-  'app:flush-before-quit-done': [id: number]
+  'app:flush-before-quit-done': [id: number, succeeded: boolean]
   /** Whether the page holds pending work that must flush before main stops background hosts. */
-  'app:set-pending-flush': [pending: boolean]
+  'app:set-pending-flush': [pending: boolean | 'background']
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
   /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
@@ -1714,15 +1721,15 @@ export interface YuyuApi
     bundleIconStatus(): Promise<AppIconBundleStatus>
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
-    respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>
+    respondQuit(id: number, answer: boolean | 'save' | 'background' | 'when-idle'): Promise<void>
     /** Restarts this desktop copy of Kettu through the main quit/restart flow. */
     restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
-    /** Registers an async flush hook run once exit is committed, before main stops the hosts. */
-    onBeforeQuitFlush?(listener: () => Promise<void> | void): () => void
-    /** Tells main whether this window has pending work to flush before stopping hosts on exit. */
-    setPendingFlush?(pending: boolean): void
+    /** Flush before closing a window or stopping hosts. False keeps a single window open. */
+    onBeforeQuitFlush?(listener: () => Promise<boolean | void> | void): () => void
+    /** Report true for edits, background for work without user input, false when done. */
+    setPendingFlush?(pending: boolean | 'background'): void
     setUnsaved(files: UnsavedFile[]): void
     setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void

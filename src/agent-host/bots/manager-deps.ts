@@ -270,7 +270,10 @@ export interface BotSessionBridge {
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<
+        BotChannelReplyEntry,
+        'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error' | 'replyId'
+      >
     >,
   ): Promise<void>
   /** Archives a local session. */

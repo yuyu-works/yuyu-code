@@ -148,6 +148,11 @@ export function ChangesPage({
     if (!data || error !== null || !ask) return
     const taken = takeCommitAsk(projectPath)
     if (!taken) return
+    // A second opener must not replace the next message or change the pending selection.
+    if (useGitStore.getState().box[projectPath]?.busy) {
+      focusCommit()
+      return
+    }
     const nextLeftOut = leftOutExcept(data, taken.only)
     setLeftOut(projectPath, nextLeftOut)
     if (taken.only !== null) {
