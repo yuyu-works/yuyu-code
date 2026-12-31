@@ -196,16 +196,16 @@ class RemoteDesktopScreenTouchTest {
     fun firstFrameWhileControlsAreOpenKeepsTheOriginalTap() {
         // The enabled tablet reserves the left half even before the first frame.
         for (enabled in listOf(true, false)) {
-            val point = Offset(if (enabled) 750f else 580f, 774f)
             lateinit var before: List<Rect>
             withDesktop(800, 820, true, shortcuts = enabled, beforeFrame = {
                 before = toolbar()
-                assertTrue(before.last().contains(point))
-                tap(point)
+                tap(before.last().center)
                 assertTrue(panelOpen())
             }) {
                 assertEquals(before, toolbar())
+                val point = before.last().center
                 assertSameControlsTap(point)
+                assertEquals(Offset(if (enabled) 750f else 580f, 774f), point)
             }
         }
     }
@@ -232,6 +232,20 @@ class RemoteDesktopScreenTouchTest {
         toggle("Show latency", false)
         assertEquals(before, toolbar())
         assertSameControlsTap(point)
+    }
+
+    @Test
+    fun fixedReadingSlotFitsLargeToolbarLabelsOnAShortPhone() {
+        val layout = remoteDesktopLayout(RemoteDesktopLayoutInput(
+            568f, 320f, Rect(124f, 0f, 444f, 320f), fontScale = 1.3f, showShortcuts = true,
+        ))
+        LargeTextAndNarrowLayoutTest().withScene(568, 320, 1.3f, content = {
+            Box(Modifier.fillMaxSize()) {
+                RemoteDesktopToolbar(layout, canControl = true, controlsOpen = false, modifiersArmed = false, onTap = {})
+            }
+        }) {
+            assertButtonOnScreen(if (hasText("All windows")) "All windows" else "All\nwindows")
+        }
     }
 
     @Test
@@ -329,7 +343,8 @@ class RemoteDesktopScreenTouchTest {
         fun toolbar() = listOf("All windows", "Desktop (remote desktop)", "Keyboard", "Controls (remote desktop)").map {
             val label = YuyuStrings.t(it)
             val text = scene.textNodes().values.first { node ->
-                node.layoutInput.text.text.replace('\n', ' ') == label
+                val rendered = node.layoutInput.text.text
+                rendered.replace('\n', ' ') == label || rendered.replace("\n", "") == label
             }
             scene.assertButtonOnScreen(text.layoutInput.text.text).boundsInRoot
         }

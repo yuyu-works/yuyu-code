@@ -207,6 +207,7 @@ class RemoteDesktopLayoutTest {
         val layout = remoteDesktopLayout(narrow)
         assertTrue(layout.shortcuts == null)
         assertTrue(layout.fitsLatency(Rect(6f, 1f, 54f, 49f), layout.picture, true))
+        assertFalse(layout.fitsLatency(Rect(8f, 1f, 62f, 49f), layout.picture, true))
         assertFalse(layout.fitsLatency(Rect(8f, 8f, 220f, 76f), layout.picture, true))
         val resized = remoteDesktopLayout(input(736f, 360f).copy(showShortcuts = true))
         assertFalse(resized.fitsLatency(Rect(8f, 1f, 62f, 49f), resized.picture, true))

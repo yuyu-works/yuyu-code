@@ -97,6 +97,7 @@ internal data class RemoteDesktopLayout(
     val panel: Rect,
     val shortcuts: Rect? = null,
     val latency: Rect? = null,
+    val fixedToolbar: Boolean = false,
 ) {
     fun showsShortcuts(drawn: Rect): Boolean = shortcuts != null && (!sideways || !drawn.overlaps(shortcuts))
 
@@ -272,6 +273,7 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, stripAvailable
         clear = free,
         shortcuts = shortcuts,
         latency = latency,
+        fixedToolbar = input.showShortcuts,
         targets = targets,
         toolbarInset = if (sideways) input.insetRight else 0f,
         panel = panelBounds(input, toolbar, sideways),
@@ -310,6 +312,9 @@ internal fun drawnMouseKey(control: RemoteDesktopControl, target: Rect): Rect {
     return centered(target.center, size)
 }
 
+private fun originalToolbarHeight(input: RemoteDesktopLayoutInput) =
+    max(RemoteDesktopMetrics.TOOLBAR_HEIGHT, 34f + 30f * input.fontScale)
+
 private fun bottomToolbar(input: RemoteDesktopLayoutInput): Rect {
     val room = input.width - input.insetLeft - input.insetRight
     // On a small tablet it gives up some of its length to have the mouse keys beside it.
@@ -326,9 +331,7 @@ private fun bottomToolbar(input: RemoteDesktopLayoutInput): Rect {
     val left = input.insetLeft + if (input.showShortcuts && input.tablet && !reserveRight) {
         room - width
     } else (room - width) / 2f
-    // Icon, gap and two lines of label.
-    val height = if (input.showShortcuts) RemoteDesktopMetrics.TOOLBAR_HEIGHT else
-        max(RemoteDesktopMetrics.TOOLBAR_HEIGHT, 34f + 30f * input.fontScale)
+    val height = if (input.showShortcuts) RemoteDesktopMetrics.TOOLBAR_HEIGHT else originalToolbarHeight(input)
     val bottom = input.height - input.insetBottom
     return Rect(left, bottom - height, left + width, bottom)
 }
@@ -412,7 +415,8 @@ private fun bottomMouseKeys(
     shortcuts: Boolean,
 ): Map<RemoteDesktopControl, Rect> {
     val middleX = input.width / 2f
-    val originalY = toolbar.top - MOUSE_KEYS_ABOVE
+    // Keep the 52 dp shift relative to the original mouse position, including at larger text sizes.
+    val originalY = toolbar.bottom - originalToolbarHeight(input) - MOUSE_KEYS_ABOVE
     val keyY = if (shortcuts) originalY - 52f else originalY
     val left = mouseKey(middleX - MOUSE_KEY_SPREAD, keyY)
     val right = mouseKey(middleX + MOUSE_KEY_SPREAD, keyY)
