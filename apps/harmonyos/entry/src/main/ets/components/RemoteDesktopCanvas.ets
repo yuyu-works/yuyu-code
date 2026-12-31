@@ -1,6 +1,8 @@
 import { TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
 import { RemoteDesktopGestures, showsDesktopPointer } from '../state/RemoteDesktopGestures';
+import { DESKTOP_POINTER_CANVAS, DESKTOP_POINTER_HOTSPOT, desktopPointerSpec } from '../state/RemoteDesktopPointer';
+import type { DesktopCursorShape, DesktopPointerBar, DesktopPointerPoint } from '../state/RemoteDesktopPointer';
 import type { DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { desktopHaptic } from './RemoteDesktopControls';
 import { RemoteDesktopVideoController, RemoteDesktopVideoSurface } from './RemoteDesktopVideoSurface';
@@ -38,6 +40,7 @@ export struct RemoteDesktopCanvas {
   @Prop controlling: boolean = false;
   @Prop cursorIncluded: boolean = false;
   @Prop cursorVisible: boolean = true;
+  @Prop @Watch('paintPointer') cursorShape: DesktopCursorShape = 'arrow';
   @Prop @Watch('resetView') resetId: number = 0;
   onInput: (event: RemoteDesktopInputEvent) => void = (): void => {};
   onRelease: () => void = (): void => {};
@@ -135,35 +138,88 @@ export struct RemoteDesktopCanvas {
     }
   }
 
+  private traceRoundedBar(ctx: CanvasRenderingContext2D, bar: DesktopPointerBar): void {
+    const x = bar.x;
+    const y = bar.y;
+    const w = bar.width;
+    const h = bar.height;
+    const r = Math.min(bar.radius, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  private drawBar(ctx: CanvasRenderingContext2D, bar: DesktopPointerBar, stroke: boolean): void {
+    ctx.save();
+    if (bar.rotateX !== undefined && bar.rotateY !== undefined && bar.angle !== undefined) {
+      ctx.translate(bar.rotateX, bar.rotateY);
+      ctx.rotate(bar.angle);
+    }
+    this.traceRoundedBar(ctx, bar);
+    if (stroke) ctx.stroke();
+    else ctx.fill();
+    ctx.restore();
+  }
+
+  private traceLines(ctx: CanvasRenderingContext2D, lines: DesktopPointerPoint[][]): void {
+    ctx.beginPath();
+    for (let i = 0; i < lines.length; i++) {
+      const run = lines[i];
+      if (run.length === 0) continue;
+      ctx.moveTo(run[0].x, run[0].y);
+      for (let j = 1; j < run.length; j++) ctx.lineTo(run[j].x, run[j].y);
+      const last = run[run.length - 1];
+      if (run.length > 2 && run[0].x === last.x && run[0].y === last.y) ctx.closePath();
+    }
+  }
+
   // Move a small transparent layer by its hotspot instead of repainting the video area.
   private paintPointer(): void {
     if (!this.canvasReady) return;
     const ctx = this.context2d;
-    ctx.clearRect(0, 0, 44, 44);
+    const spec = desktopPointerSpec(this.cursorShape);
+    ctx.clearRect(0, 0, DESKTOP_POINTER_CANVAS, DESKTOP_POINTER_CANVAS);
     if (this.dragging) {
       ctx.beginPath();
-      ctx.arc(15, 15, 12, 0, 2 * Math.PI);
+      ctx.arc(DESKTOP_POINTER_HOTSPOT, DESKTOP_POINTER_HOTSPOT, 12, 0, 2 * Math.PI);
       ctx.fillStyle = '#5539C9F6';
       ctx.fill();
       ctx.strokeStyle = '#6CE3FF';
       ctx.lineWidth = 2;
       ctx.stroke();
     }
-    ctx.beginPath();
-    ctx.moveTo(15, 15);
-    ctx.lineTo(16, 36);
-    ctx.lineTo(21, 31);
-    ctx.lineTo(25, 39);
-    ctx.lineTo(29, 37);
-    ctx.lineTo(25, 29);
-    ctx.lineTo(33, 29);
-    ctx.closePath();
+    ctx.save();
+    ctx.translate(DESKTOP_POINTER_HOTSPOT - spec.hotspot.x, DESKTOP_POINTER_HOTSPOT - spec.hotspot.y);
     ctx.lineJoin = 'round';
-    ctx.fillStyle = '#11151C';
-    ctx.fill();
+    ctx.lineCap = 'round';
     ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 1.7;
-    ctx.stroke();
+    ctx.fillStyle = '#11151C';
+    if (spec.solid) {
+      ctx.lineWidth = 3.2;
+      if (spec.lines.length > 0) {
+        this.traceLines(ctx, spec.lines);
+        ctx.stroke();
+        ctx.fill();
+      }
+      for (let i = 0; i < spec.bars.length; i++) this.drawBar(ctx, spec.bars[i], true);
+      for (let i = 0; i < spec.bars.length; i++) this.drawBar(ctx, spec.bars[i], false);
+    } else {
+      this.traceLines(ctx, spec.lines);
+      ctx.lineWidth = 4.4;
+      ctx.stroke();
+      ctx.strokeStyle = '#11151C';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private touch(event: TouchEvent): void {
@@ -239,8 +295,8 @@ export struct RemoteDesktopCanvas {
       Stack({ alignContent: Alignment.TopStart }) {
         RemoteDesktopVideoSurface({ controller: this.controller, picture: this.picture, viewport: this.viewport })
         Canvas(this.context2d)
-          .width(44).height(44)
-          .position({ x: this.pointerX - 15, y: this.pointerY - 15 })
+          .width(DESKTOP_POINTER_CANVAS).height(DESKTOP_POINTER_CANVAS)
+          .position({ x: this.pointerX - DESKTOP_POINTER_HOTSPOT, y: this.pointerY - DESKTOP_POINTER_HOTSPOT })
           .visibility(this.inView && this.cursorVisible &&
             showsDesktopPointer(this.trackpad, this.controlling, this.cursorIncluded, this.buttons)
             ? Visibility.Visible : Visibility.Hidden)

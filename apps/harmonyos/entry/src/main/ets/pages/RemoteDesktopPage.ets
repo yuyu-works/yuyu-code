@@ -30,6 +30,7 @@ import { backSteps } from '../state/BackSteps';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
+import type { DesktopCursorShape } from '../state/RemoteDesktopPointer';
 import { desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
@@ -218,6 +219,7 @@ struct DesktopStage {
   @State private cursorX: number = -1;
   @State private cursorY: number = -1;
   @State private cursorVisible: boolean = true;
+  @State private cursorShape: DesktopCursorShape = 'arrow';
   private sticky: RemoteDesktopStickyModifiers = new RemoteDesktopStickyModifiers();
   private video: RemoteDesktopVideoController = new RemoteDesktopVideoController();
   private desktopOutput?: DesktopOutput;
@@ -270,6 +272,7 @@ struct DesktopStage {
 
   private openViewer(retry: boolean): void {
     this.streamed = false;
+    this.cursorShape = 'arrow';
     const output: DesktopOutput = {
       network: desktopNetwork(),
       writeClipboard: (text: string): Promise<void> => {
@@ -296,6 +299,7 @@ struct DesktopStage {
           if (state.phase !== 'stopped' && !this.reconnecting && !state.askingHost) this.resetId++;
           this.cursorX = -1;
           this.cursorY = -1;
+          this.cursorShape = 'arrow';
         }
         if (state.phase !== 'live') this.answerSwitch?.(false);
         this.info = state;
@@ -309,10 +313,11 @@ struct DesktopStage {
           else this.video.close();
         }
       },
-      cursor: (x: number, y: number, visible: boolean): void => {
+      cursor: (x: number, y: number, visible: boolean, shape: DesktopCursorShape): void => {
         this.cursorX = x;
         this.cursorY = y;
         this.cursorVisible = visible;
+        this.cursorShape = shape;
       },
       video: (packet: RemoteDesktopVideoPacket): void => this.video.submit(packet),
       resetDisplay: (presented: () => void, waking?: boolean): void => this.video.resetDisplay(presented, waking),
@@ -1167,7 +1172,7 @@ struct DesktopStage {
           canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
-          cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
+          cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
           onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
           onRelease: (): void => this.release(),

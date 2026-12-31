@@ -4,6 +4,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { computerLiveDiagnosticsLines, computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
+import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -11,7 +12,7 @@ import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts'
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
 
-const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
+const parts = { ...kit, ...gestures, ...pointer, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
@@ -1029,4 +1030,107 @@ test('a timed-out paste uses the existing paste failure message in the current l
   f.output.clipboardNotice('readFailed');
   const { desktopControlsStrings } = load('yuyu/RemoteDesktopStrings.ets');
   assert.deepEqual(notices, ['en', 'zh-CN'].map(lang => desktopControlsStrings(lang).pasteFailed));
+});
+
+test('desktop stage forwards cursor shape to the canvas and resets it on display switch', () => {
+  const f = desktop();
+  assert.equal(f.see().canvas.cursorShape, 'arrow');
+  f.output.cursor(0.4, 0.6, true, 'ibeam');
+  assert.equal(f.see().canvas.cursorShape, 'ibeam');
+  f.output.cursor(0.4, 0.6, true, 'pointingHand');
+  assert.equal(f.see().canvas.cursorShape, 'pointingHand');
+  f.live({ screen: 1 });
+  assert.equal(f.see().canvas.cursorShape, 'arrow');
+});
+
+test('pointer canvas draws all six shapes in black and white with aligned hotspots and falls back to arrow', () => {
+  const draws = [];
+  class FakeCtx {
+    constructor() {
+      this.ops = [];
+      this.fillStyle = '';
+      this.strokeStyle = '';
+      this.lineWidth = 1;
+      this.lineJoin = '';
+      this.lineCap = '';
+      this.tx = 0;
+      this.ty = 0;
+      this.stack = [];
+      draws.push(this);
+    }
+    clearRect(x, y, w, h) { this.ops = [{ op: 'clear', x, y, w, h }]; }
+    save() { this.stack.push([this.tx, this.ty]); this.ops.push({ op: 'save' }); }
+    restore() {
+      const top = this.stack.pop() ?? [0, 0];
+      this.tx = top[0];
+      this.ty = top[1];
+      this.ops.push({ op: 'restore' });
+    }
+    translate(x, y) { this.tx += x; this.ty += y; this.ops.push({ op: 'translate', x, y }); }
+    rotate(a) { this.ops.push({ op: 'rotate', a }); }
+    beginPath() { this.ops.push({ op: 'beginPath' }); }
+    moveTo(x, y) { this.ops.push({ op: 'moveTo', x, y }); }
+    lineTo(x, y) { this.ops.push({ op: 'lineTo', x, y }); }
+    quadraticCurveTo(cx, cy, x, y) { this.ops.push({ op: 'quad', cx, cy, x, y }); }
+    arc(x, y, r, s, e) { this.ops.push({ op: 'arc', x, y, r, s, e }); }
+    closePath() { this.ops.push({ op: 'closePath' }); }
+    stroke() { this.ops.push({ op: 'stroke', style: this.strokeStyle, width: this.lineWidth }); }
+    fill() { this.ops.push({ op: 'fill', style: this.fillStyle }); }
+  }
+  const { RemoteDesktopCanvas: PaintedCanvas } = load('components/RemoteDesktopCanvas.ets', {
+    ...parts, CanvasRenderingContext2D: FakeCtx,
+  });
+  const canvas = open(PaintedCanvas, {
+    videoSize: { width: 1920, height: 1080 },
+    free: { x: 0, y: 0, width: 400, height: 400 },
+    trackpad: true,
+    canControl: true,
+    controlling: true,
+    cursorX: 0.5,
+    cursorY: 0.5,
+    cursorVisible: true,
+    cursorShape: 'arrow',
+    getUIContext: () => ({ animateTo: (_, change) => change() }),
+  });
+  all(canvas, 'Stack')[0].onAreaChange[0]({}, { width: 400, height: 400 });
+  const node = all(canvas, 'Canvas')[0];
+  node.onReady[0]();
+  const ctx = draws.at(-1);
+
+  const expectedHotspots = {
+    arrow: [6, 5],
+    pointingHand: [13, 4],
+    ibeam: [16, 16],
+    crosshair: [16, 16],
+    resizeHorizontal: [16, 16],
+    resizeVertical: [16, 16],
+  };
+  const canvasWidth = node.width[0];
+  const pos = node.position[0];
+  const anchorX = 200 - pos.x;
+  const anchorY = 200 - pos.y;
+  assert.ok(canvasWidth >= 44);
+
+  const rendered = {};
+  for (const shape of Object.keys(expectedHotspots)) {
+    canvas.cursorShape = shape;
+    canvas.paintPointer();
+    const firstTranslate = ctx.ops.find(op => op.op === 'translate');
+    assert.ok(firstTranslate, `${shape} translates to align hotspot`);
+    const [hx, hy] = expectedHotspots[shape];
+    assert.equal(Math.round((firstTranslate.x + hx) * 100) / 100, anchorX, `${shape} hotspot X`);
+    assert.equal(Math.round((firstTranslate.y + hy) * 100) / 100, anchorY, `${shape} hotspot Y`);
+    const paints = ctx.ops.filter(op => op.op === 'stroke' || op.op === 'fill');
+    assert.ok(paints.some(op => op.style === '#FFFFFF'), `${shape} has white contrast`);
+    assert.ok(paints.some(op => op.style === '#11151C'), `${shape} has dark ink`);
+    rendered[shape] = ctx.ops;
+  }
+  // Distinct shapes draw distinct geometry, and unknown shapes fall back to arrow.
+  assert.notEqual(JSON.stringify(rendered.arrow), JSON.stringify(rendered.pointingHand));
+  assert.notEqual(JSON.stringify(rendered.ibeam), JSON.stringify(rendered.crosshair));
+  assert.notEqual(JSON.stringify(rendered.resizeHorizontal), JSON.stringify(rendered.resizeVertical));
+  canvas.cursorShape = 'unknownCursor';
+  canvas.paintPointer();
+  assert.deepEqual(ctx.ops, rendered.arrow);
+  canvas.aboutToDisappear();
 });

@@ -9,6 +9,8 @@ import type {
   RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
+import { desktopCursorShape } from './RemoteDesktopPointer';
+import type { DesktopCursorShape } from './RemoteDesktopPointer';
 import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
 
 // All times come from the same monotonic clock, including replies to earlier heartbeats.
@@ -154,7 +156,7 @@ export interface DesktopOutput {
   log?: (line: string) => void;
   language?: string;
   update(state: DesktopViewState): void;
-  cursor(x: number, y: number, visible: boolean): void;
+  cursor(x: number, y: number, visible: boolean, shape: DesktopCursorShape): void;
   video(packet: RemoteDesktopVideoPacket): void;
   resetDisplay(presented: () => void, waking?: boolean): void;
   depth(): number;
@@ -748,7 +750,7 @@ export class RemoteDesktopViewer {
     }
     if (type === 'cursor.state') {
       if (typeof e.x === 'number' && typeof e.y === 'number' && e.x >= 0 && e.x <= 1 && e.y >= 0 && e.y <= 1) {
-        this.output.cursor(e.x, e.y, e.visible !== false);
+        this.output.cursor(e.x, e.y, e.visible !== false, desktopCursorShape(e.shape));
       }
       return;
     }

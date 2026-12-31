@@ -112,7 +112,7 @@ test('early legacy events replay in order for the accepted viewer only, with bou
   f.presented();
   assert.equal(f.state.phase, 'live');
   assert.equal(f.state.route, 'ownRelay');
-  assert.deepEqual(f.cursors, [[0.25, 0.75, false]]);
+  assert.deepEqual(f.cursors, [[0.25, 0.75, false, 'arrow']]);
   assert.deepEqual(f.packets.map(p => p.payload[0]), [1, 2]);
   assert.equal(f.sent('ack').length, 0);
   f.depth = 0;
@@ -3695,4 +3695,42 @@ test('queued absolute moves keep only the last position before a drag press and 
     up,
   ]);
   assert.equal(f.state.phase, 'live');
+});
+
+test('cursor state forwards all six known shapes and falls back to arrow on unknown or missing shape', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const cases = [
+    ['arrow', 'arrow'],
+    ['ibeam', 'ibeam'],
+    ['pointingHand', 'pointingHand'],
+    ['crosshair', 'crosshair'],
+    ['resizeHorizontal', 'resizeHorizontal'],
+    ['resizeVertical', 'resizeVertical'],
+    ['grabbing', 'arrow'],
+    [undefined, 'arrow'],
+    [42, 'arrow'],
+  ];
+  for (const [wire, expected] of cases) {
+    const msg = { x: 0.4, y: 0.6, visible: true };
+    if (wire !== undefined) msg.shape = wire;
+    f.control('cursor.state', msg);
+    assert.deepEqual(f.cursors.at(-1), [0.4, 0.6, true, expected]);
+  }
+  f.viewer.close('paused');
+});
+
+test('legacy cursor events forward normalized cursor shape', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.emit('cursor', { x: 0.3, y: 0.7, visible: true, shape: 'pointingHand' });
+  f.emit('cursor', { x: 0.3, y: 0.7, visible: true, shape: 'customUnknown' });
+  assert.deepEqual(f.cursors, [
+    [0.3, 0.7, true, 'pointingHand'],
+    [0.3, 0.7, true, 'arrow'],
+  ]);
 });
