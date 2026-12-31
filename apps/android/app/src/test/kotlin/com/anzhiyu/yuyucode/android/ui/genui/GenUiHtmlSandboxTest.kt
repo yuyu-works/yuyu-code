@@ -3,6 +3,11 @@ package com.anzhiyu.yuyucode.android.ui.genui
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -17,12 +22,65 @@ import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
 import com.anzhiyu.yuyucode.android.theme.ThemeFontPreference
 import com.anzhiyu.yuyucode.android.theme.toCssFontFamily
+import com.anzhiyu.yuyucode.kit.model.GenUiCardKey
 import com.anzhiyu.yuyucode.kit.model.GenUiEntry
 import com.anzhiyu.yuyucode.kit.model.GenUiMode
+import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
+import com.anzhiyu.yuyucode.kit.model.GenUiState
+import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
 import com.anzhiyu.yuyucode.kit.model.GenUiStatus
+import com.anzhiyu.yuyucode.kit.model.GenUiValue
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 
 class GenUiHtmlSandboxTest {
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `submit waits for reconnect and includes HTML submit-only edits without rolling back the host`() = runTest {
+        var online = false
+        val remote = CompletableDeferred<GenUiEntry>()
+        val saved = CompletableDeferred<GenUiSaveResult>()
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            writes.add(state)
+            saved.await()
+        })
+        val initial = mapOf("b" to GenUiValue.of("old"))
+        val card = store.open(GenUiCardKey("h", "s", "card"), initial, GenUiStatus.ACTIVE)
+        card.editField("a", GenUiValue.of("phone"))
+        val displayed = card.currentDraft()
+        online = true
+        store.flushOwedForHost("h") { remote.await() }
+        val edited = displayed + ("answer" to GenUiValue.of(true))
+        card.replaceState(GenUiHtmlEdit(displayed, edited).applyTo(card.currentDraft()))
+        val pending = async { card.flushAndAwait(forSubmit = true) }
+        runCurrent()
+        assertFalse(pending.isCompleted)
+        val host = mapOf("b" to GenUiValue.of("computer"))
+        remote.complete(GenUiEntry("card", state = host))
+        runCurrent()
+        assertFalse(pending.isCompleted)
+        assertEquals(listOf(edited + host), writes)
+        saved.complete(GenUiSaveResult.SAVED)
+        val state = requireNotNull(pending.await())
+        assertEquals(edited + host, state)
+        assertFalse(card.beginSubmission(edited))
+        assertTrue(card.beginSubmission(state))
+        card.endTerminalAction(succeeded = true)
+        assertNull(card.flushAndAwait(forSubmit = true))
+    }
+
+    @Test
+    fun `a queued HTML edit or submit only applies changes since the last WebView state`() {
+        val displayed = mapOf("b" to GenUiValue.of("old"), "remove" to GenUiValue.of("yes"))
+        val current = displayed + ("b" to GenUiValue.of("computer")) + ("c" to GenUiValue.of(1))
+        val typed = displayed + ("a" to GenUiValue.of("phone"))
+        val saved = GenUiHtmlEdit(displayed, typed).applyTo(current)
+        assertEquals(current + ("a" to GenUiValue.of("phone")), saved)
+        val submitted = GenUiHtmlEdit(typed, typed - "remove" + ("answer" to GenUiValue.of(true))).applyTo(saved)
+        assertEquals(saved - "remove" + ("answer" to GenUiValue.of(true)), submitted)
+        assertEquals(submitted, GenUiHtmlEdit(typed, typed).applyTo(submitted))
+    }
 
     @Test
     fun `GenUI accepts chart labels wider than the available space`() {

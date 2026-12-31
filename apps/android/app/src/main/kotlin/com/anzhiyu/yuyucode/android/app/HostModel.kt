@@ -1286,14 +1286,16 @@ class HostModel(
     internal val genUiDrafts: GenUiStateDraftStore
         get() = app?.genUiDrafts ?: standaloneGenUiDrafts
 
+    internal val genUiConnection: Any?
+        get() = uninterruptedLink.takeIf { isOnline && (app == null || app?.hostById(id) === this) }
+
     private fun flushGenUiDrafts() {
         // A failed read can be retried after this model has left the active account.
         val source = WeakReference(this)
         val link = uninterruptedLink
         genUiDrafts.flushOwedForHost(id) { key ->
             val host = source.get() ?: return@flushOwedForHost null
-            fun current() = host.uninterruptedLink === link && host.isOnline &&
-                (host.app == null || host.app?.hostById(key.hostId) === host)
+            fun current() = host.genUiConnection === link
             if (!current()) return@flushOwedForHost null
             val raw = host.client.entry(key.sessionId, key.entryId)
             if (!current() || raw.str("kind") != "genui" || raw.str("id") != key.entryId) return@flushOwedForHost null

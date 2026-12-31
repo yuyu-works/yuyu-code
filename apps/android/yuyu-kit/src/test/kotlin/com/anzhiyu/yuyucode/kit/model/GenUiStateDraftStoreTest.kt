@@ -1,9 +1,11 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -862,6 +864,138 @@ class GenUiStateDraftStoreTest {
         assertNull(store.currentDraft(owedKeys[0]))
         assertNotNull(store.currentDraft(owedKeys[4]))
         assertEquals(GenUiValue.of(9), newest.currentDraft()["v"])
+    }
+
+    @Test
+    fun `card actions wait for the reconnect read and the merged write before promoting or submitting`() = runTest {
+        var online = false
+        val remote = CompletableDeferred<GenUiEntry>()
+        val saved = CompletableDeferred<GenUiSaveResult>()
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            writes.add(state)
+            saved.await()
+        })
+        val key = GenUiCardKey("h", "s", "card")
+        val initial = mapOf("b" to GenUiValue.of("old"))
+        val card = store.open(key, initial, GenUiStatus.WAITING)
+        card.editField("a", GenUiValue.of("phone"))
+        online = true
+        store.flushOwedForHost("h") { remote.await() }
+        val action = async { card.flushAndAwait() }
+        runCurrent()
+        assertFalse(action.isCompleted)
+        val computer = mapOf("b" to GenUiValue.of("computer"))
+        remote.complete(GenUiEntry("card", status = GenUiStatus.WAITING, state = computer))
+        runCurrent()
+        val merged = computer + ("a" to GenUiValue.of("phone"))
+        assertEquals(listOf(merged), writes)
+        assertFalse(action.isCompleted)
+        saved.complete(GenUiSaveResult.SAVED)
+        assertEquals(merged, action.await())
+    }
+
+    @Test
+    fun `an unread or unsaved card blocks the action and keeps its edits for retry`() = runTest {
+        var online = false
+        var canRead = false
+        var canSave = false
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            writes.add(state)
+            if (canSave) GenUiSaveResult.SAVED else GenUiSaveResult.RETRYABLE_FAILURE
+        })
+        val key = GenUiCardKey("h", "s", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.ACTIVE)
+        card.editField("a", GenUiValue.of("phone"))
+        assertNull(card.flushAndAwait())
+        online = true
+        val computer = mapOf("b" to GenUiValue.of("computer"))
+        store.flushOwedForHost("h") { if (canRead) GenUiEntry("card", state = computer) else null }
+        runCurrent()
+        assertNull(card.flushAndAwait())
+        assertTrue(writes.isEmpty())
+        assertTrue(store.hasOwedSave(key))
+        canRead = true
+        assertNull(card.flushAndAwait())
+        val merged = computer + ("a" to GenUiValue.of("phone"))
+        assertEquals(listOf(merged), writes)
+        assertEquals(merged, card.currentDraft())
+        canSave = true
+        assertEquals(merged, card.flushAndAwait())
+        assertEquals(listOf(merged, merged), writes)
+    }
+
+    @Test
+    fun `a stale session snapshot on remount cannot undo a completed reconnect merge`() = runTest {
+        var online = false
+        val writes = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            writes.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val key = GenUiCardKey("h", "s", "card")
+        val initial = mapOf("b" to GenUiValue.of("old"))
+        val card = store.open(key, initial, GenUiStatus.WAITING)
+        card.attach()
+        card.editField("a", GenUiValue.of("phone"))
+        card.dispose()
+        online = true
+        val computer = mapOf("b" to GenUiValue.of("computer"))
+        store.flushOwedForHost("h") { GenUiEntry("card", status = GenUiStatus.WAITING, state = computer) }
+        runCurrent()
+        val merged = computer + ("a" to GenUiValue.of("phone"))
+        assertEquals(listOf(merged), writes)
+        val reopened = store.open(key, initial, GenUiStatus.WAITING)
+        assertEquals(merged, reopened.currentDraft())
+        assertEquals(merged, reopened.flushAndAwait())
+        assertEquals(listOf(merged), writes)
+        reopened.syncRemote(merged, GenUiStatus.WAITING)
+        reopened.syncRemote(initial, GenUiStatus.WAITING)
+        assertEquals(initial, reopened.currentDraft())
+    }
+
+    @Test
+    fun `a cancelled save RPC leaves a draft owed before promotion`() = runTest {
+        val store = GenUiStateDraftStore(backgroundScope, { true }, { _, _ ->
+            throw CancellationException("interrupted RPC")
+        })
+        val key = GenUiCardKey("h", "s", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.ACTIVE)
+        card.editField("a", GenUiValue.of("phone"))
+        val result = async { card.flushAndAwait() }
+        runCurrent()
+        assertNull(result.await())
+        assertTrue(store.hasOwedSave(key))
+    }
+
+    @Test
+    fun `a replaced connection or a settled card invalidates a waiting action`() = runTest {
+        var online = false
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, _ -> error("unexpected write") })
+        val key = GenUiCardKey("h", "s", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.ACTIVE)
+        card.attach()
+        card.editField("a", GenUiValue.of("phone"))
+        online = true
+        val old = CompletableDeferred<GenUiEntry>()
+        store.flushOwedForHost("h") { old.await() }
+        val first = async { card.flushAndAwait() }
+        runCurrent()
+        assertFalse(first.isCompleted)
+        val current = CompletableDeferred<GenUiEntry>()
+        store.flushOwedForHost("h") { current.await() }
+        runCurrent()
+        assertTrue(first.isCompleted)
+        assertNull(first.await())
+        val second = async { card.flushAndAwait() }
+        runCurrent()
+        assertFalse(second.isCompleted)
+        card.syncRemote(emptyMap(), GenUiStatus.SUBMITTED)
+        runCurrent()
+        assertTrue(second.isCompleted)
+        assertNull(second.await())
+        assertTrue(card.isSettled())
     }
 
     @Test

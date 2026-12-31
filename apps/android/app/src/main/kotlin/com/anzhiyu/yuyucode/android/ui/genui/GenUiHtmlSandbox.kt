@@ -412,12 +412,23 @@ private class GenUiSandboxedWebView(
     }
 }
 
+/** A queued WebView callback can reach the UI after the draft has merged a newer host state. */
+data class GenUiHtmlEdit(val displayed: GenUiState, val edited: GenUiState) {
+    fun applyTo(draft: GenUiState): GenUiState = LinkedHashMap(draft).apply {
+        for (key in displayed.keys) if (key !in edited) remove(key)
+        for ((key, value) in edited) if (displayed[key] != value) put(key, value)
+    }
+}
+
+private fun parseHtmlState(json: String): GenUiState? =
+    runCatching { YuyuJson.parseToJsonElement(json) as? JsonObject }.getOrNull()?.let(::decodeGenUiState)
+
 /** Parsed submission event posted by a Tier-2 HTML micro-app through `window.kettuGenUi.submit`. */
 data class GenUiHtmlSubmitEvent(
     val action: String,
     val label: String? = null,
     val summary: String? = null,
-    val state: GenUiState,
+    val edit: GenUiHtmlEdit,
     val payload: GenUiState? = null,
 )
 
@@ -438,7 +449,8 @@ fun GenUiHtmlSandbox(
     initialHeightPx: Int?,
     state: GenUiState,
     readOnly: Boolean,
-    onSaveState: (GenUiState) -> Unit,
+    actionPending: Boolean,
+    onSaveState: (GenUiHtmlEdit) -> Unit,
     onSubmit: (GenUiHtmlSubmitEvent) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -452,6 +464,7 @@ fun GenUiHtmlSandbox(
 
     val currentState by rememberUpdatedState(state)
     val currentReadOnly by rememberUpdatedState(readOnly)
+    val currentActionPending by rememberUpdatedState(actionPending)
     val currentOnSaveState by rememberUpdatedState(onSaveState)
     val currentOnSubmit by rememberUpdatedState(onSubmit)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
@@ -508,33 +521,33 @@ fun GenUiHtmlSandbox(
                 addJavascriptInterface(
                     object {
                         @JavascriptInterface
-                        fun saveState(stateJson: String) {
+                        fun saveState(stateJson: String, displayedJson: String) {
                             if (currentReadOnly) return
-                            val obj = runCatching { YuyuJson.parseToJsonElement(stateJson) as? JsonObject }.getOrNull()
-                                ?: return
-                            val decoded = decodeGenUiState(obj)
-                            mainHandler.post { currentOnSaveState(decoded) }
+                            val displayed = parseHtmlState(displayedJson) ?: return
+                            val edited = parseHtmlState(stateJson) ?: return
+                            mainHandler.post { currentOnSaveState(GenUiHtmlEdit(displayed, edited)) }
                         }
 
                         @JavascriptInterface
-                        fun submit(payloadJson: String) {
-                            if (currentReadOnly) return
-                            if (!gestureGate.consumeIfActive()) return
+                        fun submit(payloadJson: String, displayedJson: String): Boolean {
+                            if (currentReadOnly || currentActionPending || !gestureGate.consumeIfActive()) return false
                             val obj = runCatching { YuyuJson.parseToJsonElement(payloadJson) as? JsonObject }.getOrNull()
-                                ?: return
+                                ?: return false
+                            val displayed = parseHtmlState(displayedJson) ?: return false
                             val action = obj.str("action")?.takeIf { it.isNotBlank() } ?: "submit"
                             val label = obj.str("label")?.takeIf { it.isNotBlank() }
                             val summary = obj.str("summary")?.takeIf { it.isNotBlank() }
-                            val nextState = obj.obj("state")?.let(::decodeGenUiState) ?: currentState
+                            val nextState = obj.obj("state")?.let(::decodeGenUiState) ?: displayed
                             val payload = obj.obj("payload")?.let(::decodeGenUiState)
                             val event = GenUiHtmlSubmitEvent(
                                 action = action,
                                 label = label,
                                 summary = summary,
-                                state = nextState,
+                                edit = GenUiHtmlEdit(displayed, nextState),
                                 payload = payload,
                             )
                             mainHandler.post { currentOnSubmit(event) }
+                            return true
                         }
 
                         @JavascriptInterface
@@ -681,7 +694,9 @@ internal fun buildSandboxedGenUiDocument(
                 }
                 try {
                   if (window.KettuGenUiBridge && window.KettuGenUiBridge.saveState) {
-                    window.KettuGenUiBridge.saveState(JSON.stringify(bridge.state || {}));
+                    var json = JSON.stringify(bridge.state || {});
+                    window.KettuGenUiBridge.saveState(json, displayedJson);
+                    displayedJson = json;
                   }
                 } catch (_) {}
               },
@@ -711,7 +726,9 @@ internal fun buildSandboxedGenUiDocument(
                 }
                 try {
                   if (window.KettuGenUiBridge && window.KettuGenUiBridge.submit) {
-                    window.KettuGenUiBridge.submit(JSON.stringify(req));
+                    if (window.KettuGenUiBridge.submit(JSON.stringify(req), displayedJson)) {
+                      displayedJson = JSON.stringify(req.state);
+                    }
                   }
                 } catch (_) {}
               },
@@ -733,11 +750,14 @@ internal fun buildSandboxedGenUiDocument(
                 } catch (_) {}
               }
             };
+            // Keep a snapshot even when the page mutates getState() in place.
+            var displayedJson = JSON.stringify(bridge.state || {});
             window.kettuGenUi = bridge;
             document.documentElement.setAttribute("data-theme", "$themeName");
             window.__kettuGenUiSync = function (nextState, nextReadOnly) {
               if (nextState && typeof nextState === "object") {
                 bridge.state = nextState;
+                displayedJson = JSON.stringify(nextState);
               }
               bridge.readOnly = Boolean(nextReadOnly);
               for (var i = 0; i < listeners.length; i++) {

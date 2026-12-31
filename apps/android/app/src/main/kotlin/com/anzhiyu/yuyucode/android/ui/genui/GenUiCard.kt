@@ -72,6 +72,7 @@ import com.anzhiyu.yuyucode.kit.model.GenUiValue
 import com.anzhiyu.yuyucode.kit.model.canonicalGenUiStateJson
 import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
 import com.anzhiyu.yuyucode.kit.model.encodeGenUiState
+import com.anzhiyu.yuyucode.kit.model.evalGenUiCondition
 import com.anzhiyu.yuyucode.kit.model.evalGenUiExpr
 import com.anzhiyu.yuyucode.kit.model.interpolateGenUiText
 
@@ -126,7 +127,8 @@ fun GenUiTimelineCard(
     val entryArtifactId = entry.artifactId
     var localArtifactId by rememberSaveable(host.id, sessionId, entry.id) { mutableStateOf(entryArtifactId) }
 
-    val remoteStateJson = remember(entry.state) { canonicalGenUiStateJson(entry.state) }
+    val remote = remember(entry.state, entry.status) { canonicalGenUiStateJson(entry.state) to entry.status }
+    var lastRemote by remember(draftSession) { mutableStateOf(remote) }
 
     DisposableEffect(draftSession) {
         draftSession.attach { snapshot ->
@@ -140,8 +142,10 @@ fun GenUiTimelineCard(
         }
     }
 
-    // Reconcile remote state and status updates without clobbering active local edits or reopening settled cards.
-    LaunchedEffect(draftSession, remoteStateJson, entry.status) {
+    // open() already handled the initial timeline snapshot, which can predate a reconnect read.
+    LaunchedEffect(draftSession, remote) {
+        if (lastRemote == remote) return@LaunchedEffect
+        lastRemote = remote
         draftSession.syncRemote(entry.state, entry.status)
     }
 
@@ -161,26 +165,26 @@ fun GenUiTimelineCard(
     val effectiveArtifactId = entryArtifactId?.takeIf { it.isNotBlank() } ?: localArtifactId
 
     fun handleFieldChange(key: String, value: GenUiValue) {
-        if (readOnly || busy) return
+        if (readOnly || busy || promoting) return
         errorMessage = null
         draftSession.editField(key, value)?.let { draftState = it }
     }
 
-    fun handleHtmlSaveState(nextState: GenUiState) {
-        if (readOnly || busy) return
+    fun handleHtmlSaveState(edit: GenUiHtmlEdit) {
+        if (readOnly) return
         errorMessage = null
-        draftSession.replaceState(nextState)?.let { draftState = it }
+        draftSession.replaceState(edit.applyTo(draftSession.currentDraft()))?.let { draftState = it }
     }
 
     fun handleReset() {
-        if (readOnly || busy) return
+        if (readOnly || busy || promoting) return
         val base = entry.initialState ?: entry.state
         errorMessage = null
         draftSession.resetState(base)?.let { draftState = it }
     }
 
     fun handleDismiss() {
-        if (busy || readOnly || !isOnline) return
+        if (busy || promoting || readOnly || !isOnline) return
         draftSession.beginTerminalAction()
         busy = true
         errorMessage = null
@@ -203,33 +207,79 @@ fun GenUiTimelineCard(
         }
     }
 
-    fun handleSubmitRaw(
-        action: String,
-        label: String?,
-        summary: String?,
-        state: GenUiState,
-        payload: GenUiState? = null,
-    ) {
-        if (busy || readOnly) return
-        if (!isOnline) {
-            errorMessage = YuyuStrings.t("Host is offline")
-            return
+    fun showSyncFailure() {
+        if (draftSession.isSettled()) {
+            onToast(YuyuStrings.t("This request was already answered or withdrawn."))
+        } else {
+            errorMessage = if (YuyuStrings.isChinese()) {
+                "卡片未能同步，已保留你的修改。请重试。"
+            } else {
+                "Could not sync this card. Your edits are still here. Please try again."
+            }
         }
-        draftSession.syncSubmittedDraft(state)
-        draftSession.beginTerminalAction()
+    }
+
+    suspend fun readyState(connection: Any?, forSubmit: Boolean): GenUiState? {
+        if (connection == null) {
+            errorMessage = YuyuStrings.t("Host is offline")
+            return null
+        }
+        if (host.genUiConnection !== connection) {
+            showSyncFailure()
+            return null
+        }
+        val state = draftSession.flushAndAwait(forSubmit)
+        if (state != null && host.genUiConnection === connection) return state
+        showSyncFailure()
+        return null
+    }
+
+    fun handleSubmit(
+        action: String,
+        button: GenUiNode.Button? = null,
+        html: GenUiHtmlSubmitEvent? = null,
+    ) {
+        if (busy || promoting || readOnly) return
+        // HTML may supply edits only on submit. Keep them even if the read or submit fails.
+        html?.let { handleHtmlSaveState(it.edit) }
+        val connection = host.genUiConnection
         busy = true
         errorMessage = null
         scope.launch {
+            var started = false
             var settled = false
             try {
+                val state = readyState(connection, forSubmit = true) ?: return@launch
+                if (button != null) {
+                    val disabled = button.disabledWhen != null && evalGenUiCondition(button.disabledWhen, state)
+                    if (disabled || !evalGenUiCondition(button.visibleWhen, state)) {
+                        errorMessage = if (YuyuStrings.isChinese()) {
+                            "卡片已更新，请重新选择。"
+                        } else {
+                            "This card has changed. Please choose again."
+                        }
+                        return@launch
+                    }
+                }
+                if (!draftSession.beginSubmission(state)) {
+                    showSyncFailure()
+                    return@launch
+                }
+                started = true
+                fun resolve(template: String?) =
+                    template?.let { interpolateGenUiText(it, state).trim() }?.takeIf { it.isNotEmpty() }
                 host.client.genUiSubmit(
                     sessionId = sessionId,
                     entryId = entry.id,
                     action = action,
                     state = state,
-                    label = label,
-                    summary = summary,
-                    payload = payload,
+                    label = if (button != null) resolve(button.label) else html?.label,
+                    summary = if (button != null) {
+                        resolve(button.summaryTemplate ?: entry.spec?.footer?.summaryTemplate)
+                    } else {
+                        html?.summary
+                    },
+                    payload = html?.payload,
                 )
                 settled = true
             } catch (e: CancellationException) {
@@ -240,7 +290,7 @@ fun GenUiTimelineCard(
                 }
                 errorMessage = e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Action failed")
             } finally {
-                draftSession.endTerminalAction(succeeded = settled)
+                if (started) draftSession.endTerminalAction(succeeded = settled)
                 busy = false
             }
         }
@@ -260,17 +310,7 @@ fun GenUiTimelineCard(
                 clipboard.setText(AnnotatedString(text))
                 onToast(YuyuStrings.t("Copied"))
             }
-            GenUiNode.ButtonBehavior.SUBMIT -> {
-                val summarySource = button.summaryTemplate ?: entry.spec?.footer?.summaryTemplate
-                val summary = summarySource?.let { interpolateGenUiText(it, draftState).trim() }?.takeIf { it.isNotEmpty() }
-                val label = interpolateGenUiText(button.label, draftState).trim().takeIf { it.isNotEmpty() }
-                handleSubmitRaw(
-                    action = button.actionId,
-                    label = label,
-                    summary = summary,
-                    state = draftState,
-                )
-            }
+            GenUiNode.ButtonBehavior.SUBMIT -> handleSubmit(button.actionId, button = button)
         }
     }
 
@@ -280,12 +320,13 @@ fun GenUiTimelineCard(
             onOpenArtifact(existing)
             return
         }
-        if (promoting || !isOnline) return
+        if (promoting || busy || readOnly) return
+        val connection = host.genUiConnection
         promoting = true
         errorMessage = null
         scope.launch {
             try {
-                draftSession.flushAndAwait()
+                readyState(connection, forSubmit = false) ?: return@launch
                 val result = host.client.genUiPromote(sessionId = sessionId, entryId = entry.id)
                 localArtifactId = result.artifactId
                 onToast(YuyuStrings.t("Saved as Artifact"))
@@ -300,11 +341,11 @@ fun GenUiTimelineCard(
         }
     }
 
-    val renderCtx = remember(entry, draftState, readOnly, busy, isOnline, draftSession) {
+    val renderCtx = remember(host, entry, draftState, readOnly, busy, promoting, isOnline, draftSession) {
         GenUiRenderContext(
             state = draftState,
             readOnly = readOnly,
-            busy = busy,
+            busy = busy || promoting,
             onChange = ::handleFieldChange,
             onButton = ::handleButton,
         )
@@ -490,7 +531,7 @@ fun GenUiTimelineCard(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(7.dp))
-                            .clickable(enabled = !busy && !readOnly) { handleReset() },
+                            .clickable(enabled = !busy && !promoting && !readOnly) { handleReset() },
                         contentAlignment = Alignment.Center,
                     ) {
                         YuyuIconView(icon = YuyuIcon.Undo, size = 15.dp, tint = colors.iconInk)
@@ -504,7 +545,7 @@ fun GenUiTimelineCard(
                             .clip(chipShape)
                             .background(colors.subtle)
                             .border(0.5.dp, colors.lineSubtle, chipShape)
-                            .clickable(enabled = !promoting && (hasArtifact || isOnline)) {
+                            .clickable(enabled = !promoting && (hasArtifact || (!busy && !readOnly))) {
                                 handlePromoteOrOpen()
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -547,15 +588,7 @@ fun GenUiTimelineCard(
                 readOnly = readOnly,
                 renderCtx = renderCtx,
                 onHtmlSaveState = ::handleHtmlSaveState,
-                onHtmlSubmit = { ev ->
-                    handleSubmitRaw(
-                        action = ev.action,
-                        label = ev.label,
-                        summary = ev.summary,
-                        state = ev.state,
-                        payload = ev.payload,
-                    )
-                },
+                onHtmlSubmit = { ev -> handleSubmit(ev.action, html = ev) },
                 onHtmlDismiss = ::handleDismiss,
             )
         }
@@ -609,7 +642,7 @@ fun GenUiTimelineCard(
                                 text = YuyuStrings.t("Dismiss"),
                                 style = YuyuButtonStyle.Ghost,
                                 compact = true,
-                                enabled = !busy && !readOnly && isOnline,
+                                enabled = !busy && !promoting && !readOnly && isOnline,
                                 onClick = ::handleDismiss,
                             )
                         }
@@ -637,7 +670,7 @@ private fun GenUiBodyContent(
     draftState: GenUiState,
     readOnly: Boolean,
     renderCtx: GenUiRenderContext,
-    onHtmlSaveState: (GenUiState) -> Unit,
+    onHtmlSaveState: (GenUiHtmlEdit) -> Unit,
     onHtmlSubmit: (GenUiHtmlSubmitEvent) -> Unit,
     onHtmlDismiss: () -> Unit,
 ) {
@@ -650,6 +683,7 @@ private fun GenUiBodyContent(
                 initialHeightPx = entry.height,
                 state = draftState,
                 readOnly = readOnly,
+                actionPending = renderCtx.busy,
                 onSaveState = onHtmlSaveState,
                 onSubmit = onHtmlSubmit,
                 onDismiss = onHtmlDismiss,
