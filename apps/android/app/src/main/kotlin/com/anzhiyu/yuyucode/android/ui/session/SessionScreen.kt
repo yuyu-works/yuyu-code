@@ -1356,7 +1356,10 @@ fun SessionScreen(
         }
     }
 
+    val sentFiles = remember(host, sessionRef.sessionId, sessionProjectRoots) { SentFiles(host, sessionProjectRoots) }
+    sentFiles.Preview(app)
     CompositionLocalProvider(
+        LocalSentFiles provides sentFiles,
         LocalYuyuHazeState provides hazeState,
         LocalGivenAnswers provides sessionState.answers,
     ) {

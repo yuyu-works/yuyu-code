@@ -165,6 +165,7 @@ internal fun HostFileBrowserScreen(
     app: AppModel,
     host: HostModel,
     onBack: () -> Unit,
+    startPath: String? = null,
 ) {
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
@@ -198,7 +199,7 @@ internal fun HostFileBrowserScreen(
         runCatching {
             val res = host.client.fsRoots()
             roots = res.roots
-            val initialPath = res.roots.firstOrNull()?.path ?: res.home.takeIf { it.isNotBlank() }
+            val initialPath = startPath ?: res.roots.firstOrNull()?.path ?: res.home.takeIf { it.isNotBlank() }
             if (initialPath != null && currentDir == null) {
                 currentDir = host.client.fsListDir(initialPath, includeHidden = includeHidden)
             }
@@ -206,7 +207,7 @@ internal fun HostFileBrowserScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id) { loadRoots() }
+    LaunchedEffect(host.id, startPath) { loadRoots() }
 
     Column(
         modifier = Modifier
