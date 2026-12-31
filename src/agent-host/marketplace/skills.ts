@@ -121,7 +121,7 @@ import {
   type RepositoryCopy,
   type SkillsCatalogFile,
 } from './skill-catalog-file'
-import { checkingName, recoverSkillFolders, skillSwap, writeSyncedFiles } from './skill-folders'
+import { checkingName, recoverSkillFolders, SkillHistory, writeSyncedFiles } from './skill-folders'
 import { matchesSyncedSource, readText, saveSourceDigest, sourceState } from './skill-source'
 import {
   SkillDownloads,
@@ -597,6 +597,7 @@ export class MarketSkillsService {
   private readonly unrestored = new Map<string, UnrestoredChange>()
   /** The archives whose skills are being added, unpacked. */
   private readonly copies: SkillCopies
+  private readonly history: SkillHistory
 
   constructor(private readonly deps: SkillsDeps) {
     this.copies = new SkillCopies(path.join(this.root, 'unpacked'), deps.log)
@@ -607,6 +608,7 @@ export class MarketSkillsService {
       space: deps.space,
     })
     this.now = deps.now ?? Date.now
+    this.history = new SkillHistory(this.store, this.held, this.now)
     this.rollbackFile = skillRollbacksFile(deps.userDataPath, deps.log)
   }
 
@@ -846,8 +848,7 @@ export class MarketSkillsService {
     const folderName = keptFolder(current ?? { id })
     await mkdir(this.store, { recursive: true })
     const target = path.join(this.store, folderName)
-    const { pending, partial, aside } = await skillSwap(target, Boolean(expectedSkillDigest))
-    try {
+    await this.history.swap(folderName, async (partial, aside) => {
       await writeSyncedFiles(path.join(partial, name), files)
       const previous =
         expectedSkillDigest && current ? this.managedSkillDir(current) : path.join(target, name)
@@ -877,12 +878,8 @@ export class MarketSkillsService {
       }
       moves.push({ from: partial, to: target })
       await this.moveFolders(id, name, moves, async () => {})
-    } catch (error) {
-      if (!pending || !this.unrestored.has(id))
-        await rm(pending ?? partial, RM_ASIDE).catch(() => {})
-      throw error
-    }
-    await rm(pending ?? aside, RM_ASIDE).catch(() => {})
+      return moves.length > 1
+    })
     return folderName
   }
 
@@ -895,6 +892,7 @@ export class MarketSkillsService {
       const entries = await readdir(this.store).catch(() => [])
       const own = (name: string) => name === folderName || name.startsWith(`${folderName}-`)
       // The old copies go first, so that none is put back for a skill that is gone.
+      const hadHistory = await this.history.remove(folderName)
       const folders = [
         ...entries.filter((name) => own(checkingName(name) ?? replacedName(name) ?? '')),
         ...entries.filter(own),
@@ -905,7 +903,7 @@ export class MarketSkillsService {
       }
       for (const folder of this.unrestored.get(localId)?.folders ?? []) this.held.delete(folder)
       this.unrestored.delete(localId)
-      return folders.length > 0
+      return hadHistory || folders.length > 0
     })
   }
 
@@ -2028,6 +2026,7 @@ export class MarketSkillsService {
     const settle = async (): Promise<void> => {
       const kept = this.deps.settings().map((skill) => ({ ...skill, dir: keptFolder(skill) }))
       const { entries } = await this.loadRollbacks()
+      await this.history.recover(new Set(kept.map((skill) => skill.dir)))
       await recoverSkillFolders(this.store, this.rollbackStore, kept, entries)
     }
     return (this.recovering ??= settle().catch((error: unknown) => {
@@ -2166,6 +2165,7 @@ export class MarketSkillsService {
           .filter((name) => kept.has(name) && !name.startsWith(PARTIAL)),
       )
       await this.pruneRollbacks()
+      await this.history.prune()
       for (const agentId of this.deps.agents()) {
         if (harnessOf(agentId) === 'claude-code') await this.writeClaudePlugins(agentId)
       }

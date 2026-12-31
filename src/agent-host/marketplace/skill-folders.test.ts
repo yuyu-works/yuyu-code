@@ -1,6 +1,7 @@
 import {
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   realpath,
@@ -39,10 +40,13 @@ vi.mock('node:fs/promises', async (original) => {
 let root: string
 let kept: MarketSkill[]
 let version: string
+let clock: number
+const week = 7 * 24 * 60 * 60 * 1000
 
 beforeEach(async () => {
   root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-skill-folders-')))
   kept = []
+  clock = Date.UTC(2026, 11, 31)
   version = '1.0.0'
 })
 
@@ -58,6 +62,7 @@ function makeService(): MarketSkillsService {
   const log = () => {}
   return new MarketSkillsService({
     userDataPath: root,
+    now: () => clock,
     file: skillsCatalogFile(root, log),
     log,
     platform: process.platform === 'win32' ? 'win32' : 'darwin',
@@ -95,11 +100,150 @@ async function sync(
 }
 
 const skillText = (dir: string) => readFile(path.join(dir, 'SKILL.md'), 'utf8')
+async function history(): Promise<string[]> {
+  const dir = market('skill-history')
+  const entries = await readdir(dir).catch((): string[] => [])
+  return Promise.all(
+    entries.sort().map((name) => skillText(path.join(dir, name, 'previous', 'alpha'))),
+  )
+}
+
 const intoPlace = (folder: string) => (from: string, to: string) =>
-  to === folder && path.basename(from).startsWith('.partial-')
+  to === folder && path.basename(from) === 'incoming'
 
 describe('replacing a synced custom skill', () => {
   const original = customSkillFilesDigest([{ relativePath: 'SKILL.md', content: text('One.') }])
+
+  it('keeps a late save through the old handle outside the store for seven days', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    const file = await open(path.join(dir, 'SKILL.md'), 'r+')
+    let saved = false
+    try {
+      refuse.when = async (from, to) => {
+        if (to !== path.dirname(dir) || path.basename(from) !== 'incoming' || saved) return false
+        saved = true
+        await file.truncate(0)
+        await file.writeFile(text('Last save.'))
+        await file.sync()
+        return true
+      }
+      await sync(service, 'Peer.', original)
+    } finally {
+      await file.close()
+    }
+    expect(saved).toBe(true)
+    expect(await skillText(dir)).toBe(text('Peer.'))
+    expect(await history()).toEqual([text('Last save.')])
+    clock += week - 1
+    await makeService().sync()
+    expect(await history()).toEqual([text('Last save.')])
+    clock += 2
+    await service.sync()
+    expect(await history()).toEqual([])
+  })
+
+  it('keeps the three newest displaced folders of each skill', async () => {
+    const service = makeService()
+    await sync(service, 'One.')
+    for (const body of ['Two.', 'Three.', 'Four.', 'Five.']) {
+      clock += 10
+      await sync(service, body)
+    }
+    expect(await history()).toEqual(['Two.', 'Three.', 'Four.'].map(text))
+    await makeService().sync()
+    expect(await history()).toEqual(['Two.', 'Three.', 'Four.'].map(text))
+    expect(await service.syncDeleteCustomSkill('local:alpha')).toBe(true)
+    expect(await history()).toEqual([])
+  })
+
+  it('protects the active swap when cleanup runs before the old folder moves', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    let checked = false
+    refuse.when = async (from, to) => {
+      if (from !== path.dirname(dir) || checked) return false
+      checked = true
+      const pending = path.dirname(to)
+      await utimes(pending, 1, 1)
+      clock += week + 1
+      await service.sync()
+      expect(await skillText(path.join(pending, 'incoming', 'alpha'))).toBe(text('Peer.'))
+      return false
+    }
+    await sync(service, 'Peer.', original)
+    expect(checked).toBe(true)
+    expect(await skillText(dir)).toBe(text('Peer.'))
+    expect(await history()).toEqual([text('One.')])
+  })
+
+  it('recovers the newest interrupted swap after the old store was swept', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    const target = path.dirname(dir)
+    const interrupt = async (host: MarketSkillsService, draft: string) => {
+      await writeFile(path.join(dir, 'SKILL.md'), text(draft))
+      const digest = customSkillFilesDigest([{ relativePath: 'SKILL.md', content: text(draft) }])
+      refuse.when = (_, to) => to === target
+      await expect(sync(host, 'Peer.', digest)).rejects.toThrow()
+      refuse.when = () => false
+    }
+    await interrupt(service, 'First.')
+    clock += 1000
+    await mkdir(dir, { recursive: true })
+    const next = makeService()
+    await writeFile(path.join(dir, 'SKILL.md'), text('Second.'))
+    await next.sync()
+    await interrupt(next, 'Second.')
+    clock += 60 * 60 * 1000
+    expect(await readdir(market('skills'))).toEqual([])
+    expect(await history()).toEqual(['First.', 'Second.'].map(text))
+    await makeService().sync()
+    expect(await skillText(dir)).toBe(text('Second.'))
+  })
+
+  it('still restores an interrupted replacement in the old format', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    const target = path.dirname(dir)
+    await rename(
+      target,
+      market('skills', `.replaced-${path.basename(target)}-${clock}-111111111111`),
+    )
+    await makeService().sync()
+    expect(await skillText(dir)).toBe(text('One.'))
+  })
+
+  it('takes the latest displaced folder from older checking directories', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    const target = path.dirname(dir)
+    for (const [prefix, body] of [
+      ['a', 'First.'],
+      ['b', 'Latest.'],
+    ] as const) {
+      const id = prefix.repeat(8) + '-1234-1234-1234-123456789abc'
+      const parent = market('skills', `.checking-${id}-${path.basename(target)}`)
+      await mkdir(path.join(parent, 'previous', 'alpha'), { recursive: true })
+      await writeFile(path.join(parent, 'previous', 'alpha', 'SKILL.md'), text(body))
+      clock += 1000
+      const at = new Date(clock)
+      await utimes(parent, at, at)
+    }
+    await rm(target, { recursive: true })
+    await makeService().sync()
+    expect(await skillText(dir)).toBe(text('Latest.'))
+  })
+
+  it('leaves a removed skill empty after a completed publication', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    await sync(service, 'Two.', original)
+    await rm(path.dirname(dir), { recursive: true })
+    await makeService().sync()
+    expect(await readdir(market('skills'))).toEqual([])
+    expect(await history()).toEqual([text('One.')])
+  })
 
   it('checks the displaced folder after a save during a rename retry', async () => {
     const service = makeService()
@@ -142,7 +286,7 @@ describe('replacing a synced custom skill', () => {
       await expect(sync(service, 'Peer.', original)).rejects.toThrow()
       expect(await skillText(path.join(moved, 'alpha'))).toBe(text('My draft.'))
       const pending = path.dirname(moved)
-      await utimes(pending, 1, 1)
+      clock += 60 * 60 * 1000
       expect(await skillText(path.join(pending, 'incoming', 'alpha'))).toBe(text('Peer.'))
       await service.sync()
       refuse.when = () => false
@@ -188,13 +332,13 @@ describe('replacing a synced custom skill', () => {
     const folder = path.dirname(dir)
     refuse.when = (_, to) => to === folder
     const error = await sync(service, 'Two.').catch((reason: unknown) => reason as Error)
-    const [copy, ...others] = await readdir(market('skills'))
+    const [copy, ...others] = await readdir(market('skill-history'))
     expect(others).toEqual([])
-    expect((error as Error).message).toContain(market('skills', copy!))
-    expect(await skillText(market('skills', copy!, 'alpha'))).toBe(text('One.'))
-    // A sync of the store meanwhile leaves the only copy alone.
+    const previous = market('skill-history', copy!, 'previous')
+    expect((error as Error).message).toContain(previous)
+    expect(await skillText(path.join(previous, 'alpha'))).toBe(text('One.'))
     await service.sync()
-    expect(await readdir(market('skills'))).toEqual([copy])
+    expect(await readdir(market('skill-history'))).toEqual([copy])
 
     refuse.when = () => false
     await makeService().sync()
