@@ -273,6 +273,13 @@ struct Segmented<Value: Hashable, Label: View>: View {
   var height: CGFloat?
   /// How many things wait behind an option, on an orange dot after its name.
   var badge: (Value) -> Int = { _ in 0 }
+  var columns: Int?
+  var outline: Color?
+  var radius: CGFloat?
+  var thumb: Color
+  @State private var top: CGFloat = 0
+  @State private var bottom: CGFloat = 0
+  @State private var down = false
   let label: (Value) -> Label
   /// A selection that writes remotely needs to distinguish motion from release.
   let dragSelection: ((Value, Bool) -> Void)?
@@ -295,6 +302,7 @@ struct Segmented<Value: Hashable, Label: View>: View {
   init(
     selection: Binding<Value>, options: [Value], small: Bool = false, glass: Bool = false, large: Bool = false,
     round: Bool = false, track: Color = Palette.subtle, height: CGFloat? = nil,
+    columns: Int? = nil, outline: Color? = nil, radius: CGFloat? = nil, thumb: Color = Palette.raised,
     badge: @escaping (Value) -> Int = { _ in 0 },
     dragSelection: ((Value, Bool) -> Void)? = nil,
     @ViewBuilder label: @escaping (Value) -> Label
@@ -309,6 +317,10 @@ struct Segmented<Value: Hashable, Label: View>: View {
     self.track = track
     self.dragSelection = dragSelection
     self.height = height
+    self.columns = columns
+    self.outline = outline
+    self.radius = radius
+    self.thumb = thumb
     self.label = label
   }
 
@@ -347,10 +359,13 @@ struct Segmented<Value: Hashable, Label: View>: View {
   }
 
   var body: some View {
-    let inner: CGFloat = round ? 17 : glass ? 16 : 9
+    let inner: CGFloat = radius ?? (round ? 17 : glass ? 16 : 9)
     // 5 段及以上在紧凑宽度下收紧水平内边距，允许字号略微自适应。
     let compact = !glass && small && options.count >= 5
-    HStack(spacing: 0) {
+    let layout =
+      columns.map { AnyLayout(SegmentGrid(columns: $0, gap: outline == nil ? 0 : 10)) }
+      ?? AnyLayout(HStackLayout(spacing: 0))
+    layout {
       ForEach(Array(options.enumerated()), id: \.element) { index, option in
         let on = option == selection
         Button {
@@ -379,12 +394,12 @@ struct Segmented<Value: Hashable, Label: View>: View {
                 .background(Palette.attDot, in: Capsule())
             }
           }
-          .padding(.horizontal, glass ? 14 : compact ? 4 : 6)
+          .padding(.horizontal, outline != nil ? 0 : glass ? 14 : compact ? 4 : 6)
           .frame(maxWidth: glass ? nil : .infinity, minHeight: height ?? (small ? 28 : round ? 34 : large ? 36 : 32))
           .background {
-            if !pillReady, on {
+            if !pillReady, on, outline == nil {
               RoundedRectangle(cornerRadius: inner, style: .continuous)
-                .fill(Palette.raised)
+                .fill(thumb)
                 .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
             }
           }
@@ -412,17 +427,22 @@ struct Segmented<Value: Hashable, Label: View>: View {
       }
     }
     .background {
-      if pillReady, selectedIndex != nil, trackWidth > 0 {
+      if pillReady, selectedIndex != nil, trackWidth > 0, outline == nil {
         RoundedRectangle(cornerRadius: inner, style: .continuous)
-          .fill(Palette.raised)
+          .fill(thumb)
           .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
           .scaleEffect(isPressed && !reduceMotion ? 0.965 : 1)
           .animation(pressAnimation, value: isPressed)
-          .padding(.leading, pillLeading)
-          .animation(leadingAnimation, value: pillLeading)
-          .padding(.trailing, pillTrailing)
-          .animation(trailingAnimation, value: pillTrailing)
-          .allowsHitTesting(false)
+          .modifier(placement)
+      }
+    }
+    .overlay {
+      if let outline, pillReady, selectedIndex != nil {
+        RoundedRectangle(cornerRadius: inner, style: .continuous)
+          .strokeBorder(outline, lineWidth: 2)
+          .scaleEffect(isPressed && !reduceMotion ? 0.965 : 1)
+          .animation(pressAnimation, value: isPressed)
+          .modifier(placement)
       }
     }
     .coordinateSpace(name: trackSpace)
@@ -449,25 +469,25 @@ struct Segmented<Value: Hashable, Label: View>: View {
           // 仅在明显偏向水平滑动时接管拖拽切换，不阻塞外层列表垂直滚动。
           guard abs(value.translation.width) >= abs(value.translation.height) else { return }
           if dragSelection == nil { dragPressed = true }
-          if let hit = optionIndex(at: value.location.x), hit < options.count, options[hit] != selection {
+          if let hit = optionIndex(at: value.location), hit < options.count, options[hit] != selection {
             if let dragSelection { dragSelection(options[hit], false) } else { selection = options[hit] }
           }
         }
         .onEnded { value in
           dragPressed = false
           guard let dragSelection, abs(value.translation.width) >= abs(value.translation.height),
-            let hit = optionIndex(at: value.location.x), hit < options.count,
+            let hit = optionIndex(at: value.location), hit < options.count,
             slotFrames[hit]?.contains(value.location) == true
           else { return }
           dragSelection(options[hit], true)
         }
     )
-    .padding(glass || round ? 3 : 2)
+    .padding(outline != nil ? 0 : glass || round ? 3 : 2)
     .background {
       if glass {
         Color.clear.yuyuGlass(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
       } else {
-        RoundedRectangle(cornerRadius: round ? 20 : 11, style: .continuous).fill(track)
+        RoundedRectangle(cornerRadius: radius.map { $0 + 2 } ?? (round ? 20 : 11), style: .continuous).fill(track)
       }
     }
     .sensoryFeedback(.selection, trigger: selection)
@@ -476,13 +496,14 @@ struct Segmented<Value: Hashable, Label: View>: View {
   }
 
   /// 计算给定水平坐标最接近的槽位索引，供横向拖拽切换使用。
-  private func optionIndex(at x: CGFloat) -> Int? {
+  private func optionIndex(at point: CGPoint) -> Int? {
+    let x = point.x
     guard !options.isEmpty else { return nil }
     if !slotFrames.isEmpty {
       var bestIndex: Int?
       var bestDistance = CGFloat.greatestFiniteMagnitude
       for (index, rect) in slotFrames where index < options.count {
-        let distance = abs(x - rect.midX)
+        let distance = abs(x - rect.midX) + (columns == nil ? 0 : abs(point.y - rect.midY))
         if distance < bestDistance {
           bestDistance = distance
           bestIndex = index
@@ -511,6 +532,14 @@ struct Segmented<Value: Hashable, Label: View>: View {
       return
     }
 
+    if columns != nil, let rect = slotFrames[index] {
+      down = rect.minY > top
+      top = rect.minY
+      bottom = max(0, (slotFrames.values.map(\.maxY).max() ?? 0) - rect.maxY)
+    } else {
+      top = 0
+      bottom = 0
+    }
     if !pillReady || !animated || reduceMotion {
       animateSlide = false
       direction = .none
@@ -528,6 +557,55 @@ struct Segmented<Value: Hashable, Label: View>: View {
     animateSlide = true
     pillLeading = targetLeading
     pillTrailing = targetTrailing
+  }
+
+  private var placement: SegmentPlacement {
+    let fast: Animation? = animateSlide && !reduceMotion ? .timingCurve(0.25, 0.9, 0.3, 1, duration: 0.155) : nil
+    let slow: Animation? = animateSlide && !reduceMotion ? .timingCurve(0.25, 0.9, 0.3, 1, duration: 0.225) : nil
+    return SegmentPlacement(
+      left: pillLeading, right: pillTrailing, top: top, bottom: bottom,
+      leading: leadingAnimation, trailing: trailingAnimation, upper: down ? slow : fast, lower: down ? fast : slow)
+  }
+}
+
+private struct SegmentPlacement: ViewModifier {
+  let left, right, top, bottom: CGFloat
+  let leading, trailing, upper, lower: Animation?
+
+  func body(content: Content) -> some View {
+    content
+      .padding(.leading, left).animation(leading, value: left)
+      .padding(.trailing, right).animation(trailing, value: right)
+      .padding(.top, top).animation(upper, value: top)
+      .padding(.bottom, bottom).animation(lower, value: bottom)
+      .allowsHitTesting(false)
+  }
+}
+
+private struct SegmentGrid: Layout {
+  let columns: Int
+  let gap: CGFloat
+
+  private func cell(_ width: CGFloat, _ views: Subviews) -> CGSize {
+    let w = max(0, (width + gap) / CGFloat(columns) - gap)
+    let h = views.map { $0.sizeThatFits(ProposedViewSize(width: w, height: nil)).height }.max() ?? 0
+    return CGSize(width: w, height: h)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let w = proposal.width ?? 320
+    let rows = (subviews.count + columns - 1) / columns
+    return CGSize(width: w, height: CGFloat(rows) * (cell(w, subviews).height + gap) - gap)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let size = cell(bounds.width, subviews)
+    for (index, view) in subviews.enumerated() {
+      view.place(
+        at: CGPoint(
+          x: bounds.minX + CGFloat(index % columns) * (size.width + gap),
+          y: bounds.minY + CGFloat(index / columns) * (size.height + gap)), proposal: ProposedViewSize(size))
+    }
   }
 }
 

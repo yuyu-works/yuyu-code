@@ -228,7 +228,7 @@ struct UsageRangeBar: View {
       Segmented(
         selection: Binding(
           get: { model.window == nil ? model.range : .custom(from: 0, to: 0) }, set: { model.choose(range: $0) }),
-        options: UsageRange.segments, height: 34
+        options: UsageRange.segments, track: UsageStyle.track(), height: 34, thumb: UsageStyle.pair(0xffffff, 0x4b4b50)
       ) { range in
         // All six labels must fit. Cap the font where UIKit scales it, before each label shrinks independently.
         Text(verbatim: UsageWords.segment(range))
@@ -238,7 +238,9 @@ struct UsageRangeBar: View {
         Image(icon: .calendar).font(Typography.icon(19))
           .foregroundStyle(custom ? Palette.primaryInk : Palette.ink2)
           .frame(width: 38, height: 38)
-          .background(custom ? Palette.primaryBg : .clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+          .background(
+            custom ? Palette.primaryBg : UsageStyle.card, in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+          )
           .overlay {
             if !custom {
               RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 1)
@@ -253,132 +255,6 @@ struct UsageRangeBar: View {
       .accessibilityIdentifier("usage-dates")
     }
     .padding(.bottom, 4)
-  }
-}
-
-/// Which agents and which record, a chosen account's window, the export and the filters that a
-/// tap in the breakdown set.
-struct UsageTools: View {
-  let model: UsagePageModel
-  let hosts: [HostModel]
-  let names: UsageNames
-  let accountName: String?
-  /// The chosen account's windows under way.
-  let windows: [UsageWindow]
-  let export: (UsageExport.Format) -> Void
-  @Environment(\.dynamicTypeSize) private var typeSize
-
-  var body: some View {
-    let layout =
-      typeSize.isAccessibilitySize
-      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
-    return VStack(alignment: .leading, spacing: 0) {
-      layout {
-        if let focus = model.focus {
-          UsageChip {
-            model.choose(focus: nil)
-          } label: {
-            AgentMark(focus.agentId, size: 15)
-            Text(verbatim: accountName ?? names.agentName(focus.agentId)).contentTransition(.opacity).fontWeight(
-              .medium)
-            if let tier = focus.tier { Text(verbatim: tier).opacity(0.75) }
-          }
-          .layoutPriority(1)
-          if !windows.isEmpty { windowPick }
-        } else {
-          agentPick
-          scopePick
-        }
-        Spacer(minLength: 0)
-        PopButton {
-          UsageExport.Format.allCases.map { format in
-            .row(format.name, icon: format.icon, value: format.note) { export(format) }
-          }
-        } label: {
-          Image(icon: .download).font(Typography.icon(19)).foregroundStyle(Palette.ink2)
-            .frame(width: 44, height: 44).contentShape(Rectangle())
-        }
-        .padding(.trailing, -12)
-        .disabled(!model.canExport)
-        .opacity(model.canExport ? 1 : 0.35)
-        .accessibilityLabel(Text("Export"))
-        .accessibilityIdentifier("usage-export")
-      }
-      .buttonStyle(.plain)
-      if let window = model.window, !model.behind { UsageWindowNote(window: window) }
-      if model.modelFilter != nil || model.projectFilter != nil { drills }
-    }
-    .padding(.bottom, 4)
-  }
-
-  private var agentPick: some View {
-    PopButton {
-      let used = Set(model.used.values.flatMap(\.self))
-      let ids = names.order.filter(used.contains) + used.subtracting(names.order).sorted()
-      return [.row(String(localized: "All agents"), icon: .layers, on: true) {}, .line]
-        + ids.map { id in
-          let focus = UsageFocus.agent(id, hosts: hosts)
-          return .row(names.agentName(id), art: AgentMark(id, size: 18), value: focus.tier) {
-            model.choose(focus: focus)
-          }
-        }
-    } label: {
-      UsagePick(icon: .filter, text: Text("All agents"))
-    }
-    .accessibilityIdentifier("usage-agents")
-  }
-
-  @ViewBuilder private var scopePick: some View {
-    if model.fromComputer == true || model.scope == .kettu {
-      PopButton {
-        [
-          .row(String(localized: "Logs + Kettu"), icon: .databaseCylinder, on: model.scope == .computer) {
-            model.choose(scope: .computer)
-          },
-          .row(String(localized: "Kettu only"), icon: .bot, on: model.scope == .kettu) { model.choose(scope: .kettu) },
-        ]
-      } label: {
-        UsagePick(icon: .databaseCylinder, text: model.scope == .kettu ? Text("Kettu only") : Text("Logs + Kettu"))
-      }
-      .accessibilityIdentifier("usage-source")
-    }
-  }
-
-  private var windowPick: some View {
-    PopButton {
-      windows.map { window in
-        .row(window.name, icon: .timer, on: model.window?.id == window.id) { model.choose(window: window) }
-      }
-        + (model.window == nil
-          ? []
-          : [.line, .row(String(localized: "Back to 30 days"), icon: .calendar) { model.choose(window: nil) }])
-    } label: {
-      UsagePick(icon: .timer, text: model.window.map { Text(verbatim: $0.name) } ?? Text("Plan window"))
-    }
-    .accessibilityIdentifier("usage-window")
-  }
-
-  private var drills: some View {
-    UsageWrap(spacing: 8) {
-      if let id = model.modelFilter {
-        UsageChip {
-          model.choose(model: id)
-        } label: {
-          Text("Model")
-          Text(verbatim: id.isEmpty ? String(localized: "Unknown model") : names.safe(id)).fontWeight(.medium)
-        }
-      }
-      if let path = model.projectFilter {
-        UsageChip {
-          model.choose(project: path)
-        } label: {
-          Text("Project")
-          Text(verbatim: path.isEmpty ? String(localized: "No project") : names.projectName(path))
-            .fontWeight(.medium)
-        }
-      }
-    }
-    .padding(.bottom, 6)
   }
 }
 

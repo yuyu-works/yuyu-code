@@ -514,8 +514,7 @@ extension NotificationsModel {
     else { return }
     switch destination {
     case .agent(let hostId, let agentId):
-      app.popToRoot()
-      app.open(.manage(hostId, .agent(agentId)))
+      app.openExternalUsage(hostId: hostId, scopeToSender: true, agent: agentId)
     case .usage(let hostId):
       app.openExternalUsage(hostId: hostId, scopeToSender: true)
     case nil: break

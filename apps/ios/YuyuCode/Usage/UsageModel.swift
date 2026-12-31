@@ -1,8 +1,14 @@
 import SwiftUI
 import YuyuKit
 
-/// The page's two parts, which its two tiles switch.
-enum UsagePart: Hashable { case stats, quota }
+/// The two tabs of the usage page.
+enum UsagePart: Hashable, Sendable { case stats, quota }
+
+/// Repeated links must also reset the selection when the destination is already visible.
+struct UsageRequest: Hashable, Sendable {
+  let id = UUID()
+  let part: UsagePart
+}
 
 /// The agents the statistics keep to: one agent on every computer that has it, or the agents
 /// signed in to one account.

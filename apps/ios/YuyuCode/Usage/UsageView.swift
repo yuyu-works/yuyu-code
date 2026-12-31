@@ -2,13 +2,12 @@ import SwiftUI
 import YuyuKit
 
 /// Usage of every computer, or of the one chosen in the title: the statistics and the plan quota,
-/// switched by the two tiles on top. It opens on the quota from Home's ring; a limit's notice
+/// switched by the two tabs on top. It opens on the quota from Home's ring; a limit's notice
 /// opens it on its computer and account.
 struct UsageView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.scenePhase) private var phase
   @Environment(\.inSplitLayout) private var inSplitLayout
-  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
   @AppStorage("usageHideAccountNames") private var hidden = false
   @AppStorage("usageAccountNumbers") private var recorded = Data()
   @AppStorage("quotaSort") private var storedSort = QuotaSort.risk
@@ -18,7 +17,9 @@ struct UsageView: View {
   /// The accounts' own order, a key a line.
   @AppStorage("quotaOrder") private var savedOrder = ""
   @State private var model = UsagePageModel()
-  @State private var part = UsagePart.quota
+  @State private var part: UsagePart
+  @State private var scrolled = false
+  @State private var pickingAccount = false
   @State private var hostId: String?
   @State private var now = Date.now
   /// The window whose details show.
@@ -30,7 +31,9 @@ struct UsageView: View {
   /// The agent the page was opened for, until its account was found.
   @State private var wanted: String?
 
-  init(hostId: String? = nil, agent: String? = nil) {
+  init(hostId: String? = nil, agent: String? = nil, initial: UsagePart? = nil) {
+    let quota = hostId != nil || agent != nil || UserDefaults.standard.bool(forKey: "usageShowsQuota")
+    _part = State(initialValue: initial ?? (quota ? .quota : .stats))
     _hostId = State(initialValue: hostId)
     _wanted = State(initialValue: agent)
   }
@@ -80,10 +83,9 @@ struct UsageView: View {
           )
           .padding(.top, 40)
         } else {
-          UsageTiles(
-            part: Binding(get: { part }, set: show), tile: model.tile,
-            reading: model.isImporting || model.board == nil && hosts.contains(where: \.mayAnswer),
-            quota: quota, displayMode: displayMode)
+          UsageTabs(
+            part: Binding(get: { part }, set: show), title: quotaTitle,
+            count: quota.cards.filter { $0.risk != .other }.count)
           switch part {
           case .stats: stats(hosts, quota, names)
           case .quota:
@@ -102,8 +104,27 @@ struct UsageView: View {
     .contentMargins(.bottom, 32, for: .scrollContent)
     .scrollPosition($position)
     .environment(\.quotaCurrencySymbols, currencySymbols(quota))
-    .listGround()
-    .modifier(UsageBar(model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now))
+    .background(UsageStyle.ground.ignoresSafeArea())
+    .onScrollGeometryChange(for: Bool.self) {
+      $0.contentOffset.y + $0.contentInsets.top > 54
+    } action: { _, value in
+      scrolled = value
+    }
+    .modifier(
+      UsageBar(
+        model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now,
+        part: part,
+        title: scrolled
+          ? (part == .stats ? String(localized: "Usage statistics") : quotaTitle) : String(localized: "Usage"),
+        tools: tools(hosts, quota, names), top: { position.scrollTo(edge: .top) })
+    )
+    .drawer(isPresented: $pickingAccount) { UsageAccountPicker(cards: quota.cards, model: model) }
+    .onChange(of: part, initial: true) { _, value in
+      #if DEBUG
+        if UsageGallery.isOn { return }
+      #endif
+      UserDefaults.standard.set(value == .quota, forKey: "usageShowsQuota")
+    }
     .onChange(of: numbers, initial: true) { _, next in
       if let data = try? JSONEncoder().encode(next) { recorded = data }
     }
@@ -176,22 +197,24 @@ struct UsageView: View {
 
   // MARK: Statistics
 
-  @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> some View {
-    if !model.neverCounted, model.board != nil || model.error != nil || !hosts.contains(where: \.state.isConnected) {
-      Section {
-        UsageTools(
-          model: model, hosts: hosts, names: names, accountName: account(quota)?.name,
-          windows: windows(quota)
-        ) { export($0, names) }
-        StatsView(model: model, hosts: hosts, names: names)
-      } header: {
-        UsageRangeBar(model: model) { datesShown = true }
-          .padding(.horizontal, 16)
-          .background(Palette.app)
-          .padding(.horizontal, -16)
-      }
-    } else {
+  private var quotaTitle: String { String(localized: "Plan quota") }
+
+  private func tools(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> UsageTools {
+    UsageTools(
+      model: model, hosts: hosts, names: names, cards: quota.cards, windows: windows(quota),
+      hidden: $hidden, accounts: { pickingAccount = true }
+    ) { export($0, names) }
+  }
+
+  private func stats(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> some View {
+    Section {
+      tools(hosts, quota, names).chips
       StatsView(model: model, hosts: hosts, names: names)
+    } header: {
+      UsageRangeBar(model: model) { datesShown = true }
+        .padding(.horizontal, 16)
+        .background(UsageStyle.ground)
+        .padding(.horizontal, -16)
     }
   }
 
@@ -257,7 +280,6 @@ struct UsageView: View {
     opened = nil
     part = next
     position.scrollTo(edge: .top)
-    if next == .quota { Task { await model.readAgain() } }
   }
 
   /// An account's card opens its statistics.
@@ -364,6 +386,10 @@ private struct UsageBar: ViewModifier {
   @Binding var hostId: String?
   @Binding var hidden: Bool
   let now: Date
+  let part: UsagePart
+  let title: String
+  let tools: UsageTools
+  let top: () -> Void
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var still
 
@@ -374,20 +400,26 @@ private struct UsageBar: ViewModifier {
       .toolbar {
         ToolbarItem(placement: .principal) {
           VStack(spacing: 1) {
-            Text("Usage").font(Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15))
-              .lineLimit(1).accessibilityAddTraits(.isHeader)
+            Button(action: top) { Text(verbatim: title) }.buttonStyle(.plain).font(
+              Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15)
+            )
+            .lineLimit(1).accessibilityAddTraits(.isHeader)
             subtitle
           }
         }
         ToolbarItem(placement: .topBarTrailing) {
           GlassGroup {
-            Button {
-              withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
-            } label: {
-              GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
+            if part == .stats {
+              tools
+            } else {
+              Button {
+                withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
+              } label: {
+                GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
+              }
+              .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
+              .accessibilityIdentifier("usage-privacy")
             }
-            .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
-            .accessibilityIdentifier("usage-privacy")
             Button {
               Task { await model.refresh() }
             } label: {
@@ -430,6 +462,11 @@ private struct UsageBar: ViewModifier {
       if chevron {
         Image(icon: .chevronDown).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.faint)
       }
+      if part == .stats, model.window == nil, case .custom(let from, let to) = model.range {
+        let calendar = UsageCalendar()
+        Text(verbatim: "· " + UsageWords.span(DayRange(from: from, to: calendar.add(days: 1, to: to)), calendar))
+          .lineLimit(1).minimumScaleFactor(0.7)
+      }
       if let at = model.readAt, model.showingSaved || (!model.busy && !model.loading) {
         let offline = !hosts.isEmpty && !hosts.contains(where: \.mayAnswer)
         Text(verbatim: "· " + UsageFormat.lastRead(at, now: now, offline: offline))
@@ -438,7 +475,7 @@ private struct UsageBar: ViewModifier {
         Text("· \(String(localized: "Reading…"))").fixedSize()
       }
     }
-    .font(Typography.scaled(12.5, relativeTo: .caption, largest: 1.15)).foregroundStyle(Palette.ink3).monospacedDigit()
+    .font(Typography.scaled(12.5, relativeTo: .caption, largest: 1.15)).foregroundStyle(Palette.ink3)
   }
 }
 
