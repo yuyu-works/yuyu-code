@@ -53,6 +53,9 @@ public struct HostCache: Sendable {
   public private(set) var sessionsRevision: Int?
   /// True until a live `sessions.list` sync completes after startup, disconnect, or global resync.
   public private(set) var needsSessionsBaselineSync = true
+  // A clean resume also freezes the revision cursor, but only a reset invalidates the board.
+  private var requiresFullSessionList = false
+  public var boardListReady: Bool { loaded && !requiresFullSessionList }
   /// Monotonic counter invalidating superseded or interrupted `sessions.list` syncs.
   private var sessionsSyncEpoch = 0
   /// Active in-flight `sessions.list` sync epoch currently buffering concurrent session events.
@@ -270,7 +273,10 @@ public struct HostCache: Sendable {
     bufferedSessionEvents.removeAll()
     sinceAsked[.sessions] = nil
     needsSessionsBaselineSync = true
-    if resetRevision { sessionsRevision = nil }
+    if resetRevision {
+      sessionsRevision = nil
+      requiresFullSessionList = true
+    }
   }
 
   /// Starts a `sessions.list` sync, returning the `since` cursor and buffering concurrent list events.
@@ -280,15 +286,18 @@ public struct HostCache: Sendable {
     activeSessionsSyncEpoch = epoch
     // The connection can deliver events before the reload task starts.
     bufferedSessionEvents = sinceAsked.removeValue(forKey: .sessions)?.ordered ?? []
-    let since: Int? = supportsDelta ? (forceFull || !loaded ? 0 : (sessionsRevision ?? 0)) : nil
+    let since: Int? = supportsDelta ? (forceFull || !boardListReady ? 0 : (sessionsRevision ?? 0)) : nil
     return SessionsSyncToken(epoch: epoch, since: since)
   }
 
   /// Clears buffered concurrent events if an in-flight `sessions.list` sync fails or is cancelled.
-  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) {
-    guard activeSessionsSyncEpoch == token.epoch else { return }
+  /// Only a failure of the current read can leave a gap to retry.
+  @discardableResult
+  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) -> Bool {
+    guard activeSessionsSyncEpoch == token.epoch else { return false }
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
+    return true
   }
 
   /// Finishes a `sessions.list` sync, applying the response and replaying any newer live events that
@@ -300,6 +309,7 @@ public struct HostCache: Sendable {
     clearPrepared: Bool = true
   ) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
+    if sync.failure == nil && sync.delta?.full != false { requiresFullSessionList = false }
     let buffered = bufferedSessionEvents
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()

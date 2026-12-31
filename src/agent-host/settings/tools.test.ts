@@ -900,6 +900,24 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       values: { rules: 'git status', every: false },
     }) as unknown as InstalledYuyuPlugin
 
+  it('previews and applies global proxy changes from custom to off to environment', async () => {
+    const h = makeBotSettingsTools({ directAccess: false })
+    const change = (value: string) =>
+      h.tools.call(caller, CHANGE_SETTINGS, { changes: [{ id: 'advanced.proxy', value }] })
+    const url = 'http://proxy.example:8080'
+    await change(url)
+    expect(h.readFile().proxy).toMatchObject({ mode: 'custom', url })
+    await change('off')
+    const off = { value: 'off', text: 'advanced.proxy.off' }
+    expect(h.askSpy.mock.calls[1]?.[1].items).toMatchObject([{ from: { value: url }, to: off }])
+    expect(h.readFile().proxy).toEqual({ mode: 'off' })
+    await change('')
+    expect(h.askSpy.mock.calls[2]?.[1].items).toMatchObject([
+      { from: off, to: { value: '', text: 'advanced.proxy.useEnvironment' } },
+    ])
+    expect(h.readFile().proxy).toEqual({ mode: 'environment' })
+  })
+
   it('applies ordinary settings directly with inline Undo when directAccess is true', async () => {
     const h = makeBotSettingsTools({ directAccess: true })
     const res = await h.tools.call(caller, CHANGE_SETTINGS, {

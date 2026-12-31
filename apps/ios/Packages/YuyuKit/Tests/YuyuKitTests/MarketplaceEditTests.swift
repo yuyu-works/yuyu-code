@@ -300,6 +300,42 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   }
 }
 
+@Test(arguments: [false, true]) func editMarketSkillsPreservesDisplayNamesByID(changeAgents: Bool) async throws {
+  var raw = try #require(try JSONValue(encoding: makeSkill(id: "one", name: "tools")).objectValue)
+  raw["projects"] = ["mode": "only", "paths": ["/work/tools"]]
+  raw["displayName"] = "常用工具"
+  let original = JSONValue.object(raw)
+  var other = raw
+  other["id"] = "two"
+  other["displayName"] = "Other tools"
+  let sibling = JSONValue.object(other)
+  if changeAgents {
+    raw["agents"] = ["codex"]
+  } else {
+    raw["on"] = false
+  }
+  let changed = JSONValue.object(raw)
+  let channel = MarketplaceEditChannel { method, params in
+    if method == "settings.get" {
+      return ["marketplace": ["mcp": [], "skills": [sibling, original]]]
+    }
+    let put = params["patch"]?["marketplace"]?["skillsEdit"]?["put"]
+    #expect(put == [changed])
+    return ["marketplace": ["mcp": [], "skills": [sibling, changed]]]
+  }
+
+  let client = HostClient(channel: channel)
+  let settings = try await client.marketplace()
+  var skill = try #require(settings.skills.first { $0.id == "one" })
+  if changeAgents {
+    skill.agents = .some(["codex"])
+  } else {
+    skill.on = false
+  }
+  _ = try await client.editMarketSkills(put: [skill])
+  #expect(try JSONValue(encoding: settings.skills[0]) == sibling)
+}
+
 @Test func editMarketSkillsLegacyHostReadsAuthoritativeListBeforeMerging() async throws {
   let existing = makeSkill(id: "example/skills:existing", name: "existing")
   let added = makeSkill(id: "example/skills:added", name: "added")

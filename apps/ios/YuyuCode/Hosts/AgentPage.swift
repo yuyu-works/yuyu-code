@@ -733,11 +733,12 @@ struct AgentPage: View {
     if providers || own != nil {
       Section {
         if providers {
+          let bound = host.boundProviders(for: agent.id).map(\.provider)
+          let lead: SetLead = bound.count == 1 ? .view(ProviderMark(provider: bound[0])) : .icon(.plug)
           SetLink(.manage(host.id, .providers)) {
             SetRow(
-              Text("From model providers"), lead: .icon(.plug),
-              value: host.boundProviders(for: agent.id).map(\.provider.name).nonEmptyList.map { Text(verbatim: $0) }
-                ?? Text("None"))
+              Text("From model providers"), lead: lead,
+              value: bound.map(\.name).nonEmptyList.map { Text(verbatim: $0) } ?? Text("None"))
           }
         }
         if let own {

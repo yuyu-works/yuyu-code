@@ -6,7 +6,7 @@ import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
 
 export interface ScreenReturn extends RemoteDesktopAttachOptions {
   stop(): void
-  choose(watchOnly: ScreenWindowState['watchOnly']): void
+  choose(choice: ScreenWindowState): void
 }
 
 interface ScreenWindowsStore {

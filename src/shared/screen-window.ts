@@ -16,15 +16,19 @@ import type { ClipboardText } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
+export interface ScreenChoice {
+  watchOnly?: 'user' | 'owner'
+  /** Local time of an explicit choice. A timestamp alone means the user resumed control. */
+  choiceAt?: number
+}
+
 /** What a window needs to go on where another one is. */
-export interface ScreenHandover {
+export interface ScreenHandover extends ScreenChoice {
   requestId?: string
   hostId: string
   hostName: string
   platform?: Platform
   mode: RemoteDesktopMode
-  /** Local state carried between the app's windows, never saved in settings. */
-  watchOnly?: 'user' | 'owner'
   /** Continue this app's viewer without taking another device's control. */
   replaces?: string
   quality: RemoteDesktopQuality
@@ -56,14 +60,13 @@ export interface ScreenWindowLastFrame {
 }
 
 /** One open window, as the main window hears of it. */
-export interface ScreenWindowState {
+export interface ScreenWindowState extends ScreenChoice {
   requestId?: string
   hostId: string
   hostName: string
   /** Whether it has connected, so the main window lets go of the computer. */
   taken: boolean
   small?: boolean
-  watchOnly?: ScreenHandover['watchOnly']
 }
 
 export interface ScreenWindowsPart {
@@ -128,7 +131,7 @@ export interface ScreenWindowSends {
   'screen-window:close': [hostId: string, requestId?: string]
   /** From such a window's own page. */
   'screen-window:needs-consent': []
-  'screen-window:taken': [watchOnly?: ScreenHandover['watchOnly']]
+  'screen-window:taken': [watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number]
   'screen-window:failed': [error: ScreenWindowError]
   'screen-window:last-frame': [dataUrl: string]
   'screen-window:give-back': [handover: ScreenHandover]
@@ -157,7 +160,7 @@ export interface ScreenWindowApi {
   screen: {
     target(): Promise<ScreenHandover | null>
     /** Says that the window is connected and keeps the main window's read-only state current. */
-    taken(watchOnly?: ScreenHandover['watchOnly']): void
+    taken(watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number): void
     /** Reports that connecting failed before the window took over. */
     failed(error: ScreenWindowError): void
     /** Sends the last decoded thumbnail in memory so the hub card keeps showing it. */
@@ -205,7 +208,7 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     unknown
   >
   const requestId = (value as ScreenHandover).requestId
-  const { watchOnly, replaces } = value as ScreenHandover
+  const { watchOnly, choiceAt, replaces } = value as ScreenHandover
   if (requestId !== undefined && !screenHostId(requestId)) return null
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
@@ -215,6 +218,7 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     ...(requestId ? { requestId } : {}),
     hostName: hostName.slice(0, NAME_LIMIT),
     ...(watchOnly === 'owner' || watchOnly === 'user' ? { watchOnly } : {}),
+    ...(Number.isFinite(choiceAt) ? { choiceAt } : {}),
     ...(screenHostId(replaces) ? { replaces } : {}),
     ...(platform === 'darwin' || platform === 'win32' || platform === 'linux' ? { platform } : {}),
     mode,

@@ -2842,6 +2842,7 @@ data class MemoryOverview(
     val providers: MemoryProvidersConfig? = null,
     val availableBackends: List<PluginMemoryBackendInfo>? = null,
     val layers: Map<String, MemoryLayerBackendStatus>? = null,
+    val botEnabled: Boolean? = null,
 ) {
     val effectiveProviders: MemoryProvidersConfig
         get() = providers ?: MemoryProvidersConfig()

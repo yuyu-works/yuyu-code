@@ -541,15 +541,37 @@
   pointer-events: none;
 }
 
-.k-rd-viewport .k-rd-tag:has(button) {
+.k-rd-viewport .k-rd-tag[data-side='bottom'] {
+  top: auto;
+  bottom: 10px;
+}
+
+.k-rd-viewport .k-rd-tag[data-side] {
+  max-height: calc(50% - 10px);
+  overflow: auto;
+  pointer-events: auto;
   height: auto;
   max-width: calc(100% - 20px);
   flex-wrap: wrap;
   padding: 4px 4px 4px 10px;
 }
 
-.k-rd-tag .k-rd-btn {
+.k-rd-tag-toggle {
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
   pointer-events: auto;
+}
+
+.k-rd-tag [role='status']:empty {
+  position: absolute;
+}
+
+.k-rd-click-guard {
+  position: absolute;
+  z-index: 4;
 }
 
 /* Percentages in the transform refer to the whole viewport, independent of the glyph size. */

@@ -447,6 +447,7 @@ public struct MarketSearch: Hashable, Sendable, Codable {
 public struct MarketSkill: Hashable, Sendable, Codable, Identifiable {
   public var id: String
   public var name: String
+  public var displayName: String? = nil
   public var description: String
   /// `catalog`, `github`, `local` or `kettu`.
   public var source: String
@@ -456,12 +457,15 @@ public struct MarketSkill: Hashable, Sendable, Codable, Identifiable {
   public var on: Bool
   public var projects: McpProjects?
 
-  private enum Keys: String, CodingKey { case id, name, description, source, origin, version, agents, on, projects }
+  private enum Keys: String, CodingKey {
+    case id, name, displayName, description, source, origin, version, agents, on, projects
+  }
 
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: Keys.self)
     try c.encode(id, forKey: .id)
     try c.encode(name, forKey: .name)
+    try c.encodeIfPresent(displayName, forKey: .displayName)
     try c.encode(description, forKey: .description)
     try c.encode(source, forKey: .source)
     try c.encode(origin, forKey: .origin)

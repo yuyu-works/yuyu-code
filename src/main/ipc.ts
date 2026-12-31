@@ -156,6 +156,7 @@ import {
   parseRotateProjectRecoveryInput,
   parseRotateTeamRecoveryInput,
   parseSetProjectMemberRoleInput,
+  parseTeamFormRequest,
   parseUpdateProjectMetadataInput,
   parseUuidField,
   parseWithdrawResourceInput,
@@ -476,8 +477,7 @@ export function whenSettled<T>(
 /** The most of a failed start's error that is searched for blocked paths. */
 const START_ERROR_LIMIT = 16_384
 
-// What the menu bar panel's page may call: the reads it shares with the window, its host port and
-// its own calls. Its preload exposes no other, and main refuses the rest from it all the same.
+// Restrict the menu bar panel to shared reads, its host port and its own calls.
 const PANEL_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
@@ -497,8 +497,7 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:host-agents',
 ])
 
-// What the page of a window that shows a computer's screen may call: the look and the language, the
-// connection to a computer, and its own window.
+// A standalone viewer only needs appearance, language, connection and window controls.
 const SCREEN_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
@@ -1963,6 +1962,10 @@ export function registerIpcHandlers({
   handle('teams:set-active', 1, (_, teamId) =>
     requireTeams().setActiveTeam(teamId === null ? null : parseUuidField(teamId, 'teamId')),
   )
+  handle('teams:form-draft', 1, (_, raw) => {
+    const input = parseTeamFormRequest(raw)
+    return requireTeams(input.form === 'team' ? 'create' : undefined).formDraft(input)
+  })
   handle('teams:prepare-recovery-code', 1, (_, kind) => {
     if (kind !== 3 && kind !== 4) throw new TypeError('Recovery code kind must be 3 or 4')
     return requireTeams().prepareRecoveryCode(kind)

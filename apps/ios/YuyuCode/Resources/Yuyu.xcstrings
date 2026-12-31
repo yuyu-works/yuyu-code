@@ -1974,6 +1974,116 @@
         }
       }
     },
+    "The jump host’s key has changed. Check its fingerprint first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳板机的主机密钥已变化，请先核对跳板机的指纹。"
+          }
+        }
+      }
+    },
+    "Check and trust the jump host’s fingerprint first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先核对并信任跳板机的指纹。"
+          }
+        }
+      }
+    },
+    "Couldn’t connect through the jump host. Check its connection first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法通过跳板机连接，请先检查跳板机的连接。"
+          }
+        }
+      }
+    },
+    "The computer doesn’t trust this host key. Check the server’s fingerprint.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑不信任这枚主机密钥，请核对服务器指纹。"
+          }
+        }
+      }
+    },
+    "The computer couldn’t read its known hosts file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑无法读取已知主机文件。"
+          }
+        }
+      }
+    },
+    "The computer couldn’t read the SSH key file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑无法读取 SSH 密钥文件。"
+          }
+        }
+      }
+    },
+    "The SSH agent isn’t available on the computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑上的 SSH 代理不可用。"
+          }
+        }
+      }
+    },
+    "Check SSH servers and sign-ins on %@. The save wasn’t confirmed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没收到保存确认，请检查 %@ 上的 SSH 服务器和登录凭据。"
+          }
+        }
+      }
+    },
+    "The server wasn’t saved. The sign-in may still be on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器没存成，登录凭据可能还留在 %@ 上。"
+          }
+        }
+      }
+    },
+    "Server saved on %@. Check its fingerprint before connecting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器已保存到 %@。连接前请核对指纹。"
+          }
+        }
+      }
+    },
     "Couldn’t save on %@.": {
       "extractionState": "manual",
       "localizations": {
@@ -7768,6 +7878,18 @@
         }
       }
     },
+    "Get an API key from %@": {
+      "comment": "The console name includes any spaces needed in Chinese.",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去%@获取 API 密钥"
+          }
+        }
+      }
+    },
     "Get it in person, by phone or in a ticket, not from this page.": {
       "extractionState": "manual",
       "localizations": {
@@ -9142,6 +9264,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "最低版本"
+          }
+        }
+      }
+    },
+    "Mixed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不一致"
           }
         }
       }
@@ -13609,6 +13742,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "点按开始语音输入"
+          }
+        }
+      }
+    },
+    "You’ll see shared skills and prompts once %@ checks your device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@核对你的设备以后，才看得到共享的技能和提示词"
           }
         }
       }
@@ -19193,13 +19337,13 @@
         }
       }
     },
-    "Your running tasks here will stop. Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first.": {
+    "Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留。要先检查或交付，请取消退出，去电脑上处理。"
+            "value": "电脑上的代码和未交付的改动都会保留。要先检查或交付，请取消退出，去电脑上处理。"
           }
         }
       }

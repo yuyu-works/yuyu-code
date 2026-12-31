@@ -514,7 +514,7 @@ it('carries a read-only choice across windows without taking control from anothe
   expect(options).toMatchObject({ initialMode: 'view', watchOnly: 'user', replaces: 'previous' })
   expect(options).not.toHaveProperty('takeOver', true)
   patch({ phase: 'live', mode: 'view', viewerId: 'v', watchOnly: 'user' })
-  expect(standalone.taken).toHaveBeenLastCalledWith('user')
+  expect(standalone.taken).toHaveBeenLastCalledWith('user', undefined)
 })
 
 it('hands the first painted picture and the last thumbnail back to the standalone window', () => {
@@ -726,6 +726,147 @@ it('hides only an idle local pointer and restores it on motion, exit, menus or c
   } finally {
     vi.useRealTimers()
   }
+})
+
+it.each(['early', 'late'])(
+  'keeps consecutive clicks on the same layer with a %s grant',
+  async (grant) => {
+    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+    const { container } = mount({ mode: 'view' })
+    renderViewerStyles()
+    const canvas = container.querySelector('canvas')!
+    const down = vi.fn()
+    const up = vi.fn()
+    canvas.addEventListener('pointerdown', down)
+    canvas.addEventListener('pointerup', up)
+    const action = () => container.querySelector<HTMLButtonElement>('.k-rd-tag .k-rd-btn')
+    // The DOM test environment has no layout. Supply the screen and button dimensions,
+    // hit-testing each press against the current CSS placement and any remaining cover.
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
+    const hit = (x: number, y: number) => {
+      const button = action()
+      if (button) {
+        const bottom = getComputedStyle(button.closest('.k-rd-tag')!).bottom === '10px'
+        const rect = new DOMRect(220, bottom ? 560 : 10, 150, 30)
+        button.getBoundingClientRect = () => rect
+        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) return button
+      }
+      const cover = container.querySelector<HTMLElement>('.k-rd-click-guard')
+      if (cover) {
+        const { left, top, width, height } = cover.style
+        if (
+          x >= parseFloat(left) &&
+          x < parseFloat(left) + parseFloat(width) &&
+          y >= parseFloat(top) &&
+          y < parseFloat(top) + parseFloat(height)
+        )
+          return cover
+      }
+      return canvas
+    }
+    const click = async (x: number, y: number, detail: number) => {
+      const point = { clientX: x, clientY: y, pointerId: 1, button: 0, detail }
+      const target = hit(x, y)
+      fireEvent.pointerDown(target, point)
+      fireEvent.mouseDown(target, point)
+      fireEvent.pointerUp(target, point)
+      await act(async () => {
+        fireEvent.click(target, point)
+      })
+    }
+    await click(275, 25, 1)
+    await click(275, 25, 2)
+    expect(toggle).not.toHaveBeenCalled()
+    expect(hit(275, 575)).toBe(action())
+    down.mockClear()
+    up.mockClear()
+    await click(275, 575, 1)
+    if (grant === 'early') patch({ mode: 'control' })
+    await click(275, 575, 2)
+    if (grant === 'late') patch({ mode: 'control' })
+    expect(toggle).toHaveBeenCalledExactlyOnceWith('studio')
+    expect(down).not.toHaveBeenCalled()
+    expect(up).not.toHaveBeenCalled()
+    await click(500, 430, 1)
+    expect(down).toHaveBeenCalledOnce()
+    expect(up).toHaveBeenCalledOnce()
+  },
+)
+
+it.each(['before', 'after'])(
+  'withdraws the prompt when permission is lost %s the click',
+  async (when) => {
+    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    if (when === 'after') {
+      fireEvent.click(canvas)
+      expect(button('Request control')).toBeTruthy()
+    }
+    patch({ notice: { code: 'permission_lost', message: '' } })
+    const tag = container.querySelector('.k-rd-tag')!
+    expect(tag.textContent).toBe('Read-only')
+    fireEvent.click(canvas)
+    fireEvent.wheel(canvas, { deltaY: 2 })
+    fireEvent.keyDown(canvas, { key: 'a' })
+    expect(tag.textContent).toBe('Read-only')
+    expect(toggle).not.toHaveBeenCalled()
+    patch({ notice: null })
+    fireEvent.click(canvas)
+    await act(async () => {
+      fireEvent.click(button('Request control'))
+    })
+    expect(toggle).toHaveBeenCalledOnce()
+    expect(tag.textContent).toBe('Read-only')
+  },
+)
+
+it.each(['Enter', ' '])(
+  'keeps the focused prompt and supports keyboard reopening with %s',
+  async (key) => {
+    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+    const { container } = mount({ mode: 'view' })
+    const status = container.querySelector('.k-rd-tag [role="status"]')
+    const activate = (element: HTMLElement) => {
+      fireEvent.keyDown(element, { key })
+      fireEvent.keyUp(element, { key })
+      if (element instanceof HTMLButtonElement) fireEvent.click(element, { detail: 0 })
+    }
+    vi.useFakeTimers()
+    try {
+      fireEvent.keyDown(container.querySelector('.k-rd-stage')!, { key: 'a', code: 'KeyA' })
+      const action = button('Request control')
+      act(() => action.focus())
+      act(() => vi.advanceTimersByTime(6000))
+      expect(document.activeElement).toBe(action)
+      expect(status?.textContent).toBeTruthy()
+      expect(action.getAttribute('aria-describedby')).toBe(status?.id)
+      const tag = within(container.querySelector<HTMLElement>('.k-rd-tag')!).getByRole('button', {
+        name: 'Read-only',
+      })
+      act(() => tag.focus())
+      act(() => vi.advanceTimersByTime(6000))
+      expect(status?.textContent).toBe('')
+      expect(action.isConnected).toBe(false)
+      activate(tag)
+      const again = button('Request control')
+      act(() => again.focus())
+      act(() => vi.advanceTimersByTime(6000))
+      await act(async () => {
+        activate(document.activeElement as HTMLElement)
+      })
+      expect(toggle).toHaveBeenCalledExactlyOnceWith('studio')
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
+it('names the local control action in the Chinese read-only hint', () => {
+  applyLanguage('zh-CN')
+  const { container } = mount({ mode: 'view' })
+  fireEvent.click(container.querySelector('canvas')!)
+  expect(button('在这里操作').getAttribute('aria-describedby')).toBeTruthy()
 })
 
 it.each(['wheel', 'key', 'click'])(

@@ -409,6 +409,8 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
   public var zhDescription: String?
   public var currency: String?
   public var keyUrl: String?
+  public var consoleName: String?
+  public var zhConsoleName: String?
   public var isCodingPlan: Bool?
   public var modelKeywords: [String]?
   public var endpoints: ProviderEndpoints
@@ -423,7 +425,7 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
     endpoints: ProviderEndpoints = ProviderEndpoints(), authKind: ProviderAuthKind = .bearer,
     headers: [String: String]? = nil, balance: ProviderBalanceSpec? = nil, models: [ProviderPresetModel] = [],
     zhName: String? = nil, description: String? = nil, zhDescription: String? = nil,
-    modelKeywords: [String]? = nil
+    modelKeywords: [String]? = nil, consoleName: String? = nil, zhConsoleName: String? = nil
   ) {
     self.id = id
     self.name = name
@@ -434,6 +436,8 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
     self.zhDescription = zhDescription
     self.currency = currency
     self.keyUrl = keyUrl
+    self.consoleName = consoleName
+    self.zhConsoleName = zhConsoleName
     self.isCodingPlan = isCodingPlan
     self.modelKeywords = modelKeywords
     self.endpoints = endpoints
@@ -445,7 +449,7 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
 
   private enum CodingKeys: String, CodingKey {
     case id, name, zhName, icon, category, description, zhDescription, currency, keyUrl, isCodingPlan
-    case modelKeywords, endpoints, authKind, headers, balance, models
+    case consoleName, zhConsoleName, modelKeywords, endpoints, authKind, headers, balance, models
   }
 
   public init(from decoder: any Decoder) throws {
@@ -459,6 +463,8 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
     zhDescription = try c.decodeIfPresent(String.self, forKey: .zhDescription)
     currency = try c.decodeIfPresent(String.self, forKey: .currency)
     keyUrl = try c.decodeIfPresent(String.self, forKey: .keyUrl)
+    consoleName = try c.decodeIfPresent(String.self, forKey: .consoleName)
+    zhConsoleName = try c.decodeIfPresent(String.self, forKey: .zhConsoleName)
     isCodingPlan = try c.decodeIfPresent(Bool.self, forKey: .isCodingPlan)
     modelKeywords = try c.decodeIfPresent([String].self, forKey: .modelKeywords)
     endpoints = try c.decodeIfPresent(ProviderEndpoints.self, forKey: .endpoints) ?? ProviderEndpoints()
@@ -466,6 +472,35 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
     headers = try c.decodeIfPresent([String: String].self, forKey: .headers)
     balance = try c.decodeIfPresent(ProviderBalanceSpec.self, forKey: .balance)
     models = try c.decodeIfPresent([ProviderPresetModel].self, forKey: .models) ?? []
+  }
+
+  private var showsChinese: Bool { ShownLanguage.locale.language.languageCode == .chinese }
+
+  public var displayName: String {
+    if showsChinese, let zhName, !zhName.isEmpty { return zhName }
+    return name
+  }
+
+  public var displayDescription: String? {
+    if showsChinese, let zhDescription, !zhDescription.isEmpty { return zhDescription }
+    return description
+  }
+
+  public var displayConsoleName: String {
+    let label = showsChinese ? zhConsoleName : consoleName
+    if let label, !label.isEmpty { return label }
+    return displayName
+  }
+
+  /// Match the desktop's spacing where Latin letters or digits meet Chinese text.
+  public var consoleInText: String {
+    let label = displayConsoleName
+    guard showsChinese else { return label }
+    func gap(_ character: Character?) -> String {
+      guard let character, character.isASCII, character.isLetter || character.isNumber else { return "" }
+      return " "
+    }
+    return gap(label.first) + label + gap(label.last)
   }
 
   /// Matches preset name, localized name, id, description, `modelKeywords`, or listed models.

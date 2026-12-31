@@ -49,7 +49,8 @@ export class KeyChanges {
     projectId?: string | null,
   ): TeamFailure | undefined {
     const until = secrets.keyLimits?.[operation + '/' + (projectId ?? 'team')]
-    if (until && until > this.support.now()) return { ok: false, code: 'rate_limited' }
+    const now = this.support.now()
+    if (until && until > now) return { ok: false, code: 'rate_limited', retryAfterMs: until - now }
   }
 
   async refused(

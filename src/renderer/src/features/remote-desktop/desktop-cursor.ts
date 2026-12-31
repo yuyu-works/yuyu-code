@@ -100,28 +100,6 @@ export class DesktopCursor {
     }
   }
 
-  /** React owns visibility and artwork. A move alone can go straight to the mounted overlay. */
-  move(
-    previous: WatchedCursor,
-    next: WatchedCursor,
-    style?: Pick<CSSStyleDeclaration, 'transform'>,
-  ): boolean {
-    if (
-      !style ||
-      // A shape change may still be waiting for React to commit its position.
-      (style.transform && style.transform !== previous.transform) ||
-      !previous.visible ||
-      !next.visible ||
-      !next.transform ||
-      previous.shape !== next.shape ||
-      previous.picture !== next.picture ||
-      previous.image !== next.image
-    )
-      return false
-    style.transform = next.transform
-    return true
-  }
-
   private paint(): void {
     if (!this.style) return
     const shape = this.state?.shape ?? 'arrow'

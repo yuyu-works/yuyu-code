@@ -29,8 +29,9 @@ final class SessionModel {
     SessionBoardWork(
       id: id, summaries: host.summaries, index: host.homeIndex,
       tasks: session?.id == id ? session?.background ?? [] : [],
-      live: host.state.isConnected && host.loaded && host.cachedAt == nil && host.gaps[.sessions] == nil
-        && cachedAt == nil && !retryingSnapshot && session?.id == id,
+      connected: host.signal == .online, connecting: host.boardConnecting, loaded: host.boardListReady,
+      listCached: host.cachedAt != nil, listGap: host.gaps[.sessions] != nil, sessionCached: cachedAt != nil,
+      retryingSnapshot: retryingSnapshot, sessionMatches: session?.id == id,
       hasSwarm: hasSwarm, swarmMembers: swarmMembers, watched: host.screens.isWatched(id),
       needsRead: needsRead, awaitingSnapshot: awaitingSnapshot)
   }
@@ -822,6 +823,7 @@ final class SessionModel {
   /// `screen` shows this session; each screen that does holds its own watch on it.
   func appear(_ screen: UUID) async {
     host.screens.appear(screen, sessionId: id)
+    host.retryMissingSessionList()
     host.screenChanged(id)
     if let tapClaim { releaseTap(tapClaim) }
     if thread == nil { drawCached() }

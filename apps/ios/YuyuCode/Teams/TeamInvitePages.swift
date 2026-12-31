@@ -694,15 +694,20 @@ private struct InvitePromises: View {
     VStack(alignment: .leading, spacing: 14) {
       Text("After you join", tableName: "Yuyu").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink)
         .accessibilityAddTraits(.isHeader)
-      promise(
-        yuyuText("Your computer is never handed over to anyone"),
-        yuyuText("Every task waits for your review and confirmation before running on your computer."))
+      if YuyuBrand.TEAM_TASKS {
+        promise(
+          yuyuText("Your computer is never handed over to anyone"),
+          yuyuText("Every task waits for your review and confirmation before running on your computer."))
+      }
       promise(
         yuyuText("Your own skills, prompts, memory and sessions stay private"),
         yuyuText("The team can’t see or change them."))
-      promise(
-        yuyuText("Task details unlock once \(inviter) checks your device"),
-        yuyuText("Until then, only IDs and status are shown."))
+      let note = yuyuText("Until then, only IDs and status are shown.")
+      if YuyuBrand.TEAM_TASKS {
+        promise(yuyuText("Task details unlock once \(inviter) checks your device"), note)
+      } else {
+        promise(yuyuText("You’ll see shared skills and prompts once \(inviter) checks your device"), note)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.top, 22)

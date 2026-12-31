@@ -27,6 +27,25 @@ import Testing
     #expect(host.last?.params == ["sessionId": "sess-1", "startOver": true])
   }
 
+  @Test func archivingTheProjectHidesBothActionsUntilRestored() {
+    func failure(projectArchived: Bool, sessionArchived: Bool = false) -> SessionStartFailure {
+      SessionStartFailure.resolve(
+        status: .failed, origin: .user, isBotWork: false,
+        error: SessionError(message: "Folder moved", detail: "ENOENT", canStartOver: true),
+        isOnline: true, isArchived: sessionArchived, isProjectArchived: projectArchived,
+        worktreeUnreadable: false, agentRemoved: false
+      )
+    }
+
+    let readOnly = SessionStartFailure.failed(
+      .init(message: "Folder moved", detail: "ENOENT", showRetry: false, showStartOver: false))
+    #expect(failure(projectArchived: true) == readOnly)
+    #expect(
+      failure(projectArchived: false)
+        == .failed(.init(message: "Folder moved", detail: "ENOENT", showRetry: true, showStartOver: true)))
+    #expect(failure(projectArchived: false, sessionArchived: true) == readOnly)
+  }
+
   @Test func resolveCoversRegularFailedCanStartOverAuthRequiredBotWorkOfflineArchivedRemovedAndFallback() {
     let baseError = SessionError(message: "Context limit", detail: "stderr line")
 

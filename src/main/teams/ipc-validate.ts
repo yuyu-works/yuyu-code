@@ -10,6 +10,8 @@ import type {
   PublishResourceInput,
   RegisterRepoInput,
   RestoreMemberInput,
+  TeamFormFields,
+  TeamFormRequest,
   TeamRecoveryMode,
   TeamResourceKind,
   TeamResourceScope,
@@ -123,6 +125,44 @@ function parseConfirmedGroups(
     const groupValue = parseStringField(obj.value, `${label}[${idx}].value`, 16, 1)
     return { index, value: groupValue }
   })
+}
+
+// Pick only the fields that belong to each editor, even if a caller sent the whole form.
+export function parseTeamFormFields(form: TeamFormRequest['form'], raw: unknown): TeamFormFields {
+  const fields = asPlainObject(raw, 'values')
+  const name = parseStringField(fields.name, 'name', 1024, 0)
+  if (form === 'team') return { name }
+  if (form === 'project') {
+    return { name, description: parseOptionalStringField(fields.description, 'description', 4096) }
+  }
+  const { kind } = fields
+  if (kind !== 'skill' && kind !== 'prompt') throw new TypeError('Invalid resource kind')
+  return {
+    name,
+    kind,
+    summary: parseOptionalStringField(fields.summary, 'summary', 2048),
+    body: parseStringField(fields.body, 'body', 524288, 0),
+  }
+}
+
+export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
+  const input = asPlainObject(raw, 'teamForm')
+  const { form } = input
+  if (form !== 'team' && form !== 'project' && form !== 'resource') {
+    throw new TypeError('Invalid team form')
+  }
+  return {
+    form,
+    instanceId: parseStringField(input.instanceId, 'instanceId', 128),
+    myAccountId: parseUuidField(input.myAccountId, 'myAccountId'),
+    teamId: form === 'team' ? undefined : parseUuidField(input.teamId, 'teamId'),
+    projectId:
+      form === 'resource' ? parseOptionalUuidField(input.projectId, 'projectId') : undefined,
+    resourceId:
+      form === 'resource' ? parseOptionalUuidField(input.resourceId, 'resourceId') : undefined,
+    values: input.values === undefined ? undefined : parseTeamFormFields(form, input.values),
+    discard: parseOptionalBooleanField(input.discard, 'discard'),
+  }
 }
 
 export function parseCreateTeamInput(raw: unknown): CreateTeamInput {

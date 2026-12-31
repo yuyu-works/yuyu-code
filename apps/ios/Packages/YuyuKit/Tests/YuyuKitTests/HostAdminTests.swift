@@ -290,6 +290,18 @@ private let settings: JSONValue = [
     #expect(unknownModeProxy == .environment)
   }
 
+  @Test func channelSummaryTracksOnlyReportedChannels() {
+    let summary = HostSettings.Updates.channelSummary
+    #expect(summary(["stable", "beta"]) == .mixed)
+    #expect(summary(["beta", "stable"]) == .mixed)
+    #expect(summary(["stable", nil]) == .stable)
+    #expect(summary(["beta"]) == .beta)
+    #expect(summary(["stable", "stable"]) == .stable)
+    #expect(summary(["beta", nil, "beta"]) == .beta)
+    #expect(summary([nil, nil]) == nil)
+    #expect(summary([]) == nil)
+  }
+
   @Test func automaticUpdateSwitchLeavesMatchingComputersAlone() {
     #expect(HostSettings.Updates.automaticMode(from: "download", enabling: true) == nil)
     #expect(HostSettings.Updates.automaticMode(from: "download", enabling: false) == "notify")

@@ -69,6 +69,16 @@ test('pasting just the last part of an invitation explains what is missing witho
   assert.equal(world.seen.length, calls);
 });
 
+test('the invitation preview does not promise team tasks in either language', async () => {
+  const { flows, screen } = await invited();
+  assert.ok(screen.lines.includes('加入团队'));
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+  screen.language = 'en';
+  flows.update();
+  assert.ok(screen.lines.includes('Join team'));
+  assert.doesNotMatch(screen.lines.join(' '), /任务|task/i);
+});
+
 test('an invitation says what it is for, and the team opens once it is used', async () => {
   const { app, joined, screen, world } = await invited();
   assert.deepEqual(screen.lines.slice(0, 5), ['支付组', '服务器', '山雀内网', '邀请人', '林晓']);

@@ -23,7 +23,8 @@ import type {
 } from '@shared/remote-desktop'
 import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
 import type { PointerMoves } from '@shared/remote-desktop-moves'
-import type { ScreenHandover } from '@shared/screen-window'
+import type { ViewerAccess } from './remote-desktop-control'
+import type { ScreenChoice } from '@shared/screen-window'
 import type { RemoteDesktopSessionSnapshot as LiveSnapshot } from './remote-desktop-sessions'
 import type { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import type { DisplaySleep } from '@renderer/features/remote-desktop/display-sleep'
@@ -98,7 +99,6 @@ export interface RemoteDesktopSessionSnapshot {
 export interface RemoteDesktopCanvasSink {
   small?: boolean
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
-  cursorStyle?: Pick<CSSStyleDeclaration, 'transform'>
   interactive?: boolean
   drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null
@@ -117,12 +117,7 @@ export interface ManagedSession {
   hostName: string
   connectEpoch: number
   pendingIntent: boolean
-  /** Watch for the pane, request once for its user, check a page open,
-   * follow the desktop, or respect a demotion until an explicit grant. */
-  intent: 'watch' | 'pane-watch' | 'pane-control' | 'open' | 'desktop' | 'demoted'
-  probe?: { modeChanged: boolean }
-  handBack?: { viewerId: string; id: string; cancel: () => void }
-  grantedMode?: RemoteDesktopMode
+  access: ViewerAccess
   target: RemoteDesktopPictureTarget
   activityId: string | null
   sink: RemoteDesktopCanvasSink | null
@@ -134,6 +129,7 @@ export interface ManagedSession {
   decoderNeedsKey: boolean
   /** Whether decoding in hardware failed, as it does without a decoder for it. */
   hardwareDecodingFailed: boolean
+  decodeId: number
   decodeStartByTs: Map<number, { seq: number; display: number; startedAt: number; fresh: boolean }>
   deferredAcks: DeferredVideoAck[]
   metrics: FrameMetrics
@@ -181,7 +177,7 @@ export interface RemoteDesktopSessionsState {
   lastActiveKey: string | null
 }
 
-export interface RemoteDesktopAttachOptions {
+export interface RemoteDesktopAttachOptions extends ScreenChoice {
   initialMode?: RemoteDesktopMode
   quality?: RemoteDesktopQuality
   /** The screen continues in another window of this app. */
@@ -190,10 +186,9 @@ export interface RemoteDesktopAttachOptions {
   onAttach?: (
     current: () => boolean,
     granted: () => RemoteDesktopMode | undefined,
-    watch: (choice: ScreenHandover['watchOnly']) => void,
+    watch: (choice: ScreenChoice) => void,
   ) => void
   replaces?: string
-  watchOnly?: ScreenHandover['watchOnly']
 }
 
 export function remoteDesktopSessionKey(hostId: string | null): string {
@@ -289,103 +284,4 @@ export function createEmptyRemoteDesktopSnapshot(
     lastFrameDataUrl: null,
     lastConnection: null,
   }
-}
-
-export function modeForOpen(
-  entry: ManagedSession,
-  options?: RemoteDesktopAttachOptions & { automatic?: boolean },
-) {
-  // Only an automatic retry continues the granted mode. A pane or a busy host did not set
-  // the user's preference. A handover continues the other window's actual session.
-  const watchOnly = options?.handover ? options.watchOnly : entry.snapshot.watchOnly
-  const pane = options?.initialMode !== undefined && !options.handover
-  const blocked = pane && (entry.intent === 'demoted' || !mayControl(entry.snapshot))
-  const mode = options?.automatic
-    ? entry.snapshot.mode
-    : watchOnly || blocked
-      ? 'view'
-      : (options?.initialMode ?? 'control')
-  if (options?.automatic) {
-    if (entry.intent === 'open') entry.intent = 'watch'
-  } else if (!pane) entry.intent = 'desktop'
-  else if (entry.intent !== 'demoted')
-    entry.intent = mode === 'view' ? 'pane-watch' : 'pane-control'
-  return { mode, watchOnly }
-}
-
-export function hostMode(
-  entry: ManagedSession,
-  {
-    mode,
-    activeController,
-    viewerId,
-  }: Pick<LiveSnapshot, 'mode' | 'activeController' | 'viewerId'>,
-): Partial<LiveSnapshot> {
-  const { snapshot, handBack } = entry
-  if (entry.probe) entry.probe.modeChanged = true
-  entry.grantedMode = mode
-  let watchOnly = snapshot.watchOnly
-  if (mode === 'control') {
-    if (entry.intent !== 'pane-watch') {
-      entry.intent = 'desktop'
-      if (watchOnly === 'owner') watchOnly = undefined
-    }
-  } else if (snapshot.mode === 'control' && entry.intent !== 'pane-watch') {
-    // A local hand-back first reports no controller, then the agent on newer hosts.
-    if (handBack && handBack.viewerId === viewerId && !activeController) {
-      entry.intent = 'watch'
-    } else {
-      entry.intent = 'demoted'
-      if (!activeController && !watchOnly) watchOnly = 'owner'
-    }
-  }
-  if (mode === 'view') handBack?.cancel()
-  return { mode, activeController, watchOnly }
-}
-
-export function occupied(session: LiveSnapshot): boolean {
-  return !!session.activeController && session.activeController.viewerId !== session.viewerId
-}
-
-export function mayControl(session: LiveSnapshot): boolean {
-  return !session.watchOnly && !occupied(session) && !session.agentOperator
-}
-
-export function planHandoff(entry: ManagedSession, options?: RemoteDesktopAttachOptions): void {
-  if (options?.handover) {
-    entry.intent = 'desktop'
-    return
-  }
-  if (entry.intent === 'demoted') return
-  if (
-    options?.initialMode === 'view' ||
-    (!options?.initialMode && entry.snapshot.watchOnly === 'user')
-  ) {
-    entry.intent = 'pane-watch'
-  } else if (
-    !options?.initialMode &&
-    (entry.intent === 'pane-watch' || entry.intent === 'watch' || entry.intent === 'pane-control')
-  ) {
-    entry.intent = 'open'
-  } else if (options?.initialMode === 'control' && entry.intent !== 'pane-control') {
-    entry.intent = entry.snapshot.mode === 'control' ? 'pane-control' : 'pane-watch'
-  }
-}
-
-export function handoverMode(
-  session: LiveSnapshot,
-  entry: ManagedSession | undefined,
-  fromCard: boolean,
-): Pick<ScreenHandover, 'mode' | 'watchOnly' | 'replaces'> {
-  const { watchOnly } = session
-  const mode = watchOnly
-    ? 'view'
-    : fromCard &&
-        (entry?.intent === 'watch' || entry?.intent === 'pane-watch') &&
-        mayControl(session)
-      ? 'control'
-      : session.mode
-  const replaces =
-    session.mode === 'control' && (entry?.comeback.params().replaces ?? session.viewerId)
-  return { mode, ...(watchOnly ? { watchOnly } : {}), ...(replaces ? { replaces } : {}) }
 }

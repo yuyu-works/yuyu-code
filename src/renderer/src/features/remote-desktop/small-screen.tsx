@@ -52,7 +52,6 @@ function SmallPicture({
   const { hostId, key } = initial
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[key])
   const canvas = useRef<HTMLCanvasElement>(null)
-  const cursor = useRef<HTMLSpanElement>(null)
   const [control, setControl] = useState(false)
   const [focused, setFocused] = useState(true)
   const drag = useRef<{ x: number; y: number } | null>(null)
@@ -96,9 +95,6 @@ function SmallPicture({
       canvas: picture,
       small: true,
       interactive: false,
-      get cursorStyle() {
-        return cursor.current?.style
-      },
       resizeCanvas,
       drawFrame,
     })
@@ -174,7 +170,6 @@ function SmallPicture({
       />
       {phase === 'live' && mode === 'view' && !current.cursorIncluded && current.cursor.visible && (
         <ViewerCursor
-          ref={cursor}
           cursor={current.cursor}
           platform={platform}
           width={child.innerWidth}

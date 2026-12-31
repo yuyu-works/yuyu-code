@@ -508,6 +508,7 @@ const api: YuyuApi = {
           syncAll: () => invoke('teams:sync-all'),
           syncTeam: (instanceId, teamId) => invoke('teams:sync-team', instanceId, teamId),
           setActiveTeam: (teamId) => invoke('teams:set-active', teamId),
+          formDraft: (input) => invoke('teams:form-draft', input),
           prepareRecoveryCode: (kind) => invoke('teams:prepare-recovery-code', kind),
           cancelRecoveryDraft: (draftToken) => invoke('teams:cancel-recovery-draft', draftToken),
           createTeam: (input) => invoke('teams:create', input),

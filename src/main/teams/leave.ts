@@ -15,6 +15,7 @@ import { TeamHttpClient } from './http'
 import { parseUuidField } from './ipc-validate'
 import type { LocalTeam, TeamAccountContext, TeamManagerOptions } from './manager'
 import {
+  clearProjectDrafts,
   emptyTeamState,
   KeyringUnavailableError,
   readTeamSecrets,
@@ -350,6 +351,7 @@ export class DepartureCleanup {
         dropProjectAccess(secrets, projectId)
         await writeTeamSecrets(...path, cipher, secrets)
       }
+      await clearProjectDrafts(...path, projectId)
       delete state.clearingProject
       await writeTeamState(...path, state)
       this.pending.delete(dir)
