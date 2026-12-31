@@ -95,6 +95,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { ClipboardBanner } from './clipboard-banner'
 import { ViewerCursor } from './watched-cursor'
+import { ReadOnlyTag } from './read-only-tag'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { ShortcutAccess } from './shortcut-access'
@@ -1531,7 +1532,17 @@ export function RemoteDesktopViewer({
               }}
               onContextMenu={(e) => e.preventDefault()}
             />
-            {showReadOnlyTag && <span className="k-rd-tag">{t('viewer.readOnly')}</span>}
+            {mode === 'view' && (
+              <ReadOnlyTag
+                key={sessionKey}
+                canvas={canvasRef}
+                visible={showReadOnlyTag}
+                blocked={anyMenuOpen || !!confirmCover || !!consent}
+                occupied={!!otherController}
+                switching={switching}
+                onControl={handleToggleReadOnly}
+              />
+            )}
             <textarea
               ref={imeRef}
               className="k-rd-ime-sink"
@@ -1555,7 +1566,15 @@ export function RemoteDesktopViewer({
                 syncCompositionBox(e.target.value.length > 0)
               }}
             />
-            {showWatchedCursor && <ViewerCursor cursor={cursor} />}
+            {showWatchedCursor && (
+              <ViewerCursor
+                cursor={cursor}
+                platform={hostPlatform}
+                width={viewportSize?.width}
+                display={displays.find((display) => display.index === activeDisplayIndex)}
+                frameWidth={effectiveResolution?.width}
+              />
+            )}
           </div>
 
           {consent && (

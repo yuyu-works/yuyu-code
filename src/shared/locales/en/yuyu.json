@@ -701,6 +701,8 @@
     "noStun": "P2P across networks isn't available right now, so only devices on the same network can connect directly."
   },
   "remoteDesktop": {
+    "watchHint": "Request control to use the mouse and keyboard.",
+    "requestControl": "Request control",
     "displayWaiting": "Waiting for a picture from this display…",
     "frameTimeout": "No new picture arrived. Try again."
   },

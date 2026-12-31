@@ -3,6 +3,7 @@ import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import {
   RemoteDesktopViewer,
   type RemoteDesktopViewerProps,
@@ -547,6 +548,188 @@ it('copies blocked text on demand and shows only the watched cursor in read-only
   expect(container.querySelector('canvas')?.hasAttribute('data-remote-control')).toBe(false)
 })
 
+function watchAt(ratio: number, hostPlatform?: RemoteDesktopViewerProps['hostPlatform']) {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000 * ratio)
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(1000 * ratio)
+  const display = {
+    id: 7,
+    index: 3,
+    name: 'Retina',
+    width: 2000,
+    height: 1200,
+    scaleFactor: 2,
+    primary: true,
+  }
+  return mount(
+    {
+      mode: 'view',
+      cursorIncluded: false,
+      displays: [{ ...display, index: 0, width: 4000 }, display],
+      activeDisplayIndex: 3,
+      resolution: { width: 800, height: 480 },
+    },
+    { hostPlatform },
+  )
+}
+
+it.each([
+  [0.4, 5 / 6],
+  [0.7, 5 / 6],
+  [0.9, 0.9],
+  [1, 1],
+  [1.5, 1.5],
+  [2, 1.5],
+])('scales all watched shapes and pictures at %sx around the actual hotspot', (ratio, scale) => {
+  const { container } = watchAt(ratio!)
+  const pointer = new DesktopCursor()
+  const state = { x: 0.25, y: 0.75, visible: true }
+  const check = (x: number, y: number) => {
+    patch({ cursor: pointer.watched()! })
+    const overlay = container.querySelector<HTMLElement>('.k-rd-cursor')!
+    const glyph = overlay.firstElementChild as HTMLElement
+    expect(overlay.style.transform).toBe(`translate(25%, 75%) translate(-${x}px, -${y}px)`)
+    expect(glyph.style.transformOrigin).toBe(`${x}px ${y}px`)
+    expect(glyph.style.transform).toBe(`scale(${scale})`)
+    return glyph
+  }
+  for (const [shape, x, y] of [
+    ['arrow', 0.5, 0.5],
+    ['pointingHand', 8, 2],
+    ['ibeam', 7, 10],
+    ['crosshair', 9, 9],
+    ['resizeHorizontal', 10, 7],
+    ['resizeVertical', 7, 10],
+  ] as const) {
+    pointer.receive({ ...state, shape }, true)
+    const glyph = check(x, y)
+    expect(glyph.getAttribute('fill')).toBe('var(--canvas-ink)')
+    expect(glyph.getAttribute('stroke')).toBe('var(--canvas)')
+    if (shape === 'arrow') {
+      expect(glyph.getAttribute('width')).toBe('12')
+      expect(glyph.getAttribute('height')).toBe('18')
+    }
+  }
+  const image = '1234567890abcdef'
+  pointer.add(
+    {
+      type: 'cursor.image',
+      id: image,
+      width: 4,
+      height: 4,
+      hotX: 1,
+      hotY: 2,
+      png: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADUlEQVR4nGNgGAUgAAABCAABgukLHQAAAABJRU5ErkJggg==',
+    },
+    true,
+  )
+  pointer.receive({ ...state, shape: 'arrow', image }, true)
+  const picture = check(1, 2)
+  expect(picture.tagName).toBe('IMG')
+  expect(picture.getAttribute('width')).toBe('4')
+  patch({ cursorIncluded: true })
+  expect(container.querySelector('.k-rd-cursor')).toBeNull()
+  patch({ cursorIncluded: false, mode: 'control' })
+  expect(container.querySelector('.k-rd-cursor')).toBeNull()
+})
+
+it.each(['win32', 'darwin', 'linux'] as const)(
+  'uses the %s host palette in either theme',
+  (platform) => {
+    const { container } = watchAt(1, platform)
+    patch({ cursor: { x: 0.25, y: 0.5, visible: true, shape: 'arrow' } })
+    for (const theme of ['dark', 'light']) {
+      container.dataset.theme = theme
+      const svg = container.querySelector('.k-rd-cursor svg')!
+      expect(svg.getAttribute('fill')).toBe(
+        platform === 'win32' ? 'var(--canvas)' : 'var(--canvas-ink)',
+      )
+      expect(svg.getAttribute('stroke')).toBe(
+        platform === 'win32' ? 'var(--canvas-ink)' : 'var(--canvas)',
+      )
+    }
+  },
+)
+
+it('hides only an idle local pointer and restores it on motion, exit, menus or control', () => {
+  vi.useFakeTimers()
+  try {
+    renderViewerStyles()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    const cursor = () => getComputedStyle(canvas).cursor
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(1999))
+    expect(cursor()).not.toBe('none')
+    act(() => vi.advanceTimersByTime(1))
+    expect(cursor()).toBe('none')
+    fireEvent.pointerMove(canvas)
+    expect(cursor()).not.toBe('none')
+    act(() => vi.advanceTimersByTime(2000))
+    fireEvent.pointerLeave(canvas)
+    expect(cursor()).not.toBe('none')
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2000))
+    fireEvent.click(button('Stream diagnostics'))
+    expect(cursor()).not.toBe('none')
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2500))
+    expect(cursor()).not.toBe('none')
+    fireEvent.click(button('Stream diagnostics'))
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(cursor()).toBe('none')
+    patch({ mode: 'control' })
+    expect(cursor()).not.toBe('none')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['wheel', 'key', 'click'])(
+  'offers control once on %s, then only on another click',
+  async (action) => {
+    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    const key = () =>
+      fireEvent.keyDown(container.querySelector('.k-rd-stage')!, { key: 'a', code: 'KeyA' })
+    const hint = () => container.querySelector<HTMLButtonElement>('.k-rd-tag .k-rd-btn')
+    vi.useFakeTimers()
+    try {
+      if (action === 'wheel') fireEvent.wheel(canvas, { deltaY: 2 })
+      if (action === 'key') key()
+      if (action === 'click') fireEvent.click(canvas)
+      expect(hint()?.textContent).toBe('Request control')
+      expect(toggle).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(6000))
+      patch({ phase: 'reconnecting', hasFirstFrame: false })
+      patch({ phase: 'live', hasFirstFrame: true })
+      key()
+      fireEvent.wheel(canvas, { deltaY: 2 })
+      expect(hint()).toBeNull()
+      fireEvent.click(canvas)
+      await act(async () => {
+        fireEvent.click(hint()!)
+      })
+      expect(toggle).toHaveBeenCalledExactlyOnceWith('studio')
+      patch({ mode: 'control' })
+      expect(hint()).toBeNull()
+      patch({ mode: 'view' })
+      key()
+      expect(hint()).toBeTruthy()
+      patch({
+        activeController: { viewerId: 'b', deviceId: 'phone', deviceName: 'Phone', via: 'direct' },
+      })
+      fireEvent.click(canvas)
+      expect(hint()).toBeNull()
+      expect(button('Take over')).toBeTruthy()
+      expect(toggle).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
 function fullscreenViewer(theme = 'light', props: Partial<RemoteDesktopViewerProps> = {}) {
   const { container } = mount({}, props)
   const page = container.querySelector('.k-rd-page')!
@@ -792,5 +975,28 @@ it('can opt out of shortcut capture on exit through the folded full-screen toolb
     expect(send.mock.lastCall?.[3]?.captureShortcuts).toBe(false)
   } finally {
     restore()
+  }
+})
+
+it('hides the stationary pointer again after focus returns over the picture', () => {
+  vi.useFakeTimers()
+  try {
+    renderViewerStyles()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    const matches = canvas.matches.bind(canvas)
+    vi.spyOn(canvas, 'matches').mockImplementation(
+      (selector) => selector === ':hover' || matches(selector),
+    )
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(getComputedStyle(canvas).cursor).toBe('none')
+    fireEvent.blur(window)
+    expect(getComputedStyle(canvas).cursor).not.toBe('none')
+    fireEvent.focus(window)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(getComputedStyle(canvas).cursor).toBe('none')
+  } finally {
+    vi.useRealTimers()
   }
 })
