@@ -700,6 +700,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const rdSession = useRemoteDesktopSessionsStore((s) =>
     remoteHost ? (s.byKey[remoteDesktopSessionKey(remoteHost.hostId)] ?? null) : null,
   )
+  const small = useSmallScreen(remoteHost?.hostId ?? null)
 
   const control = (method: 'computer.takeOver' | 'computer.handBack') => {
     if (!sessionId || readOnly) return
@@ -761,8 +762,12 @@ export default function ComputerPane({ panel }: { panel: string }) {
       />
     )
   } else if (remoteHost) {
+    // The floating viewer can keep painting while this pane changes computers or displays.
+    const index = small ? rdSession?.activeDisplayIndex : undefined
+    const displayId = rdSession?.displays.find((d) => d.index === index)?.id
     body = (
       <RemoteScreenWatch
+        key={JSON.stringify([remoteHost.hostId, index, displayId])}
         hostId={remoteHost.hostId}
         hostName={remoteHost.hostName}
         control={activeControl}

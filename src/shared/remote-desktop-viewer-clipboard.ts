@@ -44,6 +44,11 @@ export class ViewerClipboard {
 
   /** A new connection, whose computer may hold something else by now. */
   reset(): void {
+    this.forgetSharedText()
+  }
+
+  /** A remote copy we skipped can make the last shared text stale. */
+  forgetSharedText(): void {
     this.both = null
   }
 

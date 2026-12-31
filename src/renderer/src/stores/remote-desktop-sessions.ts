@@ -1214,12 +1214,11 @@ function startConnection(
         sessionClosed(entry, msg.reason)
         break
       case 'clipboard':
-        if (controlled(entry.hostId) && entry.sink?.interactive !== false)
-          void entry.clipboard.receive(msg)
-        break
       case 'clipboard.long':
-        if (controlled(entry.hostId) && entry.sink?.interactive !== false)
-          commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
+        if (!controlled(entry.hostId) || inputCanvas(entry)?.interactive === false) {
+          entry.clipboard.forgetSharedText()
+        } else if (msg.type === 'clipboard') void entry.clipboard.receive(msg)
+        else commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
         break
       case 'session.pong': {
         const rtt = Math.max(1, Math.round(transport.monotonicMs() - msg.sentAtMs))
@@ -1546,6 +1545,7 @@ export function detachRemoteDesktopViewer(
   if (!entry) return
   if (expectedSink && entry.sink?.small?.mirror === expectedSink) {
     const small = entry.sink.small
+    if (entry.access.action?.state === 'checking') entry.access.cancelRequest()
     if (expectedSink.interactive) releaseEntryInputs(entry)
     delete small.mirror
     small.setPaneActive(false)

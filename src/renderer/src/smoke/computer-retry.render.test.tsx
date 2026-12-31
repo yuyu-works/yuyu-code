@@ -16,6 +16,7 @@ import * as hostApi from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import {
   disconnectRemoteDesktopSession,
+  dismissRemoteDesktopClipboardNotice,
   reconnectRemoteDesktopSession,
   resetRemoteDesktopSessionsForTest,
   useRemoteDesktopSessionsStore,
@@ -73,6 +74,7 @@ function mountPane(
   control: 'agent' | 'you' | 'asks',
   request = vi.fn().mockResolvedValue(idle),
   initial = pane,
+  waitingHost = 'host',
 ) {
   applyLanguage('en')
   seedStores()
@@ -88,26 +90,30 @@ function mountPane(
   let current = computer
   const update = (value: typeof computer, turnStartedAt = 1) => {
     current = value
+    const waiting = { ...value, remoteHost: { ...value.remoteHost, hostId: waitingHost } }
     useThreadsStore.setState({
       replicas: {
         running: { state: { session: { computer: value, turnStartedAt }, order: [], byId: {} } },
-        waiting: { state: { session: { computer: value, turnStartedAt }, order: [], byId: {} } },
+        waiting: { state: { session: { computer: waiting, turnStartedAt }, order: [], byId: {} } },
       } as never,
     })
   }
   update(computer)
   let emit!: (message: RemoteDesktopViewerInbound) => void
+  let emitSecond!: typeof emit
   const send = vi.fn()
+  const secondSend = vi.fn()
   const opens: (string | undefined)[] = []
   const command = vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
   resetRemoteDesktopSessionsForTest({
-    openBinaryViewer: (_, params) => {
+    openBinaryViewer: (hostId, params) => {
       opens.push(params?.mode)
       return {
-        send,
+        send: hostId === 'second' ? secondSend : send,
         close() {},
         onMessage(listener) {
-          emit = listener
+          if (hostId === 'second') emitSecond = listener
+          else emit = listener
           return () => {}
         },
       }
@@ -179,14 +185,14 @@ function mountPane(
       </TooltipProvider>,
     )
   const canvas = () => view.container.querySelector('canvas')!
-  const live = () =>
+  const live = (displayIndex = 0, deliver = emit) =>
     act(async () => {
-      emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
-      emit({
+      deliver({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+      deliver({
         type: 'video',
         packet: {
           kind: 'jpeg',
-          displayIndex: 0,
+          displayIndex,
           cursorIncluded: false,
           hardwareEncoded: false,
           seq: 1,
@@ -231,6 +237,8 @@ function mountPane(
         .filter((msg) => msg.type === 'session.setMode' || msg.type === 'session.takeOver'),
     canvas,
     live,
+    secondLive: () => live(0, emitSecond),
+    secondSend,
     send,
     emit: (message: RemoteDesktopViewerInbound) => emit(message),
     drawImage,
@@ -1082,6 +1090,10 @@ it.each([
   'mirror',
   'pane takeover',
   'pane asks',
+  'pane switch hosts',
+  'pane switch displays',
+  'pane asks reply while closed',
+  'pane asks reply after reopen',
   'paste',
   'shared paste',
   'watch clipboard',
@@ -1113,7 +1125,8 @@ it.each([
     kind.startsWith('standalone'),
     kind === 'hidden during shrink' ? () => waiting : undefined,
   )
-  const sharing = kind.endsWith('clipboard') || kind === 'shared paste'
+  const paneClipboard = kind === 'pane takeover' || kind === 'pane asks'
+  const sharing = kind.endsWith('clipboard') || kind === 'shared paste' || paneClipboard
   const clipboard = {
     read: vi.fn().mockResolvedValue({ kind: 'text', text: 'Local' }),
     write: vi.fn().mockResolvedValue(undefined),
@@ -1154,12 +1167,19 @@ it.each([
     <TooltipProvider>
       {stand ? <ScreenRoot target={target} /> : <SmallWindowPage />}
     </TooltipProvider>,
+    kind === 'pane switch hosts' ? 'second' : 'host',
   )
   // happy-dom may share the canvas prototype between windows. Track the actual paint target.
+  const paneLost = vi.fn(() => false)
+  t.getContext.mockReturnValue({ drawImage: t.drawImage, isContextLost: paneLost } as never)
   vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
     this: HTMLCanvasElement,
   ) {
-    return { drawImage: this.ownerDocument === child.document ? childDraw : t.drawImage } as never
+    return (
+      this.ownerDocument === child.document
+        ? { drawImage: childDraw }
+        : { drawImage: t.drawImage, isContextLost: paneLost }
+    ) as never
   })
   try {
     if (!stand)
@@ -1292,6 +1312,10 @@ it.each([
           message: { type: 'clipboard', id, part: 0, parts: 1, text: 'Remote ' + id },
         })
       })
+    const receiveLong = () => {
+      act(() => t.emit({ type: 'control', message: { type: 'clipboard.long' } }))
+      return useRemoteDesktopSessionsStore.getState().byKey.host?.clipboardNotice
+    }
     if (kind.endsWith('clipboard')) {
       await receive(1)
       expect.soft(clipboard.write).not.toHaveBeenCalled()
@@ -1312,12 +1336,16 @@ it.each([
         expect(clipboard.write.mock.calls.at(-1)?.[0]).toBe('Remote 4')
         return
       }
-      if (kind === 'watch clipboard')
-        fireEvent.click(mini.getByRole('button', { name: 'Read-only' }))
-      else
-        act(() => {
-          child.dispatchEvent(new Event('blur'))
+      // Both sides now hold the same text. A copy while watching changes only the remote side.
+      clipboard.read.mockResolvedValue({ kind: 'text', text: 'Remote 2' })
+      const operate = (on: boolean) =>
+        act(async () => {
+          if (kind === 'watch clipboard')
+            fireEvent.click(mini.getByRole('button', { name: on ? 'Control here' : 'Read-only' }))
+          else child.dispatchEvent(new Event(on ? 'focus' : 'blur'))
         })
+      await operate(false)
+      t.send.mockClear()
       await receive(3)
       await act(async () => {
         fireEvent.paste(picture, { clipboardData: { getData: () => 'ignored' } })
@@ -1325,15 +1353,45 @@ it.each([
       expect(clipboard.write).not.toHaveBeenCalled()
       expect(clipboard.read).not.toHaveBeenCalled()
       expect(inputs()).toEqual([])
+      const copies = () => t.send.mock.calls.flatMap(([m]) => (m.type === 'clipboard' ? [m] : []))
+      await operate(true)
+      expect(copies()).toEqual([expect.objectContaining({ text: 'Remote 2' })])
+      expect(copies()[0]).not.toHaveProperty('paste')
+      await act(async () => {
+        fireEvent.paste(picture, { clipboardData: { getData: () => 'Remote 2' } })
+      })
+      expect(copies().slice(1)).toEqual([
+        expect.objectContaining({ text: 'Remote 2', paste: true }),
+      ])
+      await operate(false)
+      await receive(4)
+      clipboard.read.mockResolvedValue({ kind: 'private' })
+      await operate(true)
+      expect(copies()).toHaveLength(2)
+      expect(clipboard.write).not.toHaveBeenCalled()
       expect(t.modes()).toEqual([])
       return
     }
-    if (kind === 'pane takeover' || kind === 'pane asks') {
+    if (kind.startsWith('pane ')) {
       t.change('view', agentHolder)
       t.setControl('agent')
       t.view.rerender(pane)
-      const asks = kind === 'pane asks'
-      if (asks) {
+      const asks = kind.startsWith('pane asks')
+      if (kind.startsWith('pane asks reply')) {
+        const old = Promise.withResolvers<typeof idle>()
+        const current = Promise.withResolvers<typeof idle>()
+        t.request.mockClear().mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+        t.setControl('asks')
+        expect(t.request).toHaveBeenCalledTimes(1)
+        t.view.rerender(<></>)
+        if (kind === 'pane asks reply while closed') await act(async () => old.resolve(idle))
+        t.view.rerender(pane)
+        if (kind === 'pane asks reply after reopen') await act(async () => old.resolve(idle))
+        expect(t.modes()).toEqual([])
+        expect(t.request).toHaveBeenCalledTimes(2)
+        await act(async () => current.resolve(idle))
+        expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+      } else if (asks) {
         t.change('view')
         t.setControl('asks')
         expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
@@ -1348,6 +1406,11 @@ it.each([
       const mirror = t.canvas()
       fireEvent.keyDown(mirror, { key: 'ArrowLeft', code: 'ArrowLeft' })
       expect(inputs()).toEqual([])
+      if (paneClipboard) {
+        await receive(1)
+        expect(clipboard.write).not.toHaveBeenCalled()
+        expect(receiveLong()).toBeNull()
+      }
       await t.live()
       t.send.mockClear()
       press()
@@ -1356,6 +1419,75 @@ it.each([
       t.input()
       clickPicture(mirror)
       expect(inputs()).toEqual(['key', 'mouseButton', 'mouseButton'])
+      if (kind === 'pane switch hosts' || kind === 'pane switch displays') {
+        const hosts = kind === 'pane switch hosts'
+        if (hosts) {
+          t.view.rerender(
+            <TooltipProvider>
+              <ComputerPane panel="waiting" />
+            </TooltipProvider>,
+          )
+          t.drawImage.mockClear()
+          await t.secondLive()
+          expect(t.drawImage).toHaveBeenCalledOnce()
+          expect(useRemoteDesktopSessionsStore.getState().byKey.second?.hasFirstFrame).toBe(true)
+          t.view.rerender(pane)
+        } else {
+          const displays = [0, 1].map((index) => ({
+            id: index + 1,
+            index,
+            name: String(index),
+            width: 300,
+            height: 150,
+            scaleFactor: 1,
+            primary: index === 0,
+          }))
+          const report = (activeDisplayIndex: number) =>
+            act(() =>
+              t.emit({
+                type: 'control',
+                message: { type: 'displays.changed', activeDisplayIndex, displays },
+              }),
+            )
+          report(0)
+          await t.live()
+          t.send.mockClear()
+          t.input()
+          fireEvent.click(t.view.container.querySelectorAll('.kp-cdisplay-btn')[1]!)
+          expect(t.send).toHaveBeenCalledWith({ type: 'session.selectDisplay', displayIndex: 1 })
+          report(1)
+          childDraw.mockClear()
+          t.drawImage.mockClear()
+          paneLost.mockReturnValue(true)
+          await t.live(1)
+          expect(childDraw).toHaveBeenCalledOnce()
+          expect(t.drawImage).not.toHaveBeenCalled()
+          expect(useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(true)
+          paneLost.mockReturnValue(false)
+        }
+        t.send.mockClear()
+        fireEvent.keyDown(t.canvas(), { key: 'ArrowLeft', code: 'ArrowLeft' })
+        clickPicture(t.canvas())
+        expect(inputs()).toEqual([])
+        await t.live(hosts ? 0 : 1)
+        press()
+        clickPicture(picture)
+        t.input()
+        expect(inputs()).toEqual(['key'])
+        expect(t.secondSend.mock.calls.filter(([m]) => m.type === 'input')).toEqual([])
+        expect(t.opens).toHaveLength(hosts ? 2 : 1)
+        expect(child.close).not.toHaveBeenCalled()
+        return
+      }
+      if (paneClipboard) {
+        vi.mocked(document.hasFocus).mockReturnValue(true)
+        act(() => mirror.focus())
+        await receive(2)
+        expect.soft(clipboard.write.mock.calls.map(([text]) => text)).toEqual(['Remote 2'])
+        expect.soft(receiveLong()).toEqual({ kind: 'long' })
+        act(() => dismissRemoteDesktopClipboardNotice('host'))
+        clipboard.write.mockClear()
+      }
       await act(async () => {
         fireEvent.click(t.view.getAllByRole('button', { name: asks ? 'Done' : 'Hand back' })[0]!)
       })
@@ -1365,6 +1497,11 @@ it.each([
       fireEvent.keyDown(mirror, { key: 'ArrowRight', code: 'ArrowRight' })
       clickPicture(mirror)
       expect(inputs()).toEqual([])
+      if (paneClipboard) {
+        await receive(3)
+        expect(clipboard.write).not.toHaveBeenCalled()
+        expect(receiveLong()).toBeNull()
+      }
       expect(t.opens).toHaveLength(1)
       return
     }
