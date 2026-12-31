@@ -237,14 +237,17 @@ async function takePane(t: ReturnType<typeof mountPane>) {
   t.setControl('you')
 }
 
-function pageInput(t: ReturnType<typeof mountPane>) {
-  const canvas = t.canvas()
+function clickCanvas(canvas: HTMLCanvasElement) {
   canvas.setPointerCapture = vi.fn()
   canvas.releasePointerCapture = vi.fn()
   const point = { button: 0, pointerId: 1, clientX: 25, clientY: 10 }
   fireEvent.pointerDown(canvas, point)
   fireEvent.mouseDown(canvas, { ...point, detail: 1 })
   fireEvent.pointerUp(canvas, point)
+}
+
+function pageInput(t: ReturnType<typeof mountPane>) {
+  clickCanvas(t.canvas())
   fireEvent.keyDown(t.view.container.querySelector('.k-rd-stage')!, {
     key: 'ArrowLeft',
     code: 'ArrowLeft',
@@ -549,7 +552,7 @@ const ownAgent = { ...scout, sourceSessionId: 'running' }
 const agentHolder = { ...other, viewerId: 'agent', callerKind: 'agent' as const }
 const myself = { ...other, viewerId: 'v' }
 
-it.each(['before', 'after', 'stay in pane'])(
+it.each(['before', 'after', 'stay in pane', 'control again'])(
   'keeps the page read-only for a pane grant: %s',
   async (when) => {
     const t = mountPane('agent', undefined, page)
@@ -572,7 +575,7 @@ it.each(['before', 'after', 'stay in pane'])(
       expect(t.modes()).toEqual([{ type: 'session.takeOver' }])
       return
     }
-    if (when === 'before') t.change('control', myself)
+    if (when !== 'after') t.change('control', myself)
     t.view.rerender(page)
     await t.live()
     if (when === 'after') t.change('control', myself)
@@ -585,6 +588,21 @@ it.each(['before', 'after', 'stay in pane'])(
     expect(t.modes()).toEqual([
       { type: 'session.takeOver' },
       { type: 'session.setMode', mode: 'view' },
+    ])
+    if (when !== 'control again') return
+    t.change('view')
+    await act(async () => fireEvent.click(t.view.container.querySelector('.k-rd-bar-readonly')!))
+    expect(t.modes().at(-1)).toEqual({ type: 'session.setMode', mode: 'control' })
+    t.change('control', myself)
+    t.view.rerender(pane)
+    await t.live()
+    t.input()
+    clickCanvas(t.canvas())
+    const inputs = t.send.mock.calls.flatMap(([m]) => (m.type === 'input' ? [m.event] : []))
+    expect(inputs).toMatchObject([
+      { kind: 'key', code: 'ArrowLeft' },
+      { kind: 'mouseButton', button: 'left', action: 'down' },
+      { kind: 'mouseButton', button: 'left', action: 'up' },
     ])
   },
 )
@@ -1298,12 +1316,7 @@ it.each([
   expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'view' }])
   t.send.mockClear()
   fireEvent.keyDown(canvas, { code: 'ArrowLeft', key: 'ArrowLeft' })
-  canvas.setPointerCapture = vi.fn()
-  canvas.releasePointerCapture = vi.fn()
-  const point = { button: 0, pointerId: 1, clientX: 25, clientY: 10 }
-  fireEvent.pointerDown(canvas, point)
-  fireEvent.mouseDown(canvas, { ...point, detail: 1 })
-  fireEvent.pointerUp(canvas, point)
+  clickCanvas(canvas)
   expect(t.send.mock.calls.filter(([m]) => m.type === 'input')).toEqual([])
 })
 

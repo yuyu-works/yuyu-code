@@ -131,7 +131,7 @@ export class ViewerAccess {
     }
     if (this.intent === 'demoted') return
     if (!options?.initialMode && snapshot.watchOnly) {
-      this.finishAction()
+      if (this.action?.state === 'sent') this.finishAction()
       this.intent = 'pane-watch'
       return
     }
