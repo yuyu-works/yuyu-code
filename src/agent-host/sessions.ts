@@ -21402,6 +21402,8 @@ export class SessionManager {
             } catch (renewError) {
               freshAttach?.providerLaunch?.bridgeLease?.release()
               detachFailedLoad()
+              if (live.record.imported && renewError instanceof DoubaoModeRefused)
+                throw this.failStart(live, renewError, { action: 'load' })
               const surface =
                 piResumeExited &&
                 !(renewError instanceof AgentRequestError && renewError.kind === 'auth_required')
@@ -26833,9 +26835,9 @@ export class SessionManager {
     const checked = live.startOver ? error : this.otherConfig(live, error)
     if (checked !== error) throw checked
     const unanswered = this.hasNeverAnswered(live)
-    if (!unanswered && !recoverHistory) throw error
-    const said = moved === null && resumeFailure(record.agentId, record.acpSessionId, error)
     const refused = error instanceof DoubaoModeRefused ? error : undefined
+    if (unanswered ? record.imported && refused : !recoverHistory) throw error
+    const said = moved === null && resumeFailure(record.agentId, record.acpSessionId, error)
     if (refused) this.deps.mcp?.detached(live.id)
     const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
       preservePromptPrefix: moved !== null,

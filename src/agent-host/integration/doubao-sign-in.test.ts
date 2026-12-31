@@ -49,7 +49,8 @@ class DoubaoCli {
   refuseModeFor?: string
   initialMode = 'default'
   modes = MODES
-  private sessions = 0
+  created = 0
+  listed?: { sessionId: string; cwd: string }
 
   readonly launcher: AgentLauncher = {
     launch: (def) => {
@@ -98,11 +99,13 @@ class DoubaoCli {
       }))
       .onRequest(methods.agent.session.new, () => {
         checkSignIn()
-        const sessionId = `doubao-${++this.sessions}`
+        const sessionId = `doubao-${++this.created}`
         return { sessionId, ...open(sessionId) }
       })
       .onRequest(methods.agent.session.delete, () => ({}))
-      .onRequest(methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(methods.agent.session.list, () => ({
+        sessions: this.listed ? [this.listed] : [],
+      }))
       .onRequest(methods.agent.session.load, async (ctx) => {
         checkSignIn()
         const { sessionId } = ctx.params
@@ -453,6 +456,53 @@ it.each(['reload', 'continue with history', 'missing on retry', 'default refused
     expect(window.entries(id).filter((e) => e.kind === 'notice')).toHaveLength(1)
   },
 )
+
+it('preserves an imported Doubao session without local history when its mode is unavailable', async () => {
+  const { cli, host, window } = await start(true)
+  const acpSessionId = 'from-cli'
+  cli.kept.add(acpSessionId)
+  cli.listed = { sessionId: acpSessionId, cwd: host.project }
+  cli.onLoad = async () => {
+    throw unavailable()
+  }
+  const { id } = await window.request('sessions.import', {
+    agentId: 'doubao',
+    acpSessionId,
+    projectPath: host.project,
+  })
+
+  const expectRefused = (attempts: number) => {
+    expect(host.host.sessions.summary(id).acpSessionId).toBe(acpSessionId)
+    expect(cli.created).toBe(0)
+    expect(cli.processes.flatMap((p) => p.loaded)).toEqual(Array(attempts).fill(acpSessionId))
+    expect(window.thread(id).session.status).toBe('failed')
+    expect(window.thread(id).session.error?.message).toMatch(/can no longer use .*permission mode/)
+    expect(window.entries(id).filter((entry) => entry.kind === 'notice')).toEqual([])
+    expect(cli.prompts).toEqual([])
+  }
+  await window.open(id)
+  expectRefused(2)
+  await expect(send(window, id, 'try without reopening')).rejects.toThrow('permission mode')
+  expectRefused(2)
+  // The failed status blocks a direct send before the turn can try its quiet attach.
+  const sessions = host.host.sessions
+  await expect(sessions['attachStored'](sessions['live'].get(id)!)).rejects.toThrow(
+    'permission mode',
+  )
+  expectRefused(4)
+  await window.request('sessions.retry', { sessionId: id })
+  expectRefused(6)
+
+  cli.onLoad = async (_, replay) => replay('original CLI answer')
+  await window.request('sessions.close', { sessionId: id })
+  await window.open(id)
+  await window.untilEntry(
+    id,
+    (entry) => entry.kind === 'agent' && entry.markdown === 'original CLI answer',
+  )
+  expect(host.host.sessions.summary(id).acpSessionId).toBe(acpSessionId)
+  expect(cli.created).toBe(0)
+})
 
 it('keeps a saved Doubao plan below the default even when the error names another mode', async () => {
   const cli = new DoubaoCli()
