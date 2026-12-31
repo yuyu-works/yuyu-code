@@ -1675,3 +1675,86 @@ for (const [width, height, side] of [[874, 402, 0], [844, 390, 38], [640, 700, 0
     }
   });
 }
+
+for (const transition of ['window', 'app']) {
+  for (const outcome of ['idle', 'saved', 'denied', 'both failed', 'denied while away']) {
+    test('shortcut refresh on ' + transition + ' foreground waits for the write: ' + outcome, async t => {
+      const { DesktopShortcutSettings } = load('state/DesktopShortcutSettings.ets', {
+        ...kit, currentHostStorageScope: () => 'official', desktopShortcutKey: () => 'keys',
+        accountSession: { state: { status: 'signedOut' } },
+      });
+      const warnings = [];
+      const calls = [];
+      const reply = Promise.withResolvers();
+      const settle = () => new Promise(resolve => setImmediate(resolve));
+      const f = desktop({}, false, { DesktopShortcutSettings, ...load('yuyu/DesktopShortcutStrings.ets', kit),
+        showAppToast: message => warnings.push(message) });
+      const { stage } = f;
+      stage.language = 'zh-CN';
+      let notice;
+      let items = [{ id: 'copy' }];
+      let readable = true;
+      Object.assign(stage.store, {
+        hostPairingKey: () => 'pair', hostConnectionGeneration: () => 1,
+        onHostEvent: listener => { notice = listener; return () => { notice = undefined; }; },
+        async requestHost(id, method, params) {
+          calls.push(method);
+          if (method === 'settings.update') {
+            await reply.promise;
+            if (outcome !== 'saved') throw new Error('Denied');
+            items = params.patch.remoteDesktop.shortcuts.mac;
+          }
+          if (!readable) throw new Error('Read unavailable');
+          return { remoteDesktop: { shortcuts: { mac: items } } };
+        },
+      });
+      stage.reconnect = { stop() {}, pictureCame() {}, stopped: () => false,
+        resume() { stage.choices.reopen(); f.live({ hasPicture: true }); } };
+      t.after(() => { reply.resolve(); stage.aboutToDisappear(); });
+      f.live({ hasPicture: true });
+      await settle();
+      f.see().strip.onEdit();
+      await settle();
+      assert.equal(stage.shortcutStatus, 'ready');
+      calls.length = 0;
+      const writing = outcome !== 'idle';
+      if (writing) f.see().editor.onEdit([{ id: 'undo' }]);
+      if (transition === 'app') stage.foreground = false;
+      stage.inactive = true;
+      stage.checkVisibility();
+      items = [{ id: 'save' }];
+      notice?.('h1', { type: 'settings.changed', raw: { settings: {} } });
+      if (outcome === 'denied while away') reply.resolve();
+      await settle();
+      assert.deepEqual(warnings, []);
+      assert.deepEqual(calls, writing ? ['settings.update'] : []);
+      stage.foreground = true;
+      stage.inactive = false;
+      stage.checkVisibility();
+      await new Promise(resolve => setTimeout(resolve, 5));
+      if (writing && outcome !== 'denied while away') {
+        assert.deepEqual(calls, ['settings.update']);
+        if (outcome === 'both failed') readable = false;
+        reply.resolve();
+      }
+      await settle();
+      assert.deepEqual(calls, writing ? ['settings.update', 'settings.get'] : ['settings.get']);
+      assert.deepEqual(warnings, outcome.startsWith('denied') ? ['没存上，再试一次'] : []);
+      assert.ok(stage.shortcutStep);
+      assert.equal(stage.shortcutStatus, readable ? 'ready' : 'failed');
+      if (readable) assert.deepEqual(stage.shortcutItems, items);
+      else assert.equal(stage.shortcutSettings.ready, false);
+    });
+  }
+}
+
+test('a window that receives its first picture while inactive starts the strip on focus', () => {
+  const f = desktop();
+  f.stage.inactive = true;
+  f.stage.checkVisibility();
+  f.live({ hasPicture: true });
+  assert.equal(f.stage.shortcutSettings, undefined);
+  f.stage.inactive = false;
+  f.stage.checkVisibility();
+  assert.ok(f.stage.displayedPlan().shortcuts);
+});

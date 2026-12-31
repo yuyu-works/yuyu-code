@@ -67,6 +67,7 @@ export class DesktopShortcutSettings {
   private local?: boolean;
   private writing = false;
   private writeFailed = false;
+  suspended = false;
   onBusy: (saving: boolean) => void = () => {};
 
   constructor(store: AppStore, hostId: string, platform: string,
@@ -99,11 +100,23 @@ export class DesktopShortcutSettings {
   }
 
   get ready(): boolean {
-    return !this.writing && this.local !== undefined && this.current();
+    return !this.suspended && !this.writing && this.local !== undefined && this.current();
+  }
+
+  // Retire reads when the app loses focus. The outstanding write still owns its reply.
+  suspend(): void {
+    this.suspended = true;
+    this.revision++;
+  }
+
+  resume(): void {
+    if (!this.suspended) return;
+    this.suspended = false;
+    this.start();
   }
 
   start(): void {
-    if (this.closed || this.writing) return;
+    if (this.closed || this.suspended || this.writing) return;
     this.local = undefined;
     if (!this.current()) { this.failed('read'); return; }
     if (!this.unsubscribe) {

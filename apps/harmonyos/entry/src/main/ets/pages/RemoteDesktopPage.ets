@@ -289,7 +289,7 @@ struct DesktopStage {
     if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
       this.choices.allowed?.() === false) return;
     this.closeVoice();
-    this.stopShortcuts();
+    if (!this.shortcutSettings?.suspended) this.stopShortcuts();
     this.desktopOutput = undefined;
     this.viewer?.close('paused');
     this.openViewer(true);
@@ -420,7 +420,8 @@ struct DesktopStage {
 
   private pause(): void {
     this.pasteHeld = false;
-    this.stopShortcuts();
+    if (this.security.locked) this.stopShortcuts();
+    else this.shortcutSettings?.suspend();
     this.closeVoice();
     if (this.security.locked) this.cancelResume();
     else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
@@ -433,7 +434,7 @@ struct DesktopStage {
     if (this.security.locked || !this.foreground || this.inactive) this.answerSwitch?.(false);
     if (this.security.locked || !this.foreground) this.pause();
     else if (this.inactive) {
-      this.closeShortcuts();
+      this.shortcutSettings?.suspend();
       // The recording bar distinguishes a microphone permission dialog from an interruption.
       if (this.preview !== null || this.voiceError) this.closeVoice();
       this.release();
@@ -457,6 +458,8 @@ struct DesktopStage {
           this.reopen();
         }
       }, 0);
+    } else if (this.visible) {
+      this.syncShortcuts();
     }
   }
 
@@ -509,14 +512,20 @@ struct DesktopStage {
   }
 
   private syncShortcuts(): void {
-    if (!this.shortcutAccess() || !this.showsShortcuts() || !this.shortcutPlan.shortcuts) {
+    if (!this.visible || this.security.locked || !this.showsShortcuts() || !this.shortcutPlan.shortcuts) {
       this.stopShortcuts();
       return;
     }
     if (this.shortcutSettings && (!this.shortcutSettings.sameConnection() || !this.store.hostOnline(this.hostId))) {
       this.stopShortcuts();
     }
-    if (!this.shortcutSettings) this.loadShortcuts();
+    if (!this.foreground || this.inactive) return;
+    // Returning from Home recreates the video surface, even when the settings connection survived.
+    if (this.shortcutSettings?.suspended && (this.info.phase === 'checking' || this.info.phase === 'opening' ||
+      (this.info.phase === 'stopped' && this.info.issue === 'paused'))) return;
+    if (!this.shortcutAccess()) this.stopShortcuts();
+    else if (!this.shortcutSettings) this.loadShortcuts();
+    else if (this.shortcutSettings.suspended) this.shortcutSettings.resume();
   }
 
   private loadShortcuts(): void {
@@ -1479,7 +1488,7 @@ struct DesktopStage {
           if (this.latencyWords()) {
             this.Latency();
           }
-          if (this.shortcutStep) {
+          if (this.shortcutStep && !this.inactive && this.shortcutAccess()) {
             ForEach([this.shortcutStep], (step: number) => {
               this.ShortcutEditor(step);
             }, (step: number): string => step.toString());
