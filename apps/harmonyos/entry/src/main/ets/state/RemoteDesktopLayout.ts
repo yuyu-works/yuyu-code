@@ -19,7 +19,6 @@ export interface DesktopSpace {
   aspect: number;
   showsLatency?: boolean;
   shortcuts?: boolean;
-  forceSideColumn?: boolean;
   buttons?: boolean;
   shortcutCount?: number;
 }
@@ -196,6 +195,15 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     sideways, free, picture, bar, latency, cells, left, right, middle, wheel, panel, aside: !phone || sideways,
   };
   if (space.shortcuts) reserveShortcuts(layout, space);
+  if (space.shortcuts && !sideways && space.showsLatency) {
+    // The label starts 8 vp inside this slot and can grow to its full width on a poor connection.
+    const hit = rect(latency.x + 8, latency.y, latency.width, latency.height);
+    if (overlaps(hit, layout.picture) || overlaps(hit, bar) ||
+      (layout.shortcuts && overlaps(hit, layout.shortcuts)) ||
+      (space.buttons !== false && [left, right, middle, wheel].some((spot: DesktopRect): boolean => overlaps(hit, spot)))) {
+      latency.height = 0;
+    }
+  }
   return layout;
 }
 
@@ -207,8 +215,9 @@ function reserveShortcuts(plan: DesktopLayout, space: DesktopSpace): void {
   const free = plan.free;
   if (plan.sideways) {
     // Measure the original gutter, before reserving space for either column.
-    if (plan.picture.x - side < 66 && !space.forceSideColumn) return;
+    if (plan.picture.x - side < 66) return;
     const room = height - space.bottom;
+    if (plan.cells[0].y + 44 > room || (space.buttons !== false && room < WHEEL_HEIGHT + 3 * DESKTOP_DISC)) return;
     const count = (space.shortcutCount ?? 5) + 1;
     const stripHeight = Math.min(room - 12, count * 54 - 6);
     if (stripHeight < 48 || bar.x - side < 200) return;
@@ -217,7 +226,7 @@ function reserveShortcuts(plan: DesktopLayout, space: DesktopSpace): void {
     if (space.buttons !== false) {
       // Keep the full height of the picture. The two thumbs can reach the
       // keys and the mouse independently, including on a short phone.
-      const size = clamp((room - WHEEL_HEIGHT - 12) / 3, 52, TARGET);
+      const size = clamp((room - WHEEL_HEIGHT - 12) / 3, DESKTOP_DISC, TARGET);
       const gap = Math.min(8, Math.max(0, (room - WHEEL_HEIGHT - 3 * size) / 3));
       const x = bar.x - TARGET / 2;
       const y = (room - WHEEL_HEIGHT - 3 * (size + gap)) / 2;
@@ -270,6 +279,10 @@ export function shortcutWidths(labels: string[], room: number, textScale: number
   });
   widths.push(48);
   if (widths.reduce((sum, value) => sum + value + 6, -6) <= room) return widths;
+  if (widths.length > 1) {
+    widths[1] = Math.min(widths[1], Math.max(52, (room - 52 - 6) * 2));
+    widths[0] = Math.min(widths[0], Math.max(52, room - 6 - widths[1] / 2));
+  }
   let used = 0;
   let last = -1;
   let extra = 0;

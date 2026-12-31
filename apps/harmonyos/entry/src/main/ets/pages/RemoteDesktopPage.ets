@@ -225,7 +225,6 @@ struct DesktopStage {
   @State private shortcutStep: number = 0;
   @State private portraitKeys: boolean = true;
   @State private landscapeKeys: boolean = true;
-  private forceSideColumn: boolean = false;
   private shortcutSettings?: DesktopShortcutSettings;
   private unwatchShortcuts?: () => void;
   private shortcutsLoaded: boolean = false;
@@ -266,7 +265,6 @@ struct DesktopStage {
     this.visible = true;
     this.portraitKeys = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_SHORTCUTS, true);
     this.landscapeKeys = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE, true);
-    this.forceSideColumn = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE, false);
     this.showsLatency = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_LATENCY, true);
     this.trackpad = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_POINTER, this.phone || this.windowWidth < 600);
     this.pointerSpeed = loadStoredNumberPref(APPEARANCE_KEY_DESKTOP_POINTER_SPEED, 1);
@@ -480,15 +478,14 @@ struct DesktopStage {
       desktopHeight(this.areaHeight, this.windowHeight) : this.areaHeight;
     const space: DesktopSpace = {
       width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
-      showsLatency: this.showsLatency,
+      showsLatency: this.showsLatency, buttons: this.buttons(),
       aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
     };
     this.plan = desktopLayout(space);
     space.shortcuts = true;
-    space.buttons = this.buttons();
     space.shortcutCount = this.shortcutItems.length;
-    space.forceSideColumn = this.forceSideColumn;
     this.shortcutPlan = desktopLayout(space);
+    this.syncShortcuts();
   }
 
   private shortcutAccess(): boolean {
@@ -498,7 +495,10 @@ struct DesktopStage {
   }
 
   private syncShortcuts(): void {
-    if (!this.shortcutAccess()) { this.stopShortcuts(); return; }
+    if (!this.shortcutAccess() || !this.showsShortcuts() || !this.shortcutPlan.shortcuts) {
+      this.stopShortcuts();
+      return;
+    }
     if (this.shortcutSettings && (!this.shortcutSettings.sameConnection() || !this.store.hostOnline(this.hostId))) {
       this.stopShortcuts();
     }
@@ -559,10 +559,8 @@ struct DesktopStage {
 
   private showShortcuts(shown: boolean): void {
     const wide = this.areaWidth > this.fullHeight;
-    if (wide) {
-      this.landscapeKeys = shown;
-      this.forceSideColumn = shown;
-    } else this.portraitKeys = shown;
+    if (wide) this.landscapeKeys = shown;
+    else this.portraitKeys = shown;
     writeAppearancePref(wide ? APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE : APPEARANCE_KEY_DESKTOP_SHORTCUTS, shown);
     this.arrange();
   }
@@ -1142,7 +1140,8 @@ struct DesktopStage {
   }
 
   private latencyWords(): string {
-    if (!this.showsLatency) return '';
+    if (!this.showsLatency || this.displayedPlan().latency.height === 0 ||
+      (this.zoomed && !this.plan.sideways && this.showsShortcuts())) return '';
     if (this.reconnecting || this.info.askingHost) return this.copy().reconnecting;
     if (this.info.phase !== 'live' || !this.info.rtt) return '';
     const format = this.info.poor ? this.copy().poorNetwork : this.copy().milliseconds;

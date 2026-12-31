@@ -59,6 +59,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
       release() {}
       input(event) { sent.push(event); }
     },
+    $stickyRevision: 0, RemoteDesktopKeyRow: draws('keys'),
     RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),
     DesktopShortcutStrip: draws('strip'), DesktopShortcutSheet: draws('editor'),
   });
@@ -111,6 +112,8 @@ test('the shortcut switch remembers both orientations and reserves room only for
   resize(844, 390, 21 / 9);
   assert.equal(reserved(), false);
   f.choose('onShortcuts', true);
+  assert.equal(reserved(), false);
+  resize(844, 390, 4 / 3);
   assert.equal(reserved(), true);
   assert.equal(kept.desktopShortcuts, false);
   assert.equal(kept.desktopShortcutsWide, true);
@@ -260,8 +263,8 @@ test('a touch beside the picture and typed text end a glide', () => {
   see().canvas.onInput(wheel);
   assert.equal(ended, 1);
   const key = { kind: 'key', code: 'Tab', action: 'press', modifiers: [] };
-  see().controls.onPanel();
-  see().panel.onInput(key);
+  see().controls.onKeyboard();
+  see().keys.onInput(key);
   assert.equal(ended, 2);
   assert.deepEqual(sent, [wheel, key]);
 });
@@ -1376,4 +1379,72 @@ test('connection details show an em dash instead of 0 ms when latency has not be
   const measured = f.see().panel;
   assert.equal(measured.connection, 'Direct  ·  38 ms  ·  60 FPS');
   assert.deepEqual(measured.facts.find(item => item.label === 'Latency'), { label: 'Latency', value: '38 ms' });
+});
+
+test('hidden directions do not subscribe, load or surface a late shortcut error', () => {
+  const calls = [];
+  const errors = [];
+  let reject;
+  class Settings {
+    constructor(store, hostId, platform, changed, failed) { reject = () => failed('read'); }
+    sameConnection() { return true; }
+    start() { calls.push('read'); }
+    close() { calls.push('close'); }
+  }
+  const f = desktop({ desktopShortcuts: false, desktopShortcutsWide: false }, false, {
+    DesktopShortcutSettings: Settings, ...load('yuyu/DesktopShortcutStrings.ets', kit),
+    showAppToast: text => errors.push(text),
+  });
+  let listeners = 0;
+  f.stage.store.onHostConnectionChange = () => { listeners++; return () => listeners--; };
+  f.live({ hasPicture: true });
+  f.stage.arrange();
+  assert.deepEqual(calls, []);
+  assert.equal(listeners, 0);
+  f.stage.showShortcuts(true);
+  f.live({ hasPicture: true });
+  assert.deepEqual(calls, ['read']);
+  assert.equal(listeners, 1);
+  f.stage.showShortcuts(false);
+  reject();
+  assert.deepEqual(errors, []);
+  assert.equal(listeners, 0);
+  assert.deepEqual(calls, ['read', 'close']);
+  f.stage.showShortcuts(true);
+  Object.assign(f.stage, { areaWidth: 874, areaHeight: 402, windowWidth: 874, windowHeight: 402 });
+  f.stage.arrange();
+  assert.equal(listeners, 0);
+  f.stage.showShortcuts(true);
+  assert.equal(listeners, 1);
+  f.stage.videoSize = { width: 21, height: 9 };
+  f.stage.arrange();
+  assert.equal(listeners, 0);
+  reject();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(calls, ['read', 'close', 'read', 'close', 'read', 'close']);
+});
+
+test('latency taps avoid the fitted desktop and the disabled switch keeps the original hit targets', () => {
+  for (const [width, height, aspect, buttons] of [
+    [320, 568, 5 / 4, true], [360, 400, 3 / 2, false], [1152, 800, 16 / 9, true],
+  ]) {
+    const f = desktop({ desktopMouseButtons: buttons, desktopTouchMouseButtons: buttons });
+    Object.assign(f.stage, { areaWidth: width, windowWidth: width, areaHeight: height, windowHeight: height,
+      top: 0, bottom: 28, videoSize: { width: aspect, height: 1 } });
+    f.stage.arrange();
+    f.live({ hasPicture: true, rtt: 320, poor: true });
+    assert.ok(f.stage.displayedPlan().shortcuts);
+    assert.equal(f.stage.latencyWords(), '');
+    assert.ok(!controls(f.stage).some(item => item.label.includes('320 ms')));
+    f.stage.showShortcuts(false);
+    assert.deepEqual(f.stage.displayedPlan(), layout.desktopLayout({
+      width, height, aspect, top: 0, bottom: 28, side: 0, showsLatency: true,
+    }));
+    assert.equal(f.stage.displayedPlan().latency.height, 48);
+    controls(f.stage).find(item => item.label.includes('320 ms')).press();
+    assert.equal(f.stage.panel, true);
+    f.see().controls.onPanel();
+    f.stage.reconnecting = true;
+    assert.match(f.stage.latencyWords(), /Reconnecting/);
+  }
 });

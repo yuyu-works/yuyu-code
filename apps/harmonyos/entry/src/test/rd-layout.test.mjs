@@ -62,6 +62,69 @@ test('shortcut targets clear the fitted picture, toolbar and mouse on SE, phones
   }
 });
 
+test('latency fits its whole tappable label clear of the desktop and controls', () => {
+  for (const [width, height, aspect, buttons, visible] of [
+    [320, 568, 5 / 4, true, false],
+    [360, 400, 3 / 2, false, false],
+    [1152, 800, 16 / 9, true, false],
+    [390, 844, 16 / 9, true, true],
+    [874, 402, 16 / 9, true, true],
+  ]) {
+    for (const top of [0, 38]) {
+      const space = { width, height, aspect, buttons, top, bottom: 28, side: 0, showsLatency: true, shortcuts: true };
+      const plan = desktopLayout(space);
+      const { latency, sideways, shortcuts, picture } = plan;
+      const where = JSON.stringify(space);
+      assert.ok(shortcuts, where);
+      assert.equal(latency.height > 0, visible, where);
+      if (!visible) continue;
+      // The label can grow to its width constraint and 40 vp high at the largest text scale.
+      const hit = { x: latency.x + (sideways ? 2 : 8), y: latency.y + (sideways ? latency.height - 44 : 4),
+        width: latency.width - (sideways ? 4 : 0), height: 40 };
+      assert.ok(within(hit, { ...space, x: 0, y: 0 }), where);
+      for (const [name, target] of [...targets(plan), ['picture', picture], ['shortcuts', shortcuts]]) {
+        assert.ok(!overlaps(hit, target), where + name);
+      }
+    }
+  }
+});
+
+test('short landscape panes only reserve columns that fit inside the usable height', () => {
+  for (const room of [226, 267, 268]) {
+    for (const buttons of [true, false]) {
+      for (const showsLatency of [true, false]) {
+        const space = { width: 640, height: room + 14, top: 0, side: 0, bottom: 14, aspect: 16 / 9, buttons, showsLatency };
+        const plain = desktopLayout(space);
+        const plan = desktopLayout({ ...space, shortcuts: true });
+        const where = JSON.stringify(space);
+        if ((buttons && room < 268) || (showsLatency && room === 226)) {
+          assert.deepEqual(plan, plain, where);
+          continue;
+        }
+        assert.ok(plan.shortcuts, where);
+        const boxes = [...targets(plan).slice(0, buttons ? 8 : 4), ['shortcuts', plan.shortcuts], ['picture', plan.picture]];
+        for (const [name, box] of boxes) {
+          assert.ok(box.width >= 44 && box.height >= 44 && box.y >= 0 && box.y + 44 <= room, where + name);
+          if (!plan.cells.includes(box)) assert.ok(box.y + box.height <= room + 0.001, where + name);
+          for (const [other, rest] of boxes) {
+            if (name !== other) assert.ok(!overlaps(box, rest), where + name + other);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('a saved landscape preference uses the current 66 vp gutter, including side insets', () => {
+  for (const side of [0, 38]) {
+    const space = { width: 640, height: 360, top: 0, bottom: 0, side, aspect: 16 / 9, shortcuts: true,
+      forceSideColumn: true };
+    assert.equal(desktopLayout(space).shortcuts, undefined);
+    assert.equal(desktopLayout({ ...space, width: 770 + 2 * side }).shortcuts, undefined);
+    assert.ok(desktopLayout({ ...space, width: 772 + 2 * side }).shortcuts);
+  }
+});
+
 test('the portrait reference keeps the middle button and wheel and puts shortcuts 10 vp above controls', () => {
   const space = { width: 402, height: 874, top: 54, bottom: 34, side: 0, aspect: 402 / 261 };
   const base = desktopLayout(space);
@@ -86,6 +149,18 @@ test('large shortcut labels keep their width and the last visible key peeks half
           break;
         }
         used += width + 6;
+      }
+    }
+  }
+});
+
+test('a long first shortcut scrolls inside its key and leaves half the next one visible', () => {
+  for (const room of [144, 304]) {
+    for (const length of [12, 16]) {
+      for (const next of ['复制', '移'.repeat(16)]) {
+        const [first, second] = shortcutWidths(['长'.repeat(length), next, '保存'], room, 1.5);
+        assert.ok(first >= 44 && second >= 44);
+        assert.equal(first + 6 + second / 2, room);
       }
     }
   }
@@ -323,4 +398,9 @@ test('latency reserves the top of the landscape toolbar even without a reading',
     }
     assert.equal(old.cells[3].y, 0);
   }
+});
+
+test('the ordinary desktop keeps the original latency slot when shortcut display is off', () => {
+  const wide = desktopLayout({ width: 640, height: 640, top: 0, bottom: 28, side: 0, aspect: 1, showsLatency: true });
+  assert.deepEqual(wide.latency, { x: 4, y: 0, width: 212, height: 48 });
 });
