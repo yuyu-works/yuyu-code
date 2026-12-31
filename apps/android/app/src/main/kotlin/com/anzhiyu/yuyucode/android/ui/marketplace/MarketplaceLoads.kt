@@ -145,7 +145,7 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
             builtInSkills = nextBuiltInSkills,
             skillUpdates = nextSkillUpdates,
             communityInstalledState = nextCommunityInstalled,
-            installedDirty = settingsChanged && cur.installedDirty,
+            installedDirty = cur.installedDirty && (settingsChanged || nextPlugins == null),
             lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
         )
     }
@@ -245,7 +245,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                     communityQueryEpoch = cur.communityQueryEpoch + 1L,
                     hasLoadedOnce = true,
                     loading = false,
-                    installedDirty = settingsChanged && cur.installedDirty,
+                    installedDirty = cur.installedDirty && (settingsChanged || nextPlugins == null),
                     catalogDirty = false,
                     lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
                     // Without the page, the list is still the one an earlier category returned.
