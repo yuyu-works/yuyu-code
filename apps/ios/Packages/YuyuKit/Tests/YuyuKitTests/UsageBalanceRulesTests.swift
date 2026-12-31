@@ -82,6 +82,53 @@ import Testing
     }
   }
 
+  @Test func failedBalanceSurvivesListsUntilNewReadingOrConfiguration() throws {
+    let original = HostModelProvider(
+      id: "a", name: "A", balanceSpec: ProviderBalanceSpec(reader: "deepseek"),
+      balance: HostProviderBalance(total: 30, currency: "USD", fetchedAt: 1200))
+    let other = HostModelProvider(id: "b", name: "B", balance: original.balance)
+    var failures = UsageBalanceFailures()
+    var stale = original
+    let failed = UsagePageRules.refreshedBalance(nil, previous: original.balance)
+    stale.balance = failed
+    failures.record(failed, for: original.id)
+    var providers = [stale]
+    for _ in 0..<2 {
+      providers = failures.applying(to: [other, original], replacing: providers)
+      #expect(providers.first == other)
+      let item = try #require(providers.last)
+      let value = UsagePageRules.Provider(id: item.id, local: false, reader: "deepseek", balance: item.balance)
+      let reading = UsagePageRules.money(value)
+      #expect(reading.old == 30 && reading.at == 1200)
+      #expect(UsagePageRules.balancePage([value]).title.sums == nil)
+    }
+
+    var checked = original
+    checked.status.latencyMs = 77
+    let unchanged = failures.applying(to: [checked], replacing: providers)
+    #expect(unchanged.first?.balance?.error == failed.error)
+    var reported = original
+    reported.balance?.error = "timeout"
+    let marked = failures.applying(to: [reported], replacing: unchanged)
+    #expect(marked == [reported])
+
+    var newer = original
+    newer.balance?.fetchedAt = 1500
+    var edited = original
+    edited.key = ProviderKeySummary(set: true, last4: "4321")
+    for loaded in [[newer], [edited], [other]] {
+      var copy = failures
+      let merged = copy.applying(to: loaded, replacing: providers)
+      #expect(merged == loaded)
+      let restored = copy.applying(to: [original], replacing: loaded)
+      #expect(restored == [original])
+    }
+    let success = try #require(original.balance)
+    failures.record(success, for: original.id)
+    let retried = failures.applying(to: [original], replacing: providers)
+    #expect(retried == [original])
+  }
+
   @Test func singleProviderFailureReachesUsagePage() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

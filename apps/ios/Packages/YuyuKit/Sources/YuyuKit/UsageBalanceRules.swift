@@ -153,3 +153,36 @@ extension UsagePageRules {
     return plans > 0 || providers == 0 ? "quota" : "balance"
   }
 }
+
+/// A failed phone request can leave the computer's last successful reading unchanged.
+public struct UsageBalanceFailures: Sendable {
+  private var failedAt: [String: Double] = [:]
+
+  public init() {}
+
+  public mutating func record(_ reading: HostProviderBalance, for id: String) {
+    failedAt[id] = reading.error?.isEmpty == false ? reading.fetchedAt : nil
+  }
+
+  public mutating func applying(
+    to loaded: [HostModelProvider], replacing previous: [HostModelProvider]
+  ) -> [HostModelProvider] {
+    guard !failedAt.isEmpty else { return loaded }
+    var retained: [String: Double] = [:]
+    let result = loaded.map { provider in
+      guard let at = failedAt[provider.id], provider.balance?.fetchedAt == at,
+        var old = previous.first(where: { $0.id == provider.id })
+      else { return provider }
+      let error = old.balance?.error
+      // A connection check can change status without editing the provider.
+      old.status = provider.status
+      old.balance = provider.balance
+      guard old == provider else { return provider }
+      retained[provider.id] = at
+      if provider.balance?.error?.isEmpty != false { old.balance?.error = error }
+      return old
+    }
+    failedAt = retained
+    return result
+  }
+}

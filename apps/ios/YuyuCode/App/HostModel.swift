@@ -170,6 +170,7 @@ final class HostModel: Identifiable {
   private(set) var agentOptions: [AgentOptions] = []
   /// Host model providers (`providers.list`), kept fresh on connect and `providers.changed`.
   private(set) var providers: [HostModelProvider] = []
+  @ObservationIgnored private var balanceFailures = UsageBalanceFailures()
   /// Per-agent model provider bindings and defaults (`agentProviders.listAll`).
   private(set) var agentProviders: [String: AgentProvidersConfig] = [:]
   /// This connection's prepared session, which New session shows the options of.
@@ -3150,14 +3151,17 @@ final class HostModel: Identifiable {
       let index = providers.firstIndex(where: { $0.id == provider.id })
     else { return false }
     let reading = UsagePageRules.refreshedBalance(answer, previous: provider.balance)
-    if providers[index] == provider { providers[index].balance = reading }
+    if providers[index] == provider {
+      balanceFailures.record(reading, for: provider.id)
+      providers[index].balance = reading
+    }
     return reading.error?.isEmpty != false
   }
 
   /// Refreshes cached model providers from `providers.list`.
   func refreshProviders() async {
     guard state.isConnected, let loaded = try? await client.listProviders() else { return }
-    providers = loaded
+    providers = balanceFailures.applying(to: loaded, replacing: providers)
   }
 
   /// Refreshes cached agent-provider bindings from `agentProviders.listAll`.
@@ -3611,7 +3615,7 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
       if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
     }
-    if let loadedProviders { providers = loadedProviders }
+    if let loadedProviders { providers = balanceFailures.applying(to: loadedProviders, replacing: providers) }
     if let loadedAgentProviders { agentProviders = loadedAgentProviders }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
     // A welcome can also arrive while waiting for Bot pins. End the old event buffer
