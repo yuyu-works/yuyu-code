@@ -1183,9 +1183,15 @@ it.each(['en', 'zh-CN'] as const)(
     const reconnect = vi.spyOn(sessions, 'reconnectRemoteDesktopSession').mockReturnValue(undefined)
     const { container } = mount({ notice: { code: 'capture_failed', message: '' } })
     const retry = lang === 'en' ? 'Reconnect' : '重新连接'
+    const dismiss = lang === 'en' ? 'Dismiss' : '关闭提示'
     const message = lang === 'en' ? /Retrying automatically/ : /正在自动重试/
     expect(screen.getByText(message)).toBeTruthy()
     expect(container.querySelector('canvas')).toBeTruthy()
+    fireEvent.click(button(dismiss))
+    expect(screen.queryByText(message)).toBeNull()
+    expect(reconnect).not.toHaveBeenCalled()
+    patch({ notice: { code: 'capture_failed', message: '' } })
+    expect(screen.getByText(message)).toBeTruthy()
     fireEvent.click(button(retry))
     expect(reconnect).toHaveBeenCalledWith('studio', 'Studio')
     patch({ locked: 'dark' })
@@ -1196,7 +1202,11 @@ it.each(['en', 'zh-CN'] as const)(
     patch({ notice: { code: 'permission_lost', message: '' } })
     const alert = screen.getByRole('alert')
     expect(alert.textContent).toMatch(lang === 'en' ? /its System Settings/ : /它的系统设置/)
-    fireEvent.click(within(alert).getByRole('button', { name: retry }))
+    fireEvent.click(within(alert).getByRole('button', { name: dismiss }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(store.getState().byKey[key]!.notice?.code).toBe('permission_lost')
+    patch({ notice: { code: 'permission_lost', message: '' } })
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: retry }))
     expect(reconnect).toHaveBeenCalledTimes(2)
   },
 )
@@ -1212,6 +1222,17 @@ it('shows wake progress on a stationary tap without waiting for pointer motion',
   fireEvent.pointerDown(canvas, { button: 0, pointerId: 1 })
   expect(screen.getByText('正在等电脑亮屏…')).toBeTruthy()
   fireEvent.pointerUp(canvas, { button: 0, pointerId: 1 })
+})
+
+it('keeps the wake hint on a sleeping legacy lock screen', () => {
+  const { container } = mount({
+    hasFirstFrame: false,
+    notice: { code: 'display_asleep', message: '' },
+  })
+  patch({ locked: 'dark' })
+  expect(screen.getByText(/Move the mouse/)).toBeTruthy()
+  fireEvent.pointerDown(container.querySelector('canvas')!, { button: 0, pointerId: 1 })
+  expect(screen.getByText(/Waiting for the screen to wake/)).toBeTruthy()
 })
 
 it('marks the agent control warning with an icon', () => {
@@ -2139,24 +2160,21 @@ it('lets a pointer open the handle without moving focus into the toolbar', () =>
   }
 })
 
-it.each(['Stream diagnostics', 'Quality'])(
-  'keeps the toolbar visible while %s is open',
-  (name) => {
-    const { header, restore } = fullscreenViewer()
-    try {
-      fireEvent(document, new Event('fullscreenchange'))
-      const control = button(name)
-      if (name === 'Quality') fireEvent.keyDown(control, { key: 'ArrowDown' })
-      else fireEvent.click(control, { detail: 1 })
-      fireEvent.pointerOut(header)
-      advance(2100)
-      expect(control.getAttribute('aria-expanded')).toBe('true')
-      expect(header.hasAttribute('data-hidden')).toBe(false)
-    } finally {
-      restore()
-    }
-  },
-)
+it.each(['Stream diagnostics', 'Quality'])('keeps the toolbar visible while %s is open', (name) => {
+  const { header, restore } = fullscreenViewer()
+  try {
+    fireEvent(document, new Event('fullscreenchange'))
+    const control = button(name)
+    if (name === 'Quality') fireEvent.keyDown(control, { key: 'ArrowDown' })
+    else fireEvent.click(control, { detail: 1 })
+    fireEvent.pointerOut(header)
+    advance(2100)
+    expect(control.getAttribute('aria-expanded')).toBe('true')
+    expect(header.hasAttribute('data-hidden')).toBe(false)
+  } finally {
+    restore()
+  }
+})
 
 it('keeps keyboard focus on the toolbar when entering full screen without a pointer', () => {
   const original = Object.getOwnPropertyDescriptor(document, 'fullscreenEnabled')

@@ -98,6 +98,7 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopAttachOptions,
 } from '@renderer/stores/remote-desktop-sessions'
+import { CaptureFailure } from './capture-failure'
 import { ClipboardBanner } from './clipboard-banner'
 import { useFileConfirmation } from './use-file-confirmation'
 import { ViewerCursor } from './watched-cursor'
@@ -364,7 +365,9 @@ export function RemoteDesktopViewer({
   const locked = phase === 'live' ? (session?.locked ?? null) : null
   const captureFailed =
     phase === 'live' && (!locked || session?.unlocking) && notice?.code === 'capture_failed'
-  const pictureReason = captureFailed ? 'captureFailed' : 'noActiveDisplay'
+  const [dismissedPermission, dismissPermission] = useState<typeof notice>(null)
+  const permissionLost =
+    phase === 'live' && notice?.code === 'permission_lost' && notice !== dismissedPermission
   // A display that is asleep, or not there, is the nearer reason for having no picture.
   const lockedDark = locked === 'dark' && !displayAsleep && !noActiveDisplay && !captureFailed
   const screenSaver =
@@ -1226,7 +1229,9 @@ export function RemoteDesktopViewer({
                 className="k-rd-t k-rd-bar-quality"
                 disabled={phase !== 'live'}
                 aria-label={
-                  quality ? t('viewer.quality.current', { quality: currentQualityLabel }) : currentQualityLabel
+                  quality
+                    ? t('viewer.quality.current', { quality: currentQualityLabel })
+                    : currentQualityLabel
                 }
                 title={t('viewer.quality.label')}
               >
@@ -1623,13 +1628,16 @@ export function RemoteDesktopViewer({
             </div>
           )}
 
-          {phase === 'live' && notice?.code === 'permission_lost' && (
+          {permissionLost && (
             <div className="k-rd-banner" data-tone="danger" role="alert">
               <span className="k-rd-banner__lead">
                 <Icon icon={Alert02Icon} size={15} />
                 <span>{t('viewer.permissionLostBanner')}</span>
               </span>
               {reconnectButton}
+              <button type="button" className="k-rd-btn" onClick={() => dismissPermission(notice)}>
+                {common('actions.dismiss')}
+              </button>
             </div>
           )}
 
@@ -1797,14 +1805,17 @@ export function RemoteDesktopViewer({
               data-soft={(captureFailed && !locked) || undefined}
               role="status"
             >
-              <div className="k-rd-empty">
-                <span className="k-rd-empty__icon" aria-hidden>
-                  <Icon icon={ComputerIcon} size={18} />
-                </span>
-                <h2>{t(`viewer.${pictureReason}.title`)}</h2>
-                <p>{t(`viewer.${pictureReason}.summary`)}</p>
-                {captureFailed && reconnectButton}
-              </div>
+              {captureFailed ? (
+                <CaptureFailure notice={notice} reconnect={reconnectButton} />
+              ) : (
+                <div className="k-rd-empty">
+                  <span className="k-rd-empty__icon" aria-hidden>
+                    <Icon icon={ComputerIcon} size={18} />
+                  </span>
+                  <h2>{t('viewer.noActiveDisplay.title')}</h2>
+                  <p>{t('viewer.noActiveDisplay.summary')}</p>
+                </div>
+              )}
             </div>
           )}
 

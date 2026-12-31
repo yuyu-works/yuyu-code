@@ -1725,6 +1725,10 @@ it.each(['page', 'pane'])(
     expect(cover?.textContent).toMatch(/Retrying automatically/)
     expect(cover?.hasAttribute('data-soft')).toBe(false)
     expect(t.view.queryByText('The other computer is locked')).toBeNull()
+    fireEvent.click(t.view.getByRole('button', { name: 'Dismiss' }))
+    expect(t.view.queryByText(/Retrying automatically/)).toBeNull()
+    expect(t.view.container.querySelector('.k-rd-overlay[data-locked]')).toBeTruthy()
+    expect(t.opens).toHaveLength(1)
     fireEvent.click(t.view.getByRole('button', { name: 'Reconnect' }))
     expect(t.opens).toHaveLength(2)
   },

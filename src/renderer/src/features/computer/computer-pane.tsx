@@ -44,6 +44,7 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
+import { CaptureFailure } from '@renderer/features/remote-desktop/capture-failure'
 import { ClipboardBanner } from '@renderer/features/remote-desktop/clipboard-banner'
 import { useFileConfirmation } from '@renderer/features/remote-desktop/use-file-confirmation'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
@@ -546,10 +547,11 @@ function RemoteScreenWatch({
     phase === 'live' &&
     (!session?.locked || session.unlocking) &&
     session?.notice?.code === 'capture_failed'
-      ? 'captureFailed'
+      ? session.notice
       : null
-  const cover = asleep ? 'displayAsleep' : (failure ?? (lockedDark ? 'locked' : null))
-  const awaitsFrame = !showErrorState && !cover && !session?.hasFirstFrame
+  const cover = asleep ? 'displayAsleep' : 'locked'
+  const showCover = asleep || lockedDark || !!failure
+  const awaitsFrame = !showErrorState && !showCover && !session?.hasFirstFrame
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
       ? trd('yuyu:remoteDesktop.displayWaiting')
@@ -636,7 +638,7 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
-          {cover && (
+          {showCover && (
             <div
               className="k-rd-overlay"
               data-locked={lockedDark || undefined}
@@ -644,21 +646,32 @@ function RemoteScreenWatch({
               data-soft={(!!failure && !lockedDark) || undefined}
               role="status"
             >
-              <div className="k-rd-empty">
-                <h2>{trd(`viewer.${cover}.title`)}</h2>
-                {cover === 'displayAsleep' ? (
-                  interactive && <p>{trd('viewer.displayAsleep.wakeHint')}</p>
-                ) : cover === 'locked' && session?.lockAfterSeq !== undefined ? (
-                  <p>{trd('viewer.locked.waiting')}</p>
-                ) : (
-                  <p>{trd(`viewer.${cover}.summary`)}</p>
-                )}
-                {failure && (
-                  <button type="button" className="kp-btn" onClick={retryConnect}>
-                    {trd('viewer.reconnect')}
-                  </button>
-                )}
-              </div>
+              {failure ? (
+                <CaptureFailure
+                  pane
+                  notice={failure}
+                  reconnect={
+                    <button type="button" className="kp-btn" onClick={retryConnect}>
+                      {trd('viewer.reconnect')}
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="k-rd-empty">
+                  <h2>{trd(`viewer.${cover}.title`)}</h2>
+                  {asleep ? (
+                    interactive && <p>{trd('viewer.displayAsleep.wakeHint')}</p>
+                  ) : (
+                    <p>
+                      {trd(
+                        session?.lockAfterSeq === undefined
+                          ? 'viewer.locked.summary'
+                          : 'viewer.locked.waiting',
+                      )}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {showStatus && (
@@ -685,7 +698,7 @@ function RemoteScreenWatch({
               />
             )}
           </AnimatePresence>
-          {!cover && !showConnecting && control.kind === 'agent' && at && (
+          {!showCover && !showConnecting && control.kind === 'agent' && at && (
             <ControlPointer
               id={pointer.id}
               name={pointer.name}

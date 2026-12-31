@@ -695,6 +695,10 @@
   background: transparent;
 }
 
+.k-rd-overlay .k-rd-retry {
+  align-self: flex-start;
+}
+
 /* One line on the last picture, which stays until the next one comes. */
 .k-rd-reconnecting {
   position: absolute;
