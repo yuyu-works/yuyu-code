@@ -144,8 +144,18 @@ export class UsagePages {
     return this.entries.get(key)?.stale === false
   }
 
-  // An offline computer cannot advance yesterday's same-time cutoff. Prefer the displayed
-  // answer (it may be too large to cache), then a visited range, before any idle read.
+  // Visiting a cached page or merging a different computer cannot refresh this answer.
+  private sequence = 0
+  private received = new WeakMap<UsageSummary, number>()
+
+  noteAnswers(page: UsagePage, hosts: readonly Host[]): void {
+    const order = ++this.sequence
+    for (const host of hosts) {
+      const answer = page.byHost.summaries.get(host)
+      if (answer) this.received.set(answer, order)
+    }
+  }
+
   lastFor(
     host: Host,
     filters: UsageFilters,
@@ -153,13 +163,9 @@ export class UsagePages {
     firstDay: number,
     current: UsagePage | null,
   ): UsagePage | null {
-    const entries = [...this.entries.values()].reverse()
-    const candidates = [
-      current,
-      ...entries.filter((entry) => !entry.idle).map((entry) => entry.page),
-      ...entries.filter((entry) => entry.idle).map((entry) => entry.page),
-    ]
-    for (const page of candidates) {
+    let latest: UsagePage | null = null
+    let newest = -1
+    for (const page of [current, ...Array.from(this.entries.values(), (entry) => entry.page)]) {
       if (
         !page ||
         page.today !== today ||
@@ -167,12 +173,18 @@ export class UsagePages {
         page.filters.scope !== filters.scope ||
         page.filters.model !== filters.model ||
         page.filters.project !== filters.project ||
-        !page.byHost.summaries.has(host)
+        !equal(page.filters.range, filters.range)
       )
         continue
-      if (equal(page.filters.range, filters.range)) return page
+      const answer = page.byHost.summaries.get(host)
+      if (!answer) continue
+      const order = this.received.get(answer) ?? 0
+      if (order > newest) {
+        latest = page
+        newest = order
+      }
     }
-    return null
+    return latest
   }
 
   private trim(): void {

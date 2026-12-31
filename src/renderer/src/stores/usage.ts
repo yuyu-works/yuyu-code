@@ -971,6 +971,7 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
         ? page
         : result
     firstRecord = { key, scope: filters.scope, at: next.summary.first }
+    keptPages.noteAnswers(next, targets)
     parts = { request: id, page: next, cacheKey }
     if (startedDirty === dirtyEpoch) keptPages.put(cacheKey, next)
     // One that could not be read is asked again on the next visit.
@@ -1197,8 +1198,10 @@ function warmRanges(): void {
               epoch === dirtyEpoch &&
               dayOf(Date.now()) === today &&
               !result.missing.length
-            )
+            ) {
+              keptPages.noteAnswers(result, hosts)
               keptPages.put(key, result, true)
+            }
           })
           .catch(() => {})
           .finally(schedule)
@@ -1312,6 +1315,7 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   const moved = rangeOf(shown.filters.range, shown.today, merged.first).from !== shown.range.from
   if (moved || (shown.hours && byHour.size === 0)) return readPage(kind)
   const same = unchanged(base.page, next)
+  if (summary) keptPages.noteAnswers(same ? base.page : next, [hostId])
   if (!same) {
     base.page = next
     if (startedDirty === dirtyEpoch) keptPages.put(base.cacheKey, next)

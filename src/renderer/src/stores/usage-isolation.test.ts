@@ -871,6 +871,26 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState().page?.missing).toEqual([])
   })
 
+  it('prefers the newest host answer over a revisited single-host page', async () => {
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await vi.advanceTimersByTimeAsync(0)
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 98 }])
+    useUsageStore.setState({ hostFilter: null })
+    await vi.advanceTimersByTimeAsync(0)
+    const gate = Promise.withResolvers<void>()
+    const answerNow = hostAt.getMockImplementation()!
+    hostAt.mockImplementationOnce((...args) => gate.promise.then(() => answerNow(...args)))
+    useUsageStore.setState({ hostFilter: 'remote' })
+    setOffline(true)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(98)
+    expect(useUsageStore.getState().page?.summary.models[0]?.input).toBe(98)
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 83 }])
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.summary.models[0]?.input).toBe(98)
+  })
+
   it('keeps a newer tile when an offline computer has an older matching range', async () => {
     used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 10 }])
     await loadUsagePage()
