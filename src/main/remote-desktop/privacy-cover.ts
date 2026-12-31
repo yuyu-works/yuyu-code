@@ -332,6 +332,7 @@ export class PrivacyCover<V extends PrivacyViewer> {
     clearTimeout(this.deadline)
     this.pending?.resolve()
     this.pending = undefined
+    this.host?.changed()
     this.publish()
   }
 
@@ -406,7 +407,10 @@ export class PrivacyCover<V extends PrivacyViewer> {
   }
 
   refresh() {
-    this.confirmed = false
+    if (this.confirmed) {
+      this.confirmed = false
+      this.host?.changed()
+    }
     this.updateContent()
   }
 
@@ -523,7 +527,6 @@ export class PrivacyCover<V extends PrivacyViewer> {
     this.startedBy = undefined
     this.fallback = undefined
     this.settle('off')
-    this.host?.changed()
     if (!this.busy) this.host?.idle()
   }
 

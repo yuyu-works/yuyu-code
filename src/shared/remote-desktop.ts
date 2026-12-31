@@ -6,7 +6,7 @@ import type {
   RemoteDesktopPrivacyNoticeCode,
   RemoteDesktopSetPrivacy,
 } from './remote-desktop-privacy'
-import type { RemoteDesktopNoticeCode } from './remote-desktop-notices'
+import type { RemoteDesktopNotice, RemoteDesktopNoticeCode } from './remote-desktop-notices'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
@@ -507,13 +507,7 @@ export type RemoteDesktopHostToViewerControl =
       mode: RemoteDesktopMode
       activeController: RemoteDesktopControllerInfo | null
     }
-  | {
-      type: 'notice'
-      code: RemoteDesktopNoticeCode | RemoteDesktopPrivacyNoticeCode
-      message: string
-      /** On screen_locked, the last sequence before the locked capture. */
-      afterSeq?: number
-    }
+  | ({ type: 'notice' } & RemoteDesktopNotice<RemoteDesktopPrivacyNoticeCode>)
   | ({ type: 'session.stats' } & RemoteDesktopSessionStats)
   | {
       type: 'session.closed'
@@ -724,13 +718,7 @@ export type RemoteDesktopEvent =
       mode: RemoteDesktopMode
       activeController: RemoteDesktopControllerInfo | null
     }
-  | {
-      type: 'remoteDesktop.notice'
-      viewerId: string
-      code: RemoteDesktopNoticeCode
-      message: string
-      afterSeq?: number
-    }
+  | ({ type: 'remoteDesktop.notice'; viewerId: string } & RemoteDesktopNotice)
   | {
       type: 'remoteDesktop.stats'
       viewerId: string

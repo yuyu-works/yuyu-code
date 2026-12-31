@@ -1,12 +1,14 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
 import {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
   encodeRemoteDesktopControlMessage,
+  encodeRemoteDesktopVideoFrame,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   RemoteDesktopControlDecoder,
   type RemoteDesktopHostToPluginControl,
+  type RemoteDesktopHostToViewerControl,
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
@@ -15,17 +17,32 @@ import {
   type ClipboardText,
   type RemoteDesktopOwnClipboard,
 } from '@shared/remote-desktop-clipboard'
+import { clipFrame, imageInfo } from '@shared/remote-desktop-clip'
+import { FileShelf } from './clipboard-files'
 import { RemoteDesktopHostService, type RemoteDesktopLanePortMessage } from './host-service'
-import type { RemoteDesktopPluginBridge, RemoteDesktopPluginState } from './plugin-bridge'
+import type {
+  CoverResult,
+  RemoteDesktopPluginBridge,
+  RemoteDesktopPluginState,
+  ScreenCover,
+} from './plugin-bridge'
 
 const none = (): (() => void) => () => {}
 
 function lane() {
   let listener: (message: RemoteDesktopLanePortMessage) => void = () => {}
+  const connected = Promise.withResolvers<void>()
   const written: Uint8Array[] = []
   const port: PortChannel<RemoteDesktopLanePortMessage> = {
     send: (message) => {
-      if (message.type === 'lane.data') written.push(message.data)
+      if (message.type === 'lane.ack') {
+        if (message.ok) connected.resolve()
+        else connected.reject(new Error(message.error.message))
+      }
+      if (message.type === 'lane.data') {
+        written.push(message.data)
+        listener({ type: 'lane.written' })
+      }
     },
     onMessage: (next) => {
       listener = next as typeof listener
@@ -35,6 +52,7 @@ function lane() {
   }
   return {
     port,
+    connected: connected.promise,
     written,
     push: (data: Uint8Array) => listener({ type: 'lane.data', data }),
   }
@@ -45,14 +63,21 @@ async function connect({
   shareClipboard = true,
   meta = { mode: 'control', clipboard: true } as Record<string, unknown>,
   isScreenLocked,
+  cover,
+  media,
 }: {
   platform?: NodeJS.Platform
   shareClipboard?: boolean
   meta?: Record<string, unknown>
   isScreenLocked?: () => Promise<boolean | null>
+  cover?: ScreenCover
+  media?: Pick<RemoteDesktopOwnClipboard, 'sequence' | 'readImage' | 'writeImage'> & {
+    shelf: FileShelf
+  }
 } = {}) {
   const toEngine: RemoteDesktopHostToPluginControl[] = []
   let fromEngine: (message: RemoteDesktopPluginToHostControl) => void = () => {}
+  let videoBytes: (bytes: Uint8Array) => void = () => {}
   const state: RemoteDesktopPluginState = {
     version: '1.0.0',
     hardwareEncoder: true,
@@ -63,6 +88,8 @@ async function connect({
     capabilities: [],
   }
   const bridge: RemoteDesktopPluginBridge = {
+    cover,
+    capturePause: !!cover,
     runState: { state: 'running' },
     state,
     onStateChange: none,
@@ -76,7 +103,10 @@ async function connect({
         fromEngine = listener
         return () => {}
       },
-      onVideoBytes: none,
+      onVideoBytes: (listener) => {
+        videoBytes = listener
+        return () => {}
+      },
       onClose: none,
       close: async () => {},
     }),
@@ -84,6 +114,7 @@ async function connect({
     stop: async () => {},
   }
   const clipboard = {
+    ...media,
     held: { kind: 'none' } as ClipboardText,
     read: async () => clipboard.held,
     write: (async (text) => {
@@ -94,7 +125,15 @@ async function connect({
   const service = new RemoteDesktopHostService({
     supported: true,
     platform,
-    getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true, shareClipboard }),
+    getSettings: () => ({
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+      privacyLook: 'black',
+      shareClipboard,
+    }),
+    lockScreen: async () => true,
+    wakeDisplay: async () => true,
+    inspectDisplayState: () => 'active',
     program: '/mock/bin',
     bridge,
     clipboard,
@@ -117,7 +156,7 @@ async function connect({
     })
   }
   // The host says it is ready, and passes on that its engine is.
-  await vi.waitFor(() => expect(came()).toHaveLength(1))
+  await vi.waitFor(() => expect(came()).toHaveLength(cover ? 2 : 1))
   fromEngine({
     type: 'session.ready',
     viewerId: 'one',
@@ -131,6 +170,9 @@ async function connect({
   const ready = came()
   return {
     service,
+    caller,
+    fromEngine,
+    videoBytes,
     clipboard,
     ready,
     came,
@@ -142,6 +184,251 @@ async function connect({
 
 const ENTER = { kind: 'key', code: 'Enter', action: 'press' } as const
 const pasteOf = (text: string) => clipboardParts(0, text, true)[0]!
+
+async function privacyClipboard() {
+  const pending: ((result: CoverResult) => void)[] = []
+  const files: string[][] = []
+  const images: Uint8Array[] = []
+  let stamp = 0
+  const shelf = new FileShelf({
+    data: () => '/mock',
+    downloads: () => '/mock',
+    read: async () => [],
+    write: async (paths) => {
+      files.push(paths)
+      stamp++
+    },
+    mark: async () => {},
+    show() {},
+  })
+  shelf.stage = async () => ['/mock/note.txt']
+  shelf.finish = async (paths) => paths
+  const s = await connect({
+    meta: { mode: 'control', clipboard: true, clipboardFiles: true },
+    cover: {
+      set: () => new Promise<CoverResult>((resolve) => pending.push(resolve)),
+      terminate() {},
+      onLocalInput: none,
+      onState: none,
+    },
+    media: {
+      shelf,
+      sequence: async () => stamp,
+      readImage: async () => null,
+      writeImage: async (bytes, _signal, _expected, committed) => {
+        images.push(bytes)
+        stamp++
+        committed?.()
+      },
+    },
+  })
+  onTestFinished(async () => {
+    vi.useRealTimers()
+    await s.service.dispose()
+  })
+  Object.assign(s.service['privacy'].cover, { pictures: async () => ({ locale: 'en' }) })
+  const video = lane()
+  const clip = lane()
+  const meta = { viewerId: 'one' }
+  s.service.connectDataLanePort(s.caller, 'rd/video', meta, video.port)
+  await video.connected
+  s.service.connectDataLanePort(s.caller, 'rd/clip', { ...meta, v: 1 }, clip.port)
+  await clip.connected
+  vi.useFakeTimers()
+  const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+  const request = (on = true) => s.send({ type: 'session.setPrivacy', on })
+  const messages = () => s.came() as RemoteDesktopHostToViewerControl[]
+  const confirm = async (state: 'on' | 'off' | 'failed' = 'on') => {
+    await advance()
+    expect(pending).toHaveLength(1)
+    const on = state === 'on'
+    pending.shift()!({
+      ok: state !== 'failed',
+      inputBlocked: on,
+      displays: on ? [1] : [],
+      imageFailed: false,
+    })
+    await advance()
+    const reports = messages().filter((m) => m.type === 'privacy.changed')
+    expect(reports.at(-1)).toMatchObject({ state })
+  }
+  function picture(seq = 1, locked = false) {
+    s.fromEngine({ type: 'capture.paused', reason: locked ? 'locked' : 'unlocked' })
+    s.fromEngine({ type: 'capture.resumed', seq, locked })
+    const frame = encodeRemoteDesktopVideoFrame({
+      kind: 'jpeg',
+      seq,
+      displayIndex: 0,
+      width: 800,
+      height: 600,
+      timestampUs: seq,
+      cursorIncluded: false,
+      hardwareEncoded: false,
+      payload: Uint8Array.of(seq),
+    })
+    s.videoBytes(frame)
+    expect(video.written.at(-1)).toEqual(frame)
+  }
+  const ack = (seq = 1) => s.send({ type: 'video.ack', seq })
+  const pressCopy = () =>
+    s.send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'press' } })
+  const expected: string[] = []
+  async function copy(text: string, shared = true) {
+    await advance()
+    pressCopy()
+    stamp++
+    s.clipboard.held = { kind: 'text', text }
+    await advance(1500)
+    if (shared) expected.push(text)
+    expect(messages().flatMap((m) => (m.type === 'clipboard' ? [m.text] : []))).toEqual(expected)
+  }
+  const png = Uint8Array.from(
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  )
+  let next = 1
+  const offer = (data: unknown, size: number) => {
+    const id = next
+    next += 2
+    s.send({ type: 'clipboard.target', id })
+    clip.push(clipFrame(1, id, size, new TextEncoder().encode(JSON.stringify(data)), true))
+    return id
+  }
+  const image = async (accept = true) => {
+    const id = offer(imageInfo(png), png.length)
+    await advance()
+    expect(clip.written.at(-1)).toEqual(clipFrame(accept ? 2 : 4, id))
+    return () => clip.push(clipFrame(3, id, 0, png))
+  }
+  const file = () => offer({ kind: 'files', names: ['note.txt'], count: 1, total: 3 }, 3)
+  const blocked = async (text: string) => {
+    await copy(text, false)
+    await image(false)
+    const id = file()
+    expect(clip.written.at(-1)).toEqual(clipFrame(4, id))
+  }
+  const shared = async () => {
+    await copy('new copy')
+    const sendImage = await image()
+    sendImage()
+    await advance(250)
+    expect(images).toEqual([png])
+    expect(messages()).toContainEqual(
+      expect.objectContaining({ type: 'clipboard.image', status: 'pasted' }),
+    )
+    const id = file()
+    await advance()
+    expect(messages()).toContainEqual(
+      expect.objectContaining({ type: 'clipboard.files', id, status: 'ready' }),
+    )
+    s.send({ type: 'clipboard.files', id, action: 'done' })
+    await advance(250)
+    expect(files).toEqual([['/mock/note.txt']])
+    expect(messages()).toContainEqual({ type: 'clipboard.files', id, status: 'done' })
+    expect(
+      s.inputs().filter((event) => event.kind === 'key' && event.code === 'KeyV'),
+    ).toHaveLength(2)
+  }
+  return {
+    service: s.service,
+    picture,
+    ack,
+    request,
+    confirm,
+    copy,
+    pressCopy,
+    image,
+    blocked,
+    shared,
+  }
+}
+
+describe('clipboard sharing with a privacy screen', () => {
+  it('resumes text, image and file sharing after covering during control', async () => {
+    const h = await privacyClipboard()
+    h.picture()
+    h.ack()
+    await h.copy('before')
+    const late = await h.image()
+    h.request()
+    await h.confirm()
+    late()
+    await h.shared()
+  })
+
+  it.each(['cover', 'ack'])(
+    'waits for both the cover and first frame ack with %s first',
+    async (first) => {
+      const h = await privacyClipboard()
+      h.picture()
+      h.request()
+      if (first === 'cover') await h.confirm()
+      else h.ack()
+      await h.blocked('waiting for the other confirmation')
+      if (first === 'cover') h.ack()
+      else await h.confirm()
+      await h.shared()
+    },
+  )
+
+  it('suspends pending copies while reapplying the cover on wake', async () => {
+    const h = await privacyClipboard()
+    h.picture()
+    h.ack()
+    h.request()
+    await h.confirm()
+    h.pressCopy()
+    h.service.resumePrivacy()
+    await h.blocked('waking')
+    await h.confirm()
+    await h.shared()
+  })
+
+  it.each(['on', 'off'] as const)(
+    'resumes sharing after switching a failed cover %s',
+    async (state) => {
+      const h = await privacyClipboard()
+      h.picture()
+      h.ack()
+      h.request()
+      await h.confirm('failed')
+      await h.blocked('failed')
+      h.request(state === 'on')
+      if (state === 'on') await h.blocked('retrying')
+      await h.confirm(state)
+      await h.shared()
+    },
+  )
+
+  it('requires an acknowledged unlocked picture even when the cover is confirmed', async () => {
+    const h = await privacyClipboard()
+    h.picture()
+    h.ack()
+    h.request()
+    h.service.onScreenLockChanged(true)
+    h.picture(2, true)
+    h.ack(2)
+    await h.confirm()
+    await h.blocked('locked')
+    h.service.onScreenLockChanged(false)
+    h.picture(3)
+    await h.blocked('unlocking')
+    h.ack(3)
+    await h.shared()
+  })
+
+  it('keeps a demoted viewer detached when the cover finishes', async () => {
+    const h = await privacyClipboard()
+    h.picture()
+    h.ack()
+    h.request()
+    await h.service.demoteActiveControllerToReadOnly()
+    await h.confirm()
+    await h.blocked('read only')
+  })
+})
 
 describe('the clipboard of a computer under control', () => {
   it('discards partial pastes across a display switch', async () => {
