@@ -780,6 +780,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     let message: RemoteDesktopViewerToHostControl
     var sent: (@Sendable (Bool) -> Void)?
     var focus: Int?
+    var pasteWindow: Int?
+    var finishesText: Int?
   }
 
   /// The computer's viewer for this session, on one of the ways there.
@@ -798,6 +800,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     var locked = false
     var focus = 0
     var sentFocus = 0
+    var pasteWindow = 0
+    var pendingText: Int?
     /// What goes to the computer, in order.
     var outbound: AsyncStream<Outbound>.Continuation?
     var isLive = false
@@ -1057,14 +1061,31 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   var clipboardFocus: Int { state.withLock { $0.viewer?.focus ?? 0 } }
 
-  /// A queued shortcut completes an earlier gesture. It mustn't invalidate later pastes
-  /// made at that same target while waiting for permission.
-  func pasteShortcut(_ primary: RemoteDesktopModifier, viewer id: String, focus: Int) {
+  /// Clipboard text and synthetic shortcuts belong to this window. A delayed click is ordinary
+  /// input in the same window, so it must not revoke an earlier paste while the transport drains.
+  func sendPaste(
+    _ message: RemoteDesktopViewerToHostControl, viewer id: String, focus: Int? = nil, change: Int? = nil
+  ) {
     state.withLock { state in
       guard !state.closed, !state.receivedServerClose, let viewer = state.viewer, viewer.path.viewerId == id,
-        viewer.isLive, viewer.controls, !viewer.locked, viewer.images, viewer.focus == focus
+        viewer.isLive, viewer.controls, !viewer.locked, viewer.images, focus == nil || focus == viewer.focus
       else { return }
-      viewer.outbound?.yield(Outbound(message: .input(.key(code: "KeyV", action: .press, modifiers: [primary]))))
+      var item = Outbound(message: message, pasteWindow: viewer.pasteWindow)
+      if let change, case .clipboard(let part) = message {
+        state.viewer?.pendingText = change
+        if part.part + 1 == part.parts { item.finishesText = change }
+      }
+      viewer.outbound?.yield(item)
+    }
+  }
+
+  /// An unsent text must be read again on the next explicit gesture.
+  func endPasteWindow(for id: String) -> Int? {
+    state.withLock { state in
+      guard state.viewer?.path.viewerId == id else { return nil }
+      state.viewer?.pasteWindow &+= 1
+      defer { state.viewer?.pendingText = nil }
+      return state.viewer?.pendingText
     }
   }
 
@@ -1461,6 +1482,27 @@ public final class RemoteDesktopBinarySession: Sendable {
       if isClosed || stream.isClosed { return }
       guard let encoded = try? RemoteDesktopBinaryCodec.encodeControlMessage(message.json) else { continue }
       do {
+        if let window = item.pasteWindow {
+          _ = try await stream.write(
+            encoded,
+            ifReady: {
+              self.state.withLock {
+                guard let viewer = $0.viewer else { return false }
+                return !($0.closed || $0.receivedServerClose) && viewer.control === stream && viewer.controls
+                  && viewer.images && !viewer.locked && viewer.pasteWindow == window
+              }
+            }
+          ) {
+            if let change = item.finishesText {
+              self.state.withLock {
+                if $0.viewer?.control === stream, $0.viewer?.pendingText == change, $0.viewer?.pasteWindow == window {
+                  $0.viewer?.pendingText = nil
+                }
+              }
+            }
+          }
+          continue
+        }
         try await stream.write(encoded)
         if let focus = item.focus {
           state.withLock { if $0.viewer?.control === stream { $0.viewer?.sentFocus = focus } }

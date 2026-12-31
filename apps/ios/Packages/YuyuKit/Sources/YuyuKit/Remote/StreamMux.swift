@@ -183,7 +183,7 @@ public final class MuxStream: Sendable {
   }
 
   /// Publish delivery before resuming the caller. A reply can run on another stream in the meantime.
-  /// A false result means nothing was reserved or sent and the caller can retry the same bytes.
+  /// A false result leaves credit unchanged and the caller can retry the same bytes.
   func write(_ data: Data, ifReady: @Sendable () -> Bool, onSent: @Sendable () -> Void) async throws -> Bool {
     guard !data.isEmpty else { return true }
     try await acquireWriteTurn()
@@ -200,11 +200,15 @@ public final class MuxStream: Sendable {
       // Wait for transport send buffer to stay below high-water mark, waking immediately on
       // stream cancellation/closure or writer task cancellation.
       try await waitTransportDrained(on: mux)
-      if offset == 0, !ifReady() { return false }
 
       // Reserve send credit, waiting if currently exhausted.
       let reserved: Int = try await reserveSendCredit(
         maxDesired: min(DataLaneConstants.bytesPerFrame, data.count - offset))
+      // Either wait can suspend. Check before the first byte, never between fragments of one frame.
+      if offset == 0, !ifReady() {
+        applyRemoteCredit(reserved)
+        return false
+      }
       let slice = data.subdata(in: offset..<(offset + reserved))
       offset += reserved
 

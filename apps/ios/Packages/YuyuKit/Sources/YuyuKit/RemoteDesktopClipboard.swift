@@ -143,6 +143,9 @@ public struct RemoteDesktopClipboardShare: Sendable {
 
 extension RemoteDesktopClipboardShare {
   func alreadyShared(_ change: Int) -> Bool { both == change }
+  mutating func forgetUnsentText(_ change: Int) {
+    if both == change { both = nil }
+  }
 }
 
 /// Only the adapter knows about the phone's pasteboard. Image work can suspend, so both
@@ -305,6 +308,7 @@ extension RemoteDesktopClipboardShare {
   /// A call or Control Center releases input but lets the computer finish storing the image.
   public func lostFocus() {
     guard images, enabled else { return }
+    endPasteWindow()
     for paste in pastes { paste.delayedClick = false }
     session?.send(.inputReleaseAll)
   }
@@ -422,9 +426,7 @@ extension RemoteDesktopClipboardShare {
     while let first = pastes.first, first.lookup == nil {
       pastes.removeFirst()
       guard enabled, !share.screenLocked, let session else { continue }
-      if !perform(first, session: session), let primary = first.primary, let viewer {
-        session.pasteShortcut(primary, viewer: viewer, focus: first.focus)
-      }
+      _ = perform(first, session: session)
     }
   }
 
@@ -440,14 +442,28 @@ extension RemoteDesktopClipboardShare {
     }
     let queuedText = paste.delayedClick && paste.text?.isEmpty == false
     guard queuedText || paste.focus == session.clipboardFocus else { return true }
-    if paste.shortcut { return false }
+    if paste.shortcut { return shortcut(paste, session: session) }
     cancelTransfer()
     switch share.pasteCaptured(change: paste.change, text: paste.text) {
-    case .shortcut: return false
+    case .shortcut: return shortcut(paste, session: session)
     case .tooLong: onNotice?(.long)
     case .type(let pieces): for piece in pieces { typeWhileLocked?(piece) }
-    case .carry(let parts): for part in parts { session.send(.clipboard(part)) }
+    case .carry(let parts):
+      for part in parts {
+        if images, let viewer {
+          session.sendPaste(.clipboard(part), viewer: viewer, change: paste.change)
+        } else {
+          session.send(.clipboard(part))
+        }
+      }
     }
+    return true
+  }
+
+  private func shortcut(_ paste: PendingPaste, session: RemoteDesktopBinarySession) -> Bool {
+    guard images, !share.screenLocked, let viewer, let primary = paste.primary else { return false }
+    session.sendPaste(
+      .input(.key(code: "KeyV", action: .press, modifiers: [primary])), viewer: viewer, focus: paste.focus)
     return true
   }
 
@@ -660,7 +676,12 @@ extension RemoteDesktopClipboardShare {
     cancelTransfer()
   }
 
+  private func endPasteWindow() {
+    if let viewer, let change = session?.endPasteWindow(for: viewer) { share.forgetUnsentText(change) }
+  }
+
   private func discardPastes() {
+    endPasteWindow()
     pasteGeneration &+= 1
     for paste in pastes { paste.stop() }
     pastes.removeAll()

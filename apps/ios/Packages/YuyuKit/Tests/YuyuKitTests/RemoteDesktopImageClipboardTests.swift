@@ -1351,6 +1351,34 @@ private let png = Data(
     #expect(host.offers.isEmpty)
   }
 
+  @Test(arguments: ["text", "denied", "shared"])
+  func windowLossDropsPastesStillWaitingForTransport(_ kind: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.close() }
+    try await host.open()
+    if kind == "shared" {
+      try await host.sendImage(4)
+      try await eventually { host.board.written == ["public.png"] }
+    } else {
+      host.board.text = "local"
+      host.board.denyText = kind == "denied"
+    }
+    host.device.pause()
+    host.pasteFromPanel()
+    try await eventually { host.device.waitingForDrain }
+    host.phone.lostFocus()
+    host.device.resume()
+    try await host.flushInput()
+    #expect(host.keyEvents.isEmpty && !host.messages.contains { $0["type"] == "clipboard" })
+    #expect(host.messages.contains { $0["type"] == "input.releaseAll" })
+    host.pasteFromPanel()
+    try await host.flushInput()
+    let texts = host.messages.compactMap { $0["text"]?.stringValue }
+    #expect(texts == (kind == "text" ? ["local"] : []))
+    #expect(host.keyEvents.count == (kind == "text" ? 0 : 1))
+    #expect(host.offers.isEmpty)
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
