@@ -53,6 +53,9 @@ public struct HostCache: Sendable {
   public private(set) var sessionsRevision: Int?
   /// True until a live `sessions.list` sync completes after startup, disconnect, or global resync.
   public private(set) var needsSessionsBaselineSync = true
+  // A clean resume also freezes the revision cursor, but only a reset invalidates the board.
+  private var requiresFullSessionList = false
+  public var boardListReady: Bool { loaded && !requiresFullSessionList }
   /// Monotonic counter invalidating superseded or interrupted `sessions.list` syncs.
   private var sessionsSyncEpoch = 0
   /// Active in-flight `sessions.list` sync epoch currently buffering concurrent session events.
@@ -270,7 +273,10 @@ public struct HostCache: Sendable {
     bufferedSessionEvents.removeAll()
     sinceAsked[.sessions] = nil
     needsSessionsBaselineSync = true
-    if resetRevision { sessionsRevision = nil }
+    if resetRevision {
+      sessionsRevision = nil
+      requiresFullSessionList = true
+    }
   }
 
   /// Starts a `sessions.list` sync, returning the `since` cursor and buffering concurrent list events.
@@ -300,6 +306,7 @@ public struct HostCache: Sendable {
     clearPrepared: Bool = true
   ) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
+    if sync.failure == nil && sync.delta?.full != false { requiresFullSessionList = false }
     let buffered = bufferedSessionEvents
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()

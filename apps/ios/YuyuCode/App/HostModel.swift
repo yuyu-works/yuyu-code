@@ -178,6 +178,7 @@ final class HostModel: Identifiable {
   private(set) var known: Set<HostList> = []
   /// The sessions are among them.
   var loaded: Bool { known.contains(.sessions) }
+  private(set) var boardListReady = false
   /// What could not be read of the lists on this connection. The computer is connected all the
   /// same, and what was read before stays.
   private(set) var gaps: [HostList: HostListGap] = [:]
@@ -255,6 +256,8 @@ final class HostModel: Identifiable {
   /// Lightweight coalesced `sessions.list` refresh used on foreground return, resumed reconnect, or global resync.
   @ObservationIgnored private var sessionsRefreshTask: Task<Void, Never>?
   @ObservationIgnored private var sessionsRefreshPending = false
+  @ObservationIgnored private var boardListRecovery = BoardListRecovery()
+  @ObservationIgnored private var boardListRetry: Task<Void, Never>?
   @ObservationIgnored private var sessionsRefreshForceFull = false
   /// Coordinates displayed connection state, monotonic reload generations, and retry recovery.
   private var connectionRecovery = HostConnectionRecovery()
@@ -506,6 +509,7 @@ final class HostModel: Identifiable {
     if agentOptions != cache.agentOptions { agentOptions = cache.agentOptions }
     if prepared != cache.prepared { prepared = cache.prepared }
     if known != cache.known { known = cache.known }
+    if boardListReady != cache.boardListReady { boardListReady = cache.boardListReady }
   }
 
   /// The visible sessions that wait for a permission: counted again whole when a session moved,
@@ -1125,6 +1129,7 @@ final class HostModel: Identifiable {
   }
 
   func setForeground(_ foreground: Bool) {
+    if !foreground { resetBoardListRetry() }
     if foreground {
       if MediaLoading.invalidateHost(hostId: id, minInterval: .seconds(5)) {
         sessionModels.values.forEach { $0.bumpMediaGeneration() }
@@ -1396,6 +1401,7 @@ final class HostModel: Identifiable {
   /// A screen showed the session or left it, which makes it the latest; the threads of sessions
   /// left before the last few go on the next main-actor turn.
   func screenChanged(_ sessionId: String) {
+    updateBoardListRetry()
     recentSessions.removeAll { $0 == sessionId }
     recentSessions.append(sessionId)
     if recentSessions.count > Self.keptThreads { recentSessions.removeFirst(recentSessions.count - Self.keptThreads) }
@@ -3303,10 +3309,40 @@ final class HostModel: Identifiable {
   }
 
   private func cancelSessionsRefresh() {
+    resetBoardListRetry()
     sessionsRefreshTask?.cancel()
     sessionsRefreshTask = nil
     sessionsRefreshPending = false
     sessionsRefreshForceFull = false
+  }
+
+  private func resetBoardListRetry() {
+    boardListRetry?.cancel()
+    boardListRetry = nil
+    boardListRecovery = BoardListRecovery()
+  }
+
+  private func updateBoardListRetry() {
+    let visible = state == .connected && app?.foreground != false && !screens.sessionIds.isEmpty
+    let missing = !boardListReady || gaps[.sessions] != nil
+    if !visible || !missing {
+      boardListRetry?.cancel()
+      boardListRetry = nil
+    }
+    let busy = sessionsRefreshTask != nil || reloadTask != nil || boardListRetry != nil
+    guard let delay = boardListRecovery.nextRead(visible: visible, missing: missing, busy: busy) else { return }
+    if delay == .zero {
+      scheduleSessionsRefresh(forceFull: true)
+      return
+    }
+    boardListRetry = Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled, let self else { return }
+      self.boardListRetry = nil
+      guard self.sessionsRefreshTask == nil, self.reloadTask == nil, !self.screens.sessionIds.isEmpty,
+        !self.boardListReady || self.gaps[.sessions] != nil else { return }
+      self.scheduleSessionsRefresh(forceFull: true)
+    }
   }
 
   /// Schedules a coalesced `sessions.list` sync (delta when supported, or full after a global
@@ -3331,8 +3367,11 @@ final class HostModel: Identifiable {
         self.sessionsRefreshPending = false
         self.sessionsRefreshForceFull = false
       }
+      guard !Task.isCancelled else { return }
       self.sessionsRefreshTask = nil
+      self.updateBoardListRetry()
     }
+    updateBoardListRetry()
   }
 
   private func refreshSessionsOnce(forceFull: Bool) async {
@@ -3395,8 +3434,11 @@ final class HostModel: Identifiable {
         self.sessionsRefreshPending = false
         self.sessionsRefreshForceFull = false
         self.scheduleSessionsRefresh(forceFull: forceFull)
+      } else {
+        self.updateBoardListRetry()
       }
     }
+    updateBoardListRetry()
   }
 
   /// Reads each list for itself. One that cannot be read stays as it was and is named in `gaps`;
@@ -3556,8 +3598,6 @@ final class HostModel: Identifiable {
     }
     // Sessions that did not come are still the ones saved or last live, with their time.
     if sessionsRead { cachedAt = nil }
-    // Give an open session one follow-up list read when its initial baseline was missing.
-    if gaps[.sessions] != nil && !screens.sessionIds.isEmpty { scheduleSessionsRefresh(forceFull: true) }
     listsDropped = false
     saveLists()
     deleteSavedThreads(of: deletedSessions)

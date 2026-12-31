@@ -1,5 +1,27 @@
 import Foundation
 
+/// One retry budget per visible host, shared by its session screens.
+public struct BoardListRecovery: Sendable {
+  private var visible = false
+  private var retries = 0
+
+  public init() {}
+
+  public mutating func nextRead(visible: Bool, missing: Bool, busy: Bool) -> Duration? {
+    let entered = visible && !self.visible
+    self.visible = visible
+    guard visible && missing else {
+      retries = 0
+      return nil
+    }
+    guard !busy else { return nil }
+    if entered { return .zero }
+    guard retries < 3 else { return nil }
+    defer { retries += 1 }
+    return .milliseconds(500 << retries)
+  }
+}
+
 /// Coordinates a host's displayed `ConnectionState`, monotonic reload generations, and manual retry.
 /// Lists that cannot be read never change what is shown of the connection: only the channel says
 /// whether the host is reached.

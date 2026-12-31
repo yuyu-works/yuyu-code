@@ -29,7 +29,7 @@ final class SessionModel {
     SessionBoardWork(
       id: id, summaries: host.summaries, index: host.homeIndex,
       tasks: session?.id == id ? session?.background ?? [] : [],
-      connected: host.signal == .online, connecting: host.boardConnecting, loaded: host.loaded,
+      connected: host.signal == .online, connecting: host.boardConnecting, loaded: host.boardListReady,
       listCached: host.cachedAt != nil, listGap: host.gaps[.sessions] != nil, sessionCached: cachedAt != nil,
       retryingSnapshot: retryingSnapshot, sessionMatches: session?.id == id,
       hasSwarm: hasSwarm, swarmMembers: swarmMembers, watched: host.screens.isWatched(id),

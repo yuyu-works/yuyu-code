@@ -16,6 +16,95 @@ import Testing
 
   private let task = BackgroundTask(id: "t", kind: "shell", title: "Build", status: .running, startedAt: 1)
 
+  @Test func missingListOnEntryAndBoundedReadRetries() async throws {
+    let failed = HostClient(channel: CallRecorder(errors: [
+      "sessions.list": HostRequestError(code: "internal", message: "Try later")
+    ]))
+    var cache = HostCache()
+    var recovery = BoardListRecovery()
+    var screens = ScreenClaims()
+    let screen = UUID()
+    cache.load(sessions: [try child("a")], projects: [], agents: [], agentOptions: [])
+    var gaps = await failed.lists(since: nil).gaps
+    #expect(gaps[.sessions] == .whole)
+    func next(reading: Bool = false) -> Duration? {
+      recovery.nextRead(
+        visible: !screens.sessionIds.isEmpty, missing: !cache.boardListReady || gaps[.sessions] != nil, busy: reading)
+    }
+    #expect(next() == nil)
+    _ = screens.appear(screen, sessionId: "p")
+    #expect(next() == .zero)
+    #expect(next(reading: true) == nil)
+    for ms in [500, 1000, 2000] {
+      let token = cache.beginSessionsSync(supportsDelta: false)
+      await #expect(throws: HostRequestError.self) { try await failed.sessionsSync(since: token.since) }
+      cache.cancelSessionsSync(token)
+      #expect(next() == .milliseconds(ms))
+      #expect(next(reading: true) == nil)
+    }
+    #expect(next() == nil)
+    _ = screens.disappear(screen, at: .now)
+    #expect(next() == nil)
+    _ = screens.appear(screen, sessionId: "p")
+    #expect(next() == .zero)
+    let restored = HostClient(channel: CallRecorder(["sessions.list": []]))
+    let token = cache.beginSessionsSync(supportsDelta: false)
+    cache.finishSessionsSync(token, sync: try await restored.sessionsSync(since: token.since))
+    gaps[.sessions] = nil
+    #expect(next() == nil)
+    #expect(cache.boardListReady)
+  }
+
+  @Test func globalResyncWaitsForCurrentListEvenWhenSnapshotArrivesFirst() throws {
+    var cache = HostCache()
+    let list = SessionListSync(delta: nil, sessions: [try child("p", parent: "root"), try child("a")], runState: true)
+    func board(_ id: String = "p", snapshotPending: Bool = false) -> SessionBoardWork {
+      SessionBoardWork(
+        id: id, summaries: cache.summaries,
+        index: HomeTreeBuilder.build(summaries: cache.summaries, tasks: [:], projects: []).index,
+        tasks: [task], connected: true, loaded: cache.boardListReady, awaitingSnapshot: snapshotPending)
+    }
+    let initial = cache.beginSessionsSync(supportsDelta: false)
+    cache.finishSessionsSync(initial, sync: list)
+    cache.markSessionsNeedSync()
+    #expect(board().live)  // A clean resume can reuse the list.
+    #expect(board(snapshotPending: true).status == .updating)
+    #expect(board("other").live)  // A single thread gap is local to its session.
+
+    let previous = cache.beginSessionsSync(supportsDelta: false)
+    cache.markSessionsNeedSync(resetRevision: true)
+    let current = cache.beginSessionsSync(supportsDelta: true)
+    let snapshot: SessionView = try JSONValue.object([
+      "id": "p", "agentId": "a", "projectPath": "/p", "status": "ready", "title": "P",
+      "config": [], "commands": [], "createdAt": 1, "updatedAt": 3, "origin": "subagent",
+      "queue": [], "queuePaused": false,
+    ]).decode()
+    let changed = cache.reconcileSummary(from: snapshot)
+    #expect(changed)
+    let accepted = cache.finishSessionsSync(previous, sync: list)
+    #expect(!accepted)
+    func expectPending() {
+      let work = board()
+      #expect(work.status == .updating)
+      #expect(work.lastCount == 2)
+      #expect(work.runningCount == 0)
+      #expect(work.liveTask("t") == nil)
+    }
+    expectPending()
+    cache.cancelSessionsSync(current)
+    expectPending()
+    let partial = cache.beginSessionsSync(supportsDelta: false)
+    var incomplete = list
+    incomplete.failure = ReplyFailure(stage: .decode, code: "missing")
+    cache.finishSessionsSync(partial, sync: incomplete)
+    expectPending()
+    let retry = cache.beginSessionsSync(supportsDelta: false)
+    cache.finishSessionsSync(retry, sync: SessionListSync(delta: nil, sessions: [], runState: true))
+    #expect(board().live)
+    #expect(board().runningCount == 1)
+    #expect(board().liveTask("t") != nil)
+  }
+
   @Test func reconnectWaitsForFreshBoard() {
     var recovery = HostConnectionRecovery()
     func work(cached: Bool = false) -> SessionBoardWork {
