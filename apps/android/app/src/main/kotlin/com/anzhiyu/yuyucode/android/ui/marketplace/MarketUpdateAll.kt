@@ -12,6 +12,7 @@ import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketUpdateBatchSummary
 import com.anzhiyu.yuyucode.kit.model.MarketUpdateOutcome
 import com.anzhiyu.yuyucode.kit.model.PluginSource
+import com.anzhiyu.yuyucode.kit.model.SkillFilesResult
 import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.ThemeInstallResponse
@@ -114,6 +115,7 @@ internal suspend fun runMarketUpdateAll(
     onPluginUpdated: (InstalledYuyuPlugin) -> Unit = {},
     addSkill: suspend (SkillSource) -> MarketSkill,
     reloadSkill: suspend (skillId: String) -> MarketSkill,
+    skillFiles: suspend (String) -> SkillFilesResult? = { null },
     addCommunityWorkflow: suspend (listingId: String) -> WorkflowEntry,
     installTheme: suspend (listingId: String, use: Boolean) -> ThemeInstallResponse,
 ): MarketUpdateAllResult {
@@ -241,12 +243,21 @@ internal suspend fun runMarketUpdateAll(
                         else -> null
                     }
                     val outcome = runCatchingActive {
-                        if (src != null) {
-                            addSkill(src)
-                        } else {
-                            reloadSkill(current.id)
+                        val before = runCatchingActive { skillFiles(current.id) }.getOrNull()
+                        val ready = latestState()
+                        if (!ready.isCurrent() || current !in ready.skills) return@runCatchingActive MarketUpdateOutcome.FAILED
+                        val after = if (src != null) addSkill(src) else reloadSkill(current.id)
+                        when {
+                            after.id != current.id || !latestState().isCurrent() -> MarketUpdateOutcome.FAILED
+                            after.version != null && after.version != current.version -> MarketUpdateOutcome.UPDATED
+                            before == null -> MarketUpdateOutcome.NO_UPDATE
+                            else -> {
+                                val files = skillFiles(current.id)
+                                if (files != null && (before.skillMd != files.skillMd || before.files != files.files)) {
+                                    MarketUpdateOutcome.UPDATED
+                                } else MarketUpdateOutcome.NO_UPDATE
+                            }
                         }
-                        MarketUpdateOutcome.UPDATED
                     }.getOrElse { MarketUpdateOutcome.FAILED }
                     outcomes += outcome
                 }
