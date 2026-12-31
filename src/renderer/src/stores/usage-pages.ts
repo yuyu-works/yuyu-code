@@ -187,6 +187,34 @@ export class UsagePages {
     return latest
   }
 
+  offlineSummary(
+    host: Host,
+    last: UsagePage,
+    range: UsagePage['range'],
+    starts: number[],
+  ): UsageSummary | null {
+    const answer = last.byHost.summaries.get(host)
+    if (!answer || last.range.to !== range.to) return null
+    if (last.filters.range.kind !== 'all')
+      return last.range.from === range.from && equal(last.starts, starts) ? answer : null
+
+    // All time may start earlier for a group than for this computer alone.
+    if (answer.first !== null && answer.first < Math.max(last.range.from, range.from)) return null
+    let shift = starts.indexOf(last.starts[0]!)
+    if (shift === 0) return answer
+    if (shift < 0) {
+      const offset = last.starts.indexOf(starts[0]!)
+      if (offset < 0) return null
+      shift = -offset
+    }
+    const aligned = {
+      ...answer,
+      days: answer.days.map((row) => ({ ...row, day: row.day + shift })),
+    }
+    this.received.set(aligned, this.received.get(answer) ?? 0)
+    return aligned
+  }
+
   private trim(): void {
     const inactive = [...this.entries].filter(([key]) => key !== this.active)
     let bytes = inactive.reduce((sum, [, entry]) => sum + entry.bytes, 0)

@@ -1891,6 +1891,74 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState().page?.summary.models).toEqual([])
   })
 
+  function detailTotal() {
+    return useUsageStore.getState().page!.summary.days.reduce((sum, row) => sum + row.input, 0)
+  }
+
+  it.each([
+    [1, 71],
+    [1, 98],
+    [500, 98],
+  ] as const)(
+    'keeps the latest solo all-time reading offline (%i days back, %i remote)',
+    async (back, remote) => {
+      used.set(null, [
+        { at: Date.now() - back * 24 * HOUR, agentId: 'codex', tokens: 10 },
+        { at: Date.now(), agentId: 'codex', tokens: 10 },
+      ])
+      record('remote', 71)
+      setUsageFilters({ range: { kind: 'all' } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(detailTotal()).toBe(91)
+      record('remote', remote)
+      useUsageStore.setState({ hostFilter: 'remote' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(detailTotal()).toBe(remote)
+      setOffline(true)
+      useUsageStore.setState({ hostFilter: null })
+      await vi.advanceTimersByTimeAsync(0)
+      const check = () => {
+        const { page, tile } = useUsageStore.getState()
+        expect(tile?.todayTokens).toBe(10 + remote)
+        expect(page?.missing).toEqual(['remote'])
+        expect(detailTotal()).toBe(20 + remote)
+        const row = page!.byHost.summaries.get('remote')!.days[0]!
+        expect(page!.starts[row.day]).toBe(dayOf(Date.now()))
+        expect(page!.byHost.hours.has('remote')).toBe(false)
+      }
+      check()
+      setUsageFilters({ range: { kind: '7' } })
+      await vi.advanceTimersByTimeAsync(0)
+      setUsageFilters({ range: { kind: 'all' } })
+      await vi.advanceTimersByTimeAsync(0)
+      check()
+    },
+  )
+
+  it('rejects a truncated all-time reading using the host first record', async () => {
+    record('remote', 71)
+    setUsageFilters({ range: { kind: 'all' } })
+    await vi.advanceTimersByTimeAsync(0)
+    const page = useUsageStore.getState().page!
+    const cache = new UsagePages()
+    const remote = page.byHost.summaries.get('remote')!
+    const earlier = page.range.from - 24 * HOUR
+    const range = { ...page.range, from: earlier }
+    const truncated = {
+      ...page,
+      byHost: { ...page.byHost, summaries: new Map([['remote', { ...remote, first: earlier }]]) },
+    }
+    expect(cache.offlineSummary('remote', truncated, range, page.starts)).toBeNull()
+    expect(
+      cache.offlineSummary(
+        'remote',
+        { ...page, summary: { ...page.summary, first: earlier } },
+        range,
+        page.starts,
+      ),
+    ).toBe(remote)
+  })
+
   it('adds the offline reading to fresh answers only for matching ranges', async () => {
     used.set(null, [{ at: Date.now(), agentId: 'codex', tokens: 10 }])
     used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
