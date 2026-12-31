@@ -10549,7 +10549,25 @@ describe('input and cursor copies across the desktop bridge', () => {
     }
     const bytes = new Uint8Array(encodeBgraToPng(new Uint8Array(pixels.buffer), 2048, 1664))
     expect(bytes.length).toBeGreaterThanOrEqual(10 * 1024 * 1024)
-    type Sample = { due: number; sent: number; queued: number; handled: number; active: boolean }
+    // Drive the simulated link independently of OS timer granularity. Check both
+    // the link's clock and elapsed wall time so a blocking handler still fails.
+    const wallNow = performance.now.bind(performance)
+    const realTime = env.YUYU_RD_REAL_MACHINE === '1'
+    if (!realTime) startCopyClock()
+    const until = async (ready: () => boolean, timeout = 10_000) => {
+      if (realTime) return vi.waitFor(() => expect(ready()).toBe(true), { timeout })
+      for (let ms = 0; ms < timeout && !ready(); ms += 10) await vi.advanceTimersByTimeAsync(10)
+      expect(ready()).toBe(true)
+    }
+    type Sample = {
+      due: number
+      sent: number
+      queued: number
+      handled: number
+      active: boolean
+      wallSent: number
+      wallHandled: number
+    }
     const samples: Sample[] = []
     const expected = new Map<number, Sample>()
     const decoder = new RemoteDesktopControlDecoder()
@@ -10574,7 +10592,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         const content = lane === clip.viewer && data[1] === 3
         if (content) highWater = Math.max(highWater, ++queued)
         return (tail = tail.then(async () => {
-          // real-time: serialize lane writes while measuring actual input queue latency.
+          // real-time: the hardware run measures actual lane write latency.
           await new Promise((resolve) => setTimeout(resolve, 1))
           if (lane === video.host) frames++
           if (content) {
@@ -10590,6 +10608,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       if (message.type === 'input' && message.event.kind === 'mouseMove') {
         const sample = expected.get(message.event.x)!
         sample.handled = performance.now()
+        sample.wallHandled = wallNow()
         samples.push(sample)
         expected.delete(message.event.x)
       }
@@ -10599,7 +10618,15 @@ describe('input and cursor copies across the desktop bridge', () => {
     let due = performance.now() + 30
     const move = () => {
       const x = ++seq / 1000
-      expected.set(x, { due, sent: performance.now(), queued: 0, handled: 0, active })
+      expected.set(x, {
+        due,
+        sent: performance.now(),
+        queued: 0,
+        handled: 0,
+        active,
+        wallSent: wallNow(),
+        wallHandled: 0,
+      })
       viewer.write({ type: 'input', event: { kind: 'mouseMove', x, y: 0.25 } })
       capture.emitVideo(
         encodeRemoteDesktopVideoFrame({
@@ -10621,15 +10648,21 @@ describe('input and cursor copies across the desktop bridge', () => {
     held.beforeImage = () => new Promise<void>((resolve) => setTimeout(resolve, 70))
     const timer = setInterval(move, 30)
     try {
-      await vi.waitFor(() => expect(samples.length).toBeGreaterThanOrEqual(24))
+      await until(() => samples.length >= 24)
       active = true
       await client.pasteImage(new Blob([bytes]))
-      await vi.waitFor(() => expect(images[0]?.length).toBe(bytes.length), { timeout: 18000 })
-      await service['clipboard']!.enqueue(async () => {})
+      await until(() => images[0]?.length === bytes.length, 18_000)
+      // Keep the clock and mouse running through the host's post-paste delay.
+      let drained = false
+      const finished = service['clipboard']!.enqueue(async () => {
+        drained = true
+      })
+      if (!realTime) await until(() => drained)
+      await finished
     } finally {
       clearInterval(timer)
     }
-    await vi.waitFor(() => expect(expected.size).toBe(0))
+    await until(() => expected.size === 0)
     expect(frames).toBeGreaterThan(5)
     expect(highWater).toBe(1)
     expect(fragments).toBeGreaterThan(1000)
@@ -10639,9 +10672,9 @@ describe('input and cursor copies across the desktop bridge', () => {
       expect(sample.queued).toBeGreaterThanOrEqual(sample.sent)
       expect(sample.handled).toBeGreaterThanOrEqual(sample.queued)
       expect(sample.handled - sample.sent).toBeLessThanOrEqual(50)
+      expect(sample.wallHandled - sample.wallSent).toBeLessThanOrEqual(50)
     }
-    if (env.YUYU_RD_REAL_MACHINE === '1')
-      expect(Math.max(...loaded.map((s) => s.handled - s.due))).toBeLessThan(50)
+    if (realTime) expect(Math.max(...loaded.map((s) => s.handled - s.due))).toBeLessThan(50)
   }, 20000)
   it('accepts a replacement clipboard stream before the old close arrives', async () => {
     const s = await setup()
