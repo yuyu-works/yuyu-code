@@ -32,7 +32,7 @@ export interface ScreenHandover extends ScreenChoice {
   mode: RemoteDesktopMode
   /** Continue this app's viewer without taking another device's control. */
   replaces?: string
-  quality: RemoteDesktopQuality
+  quality?: RemoteDesktopQuality
   /** How the computer was reached, to say until the new connection knows. */
   routeKind: RemoteDesktopRouteKind | null
   /** Wait until the connection is live or needs an answer from the user. */
@@ -93,6 +93,10 @@ export interface ScreenWindowsApi {
 
 /** Their part of the calls a page makes to main. */
 export interface ScreenWindowInvokes {
+  'screen-window:quality': {
+    args: [hostId: string, value: RemoteDesktopQuality | null]
+    result: RemoteDesktopQuality | null
+  }
   'screen-window:sound': { args: [hostId: string, value: boolean | null]; result: boolean | null }
   'screen-windows:list': { args: []; result: ScreenWindowState[] }
   'screen-window:hand-back': {
@@ -118,6 +122,7 @@ export interface ScreenWindowEvents {
   'screen-windows:changed': ScreenWindowState[]
   'screen-window:open-failed': ScreenWindowFailure
   'screen-window:last-frame': ScreenWindowLastFrame
+  'screen-window:host-online': null
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
   'screen-window:mark-hand-back': { id: string; cancel: boolean }
@@ -161,10 +166,11 @@ export interface ScreenWindowApi {
   window: { onFullScreen(listener: (fullScreen: boolean) => void): () => void }
   remoteDesktop: Pick<
     RemoteDesktopApi,
-    'openBinaryViewer' | 'clipboard' | 'systemKeys' | 'soundPreference'
+    'openBinaryViewer' | 'clipboard' | 'systemKeys' | 'soundPreference' | 'qualityPreference'
   >
   screen: {
     target(): Promise<ScreenHandover | null>
+    onHostOnline(listener: () => void): () => void
     /** Says that the window is connected and keeps the main window's read-only state current. */
     taken(watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number): void
     /** Reports that connecting failed before the window took over. */
@@ -206,6 +212,17 @@ export function screenHostId(value: unknown): string | null {
     : null
 }
 
+/** Both the viewer identity and the paired destination must be known. */
+export function desktopQualityKey(
+  account: string | undefined,
+  device: string | null | undefined,
+  host: string | undefined,
+): string | null {
+  return screenHostId(host) && (account?.trim() || device?.trim())
+    ? JSON.stringify([account, device, host])
+    : null
+}
+
 /** What a page sent to hand a screen over, or null when it does not hold together. */
 export function parseScreenHandover(value: unknown): ScreenHandover | null {
   if (typeof value !== 'object' || value === null) return null
@@ -218,7 +235,8 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
   if (requestId !== undefined && !screenHostId(requestId)) return null
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
-  if (!isRemoteDesktopMode(mode) || !isRemoteDesktopQuality(quality)) return null
+  if (!isRemoteDesktopMode(mode)) return null
+  if (quality !== undefined && !isRemoteDesktopQuality(quality)) return null
   return {
     hostId: id,
     ...(requestId ? { requestId } : {}),
@@ -228,7 +246,7 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     ...(screenHostId(replaces) ? { replaces } : {}),
     ...(platform === 'darwin' || platform === 'win32' || platform === 'linux' ? { platform } : {}),
     mode,
-    quality,
+    ...(quality ? { quality } : {}),
     routeKind:
       typeof routeKind === 'string' && ROUTE_KINDS.has(routeKind)
         ? (routeKind as RemoteDesktopRouteKind)

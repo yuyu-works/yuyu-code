@@ -172,7 +172,8 @@ export function parseIoregDisplayPowerState(stdout: string): 'awake' | 'asleep' 
 /**
  * Inspects macOS display state when `rd.probe` / ScreenCaptureKit reports 0 active displays,
  * distinguishing an online display that is asleep (`'asleep'`) from a headless host with no
- * attached physical or virtual displays (`'none'`).
+ * attached physical or virtual displays (`'none'`). Omit the count for an independent power
+ * check when retrying a snapshot on a previously sleeping display.
  */
 export async function inspectMacDisplayState(
   options: {
@@ -204,8 +205,8 @@ export async function inspectMacDisplayState(
     const parsed = parseSystemProfilerDisplays(stdout)
     if (parsed !== null) {
       if (parsed.asleepCount > 0) return 'asleep'
-      if (parsed.onlineCount > 0) return 'asleep'
-      return 'none'
+      if (!parsed.onlineCount) return 'none'
+      if (options.activeDisplayCount === 0) return 'asleep'
     }
   } catch {
     // Fall through to lightweight ioreg probe when system_profiler is unavailable.
@@ -219,7 +220,7 @@ export async function inspectMacDisplayState(
       const { stdout } = await execFileFn(MACOS_IOREG, args, { timeout: IOREG_TIMEOUT_MS })
       const power = parseIoregDisplayPowerState(stdout)
       if (power === 'asleep') return 'asleep'
-      if (power === 'awake') return 'unknown'
+      if (power === 'awake') return options.activeDisplayCount === undefined ? 'active' : 'unknown'
     } catch {
       // Try next fallback.
     }

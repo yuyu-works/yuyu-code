@@ -816,7 +816,12 @@ export type RemoteDesktopViewerInbound =
       viewerId?: string
       nodeDeclined?: boolean
     }
-  | { type: 'control'; message: RemoteDesktopHostToViewerControl }
+  | {
+      type: 'control'
+      message: RemoteDesktopHostToViewerControl
+      /** On desktop, session.ready names the window for control, not necessarily its current picture. */
+      sourceViewerId?: string
+    }
   | { type: 'video'; packet: RemoteDesktopVideoPacket }
   | { type: 'fallback-rpc'; routeKind: RemoteDesktopRouteKind }
   | { type: 'error'; error: RemoteDesktopViewerError }
@@ -862,8 +867,12 @@ export interface SystemKeys {
 
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
-  /** Null reads the local choice once this window owns the screen. A retired window gets null. */
+  // Null reads either local preference. Only the window that owns the screen can write it.
   soundPreference?(hostId: string, value: boolean | null): Promise<boolean | null>
+  qualityPreference?(
+    hostId: string,
+    value: RemoteDesktopQuality | null,
+  ): Promise<RemoteDesktopQuality | null>
   request<M extends RemoteDesktopMethod>(
     method: M,
     params?: RemoteDesktopParams<M>,

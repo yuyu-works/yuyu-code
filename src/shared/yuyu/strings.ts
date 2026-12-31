@@ -81,9 +81,7 @@ export const YUYU_STRINGS: Strings = {
       // Another computer's, whose system may be any version.
       'entry.permissionLocalHint':
         'Allow screen recording and control in System Settings on this computer first',
-      'viewer.permissionLostBanner':
-        'Permission to record the screen or control the host computer was revoked.',
-      'viewer.errors.permissions_missing': `On the remote Mac, open System Settings and allow Yuyu Code under ${macScreenPermission('en')} and under ${macControlPermission('en')}.`,
+      'viewer.errors.permissions_missing': `That computer hasn’t allowed screen recording or control. In its System Settings, allow Yuyu Code under ${macScreenPermission('en')} and under ${macControlPermission('en')}, then retry.`,
       ...(!PRO_RELAY && {
         'hub.hosts.p2pHint': 'The official relay does not carry video; connecting tries P2P first',
         'viewer.p2p.restrictedSummary':
@@ -403,8 +401,7 @@ export const YUYU_STRINGS: Strings = {
       'viewer.shortcutAccess': '给了{{macControl}}权限，⌘Tab 这类快捷键也能送过去。',
       // Another computer's, whose system may be any version.
       'entry.permissionLocalHint': '需先在该电脑的系统设置里允许录屏和控制电脑',
-      'viewer.permissionLostBanner': '那台电脑上的录屏或控制电脑权限已被撤销。',
-      'viewer.errors.permissions_missing': `该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开${macScreenPermission('zh-CN')}和${macControlPermission('zh-CN')}。`,
+      'viewer.errors.permissions_missing': `那台电脑没有给录屏或辅助功能权限。请在它的系统设置里为鱼鱼 Code 打开${macScreenPermission('zh-CN')}和${macControlPermission('zh-CN')}，再重试。`,
       ...(!PRO_RELAY && {
         'hub.hosts.p2pHint': '官方中继不传输远程画面，连接时会自动尝试 P2P 直连',
         'viewer.p2p.restrictedSummary':

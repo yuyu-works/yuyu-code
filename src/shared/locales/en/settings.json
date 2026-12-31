@@ -4340,7 +4340,7 @@
       },
       "quality": {
         "name": "Picture quality",
-        "description": "What a new connection starts with. It can be changed while connected.",
+        "description": "Used when the viewer hasn’t chosen a picture quality for this computer.",
         "keywords": "remote desktop quality smooth sharp resolution",
         "smooth": "Smooth",
         "auto": "Auto",
