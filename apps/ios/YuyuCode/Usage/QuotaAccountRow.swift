@@ -82,7 +82,7 @@ struct QuotaAccountRow: View {
   }
 }
 
-private struct QuotaAttention: View {
+struct QuotaAttention: View {
   let card: QuotaCard
   @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var typeSize

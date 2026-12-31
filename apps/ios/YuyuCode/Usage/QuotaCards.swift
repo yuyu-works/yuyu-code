@@ -324,6 +324,7 @@ struct QuotaSource: Identifiable {
 
 /// An account as Plan quota shows it.
 struct QuotaCard: Identifiable {
+  let stamp = UUID()
   var card: PlanCard
   var name: String
   var groups: [QuotaGroup]
@@ -408,6 +409,7 @@ struct QuotaBoard {
   var money: [QuotaCard]
   var sources: [QuotaSource]
   var summary: Summary
+  var fleet: QuotaFleet?
   var accounts: [UsagePageRules.Account]
   /// The agents with usage that report no quota.
   var silent: [String]
@@ -489,6 +491,7 @@ struct QuotaBoard {
     silent = found.unreported.filter { names.insert($0).inserted }
 
     accounts = plans.map(\.account)
+    if plans.count >= 17 { fleet = QuotaFleet(accounts: accounts, cards: plans, now: now) }
     if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {
       summary = .reading
     } else {

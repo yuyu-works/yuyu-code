@@ -24,6 +24,9 @@ struct UsageView: View {
   @State private var now = Date.now
   /// The window whose details show.
   @State private var opened: String?
+  @State private var snapshots = UsageSnapshots()
+  @State private var filter = FleetFilter()
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var mode = PlanLimitDisplayMode.used
   @State private var cardCache = QuotaCardCache()
   @State private var datesShown = false
   @State private var toast: String?
@@ -64,16 +67,25 @@ struct UsageView: View {
 
   var body: some View {
     let hosts = hosts
-    let readings = app.planReadings
-    var numbers = (try? JSONDecoder().decode(UsageAccountNumbers.self, from: recorded)) ?? UsageAccountNumbers()
-    let aliases = numbers.labels(
-      hosts: app.hosts.map { ($0.id, $0.agents.listedAgents) }, accounts: readings.accounts,
-      history: model.used.values.flatMap(\.self).sorted())
-    let names = UsageNames(hosts: hosts, aliases: hidden ? aliases : nil, keys: readings.accounts, focus: model.focus)
-    let quota = QuotaBoard(
-      hosts: hosts, readings: readings, aliases: names.aliases, used: model.used, reads: model.limitReads, sort: sort,
-      saved: order,
-      now: now.timeIntervalSince1970 * 1000, cache: cardCache)
+    let snapshot = snapshots.read(
+      .init(
+        hosts: hosts.map(ObjectIdentifier.init), hidden: hidden, sort: sort, order: savedOrder, now: now,
+        focus: model.focus, owner: ObjectIdentifier(app.account.pairingAccount))
+    ) {
+      let readings = app.planReadings
+      var numbers = (try? JSONDecoder().decode(UsageAccountNumbers.self, from: recorded)) ?? UsageAccountNumbers()
+      let aliases = numbers.labels(
+        hosts: app.hosts.map { ($0.id, $0.agents.listedAgents) }, accounts: readings.accounts,
+        history: model.used.values.flatMap(\.self).sorted())
+      let names = UsageNames(hosts: hosts, aliases: hidden ? aliases : nil, keys: readings.accounts, focus: model.focus)
+      let quota = QuotaBoard(
+        hosts: hosts, readings: readings, aliases: names.aliases, used: model.used, reads: model.limitReads, sort: sort,
+        saved: order,
+        now: now.timeIntervalSince1970 * 1000, cache: cardCache)
+      return UsageSnapshots.Value(numbers: numbers, names: names, quota: quota)
+    }
+    let (numbers, names, quota) = (snapshot.numbers, snapshot.names, snapshot.quota)
+    let detail = quota.cards.first { $0.id == opened }
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
         if app.hosts.isEmpty {
@@ -82,16 +94,19 @@ struct UsageView: View {
           )
           .padding(.top, 40)
         } else {
-          UsageTabs(
-            part: Binding(get: { part }, set: show), title: quotaTitle,
-            count: quota.cards.filter { $0.risk != .other }.count)
+          if !filter.searching {
+            UsageTabs(
+              part: Binding(get: { part }, set: show), title: quotaTitle,
+              count: quota.cards.filter { $0.risk != .other }.count)
+          }
           switch part {
           case .stats: stats(hosts, quota, names)
           case .quota:
+            if let fleet = quota.fleet { large(fleet, quota, names) }
             QuotaView(
               board: quota, hosts: hosts, oneHost: hosts.count == 1,
               sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,
-              open: { card in open(card) }, retry: { card in Task { await model.retry(card.card) } },
+              visible: model.markVisible, retry: { card in Task { await model.retry(card.card) } },
               reorder: { savedOrder = $0.joined(separator: "\t") })
           }
         }
@@ -112,11 +127,28 @@ struct UsageView: View {
     .modifier(
       UsageBar(
         model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now,
-        part: part,
+        part: part, filter: $filter,
         title: scrolled
           ? (part == .stats ? String(localized: "Usage statistics") : quotaTitle) : String(localized: "Usage"),
         tools: tools(hosts, quota, names), top: { position.scrollTo(edge: .top) })
     )
+    .drawer(isPresented: Binding(get: { detail != nil }, set: { if !$0 { opened = nil } })) {
+      if let detail {
+        QuotaAccountDrawer(
+          card: detail, now: quota.now, displayMode: mode, retry: { Task { await model.retry(detail.card) } },
+          statistics: {
+            opened = nil; open(detail)
+          },
+          settings: { host, agent in
+            opened = nil; app.open(.manage(host, .agent(agent)))
+          }
+        ).id(detail.id)
+      }
+    }
+    .onChange(of: detail?.id) { previous, id in
+      if let previous, id == nil, opened == previous { opened = nil }
+    }
+    .onChange(of: quota.fleet == nil) { if quota.fleet == nil { filter = FleetFilter() } }
     .drawer(isPresented: $pickingAccount) { UsageAccountPicker(cards: quota.cards, model: model) }
     .onChange(of: part, initial: true) { _, value in
       #if DEBUG
@@ -157,6 +189,7 @@ struct UsageView: View {
     .onChange(of: hostId) { old, _ in
       opened = nil
       if old != nil { wanted = nil }
+      filter = FleetFilter()
       model.resetFiltersForHostChange()
     }
     .onChange(of: sort) { old, new in
@@ -175,6 +208,37 @@ struct UsageView: View {
       model.load()
     }
     .drawer(isPresented: $datesShown) { dates }
+  }
+
+  @ViewBuilder private func large(_ fleet: QuotaFleet, _ quota: QuotaBoard, _ names: UsageNames) -> some View {
+    if !filter.searching {
+      Button {
+        filter = FleetFilter(searching: true)
+        position.scrollTo(edge: .top)
+      } label: {
+        HStack {
+          Image(icon: .search)
+          Text("Search \(quota.cards.count) accounts", tableName: "Yuyu")
+          Spacer()
+        }.padding(.horizontal, 12).frame(minHeight: 38).background(
+          UsageStyle.track(), in: RoundedRectangle(cornerRadius: 11))
+      }.buttonStyle(.plain).foregroundStyle(Palette.ink3).padding(.bottom, 10)
+      FleetSummary(fleet: fleet, names: names, filter: filter, now: quota.now, show: { opened = $0 })
+    }
+    Section {
+      if !filter.searching {
+        HStack {
+          Spacer()
+          QuotaOrder(sort: Binding(get: { sort }, set: { storedSort = $0 }))
+        }
+      }
+      FleetList(
+        fleet: fleet, names: names, now: quota.now, filter: $filter, sort: sort,
+        sorted: quota.cards, show: { opened = $0 }, retry: { card in Task { await model.retry(card.card) } },
+        reorder: { savedOrder = $0.joined(separator: "\t") }, visible: model.markVisible)
+    } header: {
+      if !filter.searching { FleetTabs(fleet: fleet, filter: $filter) }
+    }
   }
 
   private struct Visit: Equatable {
@@ -278,6 +342,7 @@ struct UsageView: View {
   private func show(_ next: UsagePart) {
     guard next != part else { return }
     opened = nil
+    filter = FleetFilter()
     part = next
     position.scrollTo(edge: .top)
   }
@@ -380,6 +445,8 @@ private struct UsageBar: ViewModifier {
   @Binding var hidden: Bool
   let now: Date
   let part: UsagePart
+  @Binding var filter: FleetFilter
+  @FocusState private var focused: Bool
   let title: String
   let tools: UsageTools
   let top: () -> Void
@@ -392,34 +459,44 @@ private struct UsageBar: ViewModifier {
       .navigationTitle(Text("Usage"))
       .toolbar {
         ToolbarItem(placement: .principal) {
-          VStack(spacing: 1) {
-            Button(action: top) { Text(verbatim: title) }.buttonStyle(.plain).font(
-              Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15)
-            )
-            .lineLimit(1).accessibilityAddTraits(.isHeader)
-            subtitle
+          if filter.searching {
+            TextField(String(localized: "Search accounts", table: "Yuyu"), text: $filter.query)
+              .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focused)
+              .onAppear { focused = true }.frame(maxWidth: .infinity)
+          } else {
+            VStack(spacing: 1) {
+              Button(action: top) { Text(verbatim: title) }.buttonStyle(.plain).font(
+                Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15)
+              )
+              .lineLimit(1).accessibilityAddTraits(.isHeader)
+              subtitle
+            }
           }
         }
         ToolbarItem(placement: .topBarTrailing) {
-          GlassGroup {
-            if part == .stats {
-              tools
-            } else {
-              Button {
-                withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
-              } label: {
-                GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
+          if filter.searching {
+            Button("Cancel") { filter = FleetFilter() }
+          } else {
+            GlassGroup {
+              if part == .stats {
+                tools
+              } else {
+                Button {
+                  withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
+                } label: {
+                  GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
+                }
+                .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
+                .accessibilityIdentifier("usage-privacy")
               }
-              .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
-              .accessibilityIdentifier("usage-privacy")
+              Button {
+                Task { await model.refresh() }
+              } label: {
+                GlassGroupIcon(.refresh, size: 20).modifier(UsageSpin(on: model.busy && !still))
+              }
+              .disabled(model.busy || !hosts.contains { $0.state.isConnected })
+              .accessibilityLabel(Text("Read again"))
             }
-            Button {
-              Task { await model.refresh() }
-            } label: {
-              GlassGroupIcon(.refresh, size: 20).modifier(UsageSpin(on: model.busy && !still))
-            }
-            .disabled(model.busy || !hosts.contains { $0.state.isConnected })
-            .accessibilityLabel(Text("Read again"))
           }
         }.yuyuSharedBackgroundHidden()
       }

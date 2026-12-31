@@ -10,7 +10,7 @@ struct QuotaView: View {
   let oneHost: Bool
   @Binding var sort: QuotaSort
   @Binding var opened: String?
-  let open: (QuotaCard) -> Void
+  let visible: (String, Bool) -> Void
   let retry: (QuotaCard) -> Void
   let reorder: ([String]) -> Void
   @State private var width: CGFloat = 360
@@ -23,12 +23,12 @@ struct QuotaView: View {
       if board.empty {
         nothing
       } else {
-        tools
+        if board.fleet == nil { tools }
         if board.cards.isEmpty {
           (oneHost ? Text("No plan account is signed in on this computer.") : Text("No plan account is signed in."))
             .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
             .padding(.bottom, 4)
-        } else {
+        } else if board.fleet == nil {
           accountList
         }
         if !board.sources.isEmpty || !board.money.isEmpty { others }
@@ -51,57 +51,14 @@ struct QuotaView: View {
           title: UsagePageRules.title(board.accounts, left: displayMode.showsRemaining),
           now: board.now, left: displayMode.showsRemaining)
         Spacer(minLength: 0)
-        order
+        QuotaOrder(sort: $sort)
       }.padding(.vertical, 12)
-    }
-  }
-
-  private var order: some View {
-    PopButton {
-      let choices: [PopItem] = QuotaSort.allCases.filter { YuyuBrand.SUBSCRIPTION_DATES || $0 != .expiry }.map { each in
-        .row(Self.name(each), icon: Self.icon(each), on: each == sort) { sort = each }
-      }
-      return choices + [.line]
-        + PlanLimitDisplayMode.allCases.map { mode in
-          .row(String(shown: mode.shortLabel), on: mode == displayMode) { displayMode = mode }
-        }
-    } label: {
-      HStack(spacing: 4) {
-        Text(verbatim: Self.name(sort))
-        Image(icon: .chevronDown)
-      }.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
-        .lineLimit(1).minimumScaleFactor(0.75).frame(minHeight: 36)
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel(Text("Order"))
-    .accessibilityValue(Text(verbatim: Self.name(sort)))
-    .accessibilityIdentifier("quota-sort")
-  }
-
-  static func name(_ sort: QuotaSort) -> String {
-    switch sort {
-    case .risk: String(localized: "Most at risk")
-    case .reset: String(localized: "Soonest reset")
-    case .name: String(localized: "Account name")
-    case .custom: String(localized: "Custom order")
-    case .expiry: String(localized: "Earliest expiry", table: "Yuyu")
-    }
-  }
-
-  private static func icon(_ sort: QuotaSort) -> ImageResource {
-    switch sort {
-    case .risk: .alert
-    case .reset: .clock
-    case .name: .text
-    case .custom: .drag
-    case .expiry: .calendar
     }
   }
 
   // MARK: Accounts
 
   private var accountList: some View {
-    let detail = board.cards.first { $0.id == opened }
     let large = board.cards.count <= 3 || type.isAccessibilitySize
     let columns = large ? 1 : max(2, Int((width + 10) / 190))
     let ids = board.cards.map(\.id)
@@ -113,6 +70,8 @@ struct QuotaView: View {
           card: card, now: board.now, displayMode: displayMode, custom: sort == .custom,
           show: { opened = card.id }, retry: { retry(card) }, large: large, width: width
         )
+        .onAppear { visible(card.id, true) }
+        .onDisappear { visible(card.id, false) }
         .modifier(QuotaReorder(id: card.id, ids: ids, on: sort == .custom, move: reorder))
       }
     }
@@ -122,25 +81,6 @@ struct QuotaView: View {
       width = $0
     }
     .coordinateSpace(.named(QuotaReorder.space))
-    .onChange(of: detail?.id) { previous, id in
-      if let previous, id == nil, opened == previous { opened = nil }
-    }
-    .drawer(isPresented: Binding(get: { detail != nil }, set: { if !$0 { opened = nil } })) {
-      if let detail {
-        QuotaAccountDrawer(
-          card: detail, now: board.now, displayMode: displayMode, retry: { retry(detail) },
-          statistics: {
-            opened = nil
-            open(detail)
-          },
-          settings: { host, agent in
-            opened = nil
-            app.open(.manage(host, .agent(agent)))
-          }
-        )
-        .id(detail.id)
-      }
-    }
   }
 
   // MARK: Other sources
@@ -275,7 +215,7 @@ struct QuotaColumns: Layout {
 }
 
 /// In the custom order a card is held, lifts and moves the others aside.
-private struct QuotaReorder: ViewModifier {
+struct QuotaReorder: ViewModifier {
   let id: String
   let ids: [String]
   let on: Bool
@@ -1122,4 +1062,52 @@ private struct QuotaMoneyView: View {
     }
     .modifier(QuotaGround())
   }
+}
+
+struct QuotaOrder: View {
+  @Binding var sort: QuotaSort
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
+
+  var body: some View {
+    PopButton {
+      let choices: [PopItem] = QuotaSort.allCases.filter { YuyuBrand.SUBSCRIPTION_DATES || $0 != .expiry }.map { each in
+        .row(Self.name(each), icon: Self.icon(each), on: each == sort) { sort = each }
+      }
+      return choices + [.line]
+        + PlanLimitDisplayMode.allCases.map { mode in
+          .row(String(shown: mode.shortLabel), on: mode == displayMode) { displayMode = mode }
+        }
+    } label: {
+      HStack(spacing: 4) {
+        Text(verbatim: Self.name(sort))
+        Image(icon: .chevronDown)
+      }.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
+        .lineLimit(1).minimumScaleFactor(0.75).frame(minHeight: 36)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(Text("Order"))
+    .accessibilityValue(Text(verbatim: Self.name(sort)))
+    .accessibilityIdentifier("quota-sort")
+  }
+
+  static func name(_ sort: QuotaSort) -> String {
+    switch sort {
+    case .risk: String(localized: "Most at risk")
+    case .reset: String(localized: "Soonest reset")
+    case .name: String(localized: "Account name")
+    case .custom: String(localized: "Custom order")
+    case .expiry: String(localized: "Earliest expiry", table: "Yuyu")
+    }
+  }
+
+  private static func icon(_ sort: QuotaSort) -> ImageResource {
+    switch sort {
+    case .risk: .alert
+    case .reset: .clock
+    case .name: .text
+    case .custom: .drag
+    case .expiry: .calendar
+    }
+  }
+
 }
