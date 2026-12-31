@@ -780,7 +780,7 @@ private struct BoardTile: View {
     let waiting = work.live ? work.waitingAgents.count : 0
     let running = work.runningCount
     SessionToolTile(.overview, Text("Board"), waiting: waiting > 0, action: action) {
-      if !work.live && work.hasWork {
+      if work.hasHiddenRows {
         Text(verbatim: work.statusLabel())
       } else if waiting > 0 {
         Text("\(waiting) need you")

@@ -153,3 +153,18 @@ test('a failed request read offers a retry and keeps the available totals', asyn
   assert.match(textOn(sheet), /No per-request details from this computer/);
   assert.doesNotMatch(textOn(sheet), /Retry/);
 });
+
+test('offline task output keeps its contents until Back', () => {
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+    scaledFont: n => n, MONO_FONT_FAMILY: 'mono', boardStatusLabel: () => 'Disconnected',
+  });
+  const sheet = Object.assign(new SessionPanelSheet.struct(), {
+    palette: {}, strings: { language: 'en' }, store: { boardWork: () => ({ live: false }) },
+    taskOutputTitle: 'Build', taskOutputText: 'last line', sessionArtifacts: () => [],
+  });
+  sheet.build = sheet.BoardBody;
+  assert.match(textOn(sheet), /last line/);
+  assert.match(textOn(sheet), /Disconnected/);
+  sheet.closeSubView();
+  assert.equal(sheet.hasSubView(), false);
+});

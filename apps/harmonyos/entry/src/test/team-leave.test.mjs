@@ -927,3 +927,15 @@ test('a team update required on confirmation does not clear membership or hide t
   assert.equal(current().team.updateRequired, true);
   assert.deepEqual(world.alarms, []);
 });
+
+test('an upgrade during leave verification keeps the project unconfirmed', async () => {
+  const team = await example();
+  const project = team.page(team.checkout);
+  await disconnectBeforeLeave(team, team.checkout.project);
+  team.world.answer = async () => reply(426, { error: 'client_upgrade_required' });
+  await team.app.desk.refresh();
+  assert.equal(team.current().team.updateRequired, true);
+  const view = look(team.pages, project);
+  hasNot(view, '从这台手机上清掉');
+  has(view, '更新', '还无法确认是否已退出');
+});

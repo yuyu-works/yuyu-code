@@ -330,7 +330,7 @@ struct ProjectPage: View {
         session(node)
       }
     } else {
-      HomeBotWorkRow(row: item) { pushed = .work(item.id) }.plainRow()
+      HomeBotWorkRow(row: item) { pushed = .work(item.id) }
     }
   }
 

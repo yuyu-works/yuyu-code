@@ -908,6 +908,13 @@ test('network cost classification handles metered, free, and unknown capabilitie
   assert.deepEqual(parseNetworkCost('free'), { isExpensive: false, isConstrained: false });
 });
 
+// Clock calibration uses a state-only snapshot, independent of the read-ahead being delayed or cancelled.
+function answerClockRead(client, req) {
+  if (req.method !== 'sessions.snapshot' || req.params.from !== Number.MAX_SAFE_INTEGER) return false;
+  client.receive({ type: 'response', id: req.id, result: {} });
+  return true;
+}
+
 // 18. HarmonyOS AppStore end-to-end integration: offline open, archive/debounce, offline deletion keeping draft,
 // resaveCache, removeHost, instance switch, didReadAhead memory release without disturbing active screen.
 test('AppStore integrates read-ahead across connect, offline open, archive, deletion, clear, removeHost, and instance switch', async (t) => {
@@ -934,7 +941,6 @@ test('AppStore integrates read-ahead across connect, offline open, archive, dele
     APPEARANCE_KEY_STAR_RECORD: 'k_star',
     refreshAccountComputers: async () => [],
     refreshOwnRelayComputers: async () => [],
-    createEmptyAgentInboxState: () => ({ itemsByHost: {}, unreadCount: 0 }),
     removeAgentInboxHost: (st) => st,
     removeFromSequence: (item, seq) => seq.filter((x) => x !== item),
     removePrefixFromSequence: (prefix, seq) => seq.filter((x) => !x.startsWith(prefix)),
@@ -992,6 +998,7 @@ test('AppStore integrates read-ahead across connect, offline open, archive, dele
       const req = JSON.parse(raw);
       asked.push({ method: req.method, params: req.params });
       const client = store.clients.get(id);
+      if (answerClockRead(client, req)) return;
       if (req.method === 'sessions.list') {
         queueMicrotask(() => client.receive({ type: 'response', id: req.id, result: summariesOnHost }));
         return;
@@ -1131,7 +1138,6 @@ test('AppStore drops a session deleted mid-read and clears everything on removeH
     APPEARANCE_KEY_STAR_RECORD: 'k_star',
     refreshAccountComputers: async () => [],
     refreshOwnRelayComputers: async () => [],
-    createEmptyAgentInboxState: () => ({ itemsByHost: {}, unreadCount: 0 }),
     removeAgentInboxHost: (st) => st,
     removeFromSequence: (item, seq) => seq.filter((x) => x !== item),
     removePrefixFromSequence: (prefix, seq) => seq.filter((x) => !x.startsWith(prefix)),
@@ -1178,6 +1184,7 @@ test('AppStore drops a session deleted mid-read and clears everything on removeH
     async send(raw) {
       const req = JSON.parse(raw);
       const client = store.clients.get(id);
+      if (answerClockRead(client, req)) return;
       if (req.method === 'sessions.list') {
         queueMicrotask(() => client.receive({ type: 'response', id: req.id, result: summaries }));
         return;
@@ -1257,7 +1264,6 @@ test('AppStore resumes read-ahead on resumed connections and cancels across host
     },
     refreshAccountComputers: async () => [],
     refreshOwnRelayComputers: async () => [],
-    createEmptyAgentInboxState: () => ({ itemsByHost: {}, unreadCount: 0 }),
     removeAgentInboxHost: (st) => st,
     removeFromSequence: (item, seq) => seq.filter((x) => x !== item),
     removePrefixFromSequence: (prefix, seq) => seq.filter((x) => !x.startsWith(prefix)),
@@ -1306,6 +1312,7 @@ test('AppStore resumes read-ahead on resumed connections and cancels across host
     async send(raw) {
       const req = JSON.parse(raw);
       const client = store.clients.get(id);
+      if (answerClockRead(client, req)) return;
       if (req.method === 'sessions.list') {
         const list = id === 'hA'
           ? [{ id: 'sa1', agentId: 'claude', projectPath: '/p', title: 'A1', status: 'ready', origin: 'user', createdAt: 1, updatedAt: 10 }]
@@ -1689,6 +1696,7 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
     async send(raw) {
       const req = JSON.parse(raw);
       const client = appStore.clients.get('h1');
+      if (answerClockRead(client, req)) return;
       if (req.method === 'sessions.list') {
         queueMicrotask(() => client.receive({ type: 'response', id: req.id, result: summaries }));
         return;
@@ -1746,7 +1754,6 @@ test('AppStore clears host cache on removed and rejected states, preserves it on
     },
     refreshAccountComputers: async () => [],
     refreshOwnRelayComputers: async () => [],
-    createEmptyAgentInboxState: () => ({ itemsByHost: {}, unreadCount: 0 }),
     removeAgentInboxHost: (st) => st,
     removeFromSequence: (item, seq) => seq.filter((x) => x !== item),
     removePrefixFromSequence: (prefix, seq) => seq.filter((x) => !x.startsWith(prefix)),

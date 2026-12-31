@@ -130,6 +130,7 @@ class BotAccessCardPresentationTest {
 
         val targetBody = dock.substringAfter("private fun BotTargetAccessRequestBody(")
             .substringBefore("private fun BotSshAccessRequestBody(")
+        assertTrue("summary.projectNote" in targetBody && "summary.preview?.let" in targetBody)
         assertTrue("BotGrantLevelPill(" in targetBody, "BotTargetAccessRequestBody must render BotGrantLevelPill")
         assertTrue("ExpandableRequestText(" in targetBody, "BotTargetAccessRequestBody must show full path via ExpandableRequestText")
 
@@ -141,6 +142,7 @@ class BotAccessCardPresentationTest {
         val botCards = File(root, "ui/bots/BotThreadCardsV2.kt").readText()
         val timelineTarget = botCards.substringAfter("fun BotTargetAccessCard(")
             .substringBefore("private fun BotTargetAccessLine(")
+        assertTrue("summary.projectNote" in timelineTarget && "preview = summary.preview" in timelineTarget)
         assertFalse("shortenGrantPath(" in timelineTarget, "BotTargetAccessCard must not shorten the requested path")
         assertTrue("ExpandableRequestText(" in timelineTarget, "BotTargetAccessCard must show full path via ExpandableRequestText")
     }

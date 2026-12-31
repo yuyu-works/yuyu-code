@@ -204,7 +204,7 @@ import {
   type AdminStorage,
 } from './host-admin'
 import { t } from './i18n'
-import { applyLoginItemChange, loginItemStatus } from './login-item'
+import { applyLoginItemChange, loginItemStatus, openLoginItems } from './login-item'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
@@ -1261,8 +1261,8 @@ export function registerIpcHandlers({
   handle('settings:remove-agent', 3, (_, id, trash, options) =>
     agentFolders.remove(id, trash, options),
   )
-  handle('login-item:status', 0, () => loginItemStatus())
-
+  handle('login-item:status', 0, loginItemStatus)
+  handle('login-item:open-settings', 0, openLoginItems)
   handle('themes:get', 0, () => themes.refresh())
   handle('themes:refresh', 0, () => themes.refresh({ force: true }))
   handle('themes:install', 0, ({ window }) => installThemeFile(themes, window))

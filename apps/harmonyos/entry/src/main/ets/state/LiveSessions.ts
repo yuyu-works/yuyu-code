@@ -577,6 +577,7 @@ export interface LiveSessionUpdate {
   workflowRefresh?: WorkflowRefresh;
   workflowSettings?: WorkflowSettings;
   workflowsChanged?: boolean;
+  workflowRemaining?: boolean;
   branchList?: BranchList;
   sessionOutputs?: SessionOutputs;
   artifactComments?: ArtifactCommentThread[];
@@ -813,7 +814,7 @@ interface PendingRequest {
   clockOnly?: boolean;
   peekEntry?: boolean;
   acceptRoutine?: (routine: Routine) => boolean;
-  clockGeneration?: number;
+  welcomeGeneration?: number;
   onRetryAck?: (failureRevision: number) => void;
   acceptTaskDelete?: () => boolean;
 }
@@ -2154,6 +2155,8 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           rawInputDigest: input.length === 0 ? rawInputDigest : undefined,
           description: text(raw.description) || undefined,
           questionText: text(raw.question) || undefined,
+          hasPromptDetails: text(raw.label).length > 0 || permission?.questions != null || raw.question != null ||
+            raw.commandInput != null || permission?.commandPreview != null || array(raw.content ?? []).length > 0 || undefined,
           diff: detail[0],
           diffs: detail.length > 0 ? detail : undefined,
           toolOutput: output || undefined,
@@ -2718,7 +2721,8 @@ export class LiveSessions {
         ? { ...wire, locale: shownLanguage() } : wire,
     };
     const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
-    if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
+    if (method === 'sessions.open' || method === 'sessions.snapshot' || method === 'bots.sendChat' ||
+      method === 'bots.sendMain') pending.welcomeGeneration = this.connectionGeneration();
     this.pending.set(request.id, pending);
     return request;
   }
@@ -2949,6 +2953,9 @@ export class LiveSessions {
   }
   removeWorkflow(workflowId: string): LiveSessionRequest {
     return this.request('workflows.remove', { workflowId: identifier(workflowId) });
+  }
+  removeBrokenWorkflow(workflowId: string, file: string, hash: string): LiveSessionRequest {
+    return this.request('workflows.removeBroken', { workflowId: identifier(workflowId), file, hash });
   }
   pinWorkflowStep(workflowId: string, stepId: string, pick: StepPick | null): LiveSessionRequest {
     return this.request('workflows.pin', {
@@ -3194,11 +3201,13 @@ export class LiveSessions {
     level?: BotGrantLevel,
     registerProject?: boolean,
     shown?: string[],
+    grantRevision?: number,
   ): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
     if (projectMode !== undefined) params.projectMode = projectMode;
     if (projectPaths !== undefined) params.projectPaths = projectPaths;
     if (level !== undefined) params.level = level;
+    if (decision !== 'decline' && grantRevision !== undefined) params.grantRevision = grantRevision;
     if (registerProject === true) params.registerProject = true;
     if (decision !== 'decline' && shown !== undefined && shown.length > 0) params.shown = shown;
     return this.request('sessions.answerBotTargetAccess', params);
@@ -5137,9 +5146,13 @@ export class LiveSessions {
             this.latestSharing = update.sharingStatus;
           }
         }
+        // HostSessions publishes the Bot before the caller resumes. Keep the receipt but drop an old Bot.
+        if (update.botSendMain !== undefined && pending.welcomeGeneration !== this.connectionGeneration()) {
+          update.botChanged = undefined;
+        }
         // Only publish samples from this connection in request order, including clock-only reads.
         if (update.hostNow !== undefined) {
-          if (update.hostNow <= 0 || pending.clockGeneration !== this.connectionGeneration() || id <= this.clockThrough) {
+          if (update.hostNow <= 0 || pending.welcomeGeneration !== this.connectionGeneration() || id <= this.clockThrough) {
             update.hostNow = undefined;
           } else {
             this.clockThrough = id;
@@ -5964,6 +5977,10 @@ export class LiveSessions {
     if (request.method === 'workflows.update') {
       const workflowRefresh = parseWorkflowRefresh(result, this.hostId);
       return workflowRefresh !== undefined ? { workflowRefresh, workflowEntry: workflowRefresh.entry } : {};
+    }
+    if (request.method === 'workflows.removeBroken') {
+      const remaining = optionalObject(result)?.remaining;
+      return typeof remaining === 'boolean' ? { workflowRemaining: remaining } : {};
     }
     if (request.method === 'workflows.remove') {
       return { workflowsChanged: true };

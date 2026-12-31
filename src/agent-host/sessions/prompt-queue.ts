@@ -37,6 +37,26 @@ import type { SessionRecord } from '../storage'
 import { canSend } from './agent-tasks'
 import { mayShareTurn } from './outside-turns'
 
+/** Keep the session attached while preparing a prompt, following any command-driven restart. */
+export function promptHold(
+  initial: Live,
+  sessions: ReadonlyMap<string, Live>,
+  refresh: (live: Live) => void,
+) {
+  let held: Live | undefined
+  const move = (next?: Live) => {
+    if (held === next) return
+    if (held) {
+      if (held.promptSubmitHolds > 0) held.promptSubmitHolds -= 1
+      if (sessions.get(held.id) === held) refresh(held)
+    }
+    held = next
+    if (held) held.promptSubmitHolds += 1
+  }
+  move(initial)
+  return move
+}
+
 export interface QueueOptions {
   kettu?: true
   from?: FromSession

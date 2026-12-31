@@ -129,6 +129,7 @@ struct ScannerPage<Guide: View, Bottom: View>: View {
     .overlay { words }
     .overlay(alignment: .bottom) {
       VStack(spacing: 14) { bottom(camera) }
+        .foregroundStyle(ViewerPalette.text)
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
     }

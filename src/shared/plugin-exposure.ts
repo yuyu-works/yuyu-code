@@ -872,6 +872,7 @@ export const HOST_METHODS_CLOSED = {
     'workflows.approve',
     'workflows.keepMine',
     'workflows.undoApprove',
+    'workflows.removeBroken',
     'workflows.answerSuggestion',
     'tasks.review',
     'tasks.answer',

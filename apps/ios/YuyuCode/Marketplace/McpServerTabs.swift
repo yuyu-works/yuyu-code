@@ -644,7 +644,7 @@ struct McpSettingsTab: View {
       return []
     }()
     if !entries.isEmpty {
-      let kept = model.keys[server.id] ?? []
+      let kept = model.keys?[server.id] ?? []
       let held = model.heldKeys[server.id] ?? []
       Section {
         ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
@@ -655,7 +655,9 @@ struct McpSettingsTab: View {
                 .foregroundStyle(Palette.ink)
               Group {
                 if entry["input"] == .bool(true) {
-                  if kept.contains(name) {
+                  if model.keys == nil {
+                    Text("Not checked yet")
+                  } else if kept.contains(name) {
                     HStack(spacing: 4) {
                       Image(icon: .key).font(Typography.icon(13))
                       Text("Set · in the keychain")

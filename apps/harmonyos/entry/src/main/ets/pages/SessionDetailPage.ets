@@ -304,6 +304,7 @@ export struct SessionDetailPage {
   @State private sideDraftForAgent: string = '';
   private lastSideAnswer?: string;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop botPermissionSync: string = '';
   @Prop botHostVersion: string = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
@@ -2097,6 +2098,7 @@ export struct SessionDetailPage {
   }
 
   private toggleCard(kind: ComposerCardKind): void {
+    if (kind === 'mode' && this.botPermissionSync.length > 0) return;
     this.barMenu = 'none';
     if (this.card !== kind && kind === 'model') {
       void this.refreshModels();
@@ -4097,7 +4099,8 @@ export struct SessionDetailPage {
             reduceMotion: this.store.reduceMotion,
             slowHost: this.store.isHostSlow(this.resolvedHostId()),
             online: this.store.isLive(this.sessionId),
-            canSend: this.store.canSend(this.sessionId),
+            canSend: this.botPermissionSync.length === 0 && this.store.canSend(this.sessionId),
+            botPermissionSync: this.botPermissionSync,
             openCard: this.card,
             hint: this.workflowBeside() !== undefined ? returnCopy(this.strings.language).besideHint : '',
             note: this.written.length > 0 && this.composerText() === this.written
@@ -4299,7 +4302,7 @@ export struct SessionDetailPage {
         modeFooterActionTitle: this.modeFooterActionTitle,
         onModeFooterAction: (): void => this.onModeFooterAction(),
         onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
-        card: this.card,
+        card: this.botPermissionSync.length > 0 && this.card === 'mode' ? 'none' : this.card,
         geometry: this.geometry,
         palette: this.palette,
         strings: this.strings,

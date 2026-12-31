@@ -413,7 +413,8 @@ export function GrantAskRow({
   const blockHandoff = incomplete || Boolean(ask.handoff?.external)
   const canAnswerSsh = Boolean(ask.ssh)
   const requestedPath = targetEntry?.requestedProjectPath ?? null
-  const canAnswerTarget = !ask.ssh && Boolean(requestedPath)
+  const canAnswerTarget =
+    !ask.ssh && Boolean(requestedPath) && ask.grantRevision === targetEntry?.grantRevision
 
   const answerSsh = async (decision: BotSshAccessDecision) => {
     if (busy || !ask.ssh) return
@@ -458,6 +459,14 @@ export function GrantAskRow({
               projectPaths: [requestedPath],
               ...(unregisterProject ? { unregisterProject: true } : { level: ask.level }),
               ...(registerProject ? { registerProject: true } : {}),
+              ...(decision === 'allow_permanent' &&
+              !unregisterProject &&
+              (registerProject || isFolderMigration) &&
+              showsTargetLevel &&
+              higherProjectLevel &&
+              canAnswerTarget
+                ? { shown: ['grantOutcome' as const] }
+                : {}),
             }),
       })
     } catch (error) {
@@ -467,15 +476,21 @@ export function GrantAskRow({
     }
   }
 
-  const { isFolderMigration, effectiveLevel, inheritedByComputer, unchecked } =
-    botTargetAccessGrantDisplay(
-      {
-        ...ask,
-        hostId: askHostId,
-        requestedFolder: ask.requestedFolder ?? targetEntry?.requestedFolder,
-      },
-      ask.level,
-    )
+  const {
+    isFolderMigration,
+    higherProjectLevel,
+    pathGrant,
+    effectiveLevel,
+    inheritedByComputer,
+    unchecked,
+  } = botTargetAccessGrantDisplay(
+    {
+      ...ask,
+      hostId: askHostId,
+      requestedFolder: ask.requestedFolder ?? targetEntry?.requestedFolder,
+    },
+    ask.level,
+  )
   const showsTargetLevel = !ask.ssh && !ask.handoff && !ask.unregisterProjectOnly && !unchecked
   const confirmProps = unchecked
     ? { 'data-confirm-key': 'mod-enter', onKeyDownCapture: guardModEnterButton }
@@ -570,6 +585,7 @@ export function GrantAskRow({
               ask.registerProjectOnly
                 ? t('profile.grantRegisterProject', { name: shownName, bot: shownBotName })
                 : t('targetAccess.wantsMigrateProject'),
+              pathGrant && t('targetAccess.registerPathSource'),
               !unchecked &&
                 t(
                   inheritedByComputer
@@ -670,7 +686,7 @@ export function GrantAskRow({
             <NeedsYouBadge>{t('needsYou.kinds.grant')}</NeedsYouBadge>
             {minutesLeft > 0 && <span>{t('profile.expiresIn', { count: minutesLeft })}</span>}
           </span>
-          <div className="kbp-ask__acts">
+          <div key={canAnswerTarget ? ask.grantRevision : 'unavailable'} className="kbp-ask__acts">
             {canAnswerSsh ? (
               <>
                 <Button

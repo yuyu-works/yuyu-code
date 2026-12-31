@@ -972,6 +972,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       draw: async (source) => source,
     },
     loginItem: {
+      openSettings: () => unsupported('open System Settings'),
       getStatus: async () => ({
         available: false,
         enabled: null,

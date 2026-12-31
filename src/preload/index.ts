@@ -724,6 +724,7 @@ const api: YuyuApi = {
   },
   loginItem: {
     getStatus: () => invoke('login-item:status'),
+    openSettings: () => invoke('login-item:open-settings'),
   },
   dialogs: {
     openProject: () => invoke('dialog:open-project'),

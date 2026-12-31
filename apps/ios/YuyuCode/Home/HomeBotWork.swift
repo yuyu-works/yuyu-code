@@ -9,6 +9,12 @@ extension HomeRow {
   /// What the Bot's work sessions say of it, which names it while its computer is not paired.
   var botRef: BotSessionRef? { nodes.first?.session?.bot }
 
+  /// Folding Home counts list cells back from the tail to the project heading.
+  var homeCellCount: Int {
+    if botId == nil { return nodes.count }
+    return botRef == nil ? 0 : 2
+  }
+
   /// The Bot's name as it is now, else as the sessions were told it.
   @MainActor func botName(in app: AppModel) -> Text {
     guard let host, let ref = botRef else { return Text(verbatim: "") }
@@ -86,9 +92,11 @@ struct HomeBotWorkRow: View {
   var selected = false
   let open: () -> Void
   @Environment(AppModel.self) private var app
+  @Environment(\.homeRowFill) private var rowFill
 
   var body: some View {
     if let host = row.host, let ref = row.botRef {
+      let spaceBelow = HomeCardStack.pileDepth + 13
       let bot = app.resolveBot(for: ref, fallbackHost: host)?.bot
       let waiting = row.nodes.count(where: \.needsYou)
       let running = row.homeItem.running
@@ -105,8 +113,19 @@ struct HomeBotWorkRow: View {
         end: end, dim: host.isOffline, selected: selected, open: open
       )
       .botWorkActions(row, on: host, open: nil)
-      .homeCardPile()
-      .homeCardInsets(bottom: 13)
+      .homeCardPile(reserveSpace: false)
+      .homeCardInsets(bottom: 0)
+      .background(alignment: .bottom) {
+        // Keep Home's fading rows covered behind the pile during a fold.
+        rowFill.frame(height: spaceBelow).offset(y: spaceBelow).allowsHitTesting(false)
+      }
+      .homeListRow()
+
+      // The pile moves with the face. Reserve its overhang and the gap outside the swipe cell
+      // so the system centers both the action and its hit area on the face.
+      Color.clear.frame(height: spaceBelow)
+        .allowsHitTesting(false).selectionDisabled().accessibilityHidden(true)
+        .plainRow()
     }
   }
 }

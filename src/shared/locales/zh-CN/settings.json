@@ -4248,6 +4248,26 @@
       "name_web": "电脑的名字",
       "description": "你的设备上显示的这台电脑的名字。"
     },
+    "readiness": {
+      "group": "没人在旁边时",
+      "connected": "电脑开着、有人登录过，就能连上。",
+      "checking": "正在看…",
+      "unknown": "没查到",
+      "login": "开机后自动打开鱼鱼 Code",
+      "pending": "还要在系统设置里批准。",
+      "approve": "去系统设置批准",
+      "turnOn": "打开",
+      "sleep": "空闲时不让电脑睡眠",
+      "pluggedIn": "插电时不睡眠",
+      "go": "去打开",
+      "manual": "这几样要你自己看一眼",
+      "macPower": "断电后自动开机在「系统设置 › 能源」里，机型不支持就没有这一项。",
+      "fileVault": "FileVault 开着时，重启后要有人在电脑前输一次密码，鱼鱼 Code 才会打开。",
+      "macLid": "合上盖子会睡眠。",
+      "windowsPower": "断电后自动开机在 BIOS 里设置。",
+      "signIn": "重启后要有人登录一次，鱼鱼 Code 才会打开。",
+      "windowsLid": "合上盖子会怎样，看「控制面板 › 电源选项」。"
+    },
     "remoteDesktop": {
       "group": "远程桌面",
       "name": "允许远程控制这台电脑",

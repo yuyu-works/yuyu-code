@@ -326,7 +326,8 @@ export struct NewSubSessionPage {
     const provider = this.providerArgForStart();
     const prompt = this.prompt;
     const created = this.onCreated;
-    const visit = this.visit;
+    // A retry on the same form owns a new receipt.
+    const visit = this.onVisit?.() ?? this.visit;
     try {
       const id = await this.store.sendOnce(
         hostId,

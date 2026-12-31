@@ -1,6 +1,21 @@
-// Which conflicts can keep both versions, and which names the second one leaves alone.
+// Pinning a choice to its versions and deciding when a conflict may keep both copies.
 
-import type { ConfigSyncDomain } from '@shared/config-sync'
+import { createHash } from 'node:crypto'
+import type { ConfigSyncDomain, SyncConflictCopy } from '@shared/config-sync'
+
+// The opaque local version keeps the remote checksum private. A change on either side
+// makes an earlier choice unusable, even if the masked text is identical.
+export function conflictChoiceId(id: string, version: string, remoteChecksum: string): string {
+  const tag = createHash('sha256')
+    .update(JSON.stringify([id, version, remoteChecksum]))
+    .digest('hex')
+  return `${id}.${tag}`
+}
+
+export function skillChoiceId(conflict?: SyncConflictCopy): string | undefined {
+  if (conflict?.domain !== 'skills') return undefined
+  return conflictChoiceId(conflict.id, conflict.localChecksum, conflict.remoteChecksum)
+}
 
 /** Whether a conflicted item can be saved a second time under another name. */
 export function canCopyConflictValue(domain: ConfigSyncDomain, value: unknown): boolean {

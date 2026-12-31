@@ -7,6 +7,8 @@
 
 import {
   isDefaultChoice,
+  isBooleanOption,
+  routineRunAgent,
   providerEffortOptionId,
   modelLine,
   modelNameOnly,
@@ -142,6 +144,7 @@ export struct RoutineWhereRows {
   @Prop agentId: string = '';
   @Prop options: RoutineOption[] = [];
   @Prop botName: string = '';
+  @Prop botId: string = '';
   @Prop @Watch('onDisabledChanged') disabled: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -151,6 +154,42 @@ export struct RoutineWhereRows {
 
   private onlineHosts(): HostSummary[] {
     return this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
+  }
+
+  private canSwitchHost(): boolean {
+    return this.allowHostChange && this.onlineHosts().some((host: HostSummary): boolean => host.id !== this.hostId);
+  }
+
+  private changeComputer(host: HostSummary): void {
+    this.expandedPicker = '';
+    if (host.id === this.hostId || !this.onlineHosts().some((h: HostSummary): boolean => h.id === host.id)) return;
+    const agents = this.store.hostAgentsByHost[host.id] ?? [];
+    const bot = this.botName && this.botId ? this.store.botById(this.hostId, this.botId) : undefined;
+    const preferred = bot?.agentId ?? this.agentId;
+    const agent = agents.some((a: LiveAgent): boolean => a.id === preferred) ? preferred :
+      (agents[0]?.id ?? preferred);
+    const projects = this.store.hostProjectsByHost[host.id] ?? [];
+    const project = projects.some((p: Project): boolean => p.path === this.projectPath) ? this.projectPath : null;
+    const options = agent === preferred && !this.botName ? this.compatibleOptions(host.id, agent) : [];
+    this.emit(host.id, project, agent, options);
+  }
+
+  private compatibleOptions(host: string, agent: string): RoutineOption[] {
+    if (!this.options.length) return [];
+    const entry = findStartOptions(this.store, host, agent);
+    if (!entry) return [];
+    const model = entry.config.find((cfg: SessionConfig): boolean => cfg.category === 'model');
+    const choices = this.store.selectableModelChoices(host, agent);
+    const supported = this.options.filter((opt: RoutineOption): boolean =>
+      opt.id !== model?.id || choices.some((ch: ConfigChoice): boolean => ch.value === opt.value));
+    const shown = resolveShownConfigs(this.store, host, agent, supported);
+    return supported.filter((opt: RoutineOption): boolean => {
+      const cfg = shown.find((item: SessionConfig): boolean => item.id === opt.id);
+      if (!cfg) return false;
+      if (cfg.category === 'model') return true;
+      if (isBooleanOption(cfg)) return typeof opt.value === 'boolean' || opt.value === 'default';
+      return cfg.choices.some((ch: ConfigChoice): boolean => ch.value === opt.value);
+    });
   }
 
   private currentHostName(): string {
@@ -171,11 +210,19 @@ export struct RoutineWhereRows {
     return this.store.hostAgentsByHost[this.hostId] ?? [];
   }
 
+  // Resolve only for display. Writing these values would pin the Bot's current settings.
+  private preview(options: RoutineOption[] = this.options): RoutineOption[] {
+    const bot = this.botId ? this.store.botById(this.hostId, this.botId) : undefined;
+    if (!bot) return options;
+    return routineRunAgent(bot.agentId, bot.model, bot.effort, this.agentId, options, false,
+      findStartOptions(this.store, this.hostId, this.agentId)).options;
+  }
+
   private modelChoicesFor(cfg: SessionConfig): ConfigChoice[] {
     return this.store.selectableModelChoices(
       this.hostId,
       this.agentId,
-      optionValue(this.options, cfg.id),
+      optionValue(this.preview(), cfg.id),
     );
   }
 
@@ -193,19 +240,19 @@ export struct RoutineWhereRows {
   }
 
   private modelConfig(): SessionConfig | undefined {
-    const list = resolveShownConfigs(this.store, this.hostId, this.agentId, this.options);
+    const list = resolveShownConfigs(this.store, this.hostId, this.agentId, this.preview());
     const cfg = list.find((c: SessionConfig): boolean => c.category === 'model');
     if (cfg === undefined) return undefined;
     return this.modelChoicesFor(cfg).length > 0 ? cfg : undefined;
   }
 
   private effortConfig(): SessionConfig | undefined {
-    const list = resolveShownConfigs(this.store, this.hostId, this.agentId, this.options);
+    const list = resolveShownConfigs(this.store, this.hostId, this.agentId, this.preview());
     return list.find((cfg: SessionConfig): boolean => cfg.category === 'thought_level' && cfg.choices.length > 0);
   }
 
   private pickedModelWords(): ModelWords {
-    const picked = optionValue(this.options, this.modelConfig()?.id ?? '');
+    const picked = optionValue(this.preview(), this.modelConfig()?.id ?? '');
     if (picked.length === 0) return modelNameOnly(routineCopy(this.lang).fieldDefault);
     return this.store.modelWordsFor(this.hostId, this.agentId, picked);
   }
@@ -228,7 +275,7 @@ export struct RoutineWhereRows {
     }
     if (cfg.category === 'thought_level') {
       const modelCfg = this.modelConfig();
-      const modelVal = modelCfg !== undefined ? optionValue(this.options, modelCfg.id) : '';
+      const modelVal = modelCfg !== undefined ? optionValue(this.preview(), modelCfg.id) : '';
       return this.store.formatEffortChoiceLabel(this.hostId, this.agentId, modelVal, rawVal) ?? rawVal;
     }
     const found = cfg.choices.find((ch: ConfigChoice): boolean => ch.value === rawVal);
@@ -264,7 +311,7 @@ export struct RoutineWhereRows {
 
   build() {
     Column({ space: 0 }) {
-      if (this.allowHostChange && this.onlineHosts().length > 1) {
+      if (this.canSwitchHost()) {
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'computer', iconSize: 16, tint: this.palette.ink3 });
           Text(routineCopy(this.lang).fieldComputer)
@@ -303,13 +350,7 @@ export struct RoutineWhereRows {
                 }
                 .width('100%')
                 .padding({ left: 40, right: 14, top: 9, bottom: 9 })
-                .onClick((): void => {
-                  this.expandedPicker = '';
-                  if (host.id === this.hostId) return;
-                  const nextAgents = this.store.hostAgentsByHost[host.id] ?? [];
-                  const nextAgent = nextAgents.length > 0 ? nextAgents[0].id : this.agentId;
-                  this.emit(host.id, null, nextAgent, []);
-                });
+                .onClick((): void => this.changeComputer(host));
               },
               (host: HostSummary): string => host.id,
             );
@@ -503,7 +544,7 @@ export struct RoutineWhereRows {
             .fontSize(14)
             .fontColor(this.palette.ink);
           Column().layoutWeight(1);
-          Text(this.choiceLabel(this.effortConfig()!, optionValue(this.options, this.effortConfig()!.id)))
+          Text(this.choiceLabel(this.effortConfig()!, optionValue(this.preview(), this.effortConfig()!.id)))
             .fontSize(14)
             .fontColor(this.palette.ink2)
             .maxLines(1);
@@ -551,10 +592,8 @@ export struct RoutineWhereRows {
           const origModelCfg = startEntry?.config.find(
             (c: SessionConfig): boolean => c.category === 'model',
           );
-          const defaultModel =
-            origModelCfg !== undefined && typeof origModelCfg.value === 'string'
-              ? origModelCfg.value
-              : undefined;
+          const defaultModel = optionValue(this.preview(nextOpts), cfg.id) ||
+            (typeof origModelCfg?.value === 'string' ? origModelCfg.value : undefined);
           const nextEffort = this.store.selectableEffortOption(this.hostId, this.agentId, defaultModel);
           const thoughtIds = collectThoughtLevelIds(startEntry, this.agentId, this.effortConfig()?.id);
           nextOpts = nextOpts.filter((opt: RoutineOption): boolean => {
