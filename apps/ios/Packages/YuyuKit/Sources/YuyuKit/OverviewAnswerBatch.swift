@@ -48,6 +48,7 @@ public final class OverviewAnswerBatch: Identifiable {
   ) -> (allow: String, deny: String)? {
     guard !excludedSource, filter == nil || hostId == filter, !tool.id.allSatisfy(\.isWhitespace),
       let permission = tool.permission, !permission.requestId.allSatisfy(\.isWhitespace),
+      tool.toolKind != .search || tool.rawInput?.allSatisfy(\.isWhitespace) == false,
       tool.question == nil, permission.questions == nil, tool.elicitation == nil, tool.planVersion == nil,
       tool.content.isEmpty, tool.description?.isEmpty != false, tool.label?.isEmpty != false,
       tool.commandInput == nil, permission.commandPreview == nil, permission.reason?.isEmpty != false,

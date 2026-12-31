@@ -40,6 +40,8 @@ final class HostModel {
   let computer: Computer
   let client: HostClient
   var tool: ToolEntry
+  var summaries: [String: NeedItem.Summary] = [:]
+  func summary(_ id: String) -> NeedItem.Summary? { summaries[id] }
   var displayName: String { id }
   var state: HostModel { self }
   let isConnected = true
@@ -61,6 +63,7 @@ final class HostModel {
 
 struct NeedItem {
   struct Summary {
+    var parentId: String?
     var isBotMain = false
     var isBotWork = false
     var bot: String?
@@ -125,7 +128,9 @@ func overviewMenuToConfirmedWrites(allow: Bool) async throws {
   ui.selectFromMenu()
   #expect(ui.batch == nil)
   ui.app.hostFilter = nil
-  for origin in [NeedItem.Kind.session(.init(isBotMain: true)), .session(.init(isBotWork: true)),
+  a.summaries["parent"] = .init()
+  for origin in [NeedItem.Kind.session(.init(parentId: "parent")), .session(.init(isBotMain: true)),
+                 .session(.init(isBotWork: true)),
                  .session(.init(origin: .routine)), .run(.init(botId: nil)), .run(.init(botId: "bot"))] {
     ui.app.items[1].kind = origin
     ui.selectFromMenu()
@@ -152,6 +157,11 @@ func overviewMenuToConfirmedWrites(allow: Bool) async throws {
   b.tool.rawInput = String(repeating: "x", count: 61)
   ui.selectFromMenu()
   #expect(ui.batch == nil)
+  b.tool.toolKind = .search
+  b.tool.title = "Search for 'token' in src"
+  b.tool.rawInput = nil
+  ui.selectFromMenu()
+  #expect(ui.batch == nil)
   b.tool = plain
   ui.selectFromMenu()
   let batch = try #require(ui.batch)
@@ -171,16 +181,22 @@ func overviewMenuToConfirmedWrites(allow: Bool) async throws {
   #expect(await c.computer.writes.isEmpty)
 }
 
-@Test func routineAppearingBeforeConfirmationIsSkipped() async throws {
+@Test(arguments: [false, true])
+func routineOrMissingParentBeforeConfirmationIsSkipped(removeParent: Bool) async throws {
   let ui = MenuHarness()
   let a = try HostModel("A"), b = try HostModel("B")
-  ui.app.items = [NeedItem(host: a), NeedItem(host: b)]
+  b.summaries["parent"] = .init()
+  ui.app.items = [NeedItem(host: a), NeedItem(host: b, kind: .session(.init(parentId: "parent")))]
   ui.selectFromMenu()
   let batch = try #require(ui.batch)
   ui.tapRow(0)
   ui.tapRow(1)
   ui.choose(allow: true)
-  ui.app.items[1].kind = .run(.init(botId: nil))
+  if removeParent {
+    b.summaries.removeAll()
+  } else {
+    ui.app.items[1].kind = .run(.init(botId: nil))
+  }
   await ui.confirm()
   #expect(batch.result?.sent == 1 && batch.result?.skipped == 1)
   #expect(await a.computer.writes.count == 1)

@@ -62,6 +62,7 @@ struct OverviewAnswerPage: View {
     guard let session = item.sessionId, let entry = item.entryId,
       !asks.isBotWork(item.host, session, entryId: entry) else { return true }
     guard case .session(let summary) = item.kind else { return true }
+    if let parent = summary.parentId, item.host.summary(parent) == nil { return true }
     return summary.origin == .routine || summary.isBotMain || summary.isBotWork || summary.bot != nil
   }
 
