@@ -3857,3 +3857,59 @@ test('legacy cursor events forward normalized cursor shape', async t => {
     [0.3, 0.7, true, 'arrow'],
   ]);
 });
+
+for (const before of [true, false]) {
+  test('a local surface swap preserves a binary paste and clicks, paste finishes first=' + before, async t => {
+    const f = await heldPaste(t);
+    if (before) await f.resume();
+    else f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'copy' }, 'mac')));
+    f.viewer.surfaceLost();
+    assert.equal(f.state.hasPicture, false);
+    const click = buttonEvent('click');
+    f.viewer.input(click);
+    f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'undo' }, 'mac')));
+    f.video(2);
+    f.presented();
+    if (!before) await f.resume();
+    await setImmediate();
+    assert.deepEqual(f.actions().map(m => m.part ?? m.event), [0, 1, 2, 3, 4, click]);
+    assert.ok(!f.messages.some(m => m.type === 'input.releaseAll'));
+  });
+
+  test('a local surface swap preserves legacy paste chunks and clicks, paste finishes first=' + before, async t => {
+    const f = fixture(t, 'direct', '1.1.0');
+    await f.start();
+    f.frame(1);
+    f.presented();
+    const gate = Promise.withResolvers();
+    const release = async () => { gate.resolve({ ok: true }); await setImmediate(); };
+    f.answers.input = () => gate.promise;
+    f.viewer.paste('darwin', async () => ({ text: 'x'.repeat(8193), shareable: true }));
+    await setImmediate();
+    assert.equal(f.sent('input').length, 1);
+    if (before) await release();
+    f.viewer.surfaceLost();
+    f.viewer.input(buttonEvent('click'));
+    if (!before) await release();
+    f.frame(2);
+    f.presented();
+    await setImmediate();
+    assert.deepEqual(f.sent('input').map(p => p.event.text?.length ?? p.event.action), [4096, 4096, 1, 'click']);
+  });
+}
+
+test('surface loss releases only the active chord and keeps ordinary input behind it', async t => {
+  const f = await heldPaste(t);
+  const reply = Promise.withResolvers();
+  f.inputHold = reply.promise;
+  f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'copy' }, 'mac')));
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.input(buttonEvent('up'));
+  await f.resume();
+  f.viewer.surfaceLost();
+  reply.resolve();
+  await setImmediate();
+  assert.deepEqual(f.actions().filter(m => m.event).map(({ event }) => [event.code ?? event.button, event.action]),
+    [['MetaLeft', 'down'], ['MetaLeft', 'up'], ['left', 'down'], ['left', 'up']]);
+  assert.equal(f.viewer.binary.keys.size, 0);
+});

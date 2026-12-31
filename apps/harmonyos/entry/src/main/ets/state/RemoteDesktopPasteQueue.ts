@@ -128,6 +128,11 @@ export class RemoteDesktopPasteQueue {
     return this.waiting.shift();
   }
 
+  dropShortcuts(): void {
+    this.waiting = this.waiting.filter(event => event.kind !== 'shortcut');
+    this.extraKeys = 0;
+  }
+
   release(): void {
     this.downs.clear();
     this.extraKeys = 0;

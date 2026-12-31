@@ -65,6 +65,7 @@ export type DesktopPhase = 'checking' | 'opening' | 'live' | 'stopped';
 
 export class DesktopViewState {
   hasPicture = false;
+  waitingForSurface = false;
   phase: DesktopPhase = 'checking';
   issue: DesktopIssue = 'offline';
   /** The connection failed, and neither side chose to end the desktop. */
@@ -331,7 +332,7 @@ export class RemoteDesktopViewer {
   private clipboardRevision = 0;
   private pendingClipboard?: ClipboardWriteJob;
   private pasting?: RemoteDesktopPasteQueue;
-  private writingShortcut?: RemoteDesktopKeyInputEvent[];
+  private writingShortcut?: RemoteDesktopKeyTracker;
   private legacy = false;
   private modern = false;
   private replacing = false;
@@ -835,6 +836,7 @@ export class RemoteDesktopViewer {
       }
       if (e.code === 'no_active_display') {
         this.missingDisplay = true;
+        this.state.waitingForSurface = false;
         this.clearDecodeRetry();
         this.cancelPaste(true);
         this.release();
@@ -868,6 +870,7 @@ export class RemoteDesktopViewer {
         if (shown === 'uipi_blocked') this.state.notice = '';
         break;
       case 'display_asleep': {
+        this.state.waitingForSurface = false;
         const receivedUs = this.output.nowMs() * 1000;
         this.clearDecodeRetry();
         this.cancelPaste(this.streaming());
@@ -1049,8 +1052,12 @@ export class RemoteDesktopViewer {
   // A new local surface needs its own first draw, even on an uninterrupted desktop stream.
   surfaceLost(): void {
     if (this.closed || !this.ready || this.missingDisplay || (this.sleep && !this.sleep.awaitingDraw)) return;
-    this.cancelPaste(true);
-    this.release();
+    this.pasting?.dropShortcuts();
+    const held = this.writingShortcut;
+    this.writingShortcut = undefined;
+    if (held) {
+      for (const up of held.releaseAll()) this.send(this.writeInput(up));
+    }
     this.awaitPicture(this.sleep, true);
     this.publish();
   }
@@ -1203,7 +1210,7 @@ export class RemoteDesktopViewer {
 
   private canInput(event?: RemoteDesktopInputEvent): boolean {
     if (this.closed || this.locked || !this.state.control || !this.streaming() || this.missingDisplay) return false;
-    if (!this.sleep) return !this.presentation;
+    if (!this.sleep) return !this.presentation || this.state.waitingForSurface;
     if ((event?.kind === 'key' || event?.kind === 'mouseButton') && event.action === 'up') return true;
     if (this.sleep.awaitingDraw) return false;
     return event?.kind === 'mouseMove' || event?.kind === 'mouseMoveRel' ||
@@ -1311,15 +1318,17 @@ export class RemoteDesktopViewer {
   // A release invalidates the remaining transitions even if control returns before the reply.
   private async writeShortcut(events: RemoteDesktopKeyInputEvent[]): Promise<void> {
     if (!this.canShortcut()) return;
-    this.writingShortcut = events;
+    const held = new RemoteDesktopKeyTracker();
+    this.writingShortcut = held;
     for (const event of events) {
-      if (this.writingShortcut !== events) return;
+      if (this.writingShortcut !== held) return;
+      held.recordEvent(event);
       if (!this.canShortcut() || !await this.writeInput(event)) {
-        if (this.writingShortcut === events) this.release();
+        if (this.writingShortcut === held) this.release();
         return;
       }
     }
-    if (this.writingShortcut === events) this.writingShortcut = undefined;
+    if (this.writingShortcut === held) this.writingShortcut = undefined;
   }
 
   input(event: RemoteDesktopInputEvent): void {
@@ -1566,6 +1575,7 @@ export class RemoteDesktopViewer {
 
   private awaitPicture(wake?: DisplaySleep, keepConfig = false): void {
     this.clearDecodeRetry();
+    this.state.waitingForSurface = keepConfig && !wake && !this.initialPicture && this.streaming();
     if (this.sleep) this.sleep.awaitingDraw = wake !== undefined;
     const presented = (): void => {
       if (this.closed || this.missingDisplay || this.selecting !== undefined || this.presentation !== presented) return;
@@ -1576,6 +1586,7 @@ export class RemoteDesktopViewer {
       }
       this.clearDecodeRetry();
       this.presentation = undefined;
+      this.state.waitingForSurface = false;
       if (this.streaming() && !this.initialPicture) {
         clearTimeout(this.timeout);
         this.publish();
