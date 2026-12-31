@@ -1,7 +1,7 @@
 // A command server's processes that run now, and what each wrote to its error output: the last
 // 1 MB each, with its keys masked.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CommandLineIcon, ComputerTerminal01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -38,27 +38,35 @@ export function ServerProcesses({ server }: { server: MarketServer }) {
   const { t } = useTranslation('marketplace')
   const { request } = useHostScope()
   const [instances, setInstances] = useState<McpInstanceInfo[] | null>(null)
-  const lastJsonRef = useRef<string | undefined>(undefined)
-  const mountedRef = useRef(true)
+  const readRef = useRef<(() => void) | null>(null)
   useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
+    let asked = 0
+    let shown = 0
+    let left = false
+    let lastJson: string | undefined
+    const apply = (order: number, next: McpInstanceInfo[]) => {
+      // A slow read never replaces what one asked after it has shown.
+      if (left || order < shown) return
+      shown = order
+      const serialized = JSON.stringify(next)
+      if (serialized === lastJson) return
+      lastJson = serialized
+      setInstances(next)
     }
-  }, [])
-  const applyInstances = useCallback((next: McpInstanceInfo[]) => {
-    if (!mountedRef.current) return
-    const serialized = JSON.stringify(next)
-    if (serialized === lastJsonRef.current) return
-    lastJsonRef.current = serialized
-    setInstances(next)
-  }, [])
-  const read = useCallback(() => {
-    void request('market.mcpInstances', { serverId: server.id })
-      .then(applyInstances)
-      .catch(() => applyInstances([]))
-  }, [request, server.id, applyInstances])
-  useEffect(() => startVisiblePoll(read, READ_AGAIN_MS), [read])
+    const read = () => {
+      const order = ++asked
+      void request('market.mcpInstances', { serverId: server.id })
+        .then((next) => apply(order, next))
+        .catch(() => apply(order, []))
+    }
+    readRef.current = read
+    const stopPoll = startVisiblePoll(read, READ_AGAIN_MS)
+    return () => {
+      left = true
+      readRef.current = null
+      stopPoll()
+    }
+  }, [request, server.id])
   const running = (instances ?? []).filter((instance) => instance.running)
   const stop = (instance: McpInstanceInfo) => {
     request('market.mcpStop', { serverId: server.id, instance: instance.id })
@@ -67,7 +75,7 @@ export function ServerProcesses({ server }: { server: MarketServer }) {
           tone: 'warning',
         }),
       )
-      .finally(read)
+      .finally(() => readRef.current?.())
   }
   return (
     <Shelf title={t('mcp.page.running')}>
