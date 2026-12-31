@@ -7,13 +7,20 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -45,6 +52,64 @@ class RemoteDesktopScreenTouchTest {
     @Test fun compactPhone() = clickPicture(320, 568, true, 28f)
     @Test fun splitScreen() = clickPicture(360, 400, false, 22f)
     @Test fun tabletWindow() = clickPicture(800, 820, true, 32f)
+
+    @Test
+    fun shortcutsOffKeepsTheReadingTappableAcrossRotation() =
+        withDesktop(640, 360, true, 1920, 1080, shortcuts = false) {
+            val point = Offset(24f, 24f)
+            for (size in listOf(640 to 360, 360 to 640, 640 to 360)) {
+                resize(size)
+                if (size.first == 640) assertTrue(image().boundsInRoot.contains(point))
+                val label = scene.assertButtonOnScreen(YuyuStrings.tf("%@ ms", "24"))
+                assertTrue(label.boundsInRoot.contains(point))
+                tap(point)
+                assertTrue(panelOpen())
+                tap(scene.assertButtonOnScreen(YuyuStrings.t("Controls (remote desktop)")).boundsInRoot.center)
+                assertFalse(panelOpen())
+                assertTrue(inputs().isEmpty())
+            }
+        }
+
+    @Test
+    fun shortcutsOnWithoutRoomStillGivesThePictureTheTap() =
+        withDesktop(640, 360, true, 1920, 1080) { assertPictureTap(Offset(24f, 24f)) }
+
+    @Test
+    fun poorNetworkAndReconnectUseTheSwitchEvenWithNoStrip() {
+        val screen = remoteDesktopLayout(RemoteDesktopLayoutInput(640f, 360f, Rect(0f, 0f, 640f, 360f)))
+        val enabled = mutableStateOf(false)
+        val reconnecting = mutableStateOf(false)
+        fun reading() = if (reconnecting.value) YuyuStrings.t("Reconnecting…")
+            else YuyuStrings.tf("Poor network, %@ ms", "4000")
+        var opened = 0
+        var background = 0
+        lateinit var root: View
+        LargeTextAndNarrowLayoutTest().withScene(640, 360, 1f, content = {
+            root = LocalView.current
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().clickable { background++ })
+                DesktopLatencyLabel(
+                    text = reading(),
+                    poor = !reconnecting.value, shortcutsShown = enabled.value, desktop = screen,
+                    mouseKeysShown = false, drawn = { screen.picture }, onOpen = { opened++ },
+                )
+            }
+        }) {
+            val desktop = Desktop(this, root, FixtureChannel())
+            for (retry in listOf(false, true)) {
+                reconnecting.value = retry
+                enabled.value = false
+                settle()
+                assertTrue(assertButtonOnScreen(reading()).boundsInRoot.contains(Offset(24f, 24f)))
+                desktop.tap(Offset(24f, 24f))
+                assertEquals(background + 1, opened)
+                enabled.value = true
+                settle()
+                desktop.tap(Offset(24f, 24f))
+                assertEquals(opened, background)
+            }
+        }
+    }
 
     @Test
     fun twoTapsOnControlsOnlyOpenAndCloseThePanel() = withDesktop(874, 402, true, 1728, 1117) {
@@ -122,8 +187,15 @@ class RemoteDesktopScreenTouchTest {
     }
 
     private fun clickPicture(width: Int, height: Int, mouse: Boolean, y: Float) =
-        withDesktop(width, height, mouse) {
-            val point = Offset(24f, y)
+        withDesktop(width, height, mouse) { assertPictureTap(Offset(24f, y)) }
+
+    private class Desktop(
+        val scene: Scene,
+        val root: View,
+        val channel: FixtureChannel,
+        val resize: (Pair<Int, Int>) -> Unit = {},
+    ) {
+        fun assertPictureTap(point: Offset) {
             val picture = image().boundsInRoot
             assertTrue("$point outside $picture", picture.contains(point))
             tap(point)
@@ -135,7 +207,6 @@ class RemoteDesktopScreenTouchTest {
             assertEquals(((point.y - picture.top) / picture.height).toDouble(), click.getValue("y").jsonPrimitive.double, 0.01)
         }
 
-    private class Desktop(val scene: Scene, val root: View, val channel: FixtureChannel) {
         fun image() = scene.allNodes().single {
             it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Studio") == true
         }
@@ -166,6 +237,7 @@ class RemoteDesktopScreenTouchTest {
         mouse: Boolean,
         videoWidth: Int = 1024,
         videoHeight: Int = 768,
+        shortcuts: Boolean = true,
         check: Desktop.() -> Unit,
     ) {
         val handler = Thread.getDefaultUncaughtExceptionHandler()
@@ -174,7 +246,8 @@ class RemoteDesktopScreenTouchTest {
         RemoteDesktopPrefs(app.context, tablet).apply {
             touchMode = RemoteDesktopTouchMode.DIRECT
             setMouseKeysShown(touchMode, mouse)
-            setShortcutsShown(width > height, true)
+            setShortcutsShown(false, shortcuts)
+            setShortcutsShown(true, shortcuts)
             showsLatency = true
         }
         val channel = FixtureChannel()
@@ -184,15 +257,23 @@ class RemoteDesktopScreenTouchTest {
         val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null, app = app)
         try {
             lateinit var root: View
-            LargeTextAndNarrowLayoutTest().withScene(width, height, 1f, content = {
+            val size = mutableStateOf(width to height)
+            // Allow the same live desktop to rotate within a fixed Robolectric window.
+            val edge = maxOf(width, height)
+            LargeTextAndNarrowLayoutTest().withScene(edge, edge, 1f, content = {
                 root = LocalView.current
+                val (w, h) = size.value
                 val config = Configuration(LocalConfiguration.current).apply {
-                    screenWidthDp = width
-                    screenHeightDp = height
-                    smallestScreenWidthDp = minOf(width, height)
+                    screenWidthDp = w
+                    screenHeightDp = h
+                    smallestScreenWidthDp = minOf(w, h)
                 }
-                CompositionLocalProvider(LocalConfiguration provides config) {
-                    RemoteDesktopScreen(app, host, onBack = {})
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.size(w.dp, h.dp)) {
+                        CompositionLocalProvider(LocalConfiguration provides config) {
+                            RemoteDesktopScreen(app, host, onBack = {})
+                        }
+                    }
                 }
             }) {
                 val bytes = ByteArrayOutputStream()
@@ -211,7 +292,10 @@ class RemoteDesktopScreenTouchTest {
                 }))
                 settle { channel.recorded.any { it.method == "remoteDesktop.ack" } }
                 settle()
-                Desktop(this, root, channel).check()
+                Desktop(this, root, channel) {
+                    size.value = it
+                    settle()
+                }.check()
             }
         } finally {
             host.stop()

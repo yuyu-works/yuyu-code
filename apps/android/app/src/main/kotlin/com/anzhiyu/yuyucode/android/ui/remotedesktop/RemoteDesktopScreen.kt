@@ -30,6 +30,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -454,10 +455,8 @@ fun RemoteDesktopScreen(
             else -> null
         }
         val fontScale = density.fontScale.coerceAtMost(RemoteDesktopMetrics.MAX_FONT_SCALE)
-        val sideStyle = YuyuType.pill.copy(
-            fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-        )
         val latencyHeight = if (delayText != null && landscape && !isTablet && showShortcuts) {
+            val sideStyle = sideLatencyStyle()
             val measurer = rememberTextMeasurer()
             remember(delayText, sideStyle, density, measurer) {
                 val chromeDensity = Density(density.density, fontScale)
@@ -625,28 +624,16 @@ fun RemoteDesktopScreen(
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
             if (delayText != null) {
-                val poor = session.poorNetwork && !session.reconnecting
-                val slot = layout.latency
                 val shifted = layout.picture.translate(0f, -shift / density.density)
-                LatencyPosition(
+                DesktopLatencyLabel(
+                    text = delayText,
+                    poor = session.poorNetwork && !session.reconnecting,
+                    shortcutsShown = shortcutsShown,
                     desktop = layout,
                     mouseKeysShown = canControl && mouseKeysShown && !keyboardOpen && !voiceShown,
                     drawn = { if (session.hasRenderedVideo) viewport.drawn(shifted) else Rect.Zero },
-                ) {
-                    Text(
-                        text = delayText,
-                        color = if (poor) Color(0xFF4B3200) else HudInk,
-                        style = if (slot != null) sideStyle else YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
-                            .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
-                            .then(
-                                if (slot != null) Modifier.wrapContentHeight().padding(horizontal = 3.dp)
-                                else Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            ),
-                    )
-                }
+                    onOpen = { panelOpen = true },
+                )
             }
             val banners = bannerBounds(placement, layout, panelOpen)
             Banners(
@@ -1078,17 +1065,48 @@ internal fun rememberRemoteDesktopLayout(input: RemoteDesktopLayoutInput, panelO
     return layout
 }
 
-/** Measure the padded label, but leave it unplaced and out of hit testing when it would intercept a tap. */
 @Composable
-private fun LatencyPosition(
+private fun sideLatencyStyle() = YuyuType.pill.copy(
+    fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+)
+
+@Composable
+internal fun BoxScope.DesktopLatencyLabel(
+    text: String,
+    poor: Boolean,
+    shortcutsShown: Boolean,
     desktop: RemoteDesktopLayout,
     mouseKeysShown: Boolean,
     drawn: () -> Rect,
-    content: @Composable () -> Unit,
+    onOpen: () -> Unit,
 ) {
+    val slot = desktop.latency
+    val content: @Composable (Modifier) -> Unit = { position ->
+        Text(
+            text = text,
+            color = if (poor) Color(0xFF4B3200) else HudInk,
+            style = if (slot != null) sideLatencyStyle() else YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+            modifier = position
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
+                .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls"), onClick = onOpen)
+                .then(
+                    if (slot != null) Modifier.wrapContentHeight().padding(horizontal = 3.dp)
+                    else Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                ),
+        )
+    }
+    // Only the saved switch restores the original overlay. A narrow margin can hide an enabled strip.
+    if (!shortcutsShown) {
+        content(
+            Modifier.align(AbsoluteAlignment.TopLeft)
+                .absolutePadding(left = (desktop.clear.left + 8).dp, top = (desktop.clear.top + 8).dp)
+                .widthIn(max = 212.dp),
+        )
+        return
+    }
     val minimum = LocalViewConfiguration.current.minimumTouchTargetSize
-    Layout(content = content, modifier = Modifier.fillMaxSize()) { children, constraints ->
-        val slot = desktop.latency
+    Layout(content = { content(Modifier) }, modifier = Modifier.fillMaxSize()) { children, constraints ->
         val x = (slot?.left ?: (desktop.clear.left + 8f)).dp.roundToPx()
         val y = (slot?.top ?: (desktop.clear.top + 8f)).dp.roundToPx()
         val label = children.single().measure(
