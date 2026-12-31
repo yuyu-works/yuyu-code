@@ -64,7 +64,10 @@ struct HomeSwipeButton: View {
       } icon: {
         badge
       }
-    }.labelStyle(.iconOnly).tint(.clear).accessibilityLabel(kind.label)
+    }
+    .tint(kind.tint.opacity(scheme == .dark ? 0.22 : 0.13))
+    .labelStyle(.iconOnly)
+    .accessibilityLabel(kind.label)
   }
 
   private static let images = NSCache<NSString, UIImage>()
@@ -73,14 +76,15 @@ struct HomeSwipeButton: View {
     let size: CGFloat = typeSize.isAccessibilitySize ? 14 : typeSize > .large ? 12 : 11
     let key = "\(kind):\(kind.title):\(scheme):\(scale):\(size):\(kind.tint)" as NSString
     if let cached = Self.images.object(forKey: key) { return Image(uiImage: cached).renderingMode(.original) }
-    let content = VStack(spacing: 3) {
-      Image(icon: kind.icon).font(Typography.icon(18))
+    // Let the system draw the background outside the clipped swipe icon.
+    let content = VStack(spacing: 2) {
+      Image(icon: kind.icon).font(.system(size: 18))
       Text(verbatim: kind.title).font(.system(size: size, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
     }
-    .foregroundStyle(kind.tint).padding(.horizontal, 3).frame(width: 62, height: 56)
-    .background(kind.tint.opacity(scheme == .dark ? 0.22 : 0.13), in: Capsule())
+    .foregroundStyle(kind.tint)
     .environment(\.colorScheme, scheme)
     let renderer = ImageRenderer(content: content)
+    renderer.proposedSize = ProposedViewSize(width: 44, height: nil)
     renderer.scale = scale
     guard let image = renderer.uiImage?.withRenderingMode(.alwaysOriginal) else { return Image(icon: kind.icon) }
     Self.images.setObject(image, forKey: key)
