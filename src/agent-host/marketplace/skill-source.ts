@@ -55,16 +55,19 @@ export async function matchesSyncedSource(
   const info = await lstat(file).catch(missing)
   if (!info) return null
   const saved = info.isFile() && info.size <= 64 ? await readFile(file, 'utf8') : ''
-  if (saved === 'pending') {
-    // The source was offline during the pull. Take the first successful read as the baseline,
-    // rechecking the record in the folder change queue before writing it.
-    if (!locked) return 'pending'
-    await saveSourceDigest(root, digest)
-  } else {
-    if (!/^[0-9a-f]{64}$/.test(saved)) {
-      throw new Error(t('artifacts.officeUnreadable', { path: SOURCE_DIGEST }))
-    }
-    if (saved !== digest) return false
+  if (saved !== 'pending' && !/^[0-9a-f]{64}$/.test(saved)) {
+    throw new Error(t('artifacts.officeUnreadable', { path: SOURCE_DIGEST }))
   }
-  return (await lstat(path.join(folder, SKILL_FILE)).catch(missing))?.isFile() === true
+  if (saved === 'pending' && !locked) return 'pending'
+
+  // Only a wholly removed folder can be rebuilt. A damaged copy can still hold newer files.
+  const main = await lstat(path.join(folder, SKILL_FILE)).catch(missing)
+  if (!main?.isFile()) {
+    if (!main && !(await lstat(folder).catch(missing))) return false
+    throw new Error(t('artifacts.officeUnreadable', { path: SKILL_FILE }))
+  }
+  if (saved !== 'pending') return saved === digest
+  // Record the first successful read after an offline pull inside the folder change queue.
+  await saveSourceDigest(root, digest)
+  return true
 }

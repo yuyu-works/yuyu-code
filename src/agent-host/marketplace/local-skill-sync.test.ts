@@ -87,9 +87,13 @@ const stored = async () => (await readdir(path.join(root, 'data', 'marketplace',
 const syncOne = async (service: MarketSkillsService, saver = save) =>
   (await service.syncLocalSkills([{ id: kept[0]!.id }], saver))[0]!
 
-async function receive(service: MarketSkillsService, body = 'From another computer.') {
+async function receive(
+  service: MarketSkillsService,
+  body = 'From another computer.',
+  extra: { relativePath: string; content: string }[] = [],
+) {
   const { id, name } = kept[0]!
-  const files = [{ relativePath: 'SKILL.md', content: md(name, body) }]
+  const files = [{ relativePath: 'SKILL.md', content: md(name, body) }, ...extra]
   const applied = await service.syncUpsertCustomSkill({
     kind: 'custom',
     id,
@@ -195,6 +199,48 @@ describe('a local skill updated by another computer', () => {
       expect(await read(next)).toContain('From another computer.')
       await put(folder, { 'SKILL.md': md('alpha', 'New source.') })
       expect(await stateOf(next)).toEqual({ state: 'changed' })
+      expect(await syncOne(next)).toMatchObject({ status: 'synced' })
+      expect(await read(next)).toContain('New source.')
+    },
+  )
+
+  it.each(['missing', 'linked'])(
+    'preserves pulled attachments when the managed SKILL.md is %s',
+    async (damage) => {
+      const service = makeService()
+      const folder = await install(service, 'alpha')
+      await rename(folder, folder + '-away')
+      const attachment = { relativePath: 'scripts/run.sh', content: 'echo incoming\n' }
+      await receive(service, 'Incoming.', [attachment])
+      await rename(folder + '-away', folder)
+      const dir = service.managedSkillDir(kept[0]!)
+      const main = path.join(dir, 'SKILL.md')
+      await rm(main)
+      if (damage === 'linked') {
+        if (process.platform === 'win32') await symlink(folder, main, 'junction')
+        else await symlink(path.join(folder, 'SKILL.md'), main)
+      }
+
+      const next = makeService()
+      expect.soft(await stateOf(next)).toMatchObject({
+        state: 'unreadable',
+        problem: expect.stringContaining('SKILL.md'),
+      })
+      expect.soft(await syncOne(next)).toMatchObject({
+        status: 'failed',
+        reason: expect.stringContaining('SKILL.md'),
+      })
+      expect(await read(next, attachment.relativePath)).toBe(attachment.content)
+      expect(kept[0]!.copy).toBeUndefined()
+      if (damage === 'linked') await rm(main)
+      await put(dir, { 'SKILL.md': md('alpha', 'Repaired.') })
+      expect(await stateOf(next)).toEqual({ state: 'same' })
+
+      await put(folder, { 'SKILL.md': md('alpha', 'New source.') })
+      await rm(main)
+      expect(await syncOne(next)).toMatchObject({ status: 'failed' })
+      expect(await read(next, attachment.relativePath)).toBe(attachment.content)
+      await rm(dir, { recursive: true })
       expect(await syncOne(next)).toMatchObject({ status: 'synced' })
       expect(await read(next)).toContain('New source.')
     },
