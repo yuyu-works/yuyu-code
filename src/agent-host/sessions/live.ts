@@ -63,6 +63,7 @@ import type { TurnScope } from '../session-updates'
 import type { PositionedEntry, StoredBlob } from '../threads/model'
 import type { CacheSample } from '@shared/prompt-cache'
 import type { HeldItem } from './running-file'
+import type { StepDelivery } from './step-delivery'
 
 /** Bot 汇报/唤醒回合的保守型静默超时监测状态。 */
 export interface SilentStallState {
@@ -83,7 +84,7 @@ export type Failure = (
       action: 'prompt'
       content: UserContent[]
       entryId: string | null
-      interSession?: InterSessionKind
+      interSession?: InterSessionKind | StepDelivery
     }
 ) & { codexProvider?: boolean }
 
@@ -200,6 +201,7 @@ export interface OutsideTurn {
 export type SteerOutcome = 'steered' | 'promptRequired' | 'deferred' | 'blocked' | 'cancelled'
 
 export interface Turn {
+  step?: StepDelivery
   /** Stable host-generated identifier for this turn (used to deduplicate auto inbox reports). */
   turnId: string
   startedAt: number
@@ -353,7 +355,7 @@ export interface Turn {
       written: UserContent[]
       entryId: string | null
       portId: string | null
-      interSession: false | InterSessionKind
+      interSession: false | InterSessionKind | StepDelivery
       userTurn: boolean
       channelTurn?: boolean
     }

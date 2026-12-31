@@ -344,6 +344,7 @@ import type {
   RemoteDispatchResult,
   RemoteHistoryTurn,
   RemoteSessionInspect,
+  RemoteStepContract,
   RemoteStepPaths,
   RemoteStarterRef,
   RemoteToolDelivery,
@@ -2541,6 +2542,7 @@ export type SessionCreateWorktree =
 export interface HostContract
   extends
     PluginContract,
+    RemoteStepContract,
     McpStopContract,
     ArtifactEditsContract,
     ArtifactCommentsContract,
@@ -4288,10 +4290,7 @@ export interface HostContract
     result: RemoteAgentCatalog
   }
   // 统一跨机调度 RPC：返回单会话摘要、最新完整回复、权限模式与模型选项。
-  'sessions.toolInspect': {
-    params: { sessionId: string }
-    result: RemoteSessionInspect
-  }
+  'sessions.toolInspect': { params: { sessionId: string }; result: RemoteSessionInspect }
   // Records the files again before a paired computer's step sends its next round to the session.
   'sessions.recordStepPaths': {
     params: { sessionId: string }
@@ -4308,10 +4307,7 @@ export interface HostContract
     result: { turns: RemoteHistoryTurn[] }
   }
   // 统一跨机调度 RPC：向任意会话发送后续消息或紧急插话（含来源标注）。
-  'sessions.toolSend': {
-    params: ToolSendParams
-    result: RemoteToolDelivery
-  }
+  'sessions.toolSend': { params: ToolSendParams; result: RemoteToolDelivery }
   // A Bot's message into one of the user's sessions, as a turn of its own at most at the Bot's level.
   'sessions.botSend': {
     params: ToolSendParams & { from: FromSession }
@@ -5927,6 +5923,9 @@ export const HOST_METHODS = [
   'sessions.recordRemoteDelegation',
   'sessions.toolCatalog',
   'sessions.toolInspect',
+  'sessions.lowerStepMode',
+  'sessions.sendStep',
+  'sessions.stepReceipt',
   'sessions.recordStepPaths',
   'sessions.checkStepPaths',
   'sessions.toolHistory',

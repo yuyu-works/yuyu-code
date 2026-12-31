@@ -140,6 +140,12 @@ export function sessionsValidators(
   platform: Platform,
 ): ValidatorsOf<'sessions' | 'commands' | 'permissions'> {
   const { session, queueItem } = requestShapes(platform)
+  function stepCeiling(o: Fields) {
+    if (!isWorkflowPermissionMode(o.level) || o.level === 'full-access') {
+      throw invalidParams('Invalid step permission ceiling')
+    }
+    return { starterId: string(o, 'starterId', ID_CHARS), agentId: agentId(o), level: o.level }
+  }
   return {
     'sessions.list': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
@@ -1135,6 +1141,29 @@ export function sessionsValidators(
       }
     },
     'sessions.toolInspect': session,
+    'sessions.lowerStepMode': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), ...stepCeiling(o) }
+    },
+    'sessions.stepReceipt': (params) => {
+      const o = fields(params)
+      return {
+        sessionId: o.sessionId === null ? null : sessionId(o),
+        requestId: string(o, 'requestId', ID_CHARS),
+      }
+    },
+    'sessions.sendStep': (params) => {
+      const o = fields(params)
+      const from = o.from === undefined ? undefined : parseFromSession(o.from)
+      if ((o.from !== undefined && !from) || from?.bot) throw invalidParams('Invalid step origin')
+      return {
+        sessionId: sessionId(o),
+        text: string(o, 'text', PROMPT_BYTES),
+        requestId: string(o, 'requestId', ID_CHARS),
+        stepCeiling: stepCeiling(fields(o.stepCeiling)),
+        ...(from ? { from } : {}),
+      }
+    },
     'sessions.recordStepPaths': session,
     'sessions.checkStepPaths': (params) => {
       const o = fields(params)

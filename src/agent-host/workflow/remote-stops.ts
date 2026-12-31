@@ -2,13 +2,22 @@
 // offline or transiently unreachable, verifying local task state, remote session ownership, and
 // remote-clock turn identity before re-sending stop.
 
+import { harnessOf } from '@shared/agents'
 import {
   ACTIVE_DISPATCH_STATUSES,
   type HostBridgeAnswer,
   type HostBridgeCall,
   type RemoteSessionInspect,
   type RemoteSessionSummary,
+  type RemoteToolStopResult,
 } from '@shared/host-dispatch'
+import {
+  isRankedHarness,
+  permissionModeRank,
+  rankedModesOf,
+  workflowPermissionForRank,
+  workflowPermissionRank,
+} from '@shared/permission-modes'
 import type { PendingRemoteStop, PendingRemoteStopReason } from '@shared/workflow'
 import type { RoundRecord, TaskRecord } from './model'
 import type { StopOwner, WorkflowStopsFile } from './remote-stop-store'
@@ -167,6 +176,30 @@ export function verifyRemoteStopOwnership(
     inspect.remoteStartedBy.hostId === selfHostId &&
     inspect.remoteStartedBy.sessionId === expectedSessionId
   )
+}
+
+/** A displayed choice can restrict the replacement, never authorize skipping the stop. */
+export function rememberReplacementLimit(round: RoundRecord, inspect: RemoteSessionInspect): void {
+  const agentId = round.by?.agentId
+  if (!agentId || inspect.summary.agentId !== agentId) return
+  const harness = harnessOf(agentId)
+  if (!isRankedHarness(harness)) return
+  round.replacementMode ??= null
+  const mode = inspect.mode?.id
+  if (!mode) return
+  const rank = permissionModeRank(harness, mode)
+  const limit = workflowPermissionRank(round.replacementLimit ?? 'full-access')
+  if (rank === null || rank > limit) return
+  // The stop readback can omit the choice or report a wider mode of the same tier.
+  const modes = rankedModesOf(harness)
+  if (
+    rank === limit &&
+    round.replacementMode &&
+    modes.indexOf(round.replacementMode) <= modes.indexOf(mode)
+  )
+    return
+  round.replacementLimit = workflowPermissionForRank(rank)
+  round.replacementMode = mode
 }
 
 /** An archived report must close this round, using only the executing computer's clock. */
@@ -544,14 +577,60 @@ export class RemoteStopManager {
     }
   }
 
+  /** Only hand work to a new session once the owned turn and its delegates are idle. */
+  async stopForReplacement(
+    task: TaskRecord,
+    round: RoundRecord,
+  ): Promise<boolean | 'confirmation'> {
+    const { hostId, sessionId } = round
+    if (!hostId || !sessionId || this.deps.isClosed()) return false
+    const entry = this.entryOf(round, hostId, sessionId)
+    const inspect = async () => {
+      const answer = await this.deps.callRemote(
+        { kind: 'inspect_session', hostId, sessionId },
+        this.deps.timeoutMs(),
+      )
+      if (!answer.ok || !answer.data) return null
+      const data = answer.data as RemoteSessionInspect
+      if (data.remoteStartedBy === undefined) return 'confirmation' as const
+      if (
+        !data.remoteStartedBy ||
+        this.deps.isClosed() ||
+        task.status !== 'running' ||
+        round.sessionId !== sessionId ||
+        task.circuitBreaker?.tripped ||
+        round.pausedByCircuitBreaker ||
+        !LIVE.has(round.state)
+      )
+        return null
+      const decision = verifyRemoteStopInspect(task, entry, this.deps.selfHostId(), data)
+      if (decision.action === 'drop' && decision.reason !== 'idle') return null
+      rememberReplacementLimit(round, data)
+      if (decision.action === 'stop') return 'stop'
+      return data.held ||
+        data.summary.permissionCount ||
+        data.summary.turnStartedAt != null ||
+        data.summary.lastTurn?.continuesAt != null
+        ? 'stop'
+        : 'idle'
+    }
+    const decision = await inspect()
+    // An older host's idle summary can hide queued input. Stop also clears that queue.
+    if (decision === 'confirmation') return decision
+    if (decision === null) return false
+    if (!(await this.stopNow(task, round, hostId, sessionId))) return false
+    const after = await inspect()
+    return after === 'confirmation' ? after : after === 'idle'
+  }
+
   /** Sends an immediate stop for a remote step session; records it for retry on failure. */
   async stopNow(
     task: TaskRecord,
     round: RoundRecord,
     hostId: string,
     sessionId: string,
-  ): Promise<void> {
-    if (!this.deps.hasRemote() || this.deps.isClosed()) return
+  ): Promise<boolean> {
+    if (!this.deps.hasRemote() || this.deps.isClosed()) return false
     const taskId = task.id
     const entry = this.entryOf(round, hostId, sessionId)
     const hostLabel = entry.hostName ?? hostId
@@ -577,7 +656,9 @@ export class RemoteStopManager {
           this.deps.syncRemoteEvents()
         }
       })
-      return
+      return (
+        answer.ok && !!answer.data && !(answer.data as RemoteToolStopResult).remoteFailed?.length
+      )
     }
     const reason = failureReason(answer)
     this.deps.log(
@@ -601,6 +682,7 @@ export class RemoteStopManager {
       this.retryAttempts.delete(key)
       this.scheduleRetry(taskId, recorded)
     }
+    return false
   }
 
   /** Retries pending remote stops for `hostId` (or all hosts when omitted) after verifying ownership. */

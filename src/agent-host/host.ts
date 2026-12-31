@@ -185,7 +185,7 @@ import { endStaysQuiet } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { sendSessionPatches } from './patch-fanout'
 import { SessionDispatcher } from './session-dispatcher'
-import { dispatchOnce } from './sessions/dispatch-once'
+import { dispatchOnce, stepReceipt } from './sessions/dispatch-once'
 import { subscriptionNotice } from './session-tools/agent-list'
 import { toolAgentStatus } from './session-tools/status'
 import {
@@ -616,7 +616,7 @@ import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
 import { atLimitSettingsChanged } from './sessions/notices'
 import { SessionManager } from './sessions'
-import { lowerStepMode } from './sessions/lower-step-mode'
+import { lowerRemoteStepMode, lowerStepMode } from './sessions/lower-step-mode'
 import { afterPreflight } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -13071,6 +13071,13 @@ export class AgentHost {
         }
       },
       'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
+      'sessions.lowerStepMode': (params) => lowerRemoteStepMode(sessions, params),
+      'sessions.stepReceipt': ({ sessionId, requestId }) =>
+        stepReceipt(sessions.sends, sessionId, requestId),
+      'sessions.sendStep': ({ sessionId, text, from, requestId, stepCeiling }) =>
+        sessions.sends.onceSame(sessionId, requestId, () =>
+          sessions.sendStep(sessionId, text, from, { sessionId, ...stepCeiling }),
+        ),
       'sessions.recordStepPaths': ({ sessionId }) => sessions.recordStepPaths(sessionId),
       'sessions.checkStepPaths': ({ sessionId, allowedPaths }) =>
         sessions.checkStepPaths(sessionId, allowedPaths),

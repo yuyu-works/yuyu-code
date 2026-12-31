@@ -419,6 +419,10 @@ export class DualAcpConnection implements AgentConnection {
     return this.delegate?.reportsBack === true
   }
 
+  get checksStepMode(): true | undefined {
+    return this.delegate?.checksStepMode
+  }
+
   mayRunUntoldSubagents(sessionId: string): boolean {
     return this.delegate?.mayRunUntoldSubagents?.(sessionId) === true
   }

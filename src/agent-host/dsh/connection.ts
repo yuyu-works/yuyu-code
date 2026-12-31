@@ -26,6 +26,7 @@ import {
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
+  type PromptOptions,
   type PromptResult,
   type SessionOptions,
   type SessionSetup,
@@ -552,6 +553,7 @@ export function questionResult(request: QuestionRequest, answer: PermissionAnswe
 }
 
 export class DshConnection implements AgentConnection {
+  readonly checksStepMode = true
   readonly closed: Promise<void>
   private resolveClosed!: () => void
   private done = false
@@ -1188,12 +1190,18 @@ export class DshConnection implements AgentConnection {
     return { pending, cancelled }
   }
 
-  async prompt(sessionId: string, prompt: readonly PromptBlock[]): Promise<PromptResult> {
+  async prompt(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    _sent?: (ref: string) => void,
+    options?: PromptOptions,
+  ): Promise<PromptResult> {
     const session = this.requireSession(sessionId)
     if (session.turn || session.pendingPrompt) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
-    const parsedCommand = parseQueryCommand(prompt)
+    const step = options?.step
+    const parsedCommand = step ? null : parseQueryCommand(prompt)
     if (
       !this.querySupported &&
       parsedCommand !== null &&
@@ -1208,6 +1216,24 @@ export class DshConnection implements AgentConnection {
       // Avoid unhandled rejections if cancellation settles before a shared startup fails.
       ready.catch(() => {})
       proc = await Promise.race([ready, cancelled])
+      // The picker can change while a process keeps an old preset, even after a resume.
+      if (step && proc && !pending.cancelled) {
+        const plan = step.mode === 'plan'
+        const mode = plan ? 'read-only' : step.mode
+        if (
+          session.plan !== plan ||
+          (!plan && session.preset !== mode) ||
+          !(await this.command(session, `/permission ${mode}`, proc)) ||
+          session.plan !== plan ||
+          session.preset !== mode ||
+          session.proc !== proc ||
+          proc.stopping ||
+          pending.cancelled ||
+          !step.start()
+        ) {
+          throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+        }
+      }
     } catch (error) {
       if (session.pendingPrompt === pending) session.pendingPrompt = null
       if (pending.cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
@@ -1643,6 +1669,7 @@ export class DshConnection implements AgentConnection {
               if (this.done || session.closed || session.proc !== liveProc || liveProc.stopping) {
                 return
               }
+              await liveProc.ready
               await this.command(session, command, liveProc)
             }
           }
@@ -1677,22 +1704,16 @@ export class DshConnection implements AgentConnection {
     return this.options(session)
   }
 
-  private async command(session: Session, text: string, expectedProc?: Proc): Promise<void> {
-    if (!this.querySupported) return
-    let proc: Proc
-    if (expectedProc) {
-      if (this.done || session.closed || session.proc !== expectedProc || expectedProc.stopping) {
-        return
-      }
-      await expectedProc.ready
-      if (this.done || session.closed || session.proc !== expectedProc || expectedProc.stopping) {
-        return
-      }
-      proc = expectedProc
-    } else {
-      proc = await this.ready(session)
+  private async command(session: Session, text: string, proc: Proc): Promise<boolean> {
+    if (
+      !this.querySupported ||
+      this.done ||
+      session.closed ||
+      session.proc !== proc ||
+      proc.stopping
+    ) {
+      return false
     }
-    if (!this.querySupported) return
     try {
       const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
         sessionId: session.id,
@@ -1702,10 +1723,11 @@ export class DshConnection implements AgentConnection {
         proc.completedQueries.delete(response.execution.commandId)
       }
       session.persisted = true
+      return response?.kind === 'command' && response.execution?.result?.kind === 'success'
     } catch (error) {
       if (isUnknownMethodError(error, 'session/query')) {
         this.disableQuery(session, error)
-        return
+        return false
       }
       throw this.requestError(error)
     }

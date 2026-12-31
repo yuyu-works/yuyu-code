@@ -1764,6 +1764,29 @@ describe('main host-bridge', () => {
     ])
   })
 
+  it('never substitutes a mode switch for an unsupported remote step downgrade', async () => {
+    const params = {
+      sessionId: 'step',
+      agentId: 'codex',
+      starterId: 'task',
+      level: 'ask',
+    } as const
+    const callHost = vi.fn(async () => {
+      throw new PortRequestError({
+        code: 'unknown_method',
+        message: 'Unknown method sessions.lowerStepMode',
+      })
+    })
+    const result = await handleHostBridgeCall({
+      call: { kind: 'lower_step_mode', hostId: 'old-host', ...params },
+      hosts: [makeHost({ id: 'old-host', version: '0.2.17' })],
+      openHostIds: new Set(['old-host']),
+      callHost,
+    })
+    expect(result).toEqual({ ok: true, data: null })
+    expect(callHost).toHaveBeenCalledExactlyOnceWith('old-host', 'sessions.lowerStepMode', params)
+  })
+
   it('routes switch_session_agent to sessions.toolSwitchAgent, preserves session not_found, and fails closed on older hosts (#7573)', async () => {
     const hosts = [
       makeHost({ id: 'new-host', name: 'New Host' }),

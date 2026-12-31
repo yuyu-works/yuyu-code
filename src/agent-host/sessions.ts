@@ -42,6 +42,7 @@ import {
   STEP_PATHS_TIMEOUT_MS,
   summarizeReportPendingWork,
   type RemoteSessionInspect,
+  type RemoteStepModeChange,
   type RemoteStepPaths,
   type RemoteSessionPermission,
   type RemoteStarterRef,
@@ -710,7 +711,6 @@ import {
   hasWordedModes,
   localizeModeChoices,
   isUnrankedFullAccessMode,
-  modeLabel,
   modeRank,
   modeWords,
   narrowedMode,
@@ -980,6 +980,9 @@ import {
   type PendingRequest,
   type SteerOutcome as QueueSteerOutcome,
 } from './sessions/live'
+import { applyStepModeOverride, stillLowersStep } from './sessions/lower-step-mode'
+import { inspectSession, messageMode, toolMode } from './sessions/tool-inspect'
+import { sendRemoteStep, type StepDelivery } from './sessions/step-delivery'
 import { SessionEntryMap } from './sessions/entry-map'
 import {
   type SessionTimings,
@@ -16629,9 +16632,10 @@ export class SessionManager {
         }
         if (!params.startedMode && !params.scope) {
           const ceilingRank = workflowPermissionRank(effectiveLevel)
+          const wanted = options[modeOptionIdFor(params.agentId) ?? 'mode'] ?? options.mode
           live.startedMode = {
             starter: ceilingRank,
-            wanted: typeof options.mode === 'string' ? options.mode : null,
+            wanted: typeof wanted === 'string' ? wanted : null,
             scope: 'same-scope',
             ceiling: ceilingRank,
           }
@@ -20430,6 +20434,10 @@ export class SessionManager {
     const allowed = live.startedMode?.explicitPlan
       ? ['plan']
       : startableModes(harness, limit, { allowFullAccess: this.allowsAgentFullAccess(agentId) })
+    // A refused Auto (Low) must not fall through to Auto (Medium) at the same rank.
+    if (live.record.remoteStartedBy && typeof held === 'string' && allowed.includes(held)) {
+      allowed.splice(allowed.indexOf(held) + 1)
+    }
     const currentValue = (): string | null => {
       const latest = live.thread.session.config.find(
         (candidate) => candidate.id === optionId && candidate.type === 'select',
@@ -26171,6 +26179,7 @@ export class SessionManager {
       },
     ])
     if (!turn) return
+    if (turn.step) return this.retractTurn(live, turn, undefined, false)
     this.finishTurn(live, turn, null)
     const now = this.now()
     const entry = turn.entryId === null ? undefined : live.thread.byId[turn.entryId]
@@ -27989,7 +27998,7 @@ export class SessionManager {
     device?: FromDevice,
     approval?: true,
     kettu?: true,
-    interSession?: InterSessionKind,
+    interSession?: InterSessionKind | StepDelivery,
     language?: string,
     channel?: FromChannel,
     recoverGoneWorktree?: boolean,
@@ -28005,7 +28014,7 @@ export class SessionManager {
     ) {
       throw busyError(live.thread.session.status)
     }
-    if (this.sendUnsent(live, from, portId)) return
+    if (typeof interSession !== 'object' && this.sendUnsent(live, from, portId)) return
     content = this.runningTurns.resumeWith(live, content, from)
     live.used = true
     live.userTurn =
@@ -31606,7 +31615,7 @@ export class SessionManager {
     now: number,
     entryId: string | null = null,
     portId: string | null = null,
-    interSession: false | InterSessionKind = false,
+    interSession: false | InterSessionKind | StepDelivery = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): void {
@@ -31649,7 +31658,7 @@ export class SessionManager {
     entryId: string | null,
     portId: string | null,
     byAgent: boolean,
-    interSession: false | InterSessionKind = false,
+    interSession: false | InterSessionKind | StepDelivery = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): Turn {
@@ -31693,7 +31702,9 @@ export class SessionManager {
       requested: false,
       byAgent,
       priorLimit,
-      interSession,
+      ...(typeof interSession === 'object'
+        ? { step: interSession, interSession: 'directive' as const }
+        : { interSession }),
       ...(recoverGoneWorktree ? { recoverGoneWorktree: true } : {}),
       retryNoticeId,
       localUser: localUserPrompts(prompts),
@@ -31716,6 +31727,7 @@ export class SessionManager {
         requestCount: 0,
       },
     }
+    if (turn.step) turn.ends.push(turn.step.ended)
     live.turn = turn
     live.stopped = false
     if (this.fullAccessBotMain(live)) this.workOrigins.beginRoutineCreation(live, turn)
@@ -33620,6 +33632,17 @@ export class SessionManager {
           this.endTurn(live, turn, 'cancelled', null)
           return
         }
+        const step = turn.step?.prepare(
+          live,
+          connection,
+          () =>
+            this.changing(live) !== null || this.workOrigins.knownCallersRun(live) || isTurnStale(),
+        )
+        if (step === false) {
+          keepAhead()
+          this.retractTurn(live, turn, undefined, false)
+          return
+        }
         turn.promptDispatched = true
         this.outsideTurns.dispatched(turn)
         if (live.stopUnexplained && !slash) {
@@ -33684,6 +33707,7 @@ export class SessionManager {
                   ? { interSession: true, interSessionKind: turn.interSession }
                   : {}),
                 ...botPromptOptions(live, turn),
+                ...(step ? { step } : {}),
                 ...(turn.explainsStop ? { stoppedForMessage: true } : {}),
               })
             : connection.prompt(live.record.acpSessionId, wire, sent)
@@ -33845,6 +33869,10 @@ export class SessionManager {
       } catch (error) {
         this.disarmSilentStallTimer(turn)
         if (turn.ended || live.turn !== turn) return
+        if (turn.step && !turn.step.started) {
+          this.retractTurn(live, turn, undefined, false)
+          return
+        }
         if (external) return this.failTurn(live, turn, error)
         const moved =
           turn.hadOutput || turn.cancelRequested || live.closing || live.removing || this.stopped
@@ -34836,7 +34864,12 @@ export class SessionManager {
    * Takes back a turn before the agent gets it. Its message waits for the user or a mode retry.
    * Whoever sent it hears of its end once it has run.
    */
-  private retractTurn(live: Live, turn: Turn, item: QueuedPrompt, retryBot: boolean): void {
+  private retractTurn(
+    live: Live,
+    turn: Turn,
+    item: QueuedPrompt | undefined,
+    retryBot: boolean,
+  ): void {
     turn.suppressReport = true
     this.finishTurn(live, turn, null)
     if (turn.entryId !== null) this.retract(live, [turn.entryId])
@@ -34844,9 +34877,9 @@ export class SessionManager {
       status: 'ready',
       turnStartedAt: null,
       turnStartUsed: null,
-      ...(!retryBot && { queue: [item, ...live.thread.session.queue] }),
+      ...(item && !turn.step && !retryBot && { queue: [item, ...live.thread.session.queue] }),
     })
-    if (retryBot) {
+    if (item && !turn.step && retryBot) {
       keepBotCeiling(live, item)
       this.enqueueInterSession(live, item, true)
       this.delayBotTurn(live, item)
@@ -36489,6 +36522,7 @@ export class SessionManager {
     options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
   ): void {
     if (this.stopped) return
+    if (turn.step && !turn.step.started) return this.retractTurn(live, turn, undefined, false)
     // yuyu: the host stopped it over the provider's error, not the user.
     if (turn.gaveUp) {
       error = turn.gaveUp
@@ -36555,7 +36589,7 @@ export class SessionManager {
               written: turn.written,
               entryId: turn.entryId,
               portId: turn.portId,
-              interSession: turn.interSession,
+              interSession: turn.step ?? turn.interSession,
               userTurn: live.userTurn,
               channelTurn: live.channelTurn,
             }
@@ -36947,7 +36981,7 @@ export class SessionManager {
               action: 'prompt',
               content: turn.content,
               entryId: turn.entryId,
-              ...(turn.interSession ? { interSession: turn.interSession } : {}),
+              ...(turn.interSession ? { interSession: turn.step ?? turn.interSession } : {}),
             }
       this.deps.agents.authRequired(live.record.agentId, { credentialExpired: true })
       this.update(live, {
@@ -37098,6 +37132,7 @@ export class SessionManager {
   /** The session could not attach for the turn: it fails as a start does, and Retry sends again. */
   private failConnect(live: Live, turn: Turn, error: unknown): void {
     if (this.stopped) return
+    if (turn.step && !turn.step.started) return this.retractTurn(live, turn, undefined, false)
     const conversionFailure = this.resolveConversionFailure(live, error)
     if (conversionFailure) {
       // Sidecar startup failure ends this turn with the dedicated protocol conversion notice
@@ -37227,7 +37262,7 @@ export class SessionManager {
         action: 'prompt',
         content: turn.content,
         entryId: turn.entryId,
-        ...(turn.interSession ? { interSession: turn.interSession } : {}),
+        ...(turn.interSession ? { interSession: turn.step ?? turn.interSession } : {}),
       },
       quiet,
     )
@@ -41149,7 +41184,7 @@ export class SessionManager {
     sessionId: string,
     optionId: string,
     value: string | boolean,
-    opts?: { remember?: boolean },
+    opts?: { remember?: boolean; lowerStep?: RemoteStepModeChange },
   ): Promise<void> {
     const keeping = this.runRemovals.beforeMode(sessionId, optionId, this.live.get(sessionId))
     if (keeping) await keeping
@@ -41168,7 +41203,11 @@ export class SessionManager {
       }
     }
     await this.userActions.during(sessionId, () =>
-      this.setConfigOptionInternal(sessionId, optionId, value, { remember, byOwner: true }),
+      this.setConfigOptionInternal(sessionId, optionId, value, {
+        remember,
+        byOwner: true,
+        lowerStep: opts?.lowerStep,
+      }),
     )
     const live = this.live.get(sessionId)
     const mode = live?.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
@@ -41195,6 +41234,7 @@ export class SessionManager {
     value: string | boolean,
     opts: {
       remember: boolean
+      lowerStep?: RemoteStepModeChange
       fromBotLevel?: boolean
       fromPendingSwitch?: boolean
       providerSwitchEffort?: ProviderSwitchEffort
@@ -41237,6 +41277,7 @@ export class SessionManager {
       if (live.opening || this.hasActiveTransition(live) || this.isTeardownPending(sessionId)) {
         throw busyError(status)
       }
+      if (opts.lowerStep && !stillLowersStep(live, opts.lowerStep, optionId, value)) return
       const pendingOfficial =
         !opts.fromPendingSwitch &&
         this.isTurnBusyForModelSwitch(live) &&
@@ -41419,7 +41460,7 @@ export class SessionManager {
           supportsOmpPlanMode(live.thread.session.config),
         )
         this.update(live, { config: this.withPendingModel(live, next) })
-        if (live.record.origin === 'task') {
+        if (live.record.origin === 'task' || opts.lowerStep) {
           this.syncTaskModeOverride(live, value)
         } else if (!opts.fromBotLevel && live.record.origin === 'routine') {
           live.routineScope = null
@@ -41514,6 +41555,8 @@ export class SessionManager {
             return
           }
         }
+        // Reopening may have restored a newer and narrower choice than the saved picker.
+        if (opts.lowerStep && !stillLowersStep(live, opts.lowerStep, optionId, value)) return
         live.used = true
         if (optionId === SYNTHETIC_MODE_ID) {
           const next = await setSyntheticMode(live, connection, value as string)
@@ -41678,7 +41721,7 @@ export class SessionManager {
           live.record.origin === 'user' &&
           (live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined)
         if (
-          (live.record.origin === 'task' || isEnforcedPiUser) &&
+          (live.record.origin === 'task' || isEnforcedPiUser || opts.lowerStep) &&
           option.category === 'mode' &&
           typeof value === 'string'
         ) {
@@ -41816,19 +41859,7 @@ export class SessionManager {
 
   /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */
   private syncTaskModeOverride(live: Live, mode: string): void {
-    const updated = explicitTaskPermission({ agentId: live.record.agentId, mode })
-    live.taskPermission = updated ? { ...updated } : null
-    if (updated) live.record.permissionPolicy = { ...updated }
-    else delete live.record.permissionPolicy
-    if (harnessOf(live.record.agentId) === 'pi') {
-      if (isFullAccessMode(mode, live.record.agentId)) {
-        live.sessionAlwaysAllow = true
-        live.record.sessionAlwaysAllow = true
-      } else {
-        live.sessionAlwaysAllow = false
-        delete live.record.sessionAlwaysAllow
-      }
-    }
+    applyStepModeOverride(live, mode)
     if (live.saved) this.save(live)
   }
 
@@ -43138,31 +43169,7 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
     if (live?.prepared || isExternalAgent(record.agentId)) throw notFound(t('session.notFound'))
-    const [lastReply, mode, choices, workLevel] = await Promise.all([
-      this.lastReply(sessionId),
-      this.toolMode(sessionId),
-      this.toolChoices(sessionId),
-      this.workLevel(sessionId),
-    ])
-    const permission = this.toolPermission(sessionId)
-    const summary = this.summary(sessionId)
-    const runningWork = this.runningWork([sessionId])
-    const currentLive = this.live.get(sessionId)
-    const lastActivityAt =
-      currentLive?.turn && !currentLive.turn.ended ? currentLive.turn.lastActivityAt : undefined
-    return {
-      summary,
-      lastReply,
-      mode,
-      ...(permission ? { permission } : {}),
-      workLevel,
-      choices,
-      held: this.firstHeld(sessionId),
-      outside: this.turnOrigin(sessionId) === 'outside',
-      remoteStartedBy: record.remoteStartedBy ?? null,
-      ...(runningWork.length > 0 ? { runningWork } : {}),
-      ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
-    }
+    return inspectSession(this, record, () => this.live.get(sessionId))
   }
 
   /** Records the files a step with `allowedPaths` starts from, where its folder is in Git. */
@@ -43949,42 +43956,15 @@ export class SessionManager {
   /** A session's permission mode, from memory or its stored thread; null when it has none. */
   async toolMode(sessionId: string): Promise<ToolMode | null> {
     const record = this.recordOf(sessionId)
-    const config = await this.toolConfig(record)
-    const optionId = modeOptionId(record.agentId)
-    const option = config.find((candidate) =>
-      optionId === null
-        ? candidate.category === 'mode' && candidate.type === 'select'
-        : candidate.id === optionId,
-    )
-    if (typeof option?.value !== 'string') return null
-    const harness = harnessOf(record.agentId)
-    if (isRanked(harness)) return { id: option.value, name: modeLabel(harness, option.value).name }
-    const name = option.choices?.find((choice) => choice.value === option.value)?.name
-    return { id: option.value, name: name ?? option.value }
+    return toolMode(record, await this.toolConfig(record))
   }
 
   /** `toolMode` for a message between two sessions, from memory alone so that nothing is awaited. */
   messageMode(sessionId: string): MessageMode {
-    const record = this.recordOf(sessionId)
-    const config = this.live.get(sessionId)?.thread.session.config ?? []
-    const known = config.length > 0 && !isSyntheticOnlyConfig(config)
-    const optionId = modeOptionId(record.agentId)
-    const option = config.find((candidate) =>
-      optionId === null
-        ? candidate.category === 'mode' && candidate.type === 'select'
-        : candidate.id === optionId,
+    return messageMode(
+      this.recordOf(sessionId),
+      this.live.get(sessionId)?.thread.session.config ?? [],
     )
-    const saved = optionId === null ? undefined : record.config?.[optionId]
-    const now =
-      typeof option?.value === 'string'
-        ? option.value
-        : known && !option
-          ? ''
-          : typeof saved === 'string'
-            ? saved
-            : null
-    const next = [option?.pending?.value, record.botTurnRestore?.value]
-    return { now, next: next.filter((value) => value !== undefined) }
   }
 
   /** The latest agent reply of a session's latest turn, from memory or the stored thread. */
@@ -45754,6 +45734,15 @@ export class SessionManager {
     }
   }
 
+  sendStep(
+    sessionId: string,
+    text: string,
+    from: FromSession | undefined,
+    change: RemoteStepModeChange,
+  ) {
+    return sendRemoteStep(this, sessionId, text, from, change)
+  }
+
   /**
    * Prompts a session the caller started via the independent inter-session channel:
    * sends immediately when idle, steers directly into a running turn when the agent supports
@@ -45769,6 +45758,7 @@ export class SessionManager {
     urgent: boolean,
     source: TurnSource = 'session',
     check?: () => void,
+    step?: StepDelivery,
   ): Promise<ToolDelivery> {
     const targetRecord = this.recordOf(sessionId)
     if (this.isProjectArchived(targetRecord)) {
@@ -45829,13 +45819,18 @@ export class SessionManager {
       source,
     }
     const now = mayGoFirst(live, item, () => this.needsNoModeChange(live, item))
-    if (
+    const immediate =
       canSend(status) &&
       !busyTransition &&
       !this.waitsForWorktree(live) &&
       live.pendingInterSession.length === 0 &&
       !this.outsideTurns.waitsForHelpers(live, { from: effectiveFrom })
-    ) {
+    // A queued message or steer could enter a wider turn after this check.
+    step?.admit(
+      live,
+      !immediate || this.changing(live) !== null || this.workOrigins.knownCallersRun(live),
+    )
+    if (immediate) {
       this.refuseUnheld(live, { from: effectiveFrom }, true)
       this.sendPrompt(
         live,
@@ -45846,7 +45841,7 @@ export class SessionManager {
         undefined,
         undefined,
         undefined,
-        'directive',
+        step ?? 'directive',
       )
       this.mayLeaveToUser(live, item)
       return { delivered: 'sent' }

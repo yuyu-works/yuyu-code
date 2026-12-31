@@ -548,6 +548,7 @@ function dedupeSkillRoots(roots: readonly string[] | undefined): string[] {
 }
 
 export class PiConnection implements AgentConnection {
+  readonly checksStepMode = true
   readonly closed: Promise<void>
   private resolveClosed!: () => void
   private done = false
@@ -2454,6 +2455,7 @@ export class PiConnection implements AgentConnection {
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
+    options?: PromptOptions,
   ): Promise<PromptResult> {
     const session = this.requireSession(sessionId)
     if (session.turn || session.busy || session.switching || session.pendingPrompt) {
@@ -2467,24 +2469,21 @@ export class PiConnection implements AgentConnection {
       ready.catch(() => {})
       proc = await Promise.race([ready, cancelled])
     } catch (error) {
-      if (session.pendingPrompt === pending) session.pendingPrompt = null
       if (pending.cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
       throw error
-    }
-    if (pending.cancelled || !proc) {
+    } finally {
       if (session.pendingPrompt === pending) session.pendingPrompt = null
-      return { stopReason: 'cancelled', tokens: null, models: [] }
     }
+    if (pending.cancelled || !proc) return { stopReason: 'cancelled', tokens: null, models: [] }
     if (session.turn || session.busy || session.switching) {
-      if (session.pendingPrompt === pending) session.pendingPrompt = null
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     const { message, images } = promptMessage(prompt)
-    const command = images.length === 0 ? parseCommand(message) : null
-    // Hand off synchronously to `runCommand` (sets `session.busy = true`) or `run` (sets `session.turn`)
-    // with no await gap so `cancel()` always sees either `pendingPrompt`, `busy`, or `turn`.
-    if (session.pendingPrompt === pending) session.pendingPrompt = null
+    const command = !options?.step && images.length === 0 ? parseCommand(message) : null
     if (command) return this.runCommand(session, proc, command)
+    if (options?.step && !options.step.start(false, session.mode)) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
     const result = await this.run(session, proc, message, images, sent)
     if (result.stopReason !== 'cancelled') this.selectedLeaves.delete(session.id)
     return result

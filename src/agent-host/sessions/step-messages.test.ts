@@ -2,15 +2,20 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { FromSession, StopReason, ThreadEntry } from '@shared/thread'
+import type { ConfigOption, FromSession, StopReason, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { CodexConnection } from '../codex/connection'
 import type { AgentConnection, PromptBlock, PromptOptions, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import type { HostedContext } from '../driver'
+import { DshConnection } from '../dsh/connection'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
+import { FakeAppServer, FakeRpcError, turn } from '../testing/fake-app-server'
 import type { SessionEvents } from './deps'
+import { lowerRemoteStepMode } from './lower-step-mode'
 import { runningSessionsFile } from './running-file'
 
 const textOf = (blocks: readonly PromptBlock[]): string =>
@@ -32,8 +37,15 @@ function fakeAgent() {
     unregister: (id: string) => void targets.delete(id),
     newSession: async () => ({ sessionId: `acp-${(opened += 1)}`, config: [] }),
     resumeSession: async (sessionId: string) => ({ sessionId, config: [] }),
-    prompt: (_id: string, blocks: readonly PromptBlock[]) =>
-      new Promise((resolve) => {
+    checksStepMode: true,
+    prompt: (
+      _id: string,
+      blocks: readonly PromptBlock[],
+      _sent: unknown,
+      options?: PromptOptions,
+    ) =>
+      new Promise((resolve, reject) => {
+        if (options?.step && !options.step.start()) return reject(new Error('Step rejected'))
         prompts.push({
           text: textOf(blocks),
           end: (stopReason) => resolve({ stopReason }),
@@ -68,7 +80,11 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-async function start(stepSteering = true) {
+async function start(
+  stepSteering = true,
+  agentId: 'codex' | 'deepseek' | 'codebuddy' | 'droid' = 'codex',
+  native?: AgentConnection,
+) {
   const agent = fakeAgent()
   const capabilities = {
     steering: true,
@@ -78,10 +94,10 @@ async function start(stepSteering = true) {
     resumeSession: true,
   }
   const runtime = {
-    agentId: 'codex',
+    agentId,
     kettu: false,
     init: { capabilities },
-    connection: agent.connection,
+    connection: native ?? agent.connection,
   }
   const agents = {
     has: () => true,
@@ -91,7 +107,7 @@ async function start(stepSteering = true) {
     runningConfig: () => null,
     sessionsChanged: () => {},
     restoreConfig: (_id: string, config: unknown[]) => config,
-    status: () => ({ id: 'codex', name: 'Codex', capabilities, limits: [] }),
+    status: () => ({ id: agentId, name: agentId, capabilities, limits: [] }),
     whileOpening: (_id: string, opening: Promise<unknown>) => opening,
     runtime: () => runtime,
     ensureReady: async () => runtime,
@@ -128,6 +144,303 @@ async function start(stepSteering = true) {
 }
 
 type Started = Awaited<ReturnType<typeof start>>
+
+async function pairedStep(agentId: 'codex' | 'deepseek' | 'codebuddy' = 'codex') {
+  const { agent, sessions } = await start(true, agentId)
+  const wide = {
+    codex: 'agent-full-access',
+    deepseek: 'danger-full-access',
+    codebuddy: 'bypassPermissions',
+  }[agentId]
+  const select = (id: string, values: string[]): ConfigOption => ({
+    id,
+    category: id === 'mode' ? 'mode' : 'other',
+    type: 'select',
+    name: id,
+    value: values[0]!,
+    choices: values.map((value) => ({ value, name: value })),
+  })
+  let config = [
+    select(
+      'mode',
+      agentId === 'codebuddy'
+        ? [wide, 'default', 'custom']
+        : [wide, 'workspace-write', 'read-only'],
+    ),
+  ]
+  if (agentId === 'codex') config.push(select('collaboration_mode', ['default', 'plan']))
+  agent.connection.newSession = async () => ({ sessionId: 'remote', config })
+  agent.connection.setConfigOption = async (_, id, value) => {
+    config = config.map((option) =>
+      option.id === id ? ({ ...option, value } as ConfigOption) : option,
+    )
+    return config
+  }
+  const { id } = await sessions.create({
+    agentId,
+    projectPath: '/repo',
+    remoteStartedBy: { hostId: 'there', sessionId: 'origin' },
+    permissionMode: 'full-access',
+    options: { mode: wide },
+    prompt: [{ type: 'text', text: 'Work' }],
+  })
+  await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
+  const change = { sessionId: id, starterId: 'origin', agentId, level: 'ask' } as const
+  const end = async () => {
+    agent.prompts[0]!.end('end_turn')
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+  }
+  const send = () => sessions.sendStep(id, 'Next', undefined, change)
+  const value = (key: string) => config.find((option) => option.id === key)?.value
+  expect(value('mode')).toBe(wide)
+  return { sessions, agent, change, id, end, send, value }
+}
+
+describe('a paired step with a narrower ceiling', () => {
+  it.each([false, true])(
+    'keeps a paired Droid handover at most Auto Low (refused: %s)',
+    async (refuseLow) => {
+      const { agent, sessions } = await start(true, 'droid')
+      let config: ConfigOption[] = [
+        {
+          id: 'autonomy_level',
+          category: 'mode',
+          type: 'select',
+          name: 'Autonomy',
+          value: 'normal',
+          choices: ['normal', 'auto-low', 'auto-medium', 'auto-high'].map((value) => ({
+            value,
+            name: value,
+          })),
+        },
+      ]
+      agent.connection.newSession = async () => ({ sessionId: 'remote', config })
+      agent.connection.setConfigOption = async (_, id, value) => {
+        if (value === 'auto-low' && refuseLow) return config
+        config = config.map((item) =>
+          item.id === id ? ({ ...item, value } as ConfigOption) : item,
+        )
+        return config
+      }
+      const { id } = await sessions.create({
+        agentId: 'droid',
+        projectPath: '/repo',
+        remoteStartedBy: { hostId: 'there', sessionId: 'origin' },
+        permissionMode: 'accept-edits',
+        options: { autonomy_level: 'auto-low' },
+        prompt: [{ type: 'text', text: 'Work' }],
+      })
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
+      const expected = refuseLow ? 'normal' : 'auto-low'
+      expect(sessions['live'].get(id)!.startValues.autonomy_level).toBe(expected)
+      expect(config[0]!.value).toBe(expected)
+    },
+  )
+
+  it('does not steer into an existing Codex turn even after its thread mode changed', async () => {
+    const { agent, sessions, id, change, end, send } = await pairedStep()
+    await lowerRemoteStepMode(sessions, change)
+    expect((await sessions.toolMode(id))?.id).toBe('read-only')
+    expect(await send()).toEqual({ delivered: 'step_busy' })
+    expect(agent.steers).toEqual([])
+    expect(sessions.pendingInterSessionOf(id)).toEqual([])
+    await end()
+    expect(await send()).toEqual({ delivered: 'sent' })
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+    expect(agent.prompts[1]!.text).toContain('Next')
+  })
+
+  it('waits for native Codex helpers left running by the wider turn', async () => {
+    const { agent, sessions, id, end, send } = await pairedStep()
+    const target = agent.targets.get('remote')!
+    target.apply({
+      patches: [],
+      effects: [{ kind: 'subagent', sessionId: 'child', state: { kind: 'running' } }],
+    })
+    await end()
+    expect(await send()).toEqual({ delivered: 'step_busy' })
+    expect(sessions.pendingInterSessionOf(id)).toEqual([])
+    expect(agent.prompts).toHaveLength(1)
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'child',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+    expect(await send()).toEqual({ delivered: 'sent' })
+    expect(agent.prompts).toHaveLength(2)
+  })
+
+  it('lowers the Codex sandbox without exiting collaboration plan mode', async () => {
+    const { sessions, change, id, end, send, value } = await pairedStep()
+    await end()
+    await sessions.setConfigOption(id, 'collaboration_mode', 'plan')
+    await lowerRemoteStepMode(sessions, change)
+    expect(value('mode')).toBe('read-only')
+    expect(value('collaboration_mode')).toBe('plan')
+    await sessions.setConfigOption(id, 'mode', 'agent-full-access')
+    expect(await send()).toEqual({ delivered: 'sent' })
+    expect(value('mode')).toBe('read-only')
+    expect(value('collaboration_mode')).toBe('plan')
+  })
+
+  it('rechecks a pending upgrade after the driver has waited to dispatch', async () => {
+    const { sessions, agent, id, end, send } = await pairedStep()
+    await end()
+    const waiting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const prompt = agent.connection.prompt
+    agent.connection.prompt = async (...args) => {
+      waiting.resolve()
+      await release.promise
+      return prompt(...args)
+    }
+    const answer = send()
+    await waiting.promise
+    agent.connection.nextModeOf = () => 'agent-full-access'
+    release.resolve()
+    expect(await answer).toEqual({ delivered: 'step_rejected' })
+    expect(agent.prompts).toHaveLength(1)
+    expect(sessions.pendingInterSessionOf(id)).toEqual([])
+  })
+
+  it.each([true, false])('checks a custom mode at driver start (upgrade: %s)', async (upgrade) => {
+    const { sessions, agent, id, end, send } = await pairedStep('codebuddy')
+    await end()
+    await sessions.setConfigOption(id, 'mode', 'custom')
+    expect((await sessions.toolMode(id))?.id).toBe('custom')
+    const waiting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const prompt = agent.connection.prompt
+    agent.connection.prompt = async (...args) => {
+      waiting.resolve()
+      await release.promise
+      return prompt(...args)
+    }
+    const answer = send()
+    await waiting.promise
+    if (upgrade) agent.connection.nextModeOf = () => 'bypassPermissions'
+    release.resolve()
+    expect(await answer).toEqual({ delivered: upgrade ? 'step_rejected' : 'sent' })
+    expect(agent.prompts).toHaveLength(upgrade ? 1 : 2)
+  })
+
+  it('checks the ceiling again when Codex reopens a closing thread', async () => {
+    const server = new FakeAppServer()
+    const codex = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    try {
+      await codex.initialize('1.0.0')
+      const { sessionId } = await codex.newSession(dir)
+      const start = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+      server.on('turn/start', () => {
+        throw new FakeRpcError(-32600, 'Thread is closing; retry turn/start')
+      })
+      await expect(
+        codex.prompt(sessionId, [{ type: 'text', text: 'Next' }], undefined, {
+          interSession: true,
+          step: { mode: 'read-only', start },
+        }),
+      ).rejects.toThrow()
+      expect(start).toHaveBeenCalledTimes(2)
+      expect(server.sent('turn/start')).toHaveLength(1)
+    } finally {
+      codex.close()
+    }
+  })
+
+  it('requires the original agent and starter and keeps a lower user choice', async () => {
+    const { sessions, agent, id, change, end } = await pairedStep()
+    await end()
+    await sessions.setConfigOption(id, 'mode', 'read-only')
+    const set = vi.spyOn(agent.connection, 'setConfigOption')
+    for (const mismatch of [{ agentId: 'claude-code' }, { starterId: 'unrelated' }] as const) {
+      const result = await sessions.sendStep(id, 'Wrong', undefined, { ...change, ...mismatch })
+      expect(result).toEqual({ delivered: 'step_rejected' })
+    }
+    const result = await sessions.sendStep(id, 'Next', undefined, { ...change, level: 'auto' })
+    expect(result).toEqual({ delivered: 'sent' })
+    expect(agent.prompts).toHaveLength(2)
+    expect(set).not.toHaveBeenCalled()
+    expect((await sessions.toolMode(id))?.id).toBe('read-only')
+  })
+
+  it('sets the sandbox on the actual Codex turn/start and leaves plan selected', async () => {
+    const server = new FakeAppServer()
+    const codex = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    try {
+      await codex.initialize('1.0.0')
+      const { sessions } = await start(true, 'codex', codex)
+      const { id } = await sessions.create({
+        agentId: 'codex',
+        projectPath: dir,
+        remoteStartedBy: { hostId: 'there', sessionId: 'origin' },
+        permissionMode: 'full-access',
+        options: { mode: 'agent-full-access' },
+      })
+      await sessions.setConfigOption(id, 'collaboration_mode', 'plan')
+      expect((await sessions.toolMode(id))?.id).toBe('agent-full-access')
+      const change = { sessionId: id, starterId: 'origin', agentId: 'codex', level: 'ask' } as const
+      expect(await sessions.sendStep(id, 'Next', undefined, change)).toEqual({ delivered: 'sent' })
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      expect(server.sent('turn/start')[0]).toMatchObject({
+        sandboxPolicy: { type: 'readOnly' },
+        collaborationMode: { mode: 'plan' },
+      })
+      server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    } finally {
+      codex.close()
+    }
+  })
+
+  it.each(['0.2.1', '0.2.3'])(
+    'refuses DeepSeek %s when the process lacks session/query or returns a command error',
+    async (cliVersion) => {
+      const { sessions, agent, id, end, send } = await pairedStep('deepseek')
+      await end()
+      const dsh = new DshConnection({ cliVersion } as HostedContext)
+      // Stand in for an already started process. Only the transport is fake.
+      const remote = dsh['open']('remote', dir, { fullAccess: true }, true)
+      const denied = {
+        kind: 'command',
+        execution: { commandId: '1', result: { kind: 'error', text: 'denied' } },
+      }
+      const request = vi.fn<(method: string) => Promise<typeof denied>>().mockResolvedValue(denied)
+      remote.proc = {
+        ready: Promise.resolve(),
+        rpc: { request },
+        completedQueries: new Map(),
+      } as unknown as NonNullable<typeof remote.proc>
+      Object.assign(agent.connection, {
+        checksStepMode: dsh.checksStepMode,
+        setConfigOption: dsh.setConfigOption.bind(dsh),
+        prompt: dsh.prompt.bind(dsh),
+      })
+      await sessions.setConfigOption(id, 'mode', 'read-only')
+      expect((await sessions.toolMode(id))?.id).toBe('read-only')
+      expect(await send()).toEqual({ delivered: 'step_rejected' })
+      const calls = request.mock.calls.map(([method]) => method)
+      if (cliVersion === '0.2.1') expect(calls).toEqual([])
+      else expect(calls).toContain('session/query')
+      expect(calls).not.toContain('session/prompt')
+      expect(sessions.pendingInterSessionOf(id)).toEqual([])
+    },
+  )
+})
 
 /** A session at work, with the ways its agent asks for a call and ends it. */
 async function working({ agent, sessions }: Started) {

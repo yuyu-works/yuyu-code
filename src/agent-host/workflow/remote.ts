@@ -13,8 +13,12 @@ import type {
 import type { FromSession } from '@shared/thread'
 import {
   explicitTaskPermission,
+  isPlanMode,
+  isRankedHarness,
   modeOptionIdFor,
   normalizeStepPermissionPolicy,
+  permissionModeRank,
+  rankedModesOf,
   resolveWorkflowStepPermission,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
@@ -27,7 +31,7 @@ import {
 } from '@shared/workflow'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { fallbackOptionIds, normalizeFallbackEffort } from './host-agents'
-import type { TaskRecord } from './model'
+import { effectiveWorkflowPin, type TaskRecord } from './model'
 import { STEP_HARNESSES } from './picks'
 
 type Discovery = 'workflow' | 'recheck'
@@ -76,12 +80,12 @@ export function remoteSessionKey(hostId: string, sessionId: string): string {
  * 本次任务 Pin > Workflow 级 Pin > YAML 节点声明。
  */
 export function stepTargetSpecs(
-  task: Pick<TaskRecord, 'pins'>,
+  task: Pick<TaskRecord, 'pins' | 'ignoredWorkflowPins'>,
   step: WorkflowStep,
   workflowPins: Record<string, StepPick>,
 ): { host: string | null; project: string | null } {
   const taskPin = task.pins[step.id]
-  const wfPin = workflowPins[step.id]
+  const wfPin = effectiveWorkflowPin(task, workflowPins, step.id)
   const host =
     taskPin?.host !== undefined
       ? taskPin.host
@@ -294,7 +298,7 @@ export function stepToolSet(tools: StepTools): BotToolSet | null {
 
 /** Resolves whether a workflow step runs locally or on a paired computer, or why it is blocked. */
 export function resolveStepHostTarget(input: {
-  task: Pick<TaskRecord, 'pins' | 'projectPath'>
+  task: Pick<TaskRecord, 'pins' | 'ignoredWorkflowPins' | 'projectPath'>
   step: WorkflowStep
   workflowPins: Record<string, StepPick>
   hasRemote: boolean
@@ -350,21 +354,12 @@ export function resolveStepHostTarget(input: {
   }
 }
 
-/** Builds `sessions.create` params for a remote workflow step, including its named `BotToolSet`. */
-export function buildRemoteCreateParams(input: {
-  step: WorkflowStep
-  pick: StepPick
-  projectPath: string | null
-  permission: TaskPermissionPolicy | null
-  catalog: RemoteAgentCatalog | null
-  promptText: string
-  title: string
-  selfHostId: string
-  coordinatorName: string
-  originSessionId: string
-  from?: FromSession
-}): HostBridgeCreateSessionParams {
-  const { step, pick, projectPath, permission, catalog, promptText, title } = input
+/** The native options and corresponding tier, shared by new and returning sessions. */
+export function remoteStepSettings(
+  pick: StepPick,
+  permission: TaskPermissionPolicy | null,
+  catalog: RemoteAgentCatalog | null,
+) {
   let portable = normalizeStepPermissionPolicy(permission)
   // A ceiling alone must never grant full access on a paired host.
   if (portable?.level === null && (portable.ceiling || portable.readOnly)) {
@@ -380,6 +375,45 @@ export function buildRemoteCreateParams(input: {
   const matched =
     typeof mode === 'string' ? explicitTaskPermission({ agentId: pick.agentId, mode }) : null
   const permissionMode = matched?.level ?? portable?.level
+  return { options, permissionMode }
+}
+
+/** Builds `sessions.create` params for a remote workflow step, including its named `BotToolSet`. */
+export function buildRemoteCreateParams(input: {
+  step: WorkflowStep
+  pick: StepPick
+  projectPath: string | null
+  permission: TaskPermissionPolicy | null
+  catalog: RemoteAgentCatalog | null
+  replacementMode?: string | null
+  promptText: string
+  title: string
+  selfHostId: string
+  coordinatorName: string
+  originSessionId: string
+  from?: FromSession
+}): HostBridgeCreateSessionParams {
+  const { step, pick, projectPath, permission, catalog, promptText, title } = input
+  const { options, permissionMode } = remoteStepSettings(pick, permission, catalog)
+  const harness = harnessOf(pick.agentId)
+  if (input.replacementMode !== undefined && isRankedHarness(harness)) {
+    // The task can itself name Auto (Low). A generic edit ceiling instead
+    // resolves to Medium, in which case either native choice fits.
+    const key = modeOptionIdFor(pick.agentId)!
+    const capped = options[key]
+    const modes = rankedModesOf(harness)
+    const last = typeof capped === 'string' ? modes.indexOf(capped) : -1
+    if (last >= 0) {
+      const rank = permissionModeRank(harness, modes[last]!)
+      const choices = modes
+        .slice(0, last + 1)
+        .filter((mode) => !isPlanMode(harness, mode) && permissionModeRank(harness, mode) === rank)
+      const previous = input.replacementMode
+      if (choices.length > 1) {
+        options[key] = previous && choices.includes(previous) ? previous : choices[0]!
+      }
+    }
+  }
   const tools = stepToolSet(step.tools)
   return {
     agentId: pick.agentId,

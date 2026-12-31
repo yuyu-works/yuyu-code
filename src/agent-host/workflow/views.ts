@@ -77,6 +77,7 @@ function stepState(task: TaskRecord, stepId: string): StepState {
       return round.pausedByCircuitBreaker ||
         round.asking ||
         round.limited ||
+        round.remoteMessages?.[0]?.waiting ||
         round.awaitingUser ||
         round.question !== undefined
         ? 'needs_you'
@@ -137,6 +138,19 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
         roundId: round.id,
         reason: round.stuck.reason,
         detail: round.stuck.detail,
+      })
+    } else if (WORKING.has(round.state) && round.hostId && round.remoteMessages?.[0]?.waiting) {
+      needs.push({
+        kind: 'blocked',
+        stepId: round.stepId,
+        reason: {
+          kind:
+            round.remoteMessages[0].waiting === 'confirmation'
+              ? 'host_confirmation'
+              : 'host_offline',
+          hostId: round.hostId,
+          host: round.hostName ?? round.hostId,
+        },
       })
     } else if (WORKING.has(round.state) && round.limited) {
       needs.push({
@@ -263,6 +277,7 @@ export function summaryOf(task: TaskRecord): TaskSummary {
         (round) =>
           (WORKING.has(round.state) &&
             !round.limited &&
+            !round.remoteMessages?.[0]?.waiting &&
             !round.awaitingUser &&
             !round.question &&
             !round.pausedByCircuitBreaker) ||

@@ -24,7 +24,6 @@ import {
   stepIndex,
   stepName,
   stepModeOf,
-  stepPermissionCapMode,
   stepPrefixOf,
   withStepRoles,
   workflowShortName,
@@ -79,7 +78,6 @@ import {
   type HostBridgeCall,
   type HostBridgeEvent,
   type HostBridgeTarget,
-  type RemoteAgentCatalog,
   type RemoteSessionInspect,
   type RemoteSessionSummary,
 } from '@shared/host-dispatch'
@@ -87,10 +85,6 @@ import {
   CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
   modeOptionIdFor,
-  needsStepDefaultPermissionFallback,
-  normalizeStepPermissionPolicy,
-  resolveStepEffectivePermission,
-  workflowPermissionRank,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
@@ -145,6 +139,7 @@ import { phoneStepPick } from './phone-pick'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   applyTaskPinAndArchive,
+  effectiveWorkflowPin,
   TASK_ID,
   type HeldPick,
   type LaneRecord,
@@ -192,9 +187,7 @@ import {
   parseRemoteStepReport,
   PICK_TOOL,
   reminderPrompt,
-  remoteAgainPrompt,
   remoteReminderPrompt,
-  remoteStepPrompt,
   resumePrompt,
   stepPrompt,
   structuredCarryOnPrompt,
@@ -203,7 +196,6 @@ import {
   type StepAttachmentResolver,
 } from './prompts'
 import {
-  buildRemoteCreateParams,
   findRemoteTarget,
   isSelfHostRef,
   pickRemoteAgent,
@@ -212,7 +204,10 @@ import {
   stepTargetSpecs,
   WorkflowTargetRefresh,
 } from './remote'
-import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
+import { StepPermissions } from './step-permissions'
+import { beginLaunch, noteDuringLaunch, startMissed } from './remote-launch'
+import { RemoteMessages } from './remote-messages'
+import { startRemoteStep } from './remote-start'
 import type { WorkflowStopsFile } from './remote-stop-store'
 import {
   isFinalRemoteTurn,
@@ -937,6 +932,8 @@ export class TaskEngine implements TaskSessionHooks {
   /** yuyu: The steps' sessions on their way to the archive with a task, which restoring waits for. */
   private readonly archivingSteps = new Map<string, Promise<void>>()
   private readonly remoteStops: RemoteStopManager
+  private readonly permissions: StepPermissions
+  private readonly remoteMessages: RemoteMessages
   /** Aborted when `close()` runs so in-flight git commands exit cleanly. */
   private readonly closeController = new AbortController()
   private chain: Promise<unknown> = Promise.resolve()
@@ -955,6 +952,9 @@ export class TaskEngine implements TaskSessionHooks {
       save: (task) => this.save(task),
       log: (level, message) => deps.log(level, message),
     })
+    this.permissions = new StepPermissions(deps, (call) =>
+      this.callRemote(call, this.remoteCallTimeoutMs()),
+    )
     this.remoteStops = new RemoteStopManager({
       file: deps.remoteStopsFile,
       tasks: this.tasks,
@@ -970,6 +970,47 @@ export class TaskEngine implements TaskSessionHooks {
       ...(deps.remote?.stopRetryDelaysMs ? { retryDelaysMs: deps.remote.stopRetryDelaysMs } : {}),
       log: (level, message) => deps.log(level, message),
     })
+    this.remoteMessages = new RemoteMessages({
+      permissions: this.permissions,
+      stops: this.remoteStops,
+      self: () => deps.remote?.selfHostId() ?? '',
+      call: (call, launch) =>
+        this.callRemote(call, launch ? this.remoteLaunchTimeoutMs() : this.remoteCallTimeoutMs()),
+      active: (task, round) =>
+        !this.closed &&
+        this.tasks.get(task.id) === task &&
+        task.status === 'running' &&
+        !task.circuitBreaker?.tripped &&
+        !round.pausedByCircuitBreaker &&
+        WORKING.has(round.state) &&
+        this.roundOf(task.id, round.id)?.round === round,
+      save: (task) => {
+        this.save(task)
+        return this.pendingSaves.get(task.id)
+      },
+      from: (task) => this.remoteStepFrom(task),
+      reconcile: (task, round) => void this.reconcileRemoteRound(task.id, round.id),
+      replace: (task, round) =>
+        this.locked(async () => {
+          if (
+            this.closed ||
+            task.status !== 'running' ||
+            task.circuitBreaker?.tripped ||
+            round.pausedByCircuitBreaker ||
+            !WORKING.has(round.state) ||
+            !round.remoteMessages?.length
+          )
+            return
+          const text = round.remoteMessages
+            .filter((m) => !m.note && !m.start)
+            .map((m) => m.text)
+            .join('\n\n')
+          delete round.remoteMessages
+          this.byRemoteSession.delete(remoteSessionKey(round.hostId!, round.sessionId!))
+          this.stick(round, 'start_failed', null)
+          await this.retryUnlocked(task.id, round.stepId, text || round.retryNote)
+        }),
+    })
     this.now = deps.now ?? Date.now
     this.random = deps.random ?? (() => randomBytes(6).toString('hex'))
     this.exists = deps.exists ?? pathExists
@@ -982,6 +1023,7 @@ export class TaskEngine implements TaskSessionHooks {
     let hasRemoteWork = false
     for (const task of tasks) {
       this.tasks.set(task.id, task)
+      if (this.permissions.restoreRemoteGrants(task)) this.write(task)
       for (const round of task.rounds) {
         if (round.sessionId) {
           if (round.hostId) {
@@ -1210,6 +1252,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (this.breakerTimer) clearTimeout(this.breakerTimer)
     this.breakerTimer = null
     this.remoteStops.close()
+    this.remoteMessages.close()
     for (const handle of this.deferredChecks) clearImmediate(handle)
     this.deferredChecks.clear()
     this.remoteRuntime.clear()
@@ -2071,7 +2114,7 @@ export class TaskEngine implements TaskSessionHooks {
   ): boolean {
     return Boolean(
       task.pins[step.id] ||
-      this.effectiveWorkflowPin(task, workflowPins, step.id) ||
+      effectiveWorkflowPin(task, workflowPins, step.id) ||
       step.role !== undefined,
     )
   }
@@ -2251,16 +2294,6 @@ export class TaskEngine implements TaskSessionHooks {
     return (this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT).mode === 'auto'
   }
 
-  /** Effective workflow-level pin for `stepId`, honoring any task-level "Back to Auto" override. */
-  private effectiveWorkflowPin(
-    task: TaskRecord,
-    workflowPins: Record<string, StepPick>,
-    stepId: string,
-  ): StepPick | null {
-    if (task.ignoredWorkflowPins?.includes(stepId)) return null
-    return workflowPins[stepId] ?? null
-  }
-
   /** Picks the best usable `(Agent, Model)` from a restricted pool for `step`. */
   private selectCandidateFromPool(
     pool: readonly AutoModelCandidate[],
@@ -2360,7 +2393,7 @@ export class TaskEngine implements TaskSessionHooks {
   /** The Auto pool that holds for who does `step`, by one rule for the choice and the start. */
   private poolFor(task: TaskRecord, step: WorkflowStep): readonly AutoModelCandidate[] | null {
     const workflowPins = this.deps.library.pins(task.workflowId)
-    const pinned = task.pins[step.id] ?? this.effectiveWorkflowPin(task, workflowPins, step.id)
+    const pinned = task.pins[step.id] ?? effectiveWorkflowPin(task, workflowPins, step.id)
     return poolForStep(task, step, this.isAutoModeTask(task), Boolean(pinned))
   }
 
@@ -2417,7 +2450,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
       return { by: resolvedPin, pickedBy: { kind: 'task_pin' }, reason: null }
     }
-    const workflowPin = this.effectiveWorkflowPin(task, workflowPins, step.id)
+    const workflowPin = effectiveWorkflowPin(task, workflowPins, step.id)
     if (workflowPin) {
       const resolvedPin = resolvePin(workflowPin, 'workflow_pin')
       if (pool !== null) {
@@ -2664,6 +2697,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** 判断整条 Task 是否包含任何远端步骤或活跃远端轮次。 */
   private taskUsesRemote(task: TaskRecord): boolean {
+    if (task.waiting.some((w) => w.launch)) return true
     if (task.rounds.some((r) => Boolean(r.hostId) && LIVE.has(r.state))) return true
     return task.workflow.steps.some((step) => this.isRemoteStep(task, step))
   }
@@ -2737,6 +2771,48 @@ export class TaskEngine implements TaskSessionHooks {
         continue
       }
 
+      // A different pin, model or host is not evidence that the old request never arrived.
+      // Recover on the original computer before considering any further dispatch.
+      if (waiting.launch) {
+        const { launch } = waiting
+        const previous = task.rounds.findLast(
+          (r) => r.stepId === step.id && r.hostId === launch.hostId && r.by,
+        )
+        const target = this.remoteTargets.find((t) => t.hostId === launch.hostId)
+        if (!previous?.by || !target?.online) {
+          waiting.blocked = {
+            kind: 'host_offline',
+            host: previous?.hostName ?? launch.hostId,
+            hostId: launch.hostId,
+          }
+          if (!target && !this.remoteTargetsFetchedAt) needsRefresh = true
+          continue
+        }
+        task.rounds.push({
+          ...base,
+          state: 'queued',
+          by: previous.by,
+          pickedBy: { kind: 'previous', roundId: previous.id },
+          sessionId: launch.sessionId,
+          launch,
+          hostId: launch.hostId,
+          hostName: target.name,
+          projectPath: previous.projectPath,
+          merge: null,
+          replacementLimit: previous.replacementLimit,
+          replacementMode: previous.replacementMode,
+          ...(previous.remoteTurn ? { remoteTurn: previous.remoteTurn } : {}),
+          ...(previous.legacyLevel ? { legacyLevel: previous.legacyLevel } : {}),
+          ...(previous.remoteGrant ? { remoteGrant: previous.remoteGrant } : {}),
+          ...(previous.remoteMessages
+            ? { remoteMessages: structuredClone(previous.remoteMessages) }
+            : {}),
+          ...(previous.pathsRecorded ? { pathsRecorded: true } : {}),
+        })
+        task.waiting = task.waiting.filter((w) => w !== waiting)
+        continue
+      }
+
       const targetInfo = this.resolveStepHost(task, step)
       if (targetInfo.kind === 'blocked') {
         waiting.blocked = targetInfo.reason
@@ -2749,7 +2825,7 @@ export class TaskEngine implements TaskSessionHooks {
           (r) => r.stepId === step.id && r.hostId === targetInfo.hostId && r.by !== null,
         )
         const taskPin = task.pins[step.id] ?? null
-        const workflowPin = workflowPins[step.id] ?? null
+        const workflowPin = effectiveWorkflowPin(task, workflowPins, step.id)
         const held = task.ahead[step.id] ?? null
         let explicitPick: StepPick | null = null
         let pickedBy: PickedBy
@@ -2801,14 +2877,6 @@ export class TaskEngine implements TaskSessionHooks {
           previous.by.effort === chosen.effort
             ? previous.sessionId
             : null
-        // A start that may have arrived is repeated, unless something else is to run now.
-        const launch =
-          waiting.launch?.hostId === targetInfo.hostId &&
-          previous?.by &&
-          samePick(previous.by, chosen) &&
-          (previous.projectPath ?? null) === targetInfo.projectPath
-            ? waiting.launch
-            : null
         task.rounds.push({
           ...base,
           state: 'queued',
@@ -2817,9 +2885,15 @@ export class TaskEngine implements TaskSessionHooks {
           reason: review?.reason ?? null,
           reasonKind: review?.reasonKind,
           reasonParams: review?.reasonParams,
-          sessionId: launch ? launch.sessionId : resumeRemote,
-          ...(launch ? { launch } : {}),
-          ...(launch && previous?.pathsRecorded ? { pathsRecorded: true } : {}),
+          sessionId: resumeRemote,
+          ...(previous?.legacyLevel && resumeRemote ? { legacyLevel: previous.legacyLevel } : {}),
+          ...(previous?.remoteGrant && resumeRemote ? { remoteGrant: previous.remoteGrant } : {}),
+          ...(previous?.state === 'stopped' && previous.by?.agentId === chosen.agentId
+            ? {
+                replacementLimit: previous.replacementLimit,
+                replacementMode: previous.replacementMode,
+              }
+            : {}),
           hostId: targetInfo.hostId,
           hostName: targetInfo.hostName,
           projectPath: targetInfo.projectPath,
@@ -3109,7 +3183,7 @@ export class TaskEngine implements TaskSessionHooks {
           round.by!.effort === inherited.effort &&
           !round.by!.serviceTier &&
           (round.by!.fast ?? null) === (inherited.fast ?? null)
-        const stepPermission = await this.stepPermissionOf(task, round.stepId, round.by!.agentId)
+        const stepPermission = await this.permissions.local(task, round.stepId, round.by!.agentId)
         const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
         const params: TaskStepStart = {
           agentId: round.by!.agentId,
@@ -4994,7 +5068,7 @@ export class TaskEngine implements TaskSessionHooks {
         const turnAdvanced = lastTurnAt !== null && lastTurnAt !== rt.baseLastTurnAt
         const rescheduled =
           round.limited && round.limited.resetsAt !== (summary.lastTurn?.continuesAt ?? null)
-        if (!rt.sawActive && !turnAdvanced && !rescheduled) return
+        if (!rt.sawActive && !turnAdvanced && !rescheduled && !round.remoteMessages?.length) return
         rt.inspecting = true
         void this.inspectAndSettleRemoteRound(task.id, round.id)
       })
@@ -5048,14 +5122,10 @@ export class TaskEngine implements TaskSessionHooks {
           coordinatorName,
           folder: round.projectPath ?? null,
         },
-        // Set when an earlier try of this start got no answer.
-        again: round.launch ?? null,
-        sessionId: round.launch ? round.launch.sessionId : round.sessionId,
       }
     })
     if (!initial || !remote) return
     const { task, round, hostId, hostName, coordinatorName, where } = initial
-    let again = initial.again
 
     try {
       const remoteResolveAttachment = await this.resolveRemotePromptAttachments(
@@ -5065,188 +5135,100 @@ export class TaskEngine implements TaskSessionHooks {
         round,
         coordinatorName,
       )
-      const remotePromptOptions = remoteResolveAttachment
-        ? { resolveAttachment: remoteResolveAttachment }
-        : undefined
-      let sessionId = initial.sessionId
-      let baseLastTurnAt: number | null = null
-      let sawActive = false
-      let reused = false
-      let reusedMissingTools: string[] | undefined
-      // A repeated prompt's session, whose turn may be over by now.
-      let resumed: RemoteSessionSummary | null = null
-
-      if (sessionId) {
-        const inspect = await this.callRemote(
-          {
-            kind: 'inspect_session',
-            hostId,
-            sessionId,
-          },
-          this.remoteCallTimeoutMs(),
-        )
-        if (inspect.ok && inspect.data) {
-          const data = inspect.data as RemoteSessionInspect
-          baseLastTurnAt = data.summary.lastTurn?.endedAt ?? null
-          reusedMissingTools = data.summary.missingBotTools
-          // Another round of the session: what changed before it is not this one's.
-          const record =
-            !round.pathsRecorded &&
-            Boolean(stepOf(task.workflow, round.stepId)?.allowedPaths?.length)
-          if (record) {
-            const recorded = await this.callRemote(
-              { kind: 'record_step_paths', hostId, sessionId },
-              this.remotePathsTimeoutMs(),
-            )
-            if (!recorded.ok && recorded.code === 'offline') {
-              await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
-              return
-            }
-            if (!recorded.ok && recorded.code !== 'not_found') throw new Error(recorded.message)
-          }
-          const sendPayload = await this.locked(() => {
-            if (!this.isStartingRound(taskId, roundId, task, round)) {
-              this.pauseStartingRoundOnBreaker(task, round)
-              return null
-            }
-            if (record) {
-              // Kept before the prompt goes, so a restart does not record over the step's changes.
-              round.pathsRecorded = true
-            }
-            if (again) baseLastTurnAt = again.baseLastTurnAt
-            const { asked, requestId } = beginLaunch(round, again, sessionId, baseLastTurnAt)
-            if (sessionId) this.remoteStops.clear(task, hostId, sessionId)
-            noteRemoteTurn(round, data.summary, { resetTurn: true })
-            this.save(task)
-            const own = !task.rounds.some(
-              (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
-            )
-            return {
-              text: own
-                ? remoteStepPrompt(task, asked, where, remotePromptOptions)
-                : remoteAgainPrompt(task, asked, where, remotePromptOptions),
-              from: this.remoteStepFrom(task),
-              requestId,
-            }
-          })
-          if (!sendPayload) return
-          await this.pendingSaves.get(task.id)
-          const sendAns = await this.callRemote(
-            {
-              kind: 'send_session',
-              hostId,
-              sessionId,
-              text: sendPayload.text,
-              from: sendPayload.from,
-              requestId: sendPayload.requestId,
-            },
-            this.remoteLaunchTimeoutMs(),
-          )
-          if (!sendAns.ok) {
-            if (!launchUnanswered(sendAns, again !== null)) delete round.launch
-            if (sendAns.code === 'offline') {
-              await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
-              return
-            }
-            if (sendAns.code !== 'not_found') {
-              throw new Error(sendAns.message)
-            }
-            sessionId = null
-            again = null
-          } else {
-            reused = true
-            if (again) resumed = await this.remoteSummary(hostId, sessionId)
-          }
-        } else if (!inspect.ok && inspect.code === 'offline') {
-          await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
-          return
-        } else {
-          sessionId = null
-          again = null
-          delete round.launch
-        }
-      }
-
-      let createdSummary: SessionSummary | null = null
-      if (!reused) {
-        const agentIdForCatalog = await this.locked(() => {
-          if (!this.isStartingRound(taskId, roundId, task, round)) {
-            this.pauseStartingRoundOnBreaker(task, round)
-            return null
-          }
-          return round.by!.agentId
-        })
-        if (!agentIdForCatalog) return
-
-        let catalog: RemoteAgentCatalog | null = null
-        const catalogAns = await this.callRemote(
-          {
-            kind: 'list_agents',
-            hostId,
-            agentId: agentIdForCatalog,
-          },
-          this.remoteTargetsTimeoutMs(),
-        )
-        if (catalogAns.ok && catalogAns.data) {
-          catalog = catalogAns.data as RemoteAgentCatalog
-        }
-        const createParams = await this.locked(async () => {
-          if (!this.isStartingRound(taskId, roundId, task, round)) {
-            this.pauseStartingRoundOnBreaker(task, round)
-            return null
-          }
+      const started = await startRemoteStep({
+        task,
+        round,
+        hostId,
+        where,
+        selfHostId: remote.selfHostId(),
+        options: remoteResolveAttachment
+          ? { resolveAttachment: remoteResolveAttachment }
+          : undefined,
+        permissions: this.permissions,
+        messages: this.remoteMessages,
+        stops: this.remoteStops,
+        title: () => this.stepFallbackTitle(task, round),
+        from: () => this.remoteStepFrom(task),
+        active: () => this.isStartingRound(taskId, roundId, task, round),
+        sameTarget: () => {
           const step = stepOf(task.workflow, round.stepId)!
-          const { asked } = beginLaunch(round, again, null, null)
-          this.save(task)
-          const permission = await this.stepPermissionOf(
-            task,
-            round.stepId,
-            round.by!.agentId,
-            false,
+          const target = this.resolveStepHost(task, step)
+          if (
+            target.kind !== 'remote' ||
+            target.hostId !== hostId ||
+            target.projectPath !== (round.projectPath ?? null)
           )
-          return buildRemoteCreateParams({
-            step,
-            pick: round.by!,
-            projectPath: round.projectPath ?? null,
-            permission,
-            catalog,
-            promptText: remoteStepPrompt(task, asked, where, remotePromptOptions),
-            title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
-            selfHostId: remote.selfHostId(),
-            coordinatorName,
-            originSessionId: task.from?.sessionId ?? task.id,
-            ...(task.outside ? { from: this.remoteStepFrom(task) } : {}),
-          })
-        })
-        if (!createParams) return
-        await this.pendingSaves.get(task.id)
-
-        const createAns = await this.callRemote(
-          {
-            kind: 'create_session',
-            hostId,
-            params: createParams,
-            requestId: round.launch!.requestId,
-          },
-          this.remoteLaunchTimeoutMs() +
-            (createParams.allowedPaths ? this.remotePathsTimeoutMs() : 0),
-        )
-        if (!createAns.ok) {
-          if (!launchUnanswered(createAns, again !== null)) delete round.launch
-          if (createAns.code === 'offline') {
-            await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
-            return
-          }
-          throw new Error(createAns.message)
-        }
-        createdSummary = createAns.data as SessionSummary
-        sessionId = createdSummary.id
-        sawActive = ACTIVE_DISPATCH_STATUSES.has(createdSummary.status)
-        baseLastTurnAt = sawActive ? (createdSummary.lastTurn?.endedAt ?? null) : null
+            return false
+          const pins = this.deps.library.pins(task.workflowId)
+          const pick = task.pins[step.id] ?? effectiveWorkflowPin(task, pins, step.id) ?? round.by
+          const selected = pickRemoteAgent(target.target, task.first.agentId, pick)
+          if ('blocked' in selected) return false
+          const by = selected.pick
+          return (
+            by.agentId === round.by?.agentId &&
+            by.model === round.by.model &&
+            by.effort === round.by.effort &&
+            (by.fast ?? null) === (round.by.fast ?? null) &&
+            (by.serviceTier ?? null) === (round.by.serviceTier ?? null)
+          )
+        },
+        locked: (run) => this.locked(run),
+        save: () => {
+          this.save(task)
+          return this.pendingSaves.get(task.id)
+        },
+        call: (call) =>
+          this.callRemote(
+            call,
+            call.kind === 'create_session'
+              ? this.remoteLaunchTimeoutMs() +
+                  (call.params.allowedPaths ? this.remotePathsTimeoutMs() : 0)
+              : call.kind === 'record_step_paths'
+                ? this.remotePathsTimeoutMs()
+                : call.kind === 'list_agents'
+                  ? this.remoteTargetsTimeoutMs()
+                  : this.remoteCallTimeoutMs(),
+          ),
+      })
+      if (!started) {
+        await this.locked(() => this.pauseStartingRoundOnBreaker(task, round))
+        return
       }
-
+      if (started === 'wait') {
+        await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
+        return
+      }
+      if (started === 'redispatch') {
+        await this.locked(() => {
+          if (!this.isStartingRound(taskId, roundId, task, round)) return
+          round.state = 'stopped'
+          round.startedAt = null
+          round.endedAt = this.now()
+          delete round.launch
+          this.activate(task, round.stepId, round.lane, {
+            ...(round.sentBack ? { sentBack: round.sentBack } : {}),
+            retryNote: round.retryNote,
+            userInput: round.userInput,
+          })
+          this.advance(task)
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+        })
+        return
+      }
+      const {
+        sessionId,
+        baseLastTurnAt,
+        sawActive,
+        reusedMissingTools,
+        createdSummary,
+        resumed,
+        again,
+      } = started
       let inspectImmediately = false
       await this.locked(async () => {
+        const pendingNotes = round.launch?.pendingNotes
         delete round.launch
         const taskPresent = this.tasks.get(taskId) === task
         const active = this.isStartingRound(taskId, roundId, task, round)
@@ -5302,6 +5284,14 @@ export class TaskEngine implements TaskSessionHooks {
           return
         }
         round.sessionId = sessionId
+        if (createdSummary) {
+          delete round.replacementLimit
+          delete round.replacementMode
+        }
+        if (pendingNotes?.length) {
+          const messages = (round.remoteMessages ??= [])
+          for (const text of pendingNotes) messages.push({ text: notePrompt(text), note: true })
+        }
         const missingTools = createdSummary?.missingBotTools ?? reusedMissingTools
         if (missingTools?.length) round.missingTools = [...missingTools]
         else delete round.missingTools
@@ -5325,7 +5315,11 @@ export class TaskEngine implements TaskSessionHooks {
         this.stepEvent(task, round, 'started')
         this.syncRemoteEvents()
 
-        const now = createdSummary ?? resumed
+        // The task may have changed while the new session id was on its way back.
+        if (createdSummary || again) void this.permissions.lower(task, round)
+        if (round.remoteMessages?.[0]?.waiting) this.remoteMessages.defer(task, round)
+        else if (round.remoteMessages?.length) void this.remoteMessages.flush(task, round)
+        const now = createdSummary ?? resumed ?? null
         if (again && round.retryNote && round.retryNote !== again.note) {
           // Written after the prompt that may be there already, which does not have it.
           const sendToken = this.resetRemoteRuntimeForSend(
@@ -5340,7 +5334,7 @@ export class TaskEngine implements TaskSessionHooks {
         }
         // Nothing more is heard of a repeated start whose turn is over, or waits for an answer.
         const missed = again
-          ? startMissed(now, createdSummary !== null, baseLastTurnAt)
+          ? startMissed(now, !!createdSummary, baseLastTurnAt)
           : createdSummary && !sawActive && createdSummary.status !== 'awaiting_permission'
         if (missed) {
           rt.inspecting = true
@@ -5364,17 +5358,6 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
-  private async remoteSummary(
-    hostId: string,
-    sessionId: string,
-  ): Promise<RemoteSessionSummary | null> {
-    const answer = await this.callRemote(
-      { kind: 'inspect_session', hostId, sessionId },
-      this.remoteCallTimeoutMs(),
-    )
-    return answer.ok ? ((answer.data as RemoteSessionInspect | null)?.summary ?? null) : null
-  }
-
   /** Requeues a remote round when its target host is offline at launch time. */
   private async requeueOfflineRemoteRound(
     task: TaskRecord,
@@ -5394,6 +5377,9 @@ export class TaskEngine implements TaskSessionHooks {
       if (existing) existing.online = false
       const already = task.waiting.find((w) => w.stepId === round.stepId)
       const blocked: BlockedReason = { kind: 'host_offline', host: hostName, hostId }
+      if (!round.launch && round.sessionId && this.permissions.ceiling(task, round)) {
+        beginLaunch(round, round.sessionId, null).unsent = 'retry'
+      }
       const { launch } = round
       delete round.launch
       if (already) {
@@ -5528,6 +5514,8 @@ export class TaskEngine implements TaskSessionHooks {
           this.save(task)
           this.syncRemoteEvents()
           this.pump()
+        } else if (round.remoteMessages?.length) {
+          this.remoteMessages.defer(task, round)
         } else if (
           round.state === 'working' &&
           (rt?.archived || (options?.onStartup && !round.question))
@@ -5551,6 +5539,14 @@ export class TaskEngine implements TaskSessionHooks {
     }
 
     const inspect = answer.data as RemoteSessionInspect
+    if (this.permissions.reconcileLegacyLevel(ref.round, inspect)) this.write(ref.task)
+    if (ref.round.remoteMessages?.length) {
+      if (rt) rt.inspecting = false
+      await this.remoteMessages.flush(ref.task, ref.round)
+      return
+    }
+    if (ACTIVE_DISPATCH_STATUSES.has(inspect.summary.status))
+      void this.permissions.lower(ref.task, ref.round, inspect)
     const summary = inspect.summary
     const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
     const active = ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking
@@ -5831,31 +5827,6 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
-  private async sendRemoteMessage(
-    hostId: string,
-    sessionId: string,
-    text: string,
-  ): Promise<HostBridgeAnswer> {
-    if (this.closed) {
-      return {
-        ok: false,
-        code: 'offline',
-        message: 'Task engine is closed.',
-      }
-    }
-    const ref = this.byRemoteSession.get(remoteSessionKey(hostId, sessionId))
-    const task = ref && this.tasks.get(ref.taskId)
-    const from = task?.outside ? { from: this.remoteStepFrom(task) } : {}
-    const answer = await this.callRemote(
-      { kind: 'send_session', hostId, sessionId, text, ...from },
-      this.remoteCallTimeoutMs(),
-    )
-    if (!answer.ok && !this.closed) {
-      this.deps.log('warn', `Could not message remote step session ${sessionId}: ${answer.message}`)
-    }
-    return answer
-  }
-
   private async deliverRemoteRoundMessage(
     taskId: string,
     roundId: string,
@@ -5863,18 +5834,53 @@ export class TaskEngine implements TaskSessionHooks {
     sessionId: string,
     text: string,
     options?: { sendToken?: number; onlyOnNotFound?: boolean },
-  ): Promise<HostBridgeAnswer> {
-    const answer = await this.sendRemoteMessage(hostId, sessionId, text)
-    if (this.closed || answer.ok) return answer
-    if (options?.onlyOnNotFound && answer.code !== 'not_found') return answer
+  ): Promise<void> {
+    if (this.closed) return
+    const found = this.roundOf(taskId, roundId)
+    if (!found) return
+    const { task, round } = found
+    const active = () =>
+      !this.closed &&
+      this.roundOf(taskId, roundId)?.round === round &&
+      task.status === 'running' &&
+      !task.circuitBreaker?.tripped &&
+      !round.pausedByCircuitBreaker &&
+      (round.state === 'working' || round.state === 'picking') &&
+      round.hostId === hostId &&
+      round.sessionId === sessionId
+    // A report being inspected on input or during the read cannot settle the new turn.
+    const retire = () => {
+      const current = this.remoteRuntime.get(roundId)
+      if (current?.inspecting) this.remoteRuntime.set(roundId, { ...current, inspecting: false })
+    }
+    retire()
+    let sent = false
+    const answer = await this.permissions.sendAfterLegacyCheck(round, hostId, sessionId, {
+      locked: (run) => this.locked(run),
+      active: () =>
+        active() &&
+        (options?.sendToken === undefined ||
+          this.remoteRuntime.get(roundId)?.sendToken === options.sendToken),
+      save: () => this.write(task),
+      send: () => {
+        retire()
+        if (round.remoteMessages?.length || this.permissions.ceiling(task, round)) {
+          this.remoteMessages.enqueue(task, round, text, !!options?.onlyOnNotFound)
+          return
+        }
+        sent = true
+        const from = task.outside ? { from: this.remoteStepFrom(task) } : {}
+        return this.callRemote(
+          { kind: 'send_session', hostId, sessionId, text, ...from },
+          this.remoteCallTimeoutMs(),
+        )
+      },
+    })
+    if (this.closed || !answer || answer.ok) return
+    this.deps.log('warn', `Could not message remote step session ${sessionId}: ${answer.message}`)
+    if (options?.onlyOnNotFound && answer.code !== 'not_found') return
     await this.locked(() => {
-      if (this.closed) return
-      const found = this.roundOf(taskId, roundId)
-      if (!found || found.task.status !== 'running') return
-      const { task, round } = found
-      if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
-      if (round.state !== 'working' && round.state !== 'picking') return
-      if (round.hostId !== hostId || round.sessionId !== sessionId) return
+      if (!active()) return
       if (answer.code === 'not_found' && isRecordDamaged(answer.data)) {
         // Its agent never got the message, so a reminder is still owed once the session reads.
         round.reminded = false
@@ -5888,7 +5894,12 @@ export class TaskEngine implements TaskSessionHooks {
         const rt = this.remoteRuntime.get(round.id)
         if (options?.sendToken !== undefined && rt?.sendToken !== options.sendToken) return
         // An RPC timeout can lose the ack after the remote session already began executing.
-        if (answer.code === 'offline' && rt && ((rt.sawActive && !round.asking) || rt.inspecting)) {
+        if (
+          sent &&
+          answer.code === 'offline' &&
+          rt &&
+          ((rt.sawActive && !round.asking) || rt.inspecting)
+        ) {
           return
         }
         this.interruptedRemoteOnBoot.delete(round.id)
@@ -5909,7 +5920,6 @@ export class TaskEngine implements TaskSessionHooks {
       this.syncRemoteEvents()
       this.pump()
     })
-    return answer
   }
 
   // The step's tools.
@@ -6718,7 +6728,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (!step) return false
       // Target host is remote: let the engine select a ready agent on the remote host instead.
       if (this.isRemoteStep(task, step)) return false
-      if (task.pins[id] || this.effectiveWorkflowPin(task, pins, id) || task.ahead[id]) return false
+      if (task.pins[id] || effectiveWorkflowPin(task, pins, id) || task.ahead[id]) return false
       if (task.rounds.some((r) => r.stepId === id && r.by !== null)) return false
       // Unpinned steps without an explicit role follow the host default when it can run them.
       if (this.resolveDefaultStepPick(task, step, pins, agents) !== null) return false
@@ -7760,12 +7770,24 @@ export class TaskEngine implements TaskSessionHooks {
         reuseArrivals.push(MAIN)
       }
 
+      // The receipt may be waiting for a reconnect or already being queried.
+      // Retire that work on its original host before applying a new assignment.
+      const pending = currentWaiting?.launch ?? prevRound?.launch
+      if (prevRound?.launch && LIVE.has(prevRound.state)) {
+        prevRound.state = 'stopped'
+        prevRound.endedAt = this.now()
+        this.leaveWorking(prevRound)
+      }
       this.stopFrom(task, step.id, '', reuseArrivals)
       for (const arrival of reuseArrivals) {
         this.activate(task, step.id, arrival, {
           retryNote: text || null,
           userInput,
         })
+      }
+      if (pending) {
+        const waiting = task.waiting.find((w) => w.stepId === step.id)!
+        waiting.launch = { ...structuredClone(pending), retrigger: true }
       }
       this.advance(task)
 
@@ -7844,6 +7866,15 @@ export class TaskEngine implements TaskSessionHooks {
         return this.view(task)
       }
       task.ending.byAgent = true
+    }
+    const pending = task.rounds.findLast(
+      (r) => r.stepId === stepId && WORKING.has(r.state) && r.remoteMessages?.[0]?.waiting,
+    )
+    if (pending) {
+      // Replacement takes this same lock. Let it run after retry returns.
+      if (text) this.remoteMessages.enqueue(task, pending, text, false)
+      else void this.remoteMessages.flush(task, pending)
+      return this.view(task)
     }
     const held = task.rounds.findLast(
       (r) => r.stepId === stepId && WORKING.has(r.state) && r.limited,
@@ -8175,8 +8206,14 @@ export class TaskEngine implements TaskSessionHooks {
       if (!clean) throw invalidParams(t('tasks.noteEmpty'))
       this.dropUnreadMark(task)
       task.notes = [...task.notes, { at: this.now(), text: clean }].slice(-MAX_TASK_NOTES)
+      for (const waiting of task.waiting) noteDuringLaunch(waiting.launch, clean)
       for (const round of task.rounds) {
-        if ((WORKING.has(round.state) || this.pendingDispatch.has(round.id)) && round.sessionId) {
+        if (round.hostId && (round.state === 'starting' || round.state === 'queued')) {
+          noteDuringLaunch(round.launch, clean)
+        } else if (
+          (WORKING.has(round.state) || this.pendingDispatch.has(round.id)) &&
+          round.sessionId
+        ) {
           if (round.hostId) {
             void this.deliverRemoteRoundMessage(
               task.id,
@@ -8207,7 +8244,7 @@ export class TaskEngine implements TaskSessionHooks {
       const task = this.task(taskId)
       if (!canPinStep(task, stepId)) throw new HostError('conflict', t('tasks.cannotPin'))
       const workflowPins = this.deps.library.pins(task.workflowId)
-      const shared = this.effectiveWorkflowPin(task, workflowPins, stepId)
+      const shared = effectiveWorkflowPin(task, workflowPins, stepId)
       const pick = fromPhone ? phoneStepPick(sent, task.pins[stepId], shared) : sent
       const hadTaskPin = Boolean(task.pins[stepId])
       const hasWorkflowPin = Boolean(workflowPins[stepId])
@@ -8714,12 +8751,16 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   async update(taskId: string, change: TaskChange): Promise<TaskView> {
-    const { view, lower } = await this.locked(() => this.updateUnlocked(taskId, change))
+    const { view, task, local, remote } = await this.locked(() =>
+      this.updateUnlocked(taskId, change),
+    )
+    const lowering = remote.map((round) => this.permissions.lower(task, round))
     const level = change.permissionMode
     const apply = this.deps.sessions.lowerStepMode
-    if (level && apply && lower.length) {
-      await this.eachStep(taskId, lower, 'lower the mode of', (id) => apply(id, level))
+    if (level && apply && local.length) {
+      await this.eachStep(taskId, local, 'lower the mode of', (id) => apply(id, level))
     }
+    if (lowering.length) await Promise.all(lowering)
     // yuyu: What went to the archive with it comes back with it.
     if (change.archived === false) await this.restoreSteps(taskId)
     return view
@@ -8742,27 +8783,7 @@ export class TaskEngine implements TaskSessionHooks {
       task.unread = false
       delete task.manualUnread
     }
-    const lower: string[] = []
-    if (change.permissionMode !== undefined) {
-      const before = normalizeStepPermissionPolicy(task.permission ?? null)?.level
-      task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
-      if (
-        before &&
-        workflowPermissionRank(before) > workflowPermissionRank(change.permissionMode)
-      ) {
-        // Only the last local session for each step can be reused on send-back.
-        const pins = this.deps.library.pins(task.workflowId)
-        const seen = new Set<string>()
-        for (const { stepId, sessionId, hostId, state } of task.rounds.toReversed()) {
-          if (hostId || !sessionId || seen.has(stepId)) continue
-          seen.add(stepId)
-          const pin = task.pins[stepId]?.permissionMode
-          if (state === 'stopped' || (pin === undefined ? pins[stepId]?.permissionMode : pin))
-            continue
-          if (this.deps.sessions.has(sessionId)) lower.push(sessionId)
-        }
-      }
-    }
+    const lower = this.permissions.update(task, change.permissionMode)
     // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
     const touchUpdatedAt =
       (change.archived === undefined && change.pinned === undefined) ||
@@ -8775,7 +8796,7 @@ export class TaskEngine implements TaskSessionHooks {
         outcome: 'Task archived',
       })
     }
-    return { view: this.view(task), lower }
+    return { view: this.view(task), task, ...lower }
   }
 
   /** Writing in a task takes back the user's own unread mark, as opening it does. */
@@ -8921,34 +8942,6 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   // Helpers.
-
-  /** Resolves effective step permission: pin override > task/agent-default base narrowed by step ceiling. */
-  private async stepPermissionOf(
-    task: TaskRecord,
-    stepId: string,
-    targetAgentId?: AgentId,
-    useLocalDefault = true,
-  ): Promise<TaskPermissionPolicy | null> {
-    const taskPin = task.pins[stepId]
-    const wfPin = this.deps.library.pins(task.workflowId)[stepId]
-    const override =
-      taskPin?.permissionMode !== undefined
-        ? taskPin.permissionMode
-        : (wfPin?.permissionMode ?? null)
-    const taskPolicy = task.permission ?? null
-    const fallback =
-      override === null &&
-      useLocalDefault &&
-      targetAgentId &&
-      needsStepDefaultPermissionFallback(taskPolicy, targetAgentId)
-        ? ((await this.deps.defaultPermission?.(targetAgentId)) ?? null)
-        : null
-    const cap = stepOf(task.workflow, stepId)?.permission
-    const stepCap = cap
-      ? { level: stepPermissionCapMode(cap), ...(cap === 'read-only' ? { readOnly: true } : {}) }
-      : null
-    return resolveStepEffectivePermission(taskPolicy, override, fallback, stepCap)
-  }
 
   private async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {
     const steps = stepIds.map((id) => stepOf(task.workflow, id)!).filter(Boolean)

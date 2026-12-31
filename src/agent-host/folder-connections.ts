@@ -221,6 +221,10 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.held.reportsBack
   }
 
+  get checksStepMode(): true | undefined {
+    return this.held.checksStepMode
+  }
+
   /** Any of its processes may, also one the session has left. */
   mayRunUntoldSubagents(sessionId: string): boolean {
     return [this.held, this.open, ...this.own].some(

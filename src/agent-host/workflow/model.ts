@@ -4,7 +4,12 @@
 import { isContinuePausedInfo, type SessionPinScope } from '@shared/agent-host'
 import type { ErrorTemplate, ReviewReason } from '@shared/message-templates'
 import { isAgentId } from '@shared/agents'
-import { isTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
+import {
+  isTaskPermissionPolicy,
+  isWorkflowPermissionMode,
+  type TaskPermissionPolicy,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import {
   DELIVERABLE_DETAIL_CHARS,
   DELIVERABLE_PATH_CHARS,
@@ -99,11 +104,42 @@ export function isPathBases(value: unknown): value is PathBase[] {
   )
 }
 
+export function effectiveWorkflowPin(
+  task: Pick<TaskRecord, 'ignoredWorkflowPins'>,
+  workflowPins: Record<string, StepPick>,
+  stepId: string,
+): StepPick | null {
+  if (task.ignoredWorkflowPins?.includes(stepId)) return null
+  return workflowPins[stepId] ?? null
+}
+
 /** A pick held for a step that has not started: made by an agent ahead of it. */
 export interface HeldPick extends ReviewReason {
   by: StepPick
   pickedBy: PickedBy
   reason: string | null
+}
+
+export interface RemoteStepMessage {
+  text: string
+  note?: true
+  start?: true
+  requestId?: string
+  rejected?: true
+  waiting?: true | 'confirmation'
+}
+
+function isRemoteStepMessage(value: unknown): value is RemoteStepMessage {
+  if (!value || typeof value !== 'object') return false
+  const m = value as Partial<RemoteStepMessage>
+  return (
+    typeof m.text === 'string' &&
+    (m.note === undefined || m.note === true) &&
+    (m.start === undefined || m.start === true) &&
+    (m.requestId === undefined || typeof m.requestId === 'string') &&
+    (m.rejected === undefined || m.rejected === true) &&
+    (m.waiting === undefined || m.waiting === true || m.waiting === 'confirmation')
+  )
 }
 
 export interface RoundRecord extends ReviewReason {
@@ -153,6 +189,16 @@ export interface RoundRecord extends ReviewReason {
   pathBase?: PathBase[]
   /** The paired computer recorded the files again for this round, which reuses its session. */
   pathsRecorded?: boolean
+  /** Native tier granted to this paired session when starting the step. */
+  remoteGrant?: WorkflowPermissionMode
+  /** Effective tier at migration, when full access was assumed rather than granted. */
+  legacyLevel?: WorkflowPermissionMode
+  /** The lowest known choice on the same agent while replacing this session. */
+  replacementLimit?: WorkflowPermissionMode
+  /** Null when the paired agent did not expose its native choice during handover. */
+  replacementMode?: string | null
+  /** Ordered follow-ups held until the paired computer can take them safely. */
+  remoteMessages?: RemoteStepMessage[]
   /** Its start on the paired computer, until that is answered. */
   launch?: RemoteLaunch
   /** It was reminded once to report or pick after a turn ended without it. */
@@ -400,6 +446,8 @@ function isBlocked(value: unknown): value is BlockedReason {
       return isString(value.roundId)
     case 'host_offline':
       return isString(value.host) && isNullableString(value.hostId)
+    case 'host_confirmation':
+      return isString(value.host) && isString(value.hostId)
     case 'host_unknown':
       return isString(value.host)
     case 'project_unknown':
@@ -516,6 +564,12 @@ function isRound(value: unknown): value is RoundRecord {
         isStringList(merge.conflicts) &&
         isNullableString(merge.error))) &&
     (value.pathBase === undefined || isPathBases(value.pathBase)) &&
+    (value.remoteGrant === undefined || isWorkflowPermissionMode(value.remoteGrant)) &&
+    (value.legacyLevel === undefined || isWorkflowPermissionMode(value.legacyLevel)) &&
+    (value.replacementLimit === undefined || isWorkflowPermissionMode(value.replacementLimit)) &&
+    (value.replacementMode === undefined || isNullableString(value.replacementMode)) &&
+    (value.remoteMessages === undefined ||
+      (Array.isArray(value.remoteMessages) && value.remoteMessages.every(isRemoteStepMessage))) &&
     (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
     typeof value.reminded === 'boolean' &&
@@ -711,6 +765,12 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     isNullableTime(value.endedAt)
   if (!ok) return null
   const task = structuredClone(value) as unknown as TaskRecord
+  for (const round of task.rounds) {
+    if ('remoteModeBefore' in round && isWorkflowPermissionMode(round.remoteModeBefore)) {
+      round.remoteGrant ??= round.remoteModeBefore
+      delete round.remoteModeBefore
+    }
+  }
   if (task.pinnedAt === null || (task.pinScope !== 'project' && task.pinScope !== 'sidebar')) {
     delete task.pinScope
   }

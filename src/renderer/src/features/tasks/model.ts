@@ -337,6 +337,8 @@ export function blockedText(
       return t('blocked.picking')
     case 'host_offline':
       return t('blocked.hostOffline', { host: reason.host })
+    case 'host_confirmation':
+      return t('blocked.hostConfirmation', { host: reason.host })
     case 'host_unknown':
       return t('blocked.hostUnknown', { host: reason.host })
     case 'project_unknown':
