@@ -46,7 +46,8 @@ interface Entry {
   taken: boolean
   deferred: boolean
   readyToShow: boolean
-  wasOffline?: boolean
+  /** Set while its computer is away, with the account that was signed in. */
+  offline?: { account?: string }
   pendingMark?: { id: string; done: () => void }
   waiting: Set<WebContents>
   released: PromiseWithResolvers<void>
@@ -156,10 +157,14 @@ export class ScreenWindows {
 
   /** A screen can hear its own computer return, but never receives the host list. */
   hostsChanged(hosts: readonly Pick<HostStatus, 'id' | 'connection' | 'removed'>[] | null): void {
+    const account = this.deps.account?.signedIn()?.id
     for (const [id, entry] of this.byHost) {
-      const state = hosts?.find((host) => host.id === id && !host.removed)?.connection.state
-      const returned = entry.wasOffline && state === 'online'
-      entry.wasOffline = state === 'offline' || state === 'connecting'
+      if (entry.offline?.account !== account) entry.offline = undefined
+      // A list that cannot be read for now says nothing about the computer.
+      if (!hosts) continue
+      const state = hosts.find((host) => host.id === id && !host.removed)?.connection.state
+      const returned = entry.offline && state === 'online'
+      entry.offline = state === 'offline' || state === 'connecting' ? { account } : undefined
       if (returned) sendEvent(liveContents(entry.window), 'screen-window:host-online', null)
     }
   }
