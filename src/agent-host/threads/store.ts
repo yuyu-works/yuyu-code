@@ -106,7 +106,7 @@ export interface ThreadStoreOptions {
   deferSearchIndex?: boolean
   /** yuyu: Called when a damaged database was moved aside and replaced with an empty one. */
   onRecovered?: () => void
-  /** Optional storage format settings (default keeps legacy writes for upgrade compatibility). */
+  /** Optional storage format overrides. */
   storage?: ThreadWorkerStorageOptions
 }
 

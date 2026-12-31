@@ -12,6 +12,7 @@ import {
 } from '@shared/diff-hunks'
 import { isToolContent } from '@shared/thread'
 import type { CompressibleEntryKind, ThreadDb, ThreadDbLog } from './db'
+import { ENTRY_COMPACTION_KEY } from './entry-compaction'
 
 /** Key under `maintenance_state` tracking the one-shot incremental diff compaction pass. */
 export const DIFF_COMPACTION_STATE_KEY = 'diff_compaction_v1'
@@ -232,6 +233,11 @@ export class DiffCompactor {
 
   start(): void {
     if (this.stopped || !this.db.isWritable()) return
+    if (this.db.entryFormat === 'zstd') {
+      // Even the progress lookup can wait until after the writer has started serving requests.
+      this.schedule(this.options.startDelayMs ?? DEFAULT_START_DELAY_MS)
+      return
+    }
     const diffState = parseDiffCompactionState(
       this.db.maintenanceGet(DIFF_COMPACTION_STATE_KEY)?.value ?? null,
     )
@@ -298,10 +304,39 @@ export class DiffCompactor {
     const diffDone = await this.executeDiffCompaction(batchSize, vacuumPages, minBytes)
     if (!diffDone || this.stopped || !this.db.isWritable()) return
 
-    const ktgzDone = await this.executeKtgzBackfill(batchSize, vacuumPages)
-    if (!ktgzDone || this.stopped || !this.db.isWritable()) return
+    const done =
+      this.db.entryFormat === 'zstd'
+        ? await this.executeEntryCompaction(batchSize, Math.min(64, vacuumPages))
+        : await this.executeKtgzBackfill(batchSize, vacuumPages)
+    if (!done || this.stopped || !this.db.isWritable()) return
 
     this.options.onIdle?.()
+  }
+
+  private async executeEntryCompaction(batchSize: number, vacuumPages: number): Promise<boolean> {
+    while (!this.stopped && this.db.isWritable()) {
+      // A long reader can pin the WAL. Leave the remaining work for a later attempt.
+      if (!this.db.foldWal()) {
+        this.schedule(this.options.retryMs ?? DEFAULT_RETRY_MS)
+        return false
+      }
+      const state = this.db.compactEntryBatch(batchSize)
+      if (state.status === 'done') return true
+      if (state.compressed > 0) {
+        const { autoVacuum, before, after } = this.db.reclaimPages(vacuumPages)
+        if (state.status === 'vacuuming' && (autoVacuum !== 2 || after === 0 || after >= before)) {
+          this.db.checkpointPassive()
+          this.db.maintenanceSet(ENTRY_COMPACTION_KEY, JSON.stringify({ ...state, status: 'done' }))
+          this.log(
+            'info',
+            `Compressed ${state.compressed} entries (saved ${formatSavedBytes(state.storedBytesSaved)})`,
+          )
+          return true
+        }
+      }
+      await this.rest()
+    }
+    return false
   }
 
   private async executeDiffCompaction(

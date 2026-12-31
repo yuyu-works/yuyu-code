@@ -23,7 +23,7 @@ import type { EntryStorageFormat } from './entry-codec'
 
 /** Serializable storage options forwarded from host to thread workers. */
 export interface ThreadWorkerStorageOptions {
-  /** Entry encoding format for new writes. Defaults to `'legacy'` (plaintext / KTGZ). */
+  /** Worker writes default to zstd. Explicit legacy writers keep using plaintext / KTGZ. */
   entryFormat?: EntryStorageFormat
   /** Write newly persisted blobs to `<stateDir>/blobs` + `blob_refs`. Defaults to `false`. */
   externalBlobs?: boolean
@@ -39,7 +39,7 @@ export interface ThreadWorkerData {
   file: string
   contentDir: string | null
   reader?: boolean
-  /** Optional storage format settings (default keeps legacy writes for upgrade compatibility). */
+  /** Optional storage format overrides. */
   storage?: ThreadWorkerStorageOptions
   /** Defer initial search index reconcile until `setSearchExcluded` delivers the exclusion set. */
   deferSearchIndex?: boolean

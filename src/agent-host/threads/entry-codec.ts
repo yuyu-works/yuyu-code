@@ -1,8 +1,9 @@
 // Transparent three-format codec for `entries` rows in threads.db:
-// 1. Binary zstd in `entries.json_zstd` (with `entries.json = ''`), enabled only when opted in.
+// 1. Binary zstd in `entries.json_zstd` (with `entries.json = ''`).
 // 2. Legacy gzip+base64 (`KTGZ:` prefix) in `entries.json` for entries without stored blob refs.
 // 3. Plaintext UTF-8 JSON in `entries.json`.
 
+import { isUtf8 } from 'node:buffer'
 import type { SQLOutputValue } from 'node:sqlite'
 import {
   constants as zlibConstants,
@@ -20,12 +21,13 @@ import { titleWithoutAhead } from '../session-updates'
 import { mapRefs, type OutlineRow } from './model'
 
 /**
- * Minimum payload size (SQLite's 4 KB page size) before eligible settled tool, thought, and agent
- * entries are compressed.
+ * Legacy minimum payload size in UTF-16 code units for KTGZ writes.
  */
 export const COMPRESS_ENTRY_MIN_CHARS = 4 * 1024
 export const ENTRY_GZIP_PREFIX = 'KTGZ:'
 export const ENTRY_ZSTD_LEVEL = 3
+// A WITHOUT ROWID table can spill a record above a quarter of a 4 KiB page to overflow.
+export const ENTRY_ZSTD_MIN_BYTES = 1024
 /** Compression is adopted only when the encoded size saves at least 15% over plaintext. */
 export const ENTRY_COMPRESS_MAX_RATIO = 0.85
 
@@ -94,7 +96,7 @@ export function encodeLegacyEntryJson(
 /**
  * Encodes an `entries` row according to `options.format`:
  * - `'legacy'` (default): delegates to `encodeLegacyEntryJson` and leaves `jsonZstd = null`.
- * - `'zstd'`: compresses settled tool/thought/agent rows >= 4 KB (including entries with stored
+ * - `'zstd'`: compresses settled tool/thought/agent rows >= 1 KiB (including entries with stored
  *   blob refs) into `jsonZstd` with `json = ''` when compression saves at least 15%, otherwise
  *   stores plaintext JSON.
  */
@@ -109,22 +111,29 @@ export function encodeStoredEntry(
       jsonZstd: null,
     }
   }
-  if (!isCompressibleEntry(entry)) {
+  if (
+    !isCompressibleEntry(entry) ||
+    (entry.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')) ||
+    Buffer.byteLength(json) < ENTRY_ZSTD_MIN_BYTES
+  ) {
     return { json, jsonZstd: null }
   }
   const raw = Buffer.from(json, 'utf8')
-  if (raw.byteLength < COMPRESS_ENTRY_MIN_CHARS) {
-    return { json, jsonZstd: null }
-  }
-  const level = options?.zstdLevel ?? ENTRY_ZSTD_LEVEL
-  const compressed = zstdCompressSync(raw, {
-    params: { [zlibConstants.ZSTD_c_compressionLevel]: level },
-  })
-  if (compressed.byteLength <= raw.byteLength * ENTRY_COMPRESS_MAX_RATIO) {
-    return {
-      json: '',
-      jsonZstd: new Uint8Array(compressed),
+  try {
+    const compressed = zstdCompressSync(raw, {
+      params: {
+        [zlibConstants.ZSTD_c_compressionLevel]: options?.zstdLevel ?? ENTRY_ZSTD_LEVEL,
+        [zlibConstants.ZSTD_c_checksumFlag]: 1,
+      },
+    })
+    if (
+      compressed.byteLength <= raw.byteLength * ENTRY_COMPRESS_MAX_RATIO &&
+      zstdDecompressSync(compressed, { maxOutputLength: raw.byteLength }).equals(raw)
+    ) {
+      return { json: '', jsonZstd: new Uint8Array(compressed) }
     }
+  } catch {
+    // A codec failure must never prevent the original JSON from being saved.
   }
   return { json, jsonZstd: null }
 }
@@ -142,11 +151,18 @@ export function detectStoredEntryFormat(
 }
 
 /** Decodes a legacy TEXT-only column (`KTGZ:` or plaintext JSON). */
-export function decodeStoredEntryJson(value: SQLOutputValue | undefined): string | null {
+export function decodeStoredEntryJson(
+  value: SQLOutputValue | undefined,
+  maxOutputLength?: number,
+): string | null {
   if (typeof value !== 'string') return null
   if (!value.startsWith(ENTRY_GZIP_PREFIX)) return value
   try {
-    return gunzipSync(Buffer.from(value.slice(ENTRY_GZIP_PREFIX.length), 'base64')).toString('utf8')
+    const raw = gunzipSync(Buffer.from(value.slice(ENTRY_GZIP_PREFIX.length), 'base64'), {
+      maxOutputLength,
+    })
+    // Never rewrite invalid bytes as replacement characters during backfill.
+    return isUtf8(raw) ? raw.toString('utf8') : null
   } catch {
     return null
   }
@@ -166,7 +182,8 @@ export function decodeStoredEntryRow(
   if (jsonZstd !== null && jsonZstd !== undefined) {
     if (!(jsonZstd instanceof Uint8Array) || jsonZstd.byteLength === 0) return null
     try {
-      return zstdDecompressSync(jsonZstd).toString('utf8')
+      const raw = zstdDecompressSync(jsonZstd)
+      return isUtf8(raw) ? raw.toString('utf8') : null
     } catch {
       return null
     }

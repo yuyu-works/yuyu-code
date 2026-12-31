@@ -39,7 +39,10 @@ export function startThreadService(
   try {
     db = reader
       ? ThreadDb.openReader(file, log, storage)
-      : ThreadDb.open(file, log, now, contentDir, storage)
+      : ThreadDb.open(file, log, now, contentDir, {
+          ...storage,
+          entryFormat: storage?.entryFormat ?? 'zstd',
+        })
     reply({ type: 'ready', status: db.status })
   } catch (error) {
     log('error', `Could not open the thread database: ${(error as Error).message}`)

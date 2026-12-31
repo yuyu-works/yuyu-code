@@ -2,6 +2,12 @@
 // node:sqlite is synchronous, so this runs in the thread worker, never on the host's event loop.
 
 import { makeHistoryGaps } from './history-insert'
+import {
+  compactEntryBatch,
+  isUnreadableEntry,
+  restoreEntryJson,
+  unreadableEntry,
+} from './entry-compaction'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs'
@@ -127,8 +133,6 @@ import {
   encodeStoredEntry,
   ENTRY_QUERY_SQL,
   entryMentionsText,
-  hasStoredBlobRef,
-  isCompressibleEntry,
   isJsonLiteralSafe,
   isRefWithStoredBlob,
   parseArtifactWriteRow,
@@ -856,14 +860,14 @@ function prepareAll(db: DatabaseSync) {
       'SELECT pos FROM entries WHERE session_id = ? AND pos < ? ORDER BY pos DESC LIMIT 1 OFFSET ?',
     ),
     range: sql(
-      'SELECT pos, json, json_zstd FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos',
+      'SELECT pos, entry_id, json, json_zstd FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos',
     ),
     forwardTurns: sql(
       'SELECT pos, turn FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos ASC LIMIT ?',
     ),
     tailTurns: sql('SELECT turn FROM entries WHERE session_id = ? ORDER BY pos DESC'),
     lightBefore: sql(
-      "SELECT pos, json, json_zstd FROM entries WHERE session_id = ? AND pos < ? AND kind NOT IN ('agent', 'thought', 'tool') ORDER BY pos",
+      "SELECT pos, entry_id, json, json_zstd FROM entries WHERE session_id = ? AND pos < ? AND kind NOT IN ('agent', 'thought', 'tool') ORDER BY pos",
     ),
     idsBefore: sql(
       'SELECT entry_id, pos FROM entries INDEXED BY entries_by_id WHERE session_id = ?',
@@ -1220,7 +1224,7 @@ export class ThreadDb {
   /** Opened only to read, beside the connection that writes and recovers. */
   private reader = false
   private readonly blobsDir: string | null
-  private readonly entryFormat: EntryStorageFormat
+  readonly entryFormat: EntryStorageFormat
   private readonly externalBlobs: boolean
 
   private constructor(
@@ -1539,12 +1543,12 @@ export class ThreadDb {
     row: Row,
     images: ImageMode,
   ): ThreadEntry | null {
-    return this.entryOfDecoded(
-      sessionId,
-      decodeStoredEntryRow(row.json, row.json_zstd),
-      row.pos,
-      images,
-    )
+    const raw = decodeStoredEntryRow(row.json, row.json_zstd)
+    if (raw === null && typeof row.entry_id === 'string') {
+      this.log('error', 'A compressed history entry could not be read')
+      return unreadableEntry(row.entry_id)
+    }
+    return this.entryOfDecoded(sessionId, raw, row.pos, images)
   }
 
   private entriesOf(
@@ -2318,10 +2322,11 @@ export class ThreadDb {
 
     for (const row of rows) {
       const format = detectStoredEntryFormat(row.json, row.json_zstd)
-      const raw = decodeStoredEntryRow(row.json, row.json_zstd)
+      let raw = decodeStoredEntryRow(row.json, row.json_zstd)
       if (raw === null) {
         this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
-        return null
+        if (strict || typeof row.entry_id !== 'string') return null
+        raw = JSON.stringify(unreadableEntry(row.entry_id))
       }
       let entryJson = raw
       // Plaintext and zstd entries mentioning `"blob"` may carry blob refs that need existence
@@ -2486,7 +2491,11 @@ export class ThreadDb {
     if (unreferenced.size > 0) {
       for (const row of sql.zstdEntries.iterate(sessionId)) {
         const raw = decodeStoredEntryRow(undefined, row.json_zstd)
-        if (!raw) continue
+        if (!raw) {
+          // An unreadable entry may still name any of these blobs.
+          unreferenced.clear()
+          break
+        }
         for (const hash of unreferenced) {
           if (raw.includes(hash)) unreferenced.delete(hash)
         }
@@ -2592,6 +2601,12 @@ export class ThreadDb {
    * missing/null entry id was repaired or a malformed entry skipped, or null when unchanged.
    */
   writeNormalized(sessionId: string, change: ThreadWrite): PositionedEntry[] | null {
+    if (
+      change.entries.some((item) => isUnreadableEntry(item?.entry)) ||
+      change.setAside?.some((item) => isUnreadableEntry(item?.entry))
+    ) {
+      throw new ThreadDbError('Cannot save an unreadable history placeholder', 'invalid')
+    }
     this.outputsRefCache.delete(sessionId)
     const write = (sql: Statements, db: DatabaseSync): PositionedEntry[] | null => {
       const blobs = this.blobs!
@@ -3941,6 +3956,16 @@ export class ThreadDb {
     return this.db !== null && !this.reader
   }
 
+  compactEntryBatch(limit: number) {
+    if (this.reader) throw new ThreadDbError('Read-only thread database', 'unavailable')
+    return this.must((sql, db) => compactEntryBatch(db, sql, limit, this.now))
+  }
+
+  restoreEntryJson(sessionId: string, entryId: string): boolean {
+    if (this.reader) return false
+    return this.must((sql, db) => restoreEntryJson(db, sql, sessionId, entryId))
+  }
+
   /** Reads a persisted background maintenance record by key, or null if absent. */
   maintenanceGet(key: string): { value: string; updatedAt: number } | null {
     return this.guard((sql) => {
@@ -4129,8 +4154,7 @@ export class ThreadDb {
             }
             if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
             const entry = parsed as Record<string, unknown>
-            if (!isCompressibleEntry(entry) || hasStoredBlobRef(entry)) continue
-            const storedAfter = encodeLegacyEntryJson(entry, storedBefore, false)
+            const storedAfter = encodeLegacyEntryJson(entry, storedBefore)
             if (storedAfter === storedBefore || storedAfter.length >= storedBefore.length) {
               continue
             }

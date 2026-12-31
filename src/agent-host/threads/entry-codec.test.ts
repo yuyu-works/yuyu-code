@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  COMPRESS_ENTRY_MIN_CHARS,
   decodeStoredEntryJson,
   decodeStoredEntryRow,
   detectStoredEntryFormat,
@@ -8,6 +7,7 @@ import {
   encodeStoredEntry,
   entryMentionsText,
   ENTRY_GZIP_PREFIX,
+  ENTRY_ZSTD_MIN_BYTES,
   hasStoredBlobRef,
   isCompressibleEntry,
   storedEntryByteLength,
@@ -97,11 +97,11 @@ describe('entry-codec', () => {
     expect(zstd.jsonZstd!.byteLength).toBeLessThan(Buffer.byteLength(ktgz, 'utf8'))
   })
 
-  it('respects >= 4 KB threshold, settled streaming guard, non-compressible kinds, and >= 15% savings guard in zstd mode', () => {
+  it('respects the 1 KiB threshold, streaming guard, entry kinds and 15% savings in zstd mode', () => {
     const smallTool = {
       kind: 'tool',
       id: 't-small',
-      content: [{ type: 'markdown', markdown: 'x'.repeat(COMPRESS_ENTRY_MIN_CHARS - 200) }],
+      content: [{ type: 'markdown', markdown: 'x'.repeat(ENTRY_ZSTD_MIN_BYTES - 200) }],
     }
     const small = encodeStoredEntry(smallTool, JSON.stringify(smallTool), { format: 'zstd' })
     expect(small.jsonZstd).toBeNull()

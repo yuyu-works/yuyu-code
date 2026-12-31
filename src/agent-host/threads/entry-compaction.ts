@@ -1,0 +1,161 @@
+// One bounded sweep of the primary key, including rows that never qualify for compression.
+// Never skip ahead by filtering in WHERE: a long run of small entries must yield too.
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import type { ThreadEntry } from '@shared/thread'
+import { transaction } from '../sqlite'
+import {
+  decodeStoredEntryJson,
+  decodeStoredEntryRow,
+  encodeStoredEntry,
+  ENTRY_COMPRESS_MAX_RATIO,
+  ENTRY_ZSTD_MIN_BYTES,
+} from './entry-codec'
+
+export const ENTRY_COMPACTION_KEY = 'entry_zstd_v1'
+const MAX_ROW_BYTES = 2 * 1024 * 1024
+const SLICE_BYTES = 256 * 1024
+const SLICE_MS = 6
+
+interface Cursor {
+  status: 'running' | 'vacuuming' | 'done'
+  sessionId: string
+  pos: number
+  scanned: number
+  compressed: number
+  storedBytesSaved: number
+}
+
+interface Statements {
+  getMaintenance: StatementSync
+  putMaintenance: StatementSync
+  updateEntryExact: StatementSync
+}
+
+function cursor(value: unknown): Cursor {
+  if (typeof value === 'string') {
+    try {
+      const state = JSON.parse(value) as Cursor
+      if (
+        ['running', 'vacuuming', 'done'].includes(state.status) &&
+        (state.status !== 'vacuuming' || state.compressed > 0) &&
+        typeof state.sessionId === 'string' &&
+        Number.isSafeInteger(state.pos) &&
+        state.pos >= -1 &&
+        [state.scanned, state.compressed, state.storedBytesSaved].every(
+          (n) => Number.isSafeInteger(n) && n >= 0,
+        )
+      ) {
+        return state
+      }
+    } catch {
+      // Repeating the sweep is safe: previously compressed rows are never rewritten.
+    }
+  }
+  return {
+    status: 'running',
+    sessionId: '',
+    pos: -1,
+    scanned: 0,
+    compressed: 0,
+    storedBytesSaved: 0,
+  }
+}
+
+function parseEntry(raw: string, id: unknown, kind: unknown): Record<string, unknown> | null {
+  try {
+    const entry = JSON.parse(raw) as Record<string, unknown>
+    return entry.id === id && entry.kind === kind ? entry : null
+  } catch {
+    return null
+  }
+}
+
+export function compactEntryBatch(
+  db: DatabaseSync,
+  sql: Statements,
+  limit: number,
+  now: () => number,
+): Cursor {
+  return transaction(db, () => {
+    const state = cursor(sql.getMaintenance.get(ENTRY_COMPACTION_KEY)?.value)
+    if (state.status !== 'running') return state
+    const before = state.scanned
+    const start = performance.now()
+    const scan = db.prepare(`
+      SELECT session_id, pos, entry_id, kind,
+        CASE WHEN kind IN ('tool', 'thought', 'agent') AND json_zstd IS NULL
+          AND octet_length(json) BETWEEN 1 AND ? THEN json END AS source
+      FROM entries WHERE (session_id, pos) > (?, ?) ORDER BY session_id, pos LIMIT ?`)
+    const updates: { id: string; pos: number; source: string; data: Uint8Array }[] = []
+    let bytes = 0
+    let exhausted = true
+    for (const row of scan.iterate(MAX_ROW_BYTES, state.sessionId, state.pos, limit)) {
+      if (bytes >= SLICE_BYTES || (state.scanned > before && performance.now() - start >= SLICE_MS)) {
+        exhausted = false
+        break
+      }
+      state.sessionId = String(row.session_id)
+      state.pos = Number(row.pos)
+      state.scanned++
+      if (typeof row.source !== 'string') continue
+      const raw = decodeStoredEntryJson(row.source, MAX_ROW_BYTES)
+      if (!raw) continue
+      const size = Buffer.byteLength(raw)
+      bytes += size
+      if (size < ENTRY_ZSTD_MIN_BYTES) continue
+      const entry = parseEntry(raw, row.entry_id, row.kind)
+      if (!entry) continue
+      const { jsonZstd } = encodeStoredEntry(entry, raw, { format: 'zstd' })
+      if (!jsonZstd || jsonZstd.length > Buffer.byteLength(row.source) * ENTRY_COMPRESS_MAX_RATIO)
+        continue
+      updates.push({ id: state.sessionId, pos: state.pos, source: row.source, data: jsonZstd })
+    }
+    // Finish the SELECT first. Changing a WITHOUT ROWID b-tree while iterating it can skip rows.
+    for (const { id, pos, source, data } of updates) {
+      if (sql.updateEntryExact.run('', data, id, pos, source, null).changes) {
+        state.compressed++
+        state.storedBytesSaved += Buffer.byteLength(source) - data.length
+      }
+    }
+    if (exhausted && state.scanned - before < limit) {
+      state.status = state.compressed > 0 ? 'vacuuming' : 'done'
+    }
+    sql.putMaintenance.run(ENTRY_COMPACTION_KEY, JSON.stringify(state), now())
+    return state
+  })
+}
+
+/** Restore the original UTF-8 JSON of a single frame, including whitespace and unknown fields. */
+export function restoreEntryJson(
+  db: DatabaseSync,
+  sql: Statements,
+  sessionId: string,
+  entryId: string,
+): boolean {
+  return transaction(db, () => {
+    const row = db
+      .prepare('SELECT pos, kind, json, json_zstd FROM entries WHERE session_id = ? AND entry_id = ?')
+      .get(sessionId, entryId)
+    if (!row || row.json !== '' || !(row.json_zstd instanceof Uint8Array)) return false
+    const raw = decodeStoredEntryRow('', row.json_zstd)
+    if (!raw || !parseEntry(raw, entryId, row.kind)) return false
+    const result = sql.updateEntryExact.run(raw, null, sessionId, Number(row.pos), '', row.json_zstd)
+    return Number(result.changes) === 1
+  })
+}
+
+// Keep the original position and id for paging. Never let this display-only row enter a write.
+export function unreadableEntry(id: string): ThreadEntry & { unreadable: true } {
+  return {
+    kind: 'notice',
+    id,
+    severity: 'error',
+    title: 'Earlier history is not available',
+    titleTemplate: { key: 'notice.historyUnavailable.title' },
+    unreadable: true,
+  }
+}
+
+export function isUnreadableEntry(entry: ThreadEntry): boolean {
+  return entry?.kind === 'notice' && 'unreadable' in entry && entry.unreadable === true
+}

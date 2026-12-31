@@ -17,8 +17,8 @@ import {
   DiffCompactor,
   KTGZ_BACKFILL_STATE_KEY,
   parseDiffCompactionState,
-  parseKtgzBackfillState,
 } from './diff-compactor'
+import { ENTRY_COMPACTION_KEY } from './entry-compaction'
 import { INLINE_MEDIA_LIMIT, type PositionedEntry, type ThreadHead } from './model'
 import { ThreadStore } from './store'
 
@@ -550,7 +550,7 @@ describe('Schema v19 -> v20 migration and Phase 1 compatibility layer', () => {
     }
   })
 
-  it('keeps diff-compactor lossless on zstd tool diffs and skips zstd rows during KTGZ backfill', async () => {
+  it('keeps diff compaction lossless and skips already compressed zstd rows', async () => {
     const dir = tempDir()
     const file = path.join(dir, 'threads.db')
     const oldLines = Array.from({ length: 1200 }, (_, i) => `const line_${i} = 'original_${i}';`)
@@ -591,9 +591,8 @@ describe('Schema v19 -> v20 migration and Phase 1 compatibility layer', () => {
     const diffState = parseDiffCompactionState(
       zstdDb.maintenanceGet(DIFF_COMPACTION_STATE_KEY)?.value ?? null,
     )
-    const backfillState = parseKtgzBackfillState(
-      zstdDb.maintenanceGet(KTGZ_BACKFILL_STATE_KEY)?.value ?? null,
-    )
+    expect(zstdDb.maintenanceGet(KTGZ_BACKFILL_STATE_KEY)).toBeNull()
+    const backfillState = JSON.parse(zstdDb.maintenanceGet(ENTRY_COMPACTION_KEY)!.value)
     expect(diffState.status).toBe('done')
     expect(diffState.compacted).toBe(1)
     expect(backfillState.status).toBe('done')
@@ -616,7 +615,7 @@ describe('Schema v19 -> v20 migration and Phase 1 compatibility layer', () => {
     expect(zstdDb.entry('s-compact', 't-zstd-keep')?.entry).toEqual(nonDiffZstd)
     zstdDb.close()
 
-    // Non-diff zstd row must remain zstd (never overwritten by KTGZ backfill).
+    // Non-diff zstd row must remain zstd.
     const raw = new DatabaseSync(file)
     try {
       const row = raw
