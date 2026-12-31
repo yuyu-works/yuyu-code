@@ -9,6 +9,7 @@ import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
   shownSheetIndex,
+  SHEET_LIMITS,
   CHART_HEIGHT,
   CHART_WIDTH,
   chartLegend,
@@ -353,6 +354,13 @@ function DrivenBook({
   const grid = useGrid(container, events, config.locale, flushBeforeDispose)
   const [opening, setOpening] = useState(false)
   const [overlong, setOverlong] = useState<Overlong | null>(null)
+  const [overflow, setOverflow] = useState(0)
+  const { t, i18n } = useTranslation('viewers')
+  useEffect(() => {
+    if (!overflow) return
+    const timer = setTimeout(() => setOverflow(0), PASTE_NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [overflow])
   useEffect(() => {
     if (!overlong?.pasted) return
     const timer = setTimeout(() => setOverlong(null), PASTE_NOTICE_MS)
@@ -392,7 +400,10 @@ function DrivenBook({
     stateRef.current = state
     saver.setHandlers({
       readSnapshot: (baselineText) => {
-        const book = grid?.snapshot()
+        const book = grid?.snapshot(() => {
+          setOverflow((n) => n + 1)
+          layout()
+        })
         if (!book) return null
         const text = workbookText(book)
         const then = bookOf(baselineText)
@@ -650,6 +661,13 @@ function DrivenBook({
       {!grid && !source.failed && <Loading />}
       {opening && <Opening />}
       {overlong && <TooLong over={overlong} />}
+      {!!overflow && (
+        <div role="alert" className="sheet-opening sheet-too-long">
+          {t('sheet.tooManyCells', {
+            max: new Intl.NumberFormat(i18n.language).format(SHEET_LIMITS.cells),
+          })}
+        </div>
+      )}
     </div>
   )
 }

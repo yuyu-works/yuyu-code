@@ -102,6 +102,7 @@ function same(now: Checked, shown: Checked, finishLeftover = false): boolean {
   return (
     now.exists === shown.exists &&
     now.head === shown.head &&
+    now.draft === shown.draft &&
     now.uncommitted === shown.uncommitted &&
     now.unpushed === shown.unpushed &&
     // A client that does not know of these commits never showed them.
