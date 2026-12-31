@@ -481,10 +481,16 @@ struct DesktopStage {
       showsLatency: this.showsLatency, buttons: this.buttons(),
       aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
     };
-    this.plan = desktopLayout(space);
+    const base = desktopLayout(space);
     space.shortcuts = true;
     space.shortcutCount = this.shortcutItems.length;
     this.shortcutPlan = desktopLayout(space);
+    // Opening Controls can hide the strip, but a second tap must still hit the same button.
+    if (this.showsShortcuts()) {
+      base.bar = this.shortcutPlan.bar;
+      base.cells = this.shortcutPlan.cells;
+    }
+    this.plan = base;
     this.syncShortcuts();
   }
 

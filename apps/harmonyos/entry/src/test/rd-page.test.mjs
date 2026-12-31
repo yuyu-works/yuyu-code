@@ -1462,3 +1462,40 @@ test('strip taps and Try send each chord to the viewer as one group', () => {
   assert.deepEqual(chords, [expected, expected]);
   assert.deepEqual(f.sent, []);
 });
+
+test('opening Controls keeps all four toolbar hit targets on phones, folds, tablets and square windows', () => {
+  const { RemoteDesktopControls } = load('components/RemoteDesktopControls.ets', {
+    ...parts, ...load('yuyu/RemoteDesktopStrings.ets'), resolveProtectedPalette: () => ({}),
+  });
+  for (const [width, height] of [[640, 700], [600, 700], [683, 768], [744, 1024], [640, 640], [874, 402]]) {
+    for (const shown of [true, false]) {
+      const f = desktop({ desktopShortcuts: shown, desktopShortcutsWide: shown });
+      Object.assign(f.stage, { areaWidth: width, windowWidth: width, areaHeight: height, windowHeight: height,
+        videoSize: { width: 1920, height: 1080 } });
+      f.stage.arrange();
+      f.live({ hasPicture: true });
+      const keys = () => all(open(RemoteDesktopControls, { ...f.see().controls, buttons: false }), 'Column')
+        .filter(key => key.onClick).map(key => ({
+          ...key.position[0], width: key.width[0], height: key.height[0],
+          name: key.accessibilityText[0], tap: key.onClick[0],
+        }));
+      const initial = keys();
+      assert.equal(initial.length, 4);
+      const { x, y, width: w, height: h } = initial[3];
+      const hit = (keys, x, y) => keys.find(k => x >= k.x && y >= k.y && x < k.x + k.width && y < k.y + k.height);
+      for (const open of [true, false, true, false]) {
+        hit(keys(), x + w / 2, y + h / 2).tap();
+        assert.equal(f.stage.panel, open);
+        assert.equal(f.stage.ime, false);
+        const now = keys();
+        for (const key of initial) {
+          for (const dx of [0, key.width / 2, key.width - 0.01]) {
+            for (const dy of [0, key.height / 2, key.height - 0.01]) {
+              assert.equal(hit(now, key.x + dx, key.y + dy)?.name, key.name, width + 'x' + height);
+            }
+          }
+        }
+      }
+    }
+  }
+});
