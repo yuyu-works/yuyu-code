@@ -119,6 +119,35 @@ import Testing
     }
   }
 
+  @Test(arguments: [false, true])
+  func reopeningActionsAtTheSamePointNeverHitsTheKeyboard(latency: Bool) {
+    for size in [
+      CGSize(width: 874, height: 402), CGSize(width: 667, height: 320),
+      CGSize(width: 620, height: 600), CGSize(width: 600, height: 820),
+    ] {
+      func layout(panel: Bool) -> Layout {
+        Layout(
+          size: size, safe: .init(bottom: 14), video: CGSize(width: 1728, height: 1117), cutoutOnRight: false,
+          showsLatency: latency, showsShortcuts: true, showsMouseKeys: true, panelOpen: panel)
+      }
+      let before = layout(panel: false)
+      let during = layout(panel: true)
+      #expect(during.shortcuts == nil)
+      #expect(before.toolbar == during.toolbar && before.toolbarContent == during.toolbarContent)
+      // The toolbar reverses its four equal cells in the side column.
+      let sideways = before.form == .sideways
+      let bar = before.toolbarContent
+      let tap = sideways
+        ? CGPoint(x: bar.midX, y: bar.minY + bar.height / 8)
+        : CGPoint(x: bar.maxX - bar.width / 8, y: bar.midY)
+      let after = during.toolbarContent
+      let actions = after.divided(
+        atDistance: (sideways ? after.height : after.width) / 4, from: sideways ? .minYEdge : .maxXEdge).slice
+      #expect(actions.contains(tap))
+      #expect(!during.panel.contains(tap))
+    }
+  }
+
   @Test func latencyHitAreaNeverTakesAPictureOrControlTap() throws {
     for (size, mouse) in [
       (CGSize(width: 320, height: 568), true), (CGSize(width: 360, height: 400), false),

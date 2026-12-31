@@ -56,7 +56,7 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
   public init(
     size: CGSize, safe: Insets, video: CGSize, cutoutOnRight: Bool, showsLatency: Bool,
     showsShortcuts: Bool = false, viewport: RemoteDesktopViewport = .init(), shortcutHeight: CGFloat = 44,
-    showsMouseKeys: Bool = true
+    showsMouseKeys: Bool = true, panelOpen: Bool = false
   ) {
     self.size = size
     self.safe = safe
@@ -129,6 +129,8 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
         }
       }
     }
+    // Opening Actions removes the strip, but its button must stay under the same finger.
+    if panelOpen { strip = nil }
     self.shortcuts = strip
     self.toolbar = toolbar
     self.toolbarContent = toolbarContent

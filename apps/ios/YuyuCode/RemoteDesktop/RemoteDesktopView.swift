@@ -140,13 +140,15 @@ struct RemoteDesktopView: View {
     let safe = proxy.safeAreaInsets
     let size = CGSize(
       width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom)
+    // Position the toolbar as it was before opening Actions. The layout hides the strip itself.
     let shortcuts = shortcutsPreference(for: size).wrappedValue && !showsState
-      && stream.shortcutInput.visible(typing: typing, dictating: dictating, panelOpen: panelOpen)
+      && stream.shortcutInput.visible(typing: typing, dictating: dictating, panelOpen: false)
     return RemoteDesktopLayout(
       size: size,
       safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
       video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight,
-      showsLatency: showsLatency, showsShortcuts: shortcuts, viewport: viewport, showsMouseKeys: showsMouseKeys)
+      showsLatency: showsLatency, showsShortcuts: shortcuts, viewport: viewport, showsMouseKeys: showsMouseKeys,
+      panelOpen: panelOpen)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
