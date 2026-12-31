@@ -346,6 +346,8 @@ import {
   EMPTY_PULL_REQUEST_FORM,
   forgetHostGit,
   generateCommitMessage,
+  loadAmendMessage,
+  pendingCommitDraft,
   pullRequestDraftBranch,
   pullRequestDraftTarget,
   pullRequestFormKey,
@@ -353,6 +355,7 @@ import {
   receiveGitStatus,
   requestPullRequestDraft,
   runGitOperation,
+  setCommitAction,
   setLeftOut,
   updateCommitBox,
   updatePullRequestForm,
@@ -2560,6 +2563,36 @@ describe('generateCommitMessage with existing or cleared text (#11317)', () => {
     hostMock.mockReset()
     useGitStore.setState({ status: {}, leftOut: {}, running: {}, failed: {}, box: {} })
     useGitPartialSelectionStore.setState({ byProject: {} })
+  })
+
+  it('leaves the next message alone while another panel is committing', async () => {
+    updateCommitBox(repo, { busy: 'commit', message: 'Next', edited: true })
+    expect(await loadAmendMessage(repo, 'abc', { force: true })).toBe(false)
+    expect(await generateCommitMessage(repo, ['a.ts'])).toBe(false)
+    expect(hostMock).not.toHaveBeenCalled()
+    expect(useGitStore.getState().box[repo]?.message).toBe('Next')
+  })
+
+  it('keeps a message cleared and retyped verbatim during the previous commit', () => {
+    editCommitBoxMessage(repo, 'Fix')
+    const kept = pendingCommitDraft(repo, 'Fix')
+    updateCommitBox(repo, { busy: 'commit' })
+    expect(kept()).toBeNull()
+    editCommitBoxMessage(repo, '')
+    editCommitBoxMessage(repo, 'Fix')
+    expect(kept()).toEqual({ amendHead: null, drafted: false, edited: true })
+  })
+
+  it('discards a forced amend load if another panel edited the message meanwhile', async () => {
+    setCommitAction(repo, 'amend')
+    const pending = deferred<{ subject: string }>()
+    hostMock.mockImplementation(() => pending.promise)
+    const run = loadAmendMessage(repo, 'abc', { force: true })
+    editCommitBoxMessage(repo, 'New draft')
+    pending.resolve({ subject: 'Old subject' })
+    expect(await run).toBe(false)
+    expect(useGitStore.getState().box[repo]).toMatchObject({ message: 'New draft', writing: false })
+    setCommitAction(repo, 'commit')
   })
 
   it('writes the generated message when the box is empty, cleared after typing, or already has text', async () => {

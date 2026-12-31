@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { INLINE_FILE_BYTES } from './artifact-files'
 import {
+  compareWorkbooks,
   compatibleWorkbookText,
   parseWorkbook,
+  resolveCells,
+  type CellStyle,
+  type WorkbookSheet,
   workbookText,
   type CellInput,
   type Workbook,
@@ -11,6 +15,23 @@ import {
 function book(cells: Record<string, CellInput>): Workbook {
   return { sheets: [{ name: 'Data', cells }] }
 }
+
+it('stores oversized literal formulas in a form older readers can open', () => {
+  for (const length of [8_193, 32_767]) {
+    const input = book({ A1: { v: '=' + 'x'.repeat(length - 1) } })
+    for (const text of [workbookText(input), compatibleWorkbookText(JSON.stringify(input))]) {
+      const stored: Workbook = JSON.parse(text)
+      const cell = stored.sheets[0]!.cells.A1
+      if (!cell || typeof cell !== 'object' || typeof cell.v !== 'string') throw new Error(text)
+      expect(cell.v.startsWith('=')).toBe(false)
+      expect(cell.v.length).toBeLessThanOrEqual(32_767)
+      expect(parseWorkbook(text)).toEqual({ book: input })
+      expect(compatibleWorkbookText(text)).toBe(text)
+      cell.v = 'edited'
+      expect(parseWorkbook(JSON.stringify(stored))).toEqual({ book: book({ A1: { v: 'edited' } }) })
+    }
+  }
+})
 
 describe('workbook error storage', () => {
   it('preserves the stored markers used for compatibility through 0.2.17', () => {
@@ -76,5 +97,56 @@ describe('workbook error storage', () => {
     const result = parseWorkbook(text)
     if ('problems' in result) throw new Error(result.problems.join('\n'))
     expect(result.book.sheets[0]!.cells.G10000).toEqual(cells.G10000)
+  })
+})
+
+const fill: CellStyle = { fill: '#fff3bf' }
+const bold: CellStyle = { bold: true }
+const f = (range: string, style: CellStyle = fill) => ({ range, style })
+const parse = (...sheets: WorkbookSheet[]) => parseWorkbook(JSON.stringify({ sheets }))
+
+describe('sheet format range cell limits', () => {
+  it('counts a change to compact formatting even on an empty sheet', () => {
+    const old = { name: 'S', cells: {}, formats: [f('A1:IV10000')] }
+    const next = { ...old, formats: [f('A1:IV10000', bold)] }
+    expect(compareWorkbooks({ sheets: [old] }, { sheets: [next] })).toHaveLength(1)
+  })
+
+  it('reserves room for later data and applies overlapping styles only where they belong', () => {
+    const full = { name: 'S', cells: {}, formats: [f('A1:T10000')] }
+    const data = {
+      name: 'Data',
+      cells: { A5: 5, A3: 3, A4: 4, A1: 1, B3: 9 },
+      formats: [f('A1:IV10000'), f('A3:A4', bold)],
+    }
+    const input = { sheets: [full, data] }
+    expect(resolveCells(input, full)).toEqual([])
+    expect(resolveCells(input, data)).toMatchObject([
+      { value: 1, style: fill },
+      { value: 3, style: { ...fill, ...bold } },
+      { value: 9, style: fill },
+      { value: 4, style: { ...fill, ...bold } },
+      { value: 5, style: fill },
+    ])
+  })
+
+  it('opens old sheets while bounding format expansion', () => {
+    const full = parse({ name: 'S', cells: {}, formats: [f('A1:IV10000')] })
+    expect(full).toHaveProperty('book')
+    const many = Array.from({ length: 500 }, () => f('A1:J1000'))
+    expect(parse({ name: 'S', cells: {}, formats: many })).toHaveProperty('book')
+    const s = { name: 'S1', cells: {}, formats: [f('A1:T5000')] }
+    expect(parse(s, { ...s, name: 'S2', formats: [f('A1:T5001')] })).toHaveProperty('book')
+    expect(parse({ ...s, cells: { A1: 1 }, formats: [f('A1:T10000')] })).toHaveProperty('book')
+    expect(parse({ ...s, formats: [f('A1:T10000')] })).toHaveProperty('book')
+    const ok = { ...s, cells: { A1: 'H' }, formats: [f('A1:D10'), f('A1:D1', bold)] }
+    expect(parse(ok)).toHaveProperty('book')
+    expect(resolveCells({ sheets: [ok] }, ok)[0]?.style).toEqual({ ...fill, ...bold })
+    const huge = { ...s, cells: { A1: 4, IV10000: 9 }, formats: [f('A1:IV10000'), f('A1', bold)] }
+    expect(resolveCells({ sheets: [huge] }, huge)).toMatchObject([
+      { value: 4, style: { ...fill, ...bold } },
+      { value: 9, style: fill },
+    ])
+    expect(parse({ ...s, formats: [f('A1:IV10001')] })).toHaveProperty('problems')
   })
 })
