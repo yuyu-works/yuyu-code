@@ -103,6 +103,19 @@ test('only system coasting after a touchpad scroll continues the same position, 
   assert.equal(axis.coast('begin', 10, 10), undefined);
 });
 
+test('a click blocks a late coast and a stale coast end cannot stop a new scroll', () => {
+  const axis = new DesktopMouseAxis();
+  const move = e => axis.step({ ...pad, ...e }, 400, 400, true);
+  assert.deepEqual(move({ vertical: 8 }), wheel(0, 8));
+  move({ phase: 'end' });
+  axis.reset();
+  assert.equal(axis.coast('begin', 1, 3), undefined);
+  const next = { x: 200, y: 300 };
+  move({ ...next, phase: 'begin', vertical: 0.5 });
+  assert.equal(axis.coast('end', 0, 0), undefined);
+  assert.deepEqual(move({ vertical: 0.5 }), wheel(0, 1, next));
+});
+
 test('click, cancellation, a new wheel and another device all cut off coasting and discard old fractions', () => {
   for (const change of ['click', 'cancel', 'wheel', 'device', 'begin']) {
     const axis = new DesktopMouseAxis();
