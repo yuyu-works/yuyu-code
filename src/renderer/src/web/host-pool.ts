@@ -10,12 +10,13 @@ import type { YuyuApi } from '@shared/ipc'
 import type { PortErrorCode } from '@shared/port-rpc'
 import { deviceId } from '@shared/remote/device'
 import type { HostAttention } from '@shared/remote/host-admin'
-import type {
-  ClientRelayNodes,
-  HostConnection,
-  HostsStatus,
-  HostStatus,
-  RelayProblem,
+import {
+  offlineConnection,
+  type ClientRelayNodes,
+  type HostConnection,
+  type HostsStatus,
+  type HostStatus,
+  type RelayProblem,
 } from '@shared/remote/hosts'
 import {
   hello,
@@ -480,7 +481,7 @@ export class HostPool {
           if (entry.connection.state === 'online') this.set(entry, { state: 'connecting' })
           return
         }
-        return this.close(entry, { state: 'offline' })
+        return this.close(entry, offlineConnection(entry.connection, state.reason))
       case 'stopped':
         this.close(entry, { state: 'stopped', reason: state.reason })
         if (state.reason === 'removed') {
@@ -534,7 +535,10 @@ export class HostPool {
     if (entry.disconnected || this.entries.get(entry.id) !== entry) return
     const { problem } = entry
     entry.problem = null
-    this.set(entry, { state: 'offline', ...(problem ? { relay: problem } : {}) })
+    this.set(entry, {
+      ...offlineConnection(entry.connection),
+      ...(problem ? { relay: problem } : {}),
+    })
     this.settle(entry, false)
   }
 

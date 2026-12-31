@@ -147,7 +147,7 @@ export interface ManagedSession {
   comeback: RemoteDesktopComeback
   /** The picture's line broke, and none has come since. */
   returning: boolean
-  returnTimer: ReturnType<typeof setTimeout> | null
+  cancelReturn: (() => void) | null
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
   moves: PointerMoves

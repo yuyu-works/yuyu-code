@@ -692,9 +692,20 @@
   box-shadow: var(--card-shadow);
   font-size: var(--text-small);
   color: var(--text-primary);
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  text-align: center;
   pointer-events: none;
   transform: translateX(-50%);
+}
+
+.k-rd-reconnect-hint {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .k-rd-overlay[data-passthrough] {

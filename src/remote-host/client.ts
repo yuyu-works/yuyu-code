@@ -79,6 +79,7 @@ import {
   mergeHostAliases,
   normalizeHostDisplayName,
   normalizeHostRelayRoute,
+  offlineConnection,
   PAIR_HOST_TIMEOUT_MS,
   sameSshAddress,
   sameWslDistro,
@@ -1451,7 +1452,7 @@ class HostLink {
   private clearRetrying(): void {
     if (this.connection.state !== 'offline' || !this.connection.retrying) return
     this.set({
-      state: 'offline',
+      ...offlineConnection(this.connection),
       ...(this.connection.relay ? { relay: this.connection.relay } : {}),
       ...(this.connection.wslPaused ? { wslPaused: this.connection.wslPaused } : {}),
       ...(this.connection.sshPaused ? { sshPaused: this.connection.sshPaused } : {}),
@@ -3375,7 +3376,9 @@ class HostLink {
     if (!welcomed && !taking) return this.failed()
     // Reconnecting in place: the host shows as offline only once a try fails.
     this.failures = 0
-    this.set({ state: 'connecting' })
+    this.set(
+      reason === 'stopping' ? { state: 'connecting', closing: reason } : { state: 'connecting' },
+    )
     this.schedule(this.client.retryDelay(1))
   }
 
@@ -3649,7 +3652,7 @@ class HostLink {
     const explicitFailure = this.sshExplicitWake ? failure : undefined
     this.sshExplicitWake = false
     this.set({
-      state: 'offline',
+      ...offlineConnection(this.connection),
       ...(relay ? { relay } : {}),
       ...(explicitFailure ? { sshFailure: explicitFailure } : {}),
     })

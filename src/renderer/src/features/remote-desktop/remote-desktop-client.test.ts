@@ -19,6 +19,8 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {
@@ -4153,7 +4155,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       params?: RemoteDesktopBinaryViewerOpenParams
     }
 
-    function watch() {
+    function watch(hostId: string | null = 'host-1') {
       const opens: Opened[] = []
       const sink = { drawFrame: vi.fn(() => true), resizeCanvas: vi.fn() }
       vi.stubGlobal(
@@ -4173,7 +4175,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         monotonicMs: () => fakeNow,
         idleSuspendMs: 5 * 60_000,
       })
-      attachRemoteDesktopViewer('host-1', 'Mac', sink)
+      attachRemoteDesktopViewer(hostId, 'Mac', sink, { quality: 'crisp' })
       const last = () => opens.at(-1)!
       const pass = (ms: number) => {
         fakeNow += ms
@@ -4218,9 +4220,187 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         })
       const drop = (routeKind: RemoteDesktopRouteKind) =>
         last().emit({ type: 'closed', transportDropped: true, routeKind })
-      const session = () => useRemoteDesktopSessionsStore.getState().byKey['host-1']!
+      const session = () =>
+        useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey(hostId)]!
       return { opens, sink, last, pass, picture, live, ready, drop, session }
     }
+
+    describe('when the computer returns', () => {
+      const online = { state: 'online', peer: true } as const
+      const offline = { state: 'offline' } as const
+      function report(connection: HostConnection) {
+        useHostsStore.setState({
+          status: {
+            self: { name: 'Here', platform: 'darwin', version: '0.2.18', model: 'Mac' },
+            plainTextKey: false,
+            keyFailed: false,
+            hosts: [
+              {
+                id: 'host-1',
+                publicKey: 'key',
+                name: 'Mac',
+                platform: 'darwin',
+                version: '0.2.18',
+                addresses: [],
+                deviceName: 'Here',
+                addedAt: Date.UTC(2026, 0, 1),
+                lastOnlineAt: null,
+                removed: false,
+                connection,
+              },
+            ],
+          },
+        })
+      }
+
+      afterEach(() => {
+        useHostsStore.setState({ status: null })
+        useWebHostStore.setState({ host: null })
+      })
+
+      const fail = (t: ReturnType<typeof watch>) =>
+        t.last().emit({ type: 'error', error: { code: 'host_offline', message: '' } })
+
+      describe.each(['link first', 'picture first'])('%s', (order) => {
+        it.each([59, 61, 120, 301])('reopens once on return after %i seconds', async (seconds) => {
+          report(online)
+          const t = watch()
+          t.ready(1)
+          t.live('p2p')
+          await t.picture()
+          if (order === 'link first') report({ state: 'connecting' })
+          t.drop('p2p')
+          if (order === 'picture first') report(offline)
+
+          // Fail each scheduled attempt until the link comes back between two tries.
+          let elapsed = 0
+          for (let i = 0; ; i++) {
+            const delay = [0, 1, 2, 4, 8][i] ?? 10
+            if (elapsed + delay > seconds) break
+            elapsed += delay
+            await t.pass(delay * 1000)
+            expect(t.opens).toHaveLength(i + 2)
+            fail(t)
+          }
+          await t.pass((seconds - elapsed) * 1000)
+          const count = t.opens.length
+          report(online)
+          await t.pass(999)
+          expect(t.opens).toHaveLength(count + 1)
+          expect(t.last().params).toMatchObject({
+            replaces: 'rd_1',
+            displayIndex: 1,
+            quality: 'crisp',
+          })
+          expect(t.last().params?.takeOver).toBeUndefined()
+          const opening = t.last()
+          report({ ...online, rtt: 8 })
+          report(offline)
+          report(online)
+          await t.pass(10_000)
+          expect(t.opens.filter((o) => !o.isClosed())).toEqual([opening])
+          expect(t.opens).toHaveLength(count + 1)
+          t.ready(1)
+          t.live('p2p')
+          await t.picture()
+          expect(t.session()).toMatchObject({
+            phase: 'live',
+            hasFirstFrame: true,
+            heldFrame: false,
+          })
+        })
+      })
+
+      it('wakes the web home screen only on its own link returning', async () => {
+        const home = {
+          id: 'home',
+          name: 'Home',
+          platform: null,
+          version: null,
+          address: null,
+          connection: online,
+          lastOnlineAt: null,
+          device: { id: null, name: 'Here' },
+        }
+        useWebHostStore.setState({ host: home })
+        const t = watch(null)
+        t.live('p2p')
+        t.drop('p2p')
+        await t.pass(0)
+        fail(t)
+        useWebHostStore.setState({ host: { ...home, connection: offline } })
+        report(offline)
+        report(online)
+        expect(t.opens).toHaveLength(2)
+        useWebHostStore.setState({ host: home })
+        expect(t.opens).toHaveLength(3)
+        await t.pass(1000)
+        expect(t.opens).toHaveLength(3)
+      })
+
+      it('keeps the next delay after an early try and ignores repeated online reports', async () => {
+        const t = watch()
+        t.live('p2p')
+        report(offline)
+        t.drop('p2p')
+        await t.pass(0)
+        fail(t)
+        report(online)
+        expect(t.opens).toHaveLength(3)
+        fail(t)
+        report({ ...online, rtt: 9 })
+        await t.pass(1999)
+        expect(t.opens).toHaveLength(3)
+        await t.pass(1)
+        expect(t.opens).toHaveLength(4)
+      })
+
+      it.each([
+        'leave',
+        'disconnect',
+        'other_account',
+        'removed',
+        'host_disconnected',
+        'host_disabled',
+        'permissions_missing',
+        'plugin_not_installed',
+      ] as const)('does not reopen after %s', async (reason) => {
+        report(online)
+        const t = watch()
+        t.live('p2p')
+        await t.picture()
+        report(offline)
+        t.drop('p2p')
+        await t.pass(0)
+        if (reason === 'host_disconnected') {
+          t.last().emit({ type: 'closed', reason })
+        } else if (
+          reason === 'host_disabled' ||
+          reason === 'permissions_missing' ||
+          reason === 'plugin_not_installed'
+        ) {
+          t.last().emit({
+            type: 'error',
+            error: { code: 'unavailable', message: '', errorReason: reason },
+          })
+          expect(t.session().viewerError?.errorReason).toBe(reason)
+        } else {
+          fail(t)
+          if (reason === 'leave') detachRemoteDesktopViewer('host-1')
+          else if (reason === 'disconnect') disconnectRemoteDesktopSession('host-1')
+          else
+            pruneRemoteDesktopSessions(
+              reason === 'removed'
+                ? []
+                : [{ id: 'host-1', connection: { state: 'stopped', reason } }],
+            )
+        }
+        await t.pass(301_000)
+        report(online)
+        await t.pass(10_000)
+        expect(t.opens).toHaveLength(2)
+      })
+    })
 
     it.each(['rd-relay', 'own-relay', 'relay', 'p2p', 'lan-direct'] as const)(
       'comes back over %s at once, keeping its last frame until the next one',
