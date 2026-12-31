@@ -57,8 +57,9 @@ export class HostViewer {
   private lastAck?: number
   /** What was said before the control stream was there. */
   private readonly unsent: RemoteDesktopViewerToHostControl[] = []
+  private grant?: (granted: boolean) => void
   private barrier = FIRST_BARRIER
-  private readonly barriers = new Map<number, () => void>()
+  private readonly barriers = new Map<number, (answered: boolean) => void>()
 
   constructor(
     readonly id: string,
@@ -137,11 +138,8 @@ export class HostViewer {
     return this.over || this.lane.closed
   }
 
-  /** `replaces` is the window's viewer whose line broke. */
-  async openControl(
-    params: RemoteDesktopOpenParams & { replaces?: string },
-    signal: AbortSignal,
-  ): Promise<void> {
+  /** A trial names the viewer it may replace but opens in view mode to leave control there. */
+  async openControl(params: RemoteDesktopOpenParams, signal: AbortSignal): Promise<void> {
     const stream = await this.lane.openStream(
       {
         kind: 'plugin',
@@ -201,6 +199,7 @@ export class HostViewer {
   }
 
   write(message: RemoteDesktopViewerToHostControl): void {
+    if (message.type === 'session.setMode' && message.mode === 'view') this.grant?.(false)
     if (message.type === 'video.pause') this.media?.setHidden(message.paused)
     if (message.type === 'video.ack' && this.lastAck !== undefined) {
       const now = performance.now()
@@ -215,6 +214,20 @@ export class HostViewer {
     this.moves.control(this.control, this.inputs?.take(message) ?? message)
   }
 
+  /** Move control once, while both routes are live. */
+  requestControl(within: number): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.grant?.(false), within)
+      this.grant = (granted) => {
+        clearTimeout(timer)
+        this.grant = undefined
+        resolve(granted)
+      }
+      this.write({ type: 'session.takeOver' })
+    })
+  }
+
   /** Whether the host has read all that was written here before, asked `within` milliseconds. */
   readUp(within: number): Promise<boolean> {
     if (this.closed) return Promise.resolve(false)
@@ -226,7 +239,7 @@ export class HostViewer {
         resolve(answered)
       }
       const timer = setTimeout(() => done(false), within)
-      this.barriers.set(id, () => done(true))
+      this.barriers.set(id, done)
       this.write({ type: 'session.ping', id, sentAtMs: 0 })
     })
   }
@@ -235,6 +248,8 @@ export class HostViewer {
     if (this.over) return
     this.over = true
     this.ending.abort()
+    this.grant?.(false)
+    for (const done of this.barriers.values()) done(false)
     this.inputs?.setOpen(false)
     this.media?.close()
     this.back?.('closed')
@@ -247,8 +262,9 @@ export class HostViewer {
   private receive(message: RemoteDesktopHostToViewerControl): void {
     if (this.over) return
     if (message.type === 'session.pong' && message.id <= FIRST_BARRIER) {
-      return this.barriers.get(message.id)?.()
+      return this.barriers.get(message.id)?.(true)
     }
+    if (message.type === 'mode.changed' && message.mode === 'control') this.grant?.(true)
     if (message.type === 'cursor.image') this.cursors?.image(message.id)
     if (message.type === 'cursor.state' && this.cursors) {
       if (this.cursors.reliable(message)) this.showCursor(message)
