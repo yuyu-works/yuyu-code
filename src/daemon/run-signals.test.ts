@@ -514,17 +514,22 @@ describe('runBoundedDaemonStop', () => {
     const { steps, stop, events } = fixture()
     const failure = new Error('account failed')
     steps.flushAccount.mockRejectedValue(failure)
+    const allowHostsToStop = Promise.withResolvers<void>()
     steps.stopHosts.mockImplementation(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 100))
+      await allowHostsToStop.promise
       events.push('hosts')
     })
     const done = stop().catch((error: unknown) => {
       events.push('rejected')
       return error
     })
-    await vi.advanceTimersByTimeAsync(50)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(steps.flushAccount).toHaveBeenCalledOnce()
+    expect(steps.stopHosts).toHaveBeenCalledOnce()
+    expect(steps.flushStores).not.toHaveBeenCalled()
+    expect(steps.releaseControl).not.toHaveBeenCalled()
     expect(events).toEqual([])
-    await vi.advanceTimersByTimeAsync(50)
+    allowHostsToStop.resolve()
     expect(await done).toBe(failure)
     expect(events).toEqual(['hosts', 'stores', 'control', 'rejected'])
   })

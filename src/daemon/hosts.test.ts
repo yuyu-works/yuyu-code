@@ -139,17 +139,20 @@ describe('Daemon host shutdown', () => {
       const events: string[] = []
       const failingHost: { stop(): Promise<void> } = internal[host]
       vi.spyOn(failingHost, 'stop').mockRejectedValue(failure)
+      const allowSave = Promise.withResolvers<void>()
       vi.spyOn(internal.agent, 'stop').mockImplementation(async () => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 100))
+        await allowSave.promise
         events.push('saved')
       })
       const done = hosts.stop().catch((error: unknown) => {
         events.push('failed')
         return error
       })
-      await vi.advanceTimersByTimeAsync(50)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(failingHost.stop).toHaveBeenCalledOnce()
+      expect(internal.agent.stop).toHaveBeenCalledOnce()
       expect(events).toEqual([])
-      await vi.advanceTimersByTimeAsync(100)
+      allowSave.resolve()
       expect(await done).toBe(failure)
       expect(events).toEqual(['saved', 'failed'])
     },
