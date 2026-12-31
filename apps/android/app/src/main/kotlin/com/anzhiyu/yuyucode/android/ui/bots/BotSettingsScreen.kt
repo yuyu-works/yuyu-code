@@ -185,7 +185,7 @@ fun BotSettingsScreen(
     }
 
     var spaceSummary by remember(host.id, botId) { mutableStateOf<BotSpaceList?>(null) }
-    val botRoutines = rememberBotRoutines(app, host, botId)
+    val botRoutines = rememberBotRoutines(host, botId)
     var showRoutines by rememberSaveable(host.id, botId) { mutableStateOf(false) }
 
     var avatarPickerOpen by remember { mutableStateOf(false) }

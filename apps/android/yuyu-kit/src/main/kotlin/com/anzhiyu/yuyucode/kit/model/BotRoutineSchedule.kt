@@ -1,12 +1,14 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import java.time.Instant
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
-/** An enabled one-time run can still be waiting for a slot after its scheduled time. */
-fun Routine.isScheduleSpent(now: Long, hostTimeZone: String?, phoneZone: ZoneId = ZoneId.systemDefault()): Boolean {
-    if (state == Routine.State.Done) return true
-    val once = schedule as? Schedule.Once ?: return false
-    if (state != Routine.State.Off) return false
-    val zone = trigger.scheduleZone(hostTimeZone, phoneZone).id
-    return once.problem(now.toDouble(), zone)?.reason == ScheduleProblem.Reason.Past
+data class BotRoutineSchedule(val next: ZonedDateTime?, val failure: RoutineRun?)
+
+/** The end of a schedule and the outcome of its last run are independent, even during a manual retry. */
+fun Routine.botSchedule(phoneZone: ZoneId): BotRoutineSchedule {
+    val next = nextRunAt?.takeIf { it.isFinite() && enabled && state == Routine.State.On && owedWait == null }
+        ?.let { Instant.ofEpochMilli(it.toLong()).atZone(phoneZone) }
+    return BotRoutineSchedule(next, lastRun?.takeIf { it.status.isFailed })
 }

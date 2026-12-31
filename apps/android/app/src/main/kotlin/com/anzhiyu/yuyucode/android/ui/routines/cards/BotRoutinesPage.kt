@@ -16,7 +16,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -30,21 +29,17 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.PullToRefresh
-import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineFreshCount
-import com.anzhiyu.yuyucode.android.ui.routines.cards.changedRoutineMessage
 import com.anzhiyu.yuyucode.android.ui.routines.cards.routineShape
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.routines
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.Routine
-import com.anzhiyu.yuyucode.kit.model.RoutineChange
 import com.anzhiyu.yuyucode.kit.model.RunStatus
-import com.anzhiyu.yuyucode.kit.model.isScheduleSpent
+import com.anzhiyu.yuyucode.kit.model.botSchedule
 import java.time.ZoneId
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
@@ -55,14 +50,12 @@ internal class BotRoutines(
     val snapshot: HostRoutinesSnapshot,
     val online: Boolean,
     val hostName: String,
-    val saving: Map<String, Boolean>,
     val reload: suspend () -> Unit,
-    val toggle: (Routine, Boolean) -> Unit,
 )
 
 /** Keep the settings shortcuts and the Bot's own list on the same host snapshot. */
 @Composable
-internal fun rememberBotRoutines(app: AppModel, host: HostModel, botId: String): BotRoutines = key(host, botId) {
+internal fun rememberBotRoutines(host: HostModel, botId: String): BotRoutines = key(host, botId) {
     val lists = remember { RoutineCardLists() }
     val loading = rememberRoutinesHostLoadState(
         targetHosts = listOf(host),
@@ -86,45 +79,7 @@ internal fun rememberBotRoutines(app: AppModel, host: HostModel, botId: String):
             loadHost(host)
         }
     }
-    val scope = rememberCoroutineScope()
-    val saving = remember { mutableStateMapOf<String, Boolean>() }
-
-    fun toggle(shown: Routine, enabled: Boolean) {
-        val epoch = host.state.value.onlineEpoch ?: return
-        if (shown.id in saving || shown.enabled == enabled || app.lock.locked.value) return
-        saving[shown.id] = enabled
-        scope.launch {
-            try {
-                // A routine may have moved to another Bot or expired while this page was open.
-                val list = host.client.routines()
-                val fresh = list.routines.singleOrNull { it.id == shown.id }
-                if (list.problem != null || fresh == null || fresh.botId != botId || !shown.sameSettings(fresh) ||
-                    fresh.isScheduleSpent(System.currentTimeMillis(), list.timeZone) ||
-                    host.state.value.onlineEpoch != epoch || app.lock.locked.value
-                ) {
-                    app.showToast(changedRoutineMessage())
-                } else {
-                    val result = host.updateRoutine(shown.id, listOf(RoutineChange.Enabled(enabled))).await()
-                    val saved = result.getOrNull()
-                    val current = lists.snapshots[host.id]?.list?.routines?.singleOrNull { it.id == shown.id }
-                    if (saved != null && saved.id == shown.id && saved.botId == botId &&
-                        current != null && current.updatedAt <= saved.updatedAt && host.state.value.onlineEpoch == epoch
-                    ) {
-                        lists.applyReceipt(host.id, emptyList(), shown.id, saved)
-                    }
-                }
-                loadHost(host)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                app.showToast(error.message?.takeIf { it.isNotBlank() } ?: t("Failed to save routine"))
-            } finally {
-                saving.remove(shown.id)
-            }
-        }
-    }
-
-    BotRoutines(rows, snapshot, state.isRoutineHostOnline(), state.name, saving, { loadHost(host) }, ::toggle)
+    BotRoutines(rows, snapshot, state.isRoutineHostOnline(), state.name) { loadHost(host) }
 }
 
 @Composable
@@ -193,13 +148,9 @@ internal fun BotRoutinesPage(
                         }
                     }
                     items(routines.rows, key = { it.id }) { routine ->
-                        val saving = routines.saving[routine.id]
-                        BotRoutineRow(
-                            routine, clock, snapshot.list.timeZone, saving,
-                            editable = routines.online && error == null && !snapshot.loading && saving == null,
-                            open = { onNavigate(AppRoute.RoutineDetail(host.id, routine.id)) },
-                            toggle = { routines.toggle(routine, it) },
-                        )
+                        BotRoutineRow(routine, clock) {
+                            onNavigate(AppRoute.RoutineDetail(host.id, routine.id))
+                        }
                     }
                     item {
                         Text(
@@ -228,28 +179,25 @@ internal fun BotRoutinesPage(
 private fun BotRoutineRow(
     routine: Routine,
     clock: ListClock,
-    hostZone: String?,
-    saving: Boolean?,
-    editable: Boolean,
     open: () -> Unit,
-    toggle: (Boolean) -> Unit,
 ) {
     val colors = Palette.colors
     val name = routine.name.ifBlank { t("Routine") }
-    val cadence = clock.cadence(routine.schedule)
+    val schedule = routine.botSchedule(clock.zone)
     val wait = routine.owedWait
     val paused = routine.state == Routine.State.Paused
-    val next = routine.nextRunAt?.toLong()
+    val next = schedule.next
     val line = when {
-        routine.state == Routine.State.Done -> t("Done")
-        !routine.enabled -> "$cadence · ${t("Off (routine)")}"
-        wait != null -> "$cadence · ${routineWaitTitle(wait)}"
+        routine.state == Routine.State.Done -> t("Ended")
+        !routine.enabled || routine.state == Routine.State.Off -> t("Off (routine)")
+        wait != null -> routineWaitTitle(wait)
         paused -> routine.pause?.resetsAt?.toLong()?.let {
             val time = listOfNotNull(clock.day(it), clock.time(it)).joinToString(" ")
             tf("Paused near the plan limit until %@", time)
         } ?: t("Paused near the plan limit")
-        next != null -> "${clock.time(next)} · $cadence"
-        else -> cadence
+        next != null -> tf("Next: %@", clock.datedTime(next))
+        routine.state == Routine.State.On -> t("On")
+        else -> t("Unknown")
     }
     val shape = routineShape()
     Row(
@@ -265,6 +213,10 @@ private fun BotRoutineRow(
                 RoutineFreshCount(routine.unseen.ended, clock.zh)
                 Text(line, color = if (paused || wait != null) colors.warning else colors.ink3, style = YuyuType.facts)
             }
+            schedule.failure?.let { last ->
+                Text(failureReason(last, clock.zh, includeStatus = true), color = colors.dangerStrong,
+                    style = YuyuType.facts, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             val status = when (routine.activeRun?.status) {
                 RunStatus.Queued -> t("Queued")
                 RunStatus.Starting -> t("Starting…")
@@ -274,8 +226,6 @@ private fun BotRoutineRow(
             }
             if (status != null) Text(status, color = colors.att, style = YuyuType.tag)
         }
-        if (!routine.isScheduleSpent(clock.now, hostZone)) {
-            YuyuSwitch(checked = saving ?: routine.enabled, onCheckedChange = toggle, enabled = editable, label = name)
-        }
+        YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
     }
 }
