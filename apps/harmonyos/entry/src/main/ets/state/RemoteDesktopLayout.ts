@@ -162,7 +162,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
       wheel = rect(width - 32 - WHEEL_WIDTH / 2, bar.y + BAR_HEIGHT - WHEEL_HEIGHT, WHEEL_WIDTH, WHEEL_HEIGHT);
     } else {
       left = around(width / 2 - step / 2, bar.y - 60, TARGET, TARGET);
-      if (!phone) {
+      if (!phone && space.buttons !== false) {
         // The picture goes up as far as it can, so that these leave a Dock clear, too.
         free.height = clamp(picture.height, left.y - free.y, free.height);
         picture = desktopPicture(width, height, space.aspect, free);
