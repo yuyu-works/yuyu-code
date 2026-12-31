@@ -48,7 +48,7 @@ class RemoteDesktopAudioPath internal constructor(
         opened?.cancel()
     }
 
-    internal suspend fun listen(createOutput: () -> RemoteDesktopAudioOutput): RemoteDesktopAudioFailure? {
+    internal suspend fun listen(createOutput: suspend () -> RemoteDesktopAudioOutput): RemoteDesktopAudioFailure? {
         val job = currentCoroutineContext().job
         synchronized(this) {
             if (retired || reader != null) return null
@@ -130,11 +130,12 @@ class RemoteDesktopSound(
     private val scope: CoroutineScope,
     initiallyEnabled: Boolean,
     private val save: (Boolean) -> Unit,
-    private val createOutput: (() -> RemoteDesktopAudioOutput)?,
+    createOutput: (suspend () -> RemoteDesktopAudioOutput)? = null,
     private val focus: RemoteDesktopAudioFocus,
     private val onFailure: (RemoteDesktopAudioFailure) -> Unit,
     private val onState: (visible: Boolean, selected: Boolean) -> Unit = { _, _ -> },
 ) {
+    private var createOutput = createOutput
     private var path: RemoteDesktopAudioPath? = null
     private var wanted = initiallyEnabled
     private var ended = false
@@ -147,6 +148,11 @@ class RemoteDesktopSound(
     private val playback = Mutex()
     val visible get() = path != null && createOutput != null
     val selected get() = visible && wanted && !ended
+
+    fun decoderAvailable(factory: suspend () -> RemoteDesktopAudioOutput) {
+        createOutput = factory
+        update()
+    }
 
     fun attach(next: RemoteDesktopAudioPath?) {
         if (path === next) return
@@ -204,11 +210,15 @@ class RemoteDesktopSound(
         if (!selected || !active || locked || speaking) return stop()
         if (focusState == null) {
             val id = ++requestId
-            focusState = focus.request { state ->
-                if (id == requestId) {
-                    focusState = state
-                    update()
+            focusState = try {
+                focus.request { state ->
+                    if (id == requestId) {
+                        focusState = state
+                        update()
+                    }
                 }
+            } catch (_: RuntimeException) {
+                RemoteDesktopAudioFocus.State.LOST
             }
         }
         when (focusState) {

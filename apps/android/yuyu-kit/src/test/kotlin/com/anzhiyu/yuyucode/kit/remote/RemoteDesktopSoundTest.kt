@@ -69,7 +69,7 @@ class RemoteDesktopSoundTest {
         saved = enabled
         sound = RemoteDesktopSound(
             scope = this, initiallyEnabled = enabled, save = { saved = it },
-            createOutput = if (supported) ::output else null, focus = focus,
+            createOutput = if (supported) suspend { output() } else null, focus = focus,
             onFailure = { failures.add(it) },
         )
         try {

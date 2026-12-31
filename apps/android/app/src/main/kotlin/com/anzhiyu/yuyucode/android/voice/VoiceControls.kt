@@ -190,6 +190,7 @@ internal fun rememberVoiceInput(
     draft: VoiceDraft? = null,
     draftHostOnline: Boolean? = null,
     draftHost: HostModel? = draft?.host,
+    playback: VoicePlaybackGate? = null,
     onResult: (String, Boolean) -> Unit,
 ): VoiceInput {
     val context = LocalContext.current
@@ -198,7 +199,7 @@ internal fun rememberVoiceInput(
     val current by rememberUpdatedState(onResult)
     val account = app?.account
     val session = key(account) { account?.voiceSessions?.collectAsState()?.value }
-    val voice = remember(app, isSample, session, draftHost, draft?.save) {
+    val voice = remember(app, isSample, session, draftHost, draft?.save, playback) {
         var startedOn: Any? = null
         // Keep the original server and writer. The updated editor can already belong to somebody else.
         val hosts = app?.knownHostStore
@@ -206,7 +207,7 @@ internal fun rememberVoiceInput(
         val owner = account?.status?.value?.accountOrNull?.profile?.id?.takeIf {
             draft != null && app?.hostById(draft.host.id) === draft.host && draft.host.currentKnownHost.accountId == it
         }
-        val controller = VoiceInputController(context, scope, session) { text, send ->
+        val controller = VoiceInputController(context, scope, session, playback) { text, send ->
             if (session?.isCurrent != false && app?.account?.voiceSessions?.value === session) {
                 // Only a recording started offline can explicitly queue across an outage.
                 val canSend = startedOn == null || startedOn === draftHost?.voiceConnection
