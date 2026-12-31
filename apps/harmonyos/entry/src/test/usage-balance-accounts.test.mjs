@@ -72,8 +72,8 @@ test('only distinct accounts with matching names get computer labels', () => {
   const data = board({ a: {}, b: { suffix: 'abcd' }, c: { preset: 'other' }, d: { currency: 'CNY' },
     e: { suffix: null }, f: { id: 'same', suffix: '' }, g: { id: 'same', suffix: ' ' }, h: { name: 'Extra', suffix: '' } });
   assert.deepEqual(data.cards.map(row => row.hostName), [...'abcdefg'].map(id => 'Computer ' + id).concat(''));
-  assert.deepEqual(data.page.title.sums.map(sum => sum.amount), [10, 70]);
-  assert.equal(data.note, '8 accounts');
+  assert.deepEqual(data.page.title.sums.map(sum => sum.amount), [10, 10]);
+  assert.match(data.note, /not added.*2 accounts/);
 });
 
 test('custom providers match by known hostname only and never by a preset of that name', () => {
@@ -83,7 +83,7 @@ test('custom providers match by known hostname only and never by a preset of tha
     d: { preset: null }, e: { preset: null }, f: { preset: 'api.example.org' } });
   assert.equal(data.cards.length, 5);
   assert.equal(data.cards[0].host, 'b');
-  assert.equal(data.page.title.sums[0].amount, 48);
+  assert.equal(data.page.title.sums[0].amount, 28);
 });
 
 test('a loading copy uses the known currency regardless of order and never replaces a reading', () => {
@@ -131,4 +131,18 @@ test('metered spending plots thirty complete days without mixing currencies', ()
   stats.starts = stats.starts.slice(2);
   assert.equal(metered().month, '');
   assert.deepEqual(metered().monthCosts, []);
+});
+
+test('different keys may share a wallet regardless of amounts and labels', () => {
+  for (const total of [30, 28]) {
+    const copies = { a: { total: 30 }, b: { total, suffix: '1234', name: 'Other label' } };
+    const data = board(copies);
+    assert.equal(data.cards.length, 2);
+    assert.equal(data.total, '');
+    assert.match(data.summary, /not added/i);
+    assert.equal(data.page.title.kind, 'separate');
+    const mixed = board({ ...copies, c: { preset: 'elsewhere' } });
+    assert.equal(mixed.total, '$10.00');
+    assert.deepEqual(mixed.page.title.sums, [{ currency: 'USD', amount: 10 }]);
+  }
 });

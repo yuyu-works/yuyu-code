@@ -8,6 +8,7 @@ export interface UsageProvider {
 }
 
 export interface Reading {
+  separate?: boolean;
   kind: string;
   currency?: string;
   amount?: number;
@@ -67,6 +68,7 @@ export function currencyRank(code: string): number { return code === 'CNY' ? 0 :
 export function balanceSums(readings: Reading[], keys: boolean): BalanceSum[] {
   const totals = new Map<string, number>();
   for (const r of readings) {
+    if (r.separate) continue;
     const value = keys ? r.left : r.kind === 'failed' ? r.old : r.amount;
     if (value != null && value > 0 && r.currency) totals.set(r.currency, (totals.get(r.currency) ?? 0) + value);
   }
@@ -96,6 +98,7 @@ export function balancePage(list: UsageProvider[], totals?: Reading[]): BalanceP
   const keys = balanceSums(readings, true);
   if (amounts.length || keys.length) return { title: { kind: amounts.length ? 'sum' : 'keys',
     sums: amounts.length ? amounts : keys, failed }, needs, order };
+  if (readings.some(r => r.separate)) return { title: { kind: 'separate', failed }, needs, order };
   const kind = readings.some(r => r.kind === 'unlimited') ? 'unlimited' : failed ? 'failed' :
     readings.some(r => r.kind === 'unread') ? 'reading' : readings.length ? 'metered' : 'none';
   return { title: { kind, failed }, needs, order };

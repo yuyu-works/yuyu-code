@@ -54,21 +54,21 @@ interface Copy {
   provider: HostModelProvider;
   agents: string[];
   service: string;
+  vendor: string;
   currency: string;
 }
 
-function serviceKey(provider: HostModelProvider, id: string): string {
-  const suffix = provider.last4?.trim();
-  if (suffix) {
-    const preset = provider.presetId?.trim();
-    if (preset) return JSON.stringify(['preset', preset, suffix]);
-    const urls = provider.endpoints;
+function vendorKey(provider: HostModelProvider): string | undefined {
+  const preset = provider.presetId?.trim();
+  if (preset) return JSON.stringify(['preset', preset]);
+  const urls = provider.endpoints;
+  if (urls) {
     for (const url of [urls.anthropic, urls.openaiChat, urls.openaiResponses, urls.gemini]) {
       const match = /^https?:\/\/(\[[\da-f:.]+\]|[^\s:/?#@\\]+)(?::\d+)?(?:[/?#]|$)/i.exec(url?.trim() ?? '');
-      if (match) return JSON.stringify(['host', match[1].toLowerCase(), suffix]);
+      if (match) return JSON.stringify(['host', match[1].toLowerCase()]);
     }
   }
-  return JSON.stringify(['single', id]);
+  return undefined;
 }
 
 function newer(a: Copy, b: Copy): Copy {
@@ -123,14 +123,17 @@ export class ProviderBoard {
       for (const item of providers[host.id] ?? []) {
         if (item.isLocal || item.category === 'local' || !item.enabled) continue;
         const id = JSON.stringify([host.id, item.id]);
-        const service = serviceKey(item, id);
+        const known = vendorKey(item);
+        const vendor = known ?? JSON.stringify(['reader', item.balanceReader]);
+        const suffix = item.last4?.trim();
+        const service = suffix && known ? JSON.stringify([vendor, suffix]) : id;
         const currency = (item.balance?.currency ?? item.currency ?? '').trim().toUpperCase();
         if (currency) {
           const known = currencies.get(service);
           // A loading copy can inherit one known currency, never guess between two.
           currencies.set(service, known === undefined || known === currency ? currency : '');
         }
-        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, currency });
+        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, vendor, currency });
       }
     }
 
@@ -167,7 +170,24 @@ export class ProviderBoard {
         read: money(value), reader: item.balanceReader ?? '', agents: Array.from(agents),
         toppedUp: value.balance?.toppedUp, granted: value.balance?.granted });
     }
-    const totals = Array.from(accounts.values()).map(copy => money(reading(copy, copy.id)));
+    // Different keys can draw from one wallet. Neither a key nor its amount identifies that wallet.
+    const wallets = new Map<string, Reading[]>();
+    const totals: Reading[] = [];
+    for (const copy of Array.from(accounts.values())) {
+      const value = money(reading(copy, copy.id));
+      totals.push(value);
+      if (value.amount == null && value.old == null) continue;
+      const group = JSON.stringify([copy.vendor, copy.currency]);
+      const members: Reading[] = wallets.get(group) ?? [];
+      members.push(value);
+      wallets.set(group, members);
+    }
+    let separate = false;
+    for (const members of Array.from(wallets.values())) {
+      if (members.length < 2) continue;
+      separate = true;
+      for (const member of members) member.separate = true;
+    }
     this.page = balancePage(sources, totals);
     this.cards = this.page.order.cards.map(id => rows.get(id)!);
     this.none = this.page.order.none.map(id => rows.get(id)!);
@@ -176,11 +196,15 @@ export class ProviderBoard {
     this.total = sums.map(row => balanceAmount(row.amount, row.currency, language)).join(' + ');
     const count = this.cards.length + this.none.length;
     this.summary = t(count === 1 ? '1 model provider' : count + ' model providers', count + ' 家模型服务商');
+    const caution = t('Balances that may share a wallet are not added together', '可能共用一个钱包的余额没有合计');
+    if (separate) this.summary += ' · ' + caution;
     const needs = this.page.needs;
     if (needs) this.summary += ' · ' + t(needs === 1 ? '1 needs attention' : needs + ' need attention', needs + ' 家要处理');
     const title = this.page.title;
     const notes: string[] = [];
+    if (separate) notes.push(caution);
     switch (title.kind) {
+      case 'separate': this.heading = t('See individual balances', '分别查看余额'); break;
       case 'need':
         this.heading = t(title.count === 1 ? '1 needs attention' : title.count + ' need attention', title.count + ' 家要你处理');
         if (title.out) notes.push(t(title.out + ' used up', title.out + ' 家用完了'));
@@ -191,7 +215,7 @@ export class ProviderBoard {
         if (title.sums) {
           this.amounts = title.sums.map(s => balanceAmount(s.amount, s.currency, language));
           this.heading = this.amounts.join(' + ');
-          const n = totals.filter(r => title.kind === 'keys' ? (r.left ?? 0) > 0 :
+          const n = totals.filter(r => !r.separate).filter(r => title.kind === 'keys' ? (r.left ?? 0) > 0 :
             (r.amount ?? r.old ?? 0) > 0).length;
           notes.push(title.kind === 'keys' ? t('Remaining quota', '密钥剩余额度') : t(n === 1 ? '1 account' : n + ' accounts', n + ' 个账户加起来'));
           const avg = recent(stats, 7, title.sums.map(c => c.currency), language).total;
