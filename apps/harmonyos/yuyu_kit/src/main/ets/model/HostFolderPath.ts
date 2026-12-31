@@ -190,7 +190,7 @@ export function normalizeHostFolderForComparison(path: string, platform: HostFol
 }
 
 export function isValidNewFolderName(raw: string): boolean {
-  return isValidHostEntryName(raw) && !raw.includes('..') && /[^\s.]/.test(raw);
+  return isValidHostEntryName(raw) && /[^\s.]/.test(raw);
 }
 
 export function isValidHostEntryName(raw: string): boolean {

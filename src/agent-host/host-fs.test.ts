@@ -8,6 +8,7 @@ import {
   hostFilePreviewReducer,
 } from '@shared/files'
 import { HostFsService } from './host-fs'
+import { setLocale } from './i18n'
 import { encodeAs } from './testing/encode'
 
 const tempDirs: string[] = []
@@ -18,7 +19,7 @@ afterEach(async () => {
   }
 })
 
-async function createHarness() {
+async function createHarness(platform = process.platform) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-host-fs-'))
   tempDirs.push(home)
   await mkdir(path.join(home, 'Downloads'), { recursive: true })
@@ -26,7 +27,7 @@ async function createHarness() {
 
   const trashed: string[][] = []
   const service = new HostFsService({
-    platform: process.platform,
+    platform,
     homeDir: () => home,
     media: vi.fn(async () => null),
     describeMedia: vi.fn(async () => null),
@@ -88,7 +89,7 @@ describe('HostFsService (fs.*)', () => {
 
   it('accepts only one new folder name under the selected parent', async () => {
     const { home, service } = await createHarness()
-    for (const name of ['Documents/a', 'a\\b', '..', '.', ' . . ', 'a..b', '  ', '...']) {
+    for (const name of ['Documents/a', 'a/b', 'a\\b', '..', '.', ' . . ', '  ', '...', 'a\0b']) {
       await expect(service.mkdir(home + path.sep + name, home)).rejects.toMatchObject({
         code: 'invalid_params',
       })
@@ -101,7 +102,7 @@ describe('HostFsService (fs.*)', () => {
   it('checks legacy folder requests before resolving dots or creating missing parents', async () => {
     const { home, service } = await createHarness()
     const parent = path.join(home, 'Documents')
-    for (const name of ['../outside', '..\\outside', 'new/child', ' . ', 'a..b', '   ']) {
+    for (const name of ['../outside', '..\\outside', 'new/child', ' . ', '..', '   ']) {
       await expect(service.mkdir(parent + path.sep + name)).rejects.toMatchObject({
         code: 'invalid_params',
         message: expect.stringMatching(/folder/i),
@@ -111,6 +112,44 @@ describe('HostFsService (fs.*)', () => {
     expect(await readdir(home)).not.toContain('outside')
     await service.mkdir(path.join(parent, 'A.B'))
     expect(await readdir(parent)).toEqual(['A.B'])
+  })
+
+  it.each([true, false])('keeps embedded dots (parent supplied: %s)', async (withParent) => {
+    const { home, service } = await createHarness()
+    const parent = path.join(home, 'Documents')
+    const names = ['a..b', 'v1.0..v1.1', '2026-01..2026-03']
+    for (const name of names) {
+      await service.mkdir(path.join(parent, name), withParent ? parent : undefined)
+    }
+    expect((await readdir(parent)).sort()).toEqual(names.sort())
+  })
+
+  it.each(['en', 'zh-CN'] as const)('explains Windows folder name errors in %s', async (locale) => {
+    const { service } = await createHarness('win32')
+    const parent = 'C:\\Files'
+    const meeting = path.win32.join(parent, '会议 10:30')
+    setLocale(locale)
+    try {
+      await expect(service.mkdir(meeting, parent)).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringContaining(locale === 'zh-CN' ? '不允许的字符' : 'invalid character'),
+      })
+      await expect(service.mkdir(path.win32.join(parent, '资料.'))).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringContaining(locale === 'zh-CN' ? '句点或空格结尾' : 'period or space'),
+      })
+    } finally {
+      setLocale('en')
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('allows colons and final dots on macOS', async () => {
+    const { home, service } = await createHarness('darwin')
+    const parent = path.join(home, 'Documents')
+    for (const name of ['会议 10:30', '资料.']) {
+      await service.mkdir(path.join(parent, name), parent)
+      expect(await readdir(parent)).toContain(name)
+    }
   })
 
   it('supports stat, read, version-checked write, mkdir, rename and delete', async () => {

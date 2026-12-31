@@ -84,7 +84,7 @@ public struct HostFolderShortcut: Equatable, Hashable, Identifiable, Sendable {
 /// on a remote Kettu host.
 public enum HostFolderPath {
   public static func isValidNewFolderName(_ name: String) -> Bool {
-    name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\\0")) == nil && !name.contains("..")
+    name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\\0")) == nil
       && name.contains { !$0.isWhitespace && $0 != "." }
   }
 

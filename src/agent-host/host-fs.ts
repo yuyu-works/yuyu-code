@@ -32,7 +32,7 @@ import {
   type HostFsRootsResult,
   type HostFsStatResult,
 } from '@shared/files'
-import { folderNameErrorMessage, validateFolderName } from '@shared/folder-name'
+import { validateFolderName } from '@shared/folder-name'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
@@ -561,9 +561,11 @@ export class HostFsService {
       name = parts.pop() ?? ''
       if (parts.some((part) => !/[^\s.]/.test(part))) throw invalidName()
     }
-    if (!/[^\s.]/.test(name) || name.includes('..') || /[\\/]/.test(name)) throw invalidName()
+    if (!/[^\s.]/.test(name) || /[\\/]/.test(name)) throw invalidName()
     const problem = validateFolderName(name, this.deps.platform)
-    if (problem) throw invalidParams(folderNameErrorMessage(problem, this.deps.platform))
+    if (problem === 'windowsChars') throw invalidParams(t('paths.windowsNameChars', { name }))
+    if (problem === 'windowsTrailing') throw invalidParams(t('paths.windowsNameEnding'))
+    if (problem) throw invalidParams(t('paths.invalidName', { name }))
     const target = this.resolveTarget(rawPath)
     try {
       await mkdir(target)

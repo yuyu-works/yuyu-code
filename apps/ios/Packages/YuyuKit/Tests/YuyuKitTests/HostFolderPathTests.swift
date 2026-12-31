@@ -34,10 +34,12 @@ private final class DrivesStubChannel: HostChannel, Sendable {
 
 @Suite struct HostFolderPathTests {
   @Test func singleFolderNames() {
-    for name in ["", "   ", ".", "..", " . . ", "a..b", "a/b", "a\\b", "a\0b"] {
+    for name in ["", "   ", ".", "..", " . . ", "a/b", "a\\b", "a\0b"] {
       #expect(!HostFolderPath.isValidNewFolderName(name))
     }
-    #expect(HostFolderPath.isValidNewFolderName(".notes 2"))
+    for name in [".notes 2", "a..b", "v1.0..v1.1", "2026-01..2026-03"] {
+      #expect(HostFolderPath.isValidNewFolderName(name))
+    }
   }
 
   @Test func detectsPlatformFromSystemAndFallbackPath() {

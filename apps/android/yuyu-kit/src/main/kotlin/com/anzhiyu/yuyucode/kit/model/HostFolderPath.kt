@@ -81,7 +81,7 @@ data class HostFolderShortcut(
  */
 object HostFolderPath {
     fun isValidNewFolderName(name: String): Boolean =
-        name.any { it != '.' && !it.isWhitespace() } && ".." !in name &&
+        name.any { it != '.' && !it.isWhitespace() } &&
             '/' !in name && '\\' !in name && '\u0000' !in name
 
     /** Virtual location above a Windows host's drive roots, matching desktop's `DRIVES`. */

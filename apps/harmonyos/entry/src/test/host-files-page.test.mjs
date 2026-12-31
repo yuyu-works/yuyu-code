@@ -195,17 +195,17 @@ test('keyboard Done submits only a single valid folder name once, just like the 
   page.build = () => page.NameSheet();
   const [input] = all(page, 'TextInput');
   assert.deepEqual(input.enterKeyType, ['EnterKeyType.Done']);
-  for (const name of ['  ', 'a/b', 'a\\b', 'a..b', ' . . ']) {
+  for (const name of ['  ', 'a/b', 'a\\b', '..', ' . . ']) {
     input.onChange[0](name);
     input.onSubmit[0]();
     assert.equal(page.naming, true);
     assert.deepEqual(calls, []);
   }
-  input.onChange[0]('New folder');
+  input.onChange[0]('a..b');
   input.onSubmit[0]();
   input.onSubmit[0]();
   assert.equal(page.naming, false);
-  assert.deepEqual(calls, [[null, 'New folder']]);
+  assert.deepEqual(calls, [[null, 'a..b']]);
 });
 
 test('the folder name sheet makes room for the keyboard and keeps the action row outside the scroller', () => {
@@ -224,12 +224,14 @@ test('the folder name sheet makes room for the keyboard and keeps the action row
   assert.deepEqual(all(page, 'Scroll')[0].flexShrink, [1]);
   assert.deepEqual(all(page, 'Row')[0].flexShrink, [0]);
   const [input] = all(page, 'TextInput');
-  for (const name of ['a/b', 'a\\b', 'a..b', ' . . ']) {
+  for (const name of ['a/b', 'a\\b', '..', ' . . ']) {
     input.onChange[0](name);
     assert.deepEqual(all(page, 'Button').at(-1).enabled, [false]);
   }
-  input.onChange[0]('Archive');
-  assert.deepEqual(all(page, 'Button').at(-1).enabled, [true]);
+  for (const name of ['Archive', 'a..b', '2026-01..2026-03']) {
+    input.onChange[0](name);
+    assert.deepEqual(all(page, 'Button').at(-1).enabled, [true]);
+  }
 });
 
 async function folderPage(total) {
