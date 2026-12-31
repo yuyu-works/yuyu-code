@@ -21,7 +21,7 @@ struct QuotaAccountRow: View {
             Text(verbatim: card.name).font(Typography.scaled(14, .semibold, relativeTo: .body))
               .truncationMode(.middle).layoutPriority(1)
             Spacer(minLength: 0)
-            if width >= 404, let tier = card.card.tier { Text(verbatim: tier).foregroundStyle(Palette.ink3) }
+            if large || width >= 378, let tier = card.card.tier { Text(verbatim: tier).foregroundStyle(Palette.ink3) }
             if custom { Image(icon: .drag).foregroundStyle(Palette.faint) }
           }.lineLimit(1).minimumScaleFactor(0.72)
           QuotaRings(card: card, now: now, mode: displayMode, size: large ? 104 : width < 360 ? 54 : 62)
@@ -78,7 +78,7 @@ struct QuotaAccountRow: View {
   private var date: String {
     let words = card.card.subscription.map { SubscriptionWords($0, now: UsageFormat.date(now)) }
     let label = SubscriptionWords.badge(card.risk, left: words?.left) ?? words?.title
-    return [width < 404 ? card.card.tier : nil, label].compactMap { $0 }.joined(separator: " · ")
+    return [!large && width < 378 ? card.card.tier : nil, label].compactMap { $0 }.joined(separator: " · ")
   }
 }
 

@@ -62,7 +62,8 @@ import Testing
     #expect(cases.count == 6)
     for item in cases {
       let tab = UsagePageRules.second(plans: item.plans, providers: item.providers, last: item.last)
-      #expect(tab == item.want, "Plans \(String(describing: item.plans)), providers \(item.providers), last \(item.last)")
+      #expect(
+        tab == item.want, "Plans \(String(describing: item.plans)), providers \(item.providers), last \(item.last)")
     }
   }
 
@@ -72,5 +73,21 @@ import Testing
     for item in cases {
       #expect(UsagePageRules.series(item.seen) == item.want, "Agents \(item.seen)")
     }
+  }
+
+  @Test func olderHostsNeedNoCapOrDashboardFields() throws {
+    let decoder = JSONDecoder()
+    let old = try decoder.decode(
+      HostProviderBalance.self, from: Data(#"{"total":12,"currency":"CNY","fetchedAt":1200}"#.utf8))
+    #expect(old.total == 12)
+    #expect(old.limit == nil)
+    #expect(old.unlimited == nil)
+    let preset = try decoder.decode(
+      ProviderPreset.self, from: Data(#"{"id":"demo","name":"Demo","keyUrl":"https://example.com/keys"}"#.utf8))
+    #expect(preset.dashboardUrl == nil)
+    let current = try decoder.decode(
+      ProviderPreset.self, from: Data(#"{"id":"demo","name":"Demo","dashboardUrl":"https://example.com/billing"}"#.utf8)
+    )
+    #expect(current.dashboardUrl == "https://example.com/billing")
   }
 }

@@ -572,8 +572,11 @@ private struct UsageBar: ViewModifier {
       }
       if part == .stats, model.window == nil, case .custom(let from, let to) = model.range {
         let calendar = UsageCalendar()
-        Text(verbatim: "· " + UsageWords.span(DayRange(from: from, to: calendar.add(days: 1, to: to)), calendar))
-          .lineLimit(1).minimumScaleFactor(0.7)
+        Text(
+          verbatim: "· "
+            + UsageFormat.range(DayRange(from: from, to: calendar.add(days: 1, to: to)), calendar: calendar)
+        )
+        .lineLimit(1).minimumScaleFactor(0.7)
       }
       if let at = model.readAt, model.showingSaved || (!model.busy && !model.loading) {
         let offline = !hosts.isEmpty && !hosts.contains(where: \.mayAnswer)

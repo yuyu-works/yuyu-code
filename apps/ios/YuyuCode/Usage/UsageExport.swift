@@ -288,6 +288,7 @@ struct UsageExport {
           return [
             "hour": .int(hour), "tokens": .int(parts.total), "requests": .int(parts.requests),
             "turns": .int(parts.turns), "estimatedCost": costMap(parts, \.cost),
+            "cacheShare": parts.inputCacheShare.map { .double(Self.rounded($0, 6)) } ?? .null,
           ]
         }),
     ]
