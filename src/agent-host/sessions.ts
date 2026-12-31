@@ -1159,8 +1159,8 @@ import {
   isPersistentHarnessAlwaysOption,
 } from './sessions/config-values'
 import {
-  sameSummaryValue,
-  snapshotSummaryForDiff,
+  type CachedSummary,
+  updateSummary,
   sameStillRunning,
   mergePiSubagentUsage,
 } from './sessions/summary-diff'
@@ -1676,7 +1676,7 @@ export class SessionManager {
   private readonly keptWorktrees = new Map<string, WorktreeKeptRepository[]>()
   private readonly remoteRetryable = new Set<string>()
   private readonly checkingRemoteRetry = new Set<string>()
-  private readonly lastSummaries = new Map<string, SessionSummary>()
+  private readonly lastSummaries = new Map<string, CachedSummary>()
   /** Reports on their way to each session, until they are queued there or given up. */
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
@@ -4724,7 +4724,7 @@ export class SessionManager {
     this.homeGrant.invalidateIfChanged(sessionId)
     const summary = this.summary(sessionId)
     if (live) live.stillShown = summary.stillRunning ?? null
-    const prev = this.lastSummaries.get(sessionId)
+    const prev = this.lastSummaries.get(sessionId)?.summary
     if (
       summary.origin === 'bot_work' &&
       summary.bot?.homeHostId &&
@@ -4733,9 +4733,8 @@ export class SessionManager {
           (summary.status === 'auth_required' || summary.status === 'failed')))
     )
       this.checkRemoteRetry(sessionId)
-    if (!prev || !sameSummaryValue(prev, summary)) {
+    if (updateSummary(this.lastSummaries, summary, this, this.deps.events)) {
       if (live) this.flushPatches(live)
-      this.lastSummaries.set(sessionId, snapshotSummaryForDiff(summary))
       this.pluginSessions.changed(prev, summary)
       this.updateBusy(sessionId)
       if (live?.prepared) {
@@ -8804,7 +8803,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) this.refreshRelease(live)
     if (
-      this.lastSummaries.get(sessionId)?.canRetryBotWorkWithAgent &&
+      this.lastSummaries.get(sessionId)?.summary.canRetryBotWorkWithAgent &&
       this.deps.botWorkSuperseded?.(sessionId)
     )
       this.touch(sessionId)

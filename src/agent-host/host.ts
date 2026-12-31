@@ -4867,6 +4867,8 @@ export class AgentHost {
         patches: (counted, portIds, legacy, withImageRefs) => {
           sendSessionPatches(this.hub, this.epoch, counted, portIds, legacy, withImageRefs)
         },
+        chatUnreadChanged: (botId, sessionId) =>
+          void this.bots.chatUnreadChanged(botId, sessionId).catch(() => {}),
         summary: (summary, portIds, rev) => {
           if (summary.side) {
             const aside: HostEvent = { type: 'session.side', summary }

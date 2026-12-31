@@ -5130,6 +5130,16 @@ export class BotManager {
     }
   }
 
+  /** Only a chat that owns the last dot can change the badge without changing its summary. */
+  async chatUnreadChanged(botId: string, sessionId: string): Promise<void> {
+    const bot = this.bots.get(botId)
+    if (!bot || this.disposed || bot.unread || this.failures.has(botId)) return
+    const chats = this.openChatSessions(bot)
+    if (!chats.includes(sessionId)) return
+    if (chats.some((id) => id !== sessionId && this.deps.sessions.isChatUnread?.(id))) return
+    await this.emitBotChanged(bot)
+  }
+
   /** Sends a Bot's view again after something it shows changed elsewhere, such as a grant card. */
   async viewChanged(botId: string): Promise<void> {
     const bot = this.bots.get(botId)
