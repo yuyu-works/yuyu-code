@@ -16,6 +16,7 @@ import {
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
+import type { ClipEvent } from '@shared/remote-desktop-clip-lane'
 import { RemoteDesktopPictureTarget } from '@shared/remote-desktop-picture'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
@@ -150,6 +151,7 @@ interface Viewer {
   replaces: string | undefined
   control: Stream
   video: Stream | null
+  clip?: Stream
   sent: number
   acked: number[]
   read: RemoteDesktopViewerToHostControl[]
@@ -189,7 +191,10 @@ export class Host {
     },
   ): void {
     const id = meta.viewerId
-    if (channel === 'rd/clip') return
+    if (channel === 'rd/clip') {
+      this.viewers.get(id)!.clip = stream
+      return
+    }
     if (channel === 'rd/audio') {
       expect(this.viewers.get(id)?.video).toBeTruthy()
       expect(meta).toMatchObject({ viewerId: id, v: 1 })
@@ -396,6 +401,7 @@ export function open(
     punchFailed?: boolean
     readsReplaces?: () => boolean
     onControl?: (message: RemoteDesktopHostToViewerControl) => void
+    onClip?: (event: ClipEvent) => void
   } = {},
   hostLeft?: () => Promise<boolean>,
 ) {
@@ -461,6 +467,7 @@ export function open(
     send: (message) => {
       sent.push({ at: now(), message })
       if (message.type === 'control') known.onControl?.(message.message)
+      if (message.type === 'clip') known.onClip?.(message)
     },
     ended: () => ended++,
     log: (line) => log.push(line),

@@ -185,6 +185,7 @@ export class ViewerSession {
   private announced: Carrier | null = null
   /** Who takes the input: the one shown, but for a moment while the picture moves. */
   private hands: Carrier | null = null
+  private clipOpen = false
   /** The one a move is trying out. */
   private next: Carrier | null = null
   private live = false
@@ -299,10 +300,26 @@ export class ViewerSession {
     }
   }
 
+  private get inputReady(): boolean {
+    return !this.paused && this.mode === 'control' && sameDisplay(this.display, this.hands?.display)
+  }
+
+  private get clipRoute(): Carrier | null {
+    return this.inputReady && !this.waiting && !this.selectingDisplay ? this.hands : null
+  }
+
+  private reportClip(carrier: Carrier, open = carrier.viewer.clip.connected): void {
+    if (this.clipOpen === open) return
+    this.clipOpen = open
+    this.options.send({ type: 'clip', viewerId: carrier.viewer.id, open })
+  }
+
   async writeClip(id: string, bytes: Uint8Array): Promise<void> {
-    if (this.over || !this.hands || this.hands !== this.shown || this.hands.viewer.id !== id)
-      throw new Error('Clipboard route changed')
-    await this.hands.viewer.clip.write(id, bytes)
+    // A cancellation can still retire the pending write on a paused or demoted route.
+    const cancel = bytes.length === 16 && bytes[1] === 4
+    const route = cancel && !this.waiting ? this.hands : this.clipRoute
+    if (this.over || !route || route.viewer.id !== id) throw new Error('Clipboard route changed')
+    await route.viewer.clip.write(id, bytes)
   }
 
   /** What the window says to the host. */
@@ -313,6 +330,8 @@ export class ViewerSession {
       return
     }
     switch (message.type) {
+      case 'clipboard.target':
+        return this.clipRoute?.viewer.write(message)
       case 'video.ack': {
         if (message.seq <= this.seqFloor || this.seqBase === null) return
         return this.shown.viewer.write({ ...message, seq: message.seq - this.seqBase })
@@ -372,11 +391,7 @@ export class ViewerSession {
     if (this.over) return
     // Until takeover succeeds, the input route can still be showing a different monitor.
     const { hands } = this
-    const stale =
-      this.paused ||
-      this.mode === 'view' ||
-      target !== this.inputTarget ||
-      !sameDisplay(this.display, hands?.display)
+    const stale = !this.inputReady || target !== this.inputTarget
     if (message.type === 'input') {
       const { event } = message
       const release =
@@ -389,8 +404,6 @@ export class ViewerSession {
     } else if (message.type === 'input.releaseAll') {
       this.pressed.clear()
       this.quietWait?.abort()
-    } else if (message.type === 'clipboard.target') {
-      if (stale) return
     } else if (message.type === 'clipboard') {
       // Sync belongs to the computer. Only an explicit paste targets a display.
       if (this.paused || this.mode === 'view' || (message.paste && stale)) return
@@ -515,7 +528,9 @@ export class ViewerSession {
         attempt.path!.lane,
         {
           clip: (event) => {
-            if (this.shown === carrier && this.hands === carrier) this.options.send(event)
+            if (carrier !== this.hands || this.waiting) return
+            if (event.open !== undefined) this.reportClip(carrier, event.open)
+            else if (carrier === this.clipRoute) this.options.send(event)
           },
           control: (message) => this.fromHost(carrier, message),
           packet: (packet) => this.fromPicture(carrier, packet),
@@ -587,6 +602,10 @@ export class ViewerSession {
   private fromHost(carrier: Carrier, message: RemoteDesktopHostToViewerControl): void {
     if (this.over) return
     // Clipboard changes follow control, which can lag behind the picture.
+    if (message.type === 'clipboard.image') {
+      if (carrier === this.clipRoute) this.toWindow(message)
+      return
+    }
     if (message.type === 'clipboard' || message.type === 'clipboard.long') {
       if (carrier !== this.hands || this.mode !== 'control' || this.paused) return
       if (this.waiting?.some(({ message }) => message.type === 'clipboard')) return
@@ -868,13 +887,6 @@ export class ViewerSession {
     if (!sameDisplay(from.display, to.display)) return this.stay('different display')
     const before = this.route()
     const picturedAt = performance.now()
-    // Cancel the paste, but keep the original stream until control actually moves.
-    if (from.viewer.clip.connected) {
-      // The input route may stay live while a key is held. Revoke the old paste on it now.
-      from.viewer.write({ type: 'clipboard.cancel' })
-      from.viewer.clip.withdraw()
-      this.options.send({ type: 'clip', viewerId: from.viewer.id, open: false })
-    }
     this.show(to)
     if (!(await this.handOver(from, to))) return this.stay('no control there')
     if (this.over) return 'over'
@@ -901,8 +913,7 @@ export class ViewerSession {
       this.selectingDisplay = false
       this.displayReport = undefined
       this.show(from)
-      if (from.viewer.clip.connected)
-        this.options.send({ type: 'clip', viewerId: from.viewer.id, open: true })
+      this.reportClip(from)
       if (from.display && !sameDisplay(this.display, from.display)) {
         this.fromHost(from, {
           type: 'displays.changed',
@@ -937,6 +948,11 @@ export class ViewerSession {
     }
     this.pressed.clear()
     // Only the actual handoff needs a queue. The old stream stays live until this point.
+    if (from.viewer.clip.connected) {
+      from.viewer.write({ type: 'clipboard.cancel' })
+      from.viewer.clip.withdraw()
+      this.reportClip(from, false)
+    }
     this.waiting = []
     // A view request goes out immediately. A ping sent before it cannot confirm its release.
     const readBy = performance.now() + READ_UP_MS
@@ -956,8 +972,7 @@ export class ViewerSession {
     if (moved) {
       this.hands = to
       this.reportDisplay()
-      if (to.viewer.clip.connected)
-        this.options.send({ type: 'clip', viewerId: to.viewer.id, open: true })
+      this.reportClip(to)
     }
     const waited = this.waiting
     this.waiting = null

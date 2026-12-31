@@ -1,9 +1,11 @@
 // A Remote Desktop window against a host that answers as `host-service` does, over ways that open,
 // fail and break on the test's clock.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
+import { ClipTransfer, clipFrame } from '@shared/remote-desktop-clip'
+import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { HostViewer } from './rd-viewer-lane'
 import type { MediaConnection, BackReason } from './rd-media/line'
 import {
@@ -1128,6 +1130,191 @@ describe('moving a picture from a relay to a better way', () => {
     expect(t.host.shared).toEqual([true, true])
     expect(t.of('clip').every(({ message }) => !message.open)).toBe(true)
   })
+
+  async function movingImages(clicks = 1) {
+    const received: Uint8Array[] = []
+    const pasted: string[] = []
+    const png = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    const t = open(
+      { direct: { failsAt: 50 }, p2p: { at: 3500 }, node: { at: 500 } },
+      { clipboard: true },
+      true,
+      {
+        onClip: (event) => viewer.lane(event, (id, data) => t.session.writeClip(id, data)),
+        onControl: (message) => {
+          if (message.type === 'clipboard.image') viewer.imageStatus(message.status, message.id)
+        },
+      },
+    )
+    t.host.images = true
+    t.host.sound = true
+    const viewer = new ViewerClipboard({
+      own: {
+        read: async () => ({ kind: 'none' }),
+        write: async () => {},
+        sequence: async () => 1,
+        writeImage: async (bytes) => {
+          received.push(bytes)
+        },
+      },
+      aim: (id) => t.session.control({ type: 'clipboard.target', id }),
+      send() {},
+      type() {},
+      say() {},
+    })
+    onTestFinished(() => t.session.close())
+    await until(() => !!t.viewers()[1]?.video)
+    const old = t.viewers()[0]!
+    const next = t.viewers()[1]!
+    // The new picture is in flight. Finish a click 50 ms before it appears.
+    for (let i = 0; i < clicks; i++) {
+      if (i) await passed(1000)
+      for (const action of ['down', 'up'] as const)
+        t.session.control({ type: 'input', event: { kind: 'mouseButton', button: 'left', action } })
+    }
+    await passed(500 + RTT / 2)
+    expect(frames(t)).toHaveLength(4)
+    expect(t.host.controller).toBe(old.id)
+    const connect = (v: typeof old) => {
+      const stream = v.clip!
+      const peer = new ClipTransfer({
+        write: async (data) => stream.send(data),
+        image: async (bytes, offer) => {
+          expect(bytes).toEqual(png)
+          if (offer.paste) pasted.push(v.id)
+          t.host.say(v, { type: 'clipboard.image', status: 'pasted', id: offer.id })
+        },
+      })
+      stream.write = async (bytes) => {
+        setTimeout(() => {
+          if (!stream.closed) peer.read(bytes)
+        }, stream.line.delay)
+      }
+      onTestFinished(() => peer.close())
+      return peer
+    }
+    const relay = connect(old)
+    const direct = connect(next)
+    const paste = () => viewer.pasteImage(new Blob([png]))
+    const notices = () =>
+      t.of('clip').flatMap(({ message: m }) => (m.open === undefined ? [] : [[m.viewerId, m.open]]))
+    return { ...t, old, next, relay, direct, paste, notices, received, pasted, png }
+  }
+
+  it.each(['click', 'continuous clicks', 'rollback'])(
+    'keeps images on the input route while a better picture is visible (%s)',
+    async (way) => {
+      const t = await movingImages(way === 'continuous clicks' ? 30 : 1)
+      const { old, next } = t
+      expect(t.notices()).toEqual([[old.id, true]])
+      await t.paste()
+      t.host.say(next, { type: 'clipboard.image', status: 'stored', id: 1 })
+      t.direct.offer(t.png)
+      await passed(60)
+      if (way === 'rollback') t.line('p2p')!.drop()
+      await passed(160)
+      expect(t.pasted).toEqual([old.id])
+      expect(
+        t
+          .of('control')
+          .map(({ message }) => message.message)
+          .filter((m) => m.type === 'clipboard.image'),
+      ).toEqual([{ type: 'clipboard.image', status: 'pasted', id: 1 }])
+      t.relay.offer(t.png)
+      await passed(180)
+      expect(t.received).toEqual([t.png])
+      expect(t.of('clip').filter(({ message }) => message.viewerId === next.id)).toEqual([])
+      expect(old.read.filter((m) => m.type === 'clipboard.target')).toEqual([
+        { type: 'clipboard.target', id: 1 },
+      ])
+      expect(old.read.some((m) => m.type === 'clipboard.cancel')).toBe(false)
+      if (way === 'rollback') {
+        expect(t.notices()).toEqual([[old.id, true]])
+        expect(t.host.controller).toBe(old.id)
+        return
+      }
+      // Start a paste whose WANT will arrive only after the old route has been withdrawn.
+      if (way === 'click') await passed(550)
+      await t.paste()
+      await until(() => t.notices().length === 2)
+      expect(t.notices()).toEqual([
+        [old.id, true],
+        [old.id, false],
+      ])
+      t.session.control({ type: 'clipboard.target', id: 99 })
+      await expect(t.session.writeClip(old.id, clipFrame(2, 99))).rejects.toThrow()
+      await passed(400)
+      expect(old.read.filter((m) => m.type === 'clipboard.cancel')).toHaveLength(1)
+      expect(next.read.some((m) => m.type === 'clipboard.target')).toBe(false)
+      expect(t.notices()).toEqual([
+        [old.id, true],
+        [old.id, false],
+        [next.id, true],
+      ])
+      expect(t.pasted).toEqual([old.id])
+      await t.paste()
+      await passed(300)
+      expect(t.pasted).toEqual([old.id, next.id])
+    },
+  )
+
+  it('withdraws queued image content before reading up the old input route', async () => {
+    const t = await movingImages()
+    const stream = t.old.clip!
+    const write = stream.write
+    const release = Promise.withResolvers<void>()
+    const sent: number[] = []
+    let blocked = false
+    stream.write = async (data: Uint8Array, options?: { dequeue?(): boolean }) => {
+      if (data[1] === 3) {
+        blocked = true
+        await release.promise
+      }
+      if (options?.dequeue && !options.dequeue()) return
+      sent.push(data[1]!)
+      await write(data)
+    }
+    await t.paste()
+    await until(() => blocked)
+    await until(() => t.notices().length === 2)
+    release.resolve()
+    await passed(400)
+    expect(sent).toEqual([1, 4])
+    expect(t.pasted).toEqual([])
+    expect(t.next.read.some((m) => m.type === 'clipboard.target')).toBe(false)
+    expect(t.old.read.slice(-2).map((m) => m.type)).toEqual(['clipboard.cancel', 'session.ping'])
+  })
+
+  it.each(['view', 'pause', 'select', 'replacement'])(
+    'blocks images when the input route loses its target (%s)',
+    async (change) => {
+      const t = await movingImages()
+      if (change === 'view') t.session.control({ type: 'session.setMode', mode: 'view' })
+      if (change === 'pause') t.session.control({ type: 'video.pause', paused: true })
+      if (change === 'select') t.session.control({ type: 'session.selectDisplay', displayIndex: 1 })
+      if (change === 'replacement') {
+        t.host.say(t.next, {
+          type: 'displays.changed',
+          activeDisplayIndex: 0,
+          displays: [{ ...t.host.displays[0]!, id: 2 }],
+        })
+        await passed(RTT)
+      }
+      t.session.control({ type: 'clipboard.target', id: 42 })
+      await expect(t.session.writeClip(t.old.id, clipFrame(2, 42))).rejects.toThrow()
+      t.relay.offer(t.png)
+      await passed(RTT)
+      expect(t.old.read.some((m) => m.type === 'clipboard.target')).toBe(false)
+      expect(t.of('clip').some(({ message }) => message.data)).toBe(false)
+      expect(t.received).toEqual([])
+    },
+  )
+
   it('waits until it answers steadily, and never leaves a gap in the picture', async () => {
     const t = await relayed(6_000)
     const [node] = t.viewers()
