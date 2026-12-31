@@ -1752,7 +1752,7 @@ export class SessionManager {
   /** In-memory slash command cache used when `deps.options` is omitted (e.g. unit tests). */
   private readonly fallbackCommands = new Map<AgentId, CachedAgentCommands>()
   /** 正在按需从磁盘恢复到活跃内存的单个历史子代理，按会话 ID 去重。 */
-  private readonly preparingSubagents = new Map<string, Promise<SessionTarget | undefined>>()
+  private readonly preparingSubagents = new Map<string, Promise<void>>()
   /** 子代理异步从 SQLite 恢复期间到达的父会话 subagent 变更，水合完成后按到达顺序重放。 */
   private readonly pendingSubagentEffects = new Map<
     string,
@@ -12652,13 +12652,9 @@ export class SessionManager {
       startMode: () => startModeIn(this.deps.settings(), record.agentId) ?? null,
       readAgentFile: (file) => this.deps.agentFile?.(record.id, file) ?? Promise.resolve(null),
       readProjectFile: (file) => this.deps.projectFile?.(record.id, file) ?? Promise.resolve(null),
-      hasSubagent: (acpSessionId) => this.hasStoredSubagent(record.agentId, acpSessionId),
+      hasSubagent: (id) => this.hasStoredSubagent(record.agentId, id),
+      readingSubagent: (id) => this.hasStoredSubagent(record.agentId, id, record.id),
       prepareSubagent: (acpSessionId) => this.prepareSubagentLive(live, acpSessionId),
-      pendingSubagent: (id) => {
-        const child = this.findByAcp(record.agentId, id)
-        if (child?.origin !== 'subagent' || child.parentId !== live.id) return
-        return this.preparingSubagents.get(child.id)
-      },
     }
     const live: Live = {
       id: record.id,
@@ -15304,14 +15300,32 @@ export class SessionManager {
           : {}),
       }
     }
-    let child = this.live.get(record.id)
-    const preparing = this.preparingSubagents.has(record.id)
-    const stored = !child && this.deps.threads && this.records.has(record.id)
-    if (preparing || (stored && !parent.replaying)) {
-      const queued = this.pendingSubagentEffects.get(record.id) ?? []
+    // 正在异步水合历史子代理时，所有新到达的变更按序入队，避免乱序或覆盖磁盘历史。
+    if (this.preparingSubagents.has(record.id)) {
+      let queued = this.pendingSubagentEffects.get(record.id)
+      if (!queued) {
+        queued = []
+        this.pendingSubagentEffects.set(record.id, queued)
+      }
       queued.push({ parent, effect })
-      this.pendingSubagentEffects.set(record.id, queued)
-      if (!preparing) void this.prepareSubagentLive(parent, record.acpSessionId)
+      return
+    }
+    let child = this.live.get(record.id)
+    // 已落盘但从活跃内存卸载的历史子代理被非回放事件重新唤醒时，先从 SQLite 恢复再重放变更。
+    if (
+      !child &&
+      !parent.replaying &&
+      this.deps.threads &&
+      this.records.has(record.id) &&
+      record.origin === 'subagent'
+    ) {
+      let queued = this.pendingSubagentEffects.get(record.id)
+      if (!queued) {
+        queued = []
+        this.pendingSubagentEffects.set(record.id, queued)
+      }
+      queued.push({ parent, effect })
+      void this.prepareSubagentLive(parent, record.acpSessionId)
       return
     }
     if (!child) {
@@ -15511,11 +15525,10 @@ export class SessionManager {
     }
   }
 
-  /** 判断指定 agy 子代理是否已在宿主索引中登记（无论当前是否驻留活跃内存）。 */
-  private hasStoredSubagent(agentId: AgentId, acpSessionId: string): boolean {
-    if (!acpSessionId) return false
-    const found = this.findByAcp(agentId, acpSessionId)
-    return found !== undefined && found.origin === 'subagent' && this.records.has(found.id)
+  private hasStoredSubagent(agentId: AgentId, id: string, readingFor?: string): boolean {
+    const child = id && this.findByAcp(agentId, id)
+    if (!child || child.origin !== 'subagent' || !this.records.has(child.id)) return false
+    return !readingFor || (child.parentId === readingFor && this.preparingSubagents.has(child.id))
   }
 
   /**
@@ -15528,46 +15541,33 @@ export class SessionManager {
     if (!record || record.origin !== 'subagent') return
     const existing = this.live.get(record.id)
     if (existing) {
-      if (existing.unloadTimer) clearTimeout(existing.unloadTimer)
-      existing.unloadTimer = null
-      if (parent.connection && existing.connection !== parent.connection)
+      if (existing.unloadTimer) {
+        clearTimeout(existing.unloadTimer)
+        existing.unloadTimer = null
+      }
+      if (parent.connection && existing.connection !== parent.connection) {
         this.attach(existing, parent.connection)
+      }
       return
     }
     let pending = this.preparingSubagents.get(record.id)
     if (!pending) {
-      const connection = parent.connection
       pending = (async () => {
-        let child: Live | undefined
-        try {
-          const stored = await this.readThread(record, true)
-          if (
-            this.records.get(record.id) !== record ||
-            record.acpSessionId !== acpSessionId ||
-            this.live.get(parent.id) !== parent ||
-            parent.closing ||
-            parent.connection !== connection ||
-            (harnessOf(record.agentId) === 'codex' && (!stored || connection?.isClosed))
-          )
-            return
-          child = this.live.get(record.id)
-          if (child) return child.target
-          child = this.makeLive(record, true, 'ready')
+        const stored = await this.readThread(record, true)
+        if (!this.records.has(record.id)) {
+          this.pendingSubagentEffects.delete(record.id)
+          return
+        }
+        if (!this.live.has(record.id)) {
+          const child = this.makeLive(record, true, 'ready')
           child.unread = false
           if (stored) this.fill(child, stored)
-          if (connection) this.attach(child, connection)
-          return child.target
-        } catch (error) {
-          if (child) this.dropLive(child, { unload: true })
-          this.deps.diagnostics.log('warn', `Could not restore subagent ${record.id}: ${error}`)
-          return
-        } finally {
-          this.preparingSubagents.delete(record.id)
-          if (child && this.live.get(child.id) === child)
-            this.drainPendingSubagentEffects(record.id)
-          else this.pendingSubagentEffects.delete(record.id)
+          if (parent.connection) this.attach(child, parent.connection)
         }
-      })()
+      })().finally(() => {
+        this.preparingSubagents.delete(record.id)
+        this.drainPendingSubagentEffects(record.id)
+      })
       this.preparingSubagents.set(record.id, pending)
     }
     await pending

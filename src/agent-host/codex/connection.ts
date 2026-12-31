@@ -77,7 +77,6 @@ import {
 import { forkPrompt, sidePromptBlocks } from '../side-chat'
 import { readCodexAccountId } from '../vendor-usage/codex'
 import { projectRoots } from '../project-settings'
-import { raceAbort } from '../race-abort'
 import { paced, ReplayGate } from '../replay-pace'
 import {
   chatGptPlanLabel,
@@ -465,8 +464,7 @@ function isToolResultItem(item: ThreadItem): boolean {
 }
 
 type Delivery = { method: string; params: unknown }
-type PendingItem =
-  { kind: 'notification'; delivery: Delivery } | { kind: 'effects'; effects: MapperEffect[] }
+type PendingItem = (target: SessionTarget) => void
 
 type GeneratedImageFile = Extract<ThreadItem, { type: 'imageGeneration' }> & { savedPath: string }
 
@@ -509,16 +507,13 @@ export class CodexConnection implements AgentConnection {
   private readonly threads = new Map<string, ThreadRecord>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, { at: number; items: PendingItem[] }>()
+  /** Only for finding the replay queue until thread/started runs. */
+  private readonly queuedParents = new Map<string, string>()
+  private readonly waiting = new Map<() => void, string[]>()
   private readonly unregistered = new Map<string, 'none' | 'close' | 'delete'>()
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
-  /** Routing only, until thread/started reaches its place in the replay queue. */
-  private readonly announcements = new Map<
-    string,
-    { root: string; parent: string; applied: boolean }
-  >()
-  private readonly restoring = new Set<{ ids: string[]; stop: AbortController }>()
   /** Subagent threads whose parent was settled by thread metadata, `spawnAgent`, or `started`. */
   private readonly settledParents = new Set<string>()
   private readonly gate = new ReplayGate((error) =>
@@ -652,7 +647,6 @@ export class CodexConnection implements AgentConnection {
       this.turnClosers.clear()
       this.suggestions.clear()
       this.pending.clear()
-      this.announcements.clear()
       this.startup.close()
       this.windows.dispose()
     })
@@ -2043,15 +2037,13 @@ export class CodexConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const { record, thread } = await this.resume(sessionId, cwd, options)
-    try {
-      await this.gate.run(record.id, () =>
-        this.replayTree(record, Boolean(thread.preview), options.signal),
-      )
-      options.signal?.throwIfAborted()
-    } catch (error) {
-      this.cancelChildWaits(record.id)
-      throw error
-    }
+    await this.gate.run(record.id, () =>
+      this.replayTree(record, Boolean(thread.preview), options.signal).catch((error) => {
+        this.rejectWaiting(record.id)
+        throw error
+      }),
+    )
+    options.signal?.throwIfAborted()
     this.scheduleContextSync(record.id)
     return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
@@ -3016,20 +3008,19 @@ export class CodexConnection implements AgentConnection {
     const early = this.pending.get(sessionId)
     if (early) {
       this.pending.delete(sessionId)
-      for (const item of early.items) {
-        if (item.kind === 'notification') this.toTarget(sessionId, target, item.delivery)
-        else target.apply({ patches: [], effects: item.effects } satisfies MapperOutput)
-      }
+      for (const send of early.items) send(target)
     }
     void this.publishCommands(sessionId)
   }
 
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
     if (target && this.targets.get(sessionId) !== target) return
-    this.cancelChildWaits(sessionId)
     this.targets.delete(sessionId)
     this.subscriptions.flush(sessionId)
     if (options?.unload) return
+    // Replay cleanup detaches empty temporary children just before the queue drains.
+    if (this.queuedParents.has(sessionId) && target && !target.context().replaying) return
+    this.rejectWaiting(sessionId)
     const removal = this.hiddenRemoval(sessionId)
     this.dropThread(sessionId)
     this.unregistered.delete(sessionId)
@@ -3700,7 +3691,7 @@ export class CodexConnection implements AgentConnection {
       this.toTarget(threadId, target, delivery)
       return
     }
-    this.enqueuePending(threadId, { kind: 'notification', delivery })
+    this.enqueuePending(threadId, (registered) => this.toTarget(threadId, registered, delivery))
   }
 
   /**
@@ -3721,7 +3712,7 @@ export class CodexConnection implements AgentConnection {
       }
       current = this.parents.get(current)
     }
-    this.enqueuePending(immediate, { kind: 'effects', effects })
+    this.enqueuePending(immediate, (target) => target.apply({ patches: [], effects }))
   }
 
   private recordConfigWarning(warning: ConfigWarningNotification): void {
@@ -3746,48 +3737,34 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  private cancelChildWaits(id: string): void {
-    for (const [child, route] of this.announcements) {
-      if (id === route.root || id === route.parent || id === child) this.announcements.delete(child)
+  private onNotification(method: string, params: unknown): void {
+    const p = (params ?? {}) as Record<string, unknown>
+    const root = this.replayRoot(method, p)
+    const thread = method === 'thread/started' ? (p.thread as Thread) : undefined
+    const parent = thread && subagentParentId(thread)
+    if (method === 'thread/closed') this.rejectWaiting(p.threadId as string)
+    const prior = thread && (this.queuedParents.get(thread.id) ?? this.parents.get(thread.id))
+    if (thread && prior && prior !== parent) this.rejectWaiting(thread.id)
+    const handle = (): void => {
+      if (thread) this.queuedParents.delete(thread.id)
+      this.handleNotification(method, params)
     }
-    for (const wait of this.restoring) if (wait.ids.includes(id)) wait.stop.abort()
+    if (root && this.gate.keep(root, handle, CONVERSATION.test(method))) {
+      if (thread && parent) this.queuedParents.set(thread.id, parent)
+      return
+    }
+    handle()
   }
 
-  private onNotification(method: string, params: unknown): void {
-    const p = params as { thread?: Thread; threadId?: string }
-    const thread = method === 'thread/started' ? p?.thread : undefined
-    const parent = thread && subagentParentId(thread)
-    const id = thread ? parent : p?.threadId
-    if (
-      typeof id === 'string' &&
-      method !== 'serverRequest/resolved' &&
-      !method.startsWith('account/')
-    ) {
-      if (method === 'thread/closed') this.cancelChildWaits(id)
-      const queued = this.announcements.get(id)
-      const root = queued?.root ?? this.topOf(id)
-      const owner = this.targets.get(root)
-      const prior = thread && this.announcements.get(thread.id)
-      const start =
-        parent &&
-        (prior?.parent === parent && prior.root === root ? prior : { root, parent, applied: false })
-      if (thread && prior && prior !== start) this.cancelChildWaits(thread.id)
-      const handle = (): void => {
-        if (thread && start && !start.applied) {
-          if (this.announcements.get(thread.id) !== start) return
-          this.announcements.delete(thread.id)
-        }
-        if (this.isClosed || this.targets.get(root) !== owner || this.topOf(id) !== root) return
-        if (queued && (!queued.applied || this.parents.get(id) !== queued.parent)) return
-        this.handleNotification(method, params)
-        if (thread && start) start.applied = this.parents.get(thread.id) === parent
-      }
-      if (this.gate.keep(root, handle, CONVERSATION.test(method))) {
-        if (thread && start) this.announcements.set(thread.id, start)
-        return
-      }
+  /** The session whose replay a notification waits for; null for one that never waits. */
+  private replayRoot(method: string, p: Record<string, unknown>): string | null {
+    // The withdrawal of a request reaches it wherever it waits, and an account is no session's.
+    if (method === 'serverRequest/resolved' || method.startsWith('account/')) return null
+    if (method === 'thread/started') {
+      const parent = p.thread ? subagentParentId(p.thread as Thread) : null
+      return parent ? this.topOf(parent) : null
     }
-    this.handleNotification(method, params)
+    return typeof p.threadId === 'string' ? this.topOf(p.threadId) : null
   }
 
   /** The thread at the top of the subagents a thread belongs to, or itself. */
@@ -3796,7 +3773,7 @@ export class CodexConnection implements AgentConnection {
     let current = threadId
     while (!seen.has(current)) {
       seen.add(current)
-      current = this.parents.get(current) ?? current
+      current = this.queuedParents.get(current) ?? this.parents.get(current) ?? current
     }
     return current
   }
@@ -4626,59 +4603,71 @@ export class CodexConnection implements AgentConnection {
 
   // Requests from app-server.
 
+  private rejectWaiting(id: string): void {
+    for (const [stop, ids] of this.waiting) if (ids.includes(id)) stop()
+  }
+
   private async onRequest(
     method: string,
     params: unknown,
     id: RequestId,
     signal: AbortSignal,
   ): Promise<unknown> {
-    const p = params as { threadId?: string; itemId?: string }
-    const threadId = typeof p?.threadId === 'string' ? p.threadId : null
+    const p = params as { threadId: string; itemId?: string }
     if (refusal(method) === null) throw methodNotFound(method)
-    if (!threadId) return refusal(method)
-    const queued = this.announcements.get(threadId)
-    const root = queued?.root ?? this.topOf(threadId)
+    if (typeof p?.threadId !== 'string' || !p.threadId) return refusal(method)
+    const key = p.threadId
+    const root = this.topOf(key)
     const owner = this.targets.get(root)
-    const replayed = this.gate.released(root)
-    if (replayed) {
-      await replayed
-      signal.throwIfAborted()
-      if (this.targets.get(root) !== owner || this.topOf(threadId) !== root) return refusal(method)
-      if (queued && (!owner || !queued.applied || this.parents.get(threadId) !== queued.parent))
-        return refusal(method)
-    }
-    let target = this.targets.get(threadId)
-    const parentId = this.parents.get(threadId)
-    const parent = parentId && this.targets.get(parentId)
-    const restoring = !target && parent && parent.pendingSubagent?.(threadId)
-    if (parentId && restoring) {
-      const wait = { ids: [root, parentId, threadId], stop: new AbortController() }
-      this.restoring.add(wait)
-      const until = AbortSignal.any([signal, wait.stop.signal, AbortSignal.timeout(2500)])
-      target = await raceAbort(restoring, until).catch(() => undefined)
-      this.restoring.delete(wait)
-      if (until.aborted || this.targets.get(threadId) !== target) return refusal(method)
-    }
-    if (!target) {
-      // Never approve without the user: a request for an unknown session is declined.
-      this.hooks.log('warn', `Codex request ${method} for unknown session ${threadId ?? ''}`)
-      return refusal(method)
-    }
-    const original = target.context()
-    if (queued || restoring) {
-      const { session } = original.thread
-      if (
-        !parentId ||
-        !parent ||
-        this.parents.get(threadId) !== parentId ||
-        this.targets.get(parentId) !== parent ||
-        session.origin !== 'subagent' ||
-        session.parentId !== parent.context().thread.session.id
-      )
-        return refusal(method)
-    }
+    const parentKey = this.queuedParents.get(key) ?? this.parents.get(key) ?? ''
+    return new Promise((resolve) => {
+      let timer: NodeJS.Timeout | undefined
+      const stop = (): void => finish()
+      const finish = (target?: SessionTarget): void => {
+        if (!this.waiting.delete(stop)) return
+        const queue = timer && this.pending.get(key)
+        if (queue) queue.items = queue.items.filter((item) => item !== run)
+        clearTimeout(timer)
+        signal.removeEventListener('abort', stop)
+        resolve(target ? this.ask(target, method, p, id, signal) : refusal(method))
+      }
+      const run = (): void => {
+        if (!this.waiting.has(stop)) return
+        const target = this.targets.get(key)
+        const parent = this.targets.get(parentKey)
+        if (parentKey && this.parents.get(key) !== parentKey) return stop()
+        if (this.targets.get(root) !== owner || this.topOf(key) !== root) return stop()
+        if (!target && !timer && parent?.readingSubagent?.(key)) {
+          timer = setTimeout(stop, 2500)
+          return this.enqueuePending(key, run)
+        }
+        if (target && parentKey && (timer || held)) {
+          const { origin, parentId, acpSessionId } = target.context().thread.session
+          if (acpSessionId !== key) return stop()
+          if (origin !== 'subagent' || parentId !== parent?.context().thread.session.id)
+            return stop()
+        }
+        if (!target) this.hooks.log('warn', `Codex request ${method} for unknown session ${key}`)
+        finish(target)
+      }
+      this.waiting.set(stop, [key, root, parentKey])
+      signal.addEventListener('abort', stop, { once: true })
+      const held = this.gate.keep(root, run)
+      if (!held) run()
+    })
+  }
+
+  private async ask(
+    target: SessionTarget,
+    method: string,
+    params: { threadId: string; itemId?: string },
+    id: RequestId,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    const { threadId, itemId } = params
     const record = this.thread(threadId)
-    const ctx = approvalContext(original, p.itemId, this.openApprovals.get(threadId))
+    const original = target.context()
+    const ctx = approvalContext(original, itemId, this.openApprovals.get(threadId))
     let approval: Approval | null
     switch (method) {
       case 'item/commandExecution/requestApproval':

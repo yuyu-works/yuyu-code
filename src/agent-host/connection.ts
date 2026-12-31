@@ -204,13 +204,12 @@ export interface SessionTarget {
    * 查询宿主是否已经登记或持久化了指定 `acpSessionId` 对应的子代理（即使它当前已从活跃内存卸载）。
    */
   hasSubagent?(acpSessionId: string): boolean
+  readingSubagent?(acpSessionId: string): boolean
   /**
    * 在向父进程重新加载历史子代理前，按需将该子代理从本地持久化存储恢复到活跃内存并注册目标，
    * 确保增量更新接续既有历史位置且不重复回放旧消息。
    */
   prepareSubagent?(acpSessionId: string): Promise<void>
-  /** Only a child already being restored by this parent. Never starts a load. */
-  pendingSubagent?(acpSessionId: string): Promise<SessionTarget | undefined> | undefined
 }
 
 export function isOwnerDirectTarget(target: SessionTarget | undefined | null): boolean {
