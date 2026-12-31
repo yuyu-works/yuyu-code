@@ -277,7 +277,7 @@ internal data class RemoteDesktopSessionUiState(
     val hasOtherDisplay: Boolean get() = displays.any { it.index != activeDisplayIndex }
     val singleOtherDisplay: RemoteDesktopDisplay? get() = displays.singleOrNull { it.index != activeDisplayIndex }
 
-    val canSelectQuality: Boolean get() = viewerId != null && phase is Phase.Live
+    val canSelectQuality: Boolean get() = viewerId != null && phase is Phase.Live && !reconnecting
 
     val canSelectDisplay: Boolean
         get() = viewerId != null && phase !is Phase.Paused && hasOtherDisplay &&

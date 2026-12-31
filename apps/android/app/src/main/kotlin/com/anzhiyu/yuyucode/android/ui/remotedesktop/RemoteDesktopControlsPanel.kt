@@ -489,10 +489,20 @@ private fun PanelContent(
         }
     }
 
+    DesktopQualityRow(inner, session, actions.onQuality, inset)
+}
+
+@Composable
+internal fun DesktopQualityRow(
+    width: Float,
+    session: RemoteDesktopSessionUiState,
+    onSelect: (RemoteDesktopQuality) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val qualityLabel = YuyuStrings.t("Quality (remote desktop)")
-    Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill).semantics { contentDescription = qualityLabel }) {
+    Column(modifier.fillMaxWidth().clip(PanelShape).background(PanelFill).semantics { contentDescription = qualityLabel }) {
         Segments(
-            width = inner,
+            width = width,
             options = listOf(
                 RemoteDesktopQuality.SMOOTH to YuyuStrings.t("Smooth"),
                 RemoteDesktopQuality.AUTO to YuyuStrings.t("Auto"),
@@ -501,7 +511,7 @@ private fun PanelContent(
             ),
             selected = session.quality,
             enabled = session.canSelectQuality,
-            onSelect = actions.onQuality,
+            onSelect = onSelect,
         )
     }
 }
@@ -520,7 +530,7 @@ private fun <T> Segments(
     enabled: Boolean = true,
     onSelect: (T) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup().alpha(if (enabled) 1f else 0.4f)) {
         for ((value, label) in options) {
             val on = value == selected
             Box(
