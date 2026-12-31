@@ -6,13 +6,19 @@ import { hello, HostLink } from '@shared/remote/link'
 import { generateKeyPair } from '@shared/remote/noise'
 import { makeFakeOpened, makeWelcome } from '@shared/remote/testing-link'
 import type { RoutineDelivery } from '@shared/routine-delivery'
-import type { RoutineView, RunView } from '@shared/routines'
+import type { RoutineDraft, RoutineView, RunView } from '@shared/routines'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { onHost } from '@renderer/lib/host-paths'
+import { routineKey } from '@renderer/lib/host'
+import { setHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { useHostsStore } from '@renderer/stores/hosts'
+import * as platform from '@renderer/lib/platform'
+import { dropFormDrafts } from '@renderer/stores/form-drafts'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openRoutine, openRoutines, useViewStore } from '@renderer/stores/view'
+import { openRoutine, openRoutines, openSession, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from '@renderer/smoke/fixtures'
 
 const hostMock = vi.hoisted(() => vi.fn())
@@ -323,5 +329,322 @@ describe('RoutineDetail delivery, hold text and run delivery', () => {
       routineId: null,
       example: 'triage',
     })
+  })
+})
+
+describe('Web routine creation', () => {
+  const projectPath = '/Users/me/code/app'
+  const draftKey = newRoutineDraftKey({ fixedHost: undefined, projectPath })
+  const createdId = 'r-000000000099'
+  const createButton = () =>
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Create routine' })
+  const editPrompt = (value: string) =>
+    fireEvent.change(screen.getByPlaceholderText('What should the agent do each time?'), {
+      target: { value },
+    })
+
+  function CurrentPage() {
+    const main = useViewStore((s) => s.main)
+    if (main.kind !== 'routine' || main.routineId !== null) return null
+    return (
+      <RoutinePage
+        example={main.example ?? null}
+        projectPath={main.projectPath}
+        botId={main.botId}
+      />
+    )
+  }
+
+  function made(draft: RoutineDraft, id = createdId): RoutineView {
+    return {
+      ...useRoutinesStore.getState().byId[ROUTINE_ID]!,
+      ...draft,
+      name: draft.name || draft.prompt,
+      id,
+      createdAt: Date.now(),
+    }
+  }
+
+  async function showForm(botId?: string) {
+    openRoutine(null, { projectPath, botId })
+    render(
+      <TooltipProvider>
+        <CurrentPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    editPrompt('Check status')
+  }
+
+  async function start() {
+    await showForm()
+    expect(createButton().disabled).toBe(false)
+    fireEvent.click(createButton())
+  }
+
+  async function leaveAndReturn() {
+    act(() => openSession('running', projectPath))
+    expect(screen.queryByRole('button', { name: 'Create routine' })).toBeNull()
+    act(() => openRoutines())
+    await settle()
+    expect(screen.getByDisplayValue('Check status')).toBeTruthy()
+  }
+
+  beforeEach(() => {
+    vi.spyOn(platform, 'isWeb', 'get').mockReturnValue(true)
+    dropFormDrafts()
+    const { settings } = useSettingsStore.getState()
+    useSettingsStore.setState({
+      settings: { ...settings, general: { ...settings.general, defaultAgent: 'codex' } },
+    })
+    onTestFinished(() => {
+      dropFormDrafts()
+      useSettingsStore.setState({ settings })
+      vi.restoreAllMocks()
+    })
+  })
+
+  it('sends one create when a session replaces the form and the pending draft is reopened', async () => {
+    const reply = Promise.withResolvers<void>()
+    const create = vi.fn(async (draft: RoutineDraft) => {
+      await reply.promise
+      return made(draft)
+    })
+    hostAtMock.mockImplementation((_id, method, draft) =>
+      method === 'routines.create' ? create(draft) : Promise.resolve(undefined),
+    )
+    await start()
+    await leaveAndReturn()
+    const button = createButton()
+    fireEvent.click(button)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(button.disabled).toBe(true)
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    await act(async () => reply.resolve())
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'routine', routineId: createdId })
+    expect(getNewRoutineDraft(draftKey, undefined)).toBeNull()
+  })
+
+  it('keeps the restored form busy through delivery and wires the target only once', async () => {
+    const delivery = Promise.withResolvers<void>()
+    const { loadedHosts } = useBotsStore.getState()
+    useBotsStore.setState({ loadedHosts: { '': true } })
+    onTestFinished(() => useBotsStore.setState({ loadedHosts }))
+    const calls: string[] = []
+    hostAtMock.mockImplementation(async (_id, method, draft) => {
+      if (method === 'routines.deliveryTargets') return { targets: [TARGET], blocked: [] }
+      if (method === 'routines.create') {
+        calls.push(method)
+        return made(draft)
+      }
+    })
+    hostMock.mockImplementation(async (method) => {
+      if (method === 'routines.setDelivery') {
+        calls.push(method)
+        await delivery.promise
+        return { ...useRoutinesStore.getState().byId[createdId]!, deliverTo: TARGET }
+      }
+    })
+    await showForm(BOT_ID)
+    fireEvent.click(screen.getByRole('button', { name: 'When a run ends, send to' }))
+    await settle()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Private chat with Alice/ }))
+    await act(async () => {
+      fireEvent.click(createButton())
+    })
+    await leaveAndReturn()
+    fireEvent.click(createButton())
+    expect(calls).toEqual(['routines.create', 'routines.setDelivery'])
+    expect(createButton().disabled).toBe(true)
+    await act(async () => delivery.resolve())
+    expect(useViewStore.getState().main).toMatchObject({ routineId: createdId })
+  })
+
+  it('leaves desktop creation failures on the existing path without a list lookup', async () => {
+    vi.spyOn(platform, 'isWeb', 'get').mockReturnValue(false)
+    const calls: string[] = []
+    hostAtMock.mockImplementation(async (_id, method) => {
+      if (!method.startsWith('routines.')) return
+      calls.push(method)
+      throw { code: 'timeout', message: 'Reply lost' }
+    })
+    await start()
+    await settle()
+    expect(createButton().disabled).toBe(false)
+    expect(calls).toEqual(['routines.create'])
+  })
+
+  it('allows a retry after a definite refusal reaches the reopened draft', async () => {
+    const reply = Promise.withResolvers<void>()
+    const calls: string[] = []
+    hostAtMock.mockImplementation(async (_id, method, draft) => {
+      if (!method.startsWith('routines.')) return
+      calls.push(method)
+      if (calls.length === 1) await reply.promise
+      return made(draft)
+    })
+    await start()
+    await leaveAndReturn()
+    await act(async () => reply.reject({ code: 'invalid_params', message: 'Check the schedule' }))
+    expect(screen.getByRole('alert').textContent).toContain('Check the schedule')
+    expect(createButton().disabled).toBe(false)
+    await act(async () => fireEvent.click(createButton()))
+    expect(calls).toEqual(['routines.create', 'routines.create'])
+    expect(useViewStore.getState().main).toMatchObject({ routineId: createdId })
+  })
+
+  it('lets a different draft submit while the first waits and preserves newer edits', async () => {
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    const prompts: string[] = []
+    hostAtMock.mockImplementation(async (_id, method, draft) => {
+      if (method !== 'routines.create') return
+      prompts.push(draft.prompt)
+      await (prompts.length === 1 ? first : second).promise
+      return made(draft)
+    })
+    await start()
+    act(() => openRoutine(null, { projectPath: '/Users/me/code/site' }))
+    await settle()
+    editPrompt('Check site')
+    fireEvent.click(createButton())
+    expect(prompts).toEqual(['Check status', 'Check site'])
+    await act(async () => first.resolve())
+    expect(createButton().disabled).toBe(true)
+    editPrompt('Keep this edit')
+    await act(async () => second.resolve())
+    expect(screen.getByDisplayValue('Keep this edit')).toBeTruthy()
+    expect(createButton().disabled).toBe(false)
+  })
+
+  it('lets the same draft key submit on another computer without taking the first reply', async () => {
+    const remote = 'a'.repeat(32)
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, hosts: [{ ...status.hosts![0]!, id: remote }] } })
+    const { byId, order, hosts, hostsLoaded } = useAgentsStore.getState()
+    setHostAgents(
+      remote,
+      order.map((id) => byId[id]!),
+    )
+    onTestFinished(() => useAgentsStore.setState({ hosts, hostsLoaded }))
+    const localReply = Promise.withResolvers<void>()
+    const remoteReply = Promise.withResolvers<void>()
+    const destinations: (string | null)[] = []
+    let remoteRoutine: RoutineView
+    hostAtMock.mockImplementation(async (id, method, draft) => {
+      if (method === 'agents.list') return order.map((key) => byId[key]!)
+      if (method === 'routines.list') return { routines: [remoteRoutine], problem: null }
+      if (method !== 'routines.create') return
+      destinations.push(id)
+      if (id === null) {
+        await localReply.promise
+        return made(draft)
+      }
+      remoteRoutine = made(draft, routineKey(id, createdId))
+      await remoteReply.promise
+      throw { code: 'timeout', message: 'Reply lost' }
+    })
+    await start()
+    act(() => openSession('running', projectPath))
+    const saved = getNewRoutineDraft(draftKey, undefined)!
+    setNewRoutineDraft({
+      ...saved,
+      userPickedAgent: true,
+      agentId: order[0]!,
+      hostId: remote,
+      projectPath: onHost(remote, projectPath),
+    })
+    act(() => openRoutines())
+    await settle()
+    expect(getNewRoutineDraft(draftKey, undefined)?.projectPath).toBe(onHost(remote, projectPath))
+    expect(createButton().disabled).toBe(false)
+    fireEvent.click(createButton())
+    expect(destinations).toEqual([null, remote])
+    await act(async () => localReply.resolve())
+    expect(createButton().disabled).toBe(true)
+    expect(getNewRoutineDraft(draftKey, undefined)?.hostId).toBe(remote)
+    await act(async () => remoteReply.resolve())
+    expect(hostAtMock).toHaveBeenCalledWith(remote, 'routines.list', undefined)
+    expect(useViewStore.getState().main).toMatchObject({ routineId: routineKey(remote, createdId) })
+  })
+
+  it('retries a failed verification without sending create again', async () => {
+    const calls: string[] = []
+    let created: RoutineView
+    hostAtMock.mockImplementation(async (_id, method, draft) => {
+      if (!method.startsWith('routines.')) return
+      calls.push(method)
+      if (method === 'routines.create') created = made(draft)
+      if (calls.length < 3) throw { code: 'timeout', message: 'Reply lost' }
+      return { routines: [created], problem: null }
+    })
+    await start()
+    await leaveAndReturn()
+    expect(createButton().disabled).toBe(true)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })))
+    expect(calls).toEqual(['routines.create', 'routines.list', 'routines.list'])
+    expect(useViewStore.getState().main).toMatchObject({ routineId: createdId })
+  })
+
+  it.each(['timeout', 'host_restarted'])(
+    'checks the original host after %s before accepting a new matching routine',
+    async (code) => {
+      const lookup = Promise.withResolvers<void>()
+      const calls: string[] = []
+      let created: RoutineView
+      hostAtMock.mockImplementation(async (id, method, draft) => {
+        if (!method.startsWith('routines.')) return
+        expect(id).toBeNull()
+        calls.push(method)
+        if (method === 'routines.create') {
+          created = made(draft)
+          if (code === 'host_restarted') useRoutinesStore.getState().receive(created)
+          throw { code, message: 'Reply lost' }
+        }
+        await lookup.promise
+        return {
+          routines: [
+            { ...created, id: routineKey('other', createdId) },
+            { ...created, id: 'r-other', prompt: 'Something else' },
+            {
+              ...created,
+              id: 'r-schedule',
+              trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [4], time: '12:00' } },
+            },
+            created,
+          ],
+          problem: null,
+        }
+      })
+      await start()
+      await leaveAndReturn()
+      fireEvent.click(createButton())
+      expect(calls).toEqual(['routines.create', 'routines.list'])
+      expect(createButton().disabled).toBe(true)
+      await act(async () => lookup.resolve())
+      expect(useViewStore.getState().main).toMatchObject({ routineId: createdId })
+      expect(useRoutinesStore.getState().byId[createdId]?.prompt).toBe('Check status')
+    },
+  )
+
+  it('allows retry only after a fresh list excludes the submitted routine', async () => {
+    const calls: string[] = []
+    let older: RoutineView
+    hostAtMock.mockImplementation(async (_id, method, draft) => {
+      if (!method.startsWith('routines.')) return
+      calls.push(method)
+      if (method === 'routines.list') return { routines: [older], problem: null }
+      if (calls.length === 1) {
+        older = made(draft, ROUTINE_ID)
+        throw { code: 'host_offline', message: 'Disconnected' }
+      }
+      return made(draft)
+    })
+    await start()
+    await settle()
+    expect(calls).toEqual(['routines.create', 'routines.list'])
+    expect(createButton().disabled).toBe(false)
+    await act(async () => fireEvent.click(createButton()))
+    expect(calls).toEqual(['routines.create', 'routines.list', 'routines.create'])
   })
 })

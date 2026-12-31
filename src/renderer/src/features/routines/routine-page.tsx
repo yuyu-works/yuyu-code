@@ -110,6 +110,7 @@ import {
   windowHost,
 } from '@renderer/stores/window-host'
 import { DeliveryField } from './delivery-field'
+import { useRoutineCreation } from './use-routine-creation'
 import { routineExample, type RoutineExampleId } from './examples'
 import { Head, Notice, Row, Select, SettingsStyles } from './kit'
 import {
@@ -247,14 +248,12 @@ function NewRoutineForm({
   })
   const [name, setName] = useState(initial.form.name)
   const [prompt, setPrompt] = useState(initial.form.prompt)
-  const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const nameField = useRef<HTMLInputElement>(null)
   const nameBeforeEditRef = useRef(initial.form.name)
   const dirtyBeforeNameEditRef = useRef(initial.restored)
   const nameCancelledRef = useRef(false)
   const promptField = useRef<HTMLTextAreaElement>(null)
-  const mountedRef = useRef(true)
   const discardingRef = useRef(false)
   const dirtyRef = useRef(initial.restored)
   const [userPickedAgent, setUserPickedAgent] = useState(initial.form.userPickedAgent)
@@ -354,16 +353,8 @@ function NewRoutineForm({
     deliverTo,
     schedule,
   }
-  const latestDraftRef = useRef(currentDraft)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-  useLayoutEffect(() => {
-    latestDraftRef.current = currentDraft
-  })
+  const creation = useRoutineCreation({ draft: currentDraft, discarding: discardingRef, setError })
+  const { creating, retry } = creation
 
   // 持续同步未提交的新建例程表单草稿，按主机作用域隔离存储，切去其他会话或主机再返回时恢复。
   useEffect(() => {
@@ -490,11 +481,11 @@ function NewRoutineForm({
     }
     const targetHostId = validation.hostId
     const submittedDraft = currentDraft
-    setCreating(true)
+    if (!creation.begin()) return
     setError(null)
     try {
       const entry = optionsOn(useAgentOptionsStore.getState(), targetHostId)[agentId]
-      const routine = await useRoutinesStore.getState().create(
+      const routine = await creation.create(
         {
           name: name.trim(),
           prompt,
@@ -522,14 +513,15 @@ function NewRoutineForm({
           .setDelivery(routine.id, deliverTo)
           .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
       }
+      const form = creation.current()
       const completion = resolveCreateCompletion({
-        mounted: mountedRef.current,
+        mounted: form !== null && !form.discarding.current,
         submitted: submittedDraft,
-        current: latestDraftRef.current,
+        current: form?.draft ?? submittedDraft,
         storedDraft: readFormDraft<NewRoutineFormDraft>(draftKey),
       })
-      if (completion.navigate) {
-        discardingRef.current = true
+      if (completion.navigate && form) {
+        form.discarding.current = true
         clearNewRoutineDraft(draftKey)
         openRoutine(routine.id, { replace: true })
       } else {
@@ -546,10 +538,11 @@ function NewRoutineForm({
         )
       }
     } catch (failure) {
-      if (mountedRef.current) setError(errorMessage(failure))
+      const form = creation.current()
+      if (form) form.setError(errorMessage(failure))
       else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
-      if (mountedRef.current) setCreating(false)
+      creation.finish()
     }
   }
 
@@ -669,9 +662,14 @@ function NewRoutineForm({
       }
     >
       {away && <WindowHostAway read />}
-      {error && (
-        <Notice tone="red" mark={<Icon icon={Alert02Icon} size={16} />}>
-          {error}
+      {(retry || error) && (
+        <Notice
+          tone="red"
+          mark={<Icon icon={Alert02Icon} size={16} />}
+          title={retry ? t('page.loadFailed') : undefined}
+          action={retry && <Button onClick={retry.check}>{t('page.retry')}</Button>}
+        >
+          {retry?.message ?? error}
         </Notice>
       )}
       <AwayContent away={away}>
