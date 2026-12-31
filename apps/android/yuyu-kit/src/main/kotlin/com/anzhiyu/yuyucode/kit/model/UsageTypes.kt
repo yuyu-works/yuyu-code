@@ -1886,14 +1886,25 @@ class UsageCalendar(
         fun agentRows(
             summary: UsageSummary,
             agent: String?,
-            metric: UsageMetric = UsageMetric.TOKENS,
-            scope: UsageScope = UsageScope.COMPUTER,
+            metric: UsageMetric,
+            scope: UsageScope,
+            days: List<DayTotal>,
+            range: DayRange,
         ): List<BreakdownRow> {
             val rows = linkedMapOf<String, BreakdownRow>()
-            for (row in summary.models) {
-                if (agent == null || row.agentId == agent) {
-                    accumulateRow(rows, key = row.agentId, name = null, path = null, row.parts, metric, scope)
+            fun add(id: String, parts: TokenParts) {
+                if (agent == null || id == agent) {
+                    accumulateRow(rows, key = id, name = null, path = null, parts, metric, scope)
                 }
+            }
+            // A single turn can contribute to several model rows.
+            if (metric.kind(scope) == UsageMetric.Kind.TURNS) {
+                for (day in days) {
+                    if (day.day < range.from || day.day >= range.to) continue
+                    for ((id, parts) in day.agentParts) add(id, parts)
+                }
+            } else {
+                summary.models.forEach { add(it.agentId, it.parts) }
             }
             return rankRows(rows)
         }

@@ -1330,6 +1330,12 @@ data class RoutineAgentSelection(
     val options: List<RoutineOption>,
     val agentChanged: Boolean = false,
 ) {
+    fun previewOptions(bot: BotView?, known: AgentOptions?): List<RoutineOption> {
+        if (bot == null) return options
+        return routineRunAgent(bot.agentId, bot.model, bot.effort, agentId, options,
+            inheritBotAgent = false, agentOptions = known).options
+    }
+
     fun visibleAgentName(agents: List<AgentStatus>, followingBot: Boolean): String? =
         if (followingBot) null else agents.firstOrNull { it.id == agentId }?.name ?: agentId
 

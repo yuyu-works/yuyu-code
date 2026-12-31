@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ModelMenuText
 import com.anzhiyu.yuyucode.android.ui.common.ModelWithOrigin
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,7 +101,8 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
-import com.anzhiyu.yuyucode.kit.client.routines
+import com.anzhiyu.yuyucode.android.ui.routines.BotRoutinesPage
+import com.anzhiyu.yuyucode.android.ui.routines.rememberBotRoutines
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChanges
 import com.anzhiyu.yuyucode.kit.model.BotChatLevelSelectionAction
@@ -182,7 +185,8 @@ fun BotSettingsScreen(
     }
 
     var spaceSummary by remember(host.id, botId) { mutableStateOf<BotSpaceList?>(null) }
-    var botRoutines by remember(host.id, botId) { mutableStateOf<List<Routine>>(emptyList()) }
+    val botRoutines = rememberBotRoutines(host, botId)
+    var showRoutines by rememberSaveable(host.id, botId) { mutableStateOf(false) }
 
     var avatarPickerOpen by remember { mutableStateOf(false) }
     var identitySheetOpen by remember { mutableStateOf(false) }
@@ -231,8 +235,6 @@ fun BotSettingsScreen(
             host.refreshBotChannels()
             host.refreshAgentOptions()
             host.botSpaceList(botId).onSuccess { spaceSummary = it }
-            runCatching { host.client.routines() }
-                .onSuccess { list -> botRoutines = list.routines.filter { it.botId == botId } }
         }
     }
 
@@ -250,6 +252,12 @@ fun BotSettingsScreen(
                 listState.scrollToItem(initialAnchor.ordinal + 1)
             }
         }
+    }
+
+    if (showRoutines && bot != null) {
+        BackHandler { showRoutines = false }
+        BotRoutinesPage(host, bot, botRoutines, onNavigate, onBack = { showRoutines = false })
+        return
     }
 
     val allHostPairs = collectKeyedHostStates(appState.hosts)
@@ -462,7 +470,8 @@ fun BotSettingsScreen(
                     host = host,
                     hostState = hostState,
                     bot = bot,
-                    botRoutines = botRoutines,
+                    botRoutines = botRoutines.rows,
+                    onOpenRoutines = { showRoutines = true },
                     isOnline = isOnline,
                     onNewWebhook = { newWebhookOpen = true },
                     onUpdateCollab = { next -> instantUpdate(BotChanges(collab = next)) },
@@ -2106,6 +2115,7 @@ private fun BotWhoCanCallSettingsBlock(
     hostState: HostUiState,
     bot: BotView,
     botRoutines: List<Routine>,
+    onOpenRoutines: () -> Unit,
     isOnline: Boolean,
     onNewWebhook: () -> Unit,
     onUpdateCollab: (BotCollab) -> Unit,
@@ -2318,7 +2328,18 @@ private fun BotWhoCanCallSettingsBlock(
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
-            // Routines bound to this Bot
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenRoutines)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                YuyuIconView(icon = YuyuIcon.Routines, size = 16.dp, tint = colors.ink2)
+                Text(YuyuStrings.t("Bound routines"), Modifier.weight(1f), style = YuyuType.rowTitle, color = colors.ink)
+                YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+
             botRoutines.forEach { routine ->
                 Row(
                     modifier = Modifier

@@ -272,6 +272,7 @@ internal fun TaskReviewDock(
     onReviewRound: (roundId: String, approve: Boolean, note: String, sent: () -> Unit) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String, sent: () -> Unit) -> Unit,
     onRetryStep: (stepId: String, note: String, sent: () -> Unit) -> Unit,
+    onAllowSendBack: ((TaskNeed.Stuck, String, () -> Unit) -> Unit)? = null,
     canExtendCircuitBreaker: Boolean = false,
     onExtendCircuitBreaker: ((addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String, sent: () -> Unit) -> Unit)? = null,
     onStopWorkflow: (() -> Unit)? = null,
@@ -861,16 +862,20 @@ internal fun TaskReviewDock(
                     }
 
                     is TaskNeed.Stuck -> {
+                        val extend = onAllowSendBack?.takeIf { need.reason == StuckReason.SEND_BACK_LIMIT }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             YuyuButton(
-                                text = YuyuStrings.t("Retry"),
+                                text = YuyuStrings.t(if (extend != null) "Allow 1 more round" else "Retry"),
                                 icon = YuyuIcon.Refresh,
                                 style = YuyuButtonStyle.Primary,
                                 enabled = !busy,
-                                onClick = { onRetryStep(need.stepId, note, sent) },
+                                onClick = {
+                                    if (extend != null) extend(need, note, sent)
+                                    else onRetryStep(need.stepId, note, sent)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 44.dp),

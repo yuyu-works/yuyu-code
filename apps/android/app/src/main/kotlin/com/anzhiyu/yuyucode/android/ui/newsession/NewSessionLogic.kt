@@ -207,6 +207,40 @@ internal class SessionSubmission(private val agent: AgentStatus, private val cho
             state.agents.any { agent.sameRegistration(it) }
 }
 
+/** Why a New Session or Workflow submission can no longer go ahead after suspending. */
+internal enum class NewSessionSubmitStop {
+    Offline,
+    ConnectionChanged,
+    SelectionChanged,
+}
+
+internal fun NewSessionSubmitStop.message(): String = when (this) {
+    NewSessionSubmitStop.Offline -> YuyuStrings.t("This computer is offline.")
+    NewSessionSubmitStop.ConnectionChanged -> YuyuStrings.t("The connection changed. Try again.")
+    NewSessionSubmitStop.SelectionChanged -> YuyuStrings.t("Choose an agent first.")
+}
+
+internal fun newSessionSubmitStop(
+    isOnline: Boolean,
+    state: HostUiState,
+    expectedEpoch: Long,
+    hostId: String,
+    selectedHostId: String?,
+    expectedHostId: String?,
+    accountChoice: SessionAccountChoice?,
+    expectedChoice: SessionAccountChoice?,
+    effectiveAgentId: String?,
+    expectedAgentId: String,
+    submission: SessionSubmission,
+): NewSessionSubmitStop? = when {
+    !isOnline -> NewSessionSubmitStop.Offline
+    state.connectionEpoch != expectedEpoch -> NewSessionSubmitStop.ConnectionChanged
+    selectedHostId != expectedHostId || expectedHostId != hostId ||
+        accountChoice !== expectedChoice || effectiveAgentId != expectedAgentId ||
+        !submission.matches(state) -> NewSessionSubmitStop.SelectionChanged
+    else -> null
+}
+
 internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: SessionAccountChoice? = null): String? {
     if (state.changingAccount || !state.settingsReadFinished) return null
     val agents = state.agents.menuAgents()
