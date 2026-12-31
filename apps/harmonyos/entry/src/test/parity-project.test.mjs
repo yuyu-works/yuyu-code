@@ -1,3 +1,4 @@
+import { searchWords } from '../main/ets/yuyu/parity/YuyuSearchText.ts';
 import * as projectToolsText from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { workflowParts } from './workflow-parts.mjs';
 import assert from 'node:assert/strict';
@@ -40,7 +41,7 @@ const ui = {
 const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
 const words = Object.assign({}, ...['Project', 'HomeNewSession', 'Session', 'Pin', 'WorkbenchSwarm']
   .map(name => load('theme/' + name + 'Strings.ets', kit)));
-const context = { ...projectToolsText, ...workflowParts(), ...kit, ...metrics, ...words, ...model, ...place, ...motion, partsWords,
+const context = { searchWords, ...projectToolsText, ...workflowParts(), ...kit, ...metrics, ...words, ...model, ...place, ...motion, partsWords,
   scaledFont: n => n, curves: { springMotion() {} }, setTimeout: f => f(), $pulledUp: false,
   formatAppActionFailure, formatCount, botWorkAskedInChats: () => new Set(),
   homeNodeKey: n => n.id, userSubSessionsOf: () => [], agentMarkMedia: () => null,
@@ -63,9 +64,12 @@ function fixture(enabled = kit.IOS_PARITY_UI, initialPath = '/app') {
   parts.BackStep = load('components/BackStep.ets', parts).BackStep;
   parts.Scrim = load('components/Scrim.ets', parts).Scrim;
   const { PopEntry, PopMenu, popSections } = load('components/PopMenu.ets', parts);
-  const { Drawer } = load('components/Drawer.ets', parts);
+  const { Drawer } = load('components/Drawer.ets', { ...parts, withAlpha: color => color });
   const view = {};
-  Object.assign(parts, { PopEntry, popSections, Drawer: props => { view.drawer = props; },
+  Object.assign(parts, { PopEntry, popSections, Drawer: props => {
+    view.drawer = props;
+    if (props.open) view.openDrawer = props;
+  },
     PopMenu: props => { view.menu = props; }, YuyuProjectPage: props => { view.project = props; },
     EditProjectSheet: props => { view.editor = props; }, sessionWorktreeQuestion: (_, id) => ({ id }),
     askWorktreeRemoval: question => calls.push(['inspect', question.id]),
@@ -1678,6 +1682,45 @@ test('project Stop checks the live turn, project and lock again before dispatch'
     requests[0].reject(new HostRequestNotStarted('offline'));
     await new Promise(resolve => setImmediate(resolve));
   }
+});
+
+test('project titles offer search above six choices and keep the selected project and host', () => {
+  const { store, page, render, view, Drawer } = fixture();
+  const projects = store.hostProjectsByHost.a;
+  for (let i = 0; i < 3; i++) projects.push({ name: 'Test ' + i, path: '/test' + i });
+  const screen = render();
+  button(screen, 'App').press();
+  assert.equal(screen.menuOpen, true);
+  screen.menuOpen = false;
+  projects.push({ name: 'More', path: '/more' });
+  button(screen, 'App').press();
+  assert.equal(screen.pickingProject, true);
+  assert.equal(screen.menuOpen, false);
+  assert.equal(screen.entries.find(row => row.on).name, 'App');
+  assert.equal(all(screen, 'Column')[0].accessibilityLevel[0], 'no-hide-descendants');
+  textOn(screen);
+  const drawer = open(Drawer, { ...view.openDrawer, getUIContext: () => ui });
+  const type = text => all(drawer, 'TextInput')[0].onChange[0](text);
+  type(' oThEr ');
+  assert.doesNotMatch(textOn(drawer), /App|More|Test 1/);
+  // The drawer's outer tap handler also contains all the labels in its content.
+  const otherRow = () => controls(drawer).findLast(row => row.label.includes('Other'));
+  const old = otherRow();
+  type('missing');
+  assert.match(textOn(drawer), /No results for/);
+  old.press();
+  assert.equal(page.activePath, '/app');
+  type('Other');
+  otherRow().press();
+  drawer.aboutToDisappear();
+  assert.equal(page.activePath, '/other');
+  assert.equal(screen.pickingProject, false);
+  const next = render();
+  next.showMenu(false);
+  const first = next.entries[next.filteredProjects()[0]];
+  store.hostConnectionGeneration = () => 2;
+  next.selectProject(first);
+  assert.equal(page.activePath, '/other');
 });
 
 test('the project switcher filters Bot children exactly like the destination list', () => {

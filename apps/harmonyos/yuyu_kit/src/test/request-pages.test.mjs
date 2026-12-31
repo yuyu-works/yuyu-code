@@ -605,7 +605,7 @@ test('Inbox clears each computer warning only when that computer recovers', () =
 test('the task dock answers the need it shows', async () => {
   const sent = [];
   const steps = [{ id: 'plan', name: 'Plan' }, { id: 'pick', name: 'Pick' }, { id: 'build', name: 'Build' }];
-  const task = (...needs) => ({ summary: { id: 'task' }, workflow: { steps }, needs });
+  const task = (...needs) => ({ summary: { id: 'task', steps }, workflow: { steps }, needs, rounds: [] });
   const plan = { kind: 'review', stepId: 'plan', roundId: 'n1' };
   const pick = { kind: 'person', stepId: 'pick', roundId: 'n2' };
   const build = { kind: 'blocked', stepId: 'build' };
@@ -629,13 +629,14 @@ test('the task dock answers the need it shows', async () => {
   dock.taskView = task(build);
   assert.equal(asks(), 'Build,Retry step');
   await press(dock, 'refresh Retry step');
-  assert.deepEqual(sent[1], ['build', undefined]);
+  assert.deepEqual(sent[1], ['build', kit.taskRetryIdentity(dock.taskView, build), undefined]);
 });
 
 test('the task dock keeps its place while needs come, go and change', () => {
   const steps = ['Plan', 'Pick', 'Build', 'Ship'].map(name => ({ id: name, name }));
   const task = (...needs) => ({
-    summary: { id: 'task' }, workflow: { steps }, needs, fullRounds: [{ id: 'n1', stepId: 'Plan', state: 'reviewing', note: 'Two pages' }],
+    summary: { id: 'task', steps }, workflow: { steps }, needs, rounds: [],
+    fullRounds: [{ id: 'n1', stepId: 'Plan', state: 'reviewing', note: 'Two pages' }],
   });
   const plan = { kind: 'review', stepId: 'Plan', roundId: 'n1' };
   const pick = { kind: 'person', stepId: 'Pick', roundId: 'n2' };

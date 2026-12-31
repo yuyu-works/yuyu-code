@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, type Ref, type RefObject } from 'react'
 import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { storageBytes } from '@renderer/lib/format'
@@ -19,7 +19,11 @@ export function ClipboardBanner({
   canvas,
   hostId,
   host,
+  confirmationRef,
+  capturing,
 }: {
+  capturing?: boolean
+  confirmationRef: Ref<HTMLDivElement>
   canvas: RefObject<HTMLCanvasElement | null>
   hostId: string | null
   host: string
@@ -55,6 +59,9 @@ export function ClipboardBanner({
   // Keep the stage focused. Blurring it cancels the paste before the button click.
   return (
     <div
+      ref={'accept' in notice ? confirmationRef : undefined}
+      data-confirm-send={notice.kind === 'confirmFiles' || undefined}
+      data-captures-keys={('accept' in notice && capturing) || undefined}
       className="k-rd-banner"
       role="status"
       onMouseDown={(event) => event.preventDefault()}
@@ -66,7 +73,9 @@ export function ClipboardBanner({
         <Icon icon={InformationCircleIcon} size={15} />
         <span>
           {notice.kind === 'fileRetry' || (notice.kind === 'fileFailed' && notice.failure)
-            ? t(`yuyu:transfers.failure.${notice.failure!}`)
+            ? t('viewer.clipboard.fileFailure', {
+                reason: t(`yuyu:transfers.failure.${notice.failure!}`),
+              })
             : notice.kind === 'progress'
               ? t('viewer.clipboard.progress', { percent: notice.percent })
               : 'count' in notice

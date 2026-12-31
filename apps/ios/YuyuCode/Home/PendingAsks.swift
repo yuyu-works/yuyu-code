@@ -52,8 +52,8 @@ final class PendingAsks {
   private var entryTimes: [SessionRef: [String: Double]] = [:]
   /// Latest waiting start timestamp per session, for fallback when an entry has none.
   private var times: [SessionRef: Double] = [:]
-  /// The requests among them that another Bot's job asks in a Bot's chat, by their entry.
-  private var otherBotsAsks: [SessionRef: [String: BotWorkRequestEntry]] = [:]
+  /// Keep the source before OpenRequest converts a Bot handoff to a synthetic tool.
+  private var botWorkAsks: [SessionRef: [String: BotWorkRequestEntry]] = [:]
   /// Workflow suggestions waiting in each session.
   private var allSuggestions: [SessionRef: [YuyuKit.WorkflowSuggestion]] = [:]
 
@@ -92,9 +92,13 @@ final class PendingAsks {
     return visible.first
   }
 
+  func isBotWork(_ host: HostModel, _ sessionId: String, entryId: String) -> Bool {
+    botWorkAsks[SessionRef(hostId: host.id, sessionId: sessionId)]?[entryId] != nil
+  }
+
   /// The other Bot whose job asks this request, by its name; nil for one of the session's own.
   func askerName(_ host: HostModel, _ sessionId: String, entryId: String) -> String? {
-    otherBotsAsks[SessionRef(hostId: host.id, sessionId: sessionId)]?[entryId]?.askerName(on: host)
+    botWorkAsks[SessionRef(hostId: host.id, sessionId: sessionId)]?[entryId]?.askerName(on: host)
   }
 
   /// When a session or a specific request entry began to wait, from hosts that say.
@@ -193,11 +197,11 @@ final class PendingAsks {
     let next: [OpenRequest]? = list.isEmpty ? nil : list
     if allAsks[ref] != next { allAsks[ref] = next }
     let others = (read?.entries ?? []).compactMap { entry -> (String, BotWorkRequestEntry)? in
-      guard case .botWorkRequest(let work) = entry, work.askedBy != nil else { return nil }
+      guard case .botWorkRequest(let work) = entry else { return nil }
       return (work.id, work)
     }
     let nextOthers = others.isEmpty ? nil : Dictionary(others, uniquingKeysWith: { _, last in last })
-    if otherBotsAsks[ref] != nextOthers { otherBotsAsks[ref] = nextOthers }
+    if botWorkAsks[ref] != nextOthers { botWorkAsks[ref] = nextOthers }
     let nextEntryTimes = read?.entryTimes.isEmpty == false ? read?.entryTimes : nil
     if entryTimes[ref] != nextEntryTimes { entryTimes[ref] = nextEntryTimes }
     if times[ref] != read?.askedAt { times[ref] = read?.askedAt }

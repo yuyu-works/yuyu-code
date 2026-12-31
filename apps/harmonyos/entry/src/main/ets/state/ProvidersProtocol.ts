@@ -266,6 +266,7 @@ export function parseProviderBalance(raw: unknown): ProviderBalance | undefined 
   }
   return {
     amount: remaining,
+    scope: o.scope === 'key' || o.scope === 'account' ? o.scope : undefined,
     fetchedAt: optNum(o.fetchedAt),
     currency: optStr(o.currency),
     total,

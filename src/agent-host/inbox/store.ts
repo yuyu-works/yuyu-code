@@ -606,6 +606,9 @@ export class AgentInboxStore {
 
   /** Accept both page sizes and position cursors, including null for the first page. */
   read(params: HostParams<'agentInbox.list'>): AgentInboxPage & { muted: AgentInboxSender[] } {
+    if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit < 1)) {
+      throw invalidParams('limit must be a positive integer')
+    }
     const muted = this.mutedSenders()
     const includeFinished = !this.options.filterLegacyInbox || params.finished === true
     if (params.page !== undefined) {
@@ -642,6 +645,9 @@ export class AgentInboxStore {
   list(
     filter: { status?: AgentInboxListStatus; limit?: number; includeFinished?: boolean } = {},
   ): AgentInboxItem[] {
+    if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit < 1)) {
+      throw invalidParams('limit must be a positive integer')
+    }
     return this.sorted(filter.status, filter.includeFinished).slice(0, filter.limit).map(cloneItem)
   }
 

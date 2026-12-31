@@ -452,7 +452,7 @@ internal class NewSessionFormState(
             targetProjects = nextHostState.projects,
             targetUsableAgents = nextHostState.agents.menuAgents(),
             prevAgentExplicit = agentUserSelected,
-            targetDefaultAgentId = nextHostState.defaultAgentId,
+            targetDefaultAgentId = nextHostState.newSessionStartingAgentId(),
             targetDisabledAgentIds = nextHostState.disabledAgentIds,
             requireAccountChoice = agentNeedsChoice || (agentUserSelected &&
                 (prevHostState == null || sessionStartAgent(prevHostState, prevAid, accountChoice) == null)),
@@ -531,7 +531,7 @@ fun NewSessionScreen(
             agentNeedsChoice = false,
             agentUserSelected = false,
             usableAgents = initAgents,
-            configuredDefaultAgentId = initHostState?.defaultAgentId,
+            configuredDefaultAgentId = initHostState?.newSessionStartingAgentId(),
             disabledAgentIds = initHostState?.disabledAgentIds.orEmpty(),
             explicitTargetAgentId = explicitTargetAgent,
         )
@@ -609,6 +609,8 @@ fun NewSessionScreen(
         form.submitting,
         usableAgents,
         selectedHostState?.defaultAgentId,
+        selectedHostState?.defaultAgentUnset,
+        selectedHostState?.lastUsedAgentId,
         selectedHostState?.disabledAgentIds,
         form.agentNeedsChoice,
     ) {
@@ -618,7 +620,7 @@ fun NewSessionScreen(
             agentNeedsChoice = form.agentNeedsChoice,
             agentUserSelected = form.agentUserSelected,
             usableAgents = usableAgents,
-            configuredDefaultAgentId = selectedHostState?.defaultAgentId,
+            configuredDefaultAgentId = selectedHostState?.newSessionStartingAgentId(),
             disabledAgentIds = selectedHostState?.disabledAgentIds.orEmpty(),
         )
         if (reconciled.agentChanged || reconciled.agentUserSelected != form.agentUserSelected) {

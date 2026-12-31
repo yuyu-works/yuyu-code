@@ -8,6 +8,10 @@
 
 import type {
   BlockedReason,
+  StuckReason,
+  TaskStepSummary,
+  TaskSummary,
+  TaskViewSummary,
   WorkflowApproval,
   WorkflowDefinition,
   WorkflowGroupKind,
@@ -16,6 +20,7 @@ import type {
 } from '@yuyu/kit';
 import {
   workflowStepDisplayName,
+  workflowStepName,
 } from '@yuyu/kit';
 import type { AppLanguage } from './Strings';
 import { pad2 } from './RoutineStrings';
@@ -43,9 +48,27 @@ export interface WorkflowCopy {
   archiveTask: string;
   unarchiveTask: string;
   cancelTask: string;
+  stopWorkflowMenu: string;
   deleteTask: string;
   cancelTaskConfirm: string;
+  stopWorkflowConfirmTitle: string;
+  stopWorkflowConfirmTitleFallback: string;
+  stopWorkflowConfirmBodyWithStep: string;
+  stopWorkflowKeepRunning: string;
   deleteTaskConfirm: string;
+  // Step hold bar & origin conversation workflow row
+  holdStoppedPrompt: string;
+  holdTalkingPrompt: string;
+  holdWorkflowStoppedPrompt: string;
+  holdKeepGoing: string;
+  holdBackToOrigin: string;
+  originWorkflowTitle: string;
+  originWorkflowStoppedTitle: string;
+  originRunningDetail: string;
+  originHeldDetail: string;
+  originFinishedSteps: string;
+  originNoStepsFinished: string;
+  originViewChanges: string;
   saveWorkflow: string;
   publishWorkflow: string;
   workflowSaved: string;
@@ -72,6 +95,11 @@ export interface WorkflowCopy {
   stuckRetry: string;
   stuckCancel: string;
   stuckDetail: string;
+  stuckHeading: string;
+  stuckNotePlaceholder: string;
+  stuckOpenSession: string;
+  stuckReplyInstead: string;
+  stuckBackToCard: string;
   endMergeOpen: string;
   endMergeDetail: string;
   // Task deliverables & delivery card
@@ -234,10 +262,27 @@ const EN_WORKFLOW: WorkflowCopy = {
   renameTask: 'Rename',
   archiveTask: 'Archive',
   unarchiveTask: 'Unarchive',
-  cancelTask: 'Stop task',
+  cancelTask: 'Stop workflow',
+  stopWorkflowMenu: 'Stop workflow…',
   deleteTask: 'Delete task',
-  cancelTaskConfirm: 'Stop this running task? Active steps will be cancelled.',
+  cancelTaskConfirm: 'The running step stops, and the steps after it are not done. The changed files and every step\'s session stay.',
+  stopWorkflowConfirmTitle: 'Stop workflow “{title}”?',
+  stopWorkflowConfirmTitleFallback: 'Stop workflow?',
+  stopWorkflowConfirmBodyWithStep: '“{step}” stops, and the steps after it are not done. The changed files and every step\'s session stay.',
+  stopWorkflowKeepRunning: 'Keep running',
   deleteTaskConfirm: 'Delete this task and its workflow record? Step sessions stay in history.',
+  holdStoppedPrompt: 'Stop the whole workflow too?',
+  holdTalkingPrompt: '“{step}” is waiting for you',
+  holdWorkflowStoppedPrompt: 'Workflow stopped',
+  holdKeepGoing: 'Keep going',
+  holdBackToOrigin: 'Back to the conversation',
+  originWorkflowTitle: 'Workflow',
+  originWorkflowStoppedTitle: 'Workflow stopped',
+  originRunningDetail: 'On step {n} of {total}: {step}',
+  originHeldDetail: 'Step {n}, “{step}”, has stopped',
+  originFinishedSteps: 'Finished {steps}',
+  originNoStepsFinished: 'No steps finished',
+  originViewChanges: 'View changes',
   saveWorkflow: 'Save workflow',
   publishWorkflow: 'Publish workflow',
   workflowSaved: 'Saved to your workflows',
@@ -259,9 +304,14 @@ const EN_WORKFLOW: WorkflowCopy = {
   askingDetail: 'This step is waiting for your approval or answer inside its session.',
   blockedRetry: 'Retry step',
   blockedNotePlaceholder: 'Optional note for retry…',
-  stuckRetry: 'Retry step',
-  stuckCancel: 'Stop task',
+  stuckRetry: 'Retry',
+  stuckCancel: 'Stop workflow',
   stuckDetail: 'The step stopped unexpectedly and needs your decision.',
+  stuckHeading: '{step} is stuck',
+  stuckNotePlaceholder: 'Note for this step\'s agent (optional)',
+  stuckOpenSession: 'Open session',
+  stuckReplyInstead: 'Reply instead',
+  stuckBackToCard: 'Show step issue',
   endMergeOpen: 'Open session',
   endMergeDetail: 'Finish merging changes in the task session.',
   deliverablesTitle: 'Deliverables',
@@ -272,7 +322,7 @@ const EN_WORKFLOW: WorkflowCopy = {
   deliveryOpenTask: 'Open task',
   deliverySaveWorkflow: 'Save workflow',
   deliveryCompleted: 'Task completed',
-  deliveryCancelled: 'Task stopped',
+  deliveryCancelled: 'Workflow stopped',
   deliveryDropped: 'Task dropped',
   documentCompare: 'Compare',
   documentVersionLabel: 'v',
@@ -416,10 +466,27 @@ const ZH_WORKFLOW: WorkflowCopy = {
   renameTask: '重命名',
   archiveTask: '归档',
   unarchiveTask: '取消归档',
-  cancelTask: '停止任务',
+  cancelTask: '停止工作流',
+  stopWorkflowMenu: '停止工作流…',
   deleteTask: '删除任务',
-  cancelTaskConfirm: '确定停止正在运行的任务？当前步骤会被取消。',
+  cancelTaskConfirm: '正在做的步骤会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。',
+  stopWorkflowConfirmTitle: '停止工作流「{title}」？',
+  stopWorkflowConfirmTitleFallback: '停止工作流？',
+  stopWorkflowConfirmBodyWithStep: '正在做的「{step}」会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。',
+  stopWorkflowKeepRunning: '继续做',
   deleteTaskConfirm: '删除该任务及其编排记录？已运行的步骤会话会留在历史中。',
+  holdStoppedPrompt: '整个工作流也停吗？',
+  holdTalkingPrompt: '「{step}」在等你',
+  holdWorkflowStoppedPrompt: '工作流已停止',
+  holdKeepGoing: '接着做',
+  holdBackToOrigin: '回到原来的对话',
+  originWorkflowTitle: '工作流',
+  originWorkflowStoppedTitle: '工作流已停止',
+  originRunningDetail: '正在做第 {n} 步，共 {total} 步：{step}',
+  originHeldDetail: '第 {n} 步「{step}」已停下',
+  originFinishedSteps: '做完了{steps}',
+  originNoStepsFinished: '还没有完成步骤',
+  originViewChanges: '看改动',
   saveWorkflow: '保存工作流',
   publishWorkflow: '发布工作流',
   workflowSaved: '已保存到你的工作流',
@@ -441,9 +508,14 @@ const ZH_WORKFLOW: WorkflowCopy = {
   askingDetail: '当前步骤正在会话中等待你的授权或回答。',
   blockedRetry: '重试步骤',
   blockedNotePlaceholder: '可选：补充重试说明…',
-  stuckRetry: '重试步骤',
-  stuckCancel: '停止任务',
+  stuckRetry: '重试',
+  stuckCancel: '停止工作流',
   stuckDetail: '该步骤意外中止，等待你的处理。',
+  stuckHeading: '{step} 卡住了',
+  stuckNotePlaceholder: '给这一步智能体的说明（可选）',
+  stuckOpenSession: '打开会话',
+  stuckReplyInstead: '去回复',
+  stuckBackToCard: '查看步骤状态',
   endMergeOpen: '打开会话',
   endMergeDetail: '在任务会话中完成最终合入。',
   deliverablesTitle: '交付物',
@@ -454,7 +526,7 @@ const ZH_WORKFLOW: WorkflowCopy = {
   deliveryOpenTask: '打开任务',
   deliverySaveWorkflow: '保存工作流',
   deliveryCompleted: '任务已完成',
-  deliveryCancelled: '任务已停止',
+  deliveryCancelled: '工作流已停止',
   deliveryDropped: '任务已放弃',
   documentCompare: '对比版本',
   documentVersionLabel: 'v',
@@ -687,4 +759,112 @@ export function formatCompactDuration(ms: number, lang: AppLanguage): string {
   const hr = Math.floor(min / 60);
   const rem = min % 60;
   return lang === 'zh-CN' ? `${hr}h ${rem}m` : `${hr}h ${rem}m`;
+}
+
+export function stuckReasonText(reason: StuckReason | undefined, detail: string | undefined, lang: AppLanguage): string {
+  const extra = detail !== undefined ? detail.trim() : '';
+  if (reason === 'no_report') {
+    return extra.length > 0
+      ? extra
+      : (lang === 'zh-CN' ? '它的会话没上报就停了。' : 'Its session stopped without reporting.');
+  }
+  if (reason === 'send_back_limit') {
+    return extra.length > 0
+      ? extra
+      : (lang === 'zh-CN' ? '打回次数已达上限。' : 'Sent back too many times.');
+  }
+  if (reason === 'session_gone') {
+    return extra.length > 0
+      ? extra
+      : (lang === 'zh-CN' ? '这一步的会话已经不存在。' : 'This step\'s session is gone.');
+  }
+  if (reason === 'start_failed') {
+    return extra.length > 0
+      ? extra
+      : (lang === 'zh-CN' ? '无法启动这一步的会话。' : 'Could not start this step\'s session.');
+  }
+  if (reason === 'merge_failed') {
+    return extra.length > 0
+      ? extra
+      : (lang === 'zh-CN' ? '分支合并失败。' : 'Could not merge branches.');
+  }
+  if (reason === 'no_pick' || reason === 'picks_refused') {
+    return extra.length > 0
+      ? extra
+      : (lang === 'zh-CN' ? '没能选出下一步的执行者。' : 'Could not pick an agent for the next step.');
+  }
+  if (extra.length > 0) return extra;
+  return workflowCopy(lang).stuckDetail;
+}
+
+export function formatWorkflowStepList(names: string[], lang: AppLanguage): string {
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (lang === 'zh-CN') {
+    if (names.length === 2) return `${names[0]}和${names[1]}`;
+    return `${names.slice(0, names.length - 1).join('、')}和${names[names.length - 1]}`;
+  }
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, names.length - 1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+export interface WorkflowStopPrompt {
+  title: string;
+  message: string;
+}
+
+export function buildWorkflowStopPrompt(
+  workflowTitle: string,
+  stepName: string | undefined,
+  lang: AppLanguage,
+): WorkflowStopPrompt {
+  const c = workflowCopy(lang);
+  const trimmedTitle = workflowTitle.trim();
+  const title = trimmedTitle.length > 0
+    ? c.stopWorkflowConfirmTitle.replace('{title}', trimmedTitle)
+    : c.stopWorkflowConfirmTitleFallback;
+  const trimmedStep = stepName !== undefined ? stepName.trim() : '';
+  const message = trimmedStep.length > 0
+    ? c.stopWorkflowConfirmBodyWithStep.replace('{step}', trimmedStep)
+    : c.cancelTaskConfirm;
+  return { title, message };
+}
+
+export function workflowStopPromptFromTask(
+  task: TaskSummary,
+  view: TaskViewSummary | undefined,
+  lang: AppLanguage,
+  preferredStepId?: string,
+): WorkflowStopPrompt {
+  const locale = lang === 'zh-CN' ? 'zh-CN' : 'en';
+  let step: TaskStepSummary | undefined = undefined;
+  if (preferredStepId !== undefined && preferredStepId.length > 0) {
+    step = task.steps.find((s: TaskStepSummary): boolean => s.id === preferredStepId);
+  }
+  if (step === undefined) {
+    step = task.steps.find((s: TaskStepSummary): boolean =>
+      s.state === 'running' || s.heldByUser !== undefined || s.state === 'needs_you' || s.state === 'error');
+  }
+  if (step === undefined) {
+    step = task.steps.find((s: TaskStepSummary): boolean => s.state === 'waiting');
+  }
+  let stepName: string | undefined = undefined;
+  if (step !== undefined) {
+    stepName = workflowStepName(view, step, locale);
+  } else if (preferredStepId !== undefined && preferredStepId.length > 0) {
+    stepName = view?.fullWorkflow !== undefined
+      ? workflowStepDisplayName(view.fullWorkflow, preferredStepId, locale)
+      : preferredStepId;
+  } else if (view !== undefined) {
+    const fullRounds = view.fullRounds ?? [];
+    for (let i = fullRounds.length - 1; i >= 0; i--) {
+      if (fullRounds[i].state !== 'done' && fullRounds[i].state !== 'stopped') {
+        stepName = view.fullWorkflow !== undefined
+          ? workflowStepDisplayName(view.fullWorkflow, fullRounds[i].stepId, locale)
+          : fullRounds[i].stepId;
+        break;
+      }
+    }
+  }
+  return buildWorkflowStopPrompt(task.title, stepName, lang);
 }

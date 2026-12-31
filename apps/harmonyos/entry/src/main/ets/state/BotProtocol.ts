@@ -19,6 +19,7 @@ import type {
   BotChangeOutcomeKind,
   BotChanges,
   BotChannelBinding,
+  BotChannelHold,
   BotChannelBindingPatch,
   BotChannelCapabilities,
   BotChannelConfig,
@@ -1424,7 +1425,10 @@ function parseBotChannelBinding(value: unknown): BotChannelBinding | undefined {
   if (start !== undefined) binding.start = start;
   const project = parseBotChannelProject(raw.project);
   if (project !== undefined) binding.project = project;
-  if (asObj(raw.access) !== undefined) binding.choosesWhoAsks = true;
+  if (asObj(raw.access) !== undefined) {
+    binding.choosesWhoAsks = true;
+    binding.access = strMap(raw.access);
+  }
   return binding;
 }
 
@@ -1552,6 +1556,16 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
   const name = str(raw.name);
   if (id.length === 0 || name.length === 0) return undefined;
   const paused = bool(raw.paused, false);
+  let grantHolds: BotChannelHold[] | undefined;
+  if (Array.isArray(raw.grantHolds)) {
+    grantHolds = [];
+    for (const item of raw.grantHolds) {
+      const hold = asObj(item);
+      if (hold?.kind === 'channel' && typeof hold.channelKey === 'string') {
+        grantHolds.push({ kind: 'channel', channelKey: hold.channelKey });
+      }
+    }
+  }
   let channels: BotChannelsConfig | undefined;
   const rawChannels = asObj(raw.channels);
   if (rawChannels !== undefined) {
@@ -1630,6 +1644,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     ownerPermissionMode: optStr(raw.ownerPermissionMode),
     limits: parseBotLimits(raw.limits),
     channels,
+    grantHolds,
     webhooks,
     paused,
     mainSessionId: optStr(raw.mainSessionId),
@@ -2511,6 +2526,8 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectPath: optStr(raw.requestedProjectPath),
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
+    grantRevision: typeof raw.grantRevision === 'number' && Number.isSafeInteger(raw.grantRevision) &&
+      raw.grantRevision > 0 ? raw.grantRevision : undefined,
     grantsChecked: raw.grantsChecked === true ? true : undefined,
     registerProjectOnly: optBool(raw.registerProjectOnly),
     unregisterProjectOnly: optBool(raw.unregisterProjectOnly),

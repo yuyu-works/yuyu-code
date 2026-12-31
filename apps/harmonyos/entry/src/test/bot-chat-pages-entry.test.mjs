@@ -1241,3 +1241,66 @@ test('rowKey strips BotView roleMarkdown and chats, avoids reloads on chat-only 
   assert.equal(dataReloads, reloadsBeforeAdd, 'appending a tail row must not reload');
   assert.deepEqual(dataAdds, [1], 'expected incremental onDataAdd for appended row');
 });
+
+test('reconnecting group ignores a delayed bots.list from a previous generation on the same client', async () => {
+  const { store } = openApp();
+  const client = store.clients.get('h1');
+  const link = store.connections.get('h1');
+  link.connectionGeneration = 1;
+  const cached = { ...wireBot({ openStart: 1, openEnd: 1, openTotal: 1 }), hostId: 'h1', name: 'cached' };
+  store.bots = [cached];
+  const list = name => ({ bots: [{ ...cached, name }], requests: [], channels: [] });
+  let release;
+  client.call = async req => {
+    if (req.method !== 'bots.list') return {};
+    const result = await new Promise(resolve => { release = resolve; });
+    return client.wire.receive({ type: 'response', id: req.id, result });
+  };
+  const stale = store.refreshBots('h1');
+  link.connectionGeneration++;
+  release(list('stale'));
+  await stale;
+  assert.equal(store.bots[0].name, 'cached');
+  assert.equal(store.hasCurrentBotList('h1'), false);
+  client.call = async () => ({});
+  await store.refreshBots('h1');
+  assert.equal(store.homeListReads['h1/bots'], 'failed');
+  client.call = async req => req.method === 'bots.list' ? client.wire.receive({ type: 'response', id: req.id, result: list('current') }) : {};
+  await store.refreshBots('h1');
+  assert.equal(store.bots[0].name, 'current');
+  assert.equal(store.hasCurrentBotList('h1'), true);
+});
+
+test('reconnecting group blocks first and existing session sends at the store until bots.list', async () => {
+  const { store, calls } = openApp();
+  const chat = { id: 'g', kind: 'channel', sessionId: 's', channel: { channelKey: 'tg', chatId: 'room' } };
+  store.bots = [{ id: 'bot-a', hostId: 'h1', name: 'Bot', chats: [chat] }];
+  store.findSession = () => ({ hostId: 'h1', id: 'h1/s', origin: 'bot_main', bot: { botId: 'bot-a' } });
+  store.getThread = () => ({ status: 'idle' });
+  store.isLive = () => true;
+  await assert.rejects(store.sendBotChat('h1', 'bot-a', 'g', 'review'));
+  assert.equal(calls.some(c => c.method === 'bots.sendChat'), false);
+  assert.equal(store.canSend('h1/s'), false);
+  store.botListGeneration.set(store.clients.get('h1'), store.hostConnectionGeneration('h1'));
+  assert.equal(store.canSend('h1/s'), true);
+});
+
+test('reconnecting group keeps the new Bot list when a previous send replies late', async () => {
+  const { store } = openApp();
+  const client = store.clients.get('h1');
+  const link = store.connections.get('h1');
+  const chat = { id: 'g', kind: 'channel', channel: { channelKey: 'tg', chatId: 'room' } };
+  const make = name => parseBotView(wireBot({ name, extraChats: [chat] }), 'h1');
+  link.connectionGeneration = 1;
+  store.botListGeneration.set(client, store.hostConnectionGeneration('h1'));
+  store.bots = [make('old')];
+  let release;
+  client.call = () => new Promise(resolve => { release = resolve; });
+  const pending = store.sendBotChat('h1', 'bot-1', 'g', 'message');
+  link.connectionGeneration++;
+  store.bots = [make('current')];
+  store.botListGeneration.set(client, store.hostConnectionGeneration('h1'));
+  release({ botSendMain: { sessionId: 's', bot: make('old') } });
+  assert.equal((await pending).sessionId, 's');
+  assert.equal(store.bots[0].name, 'current');
+});

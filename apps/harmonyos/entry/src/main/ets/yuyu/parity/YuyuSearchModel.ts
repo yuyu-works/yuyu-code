@@ -1,6 +1,7 @@
 import type { ArtifactSummary, HostSummary, SessionSummary, SessionThread } from '../../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import { allBotChats } from '../../../../../../yuyu_kit/src/main/ets/model/BotModels';
 import type { BotAvatar, BotView } from '../../../../../../yuyu_kit/src/main/ets/model/BotModels';
+import { harnessSearchAliases } from '../../../../../../yuyu_kit/src/main/ets/model/HarnessSearch';
 import { findInLoadedEntries } from '../../../../../../yuyu_kit/src/main/ets/model/SessionMenuModel';
 import type { SearchHit, SearchRoutine } from '../../state/LiveSessions';
 import { conversationQueryReady, SearchCatalog } from '../../state/SearchCatalog';
@@ -47,6 +48,7 @@ export interface SearchSetting {
   title: string;
   detail: string;
   agentId?: string;
+  harnessId?: string;
 }
 
 export interface SearchInput {
@@ -307,7 +309,11 @@ export function searchPage(index: SearchIndex, options: SearchOptions): SearchDi
     Number(a.hit !== undefined) - Number(b.hit !== undefined) || byTime(a, b);
   const projects = index.projects.filter(p => includesWords(p.name + ' ' + p.path, words))
     .map((p): SearchRow => ({ kind: 'project', id: p.path, title: p.name, hostId: p.hostId, detail: p.path }));
-  const settings = input.settings.filter(s => includesWords(s.title + ' ' + s.detail + ' ' + (s.agentId ?? ''), words))
+  const settings = input.settings.filter(s => {
+    const harness = s.harnessId ?? s.agentId;
+    const aliases = harness ? ' ' + harness + ' ' + harnessSearchAliases(harness).join(' ') : '';
+    return includesWords(s.title + ' ' + s.detail + ' ' + (s.agentId ?? '') + aliases, words);
+  })
     .map((s): SearchRow => ({ kind: 'setting', id: s.id, hostId: s.hostId, title: s.title,
       detail: s.detail, agentId: s.agentId }));
   const main = [group('bots', bots.sort(ranked)), group('sessions', sessions.sort(ranked)),

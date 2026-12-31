@@ -138,66 +138,97 @@ function bridge(
 }
 
 describe('reliable picture backlog', () => {
-  it.each(['direct', 'rd-relay'] as const)(
-    'ends only the partial video write on a capture pause over %s',
-    async (route) => {
+  async function limitCredit(video: ReturnType<typeof signals>['host']) {
+    vi.useFakeTimers()
+    const received: Uint8Array[] = []
+    let unfinished = 0
+    const mux = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: async () => {},
+        sendBytes: async (_, bytes) => {
+          received.push(bytes)
+        },
+      },
+      onIncoming(request) {
+        const stream = request.accept()
+        video.write = (data, options) => {
+          unfinished += data.length
+          return stream.write(data, options).finally(() => {
+            unfinished -= data.length
+          })
+        }
+      },
+    })
+    onTestFinished(() => {
+      mux.close()
+      vi.useRealTimers()
+    })
+    mux.handleJson({
+      type: 'lane.open',
+      stream: 1,
+      target: target('rd/video'),
+      initWindow: 1024,
+    })
+    await Promise.resolve()
+    return {
+      received,
+      unfinished: () => unfinished,
+      release: () => mux.handleJson({ type: 'lane.credit', stream: 1, addBytes: 1_048_576 }),
+    }
+  }
+
+  it.each([
+    ['direct', 'before'],
+    ['rd-relay', 'before'],
+    ['direct', 'after'],
+    ['rd-relay', 'after'],
+  ] as const)(
+    'finishes the started picture across consecutive capture pauses over %s with a key %s credit',
+    async (route, when) => {
       const b = bridge(route === 'rd-relay')
-      const control = await b.open('rd/control', route)
-      const video = await b.open('rd/video', route)
-      const pending = Promise.withResolvers<void>()
-      video.stream.write = async (_, options) => {
-        if (options?.start?.()) await pending.promise
-      }
-      onTestFinished(() => {
-        pending.resolve()
-        b.off()
+      onTestFinished(b.off)
+      const control = await b.open('rd/control', route, 'ios')
+      const video = await b.open('rd/video', route, 'ios')
+      const { received, unfinished, release } = await limitCredit(video.stream)
+      const send = (data: Uint8Array) => video.port.send({ type: 'lane.data', data })
+      const first = encodeRemoteDesktopVideoFrame({
+        ...picture('key', 3),
+        payload: new Uint8Array(2000),
       })
-      video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(picture('key', 3)) })
+      const last = encodeRemoteDesktopVideoFrame({ ...picture('key', 6), displayIndex: 1 })
+      send(first)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(Buffer.concat(received)).toEqual(Buffer.from(first.subarray(0, 1024)))
+      send(encodeRemoteDesktopVideoFrame(picture('delta', 4)))
       video.port.send({ type: 'lane.discardPictures' })
-      expect(video.stream.closed).toBe(true)
+      expect(video.stream.closed).toBe(false)
+      send(encodeRemoteDesktopVideoFrame(picture('key', 5)))
+      video.port.send({ type: 'lane.discardPictures' })
+      expect(video.stream.closed).toBe(false)
       expect(control.stream.closed).toBe(false)
+      if (when === 'before') send(last)
+      await vi.advanceTimersByTimeAsync(2000)
+      release()
+      if (when === 'after') {
+        await vi.advanceTimersByTimeAsync(0)
+        send(last)
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(unfinished()).toBe(0)
+      expect(Buffer.concat(received)).toEqual(Buffer.concat([first, last]))
+      expect(b.messages).not.toContainEqual(expect.objectContaining({ stalled: true }))
     },
   )
 
   it.each(['bytes', 'age'])(
     'sheds whole pictures on %s while control still flows',
     async (limit) => {
-      vi.useFakeTimers()
       const b = bridge()
       const control = await b.open('rd/control', 'own-relay')
       const video = await b.open('rd/video', 'own-relay')
-      const received: Uint8Array[] = []
-      let unfinished = 0
-      const mux = new StreamMux({
-        role: 'responder',
-        transport: {
-          sendJson: async () => {},
-          sendBytes: async (_, bytes) => {
-            received.push(bytes)
-          },
-        },
-        onIncoming(request) {
-          const stream = request.accept()
-          video.stream.write = (data, options) => {
-            unfinished += data.length
-            return stream.write(data, options).finally(() => {
-              unfinished -= data.length
-            })
-          }
-        },
-      })
-      onTestFinished(() => {
-        mux.close()
-        b.off()
-        vi.useRealTimers()
-      })
-      mux.handleJson({
-        type: 'lane.open',
-        stream: 1,
-        target: target('rd/video'),
-        initWindow: 1024,
-      })
-      await Promise.resolve()
+      onTestFinished(b.off)
+      const { received, unfinished, release } = await limitCredit(video.stream)
       const frame = (kind: 'key' | 'delta', seq: number, bytes = 100) =>
         encodeRemoteDesktopVideoFrame({ ...picture(kind, seq), payload: new Uint8Array(bytes) })
       const send = (data: Uint8Array) => video.port.send({ type: 'lane.data', data })
@@ -217,12 +248,12 @@ describe('reliable picture backlog', () => {
       expect(control.wrote).toEqual([cursor])
       const pressure = () =>
         b.messages.filter((m) => (m as { type: string }).type === 'lane.backpressure')
-      expect(unfinished).toBeLessThanOrEqual(256 * 1024)
-      expect(pressure().at(-1)).toMatchObject({ stalled: true, bufferedBytes: unfinished })
+      expect(unfinished()).toBeLessThanOrEqual(256 * 1024)
+      expect(pressure().at(-1)).toMatchObject({ stalled: true, bufferedBytes: unfinished() })
       expect(pressure()).not.toContainEqual(expect.objectContaining({ stalled: false }))
-      mux.handleJson({ type: 'lane.credit', stream: 1, addBytes: 1_048_576 })
+      release()
       await vi.advanceTimersByTimeAsync(50)
-      expect(unfinished).toBe(0)
+      expect(unfinished()).toBe(0)
       expect(Buffer.concat(received)).toEqual(Buffer.from(first))
       const credited = () =>
         b.messages.reduce<number>((total, raw) => {

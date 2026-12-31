@@ -371,6 +371,12 @@ struct BotFirstMessageStateTests {
   private final class AsyncBotChatHarness {
     private(set) var state: BotFirstMessageState
     var draft = ""
+    var bot: BotView?
+    var start: BotChatStart?
+    var agentOptions: [AgentOptions] = []
+    var version: String?
+    var pending: PendingSend?
+    var attachments: [String] = []
     var attachmentToken = UUID()
     var putBackRecords: [[String]] = []
     var removedOrphanRecords: [[String]] = []
@@ -407,9 +413,15 @@ struct BotFirstMessageStateTests {
       attachmentRecords: [String] = []
     ) -> Int? {
       let target = currentTarget
-      guard !state.isSending(for: target), let token = state.beginSend(for: target) else {
-        return nil
-      }
+      let snapshot = bot ?? BotView(id: target.botId, name: "Dev", handle: "dev")
+      let message = PendingSend.message(text: text, attachments: attachmentRecords)
+      guard !state.isSending(for: target),
+        let (token, _) = state.beginFirstMessage(
+          for: target, bot: snapshot, start: start, hostVersion: version,
+          agentOptions: agentOptions, modeOptionId: "mode",
+          message: message, after: pending, modeError: "Choose another permission mode")
+      else { return nil }
+      if includeAttachments { attachments.removeAll() }
       let previousDraft = draft
       if includeAttachments {
         draft = ""
@@ -511,6 +523,242 @@ struct BotFirstMessageStateTests {
   private struct TestFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+  }
+
+  private func modeOptions(_ agent: String, _ values: [String], id: String = "mode") -> AgentOptions {
+    let option = ConfigOption(
+      id: id, name: "Mode", description: nil, category: .mode, type: "select", value: .string(values.first ?? ""),
+      choices: values.map { ConfigOption.Choice(value: $0, name: $0) }, idleOnly: nil)
+    return AgentOptions(agentId: agent, config: [option], remembered: [:], observedAt: 1)
+  }
+
+  @Test @MainActor func firstSendRequiresTheSelectedAgentsCurrentModeChoice() async throws {
+    let harness = AsyncBotChatHarness(initialTarget: mainTarget)
+    harness.bot = BotView(id: mainTarget.botId, name: "Dev", handle: "dev", agentId: "claude-code", chatLevel: .read)
+    let pick = BotChatStart(agentId: "codex", model: "m", effort: "high", mode: "danger-full-access-ask")
+    let codex = modeOptions("codex", ["read-only", "danger-full-access-ask"])
+    var removed = codex
+    removed.config = []
+    let other = modeOptions("claude-code", ["danger-full-access-ask"])
+    harness.draft = "Review"
+    harness.attachments = ["file"]
+    harness.start = pick
+    harness.agentOptions = [codex, other]
+    for options in [
+      [modeOptions("codex", ["read-only"]), other], [removed, other], [other],
+      [modeOptions("codex", ["danger-full-access-ask"], id: "other")],
+    ] {
+      harness.agentOptions = options
+      #expect(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments) == nil)
+      #expect(harness.sendError == "Choose another permission mode")
+      #expect(harness.draft == "Review" && harness.attachments == ["file"])
+      #expect(harness.start == pick)
+    }
+    harness.agentOptions = [other, codex]
+    let sent = try #require(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments))
+    #expect(sent == 1)
+    await harness.finishSend(sent, with: .success("s"))
+  }
+
+  @Test @MainActor func firstSendRechecksDroidBeforeTakingTheDraft() async throws {
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: chatBTarget.chatId, kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    let bot = BotView(
+      id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .read)],
+      chats: [group])
+    let harness = AsyncBotChatHarness(initialTarget: chatBTarget)
+    harness.bot = bot
+    harness.agentOptions = [modeOptions("droid", ["spec"]), modeOptions("codex", ["read-only"])]
+    harness.draft = "Review the spec"
+    harness.attachments = ["file"]
+    let spec = BotChatStart(agentId: "droid", model: "m", effort: "high", mode: "spec")
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "spec", ceiling: bot.chatCeiling(for: group)))
+    harness.start = spec
+    harness.version = "0.2.18"
+    #expect(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments) == nil)
+    #expect(harness.sendError == "Choose another permission mode")
+    #expect(!harness.isSending)
+    #expect(harness.draft == "Review the spec")
+    #expect(harness.attachments == ["file"])
+    #expect(harness.start == spec)
+    harness.start = BotChatStart(agentId: "codex", mode: "read-only")
+    let sent = try #require(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments))
+    #expect(sent == 1)
+    #expect(harness.sendError == nil)
+    #expect(harness.sendFirst(text: "again") == nil)
+    await harness.finishSend(sent, with: .success("s"))
+  }
+
+  @Test func firstSendUsesTheEffectiveLevelOnlyForOutsideGroups() {
+    let key = "plugin:tg:bot"
+    let group = BotChat(
+      id: chatBTarget.chatId, kind: .channel, level: .read, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    var direct = group
+    direct.channel?.direct = true
+    var open = group
+    open.level = .full
+    let personal = BotChat(id: chatBTarget.chatId, kind: .user, level: .read)
+    for chat in [group, direct, personal, open] {
+      let bot = BotView(
+        id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .full)],
+        chats: [chat], chatLevel: .read)
+      #expect(bot.chatCeiling(for: chat) == .full)
+      var state = BotFirstMessageState(target: chatBTarget)
+      let sent = state.beginFirstMessage(
+        for: chatBTarget, bot: bot, start: BotChatStart(agentId: "codex", mode: "workspace-write"), hostVersion: nil,
+        agentOptions: [modeOptions("codex", ["workspace-write"])], modeOptionId: "mode",
+        message: "Review", after: nil, modeError: "Choose again")
+      #expect((sent == nil) == (chat == group))
+      #expect(state.sendError(for: chatBTarget) == (chat == group ? "Choose again" : nil))
+    }
+  }
+
+  @Test func firstSendUsesLiveCeilingAndKeepsUnansweredRequestIdentity() throws {
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: chatBTarget.chatId, kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    var bot = BotView(
+      id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .read)],
+      chats: [group, BotChat(id: mainTarget.chatId, kind: .main)])
+    let spec = BotChatStart(agentId: "droid", mode: "spec")
+    let message = PendingSend.message(text: "Saved", attachments: ["file"])
+    func attempt(_ target: BotFirstMessageTarget, _ mode: BotChatStart?, _ version: String, after: PendingSend? = nil)
+      -> PendingSend? {
+      var state = BotFirstMessageState(target: target)
+      return state.beginFirstMessage(
+        for: target, bot: bot, start: mode, hostVersion: version,
+        agentOptions: [modeOptions("droid", ["spec", "normal", "auto-high"])], modeOptionId: "mode",
+        message: message, after: after, modeError: "Choose again")?.1
+    }
+    #expect(attempt(chatBTarget, nil, "0.2.18") != nil)
+    #expect(attempt(mainTarget, spec, "0.2.18") != nil)
+    let sent = try #require(attempt(chatBTarget, spec, "0.2.19"))
+    let pending = sent.awaitingReply
+    #expect(attempt(chatBTarget, spec, "0.2.19", after: pending)?.requestId == sent.requestId)
+    #expect(attempt(chatBTarget, .init(agentId: "droid", mode: "normal"), "0.2.19", after: pending) == nil)
+    bot.channels?[key]?.maxLevel = .full
+    let high = BotChatStart(agentId: "droid", mode: "auto-high")
+    #expect(attempt(chatBTarget, high, "0.2.19") != nil)
+    bot.channels?[key]?.access = ["owner": "ask"]
+    #expect(attempt(chatBTarget, high, "0.2.19") == nil)
+  }
+
+  private func timedOutFirst(_ draft: SessionDraft) throws -> PendingSend {
+    let old: BotChatStart? = BotChatStart(agentId: "codex", mode: "agent-full-access")
+    let sent = PendingSend(scope: mainTarget.botId, message: draft.message, options: PendingSend.fingerprint(old))
+    return try #require(sent.failed(with: HostRequestError(code: "timeout", message: "")))
+  }
+
+  @MainActor private func retryFirst(
+    _ pending: PendingSend, draft: SessionDraft, channel: CallRecorder, taps: Int = 1,
+    confirm: Bool = true
+  ) async throws -> (prompts: Int, sends: [PendingSend], remaining: SessionDraft?) {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder)
+    let target = mainTarget
+    let waiting = draft.sendingFirst(pending)
+    try #require(store.saveFirstDraft(waiting, for: target, replacing: SessionDraft(text: "")))
+    let bot = BotView(id: target.botId, name: "Dev", handle: "dev", chats: [BotChat(id: "main", kind: .main)])
+    let start: BotChatStart? = BotChatStart(agentId: "codex", mode: "read-only")
+    var state = BotFirstMessageState(target: target)
+    var prompts = 0
+    var sends: [PendingSend] = []
+    for _ in 0..<taps {
+      guard
+        let check = state.beginRetry(for: target, pending: pending, message: draft.message, start: start, connection: 1)
+      else { continue }
+      #expect(
+        state.beginRetry(for: target, pending: pending, message: draft.message, start: start, connection: 1) == nil)
+      let decision = await check.check(with: HostClient(channel: channel), expired: false)
+      switch decision {
+      case .arrived:
+        state.cancelRetry(check)
+        store.finishFirstSend(pending, for: target)
+        continue
+      case .processing, .unavailable:
+        state.cancelRetry(check)
+        continue
+      case .confirm:
+        prompts += 1
+        guard confirm else {
+          state.cancelRetry(check)
+          continue
+        }
+      case .reuse: break
+      }
+      guard
+        let (_, made) = state.beginFirstMessage(
+          for: target, bot: bot, start: start, hostVersion: "0.2.20",
+          agentOptions: [modeOptions("codex", ["read-only"])], modeOptionId: "mode", message: draft.message,
+          after: pending, modeError: "Choose again", items: draft.items, checked: check, confirmed: decision == .confirm
+        )
+      else { continue }
+      let saved = try #require(store.retryFirstSend(made, message: draft, for: target, replacing: pending, in: waiting))
+      #expect(store.finishFirstSend(pending, for: target) == nil)
+      #expect(saved.firstMessage == draft)
+      sends.append(made)
+    }
+    if let made = sends.first { store.finishFirstSend(made, for: target) }
+    store.flushNow()
+    return (prompts, sends, store.draft(target.draftKey, on: target.hostId))
+  }
+
+  @Test @MainActor func timedOutFirstMissingRequiresConfirmationAndKeepsAttachments() async throws {
+    let draft = sharedDraft("file")
+    let pending = try timedOutFirst(draft)
+    let channel = CallRecorder(["sessions.checkSend": ["sent": false]])
+    let cancelled = try await retryFirst(pending, draft: draft, channel: channel, confirm: false)
+    #expect(cancelled.prompts == 1 && cancelled.sends.isEmpty)
+    #expect(cancelled.remaining?.pending == pending && cancelled.remaining?.firstMessage == draft)
+    let result = try await retryFirst(pending, draft: draft, channel: channel)
+    #expect(channel.requests.count == 2)
+    #expect(channel.requests.allSatisfy { $0.params["requestId"]?.stringValue == pending.requestId })
+    #expect(result.prompts == 1 && result.sends.count == 1)
+    #expect(result.sends.first?.requestId != pending.requestId && result.sends.first?.message == draft.message)
+    #expect(result.remaining == nil)
+  }
+
+  @Test @MainActor func timedOutFirstLateSuccessClearsWithoutResending() async throws {
+    let draft = sharedDraft("file")
+    let pending = try timedOutFirst(draft)
+    let processing = CallRecorder(["sessions.checkSend": ["sent": false, "pending": true]])
+    let waiting = try await retryFirst(pending, draft: draft, channel: processing)
+    #expect(waiting.prompts == 0 && waiting.sends.isEmpty && waiting.remaining?.pending == pending)
+    let arrived = CallRecorder(["sessions.checkSend": ["sent": true]])
+    let result = try await retryFirst(pending, draft: draft, channel: arrived)
+    #expect(arrived.last?.params["requestId"]?.stringValue == pending.requestId)
+    #expect(result.prompts == 0 && result.sends.isEmpty && result.remaining == nil)
+  }
+
+  @Test @MainActor func timedOutFirstRepeatedTapsSendOnce() async throws {
+    let draft = sharedDraft("file")
+    let pending = try timedOutFirst(draft)
+    let channel = CallRecorder(["sessions.checkSend": ["sent": false]])
+    let result = try await retryFirst(pending, draft: draft, channel: channel, taps: 3)
+    #expect(channel.requests.count == 1)
+    #expect(result.prompts == 1 && result.sends.count == 1)
+    #expect(result.remaining == nil)
+  }
+
+  @Test func timedOutFirstExpiredOrOldHostAsksButProcessingStillWaits() async throws {
+    let draft = sharedDraft("file")
+    let pending = try timedOutFirst(draft)
+    let start = BotChatStart(agentId: "codex", mode: "agent-full-access")
+    var state = BotFirstMessageState(target: mainTarget)
+    let started = state.beginRetry(
+      for: mainTarget, pending: pending, message: draft.message, start: start, connection: 1)
+    let check = try #require(started)
+    let missing = HostClient(channel: CallRecorder(["sessions.checkSend": ["sent": false]]))
+    #expect(await check.check(with: missing, expired: false) == .reuse)
+    #expect(await check.check(with: missing, expired: true) == .confirm)
+    let old = CallRecorder(errors: ["sessions.checkSend": HostRequestError(code: "unknown_method", message: "")])
+    #expect(await check.check(with: HostClient(channel: old), expired: false) == .confirm)
+    let incomplete = CallRecorder(["sessions.checkSend": [:]])
+    #expect(await check.check(with: HostClient(channel: incomplete), expired: false) == .confirm)
+    let busy = CallRecorder(["sessions.checkSend": ["sent": false, "pending": true]])
+    #expect(await check.check(with: HostClient(channel: busy), expired: true) == .processing)
+    state.switchTarget(to: chatBTarget)
+    #expect(state.retry == nil)
   }
 
   @Test func currentFirstSendSucceedsAndTokenIsSingleUse() {

@@ -2,6 +2,7 @@
 // Shared identically between the side pane and maximized diff views, replacing the floating chat
 // overlay in Git diffs so nothing floats over or obscures the code.
 
+import '@renderer/styles/git.css'
 import {
   useCallback,
   useEffect,
@@ -31,6 +32,7 @@ import {
   markDiffAskSent,
   setDiffAskDraft,
   setDiffAskError,
+  setDiffAskSubmitted,
   usePreviewChatStore,
 } from '@renderer/stores/preview-chat'
 import { focusSession, showSending, useThreadsStore } from '@renderer/stores/threads'
@@ -147,8 +149,13 @@ export function DiffAskBar({
     const text = formatDiffAskMessage(target, draft)
     if (!text) return
     const requestKey = activeKey
-    const unchanged = () =>
-      usePreviewChatStore.getState().diffAskRevisionByKey[draftKey] === revision
+    const unchanged = () => {
+      const state = usePreviewChatStore.getState()
+      return (
+        state.diffAskRevisionByKey[draftKey] === revision &&
+        state.diffAskSubmittedByKey[draftKey] === requestKey
+      )
+    }
     const clearSentDraft = () => {
       if (!unchanged()) return false
       setDiffAskError(draftKey, null)
@@ -157,6 +164,7 @@ export function DiffAskBar({
     }
     setSending(true)
     setDiffAskError(draftKey, null)
+    setDiffAskSubmitted(draftKey, requestKey)
     const content: UserContent[] = [{ type: 'text', text }]
     const optimistic = availability.canSend && availability.mode === 'send'
     let placeholder: ReturnType<typeof showSending> | null = null

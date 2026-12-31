@@ -1,16 +1,26 @@
-import type { HostConnection } from '@shared/remote/hosts'
+import type { StoreApi } from 'zustand'
+import type { HostConnection, HostsStatus, HostStop } from '@shared/remote/hosts'
 import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
-import { useHostsStore } from './hosts'
 import { remoteDesktopLoss } from './remote-desktop-session-model'
 import { useWebHostStore } from './web-host'
 
+type PairedHosts = Pick<StoreApi<{ status: HostsStatus | null }>, 'getState' | 'subscribe'>
+let pairedHosts: PairedHosts | undefined
+
+// The session store also loads in clients without the desktop host list or window.
+export function registerRemoteDesktopHosts(hosts: PairedHosts): void {
+  pairedHosts = hosts
+}
+
 /** No list yet, including a failed read, cannot establish loss of a pairing. */
-export function remoteDesktopStop(hostId: string | null) {
+export function remoteDesktopStop(
+  hostId: string | null,
+): HostStop | 'unknown_host' | 'wrong_account' | 'signed_out' | null {
   if (hostId === null) {
     const connection = useWebHostStore.getState().host?.connection
     return connection?.state === 'stopped' ? connection.reason : null
   }
-  const status = useHostsStore.getState().status
+  const status = pairedHosts?.getState().status
   if (!status?.hosts || status.hostsReadFailed) return null
   const host = status.hosts.find((h) => h.id === hostId)
   if (host) return remoteDesktopLoss(host.connection)
@@ -42,7 +52,7 @@ export function waitForRemoteDesktopReturn(
       ? useWebHostStore.subscribe(({ host }, previous) => {
           if (host?.id === previous.host?.id) check(previous.host?.connection, host?.connection)
         })
-      : useHostsStore.subscribe(({ status }, previous) => {
+      : pairedHosts?.subscribe(({ status }, previous) => {
           if (status === previous.status) return
           check(
             previous.status?.hosts?.find((h) => h.id === hostId)?.connection,
@@ -51,7 +61,7 @@ export function waitForRemoteDesktopReturn(
         })
   const timer = setTimeout(reopen, delay)
   return () => {
-    off()
+    off?.()
     clearTimeout(timer)
   }
 }

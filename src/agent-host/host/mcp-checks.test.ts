@@ -28,7 +28,67 @@ function stdioServer(id: string, command = '/opt/homebrew/bin/rea', on = true): 
 }
 
 describe('McpCheckTracker', () => {
-  it('throttles repeated startFailed and checkAfterFailure calls within one minute', () => {
+  it.each(['old first', 'new first', 'reinstalled'])(
+    'isolates replaced checks: %s',
+    async (order) => {
+      const id = 'manual:rea'
+      const tracker = new McpCheckTracker({
+        servers: () => [stdioServer(id)],
+        heldCheck: () => null,
+        hasHeldKeys: () => false,
+        sessionFolder: () => null,
+        routerState: () => ({ state: 'running', instances: 1 }),
+        knownTools: () => null,
+        check: async () => ({ state: 'error', reason: 'cannot-connect' }),
+        changed: () => {},
+      })
+      const a = deferred<McpCheck>()
+      const b = deferred<McpCheck>()
+      const listed: string[] = []
+      const calls: string[] = []
+      const run = (address: string, check: typeof a) =>
+        tracker.run(id, async (current) => {
+          calls.push(address)
+          const result = await check.promise
+          if (current()) listed.push(address)
+          return result
+        })
+      const first = run('a', a)
+      expect(run('a', a)).toBe(first)
+      tracker.invalidate(id)
+      if (order === 'reinstalled') {
+        a.resolve({ state: 'error', reason: 'timeout' })
+        await first
+        expect(tracker.has(id)).toBe(false)
+      }
+      const next = run('b', b)
+      expect(next).not.toBe(first)
+      if (order === 'old first') {
+        a.resolve({ state: 'error', reason: 'timeout' })
+        await first
+        expect(tracker.last(id)).toEqual({ state: 'checking' })
+        expect(run('b', b)).toBe(next)
+      }
+      const connected: McpCheck = {
+        state: 'connected',
+        tools: 1,
+        startMs: 1,
+        initializeMs: 1,
+        toolsMs: 1,
+      }
+      b.resolve(connected)
+      await next
+      if (order === 'new first') {
+        a.reject(new Error('timeout'))
+        await first
+      }
+      expect(calls).toEqual(['a', 'b'])
+      expect(listed).toEqual(['b'])
+      expect(tracker.last(id)).toEqual(connected)
+    },
+  )
+
+  it('throttles repeated startFailed and checkAfterFailure calls within one minute', async () => {
     let now = 100_000
     const server = stdioServer('manual:rea')
     const checked: Array<{ id: string; project?: string }> = []
@@ -62,6 +122,12 @@ describe('McpCheckTracker', () => {
       { id: server.id, project: '/proj' },
       { id: server.id, project: undefined },
     ])
+
+    await tracker.run(server.id, async () => ({ state: 'error', reason: 'timeout' }))
+    tracker.invalidate(server.id)
+    expect(tracker.has(server.id)).toBe(false)
+    tracker.startFailed(server.id, null)
+    expect(checked).toHaveLength(3)
   })
 
   it('promotes a prior error check to connected on start using knownTools without re-checking', () => {

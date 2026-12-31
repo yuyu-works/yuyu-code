@@ -2407,3 +2407,17 @@ test('first-frame composer mode width estimate fits 320vp and matches measured 3
     }
   }
 });
+
+test('reconnecting group replaces the session permission menu with a syncing label', () => {
+  const { ComposerBar } = load('components/ComposerBar.ets', parts);
+  const mode = { id: 'mode', category: 'mode', type: 'select', value: 'read-only', choices: [] };
+  const bar = Object.assign(new ComposerBar.struct(), {
+    strings, palette: {}, thread: { config: [mode] }, botPermissionSync: 'Syncing',
+  });
+  bar.build = bar.ModeChip;
+  assert.equal(bar.modeOption(), undefined);
+  assert.equal(controls(bar).length, 0);
+  assert.ok(textOn(bar).includes('Syncing'));
+  bar.botPermissionSync = '';
+  assert.equal(bar.modeOption(), mode);
+});

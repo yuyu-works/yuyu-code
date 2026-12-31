@@ -76,7 +76,10 @@ export class CaptureGate {
     viewer.dataLaneVideo?.delivery?.discard()
     viewer.dataLaneVideo?.discardPictures?.()
     if (viewer.caller.kind === 'remote') {
-      viewer.portEntry?.port.send({ type: 'remoteDesktop.discardPictures', viewerId: viewer.viewerId })
+      viewer.portEntry?.port.send({
+        type: 'remoteDesktop.discardPictures',
+        viewerId: viewer.viewerId,
+      })
     }
   }
 
@@ -93,7 +96,8 @@ export class CaptureGate {
       message.seq <= this.retired ||
       message.seq > 0xffffffff ||
       typeof message.locked !== 'boolean'
-    ) return
+    )
+      return
     this.resume = message
     this.open()
   }
@@ -101,13 +105,22 @@ export class CaptureGate {
   open(): void {
     const { resume, first, config } = this
     if (
-      !resume || !first || first.packet.seq !== resume.seq ||
+      !resume ||
+      !first ||
+      first.packet.seq !== resume.seq ||
       first.packet.displayIndex !== this.viewer.displayIndex ||
-      resume.locked !== this.locked() || this.viewer.closing ||
+      resume.locked !== this.locked() ||
+      this.viewer.closing ||
       (resume.locked && this.viewer.caller.kind === 'agent')
-    ) return
+    )
+      return
     if (first.packet.kind === 'key') {
-      if (!config || config.packet.seq + 1 !== resume.seq || !matchesConfig(config.packet, first.packet)) return
+      if (
+        !config ||
+        config.packet.seq + 1 !== resume.seq ||
+        !matchesConfig(config.packet, first.packet)
+      )
+        return
     }
     this.awaiting = false
     this.source = resume.locked
@@ -119,8 +132,15 @@ export class CaptureGate {
 
   receive(chunk: Uint8Array): boolean {
     return this.packets.push(chunk, (bytes, packet) => {
-      if (this.viewer.closing || (!this.awaiting && packet.displayIndex !== this.viewer.displayIndex) ||
-          !packet.seq || !packet.payload.length || !packet.width || !packet.height) return
+      if (
+        this.viewer.closing ||
+        (!this.awaiting && packet.displayIndex !== this.viewer.displayIndex) ||
+        !packet.seq ||
+        !packet.payload.length ||
+        !packet.width ||
+        !packet.height
+      )
+        return
       const { seq, kind } = packet
       if ((!this.awaiting && !this.live) || seq <= this.retired) return
       if (this.live) {

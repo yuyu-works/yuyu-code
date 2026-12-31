@@ -253,19 +253,28 @@ public struct HostClient: Sendable {
   /// Whether a message sent with `requestId` ran, for one that got no answer. `scope` is the id of
   /// the session or the Bot it was to. Older hosts throw `unknown_method`.
   public func checkSend(_ requestId: String, to scope: String) async throws -> Bool {
-    let result = try await channel.request(
-      "sessions.checkSend", ["scope": .string(scope), "requestId": .string(requestId)])
-    return result["sent"]?.boolValue ?? false
+    try await sendReceipt(requestId, to: scope) == .sent
   }
 
-  /// Whether the send `requestId` to `scope` ran; nil while the host still runs it.
-  public func sendRan(_ requestId: String, to scope: String) async throws -> Bool? {
+  enum SendReceipt { case sent, processing, notFound, unknown }
+
+  func sendReceipt(_ requestId: String, to scope: String) async throws -> SendReceipt {
     let result = try await channel.request(
       "sessions.checkSend", ["scope": .string(scope), "requestId": .string(requestId)])
-    guard let sent = result["sent"]?.boolValue else { return nil }
-    if sent { return true }
-    if let pending = result["pending"], pending.boolValue != false { return nil }
-    return false
+    if result["sent"]?.boolValue == true { return .sent }
+    if result["pending"]?.boolValue == true { return .processing }
+    guard result["sent"]?.boolValue == false, result["pending"] == nil || result["pending"]?.boolValue == false
+    else { return .unknown }
+    return .notFound
+  }
+
+  /// Whether the send ran, or nil while processing or when the receipt is incomplete.
+  public func sendRan(_ requestId: String, to scope: String) async throws -> Bool? {
+    switch try await sendReceipt(requestId, to: scope) {
+    case .sent: true
+    case .notFound: false
+    case .processing, .unknown: nil
+    }
   }
 
   /// Queues a prompt behind the running turn; nil when the host sent it at once. `comments` marks

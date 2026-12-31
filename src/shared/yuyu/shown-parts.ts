@@ -20,6 +20,7 @@ export const SHOWN_PARTS = [
   'tools',
   'handoff',
   'handoffFullText',
+  'grantOutcome',
   'folderTrust',
   'allowedTools',
   'serverInputs',

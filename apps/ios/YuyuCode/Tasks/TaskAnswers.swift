@@ -29,10 +29,11 @@ extension HostModel {
     guard taskSends.insert(key).inserted else { return .ignored }
     defer { taskSends.remove(key) }
     let draft = taskDrafts[key]
+    let generation = welcomeGeneration
     do {
       // A reconnect or Face ID can leave a cached dock pointing at a round that no longer waits.
       let current = try await client.task(taskId)
-      guard !Task.isCancelled, state.isConnected, let app, app.host(id) === self,
+      guard !Task.isCancelled, generation == welcomeGeneration, state.isConnected, let app, app.host(id) === self,
         !app.lock.locked, !app.lock.unlocking, current.id == taskId
       else { return .ignored }
       let matches = TaskDock.needs(current).filter { stepKey(taskId, $0) == key }
@@ -44,6 +45,8 @@ extension HostModel {
           guard let shown = expected.rounds.first(where: { $0.id == round }),
             current.rounds.first(where: { $0.id == round }) == shown
           else { return .handled(current) }
+        case .blocked, .endMerge:
+          guard current.matchesRetry(expected, need) else { return .handled(current) }
         default: break
         }
       }

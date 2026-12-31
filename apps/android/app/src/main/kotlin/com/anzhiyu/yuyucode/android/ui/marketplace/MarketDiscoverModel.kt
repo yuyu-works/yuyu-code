@@ -1,6 +1,12 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.changedMarketSettings
+import com.anzhiyu.yuyucode.kit.client.marketKeys
+import com.anzhiyu.yuyucode.kit.client.marketplace
+import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CatalogSkill
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
@@ -23,6 +29,8 @@ import com.anzhiyu.yuyucode.kit.model.fingerprint
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 
 /** Discover space kind filter chips. */
@@ -97,6 +105,71 @@ internal data class DiscoverSearchResult(
 
 /** In-memory cache bridging MarketplaceScreen and pushed detail routes for instant first-frame rendering. */
 class MarketRouteCache {
+    // One cache per connection. A receipt or a later event always wins over an older read.
+    private val names = MutableStateFlow<Map<String, List<String>>?>(null)
+    internal val keyNames = names.asStateFlow()
+    private var keyRead = 0L
+    private val latest = MutableStateFlow<MarketSettings?>(null)
+    internal val settings = latest.asStateFlow()
+    private var settingsRead = 0L
+
+    @Synchronized
+    internal fun savedSettings(next: MarketSettings?) {
+        ++settingsRead
+        latest.value = next
+    }
+
+    @Synchronized
+    internal fun settingsReceipt(): (MarketSettings) -> Unit {
+        val revision = settingsRead
+        return { next ->
+            synchronized(this) {
+                if (revision == settingsRead) savedSettings(next)
+            }
+        }
+    }
+
+    internal suspend fun reloadSettings(client: HostClient) {
+        val revision = synchronized(this) { ++settingsRead }
+        val next = runCatchingActive { client.marketplace() }.getOrNull()
+        synchronized(this) {
+            if (revision == settingsRead) latest.value = next
+        }
+    }
+
+    /** Invalidate in event order, before launching a read that can finish in any order. */
+    @Synchronized
+    internal fun marketEvent(event: HostEvent): Boolean {
+        if (event.name == "settings.changed") {
+            val before = latest.value
+            val next = event.changedMarketSettings()
+            savedSettings(next)
+            if (next != null && before?.mcp == next.mcp) return false
+        } else if (event.name != "market.keysChanged") return false
+        if (keyRead == 0L) return false
+        ++keyRead
+        names.value = null
+        return true
+    }
+
+    @Synchronized
+    internal fun savedKeys(next: Map<String, List<String>>) {
+        ++keyRead
+        names.value = next
+    }
+
+    internal suspend fun reloadKeys(client: HostClient) {
+        val revision = synchronized(this) { ++keyRead }
+        val next = runCatchingActive { client.marketKeys() }.getOrNull()
+        synchronized(this) {
+            if (revision == keyRead) names.value = next
+        }
+    }
+
+    internal suspend fun keysChanged(client: HostClient) {
+        if (synchronized(this) { keyRead > 0 }) reloadKeys(client)
+    }
+
     // A new connection or account must never wait for a refresh on the previous one.
     internal val settingsRefreshMutex = Mutex()
 

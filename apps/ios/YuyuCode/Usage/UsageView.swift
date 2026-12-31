@@ -441,7 +441,7 @@ struct UsageView: View {
 
   @ViewBuilder private var toastView: some View {
     if let toast {
-      ToastPill(icon: .checkCircle, text: Text(verbatim: toast))
+      ToastPill(icon: .alert, text: Text(verbatim: toast))
         .padding(.bottom, 26)
         .transition(.move(edge: .bottom).combined(with: .opacity))
         .task(id: toast) {

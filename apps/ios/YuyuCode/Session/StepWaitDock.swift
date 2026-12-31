@@ -14,9 +14,15 @@ struct StepWaitDock<Composer: View>: View {
       let needs = waits.needs
       let view = waits.view
       let model = waits.model
+      let heldByUser = step?.heldByUser != nil
       VStack(spacing: 8) {
         TaskLeftNotes(view: view, host: session.host)
         if needs.isEmpty {
+          composer
+        } else if heldByUser {
+          TaskWaitPill(title: TaskDockWords.title(needs[0], view: view, host: session.host)) {
+            app.open(TaskRef(hostId: session.host.id, taskId: view.id))
+          }
           composer
         } else if session.stepDock.isFolded(replying: session.replyingInstead) {
           TaskWaitPill(title: TaskDockWords.title(needs[0], view: view, host: session.host)) {
@@ -24,9 +30,10 @@ struct StepWaitDock<Composer: View>: View {
           }
           composer
         } else {
-          TaskDock(view: view, model: model, actions: actions(view), shown: selection(waits)) {
-            withAnimation(.snappy(duration: 0.3)) { session.stepDock.fold() }
-          }
+          TaskDock(
+            view: view, model: model, actions: actions(view), shown: selection(waits),
+            fold: { withAnimation(.snappy(duration: 0.3)) { session.stepDock.fold() } }
+          )
           .padding(.bottom, 4)
         }
       }
@@ -90,9 +97,9 @@ struct StepWaitAnswers {
   /// Read out once they work.
   let title: String
 
-  /// Nil while the composer is there: nothing waits, or the dock is folded to its pill.
+  /// Nil while the composer is there: nothing waits, this step is held by the user, or the dock is folded to its pill.
   @MainActor init?(session: SessionModel, step: StepSessionModel?) {
-    guard let waits = Waits(session: session, step: step), let key = waits.shownKey,
+    guard step?.heldByUser == nil, let waits = Waits(session: session, step: step), let key = waits.shownKey,
       !session.stepDock.isFolded(replying: session.replyingInstead),
       let need = waits.needs.first(where: { TaskDockWords.key($0) == key })
     else { return nil }

@@ -95,10 +95,10 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepBy
 import com.anzhiyu.yuyucode.kit.model.StuckReason
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
-import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowOutcome
+import com.anzhiyu.yuyucode.kit.model.activeWorkflowNeeds
 import java.text.DateFormat
 import java.util.Date
 
@@ -108,11 +108,7 @@ import java.util.Date
 // ============================================================================
 
 internal fun activeTaskNeeds(view: TaskView): List<TaskNeed> =
-    if (view.status == TaskStatus.RUNNING) {
-        view.needs.filterNot { it is TaskNeed.Unknown }
-    } else {
-        emptyList()
-    }
+    activeWorkflowNeeds(view)
 
 internal fun taskNextStepAfter(
     view: TaskView,
@@ -278,9 +274,10 @@ internal fun TaskReviewDock(
     onRetryStep: (stepId: String, note: String, sent: () -> Unit) -> Unit,
     canExtendCircuitBreaker: Boolean = false,
     onExtendCircuitBreaker: ((addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String, sent: () -> Unit) -> Unit)? = null,
+    onStopWorkflow: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val needs = remember(view.status, view.needs) { activeTaskNeeds(view) }
+    val needs = remember(view.status, view.needs, view.summary.steps, view.rounds) { activeTaskNeeds(view) }
     val need = shownTaskNeed(needs, shownKey) ?: return
     val shownIndex = needs.indexOf(need)
     val needKey = remember(need) { taskNeedKey(need) }
@@ -735,7 +732,10 @@ internal fun TaskReviewDock(
 
                 // Pinned bottom action bar so Approve / Send back / Retry stay visible and tappable.
                 AnswerPauseScope(pauseView) {
-                Box(modifier = Modifier.fillMaxWidth().dropsPausedTaps(pause)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().dropsPausedTaps(pause),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 when (need) {
                     is TaskNeed.Review -> {
                         val r = round
@@ -979,6 +979,19 @@ internal fun TaskReviewDock(
                     }
 
                     TaskNeed.Unknown -> Unit
+                }
+                if (onStopWorkflow != null && (need is TaskNeed.Asking || need is TaskNeed.Blocked ||
+                    need is TaskNeed.Stuck || need is TaskNeed.EndMerge || need is TaskNeed.CircuitBreaker)
+                ) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Stop workflow"),
+                        icon = YuyuIcon.StopCircle,
+                        style = YuyuButtonStyle.Subtle,
+                        enabled = !busy,
+                        maxLines = Int.MAX_VALUE,
+                        onClick = onStopWorkflow,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    )
                 }
                 }
                 }

@@ -1501,9 +1501,15 @@ describe('desktop sound on a rate-limited link', () => {
       const picture = responder.getStream(video.id)!
       const sound = responder.getStream(audio.id)!
       limit(initiator, responder, mbps * 125)
+      // The audio loop advances the fake clock for both ends of the link.
+      const linkDelay = (ms: number) => {
+        const tick = Promise.withResolvers<void>()
+        setTimeout(tick.resolve, ms)
+        return tick.promise
+      }
       const send = initiator.transport.sendJson
       initiator.transport.sendJson = async (msg) => {
-        if (msg.type === 'lane.credit') await new Promise((done) => setTimeout(done, 2))
+        if (msg.type === 'lane.credit') await linkDelay(2)
         await send(msg)
       }
       let stalls = 0,
@@ -1523,7 +1529,7 @@ describe('desktop sound on a rate-limited link', () => {
         image: async () => {},
         write: async (data) => {
           await writeClipFrame(source, data)
-          await new Promise((done) => setTimeout(done, 1))
+          await linkDelay(1)
         },
       })
       const receiver = new ClipTransfer({
