@@ -83,15 +83,18 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
   send('app:confirm-quit-shown', request.id)
 })
 
-const beforeQuitFlushListeners = new Set<() => Promise<void> | void>()
+const beforeQuitFlushListeners = new Set<() => Promise<boolean | void> | void>()
 ipcRenderer.on('app:flush-before-quit', (_, id: number) => {
-  if (beforeQuitFlushListeners.size === 0) {
-    send('app:flush-before-quit-done', id)
-    return
-  }
-  void Promise.allSettled(
-    [...beforeQuitFlushListeners].map((listener) => Promise.resolve().then(() => listener())),
-  ).finally(() => send('app:flush-before-quit-done', id))
+  send('app:flush-before-quit-started', id)
+  // A slow write must not hide a known failure until main's deadline expires.
+  void Promise.all(
+    [...beforeQuitFlushListeners].map(async (listener) => {
+      if ((await listener()) === false) throw new Error('Pending work was not saved')
+    }),
+  ).then(
+    () => send('app:flush-before-quit-done', id, true),
+    () => send('app:flush-before-quit-done', id, false),
+  )
 })
 
 // A command can arrive before the page subscribes, for example from a notification that
@@ -233,7 +236,7 @@ const api: YuyuApi = {
         beforeQuitFlushListeners.delete(listener)
       }
     },
-    setPendingFlush: (pending) => send('app:set-pending-flush', Boolean(pending)),
+    setPendingFlush: (pending) => send('app:set-pending-flush', pending),
     onCommand: (listener) => {
       commandListeners.add(listener)
       const held = heldCommands

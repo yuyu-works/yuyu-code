@@ -1,4 +1,7 @@
-import { act, cleanup, render } from '@testing-library/react'
+import type { QuitRequest } from '@shared/ipc'
+import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
+import * as files from '@renderer/stores/files'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useContext } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiscoveredImportSession, SessionImportPreview } from '@shared/session-import'
@@ -25,6 +28,50 @@ import { mountGuard, seedStores, seedTopology, settle } from './fixtures'
 afterEach(() => {
   closeSessionImportDialog()
   cleanup()
+})
+
+it('distinguishes saving across windows from discarding and responds to an owned save', async () => {
+  await applyLanguage('en')
+  seedStores()
+  let ask!: (request: QuitRequest) => void
+  const app = window.kettu.app
+  const respondQuit = vi.fn(async () => {})
+  const save = vi.spyOn(files, 'saveFile').mockResolvedValue(false)
+  Object.assign(window.kettu, {
+    app: {
+      ...app,
+      respondQuit,
+      onConfirmQuit: (listener: typeof ask) => {
+        ask = listener
+        return () => {}
+      },
+      onConfirmQuitResolved: () => () => {},
+    },
+  })
+  try {
+    render(<QuitConfirm />)
+    const request: QuitRequest = {
+      id: 1,
+      reason: 'quit',
+      sessions: [],
+      terminals: [],
+      unsaved: [{ projectPath: '/b', path: 'other.ts' }],
+      keepRunning: false,
+      whenIdle: false,
+    }
+    act(() => ask(request))
+    await settle()
+    fireEvent.click(screen.getByText('Save and quit'))
+    await settle()
+    expect(respondQuit).toHaveBeenCalledWith(1, 'save')
+    expect(save).not.toHaveBeenCalled()
+    await act(async () => ask({ ...request, id: 2, saveOnly: true }))
+    expect(save).toHaveBeenCalledWith('/b', 'other.ts')
+    expect(respondQuit).toHaveBeenCalledWith(2, false)
+  } finally {
+    save.mockRestore()
+    Object.assign(window.kettu, { app })
+  }
 })
 
 const RUNS = (['en', 'zh-CN'] as const).flatMap((locale) =>
