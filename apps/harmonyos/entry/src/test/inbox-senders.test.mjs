@@ -208,6 +208,17 @@ test('an explicit account refusal clears an unbound inbox even without a saved o
   assert.deepEqual(store.inboxThreads(), []);
 });
 
+test('a refusal arriving after the account change moves the timer to the next computer', t => {
+  const { store, add, change, now, timer } = switchingInbox(t);
+  add('H', undefined, 1000);
+  add('D', undefined, 2000);
+  change('B');
+  assert.equal(timer().at, now + 1000);
+  store.showHost(store.savedHosts.get('H'), 'unreachable', 'other_account');
+  assert.deepEqual(store.inboxThreads().map(row => row.hostId), ['D']);
+  assert.equal(timer().at, now + 2000);
+});
+
 test('a signed-out direct connection retains its paired hand-off', t => {
   const { store, add, change } = switchingInbox(t);
   add('H', 'A', 1000);
