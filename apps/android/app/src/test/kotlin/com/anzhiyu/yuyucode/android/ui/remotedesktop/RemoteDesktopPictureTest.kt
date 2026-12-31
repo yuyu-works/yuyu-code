@@ -833,6 +833,68 @@ class RemoteDesktopPictureTest {
     }
 
     @Test
+    fun earlyAndLateCursorsLeaveTheCenterAloneUntilLocalMovement() = runTest {
+        for (binary in listOf(true, false)) for (pause in listOf(true, false)) for (early in listOf(true, false)) {
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> legacyWithScreens(2) }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            val c = h.controller
+            val page = c.place
+            try {
+                c.start()
+                runCurrent()
+                val stream = h.transport?.openedSessions?.single()
+                if (stream != null) bringToLive(stream, RemoteDesktopRouteKind.DIRECT,
+                    ready = sampleSessionReady(stream.viewerId).copy(displays = screens, activeDisplayIndex = 2))
+                fun picture(index: Int) {
+                    if (stream != null) renderVideo(stream, index) else {
+                        legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, index)
+                        legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, index)
+                    }
+                }
+                fun cursor() {
+                    if (stream != null) stream.emit(RemoteDesktopBinaryInbound.Control(
+                        RemoteDesktopHostToViewerControl.CursorState(RemoteDesktopCursorState(0.01, 0.01, true))))
+                    else channel.emit(buildJsonObject {
+                        put("type", "remoteDesktop.cursor")
+                        put("viewerId", "rpc")
+                        put("x", 0.01)
+                        put("y", 0.01)
+                    })
+                    runCurrent()
+                    assertEquals(0.01f, page.viewport.value.cursorX)
+                }
+                picture(2)
+                val move = RemoteDesktopInputEvent.MouseMove(0.72, 0.5)
+                c.screenInput.send(move)
+                page.viewport.value = TrackpadViewportState(zoom = 3f, panX = 0.72f)
+                advanceTimeBy(500)
+                if (pause) {
+                    c.setLifecyclePaused(true)
+                    runCurrent()
+                    c.setLifecyclePaused(false)
+                    runCurrent()
+                } else {
+                    displayList(stream, channel, 3, 20)
+                    c.screenInput.send(move) // A blocked move cannot restart following.
+                }
+                if (early) cursor()
+                picture(if (pause) 2 else 3)
+                if (!early) cursor()
+                assertTrue(c.uiState.value.canControl)
+                repeat(2) {
+                    page.layout(DesktopKeyboardPlacement(0f, false, false), TrackpadViewportArea(), true)
+                    assertEquals(0.72f, page.viewport.value.panX)
+                }
+                c.screenInput.send(move)
+                cursor()
+                assertTrue(page.viewport.value.panX < 0.72f)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun aReusedOrAmbiguousIndexRejectsQueuedOutputAndCapturesThroughTheChange() = runTest {
         for (binary in listOf(true, false)) for (duplicate in listOf(false, true)) {
             val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> legacyWithScreens(2) }

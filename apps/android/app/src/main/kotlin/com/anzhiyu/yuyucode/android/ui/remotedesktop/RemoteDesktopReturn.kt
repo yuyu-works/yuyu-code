@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import android.os.SystemClock
 import androidx.compose.runtime.mutableStateOf
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCursorState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
@@ -70,8 +71,10 @@ internal class RemoteDesktopReturn(
 
     fun displayed(state: RemoteDesktopSessionUiState) {
         val next = state.activeDisplay?.let { Screen(state.displays.matching(it.id)?.id ?: -1L, it.index) }
-        follow = manual != null || next == null || next.id < 0 || next.id != shown?.id
-        if (follow) fit() else pending = pending ?: viewport.value
+        if (manual != null || next == null || next.id < 0 || next.id != shown?.id) fit() else {
+            follow = false
+            pending = pending ?: viewport.value
+        }
         manual = null
         shown = next
         rendered = true
@@ -79,8 +82,11 @@ internal class RemoteDesktopReturn(
 
     fun fit() {
         pending = null
-        follow = true
         viewport.value = viewport.value.resetZoom()
+    }
+
+    fun cursor(update: RemoteDesktopCursorState, trackpad: Boolean) {
+        viewport.value = viewport.value.withRemoteCursor(update.x.toFloat(), update.y.toFloat(), follow && trackpad)
     }
 
     fun layout(keyboard: DesktopKeyboardPlacement, area: TrackpadViewportArea, trackpad: Boolean) {

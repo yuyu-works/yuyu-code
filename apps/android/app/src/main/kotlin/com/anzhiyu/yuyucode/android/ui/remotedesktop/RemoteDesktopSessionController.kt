@@ -449,6 +449,7 @@ internal class RemoteDesktopSessionController(
         if (paused) clipboard?.interrupt()
         sound?.setActive(!paused)
         if (paused) {
+            place.follow = false
             nodePrompt?.job?.cancel()
             cancelFirstFrameWatchdog()
             latency = RemoteDesktopLatency()
@@ -554,7 +555,6 @@ internal class RemoteDesktopSessionController(
     /** A pause or handoff may already have released the screen's button. */
     fun sendScreenInput(event: RemoteDesktopInputEvent) {
         if (event.isRelease() && !held.contains(event)) return
-        if (!event.isRelease()) place.follow = true
         sendInput(event)
     }
 
@@ -568,6 +568,7 @@ internal class RemoteDesktopSessionController(
             }
             return
         }
+        if (!event.isRelease()) place.follow = true
         val immediate = inputCoalescer.push(event)
         for (ev in immediate) {
             dispatchSingleInput(ev)
@@ -658,6 +659,7 @@ internal class RemoteDesktopSessionController(
         displays: List<RemoteDesktopDisplay> = _uiState.value.displays,
         immediate: Boolean = false,
     ) {
+        if (place.manual == null) place.follow = false
         clipboard?.interrupt()
         releaseHeldInputs()
         displayGeneration++

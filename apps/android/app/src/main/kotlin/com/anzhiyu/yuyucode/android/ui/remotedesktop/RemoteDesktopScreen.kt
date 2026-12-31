@@ -231,11 +231,7 @@ fun RemoteDesktopScreen(
                 // What the computer says while a finger moves the pointer, and just after, is where it was.
                 val echo = SystemClock.uptimeMillis() - lastTouchEndMs < CURSOR_ECHO_MS
                 if (!mouseOnPicture && !isLocalDragging && !echo) {
-                    viewport = viewport.withRemoteCursor(
-                        x = cursor.x.toFloat(),
-                        y = cursor.y.toFloat(),
-                        edgeFollow = place.follow && touchMode == RemoteDesktopTouchMode.TRACKPAD,
-                    )
+                    place.cursor(cursor, touchMode == RemoteDesktopTouchMode.TRACKPAD)
                 }
             },
             onToast = { message -> app.showToast(message) },

@@ -246,7 +246,7 @@ internal fun TestScope.createHarness(
     val controller = RemoteDesktopSessionController(
         host = host,
         scope = controllerScope,
-        onRemoteCursorUpdate = {},
+        onRemoteCursorUpdate = { place.cursor(it, trackpad = true) },
         onToast = onToast,
         pausedByLifecycle = paused,
         place = place,
