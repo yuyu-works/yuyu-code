@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 
@@ -11,12 +12,18 @@ import Testing
 
   struct Screen {
     var pointer = Pointer()
+    var keyboard = Pointer.KeyboardAvoidance()
     var sticky = RemoteDesktopStickyModifiers()
     var context = Pointer.Context(
       viewport: .init(), video: .init(width: 800, height: 400), container: .init(width: 400, height: 200),
       lift: 0, keyboardTop: nil, canControl: true, hasPicture: true, live: true, isMac: true, screenWidth: 800)
 
     init(countsClicks: Bool = true) { pointer.countsClicks = countsClicks }
+
+    mutating func redraw(_ cursor: RemoteDesktopCursorState, layout: Bool = false) {
+      if layout { context.viewport.clampPan(videoSize: context.video, containerSize: context.container) }
+      context.lift = keyboard.lift(for: pointer, in: context, cursor: cursor, layout: layout)
+    }
 
     mutating func zoomTablet() {
       context.container = .init(width: 1024, height: 768)
@@ -292,6 +299,89 @@ import Testing
     #expect(queue.isEmpty)
   }
 
+  @Test(arguments: ["leave", "finger", "outside", "unplug"])
+  func keyboardLiftFollowsTheInputOwner(exit: String) throws {
+    var screen = Screen()
+    screen.zoomTablet()
+    screen.context.viewport.pan(dx: 0, dy: -246, videoSize: screen.context.video, containerSize: screen.context.container)
+    var sync = RemoteDesktopTrackpadCursorSync()
+    let finger = try #require(screen.context.target(at: .init(x: 900, y: 680)))
+    sync.applyDirectPosition(x: finger.x, y: finger.y, at: 1)
+    screen.context.keyboardTop = 400
+    screen.redraw(sync.cursor)
+    #expect(screen.context.lift == 292)
+    let start = Point(x: 900, y: 388)
+    let target = try #require(screen.context.target(at: start))
+    #expect(screen.send(.hover, at: start) == [.mouseMove(x: target.x, y: target.y)])
+    sync.applyDirectPosition(x: target.x, y: target.y, at: 2)
+    screen.redraw(sync.cursor)
+    #expect(screen.context.lift == 284)
+    #expect(screen.context.target(at: .init(x: 900, y: 396)) != nil)
+    let high = Point(x: 500, y: 100)
+    let moved = try #require(screen.context.target(at: high))
+    _ = screen.send(.buttons([.left], taps: 1), at: high)
+    sync.applyDirectPosition(x: moved.x, y: moved.y, at: 3)
+    screen.pointer.endHover()
+    screen.redraw(sync.cursor)
+    #expect(screen.context.lift == 284)
+    _ = screen.send(.buttons([]), at: high)
+    switch exit {
+    case "leave": screen.pointer.endHover()
+    case "finger": screen.pointer.fingerMoved()
+    case "outside": _ = screen.send(.hover, at: .init(x: 500, y: 420))
+    default: _ = screen.pointer.release()
+    }
+    screen.redraw(sync.cursor)
+    #expect(screen.pointer.location == nil && abs(screen.context.lift - 40) < 0.0001)
+    screen.redraw(.init(x: 0.9, y: 0.99))
+    #expect(abs(screen.context.lift - 40) < 0.0001)
+  }
+
+  @Test func mouseLiftClampsAfterPinchAndSplitViewAndTracksKeyboardHeight() throws {
+    var screen = Screen()
+    screen.zoomTablet()
+    screen.context.viewport.pan(dx: 0, dy: 246, videoSize: screen.context.video, containerSize: screen.context.container)
+    let cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5)
+    _ = screen.send(.hover, at: .init(x: 900, y: 720))
+    screen.context.keyboardTop = 400
+    screen.redraw(cursor)
+    #expect(screen.context.lift == 376)
+    let anchor = Point(x: 500, y: 200)
+    _ = screen.send(.hover, at: anchor)
+    screen.redraw(cursor)
+    #expect(screen.context.lift == 376)
+    for scale in [1.1, 1.25] {
+      screen.context.viewport.zoom(
+        to: scale, anchor: .init(x: anchor.x, y: anchor.y + screen.context.lift),
+        videoSize: screen.context.video, containerSize: screen.context.container)
+      screen.redraw(cursor, layout: true)
+      #expect(screen.context.lift == 284)
+      #expect(screen.context.target(at: .init(x: 500, y: 396)) != nil)
+    }
+    screen.context.container.width = 640
+    screen.redraw(cursor, layout: true)
+    #expect(screen.context.lift == 209)
+    let bottom = Point(x: 500, y: 396)
+    let hit = try #require(screen.context.target(at: bottom))
+    #expect(screen.send(.hover, at: bottom) == [.mouseMove(x: hit.x, y: hit.y)])
+    screen.context.keyboardTop = 480
+    screen.redraw(cursor)
+    #expect(screen.context.lift == 129)
+    screen.context.keyboardTop = 360
+    screen.redraw(cursor)
+    #expect(screen.context.lift == 131)
+    screen.context.keyboardTop = 650
+    screen.redraw(cursor)
+    #expect(screen.context.lift == 0)
+    #expect(screen.context.target(at: .init(x: 500, y: 630)) == nil)
+    screen.context.keyboardTop = 400
+    screen.redraw(cursor)
+    #expect(screen.context.lift > 0)
+    screen.context.keyboardTop = nil
+    screen.redraw(cursor)
+    #expect(screen.context.lift == 0)
+  }
+
   @Test func keyboardEdgePanKeepsTheRowFor21FramesAndReachesTheBottom() throws {
     var screen = Screen()
     screen.zoomTablet()
@@ -299,7 +389,7 @@ import Testing
     let start = Point(x: 500, y: 80)
     _ = screen.send(.hover, at: start)
     screen.context.keyboardTop = 400
-    screen.context.lift = screen.pointer.keyboardLift(in: screen.context, cursor: sync.cursor, keyboardChanged: true)
+    screen.redraw(sync.cursor)
     #expect(screen.context.lift == 0)
     _ = screen.send(.buttons([.left], taps: 1), at: start)
     let edge = Point(x: 1019, y: 370)
@@ -312,9 +402,9 @@ import Testing
     func tick(at point: Point) throws {
       let next = screen.pointer.pan(in: screen.context, seconds: 1.0 / 60)
       screen.context = try #require(next)
-      screen.context.viewport.clampPan(videoSize: screen.context.video, containerSize: screen.context.container)
-      screen.context.lift = screen.pointer.keyboardLift(in: screen.context, cursor: sync.cursor)
+      screen.redraw(sync.cursor, layout: true)
       try move(.hover, at: point)
+      screen.redraw(sync.cursor)
     }
     try move(.buttons([.left]), at: edge)
     for frame in 1...21 {
@@ -335,9 +425,10 @@ import Testing
     #expect(screen.pointer.pan(in: screen.context, seconds: 1.0 / 60) == nil)
     #expect(screen.context.target(at: .init(x: 1019, y: 400))?.y == 1)
     #expect(screen.context.target(at: bottom) != nil)
+    let mouseLift = screen.context.lift
     screen.pointer.fingerMoved()
-    let fingerLift = screen.pointer.keyboardLift(in: screen.context, cursor: sync.cursor)
-    #expect(fingerLift > screen.context.lift)
+    screen.redraw(sync.cursor)
+    #expect(screen.context.lift > mouseLift)
   }
 
   @Test func stationaryEdgePansFasterAndStopsAtTheLimit() throws {

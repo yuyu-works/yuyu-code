@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// A physical pointer has its own button edges and a position in the view, independent of finger mode.
@@ -332,18 +333,45 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     return events
   }
 
-  /// A mouse takes over the current lift. Reprojecting its position after a pan must not
-  /// feed that position back into keyboard avoidance on the next layout pass.
-  public func keyboardLift(in context: Context, cursor: RemoteDesktopCursorState, keyboardChanged: Bool = false) -> Double {
-    guard let top = context.keyboardTop else { return 0 }
-    if location != nil && !keyboardChanged { return context.lift }
-    let picture = context.picture
-    let safeTop = context.viewport.covers.top
-    let pointer = location?.y ?? (picture.y + cursor.y * picture.height)
-    let whole = max(0, picture.y + picture.height + (location == nil ? 8 : 0) - top)
-    let room = max(0, picture.y - safeTop - 4)
-    let near = min(56, max(16, (top - safeTop) / 3))
-    return min(whole, max(room, pointer + near - top))
+  /// Keep the lift across mouse movement and edge pans. Only a handoff, a keyboard
+  /// change or a new layout can invalidate it, never the cursor echoed after a pan.
+  public struct KeyboardAvoidance: Sendable {
+    private var keyboardTop: Double?
+    private var mouseLayout: Context?
+
+    public init() {}
+
+    public mutating func lift(
+      for pointer: RemoteDesktopHardwarePointer, in context: Context, cursor: RemoteDesktopCursorState,
+      layout: Bool = false
+    ) -> Double {
+      let changed = keyboardTop != context.keyboardTop
+      keyboardTop = context.keyboardTop
+      guard let top = keyboardTop else {
+        mouseLayout = nil
+        return 0
+      }
+      if pointer.location != nil {
+        if !changed, let last = mouseLayout, last.container == context.container, last.video == context.video,
+          last.viewport.scale == context.viewport.scale, last.viewport.covers == context.viewport.covers
+        { return context.lift }
+        mouseLayout = context
+        if !changed {
+          let picture = context.picture
+          return max(0, min(context.lift, picture.y + picture.height - top))
+        }
+      } else {
+        guard changed || layout || mouseLayout != nil else { return context.lift }
+        mouseLayout = nil
+      }
+      let picture = context.picture
+      let safeTop = context.viewport.covers.top
+      let y = pointer.location?.y ?? (picture.y + cursor.y * picture.height)
+      let whole = max(0, picture.y + picture.height + (pointer.location == nil ? 8 : 0) - top)
+      let room = max(0, picture.y - safeTop - 4)
+      let near = min(56, max(16, (top - safeTop) / 3))
+      return min(whole, max(room, y + near - top))
+    }
   }
 
   /// Returns nil once the pointer or the picture can go no farther. The mouse can stay still.

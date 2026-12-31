@@ -115,6 +115,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private lazy var pointerInput = RemoteDesktopPointerInput(canvas: self)
   private var edgeClock: CADisplayLink?
   private var keyboardTop: CGFloat?
+  private var keyboardAvoidance = RemoteDesktopHardwarePointer.KeyboardAvoidance()
   private var lift: CGFloat = 0
   private var viewport = RemoteDesktopViewport()
   private var lastBoundsSize: CGSize = .zero
@@ -304,10 +305,10 @@ final class RemoteDesktopCanvasUIView: UIView {
     if self.keyboardTop != keyboardTop {
       self.keyboardTop = keyboardTop
       if UIAccessibility.isReduceMotionEnabled {
-        liftForKeyboard(keyboardChanged: true)
+        liftForKeyboard()
       } else {
         UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
-          self.liftForKeyboard(keyboardChanged: true)
+          self.liftForKeyboard()
         }
       }
     }
@@ -331,9 +332,12 @@ final class RemoteDesktopCanvasUIView: UIView {
   }
 
   /// Moves the picture up while the keyboard is there, so that it does not cover the pointer.
-  private func liftForKeyboard(keyboardChanged: Bool = false) {
-    lift = stream.pointer.keyboardLift(in: pointerContext, cursor: cursor, keyboardChanged: keyboardChanged)
+  private func liftForKeyboard(layout: Bool = false) {
+    let next = keyboardAvoidance.lift(for: stream.pointer, in: pointerContext, cursor: cursor, layout: layout)
+    guard next != Double(lift) else { return }
+    lift = next
     stage.frame.origin.y = -lift
+    pointerInput.refresh()
   }
 
   private var container: RemoteDesktopViewport.Size {
@@ -368,12 +372,12 @@ final class RemoteDesktopCanvasUIView: UIView {
     stream.decoder.layer.frame = videoContainer.bounds
     CATransaction.commit()
     fallbackImageView.frame = videoContainer.bounds
-    if keyboardTop != nil { liftForKeyboard() }
+    updateCursorOverlay(layout: true)
     pointerInput.refresh()
-    updateCursorOverlay()
   }
 
-  private func updateCursorOverlay() {
+  private func updateCursorOverlay(layout: Bool = false) {
+    if keyboardTop != nil { liftForKeyboard(layout: layout) }
     let videoBounds = videoContainer.bounds
     guard hasPicture, videoBounds.width > 0, videoBounds.height > 0,
       let cursor = stream.pointer.overlay(
@@ -660,9 +664,8 @@ final class RemoteDesktopCanvasUIView: UIView {
 
   private func autoFollowZoomedCursor() {
     cursor = stream.cursor
-    defer { if keyboardTop != nil { liftForKeyboard() } }
     guard viewport.scale > 1.0 else {
-      updateCursorOverlay()
+      updateCursorOverlay(layout: true)
       return
     }
     var next = viewport
@@ -675,7 +678,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     if next != viewport {
       commitViewport(next)
     } else {
-      updateCursorOverlay()
+      updateCursorOverlay(layout: true)
     }
   }
 
