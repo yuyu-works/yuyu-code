@@ -505,7 +505,8 @@ export class RemoteDesktopBinarySession {
       this.requestRecovery();
     } else {
       this.sink.onVideo(packet);
-      if (packet.kind === 'key') this.media?.presented();
+      // A change of controller can interrupt the probes without forcing a new keyframe.
+      if (packet.kind === 'key' || packet.kind === 'delta') this.media?.presented();
     }
   }
 

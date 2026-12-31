@@ -287,6 +287,19 @@ test('brief failures back off, a stable line retries quickly, and retiring the v
   assert.equal(p.tasks.size, 0);
 });
 
+test('a controller handoff during probing can restart from a decodable reliable delta', async t => {
+  const p = await pair(t);
+  await p.first();
+  const interrupted = p.sent.find(m => m.type === 'session.ping').id;
+  await p.control.write(encode({ type: 'mode.changed', viewerId: p.session.viewerId, mode: 'view' }));
+  await p.reliable.write(video('delta', 3));
+  await p.control.write(encode({ type: 'session.pong', id: interrupted }));
+  await p.probes();
+  assert.deepEqual(p.frames, [1, 2, 3]);
+  assert.equal(p.peers.length, 1);
+  assert.equal(p.viewer.activeCount, 3);
+});
+
 test('pause, display, quality and controller changes retire the old track and its callbacks', async t => {
   for (const action of ['pause', 'display', 'quality', 'mode', 'takeover']) {
     const p = await pair(t);
