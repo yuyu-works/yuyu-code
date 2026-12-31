@@ -440,7 +440,7 @@ export class RemoteDesktopViewer {
       if (selected !== undefined) params.quality = selected;
       if (this.replacing) params.replaces = choices.replaces;
       if (choices.jpeg) params.codec = 'jpeg';
-      if (this.returning && Array.isArray(status?.displays)) {
+      if (this.returning && status !== undefined && Array.isArray(status.displays)) {
         params.displayIndex = this.returnScreen(this.listDisplays(status.displays));
       }
       const options = binding.options;
