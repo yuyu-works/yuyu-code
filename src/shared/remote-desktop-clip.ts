@@ -1,3 +1,4 @@
+import { parseFileOffer, type FileOffer, type ClipFileHandler } from './remote-desktop-files'
 import { iconSize, iconType } from './image-header'
 
 export const CLIP_CHANNEL = 'rd/clip'
@@ -143,6 +144,7 @@ export interface IncomingClip {
 }
 
 interface ClipOptions {
+  files?: ClipFileHandler
   write(bytes: Uint8Array): Promise<void>
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
   offered?(id: number): void
@@ -159,11 +161,33 @@ export class ClipTransfer {
   private readonly decoder = new ClipDecoder()
   private incoming?: Transfer
   private outgoing?: Transfer
+  private files?: { id: number; incoming: boolean }
   private next = 0
   private closed = false
   constructor(private readonly options: ClipOptions) {}
   private active(): boolean {
     return !this.closed && (this.options.active?.() ?? true)
+  }
+  offerFiles(offer: FileOffer, paste: boolean, begin: (id: number) => void): void {
+    if (!this.active() || !this.options.files || !parseFileOffer(offer)) return
+    this.cancel()
+    const id = (this.next = (this.next + 1) >>> 0 || 1)
+    this.options.aim?.(id)
+    this.files = { id, incoming: false }
+    begin(id)
+    this.send(
+      clipFrame(
+        OFFER,
+        id,
+        Math.min(offer.total, 0xffffffff),
+        new TextEncoder().encode(JSON.stringify(offer)),
+        paste,
+      ),
+    )
+  }
+  wantFiles(id: number): void {
+    if (this.active() && this.files?.incoming && this.files.id === id)
+      this.send(clipFrame(WANT, id))
   }
   offer(bytes: Uint8Array, paste = false): number | undefined {
     if (!this.active()) return
@@ -206,7 +230,15 @@ export class ClipTransfer {
       } catch {
         return
       }
-      if (image?.kind !== 'image') return
+      if (image?.kind !== 'image') {
+        const offer = parseFileOffer(image)
+        if (offer && this.options.files && Math.min(offer.total, 0xffffffff) === value) {
+          this.options.offered?.(id)
+          this.files = { id, incoming: true }
+          this.options.files.offered(offer, id, paste)
+        }
+        return
+      }
       const { width, height, mime } = image
       if (
         (mime !== 'image/png' && mime !== 'image/jpeg') ||
@@ -228,10 +260,12 @@ export class ClipTransfer {
       return
     }
     if (kind === CANCEL) {
-      if (this.incoming?.id === id || this.outgoing?.id === id) this.clear()
+      if (this.incoming?.id === id || this.outgoing?.id === id || this.files?.id === id)
+        this.clear()
       return
     }
     if (kind === WANT) {
+      if (this.files?.id === id && !this.files.incoming) this.options.files?.want(id)
       const out = this.outgoing
       if (out?.id === id && out.offset === 0) {
         out.offset = -1
@@ -288,9 +322,12 @@ export class ClipTransfer {
   private clear(): void {
     if (this.incoming || this.outgoing) this.options.progress?.(null)
     this.incoming = this.outgoing = undefined
+    const files = this.files
+    this.files = undefined
+    if (files) this.options.files?.cancel(files.id)
   }
   cancel(): void {
-    const item = this.incoming ?? this.outgoing
+    const item = this.incoming ?? this.outgoing ?? this.files
     this.clear()
     if (item && !this.closed) this.send(clipFrame(CANCEL, item.id))
   }

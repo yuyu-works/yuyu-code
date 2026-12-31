@@ -1331,6 +1331,7 @@ export class RemoteDesktopHostService {
       },
       toPortError,
       channel === CLIP_CHANNEL,
+      meta?.clipboardFiles === true,
     )
   }
 
@@ -2352,6 +2353,8 @@ export class RemoteDesktopHostService {
           this.decisionOn(viewer.caller, viewer.viewerId) === 'read-only',
         )
         return
+      case 'clipboard.files':
+        return viewer.clip?.files?.action(parsed)
       case 'clipboard.target':
         return viewer.clip?.aim(parsed.id)
       case 'clipboard': {

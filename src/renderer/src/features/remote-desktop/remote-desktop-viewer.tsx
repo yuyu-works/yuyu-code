@@ -705,14 +705,9 @@ export function RemoteDesktopViewer({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (modeRef.current !== 'control') return
       const text = event.clipboardData.getData('text/plain')
-      const image = text
-        ? undefined
-        : Array.from(event.clipboardData.files).find(
-            (file) => file.type === 'image/png' || file.type === 'image/jpeg',
-          )
-      if (!text && !image) return
+      const files = Array.from(event.clipboardData.files)
       event.preventDefault()
-      pasteIntoRemoteDesktop(hostId, text, image)
+      pasteIntoRemoteDesktop(hostId, text, files)
     },
     [hostId],
   )
@@ -1503,6 +1498,30 @@ export function RemoteDesktopViewer({
         <div
           ref={stageRef}
           className="k-rd-stage"
+          onDragOver={(event) => {
+            if (
+              !isWeb &&
+              sharing &&
+              session?.capabilities.includes('clipboard.files') &&
+              event.dataTransfer.types.includes('Files')
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+              event.dataTransfer.dropEffect = 'copy'
+            }
+          }}
+          onDrop={(event) => {
+            if (
+              !isWeb &&
+              sharing &&
+              session?.capabilities.includes('clipboard.files') &&
+              event.dataTransfer.files.length
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+              pasteIntoRemoteDesktop(hostId, '', Array.from(event.dataTransfer.files), true)
+            }
+          }}
           tabIndex={-1}
           data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
           onKeyDown={handleKeyDown}

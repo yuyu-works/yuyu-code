@@ -1,6 +1,6 @@
 // Opens viewers of other computers' screens over a port of their own, for each page that shows one.
 
-import { ipcRenderer } from 'electron'
+import { ipcRenderer, webUtils } from 'electron'
 import type {
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopBinaryViewerOpenParams,
@@ -16,6 +16,12 @@ import type { ClientPort } from './port-client'
 
 /** This computer's clipboard, for the pages that show another one's screen. */
 export const ownClipboard: RemoteDesktopOwnClipboard = {
+  files: (request, drop) =>
+    invoke(
+      'remote-desktop:clip-files',
+      request,
+      drop?.map((file) => webUtils.getPathForFile(file as File)),
+    ),
   read: () => invoke('remote-desktop:read-clipboard'),
   writeImage: (bytes) => invoke('remote-desktop:write-clipboard', bytes),
   write: (text) => invoke('remote-desktop:write-clipboard', text),

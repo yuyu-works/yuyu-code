@@ -3,6 +3,7 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import { reportClipboardTransfer } from './remote-desktop/clipboard-transfers'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -835,6 +836,7 @@ export class RemoteHost {
 
   /** 取消正在进行的内置文件/目录传输任务。 */
   cancelFileTransfer(transferId: string): void {
+    reportClipboardTransfer({ id: transferId, state: 'cancelled' })
     this.fileTransfers.delete(transferId)
     this.host?.post({ type: 'remote-host:file-transfer-cancel', transferId })
   }
@@ -2712,6 +2714,7 @@ export class RemoteHost {
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {
           if (message.item.state === 'done') this.fileTransfers.delete(message.item.id)
+          reportClipboardTransfer(message.item)
           this.deps.fileTransferEvent?.(message.item)
         }
         break

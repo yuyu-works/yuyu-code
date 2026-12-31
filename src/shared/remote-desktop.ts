@@ -11,6 +11,7 @@ import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
 import type { SettingsFile } from './settings'
+import { parseFileAction, type FileAction, type FileStatus } from './remote-desktop-files'
 import {
   parseClipboardPart,
   type RemoteDesktopClipboardPart,
@@ -463,6 +464,7 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'session.setMode'; mode: RemoteDesktopMode }
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'session.takeOver' }
+  | FileAction
   | { type: 'clipboard.target'; id: number }
   | { type: 'session.ping'; id: number; sentAtMs: number }
   | RemoteDesktopClipboardPart
@@ -519,6 +521,7 @@ export type RemoteDesktopHostToViewerControl =
     }
   | RemoteDesktopClipboardPart
   /** Something was copied there that is too long to be carried over. */
+  | FileStatus
   | { type: 'clipboard.long' }
   | { type: 'clipboard.image'; status: 'large' | 'stored' | 'pasted'; id?: number }
 
@@ -1182,6 +1185,8 @@ export function parseRemoteDesktopViewerControl(
         Number.isFinite(value.sentAtMs)
         ? { type: 'session.ping', id: value.id, sentAtMs: value.sentAtMs }
         : null
+    case 'clipboard.files':
+      return parseFileAction(value)
     case 'clipboard.target':
       return typeof value.id === 'number' &&
         Number.isInteger(value.id) &&

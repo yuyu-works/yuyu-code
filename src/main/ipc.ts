@@ -230,6 +230,7 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
+import { registerFileClipboard } from './remote-desktop/file-clipboard-system'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
@@ -498,8 +499,6 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:host-agents',
 ])
 
-// What the page of a window that shows a computer's screen may call: the look and the language, the
-// connection to a computer, and its own window.
 const SCREEN_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
@@ -508,6 +507,7 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:open-viewer',
   'remote-desktop:read-clipboard',
   'remote-desktop:write-clipboard',
+  'remote-desktop:clip-files',
   'remote-desktop:system-keys',
   'remote-desktop:open-accessibility',
   'screen-window:target',
@@ -2285,7 +2285,6 @@ export function registerIpcHandlers({
     }
     return inspectLocalSshKeyFile(filePath)
   })
-
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
   const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
@@ -3245,6 +3244,7 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
+  registerFileClipboard(handle, remoteHost)
   const keys = new SystemKeyCapture(
     process.platform,
     () => launchSystemKeys(app),

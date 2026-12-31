@@ -1,5 +1,7 @@
 // The clipboard's text between this computer and the device that controls it.
 
+import { HostClipboardFiles, type FileShelf } from './clipboard-files'
+import type { FileStatus } from '@shared/remote-desktop-files'
 import { PortRequestError } from '@shared/port-rpc'
 import { createHash } from 'node:crypto'
 import { Worker } from 'node:worker_threads'
@@ -102,6 +104,7 @@ export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextC
 
 /** The device that controls this computer. */
 export interface HostClip {
+  files?: HostClipboardFiles
   link: ClipTransfer
   aim(id: number): void
   start(): void
@@ -114,6 +117,7 @@ export interface ClipboardPeer {
   send(
     message:
       | RemoteDesktopClipboardPart
+      | FileStatus
       | { type: 'clipboard.long' }
       | { type: 'clipboard.image'; status: 'large' | 'stored' | 'pasted'; id?: number },
   ): void
@@ -179,7 +183,18 @@ export class ClipboardShare {
       viewer.mode === 'control' &&
       !viewer.paused &&
       enabled()
+    const files =
+      viewer.dataLaneControl.files && sink.grant && this.clipboard.shelf
+        ? new HostClipboardFiles(this.clipboard.shelf, {
+            active,
+            grant: sink.grant,
+            status: (status) => this.peer?.send(status),
+            paste,
+            focused: () => focus === this.focus,
+          })
+        : undefined
     const link = new ClipTransfer({
+      files,
       active,
       pace,
       write: async (bytes) => sink.write(bytes),
@@ -219,6 +234,7 @@ export class ClipboardShare {
       },
     })
     const clip: HostClip = {
+      files,
       link,
       aim: (id) => {
         target = { id, focus: this.focus }
@@ -241,7 +257,7 @@ export class ClipboardShare {
   }
 
   constructor(
-    private readonly clipboard: RemoteDesktopOwnClipboard,
+    private readonly clipboard: RemoteDesktopOwnClipboard & { shelf?: FileShelf },
     private readonly warn: (message: string) => void,
   ) {}
 
@@ -357,6 +373,14 @@ export class ClipboardShare {
     this.known = now
     const clip = peer.clip?.()
     const check = ++this.imageTurn
+    if (clip?.files && now.kind !== 'private') {
+      const current = () =>
+        this.peer === peer &&
+        this.writes === writes &&
+        check === this.imageTurn &&
+        peer.clip?.() === clip
+      if ((await clip.files.look(clip.link, send, current).catch(() => true)) || !current()) return
+    }
     if (now.kind === 'none' && clip && this.clipboard.readImage) {
       const bytes = await this.clipboard.readImage().catch(() => undefined)
       if (bytes === undefined) return

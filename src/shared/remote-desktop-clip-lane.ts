@@ -1,3 +1,4 @@
+import { FILE_CAPABILITY } from './remote-desktop-files'
 import { CLIP_CHANNEL, CLIP_WINDOW, IMAGE_CAPABILITY } from './remote-desktop-clip'
 import { REMOTE_DESKTOP_ID, type RemoteDesktopHostToViewerControl } from './remote-desktop'
 import type { MuxStream } from './remote/stream-mux'
@@ -6,6 +7,7 @@ export type ClipEvent = {
   type: 'clip'
   viewerId: string
   open?: boolean
+  files?: boolean
   data?: Uint8Array
 }
 
@@ -14,6 +16,7 @@ export type ClipWrite = (viewerId: string, data: Uint8Array) => Promise<void>
 /** The host can announce its capabilities before or after video starts. */
 export class ViewerClipLane {
   private supported = false
+  private files = false
   private started = false
   private stream?: MuxStream
   private tried = false
@@ -35,12 +38,16 @@ export class ViewerClipLane {
       message.capabilities.includes(IMAGE_CAPABILITY)
     ) {
       this.supported = true
+      this.files = message.capabilities.includes(FILE_CAPABILITY)
       this.connect()
     }
   }
   video(): void {
     this.started = true
     this.connect()
+  }
+  get available(): ClipEvent {
+    return { type: 'clip', viewerId: this.id, open: true, files: this.files }
   }
   get connected(): boolean {
     return !!this.stream && !this.closed
@@ -59,7 +66,7 @@ export class ViewerClipLane {
           return
         }
         this.stream = stream
-        this.emit({ type: 'clip', viewerId: this.id, open: true })
+        this.emit(this.available)
         stream.onData((data) => {
           stream.consume(data.length)
           if (!this.closed) this.emit({ type: 'clip', viewerId: this.id, data })

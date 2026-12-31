@@ -10,6 +10,7 @@
 // `FileDownload` and `FileUpload` go on over a new connection from where the last one stopped. A host
 // up to 0.2.0 answers downloads from an offset, but knows neither `resume` nor `hash-file`.
 
+import { resolveFiles } from './clipboard-files'
 import { createHash, randomBytes, randomUUID, type Hash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import {
@@ -377,7 +378,7 @@ export class HostFileTransferService {
   }
 
   private async handleIncoming(request: IncomingLaneRequest): Promise<void> {
-    const meta = request.meta
+    const meta = isPlainObject(request.meta) ? resolveFiles(request.device.id, request.meta) : null
     if (!isPlainObject(meta) || typeof meta.op !== 'string') {
       request.reject({ code: 'invalid_params', message: 'file-transfer meta.op is required' })
       return

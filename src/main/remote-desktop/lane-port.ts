@@ -1,3 +1,4 @@
+import { FILE_CAPABILITY, type FileGrant } from '@shared/remote-desktop-files'
 import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -13,6 +14,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
   | { type: 'lane.written' }
+  | { type: 'lane.files'; grant?: FileGrant }
   | { type: 'lane.side'; data: Uint8Array }
   | { type: 'lane.backpressure'; bufferedBytes: number; stalled?: boolean; startedSeq?: number }
   | { type: 'lane.limits'; bitrateBps: number; fps: number }
@@ -24,6 +26,8 @@ export type RemoteDesktopLanePortMessage =
   | { type: 'lane.ack'; ok: false; error: PortError }
 
 export interface DataLaneOutputSink {
+  files?: boolean
+  grant?(grant?: FileGrant): void
   delivery?: VideoDelivery
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
@@ -65,11 +69,13 @@ export function viewerCapabilities(
 ): string[] {
   const offered = capabilities.filter(
     (name) =>
+      name !== FILE_CAPABILITY &&
       name !== 'clipboard.image' &&
       name !== REMOTE_DESKTOP_PRIVACY_CAPABILITY &&
       name !== 'screen.cover' &&
       (name !== 'video.rate' || sink?.media),
   )
+  if (sink?.files && images) offered.push(FILE_CAPABILITY)
   if (sink && images) offered.push('clipboard.image')
   if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
   return offered
@@ -102,6 +108,7 @@ export function connectLanePort(
   ) => Promise<Attached | MediaControls>,
   asError: (error: unknown) => PortError,
   waitForWrite = false,
+  files = false,
 ): void {
   const media = route !== undefined
   const dataListeners = new Set<(chunk: Uint8Array) => void>()
@@ -140,6 +147,10 @@ export function connectLanePort(
   }
   const sendSide = (data: Uint8Array) => port.send({ type: 'lane.side', data })
   const sink: DataLaneOutputSink = {
+    files,
+    grant: (grant) => {
+      if (!closed) port.send({ type: 'lane.files', grant })
+    },
     get side() {
       return pacing === 'media' && active?.current() ? sendSide : undefined
     },

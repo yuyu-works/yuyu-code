@@ -1,5 +1,7 @@
 // The clipboard's text between this device and the computer whose screen it shows and controls.
 
+import { ViewerFiles, type FileNotice } from './remote-desktop-viewer-files'
+import type { FileAction, FileStatus } from './remote-desktop-files'
 import { ClipPace, ClipTransfer, MAX_IMAGE_BYTES } from './remote-desktop-clip'
 import type { ClipEvent, ClipWrite } from './remote-desktop-clip-lane'
 import type { RemoteDesktopInputEvent } from './remote-desktop'
@@ -16,6 +18,7 @@ import {
 
 /** What the viewer has to say about it: a text too long, or one a browser lets nobody write yet. */
 export type ClipboardNotice =
+  | FileNotice
   | { kind: 'long' | 'large' | 'stored' }
   | { kind: 'blocked'; text: string }
   | { kind: 'imageBlocked'; retry(): Promise<void> }
@@ -24,6 +27,8 @@ export type ClipboardNotice =
 export interface ViewerClipboardDeps {
   /** This device's; a page in a browser has nothing to read from it. */
   own: RemoteDesktopOwnClipboard
+  hostId?: string | null
+  fileAction?(message: FileAction): void
   active?(): boolean
   aim?(id: number): void
   send(part: RemoteDesktopClipboardPart): void
@@ -32,6 +37,13 @@ export interface ViewerClipboardDeps {
 }
 
 export class ViewerClipboard {
+  private files?: ViewerFiles
+  async pasteFiles(drop?: unknown[]): Promise<boolean> {
+    return (await this.files?.paste(drop)) ?? false
+  }
+  fileStatus(message: FileStatus): void {
+    this.files?.status(message)
+  }
   private link?: ClipTransfer
   private laneId?: string
   private readonly pace = new ClipPace()
@@ -59,7 +71,19 @@ export class ViewerClipboard {
     if (event.open === true) {
       this.disconnect()
       this.laneId = event.viewerId
+      if (event.files && this.deps.hostId && this.deps.own.files && this.deps.fileAction) {
+        this.files = new ViewerFiles(
+          this.deps.hostId,
+          this.deps.own.files,
+          () => this.link!,
+          this.deps.say,
+          this.deps.fileAction,
+          () => this.focus,
+          () => this.deps.active?.() ?? true,
+        )
+      }
       this.link = new ClipTransfer({
+        files: this.files,
         pace: this.pace,
         aim: this.deps.aim,
         active: this.deps.active,
@@ -97,6 +121,8 @@ export class ViewerClipboard {
   }
   private disconnect(): void {
     if (this.link) this.deps.say(null)
+    this.files?.reset()
+    this.files = undefined
     this.link?.close()
     this.link = undefined
     this.laneId = undefined
@@ -173,6 +199,7 @@ export class ViewerClipboard {
 
   /** Stop pending reads and let the next display start its own queue. */
   cancelInput(): void {
+    this.files?.reset()
     this.link?.cancel()
     this.reading++
     this.offered = undefined

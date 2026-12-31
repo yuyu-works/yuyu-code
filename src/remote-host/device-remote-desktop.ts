@@ -1,6 +1,7 @@
 // Bridges a paired remote device's `remoteDesktop.*` RPC requests and `sh.kettu.remote-desktop`
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
+import { grantFiles } from './clipboard-files'
 import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
 import { desktopReason } from '@shared/message-templates'
 import { portError } from '@shared/hosts-text'
@@ -398,8 +399,10 @@ export function bridgeRemoteDesktopDataLane(
     }
     const key = request.meta?.media === true && mediaConnection?.() ? keyOf(request) : undefined
     // An untrusted client cannot opt a phone or an ordinary relay into the capture controls.
-    const meta =
+    let meta =
       !key && request.meta?.media === true ? { ...request.meta, media: false } : request.meta
+    if (meta?.clipboardFiles === true && request.device.kind !== 'desktop')
+      meta = { ...meta, clipboardFiles: false }
     log('info', `${stage} opening`)
     const port = await openLanePort({
       device: { id: request.device.id, name: request.device.name },
@@ -424,8 +427,11 @@ export function bridgeRemoteDesktopDataLane(
       let settled = false
       let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
       let media: MediaHost | undefined
+      let revoke: (() => void) | undefined
       let ended = false
       const closeMedia = (): void => {
+        revoke?.()
+        revoke = undefined
         ended = true
         pictures?.close()
         if (!media) return
@@ -566,7 +572,7 @@ export function bridgeRemoteDesktopDataLane(
           })
           stream.onEnd(() => {
             // The peer only closed its sending half. Main can still have replies in transit.
-            if (media) closeMedia()
+            if (media || extra) closeMedia()
             port.send({ type: 'lane.end' })
             if (!extra) dedicated?.release('device')
           })
@@ -579,7 +585,11 @@ export function bridgeRemoteDesktopDataLane(
           return
         }
 
-        if (msg.type === 'lane.side') {
+        if (msg.type === 'lane.files') {
+          if (!extra || ended || request.device.kind !== 'desktop') return
+          revoke?.()
+          revoke = msg.grant ? grantFiles(request.device.id, msg.grant) : undefined
+        } else if (msg.type === 'lane.side') {
           if (!ended && msg.data instanceof Uint8Array) media?.sendSide(msg.data)
         } else if (msg.type === 'lane.limits') {
           limits(msg.bitrateBps, msg.fps)

@@ -827,8 +827,7 @@ export class ViewerSession {
     }
     if (moved) {
       this.hands = to
-      if (to.viewer.clip.connected)
-        this.options.send({ type: 'clip', viewerId: to.viewer.id, open: true })
+      if (to.viewer.clip.connected) this.options.send(to.viewer.clip.available)
     }
     const waited = this.waiting
     this.waiting = null

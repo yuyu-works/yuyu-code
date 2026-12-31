@@ -1,3 +1,4 @@
+import type { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { imageInfo } from '@shared/remote-desktop-clip'
 import { rasterBlobToPng } from '@renderer/web/raster-png'
@@ -27,4 +28,21 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
     },
     writeImage: (bytes) => (own() ?? PAGE_CLIPBOARD).writeImage!(bytes),
   }
+}
+
+export async function pasteOnDevice(
+  viewer: ViewerClipboard,
+  shares: boolean,
+  text: string,
+  files: File[],
+  drop: boolean,
+): Promise<void> {
+  if (drop) {
+    if (shares) await viewer.pasteFiles(files)
+    return
+  }
+  if (shares && (!text || files.length) && (await viewer.pasteFiles())) return
+  if (text) return viewer.paste(text, shares)
+  const image = files.find((file) => file.type === 'image/png' || file.type === 'image/jpeg')
+  if (shares && image) await viewer.pasteImage(image)
 }

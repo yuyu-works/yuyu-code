@@ -28,6 +28,7 @@ export type ClipboardText = { kind: 'text'; text: string } | { kind: 'none' | 'p
 /** This device's own clipboard, as a page that shows another computer's screen may use it. */
 export interface RemoteDesktopOwnClipboard {
   read(): Promise<ClipboardText>
+  files?: import('./remote-desktop-files').PageFileCall
   readImage?(): Promise<Uint8Array | 'large' | null>
   writeImage?(bytes: Uint8Array): Promise<void>
   /**
