@@ -216,11 +216,12 @@ internal fun TerminalSurfaceTracker.handleAttachFailure(
     onRpcFailure: (Throwable) -> Unit,
     publish: () -> Unit,
 ) {
-    if ((error as? HostRpcException)?.code == "host_restarted") {
-        coord.failAttach(generation, retryable = true)
+    if (coordinatorOrNull(id) !== coord) return
+    val restarted = (error as? HostRpcException)?.code == "host_restarted"
+    if (!coord.failAttach(generation, retryable = restarted).applied) return
+    if (restarted) {
         onRpcFailure(error)
     } else {
-        coord.failAttach(generation)
         tabs.markStale(id)
         publish()
     }
