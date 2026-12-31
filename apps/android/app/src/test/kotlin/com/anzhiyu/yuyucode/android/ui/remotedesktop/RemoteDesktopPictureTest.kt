@@ -283,6 +283,10 @@ class RemoteDesktopPictureTest {
             first.emit(RemoteDesktopBinaryInbound.Asking)
             runCurrent()
             assertEquals(listOf(mouseUp, keyUp), inputsOf(first))
+            assertFalse(h.controller.uiState.value.canSelectDisplay)
+            h.controller.selectDisplay(0)
+            assertNull(h.controller.place.manual)
+            assertTrue(first.sentMessages.none { it is RemoteDesktopViewerToHostControl.SessionSelectDisplay })
 
             // After disconnect + reconnect, before first frame arrives, releases still go through while new inputs block.
             first.emit(RemoteDesktopBinaryInbound.Closed(null, transportDropped = true, RemoteDesktopRouteKind.LAN_DIRECT))

@@ -1094,7 +1094,9 @@ internal class RemoteDesktopSessionController(
                         nodePrompt?.job?.cancel()
                         pingJob?.cancel()
                         cancelFirstFrameWatchdog()
-                        _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Reconnecting, reconnecting = true) }
+                        _uiState.update {
+                            it.copy(phase = RemoteDesktopSessionUiState.Phase.Reconnecting, reconnecting = true, displays = emptyList())
+                        }
                     }
 
                     is RemoteDesktopBinaryInbound.Error -> {
