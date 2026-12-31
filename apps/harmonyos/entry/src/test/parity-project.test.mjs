@@ -1,3 +1,4 @@
+import { searchWords } from '../main/ets/yuyu/parity/YuyuSearchText.ts';
 import * as projectToolsText from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { workflowParts } from './workflow-parts.mjs';
 import assert from 'node:assert/strict';
@@ -40,7 +41,7 @@ const ui = {
 const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
 const words = Object.assign({}, ...['Project', 'HomeNewSession', 'Session', 'Pin', 'WorkbenchSwarm']
   .map(name => load('theme/' + name + 'Strings.ets', kit)));
-const context = { ...projectToolsText, ...workflowParts(), ...kit, ...metrics, ...words, ...model, ...place, ...motion, partsWords,
+const context = { searchWords, ...projectToolsText, ...workflowParts(), ...kit, ...metrics, ...words, ...model, ...place, ...motion, partsWords,
   scaledFont: n => n, curves: { springMotion() {} }, setTimeout: f => f(), $pulledUp: false,
   formatAppActionFailure, formatCount, botWorkAskedInChats: () => new Set(),
   homeNodeKey: n => n.id, userSubSessionsOf: () => [], agentMarkMedia: () => null,
@@ -1671,6 +1672,38 @@ test('project Stop checks the live turn, project and lock again before dispatch'
     requests[0].reject(new HostRequestNotStarted('offline'));
     await new Promise(resolve => setImmediate(resolve));
   }
+});
+
+test('project titles offer search above six choices and keep the selected project and host', () => {
+  const { store, page, render } = fixture();
+  const projects = store.hostProjectsByHost.a;
+  for (let i = 0; i < 3; i++) projects.push({ name: 'Test ' + i, path: '/test' + i });
+  const screen = render();
+  button(screen, 'App').press();
+  assert.equal(screen.menuOpen, true);
+  screen.menuOpen = false;
+  projects.push({ name: 'More', path: '/more' });
+  button(screen, 'App').press();
+  assert.equal(screen.pickingProject, true);
+  assert.equal(screen.menuOpen, false);
+  assert.equal(screen.entries.find(row => row.on).name, 'App');
+  screen.projectQuery = ' oThEr ';
+  assert.deepEqual(screen.filteredProjects().map(index => screen.entries[index].name), ['Other']);
+  const old = screen.entries[screen.filteredProjects()[0]];
+  screen.projectQuery = 'missing';
+  assert.equal(screen.filteredProjects().length, 0);
+  screen.selectProject(old);
+  assert.equal(page.activePath, '/app');
+  screen.projectQuery = 'Other';
+  screen.selectProject(old);
+  assert.equal(page.activePath, '/other');
+  assert.equal(screen.pickingProject, false);
+  const next = render();
+  next.showMenu(false);
+  const first = next.entries[next.filteredProjects()[0]];
+  store.hostConnectionGeneration = () => 2;
+  next.selectProject(first);
+  assert.equal(page.activePath, '/other');
 });
 
 test('the project switcher filters Bot children exactly like the destination list', () => {
