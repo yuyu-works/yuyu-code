@@ -11,6 +11,8 @@ public struct RemoteDesktopMouseButtons: Sendable {
     case first
     /// The next one in its row.
     case next
+    /// A physical mouse keeps the count but always clicks at the current hotspot.
+    case nextAtPointer
     /// Starts a drag after it, which is a first click, or the computer would select by words.
     case drag
   }
@@ -57,7 +59,8 @@ public struct RemoteDesktopMouseButtons: Sendable {
     }
     let counts = countsClicks && button == .left && action != .doubleClick
     let before = counts && order != .first && row?.onKey == onKey ? row : nil
-    let clicks = order == .next ? min(Self.maxClicks, (before?.clicks ?? 0) + 1) : 1
+    let continues = order == .next || order == .nextAtPointer
+    let clicks = continues ? min(Self.maxClicks, (before?.clicks ?? 0) + 1) : 1
     let place = order == .next ? before?.point ?? point : point
     let modifiers = before?.modifiers ?? sticky.consumeForInput()
     row = counts && order != .drag ? Row(clicks: clicks, point: place, modifiers: modifiers, onKey: onKey) : nil

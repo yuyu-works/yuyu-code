@@ -116,7 +116,78 @@ import Testing
     #expect(screen.send(.buttons([])) == [button(.middle, .up)])
     var old = Screen(countsClicks: false)
     #expect(old.send(.buttons([.left], taps: 2)) == [button(.left, .down)])
-    #expect(old.send(.buttons([])) == [button(.left, .up)])
+    #expect(old.send(.buttons([])) == [button(.left, .up), button(.left, .doubleClick)])
+  }
+
+  @Test func clicksUseTheCurrentPointAndRestartAfterEdgePan() throws {
+    var screen = Screen()
+    screen.context.viewport = .init(scale: 2)
+    let edge = Point(x: 398, y: 100)
+    func click(_ taps: Int, at point: Point, count: Int) throws {
+      let target = try #require(screen.context.target(at: point))
+      let down = screen.send(.buttons([.left], taps: taps), at: point)
+      screen.pointer.endHover()
+      let up = screen.send(.buttons([]), at: point)
+      #expect(down == [.mouseButton(button: .left, action: .down, x: target.x, y: target.y, clicks: count)])
+      #expect(up == [.mouseButton(button: .left, action: .up, x: target.x, y: target.y, clicks: count)])
+    }
+    try click(1, at: edge, count: 1)
+    for _ in 0..<6 {
+      let next = screen.pointer.pan(in: screen.context, seconds: 1.0 / 60)
+      screen.context = try #require(next)
+      _ = screen.send(.hover, at: edge)
+    }
+    let moved = try #require(screen.context.target(at: edge))
+    #expect(abs(moved.x - 0.81625) < 0.0001)
+    try click(2, at: edge, count: 1)
+    try click(3, at: .init(x: 397, y: 100), count: 2)
+    try click(4, at: edge, count: 3)
+  }
+
+  @Test func legacyMacAddsDoubleClickOnlyAfterAnEvenUndraggedRelease() {
+    let down = Event.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5)
+    let up = Event.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)
+    let double = Event.mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5)
+    for mac in [true, false] {
+      var screen = Screen(countsClicks: false)
+      screen.context.isMac = mac
+      for count in 1...4 {
+        #expect(screen.send(.buttons([.left], taps: count)) == [down])
+        let events = screen.send(.buttons([]))
+        #expect(events == (mac && count.isMultiple(of: 2) ? [up, double] : [up]))
+      }
+      #expect(screen.send(.buttons([])).isEmpty)
+    }
+    var dragged = Screen(countsClicks: false)
+    _ = dragged.send(.buttons([.left], taps: 1))
+    _ = dragged.send(.buttons([.left]), at: .init(x: 300, y: 150))
+    _ = dragged.send(.buttons([]))
+    _ = dragged.send(.buttons([.left], taps: 2))
+    #expect(dragged.send(.buttons([])) == [up])
+    for interruption in ["drag", "finger", "chord", "unplug"] {
+      var screen = Screen(countsClicks: false)
+      _ = screen.send(.buttons([.left], taps: 1))
+      _ = screen.send(.buttons([]))
+      #expect(screen.send(.buttons([.left], taps: 2)) == [down])
+      switch interruption {
+      case "drag":
+        _ = screen.send(.buttons([.left]), at: .init(x: 300, y: 150))
+        _ = screen.send(.buttons([.left]))
+      case "finger": screen.pointer.fingerMoved()
+      case "chord":
+        _ = screen.send(.buttons([.left, .right]))
+        _ = screen.send(.buttons([.left]))
+      default:
+        #expect(screen.pointer.release() == [.mouseButton(button: .left, action: .up)])
+      }
+      let release = screen.send(.buttons([]))
+      let expected: [Event] = switch interruption {
+      case "finger": [.mouseButton(button: .left, action: .up)]
+      case "unplug": []
+      default: [up]
+      }
+      #expect(release == expected)
+    }
   }
 
   @Test func wheelAndTrackpadFollowSystemTranslation() {

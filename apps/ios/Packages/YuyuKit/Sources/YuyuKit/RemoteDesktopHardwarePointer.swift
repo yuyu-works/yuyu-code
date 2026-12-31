@@ -50,15 +50,21 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       viewport.videoRect(videoSize: video, containerSize: container)
     }
 
+    fileprivate var displayedPicture: RemoteDesktopViewport.Rect {
+      var rect = picture
+      rect.y -= lift
+      return rect
+    }
+
     /// The same bounds determine where the system cursor disappears and which clicks go through.
     public var region: RemoteDesktopViewport.Rect? {
       guard canControl, hasPicture, live, video.width > 0, video.height > 0 else { return nil }
-      let rect = picture
+      let rect = displayedPicture
       let covers = visibleCovers ?? viewport.covers
       let x = max(rect.x, covers.left)
-      let y = max(rect.y - lift, covers.top)
+      let y = max(rect.y, covers.top)
       let endX = min(rect.x + rect.width, container.width - covers.right)
-      let endY = min(rect.y + rect.height - lift, container.height - covers.bottom, keyboardTop ?? container.height)
+      let endY = min(rect.y + rect.height, container.height - covers.bottom, keyboardTop ?? container.height)
       guard endX > x, endY > y else { return nil }
       return .init(x: x, y: y, width: endX - x, height: endY - y)
     }
@@ -85,6 +91,9 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   }
   public var fingers = RemoteDesktopMouseButtons()
   private var mouse = RemoteDesktopMouseButtons()
+  private var clickPicture: RemoteDesktopViewport.Rect?
+  private enum LegacyClick { case ready, doubleOnUp, interrupted }
+  private var legacyClick = LegacyClick.ready
   /// A trailing up from the other device must not pull the pointer back to its old position.
   private var lastMoveWasMouse = false
   private var mask: Set<Button> = []
@@ -119,12 +128,18 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     if mask.isEmpty { leave() }
   }
 
+  private mutating func endClicks() {
+    mouse.endRow()
+    clickPicture = nil
+    legacyClick = .interrupted
+  }
+
   /// A finger may take over motion while another device still holds a button.
   public mutating func leave() {
     location = nil
     scrolling = false
     scroll.stop()
-    mouse.endRow()
+    endClicks()
   }
 
   public mutating func release() -> [Event] {
@@ -138,7 +153,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   /// Ignore each of those keys until a real keyboard or pointer event sees it up.
   public mutating func keyboardOpened() {
     ignoredModifiers = Set(heldModifiers)
-    mouse.endRow()
+    endClicks()
   }
 
   public mutating func noteModifiers(_ keys: [RemoteDesktopModifier]) {
@@ -184,6 +199,10 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     let point = sample.point
     guard context.region != nil else { return release() }
     var target = sample.target
+    // UIKit counts taps in the view. The desktop underneath may have moved between them.
+    if let clickPicture, clickPicture != context.displayedPicture || (!mask.isEmpty && location != point) {
+      endClicks()
+    }
     if let modifiers { noteModifiers(modifiers) }
     let keys = RemoteDesktopModifier.fromKeyboard(
       heldModifiers.filter { !ignoredModifiers.contains($0) }, hostIsMacOS: context.isMac)
@@ -207,6 +226,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       scroll.stop()
       let previous = mask
       mask = next
+      if next.count > 1 || target == nil { endClicks() }
       let onlyReleasing = next.isStrictSubset(of: previous)
       if onlyReleasing && !lastMoveWasMouse { target = nil }
       if target != nil { moved(to: point) } else { location = nil }
@@ -216,15 +236,27 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       for button in buttons where previous.contains(button) && !next.contains(button) && mouse.isDown(button) {
         if let up = mouse.event(button, .up, at: target, modifiers: &sticky, canControl: true, keys: keys) {
           events.append(up)
+          if button == .left, next.isEmpty, legacyClick == .doubleOnUp, let target {
+            events.append(.mouseButton(button: .left, action: .doubleClick, x: target.x, y: target.y, modifiers: keys))
+            legacyClick = .ready
+          }
         }
       }
       guard let target else { return events }
       for button in buttons where next.contains(button) && !previous.contains(button) && !fingers.isDown(button) {
-        let order: RemoteDesktopMouseButtons.Order = (taps ?? 1) > 1 ? .next : .first
+        let count = taps ?? 1
+        let order: RemoteDesktopMouseButtons.Order = count > 1 ? .nextAtPointer : .first
         if let down = mouse.event(
           button, .down, at: target, order: order, modifiers: &sticky, canControl: true, keys: keys)
         {
           events.append(down)
+          if button == .left && next.count == 1 {
+            let pair = count > 1 && count.isMultiple(of: 2) && legacyClick != .interrupted
+            legacyClick = context.isMac && !countsClicks && pair ? .doubleOnUp : .ready
+            clickPicture = context.displayedPicture
+          } else {
+            endClicks()
+          }
         }
       }
       return events
@@ -237,7 +269,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       if began {
         scrolling = true
         scroll.stop()
-        mouse.endRow()
+        endClicks()
       }
       guard scrolling else { return [] }
       moved(to: point)
@@ -308,10 +340,9 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     let dx = step(point.x - region.x, region.width)
     var dy = step(point.y - region.y, region.height)
     if context.keyboardTop != nil {
-      let picture = context.picture
-      let top = picture.y - context.lift
-      let bottom = top + picture.height
-      dy = min(region.y - top, max(region.y + region.height - bottom, dy))
+      let picture = context.displayedPicture
+      let bottom = picture.y + picture.height
+      dy = min(region.y - picture.y, max(region.y + region.height - bottom, dy))
     }
     next.viewport.pan(dx: dx, dy: dy, videoSize: context.video, containerSize: context.container)
     if context.keyboardTop != nil {
