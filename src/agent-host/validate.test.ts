@@ -6994,6 +6994,7 @@ describe('worktree requests', () => {
       projectMode: 'selected_projects',
       projectPaths: ['/srv/api'],
       grantRevision: 2,
+      shown: ['grantOutcome'],
     }
     expect(posix['sessions.answerBotTargetAccess'](refreshed)).toEqual(refreshed)
     for (const grantRevision of [0, -1, 1.5, '1', null]) {

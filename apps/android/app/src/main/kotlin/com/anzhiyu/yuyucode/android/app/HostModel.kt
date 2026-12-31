@@ -234,6 +234,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDispatchParams
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHandoffResult
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -1695,7 +1696,7 @@ class HostModel(
             }
             visible
         },
-        refreshLinks = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
+        refreshRequests = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
         openLink = { url ->
             val owner = app
             if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {
@@ -6909,6 +6910,8 @@ class HostModel(
         projectPaths: List<String>? = null,
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
+        grantRevision: Long? = null,
+        preview: BotTargetGrantPreview? = null,
     ): Result<Unit>? {
         val allows = decision != BotTargetAccessDecision.DECLINE
         val grantsFull = allows && level == BotGrantLevel.FULL
@@ -6922,6 +6925,8 @@ class HostModel(
                     projectPaths = projectPaths,
                     level = level,
                     registerProject = registerProject,
+                    grantRevision = grantRevision,
+                    preview = preview,
                 )
             }
         }

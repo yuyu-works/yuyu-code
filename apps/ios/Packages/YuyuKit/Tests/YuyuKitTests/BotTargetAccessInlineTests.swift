@@ -58,8 +58,8 @@ struct BotTargetAccessInlineTests {
     #expect(placeAskBody.contains("BotTargetAccessCopy.placeLine("))
     #expect(placeAskBody.contains("BotTargetAccessCopy.permanentAllowTitle("))
     #expect(placeAskBody.contains("AgentWords(words: [entry.reason])"))
-    #expect(placeAskBody.contains("answer(.allowOnce, chosen)"))
-    #expect(placeAskBody.contains("answer(.allowPermanent, chosen)"))
+    #expect(placeAskBody.contains("answer(.allowOnce, chosen, nil)"))
+    #expect(placeAskBody.contains("answer(.allowPermanent, chosen, preview)"))
     #expect(placeAskBody.contains("Review in chat"))
     #expect(placeAskBody.contains("openChat()"))
   }
@@ -82,13 +82,44 @@ struct BotTargetAccessInlineTests {
     #expect(grantBody.contains("BotTargetAccessCopy.allowsInlineApproval(entry)"))
   }
 
+  @Test func bothAnswerPathsUseTheReviewedTarget() throws {
+    let thread = try read("YuyuCode/Bots/BotThreadCardsV2.swift")
+    let host = try read("YuyuCode/App/HostModel.swift")
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let answerer = try read("YuyuCode/Requests/RequestAnswerer.swift")
+    #expect(thread.contains("reviewed: entry"))
+    #expect(thread.contains("current == entry"))
+    #expect(host.contains("reviewed: reviewed"))
+    #expect(choices.contains("source.reviewing(self)"))
+    #expect(answerer.contains("reviewed: reviewedTarget"))
+    #expect(answerer.contains("currentRequest?(openId) == reviewed"))
+    #expect(answerer.contains("botTargetLevels[entry]"))
+    for file in ["Requests/RequestCard", "Requests/RequestDock", "Bots/BotThreadCardsV2", "Bots/BotTasksView", "Bots/BotAccessPages"] {
+      let source = try read("YuyuCode/\(file).swift")
+      #expect(source.contains("BotProjectGrantNote(preview: preview)"))
+      #expect(source.contains("preview: preview"))
+    }
+    #expect(choices.contains("preview: BotTargetGrantPreview? = nil"))
+  }
+
   @Test func registerProjectAndPromoteNameGrantLevelAndGuardFullAccess() throws {
     let choices = try read("YuyuCode/Requests/RequestChoices.swift")
     let targetStart = try #require(choices.range(of: "case .botTargetAccess(let e):")).lowerBound
     let sshStart = try #require(choices.range(of: "case .botSshAccess(let e):")).lowerBound
     let targetBody = String(choices[targetStart..<sshStart])
-    #expect(targetBody.contains("Register (\\(BotV2Labels.grantLevelTitle(level)))"))
-    #expect(targetBody.contains("Add as project & always allow (\\(BotV2Labels.grantLevelTitle(level)))"))
+    let thread = try read("YuyuCode/Bots/BotThreadCardsV2.swift")
+    let pages = try read("YuyuCode/Bots/BotAccessPages.swift")
+    for (body, choice) in [(targetBody, "level"), (thread, "chosenLevel")] {
+      #expect(body.contains("let projectLevel = preview?.level ?? \(choice)"))
+      #expect(body.contains("Register (\\(BotV2Labels.grantLevelTitle(projectLevel)))"))
+      #expect(body.contains("Add as project & always allow (\\(BotV2Labels.grantLevelTitle(projectLevel)))"))
+      #expect(body.contains("level: \(choice), preview: preview)"))
+    }
+    #expect(pages.contains("permanentAllowTitle(for: entry, level: chosen, preview: preview)"))
+    #expect(thread.contains("let reviewedLevel = chosenLevel"))
+    #expect(thread.contains("level: decision == .decline ? nil : reviewedLevel"))
+    #expect(targetBody.contains("projectPaths: paths, level: level, registerProject: register"))
+    #expect(thread.contains("let choosesFullAccess = chosenLevel == .full"))
 
     let requestCard = try read("YuyuCode/Requests/RequestCard.swift")
     #expect(requestCard.contains("if e.registerProjectOnly || levels.count <= 1"))

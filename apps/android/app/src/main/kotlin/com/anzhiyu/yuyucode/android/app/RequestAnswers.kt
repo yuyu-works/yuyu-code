@@ -57,6 +57,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
@@ -169,7 +170,7 @@ class RequestAnswerer(
     private val currentHost: () -> HostUiState? = { null },
     private val openLink: (String) -> Unit = {},
     private val linkOrigin: (String) -> (() -> Boolean) = { { true } },
-    private val refreshLinks: (String) -> Unit = {},
+    private val refreshRequests: (String) -> Unit = {},
     private val genUiDrafts: () -> GenUiStateDraftStore? = { null },
 ) {
     constructor(
@@ -540,6 +541,10 @@ class RequestAnswerer(
                     if (!authorized) return@launch
                 }
                 fun changedWhileWaiting(): Boolean {
+                    if (allows && request is ThreadRequest.BotTargetAccess && request.entry.handoff == null) {
+                        val current = currentRequest(sessionId, requestId)
+                        if (current != null && current != request) return true
+                    }
                     fun isCommand(item: ThreadRequest?): Boolean = when (item) {
                         is ThreadRequest.Permission -> item.tool.toolKind == ToolEntry.Kind.EXECUTE || item.tool.commandInput != null
                         is ThreadRequest.BotWorkRequest -> item.entry.toolKind == ToolEntry.Kind.EXECUTE || item.entry.commandInput != null
@@ -583,7 +588,7 @@ class RequestAnswerer(
                         key, request, linkTarget ?: LinkDestination(client, sessionId), linkFallback,
                         linkDecision, payload, call = { call(client) }, retry = fallbackOnRestricted,
                         stillCurrent = { isActive && origin() && !changedWhileWaiting() && beforeSend?.invoke() != false },
-                        refresh = { refreshLinks(sessionId) },
+                        refresh = { refreshRequests(sessionId) },
                         lateReceipt = {
                             edit(sessionId) {
                                 it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId)
@@ -674,6 +679,11 @@ class RequestAnswerer(
                         else -> failureWords(e, computerName())
                     }
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
+                    if (e is HostRpcException && e.code == "conflict" && request is ThreadRequest.BotTargetAccess &&
+                        request.entry.handoff == null && !request.entry.unregisterProjectOnly
+                    ) {
+                        refreshRequests(sessionId)
+                    }
                     onFailed(words)
                     return@launch
                 }
@@ -876,6 +886,8 @@ internal fun answerCall(
                         projectPaths = projectPaths,
                         level = level,
                         registerProject = registerProject,
+                        grantRevision = request.entry.grantRevision,
+                        preview = (payload["grantPreview"] as? BotTargetGrantPreview)?.takeIf { it.entry == request.entry },
                         handoffFullTextShown = review?.fullTextShown == true,
                     )
                 })

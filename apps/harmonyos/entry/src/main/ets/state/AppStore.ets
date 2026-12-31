@@ -9426,6 +9426,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     registerProject?: boolean,
     shown?: string[],
     check?: AnswerCheck,
+    grantRevision?: number,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
@@ -9446,20 +9447,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const card = this.cardCurrent(check, entryId);
     const guard: HostSendCheck | undefined = card ?
       (retry?: boolean): boolean => card() && (!canSend || canSend(retry)) : canSend;
-    await target.client.call(
-      target.client.wire.answerBotTargetAccess(
-        target.id,
-        entryId,
-        decision,
-        projectMode,
-        projectPaths,
-        level,
-        registerProject,
-        shown,
-      ),
-      undefined, guard, guard ? 'noReplay' : undefined, undefined,
-      canSend ? VERIFIED_BOT_TARGET : undefined,
-    );
+    try {
+      await target.client.call(
+        target.client.wire.answerBotTargetAccess(
+          target.id,
+          entryId,
+          decision,
+          projectMode,
+          projectPaths,
+          level,
+          registerProject,
+          shown,
+          grantRevision,
+        ),
+        undefined, guard, guard ? 'noReplay' : undefined, undefined,
+        canSend ? VERIFIED_BOT_TARGET : undefined,
+      );
+    } catch (error) {
+      if ((error as HostCallError)?.code === 'conflict' && entry?.handoff === undefined &&
+        !entry?.unregisterProjectOnly && this.sameSessionConnection(fullSessionId, target)) {
+        this.requestsMayDiffer(fullSessionId);
+      }
+      throw error as Error;
+    }
   }
 
   async answerBotSshAccess(
@@ -10373,8 +10383,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       existing.headline === ask.headline && existing.command === ask.command &&
       permissionFingerprint(existing.permission ?? existing.botWorkRequest?.permission) ===
         permissionFingerprint(ask.permission ?? ask.botWorkRequest?.permission) &&
-      (ask.botTargetAccess?.unregisterProjectOnly !== true ||
-        JSON.stringify(existing.botTargetAccess) === JSON.stringify(ask.botTargetAccess))) return;
+      JSON.stringify(existing.botTargetAccess) === JSON.stringify(ask.botTargetAccess)) return;
     const next: Record<string, PendingBotAsk> = {};
     for (const k of Object.keys(this.botPendingAsks)) next[k] = this.botPendingAsks[k];
     next[fullId] = ask;
@@ -10439,7 +10448,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         paths,
         approve ? (ta.level ?? 'read') : undefined,
         approve && registerOnly ? true : undefined,
-        undefined, check,
+        undefined, check, ta.grantRevision,
       );
     } else {
       throw new Error(this.fallbackError('request_failed'));

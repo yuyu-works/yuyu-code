@@ -228,6 +228,9 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Project access: %@ (existing computer grant)', '项目生效权限：%@（沿用整机授权）'],
+    ['Project access: %@ (existing path grant)', '项目生效权限：%@（沿用已有路径授权）'],
+    ['Project access: %@ (selected level)', '项目生效权限：%@（按所选档位）'],
     ['Archived · %lld', '已归档 · %lld'],
     ['Could not update item', '未能更新此项'],
     ['Failed to send', '发送失败'],

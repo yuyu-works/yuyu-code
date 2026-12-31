@@ -1615,6 +1615,7 @@ export interface BotHandoffAsk {
 }
 
 export interface BotTargetAccessEntry {
+  grantRevision?: number;
   id: string;
   botId: string;
   botName: string;

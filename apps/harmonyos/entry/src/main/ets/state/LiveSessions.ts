@@ -3194,11 +3194,13 @@ export class LiveSessions {
     level?: BotGrantLevel,
     registerProject?: boolean,
     shown?: string[],
+    grantRevision?: number,
   ): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
     if (projectMode !== undefined) params.projectMode = projectMode;
     if (projectPaths !== undefined) params.projectPaths = projectPaths;
     if (level !== undefined) params.level = level;
+    if (decision !== 'decline' && grantRevision !== undefined) params.grantRevision = grantRevision;
     if (registerProject === true) params.registerProject = true;
     if (decision !== 'decline' && shown !== undefined && shown.length > 0) params.shown = shown;
     return this.request('sessions.answerBotTargetAccess', params);
