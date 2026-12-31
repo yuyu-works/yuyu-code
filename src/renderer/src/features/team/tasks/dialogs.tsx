@@ -93,7 +93,7 @@ export function TaskDialog({
           <Button
             variant={destructive ? 'destructive' : 'default'}
             size="md"
-            disabled={disabled || sending}
+            disabled={!open || disabled || sending}
             onClick={onAct}
           >
             {sending && <Spinner className="size-3.5" />}

@@ -65,6 +65,11 @@ enum HomeCardEnd: View {
   /// The row only leads to another page.
   case opens
 
+  var isRunning: Bool {
+    if case .running = self { return true }
+    return false
+  }
+
   var body: some View {
     ZStack {
       switch self {
@@ -84,13 +89,36 @@ enum HomeCardEnd: View {
   }
 }
 
-/// Preserve the emphasis on the status word while allowing the detail to wrap.
+/// Reserve the same height for short and long commands. Only the text can truncate.
 struct HomeCardDetail: View {
   let text: Text
+  var original: Text?
+  var progress: String?
+  var running = false
+  @Environment(\.dynamicTypeSize) private var size
+
+  var spoken: Text {
+    HomeCardStatus.joined([original ?? text, progress.map { Text(verbatim: $0) }])
+  }
+
+  static func activity(_ activity: String, in summary: SessionSummary? = nil, running: Bool = true) -> Self {
+    let plan = running ? summary.flatMap { RunLine(summary: $0).plan } : nil
+    return Self(
+      text: Text(verbatim: homeCommand(activity)), original: Text(verbatim: activity),
+      progress: plan?.counter, running: running)
+  }
+
   var body: some View {
-    text.font(Typography.scaled(13.5, relativeTo: .footnote))
-      .foregroundStyle(Palette.ink3).multilineTextAlignment(.leading)
-      .fixedSize(horizontal: false, vertical: true)
+    let lines = size.isAccessibilitySize ? 3 : size > .large ? 2 : 1
+    HStack(alignment: .firstTextBaseline, spacing: 4) {
+      text.lineLimit(lines, reservesSpace: running)
+        .truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
+      if let progress {
+        Text(verbatim: "· \(progress)").monospacedDigit().lineLimit(1).fixedSize()
+      }
+    }
+    .multilineTextAlignment(.leading)
+    .accessibilityElement(children: .ignore).accessibilityLabel(spoken)
   }
 }
 
@@ -126,7 +154,7 @@ private struct HomeCountLine: View {
 struct HomeCardTag: View {
   let title: Text
   var spoken: Text?
-  /// It ends the detail in the detail's own type, instead of standing beside it as a capsule.
+  /// Workflow steps use the detail font and disclosure arrow, without a capsule.
   var inline = false
   let expanded: Bool
   let action: () -> Void
@@ -162,7 +190,7 @@ struct HomeCardTag: View {
 struct HomeCardLabel: View {
   let mark: HomeCardMark
   let title: Text
-  let detail: Text
+  let detail: HomeCardDetail
   var compactDetail: Text?
   var end: HomeCardEnd = .none
   var unread = false
@@ -170,6 +198,11 @@ struct HomeCardLabel: View {
   var link = false
   var open: (() -> Void)?
   @Environment(\.dynamicTypeSize) private var size
+
+  private var statusLine: some View {
+    detail.font(Typography.scaled(13.5, relativeTo: .footnote))
+      .foregroundStyle(Palette.ink3).allowsHitTesting(false).accessibilityHidden(open != nil)
+  }
 
   var body: some View {
     HStack(spacing: 0) {
@@ -179,26 +212,35 @@ struct HomeCardLabel: View {
           .foregroundStyle(Palette.ink).multilineTextAlignment(.leading)
           .lineLimit(size.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true)
           .allowsHitTesting(false).accessibilityHidden(open != nil)
-        if let tag, tag.inline, !size.isAccessibilitySize {
+        if let tag, !tag.inline, end.isRunning {
+          VStack(alignment: .leading, spacing: 5) {
+            statusLine
+            tag
+          }
+        } else if let tag, tag.inline, !size.isAccessibilitySize {
           HStack(spacing: 0) {
-            HomeCardDetail(text: detail).lineLimit(1).allowsHitTesting(false).accessibilityHidden(open != nil)
+            detail.text.font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3).lineLimit(1).fixedSize(horizontal: false, vertical: true)
+              .allowsHitTesting(false).accessibilityHidden(open != nil)
             tag.fixedSize()
           }
         } else if let tag {
           ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) {
-              HomeCardDetail(text: detail).allowsHitTesting(false).accessibilityHidden(open != nil); tag
+              statusLine.fixedSize()
+              tag.fixedSize()
             }
             VStack(alignment: .leading, spacing: 5) {
-              HomeCardDetail(text: detail).allowsHitTesting(false).accessibilityHidden(open != nil); tag
+              statusLine
+              tag
             }
           }
         } else if let compactDetail {
-          HomeCountLine(detail: detail, activity: compactDetail, open: false)
+          HomeCountLine(detail: detail.text, activity: compactDetail, open: false)
             .font(Typography.scaled(13.5, relativeTo: .footnote))
         } else {
           HStack(spacing: 5) {
-            HomeCardDetail(text: detail).lineLimit(size > .large ? nil : 1)
+            statusLine
             if link { HomeDisclosure(open: false) }
           }
         }
@@ -214,7 +256,7 @@ struct HomeCardLabel: View {
         // A sibling of the tag, so opening the children never also opens the parent.
         Button(action: open) { Color.clear.contentShape(Rectangle()) }
           .buttonStyle(HomeCardPressStyle())
-          .accessibilityLabel(Text("\(title), \(detail)"))
+          .accessibilityLabel(Text("\(title), \(detail.spoken)"))
           .accessibilitySortPriority(1)
       } else {
         Color.clear.contentShape(Rectangle())
@@ -226,7 +268,7 @@ struct HomeCardLabel: View {
 struct HomeCard: View {
   let mark: HomeCardMark
   let title: Text
-  let detail: Text
+  let detail: HomeCardDetail
   var end: HomeCardEnd = .none
   var unread = false
   var selected = false
@@ -339,7 +381,8 @@ struct HomeCardStack: View {
   var body: some View {
     Button(action: open) {
       HomeCardLabel(
-        mark: mark, title: title, detail: detail, compactDetail: compactDetail, end: end, unread: true, link: true)
+        mark: mark, title: title, detail: HomeCardDetail(text: detail), compactDetail: compactDetail,
+        end: end, unread: true, link: true)
     }
     .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)

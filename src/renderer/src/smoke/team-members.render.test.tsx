@@ -172,3 +172,15 @@ it.each([
     }
   },
 )
+
+it('does not repeat a confirmed request while its dialog is closing', async () => {
+  const { view, restoreMember } = await show(true)
+  fireEvent.click(view.getByRole('button', { name: 'Restore' }))
+  await settle()
+  const dialog = within(view.getByRole('alertdialog'))
+  const confirm = dialog.getByRole('button', { name: 'Restore' })
+  fireEvent.click(confirm)
+  fireEvent.click(confirm)
+  await settle()
+  expect(restoreMember).toHaveBeenCalledTimes(1)
+})

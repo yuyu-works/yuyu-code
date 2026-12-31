@@ -41,6 +41,7 @@ import {
   gitFailureText,
   glabStateOf,
   loadAmendMessage,
+  pendingCommitDraft,
   refreshGitProject,
   setCommitAction,
   setGitPaneTab,
@@ -143,10 +144,7 @@ export function CommitBox({
   const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
   const running = useGitStore((s) => s.running[projectPath] ?? null)
   const remembered = useCommitAction(projectPath)
-  const [busyState, setBusyState] = useState<{ projectPath: string; action: CommitAction } | null>(
-    null,
-  )
-  const busy = busyState?.projectPath === projectPath ? busyState.action : null
+  const busy = box.busy ?? null
   const [amend, setAmend] = useState<{
     projectPath: string
     branch: string | null
@@ -207,6 +205,7 @@ export function CommitBox({
   // Keep HEAD's commit message synced when active action is `amend`, and clear an unedited
   // auto-filled amend message if the active action moves away (e.g. after pushing HEAD).
   useEffect(() => {
+    if (busy) return
     if (actionPlan.active === 'amend') {
       if (
         status.head.oid &&
@@ -227,6 +226,7 @@ export function CommitBox({
     }
   }, [
     actionPlan.active,
+    busy,
     box.amendHead,
     box.edited,
     box.message,
@@ -272,7 +272,8 @@ export function CommitBox({
   const execute = useCallback(
     async (action: CommitAction, confirmed = false): Promise<void> => {
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
-      if (!actionPlan.items[action].enabled) return
+      const currentBox = useGitStore.getState().box[projectPath]
+      if (currentBox?.busy || currentBox?.writing || !actionPlan.items[action].enabled) return
       if (action === 'amend') {
         if (!hostSupportsGit(projectPath)) {
           updateCommitBox(projectPath, { problem: olderHostReason })
@@ -289,102 +290,100 @@ export function CommitBox({
         if (!sameTarget) return
         setAmend(null)
       }
-      setBusyState({ projectPath, action })
-      updateCommitBox(projectPath, { problem: null })
-      const settle = (): void => {
-        if (alive.current) {
-          setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
-        }
-      }
-      const refuse = (why: string): void => {
-        settle()
-        updateCommitBox(projectPath, { problem: why })
-      }
-      const leftOutNow = (): readonly string[] =>
-        useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
-      // Another git client or an agent may have staged, renamed or undone files since the list was
-      // read, so what the user saw ticked is checked against the changes as they are now.
-      let now: ChangedFile[]
+      const kept = pendingCommitDraft(projectPath, box.message)
+      updateCommitBox(projectPath, { busy: action, problem: null })
+      let committed = false
       try {
-        now = await host('git.changes', { projectPath })
-      } catch (failure) {
-        refuse(errorMessage(failure))
-        return
-      }
-      await reconcilePartialSelections(projectPath, now, [
-        ...new Set(ticked.map((file) => file.path)),
-      ])
-      if (action === 'amend') {
-        const current = useGitStore.getState().status[projectPath]
-        if (
-          !alive.current ||
-          !current ||
-          !canAmendHead(current) ||
-          current.head.oid !== status.head.oid ||
-          current.head.branch !== status.head.branch
-        ) {
-          refuse(t('pane.stale'))
+        const refuse = (why: string): void => {
+          updateCommitBox(projectPath, { problem: why })
+        }
+        const leftOutNow = (): readonly string[] =>
+          useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
+        // Another git client or an agent may have staged, renamed or undone files since the list was
+        // read, so what the user saw ticked is checked against the changes as they are now.
+        let now: ChangedFile[]
+        try {
+          now = await host('git.changes', { projectPath })
+        } catch (failure) {
+          refuse(errorMessage(failure))
           return
         }
-      }
-      const check = checkCommit(ticked, now, leftOutNow())
-      if (check.kind !== 'ok') {
-        refuse(
-          check.kind === 'split'
-            ? t('pane.box.splitPath', { path: check.path })
-            : t('pane.box.filesChanged'),
-        )
-        refreshGitProject(projectPath)
-        return
-      }
-      const { paths } = check
-      const partialFiles = collectPartialFileCommits(projectPath, paths)
-      if (partialFiles.length && !canScopeGitWrite(projectPath)) {
-        refuse(i18n.t('tasks:hostTooOld'))
-        return
-      }
-      const done = await runStep(
-        projectPath,
-        action === 'amend'
-          ? {
-              kind: 'amend',
-              message,
-              paths,
-              expectedHead: status.head.oid!,
-              ...(partialFiles.length > 0 ? { partialFiles } : {}),
-            }
-          : {
-              kind: 'commit',
-              message,
-              paths,
-              ...(partialFiles.length > 0 ? { partialFiles } : {}),
-            },
-        { quietFailure: true, noNext: action === 'push' || action === 'pr' },
-      )
-      if (!done) {
-        if (partialFiles.length > 0) {
-          refreshFiles(projectPath)
-          refreshGitProject(projectPath)
-          await reconcilePartialSelections(projectPath, undefined, paths)
+        await reconcilePartialSelections(projectPath, now, [
+          ...new Set(ticked.map((file) => file.path)),
+        ])
+        if (action === 'amend') {
+          const current = useGitStore.getState().status[projectPath]
+          if (
+            !alive.current ||
+            !current ||
+            !canAmendHead(current) ||
+            current.head.oid !== status.head.oid ||
+            current.head.branch !== status.head.branch
+          ) {
+            refuse(t('pane.stale'))
+            return
+          }
         }
-        settle()
-        updateCommitBox(projectPath, {
-          problem: gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')),
-        })
-        return
+        const check = checkCommit(ticked, now, leftOutNow())
+        if (check.kind !== 'ok') {
+          refuse(
+            check.kind === 'split'
+              ? t('pane.box.splitPath', { path: check.path })
+              : t('pane.box.filesChanged'),
+          )
+          refreshGitProject(projectPath)
+          return
+        }
+        const { paths } = check
+        const partialFiles = collectPartialFileCommits(projectPath, paths)
+        if (partialFiles.length && !canScopeGitWrite(projectPath)) {
+          refuse(i18n.t('tasks:hostTooOld'))
+          return
+        }
+        const done = await runStep(
+          projectPath,
+          action === 'amend'
+            ? {
+                kind: 'amend',
+                message,
+                paths,
+                expectedHead: status.head.oid!,
+                ...(partialFiles.length > 0 ? { partialFiles } : {}),
+              }
+            : {
+                kind: 'commit',
+                message,
+                paths,
+                ...(partialFiles.length > 0 ? { partialFiles } : {}),
+              },
+          { quietFailure: true, noNext: action === 'push' || action === 'pr' },
+        )
+        if (!done) {
+          if (partialFiles.length > 0) {
+            refreshFiles(projectPath)
+            refreshGitProject(projectPath)
+            await reconcilePartialSelections(projectPath, undefined, paths)
+          }
+          updateCommitBox(projectPath, {
+            problem: gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')),
+          })
+          return
+        }
+        // If Amend fell back to Commit (e.g. after pushing HEAD), keep Commit as the remembered
+        // action so the button does not unexpectedly jump back to Amend on the fresh local commit.
+        if (remembered === 'amend' && action === 'commit') {
+          setCommitAction(projectPath, 'commit')
+        }
+        committed = true
+        updateCommitBox(projectPath, kept() ?? { ...EMPTY_BOX })
+        clearPartialForFiles(projectPath, paths)
+        setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
+        refreshFiles(projectPath)
+        if (action === 'push' || action === 'pr') void pushNow(projectPath)
+        if (action === 'pr') setGitPaneTab(panel, 'pr')
+      } finally {
+        updateCommitBox(projectPath, { ...(committed ? null : kept()), busy: null })
       }
-      settle()
-      // If Amend fell back to Commit (e.g. after pushing HEAD), keep Commit as the remembered
-      // action so the button does not unexpectedly jump back to Amend on the fresh local commit.
-      if (remembered === 'amend' && action === 'commit') {
-        setCommitAction(projectPath, 'commit')
-      }
-      updateCommitBox(projectPath, { ...EMPTY_BOX })
-      clearPartialForFiles(projectPath, paths)
-      setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
-      refreshFiles(projectPath)
-      if (action === 'push' || action === 'pr') void pushNow(projectPath)
-      if (action === 'pr') setGitPaneTab(panel, 'pr')
     },
     [
       commitPlan.canCommit,
@@ -398,6 +397,7 @@ export function CommitBox({
       status,
       projectPath,
       ticked,
+      box.message,
       message,
       remembered,
       panel,

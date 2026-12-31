@@ -1,38 +1,3 @@
-.y-usage-title {
-  flex: none;
-  font-size: var(--text-label);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-}
-.y-usage-title [role='tablist'] {
-  display: inline-flex;
-  gap: calc(18px * var(--ui-scale));
-  align-items: baseline;
-}
-.y-usage-title button {
-  padding-block: 4px;
-  color: var(--thread-faint);
-}
-.y-usage-title button:is(:hover, [aria-selected='true']) {
-  color: var(--fill-ink);
-}
-.y-usage-title button:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
-  border-radius: 4px;
-}
-.y-usage-title button span {
-  display: inline-block;
-  min-width: 16px;
-  margin-left: 5px;
-  padding-inline: 4px;
-  border-radius: 8px;
-  background: var(--limit-bad);
-  color: var(--canvas);
-  font-size: calc(10.5px * var(--ui-scale));
-  line-height: calc(16px * var(--ui-scale));
-  vertical-align: 1px;
-}
-
 @font-face {
   font-family: Outfit;
   src: url('./outfit.woff2') format('woff2');
@@ -54,8 +19,7 @@
     .k-u-act__stats dd,
     .k-u-qrow__p
   ),
-.y-usage-number,
-.y-usage-title button span {
+.y-usage-number {
   font-family: Outfit, var(--face-system);
   font-weight: 600;
   letter-spacing: -0.015em;

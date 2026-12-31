@@ -2,7 +2,7 @@
 // Groups cross-host work by project, tracks quiet projects & idle sessions, folds subsessions
 // with waiting rollup, and builds the "While you were away" summary without per-row RPCs.
 
-import { useLayoutEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import { showsFailure, type SessionSummary } from '@shared/agent-host'
@@ -850,6 +850,23 @@ export function useOverviewNavBadge(): {
 /** Keep the sender and workflow projections out of the shell's initial imports. */
 export function OverviewBadgeSource() {
   const { waiting, unread } = useOverviewNavBadge()
+  // This source stays mounted while a session or another page replaces Overview.
+  useEffect(() => {
+    const onHide = () => useOverviewUiStore.getState().noteWindowLeft()
+    const onShow = () => useOverviewUiStore.getState().noteWindowReturned()
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') onHide()
+      else onShow()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('blur', onHide)
+    window.addEventListener('focus', onShow)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('blur', onHide)
+      window.removeEventListener('focus', onShow)
+    }
+  }, [])
   useLayoutEffect(() => {
     useOverviewUiStore.setState({ navBadge: { waiting, unread } })
   }, [waiting, unread])
@@ -1227,27 +1244,34 @@ export function useOverviewModel(
 }
 
 /** Builds the "While you were away" card model when returning after an absence, or null when nothing new. */
-export function useOverviewAwayCard(
-  model: OverviewModel,
-  awaySince: number | null,
-  dismissedWatermark: number,
-  dismissedAwayIds: readonly string[],
-): OverviewAwayCardModel | null {
+export function useOverviewAwayCard(model: OverviewModel): OverviewAwayCardModel | null {
   const { t } = useTranslation('overview')
   const { senders } = useInboxSenders()
+  const awaySince = useOverviewUiStore((s) => s.awaySince)
+  const returnedAt = useOverviewUiStore((s) => s.returnedAt)
+  const dismissedWatermark = useOverviewUiStore((s) => s.dismissedWatermark)
+  const dismissedAwayIds = useOverviewUiStore((s) => s.dismissedAwayIds)
 
   return useMemo(() => {
-    if (awaySince === null) return null
+    if (awaySince === null || returnedAt === null) return null
     const dismissed = new Set(dismissedAwayIds)
     const since = Math.max(awaySince, dismissedWatermark)
 
-    const waiting = model.waitingItems.filter((item) => !dismissed.has(`wait:${item.key}`))
+    // A task or session may ask again after a previous wait was dismissed.
+    const waiting = model.waitingItems.filter((item) => {
+      const sender = item.inboxSender
+      const at = sender?.hasHandOff ? (sender.latest?.createdAt ?? item.updatedAt) : item.updatedAt
+      return at <= returnedAt && (at > dismissedWatermark || !dismissed.has(`wait:${item.key}`))
+    })
 
     // Summaries received while away (non-todo reports/completions in agentInbox).
     const summaries: OverviewAwaySummaryItem[] = []
     for (const sender of senders) {
       if (sender.isMuted || sender.hasHandOff) continue
-      const latest = sender.latest
+      const latest =
+        sender.latest && sender.latest.createdAt > returnedAt
+          ? sender.earlier.find((message) => message.createdAt <= returnedAt)
+          : sender.latest
       if (!latest || latest.createdAt < since) continue
       if (dismissed.has(`sum:${latest.id}`)) continue
       const itemKey = sender.task
@@ -1286,7 +1310,7 @@ export function useOverviewAwayCard(
       summaries: summaries.slice(0, 4),
       batchIds,
     }
-  }, [awaySince, dismissedWatermark, dismissedAwayIds, model.waitingItems, senders, t])
+  }, [awaySince, returnedAt, dismissedWatermark, dismissedAwayIds, model.waitingItems, senders, t])
 }
 
 /** Builds a concise single-line "what it is doing right now" summary for an Overview row. */

@@ -820,11 +820,14 @@ test('running cards show the current plan step and hide completed progress', () 
   const view = project.projectListView(input, '', now);
   const list = open(scope.YuyuSessionList, { view, nowMs: now, palette: LIGHT_PALETTE });
   const row = rowsOf(view)[0];
-  assert.equal(list.data(row).detail, 'Publishing · 4/6');
+  assert.equal(list.data(row).run.preview, 'Publishing');
+  assert.equal(list.data(row).run.progress, '4/6');
+  assert.match(list.data(row).accessibilityLabel, /Publishing · 4\/6/);
   delete plan.current;
-  assert.equal(list.data(row).detail, '6/6');
+  assert.equal(list.data(row).run.preview, '');
+  assert.equal(list.data(row).run.progress, '6/6');
   plan.done = 6;
-  assert.equal(list.data(row).detail, '');
+  assert.equal(list.data(row).run.progress, '');
 });
 
 test('project drill-down keeps both rows together and counts only the request', () => {

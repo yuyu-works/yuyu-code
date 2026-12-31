@@ -601,6 +601,74 @@ describe('QuitFlow unresponsive page fallback and shutdown handling', () => {
 })
 
 describe('QuitFlow pre-shutdown window flush', () => {
+  it('flushes only the closing window before destroying its queued replies', async () => {
+    const first = new FakeWindow(31)
+    const other = new FakeWindow(32)
+    mockState.windows = [first, other]
+    mockState.currentWindow = first
+    const { quit, shutDown } = makeQuitFlow()
+    quit.watchWindow(first as never)
+    quit.setPendingFlush(first.webContents as never, true)
+    quit.setPendingFlush(other.webContents as never, true)
+    const preventDefault = vi.fn()
+    first.emit('close', { preventDefault })
+    first.emit('close', { preventDefault })
+    await flushMicrotasks()
+    expect(preventDefault).toHaveBeenCalledTimes(2)
+    const calls = mockState.sendEvent.mock.calls.filter(
+      ([, channel]) => channel === 'app:flush-before-quit',
+    )
+    expect(calls).toHaveLength(1)
+    expect(calls[0]![0]).toBe(first.webContents)
+    const id = calls[0]![2] as number
+    quit.flushedBeforeQuit(id, other.webContents as never)
+    await flushMicrotasks()
+    expect(first.close).not.toHaveBeenCalled()
+    quit.setPendingFlush(first.webContents as never, false)
+    quit.flushedBeforeQuit(id, first.webContents as never)
+    await flushMicrotasks()
+    expect(first.close).toHaveBeenCalledOnce()
+    expect(other.close).not.toHaveBeenCalled()
+    expect(shutDown).not.toHaveBeenCalled()
+  })
+
+  it('keeps the closing window open if its replies are still pending at timeout', async () => {
+    vi.useFakeTimers()
+    const win = new FakeWindow(33)
+    mockState.windows = [win, new FakeWindow(34)]
+    mockState.currentWindow = win
+    const { quit } = makeQuitFlow()
+    quit.watchWindow(win as never)
+    quit.setPendingFlush(win.webContents as never, true)
+    const preventDefault = vi.fn()
+    win.emit('close', { preventDefault })
+    expect(preventDefault).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(FLUSH_BEFORE_QUIT_TIMEOUT_MS)
+    expect(win.close).not.toHaveBeenCalled()
+    quit.setPendingFlush(win.webContents as never, false)
+    win.emit('close', { preventDefault })
+    expect(preventDefault).toHaveBeenCalledOnce()
+  })
+
+  it('preserves newly unsaved edits when a closing window finishes flushing', async () => {
+    const win = new FakeWindow(35)
+    mockState.windows = [win, new FakeWindow(36)]
+    mockState.currentWindow = win
+    const { quit } = makeQuitFlow()
+    quit.watchWindow(win as never)
+    quit.setPendingFlush(win.webContents as never, true)
+    win.emit('close', { preventDefault: vi.fn() })
+    const flush = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:flush-before-quit',
+    )
+    expect(flush).toBeDefined()
+    quit.setUnsavedGuards(win.webContents as never, ['Editor'])
+    quit.setPendingFlush(win.webContents as never, false)
+    quit.flushedBeforeQuit(flush![2] as number, win.webContents as never)
+    await flushMicrotasks()
+    expect(win.close).not.toHaveBeenCalled()
+  })
+
   it('flushes windows with pending work and waits for acknowledgement before stopping hosts', async () => {
     const win1 = new FakeWindow(21)
     const win2 = new FakeWindow(22)

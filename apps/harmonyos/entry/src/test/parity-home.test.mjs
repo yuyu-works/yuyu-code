@@ -562,7 +562,9 @@ test('workflow steps include future and human steps without a session target', (
     ] };
   const picked = [];
   const page = makePage({ input: input({ tasks: [task] }), onOpenSession: (...args) => picked.push(args) });
-  assert.ok(all(page, 'Row').some(row => row.accessibilityText?.[0] === 'Step 1 of 2'));
+  const step = all(page, 'Row').find(row => row.accessibilityText?.[0] === 'Step 1 of 2');
+  assert.equal(step.flexShrink[0], 0);
+  assert.equal(textNodes(page).find(node => node.text === ' · 1/2').set.maxLines[0], 1);
   unfoldSteps(page);
   assert.match(textOn(page), /Compile.*Round 2.*Human Not reached/);
   assert.equal(controls(page).some(c => c.label.includes('Human')), false);
@@ -715,6 +717,50 @@ test('progress shows the clamped current step and disappears when the plan finis
   assert.equal(model.homeProgress({ done: 3, total: 6 }), '6/6');
   assert.equal(model.homeProgress({ done: 6, total: 6, current: { index: 5 } }), '');
   assert.equal(model.homeProgress({ done: 7, total: 6 }), '');
+});
+
+test('Home removes only complete leading directory changes from a command preview', () => {
+  for (const [raw, preview] of [
+    ['', ''], [' \n\t ', ''], ['cd a', 'cd a'], ['cd a &&', 'cd a &&'],
+    ['cd a && cd b && x', 'x'], ['cd a && cd b', 'cd b'],
+    ["cd 'a && b' && cd c; echo 你好 👋", 'echo 你好 👋'],
+    ['cd -- "a ; b" && echo\t  done', 'echo done'],
+    ['cd a\\ b;cat <<EOF\n  first\nsecond\nEOF', 'cat <<EOF first second EOF'],
+    ["cd a &&\ncat <<'END'\r\n  你好\t 👋\nEND\n", "cat <<'END' 你好 👋 END"],
+    ['cd "a && b"', 'cd "a && b"'], ['cd a\nother && x', 'cd a other && x'],
+    ['cd a | cat && x', 'cd a | cat && x'], ['echo "cd a && x"', 'echo "cd a && x"'],
+  ]) assert.equal(model.homeCommandPreview(raw), preview, raw);
+});
+
+test('a long running activity keeps its own progress and a separate subagent action', () => {
+  const command = "cd 'a && b' && cd c; echo 你好 👋\n  " + 'detail '.repeat(30) + 'end';
+  const plan = { done: 1, total: 6, current: { index: 1, text: 'Step name' } };
+  const source = detail => input({
+    sessions: [session('a', 'Busy', { phase: 'running', plan, activity: { title: 'Shell', toolKind: 'execute', detail } })],
+    subSessions: [1, 2, 3, 4].map(n => session('a', 'child' + n, { parentId: 'Busy', origin: 'subagent', phase: 'running' })),
+  });
+  const page = makePage({ input: source(command), language: 'zh-CN' });
+  for (const [size, lines] of [[2, 1], [4, 2], [6, 3]]) {
+    page.textSizeIndex = size;
+    page.input = source(command);
+    assert.match(textOn(page), /正在运行.*echo 你好 👋 detail .*end · 2\/6 4 个子智能体/);
+    assert.doesNotMatch(textOn(page), /cd |Step name/);
+    const rows = all(page, 'Row');
+    const spoken = rows.find(row => row.accessibilityText?.[0].startsWith('Busy')).accessibilityText[0];
+    assert.ok(spoken.includes(command + ' · 2/6'));
+    const tag = rows.find(row => row.accessibilityText?.[0] === '4 个子智能体');
+    assert.equal(tag.constraintSize[0].maxWidth, '100%');
+    const progress = textNodes(page).find(node => node.text === '· 2/6');
+    assert.equal(progress.set.flexShrink[0], 0);
+    const activity = () => textNodes(page).find(node => !node.text && node.set.flexShrink && node.set.constraintSize)?.set;
+    assert.equal(activity().maxLines[0], lines);
+    assert.equal(activity().textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+    const height = activity().constraintSize[0].minHeight;
+    page.input = source('pwd');
+    assert.equal(activity().constraintSize[0].minHeight, height);
+  }
+  controls(page).find(c => c.label.startsWith('4 个子智能体')).press();
+  assert.match(textOn(page), /child1/);
 });
 
 test('a card describes the activity without exposing the wire attention code', () => {

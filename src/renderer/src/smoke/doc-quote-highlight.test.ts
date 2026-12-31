@@ -1,7 +1,12 @@
 import { EditorState } from '@tiptap/pm/state'
 import type { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { describe, expect, it } from 'vitest'
-import { DocMarks, NO_MARKS, type Marks } from '@renderer/viewers/document/doc-plugins'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  codeHighlight,
+  DocMarks,
+  NO_MARKS,
+  type Marks,
+} from '@renderer/viewers/document/doc-plugins'
 import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
 
 const codec = new DocumentCodec()
@@ -285,4 +290,41 @@ describe('DocMarks comment quote highlight around inline math', () => {
       'value is $x+1$ next line',
     )
   })
+})
+
+it('batches pending code colors into a single frame and cancels it on teardown', () => {
+  const callbacks: Array<() => void> = []
+  const extension = codeHighlight((_code, _language, ready) => {
+    callbacks.push(ready)
+    return null
+  })
+  const plugin = extension.config.addProseMirrorPlugins!.call({
+    name: extension.name,
+    options: extension.options,
+    storage: extension.storage,
+    editor: null as never,
+    type: null as never,
+    parent: undefined,
+  })[0]!
+  const doc = codec.schema.nodeFromJSON(codec.read('~~~js\nx\n~~~\n\n~~~ts\ny\n~~~').content)
+  const state = EditorState.create({ doc, plugins: [plugin] })
+  const dispatch = vi.fn()
+  const view = plugin.spec.view!({ state, dispatch } as never)
+  const frames: Array<() => void> = []
+  const cancel = vi.fn()
+  vi.stubGlobal('requestAnimationFrame', (fn: () => void) => frames.push(fn))
+  vi.stubGlobal('cancelAnimationFrame', cancel)
+  try {
+    expect(callbacks).toHaveLength(2)
+    for (const ready of callbacks) ready()
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(frames).toHaveLength(1)
+    frames[0]!()
+    expect(dispatch).toHaveBeenCalledOnce()
+    callbacks[0]!()
+    view.destroy?.()
+    expect(cancel).toHaveBeenCalledWith(2)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

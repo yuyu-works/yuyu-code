@@ -146,7 +146,7 @@ export default function RequestBarBody({
         seen.add(name)
         names.push(name)
       }
-      return names.join(', ')
+      return names.join(t('inbox.meta.sep'))
     }
     for (const req of requests) {
       const name = req.subtitleSession.trim()
@@ -154,8 +154,8 @@ export default function RequestBarBody({
       seen.add(name)
       names.push(name)
     }
-    return names.join(', ')
-  }, [orderedWaiting.all, requests])
+    return names.join(t('inbox.meta.sep'))
+  }, [orderedWaiting.all, requests, t])
 
   const handleOpenInboxFirst = useCallback(() => {
     closeRequestCard()
@@ -216,7 +216,7 @@ export default function RequestBarBody({
                 {t('inbox.requests.needYou', { count: waitingCount })}
               </b>
               {namesSummary && (
-                <small className="k-ib-bar__sub" dir="auto">
+                <small className="k-ib-bar__sub" dir="auto" title={namesSummary}>
                   {namesSummary}
                 </small>
               )}

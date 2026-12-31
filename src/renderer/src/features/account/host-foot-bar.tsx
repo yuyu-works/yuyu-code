@@ -379,7 +379,7 @@ function MenuRow({
       role={checked === undefined ? 'menuitem' : 'menuitemradio'}
       aria-checked={checked}
       disabled={disabled}
-      title={title}
+      title={title ?? name}
       data-away={away || undefined}
       data-faint={faint || undefined}
       className="kettu-host-menu__item"

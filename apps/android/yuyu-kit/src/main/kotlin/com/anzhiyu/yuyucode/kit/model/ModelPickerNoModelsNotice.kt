@@ -12,16 +12,19 @@ const val OPENCLAW_MODELS_MIN_HOST_VERSION: String = "0.2.19"
 
 private val SEMVER_CORE_REGEX = Regex("""^[vV]?(\d+\.\d+\.\d+)(?:[-+].*)?$""")
 
-/**
- * Returns true only when [hostVersion] is a known non-zero semver strictly older than [floor].
- * Null, blank, malformed, and `0.0.0` dev versions return false.
- */
-fun isHostVersionKnownOlderThan(hostVersion: String?, floor: String): Boolean {
-    val raw = hostVersion?.trim() ?: return false
-    val core = SEMVER_CORE_REGEX.matchEntire(raw)?.groupValues?.get(1) ?: return false
-    return FleetUpdateCoordinator.compareVersions(core, "0.0.0") > 0 &&
-        FleetUpdateCoordinator.compareVersions(core, floor) < 0
+/** Null, blank, malformed, and 0.0.0 development versions tell us nothing about support. */
+private fun compareKnownHostVersion(hostVersion: String?, floor: String): Int? {
+    val raw = hostVersion?.trim() ?: return null
+    val core = SEMVER_CORE_REGEX.matchEntire(raw)?.groupValues?.get(1) ?: return null
+    if (FleetUpdateCoordinator.compareVersions(core, "0.0.0") <= 0) return null
+    return FleetUpdateCoordinator.compareVersions(core, floor)
 }
+
+fun isHostVersionKnownOlderThan(hostVersion: String?, floor: String): Boolean =
+    compareKnownHostVersion(hostVersion, floor)?.let { it < 0 } == true
+
+fun isHostVersionKnownAtLeast(hostVersion: String?, floor: String): Boolean =
+    compareKnownHostVersion(hostVersion, floor)?.let { it >= 0 } == true
 
 /**
  * Resolves whether the model picker should show an explanation when no models are listed.

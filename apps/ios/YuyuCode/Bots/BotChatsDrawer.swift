@@ -375,7 +375,7 @@ struct BotChatsDrawer: View {
     return HomeCardLabel(
       mark: chat.homeMark(in: target.bot, summary: summary),
       title: main ? Text("Main chat") : Text(verbatim: chat.shownTitle(in: target.bot, on: host)),
-      detail: status.detail, end: status.end, unread: status.unread)
+      detail: status.line(), end: status.end, unread: status.unread)
   }
 
   private func openButton(_ target: BotChatTarget, main: Bool) -> some View {

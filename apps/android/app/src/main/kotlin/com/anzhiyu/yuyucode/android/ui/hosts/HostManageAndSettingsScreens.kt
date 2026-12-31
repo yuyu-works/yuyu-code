@@ -104,6 +104,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.ProviderMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -259,6 +260,7 @@ import com.anzhiyu.yuyucode.kit.model.MemoryScope
 import com.anzhiyu.yuyucode.kit.model.PluginMemoryBackendInfo
 import com.anzhiyu.yuyucode.kit.model.buildDefaultProviderUpdate
 import com.anzhiyu.yuyucode.kit.model.buildLayerOverrideUpdate
+import com.anzhiyu.yuyucode.kit.model.isHostVersionKnownAtLeast
 import com.anzhiyu.yuyucode.kit.model.isValidExternalMemoryUrl
 import com.anzhiyu.yuyucode.kit.model.memoryBackendDisplayName
 import com.anzhiyu.yuyucode.kit.model.OwnRelayReport
@@ -4860,7 +4862,8 @@ private fun HostMemoryPage(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    var overview by remember(host.id) { mutableStateOf<MemoryOverview?>(null) }
+    val controls = rememberHostMemoryControls(host.client)
+    val overview = controls.overview
     var currentScope by remember(host.id) { mutableStateOf<MemoryScope>(MemoryScope.Global) }
     var entries by remember(host.id) { mutableStateOf<List<MemoryEntry>>(emptyList()) }
     var hasMore by remember(host.id) { mutableStateOf(false) }
@@ -4926,8 +4929,7 @@ private fun HostMemoryPage(
         loading = true
         error = null
         runCatchingActive {
-            val ov = host.client.memoryOverview()
-            overview = ov
+            val ov = controls.reload()
             fetchScopeEntries(ov, target, queryText)
         }.onFailure { error = memoryErrorText(it) }
         loading = false
@@ -4958,7 +4960,7 @@ private fun HostMemoryPage(
     }
 
     // Initial load & reload on host/scope/explicit refresh
-    LaunchedEffect(host.id, currentScope, refreshNonce) {
+    LaunchedEffect(host.id, controls, currentScope, refreshNonce) {
         reloadOverviewAndScope(currentScope, search)
     }
 
@@ -5075,6 +5077,26 @@ private fun HostMemoryPage(
                                 }
                             },
                         )
+
+                        controls.botEnabled?.let { bots ->
+                            Spacer(Modifier.height(12.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(12.dp))
+                            HostSwitchRow(
+                                title = YuyuStrings.t("Bot memory"),
+                                subtitle = YuyuStrings.t("On this computer") + " · " +
+                                    YuyuStrings.t("Each Bot keeps its own across chats"),
+                                checked = bots,
+                                enabled = !controls.savingBots && hostUi.effectiveLinkVisual() == HostLinkVisual.Online,
+                                onCheckedChange = { on ->
+                                    scope.launch {
+                                        error = null
+                                        runCatchingActive { controls.setBotEnabled(on) }
+                                            .onFailure { error = memoryErrorText(it) }
+                                    }
+                                },
+                            )
+                        }
 
                         if (ov.enabled) {
                             Spacer(Modifier.height(12.dp))
@@ -8453,6 +8475,8 @@ fun AgentDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
+                                        ProviderMark(name = provider.name, presetId = provider.id)
+                                        Spacer(Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(text = provider.name, style = YuyuType.rowTitle, color = colors.ink)
                                             provider.activeAccount?.let { active ->
@@ -10903,6 +10927,10 @@ internal fun formatDefaultAgentSettingLabel(
     DefaultAgentSetting.Ask -> askLabel
 }
 
+// Supported computers omit this choice until the device explicitly sets it.
+internal fun NotificationChoices.planLimitsSwitch(hostVersion: String?): Boolean? =
+    planLimits ?: if (isHostVersionKnownAtLeast(hostVersion, "0.2.14")) false else null
+
 // 0.2.17 stored the preference with reminder scheduling disabled.
 private val dormantExpiryVersion = Regex("""v?0\.2\.1[4-7](?:[-+][0-9A-Za-z.+-]+)?""")
 
@@ -11182,7 +11210,7 @@ fun HostNotificationsScreen(
                             )
                         }
 
-                        choices.planLimits?.let { limitsOn ->
+                        choices.planLimitsSwitch(hostUi.effectiveVersion)?.let { limitsOn ->
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))

@@ -9,7 +9,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont, YuyuType } from '../theme/Typography';
 import { yuyuUiCopy } from './YuyuUiCopy';
 
-const NOTICES: string[] = ['LICENSE-EXCEPTION', 'Hugeicons-LICENSE.txt', 'Peer-LICENSES.txt'];
+const NOTICES: string[] = ['LICENSE-EXCEPTION', 'Hugeicons-LICENSE.txt', 'LobeIcons-LICENSE.txt', 'Peer-LICENSES.txt'];
 
 @Component
 export struct ThirdPartyNotices {

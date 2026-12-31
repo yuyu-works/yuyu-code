@@ -2077,6 +2077,7 @@ export struct SettingsPage {
       { name: 'plog', license: 'MIT', url: 'https://github.com/SergiusTheBest/plog/tree/94899e0b926ac1b0f4750bfbd495167b4a6ae9ef' },
       { name: 'Mbed TLS', license: 'Apache-2.0', url: 'https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.8' },
       { name: 'JetBrains Mono & Frost UI Serif', license: 'OFL-1.1' },
+      { name: 'Lobe Icons', license: 'MIT' },
       { name: 'Hugeicons', license: 'MIT' },
     ];
   }

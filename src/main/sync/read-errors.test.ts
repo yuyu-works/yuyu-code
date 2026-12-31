@@ -7,7 +7,11 @@ import type { HostSyncSnapshot, SyncUnavailableItem } from '@shared/config-sync-
 import type { Platform } from '@shared/platform'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import type { CustomSkillSyncFsOps } from '../../agent-host/marketplace/skill-sync-files'
-import { MarketSkillsService, skillsCatalogFile } from '../../agent-host/marketplace/skills'
+import {
+  MarketSkillsService,
+  type SaveSkill,
+  skillsCatalogFile,
+} from '../../agent-host/marketplace/skills'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
@@ -76,9 +80,10 @@ interface SyncDevice {
 async function makeDevice(
   deviceId: string,
   shared: { vault: FakeVault; keyStore: InMemorySyncKeyStore; now: () => number },
+  existingDir?: string,
 ): Promise<SyncDevice> {
-  const dataDir = await mkdtemp(join(tmpdir(), `kettu-read-err-${deviceId}-`))
-  tempDirs.push(dataDir)
+  const dataDir = existingDir ?? (await mkdtemp(join(tmpdir(), `kettu-read-err-${deviceId}-`)))
+  if (!existingDir) tempDirs.push(dataDir)
   const settings = await SettingsStore.load(dataDir)
   const log = () => {}
   const skills = new MarketSkillsService({
@@ -184,13 +189,14 @@ async function makePair() {
   const shared = { vault: new FakeVault(), keyStore, now: () => (clock += 100) }
   const a = await makeDevice('dev-a', shared)
   const b = await makeDevice('dev-b', shared)
-  const settle = async () => {
+  const restartA = () => makeDevice('dev-a', shared, a.dataDir)
+  const settle = async (first = a) => {
     for (let round = 0; round < 3; round++) {
-      expect((await a.manager.sync()).status).toBe('ok')
+      expect((await first.manager.sync()).status).toBe('ok')
       expect((await b.manager.sync()).status).toBe('ok')
     }
   }
-  return { a, b, vault: shared.vault, settle }
+  return { a, b, vault: shared.vault, settle, restartA }
 }
 
 function vaultEntry(vault: FakeVault, domain: string, logicalId: string) {
@@ -337,6 +343,122 @@ describe('custom skills sync read error isolation (#12438)', () => {
     await a.manager.rollback(backupCreated!.id)
     expect(await readFile(notes, 'utf8')).toBe('keep me')
     expect(local()?.origin).toBe(own.origin)
+  })
+
+  function saveSkill(device: SyncDevice): SaveSkill {
+    return async (skill) => {
+      device.settings.update({ marketplace: { skillsEdit: { put: [skill] } } }, { copies: true })
+      await device.settings.flush()
+    }
+  }
+
+  async function pullEditedSkill(offline = false) {
+    const pair = await makePair()
+    const { a, b, settle } = pair
+    const own = await seedCustomSkill(a)
+    await settle()
+    const peer = b.settings.get().marketplace.skills[0]!
+    const notes = join(a.skills.managedSkillDir(own), 'notes.md')
+    const peerNotes = join(b.skills.managedSkillDir(peer), 'notes.md')
+    await writeFile(peerNotes, 'updated elsewhere')
+    expect((await b.manager.sync()).status).toBe('ok')
+    if (offline) await rename(own.origin, own.origin + '-away')
+    const { backupCreated } = await a.manager.sync()
+    expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+    return { ...pair, own, notes, peerNotes, backupCreated }
+  }
+
+  it('keeps a pulled skill on both computers until the local source changes', async () => {
+    const { a, b, vault, settle, own, notes, peerNotes } = await pullEditedSkill()
+    const { id, origin } = own
+    const local = () => a.settings.get().marketplace.skills[0]!
+    const state = async () => (await a.skills.localSources()).sources[id]
+    const update = () => a.skills.syncLocalSkills([{ id }], saveSkill(a))
+
+    expect(local().origin).toBe(origin)
+    expect(await state()).toEqual({ state: 'same' })
+    const revision = vault.revision
+    expect(await update()).toEqual([{ id, status: 'same' }])
+    expect(local().copy).toBeUndefined()
+    expect(await readFile(join(origin, 'notes.md'), 'utf8')).toBe('keep me')
+    await settle()
+    expect(vault.revision).toBe(revision)
+    expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+    expect(await readFile(peerNotes, 'utf8')).toBe('updated elsewhere')
+
+    // Send an edit while the source record is still beside the installed skill.
+    await writeFile(notes, 'edit in the installed skill')
+    const portable = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const files = [
+      { relativePath: 'notes.md', content: 'edit in the installed skill' },
+      { relativePath: 'SKILL.md', content: await readFile(join(origin, 'SKILL.md'), 'utf8') },
+    ]
+    expect(portable.skills[`custom:${id}`]).toMatchObject({ files })
+    await settle()
+    expect((await b.readHostSnapshot()).customSkills[0]!.files).toEqual(files)
+    expect(await state()).toEqual({ state: 'same' })
+
+    await writeFile(join(origin, 'notes.md'), 'new local edit')
+    expect(await state()).toEqual({ state: 'changed' })
+    expect(await update()).toEqual([{ id, status: 'synced' }])
+    expect(await state()).toEqual({ state: 'same' })
+    expect(await readFile(join(a.skills.managedSkillDir(local()), 'notes.md'), 'utf8')).toBe(
+      'new local edit',
+    )
+    await settle()
+    expect(await readFile(peerNotes, 'utf8')).toBe('new local edit')
+  })
+
+  it.each([
+    ['before', 'check'],
+    ['before', 'update'],
+    ['after', 'check'],
+    ['after', 'update'],
+  ])(
+    'keeps both computers on the pulled version after an offline reload (removed %s pull, %s first)',
+    async (removed, first) => {
+      const pair = await pullEditedSkill(removed === 'before')
+      const { a, own, restartA, settle, peerNotes, vault } = pair
+      const { id, origin } = own
+      if (removed === 'after') await rename(origin, origin + '-away')
+      expect(own.copy).toBeUndefined()
+      await a.skills.reloadSkill(id, saveSkill(a))
+      await rename(origin + '-away', origin)
+
+      const next = await restartA()
+      const local = () => next.settings.get().marketplace.skills[0]!
+      const state = async () => (await next.skills.localSources()).sources[id]
+      const update = () => next.skills.syncLocalSkills([{ id }], saveSkill(next))
+      const notes = () => readFile(join(next.skills.managedSkillDir(local()), 'notes.md'), 'utf8')
+      expect(local().origin).toBe(origin)
+      expect(await readFile(join(origin, 'notes.md'), 'utf8')).toBe('keep me')
+      if (first === 'check') expect(await state()).toEqual({ state: 'same' })
+      expect(await update()).toEqual([{ id, status: 'same' }])
+      expect(await state()).toEqual({ state: 'same' })
+      expect(local().copy).toBeUndefined()
+      const revision = vault.revision
+      await settle(next)
+      expect(vault.revision).toBe(revision)
+      expect(await notes()).toBe('updated elsewhere')
+      expect(await readFile(peerNotes, 'utf8')).toBe('updated elsewhere')
+
+      await writeFile(join(origin, 'notes.md'), 'changed after reconnecting')
+      expect(await state()).toEqual({ state: 'changed' })
+      expect(await update()).toEqual([{ id, status: 'synced' }])
+      expect(await state()).toEqual({ state: 'same' })
+      await settle(next)
+      expect(await notes()).toBe('changed after reconnecting')
+      expect(await readFile(peerNotes, 'utf8')).toBe('changed after reconnecting')
+    },
+  )
+
+  it('restores the original files and source comparison from the pre-pull snapshot', async () => {
+    const { a, own, notes, backupCreated } = await pullEditedSkill()
+    expect((await a.skills.localSources()).sources[own.id]).toEqual({ state: 'same' })
+    await a.manager.rollback(backupCreated!.id)
+    expect(await readFile(notes, 'utf8')).toBe('keep me')
+    expect(a.settings.get().marketplace.skills[0]!.origin).toBe(own.origin)
+    expect((await a.skills.localSources()).sources[own.id]).toEqual({ state: 'same' })
   })
 
   it('keeps oversized local notes out of both a pull and a snapshot replacement', async () => {

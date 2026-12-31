@@ -33,8 +33,8 @@ internal fun HomeNode.asker() =
     }
 
 @Composable
-internal fun nodeSubtitle(node: HomeNode, asks: List<WaitingRequestEntry>, now: Long): String {
-    if (asks.isEmpty() && node.waitsOnBackground) node.session?.let { return BackgroundWords.of(it).orEmpty() }
+internal fun nodeSubtitle(node: HomeNode, asks: List<WaitingRequestEntry>, now: Long): HomeCardLine {
+    if (asks.isEmpty() && node.waitsOnBackground) node.session?.let { return HomeCardLine(BackgroundWords.of(it).orEmpty()) }
     return CardHomeRow(
         key = node.stableListKey,
         title = node.title,
@@ -45,7 +45,7 @@ internal fun nodeSubtitle(node: HomeNode, asks: List<WaitingRequestEntry>, now: 
         waiting = asks.size,
         request = asks.firstHeadline(),
         decides = asks.firstDecides(),
-    ).subtitle(now)
+    ).statusLine(now)
 }
 
 @Composable
@@ -136,7 +136,7 @@ internal fun CardSessionRow(
             CardSessionTree(
                 node = node,
                 title = node.title,
-                subtitle = listOfNotNull(nodeSubtitle(node, asks, now), suffix).joinToString(" · "),
+                subtitle = nodeSubtitle(node, asks, now).withContext(suffix),
                 agent = agent,
                 unread = node.isUnread,
                 waiting = asks.size,
