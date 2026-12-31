@@ -500,6 +500,74 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     }
   })
 
+  it('shows only safe names and reasons for kept commands across reopen and retry', async () => {
+    const local = await device()
+    const gateway = new FakeSyncGateway()
+    const open = () => service(local, gateway, { id: 'acc' })
+    let host = open()
+    try {
+      const dir = join(local.dir, 'sync/acc')
+      const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+      const { id } = await backups.createBackup({
+        reason: 'pre-sync-apply',
+        domains: ['commands-roles'],
+        itemCount: 0,
+        state: exportPortableWorkspace(await local.adapter.readLocalInput()),
+      })
+      const command = (name: string, reason: string) => ({
+        operation: 'delete' as const,
+        domain: 'commands-roles' as const,
+        itemId: `command:${name}`,
+        status: 'failed' as const,
+        reason,
+      })
+      const changed = command('ship', 'local_change')
+      const partial = (failed: typeof changed[]) =>
+        new SyncRollbackError({
+          status: 'partial',
+          appliedCount: 1,
+          applied: [{ operation: 'delete', domain: 'commands-roles', itemId: 'command:deploy' }],
+          failed,
+          deferred: [],
+        })
+      vi.spyOn(local.adapter, 'restoreBackupState')
+        .mockRejectedValueOnce(
+          partial([
+            changed,
+            command('/home/private', 'local_change'),
+            command('publish', 'read failed at /home/private'),
+            ...['a', 'b', 'c', 'd'].map((name) => command(name, 'existing_folder')),
+          ]),
+        )
+        .mockRejectedValueOnce(partial([changed]))
+      const state = () => buildHarness(host).invoke<ConfigSyncState>('config-sync:get-state')
+      await expect(
+        buildHarness(host).invoke('config-sync:restore-snapshot', id),
+      ).rejects.toThrow(/sync_rollback_partial/)
+      const first = (await state()).snapshotRetries?.[0]
+      expect(first?.kept).toEqual([
+        { reason: 'existing_folder', names: ['a', 'b', 'c'], total: 4 },
+        { reason: 'local_change', names: ['ship'], total: 1 },
+        { reason: 'unknown', names: ['publish'], total: 1 },
+      ])
+      const saved = await readFile(join(dir, 'snapshot-retries.json'), 'utf8')
+      expect(saved).not.toContain('read failed')
+      host.stop()
+      host = open()
+      expect((await state()).snapshotRetries).toEqual([first])
+      await expect(
+        buildHarness(host).invoke('config-sync:retry-snapshot', id, first!.token),
+      ).rejects.toThrow(/sync_rollback_partial/)
+      expect((await state()).snapshotRetries?.[0]?.kept).toEqual([
+        { reason: 'local_change', names: ['ship'], total: 1 },
+      ])
+    } finally {
+      host.stop()
+      await local.settings.flush()
+      await removeDevices()
+    }
+  })
+
   it('restores either full snapshot after reopening with a truncated retry file', async () => {
     const gateway = new FakeSyncGateway()
     const local = await device()

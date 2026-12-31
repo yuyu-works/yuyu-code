@@ -17089,7 +17089,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
     async function restoreReservedServer(
       editProjects: boolean,
-      failure?: 'remove' | 'undo' | 'changed' | 'during' | 'expired',
+      failure?: 'remove' | 'undo' | 'changed' | 'during' | 'expired' | 'list' | 'offline' | 'old',
+      expireOffline = false,
     ) {
       const { applyListEdit } = await import('@shared/settings')
       const { botToolOf, editBotTools } = await import('@shared/bot-tools')
@@ -17122,8 +17123,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ...settings.marketplace,
         mcp: editProjects ? [server, other] : [server],
       }
-      const inputSave = failure && failure !== 'remove' ? deferred<void>() : null
-      const saveError = 'MCP input changes could not be saved.'
+      let olderHost = failure === 'old'
+      const inputSave = failure && failure !== 'remove' && !olderHost ? deferred<void>() : null
+      const saveError =
+        failure === 'list'
+          ? 'MCP server list could not be saved.'
+          : 'MCP input changes could not be saved.'
       const { i18n } = await import('@renderer/lib/i18n')
       const t = i18n.getFixedT(null, 'marketplace')
       let attempts = 0
@@ -17139,10 +17144,21 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             edit = { put: [withParts(kept, scope)] }
           }
           if (!edit) throw new Error('Expected an MCP edit')
+          if (olderHost && patch.marketplace?.mcpUndo) {
+            olderHost = false
+            throw new Error('Unknown setting "marketplace.mcpUndo"')
+          }
           const mcp = applyListEdit(current.mcp, edit)
           useSettingsStore.setState({ settings: { ...settings, marketplace: { ...current, mcp } } })
           if (edit.remove && failure === 'remove') throw new Error(saveError)
-          if (edit.put?.[0]?.id === server.id && ++attempts === 1) await inputSave?.promise
+          if (edit.put?.[0]?.id === server.id) {
+            if (failure === 'list' && !patch.marketplace?.mcpUndo) return
+            if (++attempts === 1) await inputSave?.promise
+            if (failure === 'offline' && attempts <= 3) {
+              const code = attempts === 2 ? 'host_offline' : 'timeout'
+              throw Object.assign(new Error(code), { code })
+            }
+          }
         },
       })
       const item = botToolOf('mcp', server)
@@ -17177,6 +17193,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       toastMock.mockClear()
       undo.onClick()
       await vi.advanceTimersByTimeAsync(0)
+      if (failure === 'old') {
+        expect(servers()).toEqual([])
+        expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+        expect(toastMock.mock.calls[0]![0]).toContain(i18n.t('common:errors.hostTooOldGeneric'))
+        const retry = toastMock.mock.calls[0]![1] as { onClick: () => void }
+        toastMock.mockClear()
+        retry.onClick()
+        await vi.advanceTimersByTimeAsync(0)
+      }
       expect(servers()).toEqual(editProjects ? [scoped, server] : [server])
       if (inputSave) {
         expect(toastMock).not.toHaveBeenCalled()
@@ -17196,7 +17221,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(toastMock).toHaveBeenCalledWith(
           t('get.uninstall.restoreFailed', {
             name: server.title,
-            error: t('get.uninstall.inputsNotSaved'),
+            error: t(
+              failure === 'list' ? 'get.uninstall.listNotSaved' : 'get.uninstall.inputsNotSaved',
+            ),
           }),
           expect.objectContaining({ label: i18n.t('common:actions.retry') }),
           { tone: 'warning' },
@@ -17210,6 +17237,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           })
         }
         if (failure === 'expired') vi.setSystemTime(Date.now() + 10 * 60_000)
+        if (expireOffline) vi.setSystemTime(Date.now() + 9 * 60_000)
         toastMock.mockClear()
         retry.onClick()
         await vi.advanceTimersByTimeAsync(0)
@@ -17220,7 +17248,25 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'warning' })
           return
         }
-        expect(attempts).toBe(2)
+        if (failure === 'offline') {
+          for (const code of ['host_offline', 'timeout']) {
+            expect(toastMock.mock.calls[0]![0]).toContain(code)
+            expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+            const again = toastMock.mock.calls[0]![1] as { onClick: () => void }
+            if (expireOffline && code === 'timeout') vi.setSystemTime(Date.now() + 60_000)
+            toastMock.mockClear()
+            again.onClick()
+            await vi.advanceTimersByTimeAsync(0)
+          }
+          if (expireOffline) {
+            expect(attempts).toBe(3)
+            expect(toastMock.mock.calls[0]![0]).toContain(t('get.uninstall.undoExpired'))
+            expect(toastMock.mock.calls[0]![1]).toBeUndefined()
+            expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+            return
+          }
+        }
+        expect(attempts).toBe(failure === 'offline' ? 4 : 2)
       }
       expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'success' })
       expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([item])
@@ -17240,6 +17286,22 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
     it('retries MCP inputs before restoring the Bot tool and reporting success', async () => {
       await restoreReservedServer(false, 'undo')
+    })
+
+    it('retries the server list before restoring the Bot tool', async () => {
+      await restoreReservedServer(false, 'list')
+    })
+
+    it('retains Undo when an older host cannot confirm the write', async () => {
+      await restoreReservedServer(false, 'old')
+    })
+
+    it('keeps Undo available through an offline retry and a timeout', async () => {
+      await restoreReservedServer(false, 'offline')
+    })
+
+    it('keeps the original Undo deadline through a disconnect and a timeout', async () => {
+      await restoreReservedServer(false, 'offline', true)
     })
 
     it('keeps a changed server when retrying a failed MCP input save', async () => {

@@ -4093,6 +4093,7 @@
       "doneNoteHeld": "10 分钟内能撤销，原样恢复",
       "restored": "已恢复 {{name}}",
       "restoreFailed": "没能恢复 {{name}}：{{error}}",
+      "listNotSaved": "服务器列表未能保存，请重试。",
       "inputsNotSaved": "服务器列表已更新，但输入的更改未能保存。",
       "undoExpired": "撤销已过期，请检查服务器并重新填写缺少的输入。",
       "serverChanged": "服务器已修改或移除，请核对最新设置。",

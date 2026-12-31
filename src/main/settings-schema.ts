@@ -2020,7 +2020,7 @@ function checkMarketplace(
   path: string,
 ): NonNullable<SettingsPatch['marketplace']> | string {
   if (!isRecord(value)) return `"${path}" must be an object`
-  const edits = ['mcpEdit', 'skillsEdit', 'mcpProjects', 'mcpExpectedRevision']
+  const edits = ['mcpEdit', 'skillsEdit', 'mcpProjects', 'mcpExpectedRevision', 'mcpUndo']
   const allowed = ['mcp', 'skills', 'disabledBuiltinSkills', ...edits]
   const extra = extraKey(value, allowed, path, true)
   if (extra) return extra
@@ -2121,7 +2121,7 @@ function checkMarketplace(
     if (typeof disabled === 'string') return disabled
     checked.disabledBuiltinSkills = disabled
   }
-  return checkedRestore(checked, value.mcpExpectedRevision)
+  return checkedRestore(checked, value.mcpExpectedRevision, value.mcpUndo)
 }
 
 /** The start modes a patch sets: each for an agent that takes one, or null to clear it. */

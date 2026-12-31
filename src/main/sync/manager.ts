@@ -56,7 +56,7 @@ import {
   type PluginVersionCheck,
 } from '../market-keys'
 import { readJsonFile, UnreadFileError } from '../json-file'
-import type { CommandAdditions } from './command-rollback'
+import type { CommandAdditions, CommandUndo } from './command-rollback'
 import { t } from '../i18n'
 import {
   folderScope,
@@ -285,7 +285,7 @@ const HOST_SCOPES: Partial<
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
   commandWrites?: CommandAdditions
-  undoCommands?: CommandAdditions
+  undoCommands?: CommandUndo
   settings: Record<string, unknown>
   upserts: Array<{
     domain: Exclude<ConfigSyncDomain, 'settings'>
@@ -584,7 +584,7 @@ export function assertSyncRollbackSucceeded(
 
 /** 快照回滚上下文：显式限定参与回滚的同步域与可选扩展开关，防止误触未启用域。 */
 export interface SyncRestoreContext {
-  undoCommands?: CommandAdditions
+  undoCommands?: CommandUndo
   domains?: readonly ConfigSyncDomain[]
   optionalDomains?: Partial<SyncOptionalDomains>
   /** Optional item allowlist for retrying failed/deferred items without reapplying applied ones. */
@@ -2612,7 +2612,7 @@ export class ConfigSyncManager {
     for (const id of Object.keys(additions)) {
       if (Object.hasOwn(first.exported['commands-roles'], id)) delete additions[id]
     }
-    if (round.backup && Object.keys(additions).length) {
+    if (round.backup?.domains.includes('commands-roles')) {
       const receipts = (round.state.commandAdditions ??= {})
       receipts[round.backup.id] = additions
       const kept = new Set((await this.backupStore.listBackups()).map(({ id }) => id))
@@ -2632,7 +2632,11 @@ export class ConfigSyncManager {
           const result = await this.options.adapter.restoreBackupState(snapshotState, {
             domains: snapshot.domains,
             ...(snapshot.reason === 'pre-sync-apply' && {
-              undoCommands: this.state.commandAdditions?.[snapshot.id] ?? {},
+              undoCommands: {
+                dir: join(this.options.dataDir, 'backups', snapshot.id),
+                added: this.state.commandAdditions?.[snapshot.id],
+                retry: options?.retryItems,
+              },
             }),
             optionalDomains: snapshot.optionalDomains ?? { ...this.optionalDomains },
             ...(options?.retryItems !== undefined ? { retryItems: options.retryItems } : {}),

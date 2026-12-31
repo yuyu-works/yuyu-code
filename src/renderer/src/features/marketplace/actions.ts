@@ -41,6 +41,7 @@ import type { McpProjects } from '@shared/mcp-insight'
 import {
   applyMarketServerChange,
   MCP_INPUT_SAVE_FAILED,
+  MCP_LIST_SAVE_FAILED,
   UNINSTALL_HOLD_MS,
   mcpProjectRevision,
   mcpProjectsEdit,
@@ -52,6 +53,7 @@ import { applyListEdit, type ListEdit } from '@shared/settings'
 import { botToolOf, type BotToolItem } from '@shared/bot-tools'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
+import { isAnswerLost } from '@renderer/lib/host-errors'
 import { i18n } from '@renderer/lib/i18n'
 import {
   busyKey,
@@ -367,17 +369,23 @@ async function restoreServer(
   }
   if (changed(retry)) return warn(failed(t('get.uninstall.serverChanged')))
   try {
-    await editServers(scope, { put: [server] })
+    const mcpEdit = { put: [server] }
+    await scope.useSettingsStore.getState().update({ marketplace: { mcpEdit, mcpUndo: true } })
     if (changed(true)) return warn(failed(t('get.uninstall.serverChanged')))
     await giveBack()
     toast(t('market.get.back', { name }), undefined, { tone: 'success' })
   } catch (e) {
     const message = errorMessage(e)
-    if (message.endsWith(MCP_INPUT_SAVE_FAILED)) {
-      warnRetry(failed(t('get.uninstall.inputsNotSaved')), () =>
-        void restoreServer(scope, server, giveBack, expiresAt, true),
-      )
-    } else warn(failed(message))
+    const save = message.endsWith(MCP_INPUT_SAVE_FAILED)
+      ? t('get.uninstall.inputsNotSaved')
+      : message.endsWith(MCP_LIST_SAVE_FAILED)
+        ? t('get.uninstall.listNotSaved')
+        : null
+    const old = /Unknown setting "marketplace\.mcp(Undo|Edit)"/.test(message)
+    const text = failed(old ? i18n.t('common:errors.hostTooOldGeneric') : (save ?? message))
+    if ((save || old || isAnswerLost(e)) && Date.now() < expiresAt) {
+      warnRetry(text, () => void restoreServer(scope, server, giveBack, expiresAt, retry || !!save))
+    } else warn(text)
   }
 }
 

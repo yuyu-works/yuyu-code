@@ -9,7 +9,23 @@ interface PendingRetry {
   snapshotId: string
   createdAt: number
   token: string
-  items: SyncRollbackItemRef[]
+  items: (SyncRollbackItemRef & { reason?: string })[]
+}
+
+const keptReason = (why?: string) =>
+  why === 'existing_folder' || why === 'local_change' ? why : undefined
+
+function summary({ snapshotId, token, items }: PendingRetry) {
+  const reasons = ['existing_folder', 'local_change', 'unknown'] as const
+  const kept = reasons.flatMap((reason) => {
+    const names = items.flatMap((item) => {
+      if (item.domain !== 'commands-roles' || item.operation !== 'delete') return []
+      if ((keptReason(item.reason) ?? 'unknown') !== reason) return []
+      return /^command:([a-zA-Z0-9_-][a-zA-Z0-9._-]{0,119})$/.exec(item.itemId)?.slice(1) ?? []
+    })
+    return names.length ? [{ reason, names: names.slice(0, 3), total: names.length }] : []
+  })
+  return { snapshotId, token, count: items.length, ...(kept.length && { kept }) }
 }
 
 function validItem(item: SyncRollbackItemRef, { domains }: SyncBackupSnapshot): boolean {
@@ -76,11 +92,7 @@ export class SnapshotRetries {
     if (!snapshots.length) return []
     const entries = await this.read(snapshots)
     if (!Array.isArray(entries)) return []
-    return entries.map(({ snapshotId, token, items }) => ({
-      snapshotId,
-      token,
-      count: items.length,
-    }))
+    return entries.map(summary)
   }
 
   async save(others: PendingRetry[], error?: SyncRollbackError): Promise<boolean> {
@@ -92,7 +104,9 @@ export class SnapshotRetries {
         snapshotId: id,
         createdAt,
         token: randomUUID(),
-        items: error.failed.map(({ operation, domain, itemId }) => ({ operation, domain, itemId })),
+        items: error.failed.map(({ operation, domain, itemId, reason }) => {
+          return { operation, domain, itemId, reason: keptReason(reason) }
+        }),
       })
     }
     const data = { version: 1, accountId: this.accountId, entries }

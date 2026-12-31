@@ -1921,6 +1921,20 @@ describe('MCP project scope edits', () => {
     expect(masked).not.toContain(pending.marketplace.mcpExpectedRevision)
   })
 
+  it('limits Undo confirmation to one unconditional MCP put', () => {
+    const mcpEdit = { put: [hostSettingsPart(base).marketplace.mcp[0]!] }
+    const checked = validateSettingsPatch({ marketplace: { mcpEdit, mcpUndo: true } })
+    expect(checked.marketplace?.mcpUndo).toBe(true)
+    for (const patch of [
+      { mcpEdit, mcpUndo: false },
+      { mcpEdit, mcpExpectedRevision: mcpProjectRevision(server) },
+      { mcpEdit: { remove: [server.id] } },
+      { mcpEdit, mcp: [] },
+    ]) {
+      expect(() => validateSettingsPatch({ marketplace: { mcpUndo: true, ...patch } })).toThrow()
+    }
+  })
+
   it('requires exactly one MCP put for a conditional restore', () => {
     const expected = mcpProjectRevision(server)
     for (const patch of [

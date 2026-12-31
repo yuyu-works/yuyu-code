@@ -1,14 +1,22 @@
 // Local evidence for undoing command additions. Only the writer knows whether it created the
 // directory and which files actually landed. A missing folder in a snapshot alone proves neither.
-import { lstat, readFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { lstat, mkdir, readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
+import { decodeSyncItemId } from '@shared/config-sync'
 import { SyncGaps } from './availability'
 import { computeSyncChecksum } from './merge'
-import type { SyncApplyBatch, SyncApplyItemOutcome } from './manager'
+import type { SyncApplyBatch, SyncApplyItemOutcome, SyncRollbackItemRef } from './manager'
 import type { ExportedSyncItems } from './provider'
 
 /** Null counts a write without allowing removal, including writes to an existing directory. */
 export type CommandAdditions = Record<string, { content: string; file: string } | null>
+
+export interface CommandUndo {
+  dir: string
+  added?: CommandAdditions
+  retry?: readonly SyncRollbackItemRef[]
+}
 
 const domain = 'commands-roles'
 const scope = 'commandsRoles.commands'
@@ -34,52 +42,55 @@ export async function recordCommand(
 }
 
 export function planCommandUndo(
-  added: CommandAdditions,
+  undo: CommandUndo,
   snapshot: ExportedSyncItems,
   current: ExportedSyncItems,
   asked: (id: string) => boolean,
   batch: SyncApplyBatch,
   failed: SyncApplyItemOutcome[],
 ): void {
-  batch.undoCommands = added
+  batch.undoCommands = undo
   const before = new SyncGaps(snapshot)
   const now = SyncGaps.fromSnapshot(current)
-  for (const [itemId, receipt] of Object.entries(added)) {
+  const { added, retry } = undo
+  // An interrupted sync may leave the snapshot and files but no receipts.
+  const ids = new Set(Object.keys(added ?? current[domain]))
+  for (const item of added ? [] : now.listItems()) {
+    if (item.domain === domain) ids.add(item.itemId)
+  }
+  for (const item of retry ?? []) {
+    if (item.domain === domain && item.operation === 'delete')
+      ids.add(decodeSyncItemId(item.itemId) ?? item.itemId)
+  }
+  for (const itemId of ids) {
     if (!itemId.startsWith('command:') || !asked(itemId)) continue
+    if (Object.hasOwn(snapshot[domain] ?? {}, itemId)) continue
     const file = current[domain][itemId]
-    if (now.has(domain, itemId)) {
-      failed.push({ domain, itemId, status: 'failed', reason: 'not_readable' })
-    } else if (!file) {
-      // An earlier attempt already removed it from a readable folder.
-      continue
-    } else if (
-      !snapshot.missingScopes?.includes(scope) ||
-      before.has(domain, itemId) ||
-      Object.hasOwn(snapshot[domain], itemId) ||
-      !receipt ||
-      computeSyncChecksum(file.content) !== receipt.content
-    ) {
-      failed.push({ domain, itemId, status: 'failed', reason: 'local_change' })
-    } else {
-      batch.deletes.push({ domain, itemId })
+    const receipt = added?.[itemId]
+    const keep = (reason: string) => failed.push({ domain, itemId, status: 'failed', reason })
+    if (now.has(domain, itemId) || before.has(domain, itemId) || receipt === undefined) {
+      keep('not_readable')
+    } else if (file) {
+      if (!snapshot.missingScopes?.includes(scope)) keep('existing_folder')
+      else if (!receipt) keep('not_readable')
+      else if (computeSyncChecksum(file.content) !== receipt.content) keep('local_change')
+      else batch.deletes.push({ domain, itemId })
     }
   }
 }
 
-/** Recheck the actual path after batch validation, immediately before removal. */
-export async function checkCommandRemoval(
-  dir: string,
-  stem: string,
-  added: CommandAdditions,
-): Promise<void> {
+/** Rename on the same volume so even a save racing the move remains recoverable. */
+export async function moveCommand(dir: string, stem: string, undo: CommandUndo): Promise<void> {
   const path = join(dir, `${stem}.md`)
-  const receipt = added[`command:${stem}`]
+  const receipt = undo.added?.[`command:${stem}`]
+  if (!receipt || !(await lstat(dir)).isDirectory()) throw new Error('Unconfirmed command')
   if (
-    !receipt ||
-    !(await lstat(dir)).isDirectory() ||
     (await fileIdentity(path)) !== receipt.file ||
     computeSyncChecksum(await readFile(path, 'utf8')) !== receipt.content
   ) {
-    throw new Error('Command changed during restore')
+    throw Object.assign(new Error('Command changed during restore'), { code: 'local_change' })
   }
+  await mkdir(undo.dir, { recursive: true, mode: 0o700 })
+  if (!(await lstat(undo.dir)).isDirectory()) throw new Error('Invalid restore folder')
+  await rename(path, join(undo.dir, `${stem}-${randomUUID()}.md`))
 }

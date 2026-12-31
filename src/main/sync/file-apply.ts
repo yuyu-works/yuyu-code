@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { decodeSyncItemId } from '@shared/config-sync'
 import { syncErrorKind } from './cloud-backend'
 import { writeForSync } from './synced-files'
-import type { SyncApplyItemOutcome } from './manager'
-import { checkCommandRemoval, recordCommand, type CommandAdditions } from './command-rollback'
+import type { SyncApplyBatch, SyncApplyItemOutcome } from './manager'
+import { moveCommand, recordCommand } from './command-rollback'
 import type { PortableCommandRoleItem, PortableWorkflowItem } from './provider'
 
 const FILE_MODE = 0o600
@@ -285,8 +285,8 @@ async function applyDirFileOps<T>(params: ApplyDirParams<T>): Promise<void> {
 }
 
 export interface PendingSyncFileOps {
-  commandWrites?: CommandAdditions
-  undoCommands?: CommandAdditions
+  commandWrites?: SyncApplyBatch['commandWrites']
+  undoCommands?: SyncApplyBatch['undoCommands']
   commandsDir: string
   rolesDir: string
   workflowsDir: string
@@ -353,7 +353,7 @@ export async function applySyncFileOps(ops: PendingSyncFileOps): Promise<boolean
       ops.commandWrites &&
       recordCommand(ops.commandWrites, ops.commandsDir, stem, item.content, createdDir),
     removeFiles: async (stem) => {
-      if (ops.undoCommands) await checkCommandRemoval(ops.commandsDir, stem, ops.undoCommands)
+      if (ops.undoCommands) return moveCommand(ops.commandsDir, stem, ops.undoCommands)
       await rm(join(ops.commandsDir, `${stem}.md`), { force: true })
     },
     writeFiles: (stem, item) =>

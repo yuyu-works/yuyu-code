@@ -10,6 +10,7 @@ import { withoutOldDigests } from './yuyu/mcp-key-targets'
 
 /** Undo and any retries share one window starting at removal. */
 export const UNINSTALL_HOLD_MS = 10 * 60_000
+export const MCP_LIST_SAVE_FAILED = 'MCP server list could not be saved.'
 export const MCP_INPUT_SAVE_FAILED = 'MCP input changes could not be saved.'
 
 export interface McpProjectsEdit {

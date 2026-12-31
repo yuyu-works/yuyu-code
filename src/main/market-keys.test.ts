@@ -26,6 +26,7 @@ import { applyIsolatedSettingsPatch } from './sync/settings-apply'
 import { rememberFiles } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
 import { desktopCipher } from './secret-storage'
+import { blockFileWrites, clearBlockedFileWrites } from './testing/block-write'
 
 const TOKEN = 'ghp_0123456789abcdefSECRET'
 const GITHUB = 'https://api.githubcopilot.com\nX-Client: kettu'
@@ -764,6 +765,46 @@ describe('OAuth sign-ins in the key store', () => {
       await undo()
       expect(keys.values()[github.id]).toEqual({ Authorization: 'typed' })
       expect((await reopen()).values()[github.id]).toEqual({ Authorization: 'typed' })
+    },
+  )
+
+  it.each(['desktop', 'device'])(
+    'confirms the server list on Undo and retries the same list on %s',
+    async (source) => {
+      const store = await SettingsStore.load(dir)
+      const keys = await MarketKeys.load({
+        file: marketKeysFile(dir),
+        cipher: cipher(),
+        plainTextAllowed: false,
+        servers: () => store.marketServers(),
+        changed: () => {},
+        log: silent,
+      })
+      loaded.push(keys)
+      store.bindMarketKeys(keys)
+      const saved = vi.spyOn(store, 'flushWritten')
+      await applySettingsChange(store, put(github))
+      expect(saved).not.toHaveBeenCalled()
+      await keys.set({ serverId: github.id, values: { Authorization: 'typed' } })
+      await applySettingsChange(store, removeGithub)
+      await store.flush()
+      const patch = { marketplace: { ...put(github).marketplace, mcpUndo: true } }
+      const undo = async () =>
+        source === 'desktop'
+          ? applySettingsChange(store, patch)
+          : applyRemoteSettingsChange(store, patch, keys, 'phone', 'darwin')
+      blockFileWrites(join(dir, 'settings.json'))
+      try {
+        await expect(undo()).rejects.toThrow('MCP server list could not be saved.')
+        expect(saved).toHaveBeenCalledTimes(1)
+      } finally {
+        clearBlockedFileWrites()
+      }
+      await undo()
+      expect(saved).toHaveBeenCalledTimes(2)
+      servers = (await SettingsStore.load(dir)).get().marketplace.mcp
+      expect(servers.map((s) => s.id)).toContain(github.id)
+      expect((await load()).state()[github.id]).toEqual(['Authorization'])
     },
   )
 
