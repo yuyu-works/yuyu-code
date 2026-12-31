@@ -236,7 +236,7 @@ const api: YuyuApi = {
         beforeQuitFlushListeners.delete(listener)
       }
     },
-    setPendingFlush: (pending) => send('app:set-pending-flush', Boolean(pending)),
+    setPendingFlush: (pending) => send('app:set-pending-flush', pending),
     onCommand: (listener) => {
       commandListeners.add(listener)
       const held = heldCommands

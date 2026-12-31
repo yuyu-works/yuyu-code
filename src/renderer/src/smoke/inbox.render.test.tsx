@@ -37,6 +37,7 @@ import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useRemindersStore } from '@renderer/stores/reminders'
+import * as sessions from '@renderer/stores/sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -215,6 +216,271 @@ afterEach(() => {
   vi.restoreAllMocks()
   resetInboxRequestsStore()
   useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
+})
+
+describe('Inbox replies before close', () => {
+  const later = {
+    senderKey: 'sender',
+    messageKey: 'b',
+    bannerLabel: 'Later',
+    bannerKind: 'later',
+    overlay: { kind: 'later', itemId: 'b', until: 100 },
+    commit: async () => {},
+    onError: vi.fn(),
+  } as const
+  const offline = async () => {
+    throw new Error('offline')
+  }
+  const reply = {
+    ...later,
+    messageKey: 'a',
+    draftKey: 'question-a',
+    savedDraft: 'answer',
+    bannerKind: 'done',
+    overlay: { kind: 'done', itemId: 'a', answer: { text: 'answer' }, label: 'answer', at: 1 },
+    commit: offline,
+  } as const
+
+  it('reports the snooze error without leaving a reply behind', async () => {
+    const onError = vi.fn()
+    useInboxUiStore.getState().scheduleCommit({ ...later, commit: offline, onError })
+    await inboxUndoQueue.flushNow()
+    expect(onError).toHaveBeenCalledOnce()
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+  })
+
+  it('keeps a restored draft across an unrelated successful snooze', async () => {
+    const ui = useInboxUiStore.getState()
+    ui.scheduleCommit(reply)
+    await inboxUndoQueue.flushNow()
+    ui.scheduleCommit(later)
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+    expect(useInboxUiStore.getState().drafts[reply.draftKey]).toBe('answer')
+  })
+
+  it('signals a new version only for edits to restored text and clears it on deletion', async () => {
+    const ui = useInboxUiStore.getState()
+    const events: boolean[] = []
+    const unsubscribe = inboxUndoQueue.subscribeWork((pending) => events.push(pending))
+    try {
+      ui.scheduleCommit(reply)
+      await inboxUndoQueue.flushNow()
+      ui.setDraft('b', 'other')
+      ui.setDraft(reply.draftKey, 'revised')
+      ui.setDraft(reply.draftKey, 'revised')
+      expect(events).toEqual([true, true])
+      ui.setDraft(reply.draftKey, '')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      expect(events.at(-1)).toBe(false)
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('retains only picks actually restored and drops each custom answer separately', async () => {
+    const ui = useInboxUiStore.getState()
+    const pick = { text: 'custom', label: 'custom' }
+    ui.scheduleCommit({ ...reply, savedPicks: { one: pick, two: pick, three: pick } })
+    ui.setDraft(reply.draftKey, 'new')
+    ui.setItemPick('a', 'three', { text: 'new', label: 'new' })
+    await inboxUndoQueue.flushNow()
+    ui.setItemPick('a', 'one', null)
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+    ui.setItemPick('a', 'two', null)
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+  })
+
+  it('keeps the second failed reply when the first is retried successfully', async () => {
+    const ui = useInboxUiStore.getState()
+    ui.scheduleCommit(reply)
+    ui.scheduleCommit({ ...reply, draftKey: 'question-b' })
+    await inboxUndoQueue.flushNow()
+    ui.setDraft(reply.draftKey, '')
+    ui.scheduleCommit({ ...reply, commit: async () => {} })
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+    ui.setDraft('question-b', '')
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+  })
+
+  it.each([0, 2])('drops the input after the answer while mark-read waits (%i)', async (index) => {
+    await applyLanguage('en')
+    const item = ITEMS[index]!
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockResolvedValue(item)
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    const read = Promise.withResolvers<void>()
+    const mark = vi.spyOn(sessions, 'markSessionUnread').mockReturnValue(read.promise)
+    const input = document.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+    const states: boolean[] = []
+    const off = inboxUndoQueue.subscribeWork((_, hasInput) => states.push(hasInput))
+    try {
+      fireEvent.change(input, { target: { value: 'typed' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await act(async () => {
+        void inboxUndoQueue.flushNow()
+      })
+      expect(answer).toHaveBeenCalledOnce()
+      expect(mark).toHaveBeenCalled()
+      expect(states.at(-1)).toBe(false)
+    } finally {
+      read.resolve()
+      await act(async () => {
+        await inboxUndoQueue.flushNow()
+      })
+      off()
+    }
+  })
+
+  it.each(['steer', 'complete', 'late', 'early', 'edited'])(
+    'uses reminder delivery as the end of the reply (%s)',
+    async (mode) => {
+      await applyLanguage('en')
+      const reminder: SessionReminder = {
+        id: 'deploy',
+        sessionId: 'pinned',
+        note: 'Check logs',
+        at: 4000,
+        setAt: 1000,
+        updatedAt: 4000,
+        status: 'due',
+        dueAt: 4000,
+      }
+      useRemindersStore.setState({
+        byId: { deploy: reminder },
+        openBySession: { pinned: reminder },
+      })
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      const steer = Promise.withResolvers<void>()
+      const receipt = Promise.withResolvers<{ sent: boolean }>()
+      const states: boolean[] = []
+      const off = inboxUndoQueue.subscribeWork((_, hasInput) => states.push(hasInput))
+      const agents = window.kettu.agents
+      const request = vi.fn(async (method: string) => {
+        if (method === 'sessions.queue') {
+          if (mode === 'steer' || mode === 'complete') return { itemId: 'queued' }
+          throw Object.assign(new Error('timeout'), { code: 'timeout' })
+        }
+        if (method === 'sessions.steer' && mode === 'steer') return steer.promise
+        if (method === 'sessions.checkSend')
+          return mode === 'early' ? { sent: true } : receipt.promise
+        if (method === 'reminders.complete') throw new Error('completion failed')
+        return {}
+      })
+      Object.assign(window.kettu, { agents: { request } })
+      try {
+        const input = document.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+        fireEvent.change(input, { target: { value: mode } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        await act(async () => {
+          void inboxUndoQueue.flushNow()
+        })
+        await settle()
+        expect(request.mock.calls.map((call) => call[0])).toContain('sessions.queue')
+        if (mode === 'steer') {
+          expect(request.mock.calls.map((call) => call[0])).toContain('sessions.steer')
+          expect(states.at(-1)).toBe(false)
+        } else if (mode === 'late' || mode === 'edited') {
+          const key = Object.keys(useInboxUiStore.getState().drafts)[0]!
+          expect(useInboxUiStore.getState().drafts[key]).toBe(mode)
+          if (mode === 'edited') act(() => useInboxUiStore.getState().setDraft(key, 'newer'))
+          await act(async () => {
+            receipt.resolve({ sent: true })
+          })
+          if (mode === 'edited') {
+            expect(useInboxUiStore.getState().drafts[key]).toBe('newer')
+            await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+            return
+          }
+        }
+        expect(useInboxUiStore.getState().drafts).toEqual({})
+        await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      } finally {
+        steer.resolve()
+        receipt.resolve({ sent: true })
+        await act(async () => {
+          await inboxUndoQueue.flushNow()
+        })
+        off()
+        Object.assign(window.kettu, { agents })
+      }
+    },
+  )
+
+  it.each([
+    ['report', '', false],
+    ['report', 'half written', true],
+    ['hand_off', 'half written', true],
+    ['hand_off', 'half written', false],
+  ] as const)(
+    'keeps suggestions separate from typed replies (%s, %s, %s)',
+    async (kind, draft, success) => {
+      await applyLanguage('en')
+      const suggestion = 'Apply these upgrades'
+      const item = { ...ITEMS[kind === 'report' ? 3 : 2]!, suggestions: [suggestion] }
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+      const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer')
+      if (success) answer.mockResolvedValue(item)
+      else answer.mockRejectedValue(new Error('offline'))
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      const input = document.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+      if (draft) fireEvent.change(input, { target: { value: draft } })
+      const states: boolean[] = []
+      const off = inboxUndoQueue.subscribeWork((_, hasInput) => states.push(hasInput))
+      try {
+        fireEvent.click(screen.getByText(suggestion))
+        await act(async () => {
+          await inboxUndoQueue.flushNow()
+        })
+        expect(answer.mock.calls[0]?.[1]).toEqual({ text: suggestion })
+        expect(Object.values(useInboxUiStore.getState().drafts)).toEqual(draft ? [draft] : [])
+        expect(states).not.toContain(true)
+        await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      } finally {
+        off()
+      }
+    },
+  )
+
+  it('waits for immediate replies and tracks the restored text until it is cleared', async () => {
+    await applyLanguage('en')
+    const item = ITEMS.find((value) => value.kind === 'report')!
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    const send = Promise.withResolvers<never>()
+    vi.spyOn(useAgentInboxStore.getState(), 'answer').mockReturnValueOnce(send.promise)
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    const input = screen.getByPlaceholderText('Reply') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'ship' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    const closing = inboxUndoQueue.flushBeforeClose()
+    await settle()
+    await act(async () => {
+      send.reject(new Error('offline'))
+    })
+    expect(input.value).toBe('ship')
+    await expect(closing).resolves.toBe(false)
+    fireEvent.change(input, { target: { value: '' } })
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+  })
 })
 
 describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {

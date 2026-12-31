@@ -123,13 +123,15 @@ export interface ScheduleInboxCommitInput {
   /** Optional reply bubble shown immediately while settled (e.g. if user re-opens during undo). */
   replyBubble?: { itemId: string; text: string; expectsWork?: boolean; autoRetry?: true }
   /** Executes the real host mutation after the 6s undo window (or on flush). */
-  commit: () => Promise<void>
+  commit: (onArrived: () => void) => Promise<void>
   /** Called on commit error (after optimistic state, draft, and picks are restored). */
   onError: (error: unknown) => void
 }
 
 /** Shared 6-second undo queue; flushes immediately on window close, quit, or reload. */
 export const inboxUndoQueue = new InboxUndoQueue<InboxUndoBanner>(INBOX_UNDO_MS)
+
+const pickKey = (message: string, id: string) => JSON.stringify(['pick', message, id])
 
 let replySeq = 0
 let commitSeq = 0
@@ -218,7 +220,6 @@ interface InboxUiStore {
   removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
   setDraft(messageKey: string, text: string): void
-  restoreDraftIfEmpty(messageKey: string, text: string): void
   setItemPick(messageKey: string, subItemId: string, pick: InboxSubItemPick | null): void
   restoreItemPicksIfEmpty(messageKey: string, picks: Record<string, InboxSubItemPick>): void
   clearItemPicks(messageKey: string): void
@@ -377,7 +378,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       return { sentReplies: next }
     }),
 
-  setDraft: (messageKey, text) =>
+  setDraft: (messageKey, text) => {
     set((s) => {
       if (text === '') {
         if (!(messageKey in s.drafts)) return s
@@ -392,18 +393,14 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
         drafts: { ...s.drafts, [messageKey]: text },
         draftEdits: { ...s.draftEdits, [messageKey]: ++nextDraftEdit },
       }
-    }),
+    })
+    inboxUndoQueue.editRestoredInput(
+      messageKey,
+      text.trim() ? get().draftEdits[messageKey] : undefined,
+    )
+  },
 
-  restoreDraftIfEmpty: (messageKey, text) =>
-    set((s) => {
-      if (!text || (s.drafts[messageKey] && s.drafts[messageKey]!.length > 0)) return s
-      return {
-        drafts: { ...s.drafts, [messageKey]: text },
-        draftEdits: { ...s.draftEdits, [messageKey]: ++nextDraftEdit },
-      }
-    }),
-
-  setItemPick: (messageKey, subItemId, pick) =>
+  setItemPick: (messageKey, subItemId, pick) => {
     set((s) => {
       const prevMap = s.itemPicks[messageKey] ?? {}
       if (pick === null) {
@@ -421,23 +418,33 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
           [messageKey]: { ...prevMap, [subItemId]: pick },
         },
       }
-    }),
+    })
+    inboxUndoQueue.editRestoredInput(
+      pickKey(messageKey, subItemId),
+      pick?.text?.trim() || undefined,
+    )
+  },
 
-  restoreItemPicksIfEmpty: (messageKey, picks) =>
-    set((s) => {
-      if (Object.keys(picks).length === 0) return s
-      const existing = s.itemPicks[messageKey] ?? {}
-      const merged = { ...picks, ...existing }
-      return { itemPicks: { ...s.itemPicks, [messageKey]: merged } }
-    }),
+  restoreItemPicksIfEmpty: (messageKey, picks) => {
+    const existing = get().itemPicks[messageKey] ?? {}
+    for (const [id, pick] of Object.entries(picks)) {
+      if (!existing[id] && pick.text?.trim())
+        inboxUndoQueue.restoreInput(pickKey(messageKey, id), pick.text.trim())
+    }
+    set((s) => ({ itemPicks: { ...s.itemPicks, [messageKey]: { ...picks, ...existing } } }))
+  },
 
-  clearItemPicks: (messageKey) =>
+  clearItemPicks: (messageKey) => {
+    for (const id of Object.keys(get().itemPicks[messageKey] ?? {})) {
+      inboxUndoQueue.editRestoredInput(pickKey(messageKey, id), undefined)
+    }
     set((s) => {
       if (!(messageKey in s.itemPicks)) return s
       const next = { ...s.itemPicks }
       delete next[messageKey]
       return { itemPicks: next }
-    }),
+    })
+  },
 
   scheduleCommit: (input) => {
     const pendingMessage = get().pendingMessage ?? undefined
@@ -470,13 +477,12 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       }))
     }
 
+    const receipt = replyReceipt(input.draftKey ?? messageKey, savedDraft)
     const restoreInputs = () => {
       if (replyBubble && replyId) {
         get().removeReply(senderKey, replyBubble.itemId, replyId)
       }
-      if (savedDraft) {
-        get().restoreDraftIfEmpty(input.draftKey ?? messageKey, savedDraft)
-      }
+      receipt.restore()
       if (savedPicks && Object.keys(savedPicks).length > 0) {
         get().restoreItemPicksIfEmpty(messageKey, savedPicks)
       }
@@ -488,6 +494,8 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
 
     inboxUndoQueue.schedule({
       id: commitId,
+      background:
+        !savedDraft?.trim() && !Object.values(savedPicks ?? {}).some((pick) => pick.text?.trim()),
       meta: {
         commitId,
         senderKey,
@@ -497,7 +505,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
         ...(bannerDetail ? { detail: bannerDetail } : {}),
         kind: bannerKind,
       },
-      commit,
+      commit: () => commit(receipt.arrived),
       onCommitted: () => {
         removeOverlay()
       },
@@ -571,12 +579,34 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
     ),
 }))
 
+// A delivery check may finish before rollback or after the user edits the restored draft.
+export function replyReceipt(key: string, text: string | undefined) {
+  let delivered = false
+  let restoredEdit: number | undefined
+  return {
+    arrived() {
+      delivered = true
+      const ui = useInboxUiStore.getState()
+      if (restoredEdit !== undefined && ui.draftEdits[key] === restoredEdit) ui.setDraft(key, '')
+    },
+    restore() {
+      const ui = useInboxUiStore.getState()
+      if (delivered || !text || ui.drafts[key]) return
+      ui.setDraft(key, text)
+      restoredEdit = useInboxUiStore.getState().draftEdits[key]
+      if (text.trim() && restoredEdit !== undefined) inboxUndoQueue.restoreInput(key, restoredEdit)
+    },
+  }
+}
+
 inboxUndoQueue.subscribe((banner) => {
   useInboxUiStore.setState({ undoBanner: banner })
 })
 
 const flushReplies = () => inboxUndoQueue.flushBeforeClose()
-inboxUndoQueue.subscribeWork((pending) => setPendingFlush(flushReplies, pending))
+inboxUndoQueue.subscribeWork((pending, hasInput) =>
+  setPendingFlush(flushReplies, hasInput ? 'inbox' : pending ? 'background' : false),
+)
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   const flushOnUnload = () => {

@@ -1,5 +1,15 @@
-import { host } from '@renderer/lib/host'
+import { markSessionUnread } from '@renderer/stores/sessions'
+import { toast } from '@renderer/components/ui/toast'
+import { errorMessage, host } from '@renderer/lib/host'
 import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
+
+export function markReplyRead(sessionId: string): void {
+  void markSessionUnread(sessionId, false).catch(reportInboxFollowupError)
+}
+
+export function reportInboxFollowupError(error: unknown): void {
+  toast(errorMessage(error), undefined, { tone: 'warning' })
+}
 
 /**
  * Sends a line written in Inbox to the session it belongs to, once however often it is retried.
@@ -30,6 +40,8 @@ export async function sendInboxNote(
   if (result?.itemId) {
     // Once queued, a failed steer (agent cannot steer, turn already finished, or item already
     // drained) leaves the line safely in the queue rather than losing it.
-    await host('sessions.steer', { sessionId, itemId: result.itemId }).catch(() => {})
+    void host('sessions.steer', { sessionId, itemId: result.itemId }).catch(
+      reportInboxFollowupError,
+    )
   }
 }

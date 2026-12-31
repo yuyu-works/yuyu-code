@@ -97,6 +97,8 @@ export interface QuitDeps {
 type Phase = 'idle' | 'asking' | 'stopping' | 'done'
 type FlushStatus = 'pending' | 'saved' | 'failed'
 interface PendingFlush {
+  inbox: boolean
+  background: boolean
   version: number
   warned: boolean
   leave: () => void
@@ -107,7 +109,7 @@ export type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
  * Stop and go on, stay, close the windows and keep the work running in the background, or restart
  * to update once the working sessions finish.
  */
-export type QuitAnswer = boolean | 'background' | 'when-idle'
+export type QuitAnswer = boolean | 'save' | 'background' | 'when-idle'
 
 interface AskResolution {
   answer: QuitAnswer
@@ -139,17 +141,17 @@ interface QueuedQuitRequest {
 
 // IPC copies the arrays. Saving a file or reordering the same editors needs no new
 // confirmation, but a second editor with the same display name still counts.
-function hasAdditions<T>(before: T[] = [], after: T[] = [], key: (item: T) => string): boolean {
-  if (!after.length || before === after) return false
-  if (after.length > before.length) return true
+function additions<T>(before: T[] = [], after: T[] = [], key: (item: T) => string): T[] {
+  if (!after.length || before === after) return []
   const counts = new Map<string, number>()
   for (const id of before.map(key)) counts.set(id, (counts.get(id) ?? 0) + 1)
-  for (const id of after.map(key)) {
+  return after.filter((item) => {
+    const id = key(item)
     const count = counts.get(id)
     if (!count) return true
     counts.set(id, count - 1)
-  }
-  return false
+    return false
+  })
 }
 
 const fileKey = ({ projectPath, path }: UnsavedFile) => JSON.stringify([projectPath, path])
@@ -185,6 +187,10 @@ export class QuitFlow {
   private readonly unsavedGuards = new Map<number, string[]>()
   /** Pages that currently hold pending work to flush before main stops background hosts. */
   private readonly pendingFlush = new Map<number, PendingFlush>()
+  private readonly fileSaves = new Map<
+    number,
+    { owner: WebContents; finish: (saved: boolean) => void }
+  >()
   private nextFlushVersion = 1
   private readonly flushWarnings = new Map<number, AbortController>()
   /** Active `app:flush-before-quit` waiters keyed by `<flushId>:<webContentsId>`. */
@@ -354,8 +360,16 @@ export class QuitFlow {
   }
 
   /** The renderer's answer to `app:confirm-quit`. */
-  respond(id: number, answer: QuitAnswer): void {
-    if (this.pending?.request.id !== id) return
+  respond(id: number, answer: QuitAnswer, sender?: WebContents): void {
+    const save = this.fileSaves.get(id)
+    if (save && save.owner === sender && typeof answer === 'boolean') return save.finish(answer)
+    if (this.pending?.request.id !== id || (sender && this.pending.contents !== sender)) return
+    if (
+      answer === 'save' &&
+      (!this.pending.request.unsaved.length ||
+        !['quit', 'restart'].includes(this.pending.request.reason))
+    )
+      return
     if (answer === 'background' && !this.pending.request.keepRunning) return
     if (answer === 'when-idle' && !this.pending.request.whenIdle) return
     this.pending.resolve({ answer, by: 'local' })
@@ -410,6 +424,8 @@ export class QuitFlow {
 
   /** The page had no listener for `app:confirm-quit`; ask natively instead for local prompts. */
   unhandled(id: number, webContents: WebContents): void {
+    const save = this.fileSaves.get(id)
+    if (save?.owner === webContents) return save.finish(false)
     if (this.pending?.request.id !== id || this.pending.contents !== webContents) return
     this.pending.fallBack()
   }
@@ -421,7 +437,7 @@ export class QuitFlow {
   }
 
   /** Each true signal reports new work, even if older work is still in flight. */
-  setPendingFlush(webContents: WebContents, pending: boolean): void {
+  setPendingFlush(webContents: WebContents, pending: boolean | 'inbox' | 'background'): void {
     const id = webContents.id
     const previous = this.pendingFlush.get(id)
     if (!pending) {
@@ -429,7 +445,13 @@ export class QuitFlow {
       this.pendingFlush.delete(id)
     } else if (!webContents.isDestroyed()) {
       const leave = previous?.leave ?? onPageGone(webContents, () => this.pendingFlush.delete(id))
-      this.pendingFlush.set(id, { version: this.nextFlushVersion++, warned: false, leave })
+      this.pendingFlush.set(id, {
+        inbox: pending === 'inbox',
+        background: pending === 'background',
+        version: this.nextFlushVersion++,
+        warned: false,
+        leave,
+      })
     }
   }
 
@@ -574,6 +596,7 @@ export class QuitFlow {
   /** The system is going down: no question would get an answer in time. */
   systemShutdown(): void {
     this.systemShuttingDown = true
+    for (const save of this.fileSaves.values()) save.finish(false)
     for (const warning of this.flushWarnings.values()) warning.abort()
     this.settlePendingForShutdown()
   }
@@ -607,14 +630,38 @@ export class QuitFlow {
     }
   }
 
+  // Resolve any reply warning before asking the user to save or discard files.
+  // Otherwise retrying after the warning asks about those same files twice.
+  private async checkRepliesBeforeFiles(page?: number): Promise<boolean> {
+    const pending = new Map(
+      [...this.pendingFlush].filter(
+        ([id, batch]) => (page === undefined || page === id) && batch.inbox && !batch.warned,
+      ),
+    )
+    if (!pending.size) return true
+    const results = await this.flushPendingWindows([...pending.keys()], page === undefined)
+    if (this.systemShuttingDown || this.queuedAfterClose) return false
+    for (const [id, batch] of this.pendingFlush) {
+      if (page !== undefined && page !== id) continue
+      if (!batch.inbox || batch.warned || !this.windowFor(id)) continue
+      const failed = pending.get(id)?.version === batch.version && results.get(id) === 'failed'
+      this.warnBeforeClose(id, failed ? 'failed' : 'pending')
+      return false
+    }
+    return true
+  }
+
   private async confirmClose(window: BrowserWindow, contentsId: number): Promise<void> {
     if (this.phase !== 'idle') return
     this.phase = 'asking'
     this.askingClose = true
     let answer: QuitAnswer = true
     try {
+      if (this.hasUnsavedForWindow(contentsId) && this.pendingFlush.get(contentsId)?.inbox) {
+        answer = await this.checkRepliesBeforeFiles(contentsId)
+      }
       const guardNames = this.unsavedGuards.get(contentsId) ?? []
-      if (guardNames.length > 0) {
+      if (answer && guardNames.length > 0) {
         ;({ answer } = await this.ask(
           {
             id: this.nextId++,
@@ -666,20 +713,17 @@ export class QuitFlow {
       const status = (await this.flushPendingWindows([contentsId])).get(contentsId)
       // A slow queue or new edits need the page to stay alive. App quit has its own deadline.
       const edited =
-        hasAdditions(files, this.unsaved.get(contentsId), fileKey) ||
-        hasAdditions(guards, this.unsavedGuards.get(contentsId), guardKey)
+        additions(files, this.unsaved.get(contentsId), fileKey).length > 0 ||
+        additions(guards, this.unsavedGuards.get(contentsId), guardKey).length > 0
       const current = this.pendingFlush.get(contentsId)
-      const complete = status === 'saved' && !current
       answer =
-        this.phase === 'idle' &&
-        !edited &&
-        (complete || (pending.warned && (!current || current.version === pending.version)))
+        this.phase === 'idle' && !edited && (!current || current.background || current.warned)
       if (!answer && this.phase === 'idle' && !this.systemShuttingDown && !queued) {
         this.warnBeforeClose(
           contentsId,
           edited
             ? 'changed'
-            : status === 'failed' && (!current || current.version === pending.version)
+            : status === 'failed' && current?.version === pending.version
               ? 'failed'
               : 'pending',
         )
@@ -696,6 +740,76 @@ export class QuitFlow {
     }
   }
 
+  private async saveShownFiles(shown: Map<number, UnsavedFile[]>): Promise<boolean> {
+    const results = await Promise.all(
+      [...shown].map(async ([page, files]) => {
+        if (!files.length) return []
+        const owner = liveContents(this.windowFor(page))
+        if (!owner) return files
+        const id = this.nextId++
+        const saved = await new Promise<boolean>((resolve) => {
+          const finish = (ok: boolean) => {
+            if (!this.fileSaves.delete(id)) return
+            clearTimeout(timer)
+            leave()
+            resolve(ok)
+          }
+          const timer = setTimeout(() => finish(false), 15_000)
+          const leave = onPageGone(owner, () => finish(false))
+          this.fileSaves.set(id, { owner, finish })
+          try {
+            sendEvent(owner, 'app:confirm-quit', {
+              id,
+              reason: 'quit',
+              saveOnly: true,
+              unsaved: files,
+              sessions: [],
+              terminals: [],
+              keepRunning: false,
+              whenIdle: false,
+            })
+          } catch {
+            finish(false)
+          }
+        })
+        const requested = new Set(files.map(fileKey))
+        const dirty = this.unsaved.get(page)?.filter((file) => requested.has(fileKey(file))) ?? []
+        return dirty.length || saved ? dirty : files
+      }),
+    )
+    if (this.systemShuttingDown) return true
+    const failures = results.flat()
+    if (!failures.length) return true
+    const options: Electron.MessageBoxOptions = {
+      type: 'warning',
+      message: t('quit.saveFailed'),
+      detail: failures.map((file) => [file.projectPath, file.path].join(' / ')).join('\n'),
+    }
+    const window = shownWindow()
+    const warning = window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)
+    void warning.catch((error: unknown) => log.error('Could not show file save failure', error))
+    return false
+  }
+
+  private nextUnsavedChanges(
+    shownFiles: Map<number, UnsavedFile[]>,
+    shownGuards: Map<number, string[]>,
+  ) {
+    for (const id of new Set([...this.unsaved.keys(), ...this.unsavedGuards.keys()])) {
+      const files = this.unsaved.get(id) ?? []
+      const guards = this.unsavedGuards.get(id) ?? []
+      const unsaved = additions(shownFiles.get(id), files, fileKey)
+      const unsavedGuards = additions(shownGuards.get(id), guards, guardKey)
+      if (!unsaved.length && !unsavedGuards.length) continue
+      const window = this.windowFor(id)
+      if (!window) continue
+      shownFiles.set(id, files)
+      shownGuards.set(id, guards)
+      return { window, unsaved, unsavedGuards }
+    }
+    return null
+  }
+
   private async run(
     reason: QuitReason,
     confirmed: boolean,
@@ -705,6 +819,8 @@ export class QuitFlow {
     const runId = ++this.runSeq
     this.phase = 'asking'
     const isUpdate = reason === 'update' || reason === 'move'
+    let shownFiles = new Map<number, UnsavedFile[]>()
+    const shownGuards = new Map<number, string[]>()
     const initiator = options?.initiator ?? LOCAL_UPDATE_INITIATOR
     const requestId = options?.requestId ?? (isUpdate ? randomUUID() : null)
     if (!this.systemShuttingDown) {
@@ -716,6 +832,19 @@ export class QuitFlow {
               this.deps.busyTerminals(BUSY_TIMEOUT_MS),
             ])
           : [[], []]
+      if (
+        !isUpdate &&
+        !this.systemShuttingDown &&
+        this.pendingFlush.size &&
+        (this.unsavedFiles().length || this.unsavedGuardCount())
+      ) {
+        const ready = await this.checkRepliesBeforeFiles()
+        if (!ready && !this.systemShuttingDown) {
+          this.relaunch = null
+          this.phase = 'idle'
+          return
+        }
+      }
       const unsaved = this.unsavedFiles()
       const guardCount = this.unsavedGuardCount()
       if (
@@ -759,6 +888,7 @@ export class QuitFlow {
             const liveNames = this.unsavedGuards.get(entry.webContentsId)
             if (!liveNames || liveNames.length === 0) continue
             const target = this.windowFor(entry.webContentsId)
+            shownGuards.set(entry.webContentsId, liveNames)
             resolution = await this.ask(
               {
                 id: this.nextId++,
@@ -781,7 +911,8 @@ export class QuitFlow {
             }
           }
           if (!this.systemShuttingDown && resolution.answer && !decidedByRemote) {
-            const remainingUnsaved = this.unsavedFiles()
+            shownFiles = new Map(this.unsaved)
+            const remainingUnsaved = [...shownFiles.values()].flat()
             const remainingGuardCount = this.unsavedGuardCount()
             if (sessions.length > 0 || terminals.length > 0 || remainingUnsaved.length > 0) {
               const nextUnsavedCount = remainingUnsaved.length + remainingGuardCount
@@ -812,6 +943,10 @@ export class QuitFlow {
           if (isUpdate && !resolution.silent && runId === this.runSeq) {
             this.deps.onUpdateConfirmation?.(null)
           }
+        }
+        if (resolution.answer === 'save' && !this.systemShuttingDown) {
+          resolution.answer = await this.saveShownFiles(shownFiles)
+          shownFiles.clear()
         }
         const { answer } = resolution
         if (!this.systemShuttingDown) {
@@ -862,43 +997,60 @@ export class QuitFlow {
         }
       }
     }
+    // Check the lists actually shown, both after confirmation and after the bounded flush.
+    // A second prompt may itself give another window time to acquire new edits.
+    let earlyFlush: {
+      pending: Map<number, PendingFlush>
+      results: Map<number, FlushStatus>
+    } | null = null
+    while (!isUpdate && !this.systemShuttingDown) {
+      const changes = this.nextUnsavedChanges(shownFiles, shownGuards)
+      if (changes) {
+        this.phase = 'asking'
+        // The renderer walks every dirty editor. A native prompt can name just the additions.
+        const { answer } = await this.ask(
+          {
+            id: this.nextId++,
+            reason,
+            sessions: [],
+            terminals: [],
+            unsaved: changes.unsaved,
+            unsavedGuards: changes.unsavedGuards,
+            keepRunning: false,
+            whenIdle: false,
+          },
+          changes.window,
+          { nativeOnly: true },
+        )
+        if (!answer && !this.systemShuttingDown) {
+          this.relaunch = null
+          this.phase = 'idle'
+          this.drainQueuedAfterAsk()
+          return
+        }
+        continue
+      }
+      if (earlyFlush || !this.pendingFlush.size) break
+      this.phase = 'stopping'
+      const pending = new Map(this.pendingFlush)
+      earlyFlush = { pending, results: await this.flushPendingWindows([...pending.keys()], true) }
+    }
     this.queuedAfterAsk = null
     this.phase = 'stopping'
-    // An offline reply is restored in the page. Keep it visible while quitting is reversible.
-    // A hung page still gets the usual bounded wait. Updates flush after installer confirmation.
-    const flushEarly = !isUpdate && !this.systemShuttingDown && this.pendingFlush.size > 0
-    if (flushEarly) {
-      const files = new Map(this.unsaved)
-      const guards = new Map(this.unsavedGuards)
-      const pending = new Map(this.pendingFlush)
-      const results = await this.flushPendingWindows()
-      // The windows are still visible. The earlier confirmation did not cover new edits.
-      const edited =
-        [...this.unsaved].find(([id, list]) => hasAdditions(files.get(id), list, fileKey))?.[0] ??
-        [...this.unsavedGuards].find(([id, list]) =>
-          hasAdditions(guards.get(id), list, guardKey),
-        )?.[0]
-      const added = [...this.pendingFlush].find(
-        ([id, batch]) => pending.get(id)?.version !== batch.version,
-      )?.[0]
-      const unfinished = [...results].find(
-        ([id, status]) =>
-          !pending.get(id)?.warned &&
-          (status === 'failed' || this.pendingFlush.has(id)) &&
-          this.windowFor(id),
-      )?.[0]
-      const blocked = edited ?? added ?? unfinished
-      if (blocked !== undefined && !this.systemShuttingDown) {
+    if (earlyFlush && !this.systemShuttingDown) {
+      // A stalled page may never have acknowledged the request. Only a live
+      // registration can still lose input, even if an older flush reported failure.
+      const unfinished = [...this.pendingFlush].find(
+        ([id, batch]) => !batch.background && !batch.warned && this.windowFor(id),
+      )
+      if (unfinished) {
+        const [id, batch] = unfinished
         this.relaunch = null
         this.phase = 'idle'
-        this.warnBeforeClose(
-          blocked,
-          edited !== undefined
-            ? 'changed'
-            : added !== undefined || results.get(blocked) !== 'failed'
-              ? 'pending'
-              : 'failed',
-        )
+        const failed =
+          earlyFlush.pending.get(id)?.version === batch.version &&
+          earlyFlush.results.get(id) === 'failed'
+        this.warnBeforeClose(id, failed ? 'failed' : 'pending')
         return
       }
     }
@@ -957,7 +1109,7 @@ export class QuitFlow {
       }
     }
     commitExit()
-    if (!flushEarly && this.pendingFlush.size > 0) {
+    if (!earlyFlush && this.pendingFlush.size > 0) {
       await this.flushPendingWindows()
     }
     const started = performance.now()
@@ -1066,7 +1218,10 @@ export class QuitFlow {
     void dialog
       .showMessageBox(window, {
         type: 'warning',
-        message: t(`quit.flush.${reason}`),
+        message:
+          batch?.inbox && reason !== 'changed'
+            ? t(reason === 'failed' ? 'quit.flush.inboxFailed' : 'quit.flush.inboxPending')
+            : t(`quit.flush.${reason}`),
         detail: t('quit.flush.review'),
         signal: warning.signal,
       })
@@ -1094,6 +1249,7 @@ export class QuitFlow {
    */
   private async flushPendingWindows(
     ids = [...this.pendingFlush.keys()],
+    waitForUnresponsive = false,
   ): Promise<Map<number, FlushStatus>> {
     const results = new Map<number, FlushStatus>()
     const targets: { window: BrowserWindow; contents: WebContents }[] = []
@@ -1105,7 +1261,7 @@ export class QuitFlow {
         !contents ||
         contents.isLoadingMainFrame() ||
         contents.isCrashed() ||
-        this.unresponsiveWindows.has(window)
+        (!waitForUnresponsive && this.unresponsiveWindows.has(window))
       ) {
         continue
       }
@@ -1129,7 +1285,7 @@ export class QuitFlow {
           if (details.isMainFrame && !details.isSameDocument) settle()
         }
         const onUnresponsive = (): void => {
-          settle()
+          if (!waitForUnresponsive) settle()
         }
         const cleanup = (): void => {
           this.flushResolvers.delete(key)
@@ -1185,7 +1341,11 @@ export class QuitFlow {
   private ask(
     request: QuitRequest,
     target?: BrowserWindow,
-    options: { remoteInitiated?: boolean; updateRequestId?: string | null } = {},
+    options: {
+      remoteInitiated?: boolean
+      updateRequestId?: string | null
+      nativeOnly?: boolean
+    } = {},
   ): Promise<AskResolution> {
     return new Promise((resolve) => {
       const remoteInitiated = options.remoteInitiated === true
@@ -1254,6 +1414,14 @@ export class QuitFlow {
         },
       }
       this.pending = pending
+      if (options.nativeOnly && window && webContents) {
+        if (window.isMinimized()) window.restore()
+        window.show()
+        window.focus()
+        pending.nativeOpen = true
+        void this.askNatively(pending, window)
+        return
+      }
       if (
         !window ||
         !webContents ||
@@ -1280,7 +1448,7 @@ export class QuitFlow {
     })
   }
 
-  private async askNatively(pending: PendingAnswer): Promise<void> {
+  private async askNatively(pending: PendingAnswer, target?: BrowserWindow): Promise<void> {
     if (this.nativeAsked.has(pending)) return
     this.nativeAsked.add(pending)
     pending.contents = null
@@ -1300,7 +1468,7 @@ export class QuitFlow {
       whenIdle,
     } = pending.request
     const hasUnsaved = unsaved.length > 0 || unsavedGuards.length > 0
-    const window = shownWindow()
+    const window = target && !target.isDestroyed() ? target : shownWindow()
     const buttons = [t('quit.cancel'), confirmLabel(reason, hasUnsaved, keepRunning, whenIdle)]
     if (keepRunning) buttons.push(t('quit.keepRunning'))
     else if (whenIdle) buttons.push(t('quit.restartWhenIdle'))

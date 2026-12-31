@@ -98,10 +98,10 @@ export function useMessageActions(sender: InboxSenderRow) {
       return useInboxUiStore.getState().scheduleCommit({
         ...input,
         draftKey: selectionSource,
-        commit: async () => {
+        commit: async (onArrived) => {
           const error = messageError(sender)
           if (error) throw new Error(error)
-          await input.commit()
+          await input.commit(onArrived)
         },
       })
     }
