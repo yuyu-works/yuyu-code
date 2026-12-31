@@ -31,20 +31,19 @@ import {
 import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
+  fetchMemberRequests,
   refreshSessionRequests,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import {
-  answeredBy,
   labelText,
   respondToPermission,
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { resolveMemberSessionId } from './swarm-model'
 
 interface MemberSessionBinding {
@@ -56,8 +55,6 @@ interface MemberSessionBinding {
   turnStartedAt: number | null
   activityText: string | null
 }
-
-const inFlightRequests = new Map<string, string>()
 
 const SWARM_POPOVER_MAX_WIDTH = 200
 const MUTATING_TOOL_KINDS = new Set<ToolKind>(['edit', 'delete', 'move'])
@@ -216,42 +213,6 @@ function extractEntryApproval(
   }
 }
 
-function fetchMemberRequests(sessionId: string, signature: string, version: number): void {
-  if (inFlightRequests.get(sessionId) === signature) return
-  inFlightRequests.set(sessionId, signature)
-  void host('sessions.requests', { sessionId })
-    .then((result) => {
-      if (inFlightRequests.get(sessionId) !== signature) return
-      const suggestions = result.suggestions ?? []
-      const receive = useSuggestionsStore.getState().receive
-      for (const suggestion of suggestions) receive(suggestion)
-      useInboxRequestsStore.getState().setBucket(sessionId, {
-        signature,
-        version,
-        entries: result.entries,
-        askedAt: result.askedAt ?? {},
-        suggestions,
-        loaded: true,
-        error: null,
-      })
-    })
-    .catch((caught: unknown) => {
-      if (inFlightRequests.get(sessionId) !== signature) return
-      useInboxRequestsStore.getState().setBucket(sessionId, {
-        signature,
-        version,
-        entries: [],
-        askedAt: {},
-        suggestions: [],
-        loaded: true,
-        error: errorMessage(caught),
-      })
-    })
-    .finally(() => {
-      if (inFlightRequests.get(sessionId) === signature) inFlightRequests.delete(sessionId)
-    })
-}
-
 /**
  * Reads live pending approval requests across every member session of a Swarm, reusing Kettu's
  * existing sessions, threads, and inbox-requests stores plus the `sessions.requests` RPC.
@@ -368,14 +329,9 @@ export function useSwarmApprovals(
   // Fetch `sessions.requests` for waiting member sessions that aren't cached yet at the current version.
   useEffect(() => {
     for (let i = 0; i < waitingBindings.length; i++) {
-      const binding = waitingBindings[i]!
-      const bucket = buckets[i]
-      const version = versions[i] ?? 0
-      const signature = `swarm:${binding.permissionCount}:${version}`
-      if (bucket && bucket.signature === signature && bucket.loaded) continue
-      fetchMemberRequests(binding.sessionId, signature, version)
+      fetchMemberRequests(waitingBindings[i]!.summary, versions[i] ?? 0)
     }
-  }, [waitingBindings, buckets, versions])
+  }, [waitingBindings, versions])
 
   const fallbackTitle = t('swarm.approval.fallbackTitle')
 
@@ -460,7 +416,7 @@ export async function answerSwarmApproval(
     )
     refreshSessionRequests(approval.sessionId)
   } catch (caught: unknown) {
-    if (answeredBy(caught) !== undefined) {
+    if (errorCode(caught) === 'not_found') {
       refreshSessionRequests(approval.sessionId)
       return
     }
