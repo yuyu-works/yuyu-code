@@ -271,7 +271,7 @@ describe('Batch 3 CLI harness auth and config sync', () => {
     vi.restoreAllMocks()
   })
 
-  it('keeps the DeepSeek balance and timestamp offline after saving the same key', async () => {
+  async function withDeepSeekBalance() {
     const fetch = vi.fn(async () =>
       Response.json({
         is_available: true,
@@ -286,10 +286,15 @@ describe('Batch 3 CLI harness auth and config sync', () => {
     await h.agents.refreshAccount('deepseek', { force: true })
     const original = balance()!
     expect(original.balances[0]?.amount).toBe(58)
+    return { agents: h.agents, save, fetch, balance, original }
+  }
+
+  it('keeps the DeepSeek balance and timestamp offline after saving the same key', async () => {
+    const { agents, save, fetch, balance, original } = await withDeepSeekBalance()
     fetch.mockRejectedValue(new Error('offline'))
     await save()
     expect.soft(balance()).toEqual(original)
-    await h.agents.refreshAccount('deepseek')
+    await agents.refreshAccount('deepseek')
     expect(fetch).toHaveBeenCalledTimes(2)
     expect(balance()).toMatchObject({
       state: 'error',
@@ -297,6 +302,52 @@ describe('Batch 3 CLI harness auth and config sync', () => {
       observedAt: original.observedAt,
     })
   })
+
+  it.each(['second save first', 'offline refresh first', 'save before offline response'])(
+    'keeps the DeepSeek balance across overlapping same-key operations (%s)',
+    async (order) => {
+      const { agents, save, fetch, balance, original } = await withDeepSeekBalance()
+      const credentials = await import('../dsh/credentials')
+      const read = credentials.readBalanceCredentials
+      const resume = Promise.withResolvers<void>()
+      const response = Promise.withResolvers<void>()
+      const snapshot = vi
+        .spyOn(credentials, 'readBalanceCredentials')
+        .mockImplementationOnce(async (env) => {
+          await resume.promise
+          return read(env)
+        })
+      const saving = save()
+      try {
+        await vi.waitFor(() => expect(snapshot).toHaveBeenCalledOnce())
+        if (order === 'second save first') {
+          await save()
+        } else {
+          fetch.mockImplementationOnce(async () => {
+            await response.promise
+            throw new Error('offline')
+          })
+          const refresh = agents.refreshAccount('deepseek')
+          await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+          if (order === 'save before offline response') {
+            resume.resolve()
+            await saving
+          }
+          response.resolve()
+          await refresh
+        }
+      } finally {
+        resume.resolve()
+        response.resolve()
+        await saving
+      }
+      expect(balance()).toMatchObject({
+        state: order === 'second save first' ? 'ready' : 'error',
+        balances: original.balances,
+        observedAt: original.observedAt,
+      })
+    },
+  )
 
   it.each(['offline', 'ready', 'cleared', 'external'])(
     'discards a late DeepSeek balance after key rotation (%s)',

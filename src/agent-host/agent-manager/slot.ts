@@ -592,27 +592,29 @@ export class Slot {
     public added: AddedAgent | null,
   ) {}
 
-  invalidateBalance(): void {
-    this.balanceEpoch++
+  private resetBalanceRead(): number {
     this.balanceRun = null
     this.balanceReadAt = 0
+    return ++this.balanceEpoch
+  }
+
+  private clearBalance(): void {
     this.balance = null
     this.balanceRoute = null
     this.dshCredentialHash = null
   }
 
-  /** Hide the old balance immediately, then keep it only for an unchanged sign-in. */
+  invalidateBalance(): void {
+    this.resetBalanceRead()
+    this.clearBalance()
+  }
+
   async recheckBalanceAfterSave(env: Env): Promise<void> {
-    const { balance, balanceRoute, dshCredentialHash } = this
-    this.invalidateBalance()
-    if (!balance?.balances.length || !balanceRoute || !dshCredentialHash) return
-    const epoch = this.balanceEpoch
+    const epoch = this.resetBalanceRead()
     const saved = await readBalanceCredentials(env).catch(() => null)
-    if (this.balanceEpoch !== epoch || this.dshCredentialHash !== null) return
-    if (saved?.route !== balanceRoute || saved.fingerprint !== dshCredentialHash) return
-    this.balance = balance
-    this.balanceRoute = balanceRoute
-    this.dshCredentialHash = dshCredentialHash
+    if (epoch !== this.balanceEpoch || (this.balanceRun && !this.balance)) return
+    if (saved?.route === this.balanceRoute && saved.fingerprint === this.dshCredentialHash) return
+    this.clearBalance()
   }
 
   get def(): AgentDefinition {
