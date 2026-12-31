@@ -103,6 +103,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
         attach={attach}
         cornered={isMac}
         hideRouteTools
+        reconnectHint="automatic"
         onThumbnail={sendLastFrame}
         barEnd={
           hasCaptionButtons && (

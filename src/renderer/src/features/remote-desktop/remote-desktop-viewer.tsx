@@ -122,8 +122,8 @@ export interface RemoteDesktopViewerProps {
   routeKind: RemoteDesktopRouteKind
   /** Control-session route label shown in the HUD when video uses a dedicated relay node. */
   sessionRoute?: string
-  /** A window of its own has no main connection status. */
-  reconnectHint?: 'stopping' | 'updating' | 'offline'
+  /** A window of its own knows no reason, only that it connects again by itself. */
+  reconnectHint?: 'stopping' | 'updating' | 'offline' | 'automatic'
   /** What the bar holds before the name and at its end: the way back, room for the window's own. */
   barStart?: ReactNode
   barEnd?: ReactNode
@@ -1011,16 +1011,20 @@ export function RemoteDesktopViewer({
     phase === 'error' &&
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
 
-  const reconnectMessage = (reconnecting || heldFrame) && (
-    <>
-      {t('viewer.reconnecting')}
-      {reconnectHint && (
-        <small className="k-rd-reconnect-hint">
-          {t(`viewer.reconnectHint.${reconnectHint}`, { host: displayName })}
-        </small>
-      )}
-    </>
-  )
+  const reconnectMessage =
+    (reconnecting || heldFrame) &&
+    (reconnectHint === 'automatic' ? (
+      t('viewer.reconnectingAutomatically')
+    ) : (
+      <>
+        {t('viewer.reconnecting')}
+        {reconnectHint && (
+          <small className="k-rd-reconnect-hint">
+            {t(`viewer.reconnectHint.${reconnectHint}`, { host: displayName })}
+          </small>
+        )}
+      </>
+    ))
   const reconnectButton = (
     <button
       type="button"
@@ -1104,7 +1108,7 @@ export function RemoteDesktopViewer({
             <div ref={hudWrapRef} className="k-rd-stats-wrap app-region-no-drag">
               <button
                 type="button"
-                className="k-rd-stats"
+                className="k-rd-t k-rd-stats"
                 aria-expanded={hudOpen}
                 aria-haspopup="dialog"
                 aria-label={t('viewer.hud.buttonTitle')}

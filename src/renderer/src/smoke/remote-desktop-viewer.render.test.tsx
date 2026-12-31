@@ -966,6 +966,11 @@ it('keeps only the diagnostics icon until a picture is available and after it en
   expectIconOnly()
   patch({ hasFirstFrame: true, fps: 30 })
   expect(stats.textContent).toContain('30 fps')
+  const quality = document.querySelector('.k-rd-bar-quality')!
+  for (const property of ['height', 'fontSize'] as const) {
+    expect(getComputedStyle(stats)[property]).toBe(getComputedStyle(quality)[property])
+  }
+  expect(getComputedStyle(stats).height).toBe('28px')
   expect(getComputedStyle(stats.querySelector('svg')!).display).toBe('none')
   patch({ phase: 'closed', fps: 0 })
   expectIconOnly()
@@ -1904,7 +1909,7 @@ it('disconnects and reconnects in a standalone window without handing the screen
   expect(standalone.taken).toHaveBeenCalledOnce()
   act(() => useHostsStore.setState({ status: null }))
   patch({ phase: 'reconnecting', hasFirstFrame: false, heldFrame: true })
-  expect(screen.getByRole('status').textContent).toBe('Reconnecting…')
+  expect(screen.getByRole('status').textContent).toBe('Reconnecting automatically…')
   patch({ phase: 'live', hasFirstFrame: true, heldFrame: false })
   fireEvent.click(button('Stream diagnostics'))
   expect(screen.queryByRole('button', { name: 'Dedicated route' })).toBeNull()
@@ -1918,6 +1923,12 @@ it('disconnects and reconnects in a standalone window without handing the screen
   expect(standalone.taken).toHaveBeenCalledOnce()
   expect(standalone.failed).not.toHaveBeenCalled()
   expect(standalone.giveBack).not.toHaveBeenCalled()
+})
+
+it('says in Chinese that a standalone window reconnects by itself', () => {
+  applyLanguage('zh-CN')
+  mount({ phase: 'reconnecting', hasFirstFrame: false }, { reconnectHint: 'automatic' })
+  expect(screen.getByRole('status').textContent).toBe('正在自动重连')
 })
 
 it('carries a read-only choice across windows without taking control from another device', () => {

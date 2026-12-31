@@ -482,6 +482,7 @@
     "saved": "Saved",
     "reconnecting": "Connection lost. Reconnecting…",
     "verifying": "Checking the file…",
+    "cancelBatch": "Cancel {{name}} and the rest of its batch",
     "retry": "Try again",
     "failure": {
       "connection_lost": "The connection was lost and did not come back.",

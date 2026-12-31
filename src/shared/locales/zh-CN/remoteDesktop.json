@@ -21,6 +21,7 @@
     "connecting": "正在连接 {{host}}…",
     "connectingP2p": "正在与 {{host}} 建立 P2P 直连…",
     "reconnecting": "正在重新连接",
+    "reconnectingAutomatically": "正在自动重连",
     "reconnectHint": {
       "stopping": "{{host}} 上的鱼鱼 Code 正在退出或重启，回来后会自动接上",
       "updating": "{{host}} 正在更新鱼鱼 Code，装好后会自动接上",
