@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, mountedComponent, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { DesktopMouseAxis } from '../main/ets/state/DesktopMouseAxis.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
@@ -533,6 +533,42 @@ test('a lock and unlock cannot restore a missing monitor before a new draw at th
   attempt();
   assert.deepEqual(f.buttons(), ['left down', 'left up']);
   assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1);
+});
+
+test('Wake on an empty screen list reaches the computer until it confirms there is no display', async t => {
+  const f = await connected(t, true);
+  await f.frame(1);
+  f.present();
+  const button = label => controls(f.stage).find(c => c.label === label);
+  f.emit('status', { status: { supported: true, installed: true, enabled: true, permissionsReady: true, displays: [] } });
+  assert.equal(button('Wake'), undefined);
+  await f.control('notice', { code: 'display_asleep' });
+  await f.control('notice', { code: 'screen_locked' });
+  assert.ok(button('Wake'));
+  button('Wake').press();
+  await setImmediate();
+  assert.deepEqual(f.sent, [{ kind: 'key', action: 'press', code: 'ShiftLeft' }]);
+  await f.control('notice', { code: 'no_active_display' });
+  for (const code of ['screen_locked', 'screen_unlocked']) {
+    await f.control('notice', { code, afterSeq: 1 });
+    assert.match(textOn(f.stage), /Connect one or open the lid/);
+    assert.ok(button('Retry'));
+    assert.equal(button('Wake'), undefined);
+  }
+});
+
+test('an explicit recording denial replaces the live banner with the permission retry card', async t => {
+  const f = await connected(t, true);
+  await f.frame(1);
+  f.present();
+  await f.control('notice', { code: 'permission_lost' });
+  assert.ok(!controls(f.stage).some(c => c.label === 'Retry'));
+  f.emit('status', { status: {
+    supported: true, installed: true, enabled: true, permissionsReady: false,
+    permissions: { screenRecording: false, accessibility: true }, displays: [{ index: 0 }],
+  } });
+  assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+  assert.ok(controls(f.stage).some(c => c.label === 'Retry'));
 });
 
 test('a queued edge tick cannot wake the display between a sleep notice and the next page draw', async t => {

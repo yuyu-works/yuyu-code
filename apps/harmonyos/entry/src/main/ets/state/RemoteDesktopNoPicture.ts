@@ -1,4 +1,4 @@
-import type { DesktopEvent } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { DesktopEvent, RemoteDesktopInputEvent } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export function desktopSetup(status: DesktopEvent): 'unsupported' | 'install' | 'enable' | 'permission' | undefined {
   if (status.supported !== true) return 'unsupported';
@@ -8,21 +8,50 @@ export function desktopSetup(status: DesktopEvent): 'unsupported' | 'install' | 
   return undefined;
 }
 
-// Only the first picture after unlock needs these extra requests. A draw, a new lock
-// or a stopped viewer retires them together with the deadline.
+export function desktopWakePress(event?: RemoteDesktopInputEvent): boolean {
+  return event?.kind === 'key' && event.code === 'ShiftLeft' && event.action === 'press' && !event.modifiers?.length;
+}
+
+// A queued picture cancels the startup resume. Only a real draw ends the wait after unlock.
 export class DesktopPictureDeadline {
+  private startupRevision = 0;
+  private startup?: ReturnType<typeof setTimeout>;
   private timeout?: ReturnType<typeof setTimeout>;
   private retries: ReturnType<typeof setTimeout>[] = [];
+  requestAfterUnlock?: () => void;
+
+  clearStartup(): void {
+    this.startupRevision++;
+    clearTimeout(this.startup);
+    this.startup = undefined;
+  }
+
+  scheduleStartup(resume?: () => void): void {
+    this.clearStartup();
+    if (!resume || this.requestAfterUnlock) return;
+    const revision = this.startupRevision;
+    this.startup = setTimeout(() => {
+      if (revision !== this.startupRevision) return;
+      this.startup = undefined;
+      resume();
+    }, 2000);
+  }
 
   start(ms: number, expired: () => void, retry?: () => void): void {
     this.timeout = setTimeout(expired, ms);
     if (retry) {
-      this.retries = [setTimeout(retry, 1500), setTimeout(retry, 4000)];
-      retry();
+      // A late display confirmation restarts the requests for that screen, never the deadline.
+      this.requestAfterUnlock = (): void => {
+        this.retries.forEach(timer => clearTimeout(timer));
+        this.retries = [setTimeout(retry, 1500), setTimeout(retry, 4000)];
+        retry();
+      };
+      this.requestAfterUnlock();
     }
   }
 
   stop(): void {
+    this.requestAfterUnlock = undefined;
     clearTimeout(this.timeout);
     this.retries.forEach(timer => clearTimeout(timer));
     this.retries = [];
