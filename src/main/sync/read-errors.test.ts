@@ -453,6 +453,124 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     await writeFile(join(device.workflowsDir, 'review.yaml'), 'name: review\nsteps: []\n', 'utf8')
   }
 
+  async function firstCommands(existing = false) {
+    const { a, b } = await makePair()
+    await mkdir(a.commandsDir, { recursive: true })
+    await writeFile(join(a.commandsDir, 'ship.md'), 'ship')
+    await writeFile(join(a.commandsDir, 'deploy.md'), 'deploy')
+    if (existing) await mkdir(b.commandsDir, { recursive: true })
+    expect((await a.manager.sync()).status).toBe('ok')
+    const { backupCreated } = await b.manager.sync()
+    const ship = join(b.commandsDir, 'ship.md')
+    const deploy = join(b.commandsDir, 'deploy.md')
+    expect(await readFile(ship, 'utf8')).toBe('ship')
+    expect(await readFile(deploy, 'utf8')).toBe('deploy')
+    return { b, id: backupCreated!.id, ship, deploy }
+  }
+
+  const undoShip = {
+    domain: 'commands-roles',
+    itemId: 'command:ship',
+    operation: 'delete',
+  } as const
+
+  it('undoes only commands brought into a new folder by this sync', async () => {
+    const { b, id, ship, deploy } = await firstCommands()
+    const later = join(b.commandsDir, 'later.md')
+    await writeFile(later, 'mine')
+    await b.manager.rollback(id)
+    expect(await fileExists(ship)).toBe(false)
+    expect(await fileExists(deploy)).toBe(false)
+    expect(await readFile(later, 'utf8')).toBe('mine')
+  })
+
+  it.each(['existing', 'offline', 'missing'] as const)(
+    'reports both commands left during rollback (folder: %s)',
+    async (kind) => {
+      const { b, id, ship, deploy } = await firstCommands(kind === 'existing')
+      if (kind !== 'existing') {
+        b.setDirFsOps({
+          readdir: async (dir) => {
+            if (dir === b.commandsDir) throw errnoError(kind === 'offline' ? 'EACCES' : 'ENOENT')
+            return readdir(dir)
+          },
+        })
+      }
+      await expect(b.manager.rollback(id)).rejects.toMatchObject({
+        status: 'failed',
+        failed: expect.arrayContaining([
+          expect.objectContaining(undoShip),
+          expect.objectContaining({ ...undoShip, itemId: 'command:deploy' }),
+        ]),
+        retryItems: [expect.anything(), expect.anything()],
+      })
+      expect(await readFile(ship, 'utf8')).toBe('ship')
+      expect(await readFile(deploy, 'utf8')).toBe('deploy')
+      if (kind !== 'existing') {
+        b.setDirFsOps(undefined)
+        await b.manager.rollback(id, { retryItems: [undoShip] })
+        expect(await fileExists(ship)).toBe(false)
+        expect(await fileExists(deploy)).toBe(true)
+      }
+    },
+  )
+
+  it('reports an edited command and rolls back its unchanged sibling', async () => {
+    const { b, id, ship, deploy } = await firstCommands()
+    await writeFile(ship, 'my edit')
+    await expect(b.manager.rollback(id)).rejects.toMatchObject({
+      status: 'partial',
+      appliedCount: 1,
+      failed: [undoShip],
+    })
+    expect(await readFile(ship, 'utf8')).toBe('my edit')
+    expect(await fileExists(deploy)).toBe(false)
+  })
+
+  it('remembers the command after a restart and keeps a new file with identical text', async () => {
+    const gateway = new FakeSyncGateway()
+    const a = await device()
+    const b = await device()
+    const writer = manager(a, gateway, 'dev-a')
+    const reader = manager(b, gateway, 'dev-b')
+    const { recoveryCode } = await writer.initializeNewKey()
+    await reader.importRecoveryCode(recoveryCode)
+    await rm(b.commands, { recursive: true })
+    await a.write('ship', 'ship')
+    await a.write('deploy', 'deploy')
+    await writer.sync()
+    const { backupCreated } = await reader.sync()
+    await reader.dispose()
+    await rename(b.path('ship'), join(b.dir, 'previous'))
+    await b.write('ship', 'ship')
+    const restarted = manager(b, gateway, 'dev-b')
+    await expect(restarted.rollback(backupCreated!.id)).rejects.toMatchObject({
+      status: 'partial',
+      appliedCount: 1,
+      failed: [undoShip],
+    })
+    expect(await b.read('ship')).toBe('ship')
+    expect(await b.read('deploy')).toBeNull()
+  })
+
+  it('checks the command again after the rollback read', async () => {
+    const { b, id, ship, deploy } = await firstCommands()
+    b.setDirFsOps({
+      readFile: async (file, encoding) => {
+        const text = await readFile(file, encoding)
+        if (file === ship) await writeFile(ship, 'edited during restore')
+        return text
+      },
+    })
+    await expect(b.manager.rollback(id)).rejects.toMatchObject({
+      status: 'partial',
+      appliedCount: 1,
+      failed: [undoShip],
+    })
+    expect(await readFile(ship, 'utf8')).toBe('edited during restore')
+    expect(await fileExists(deploy)).toBe(false)
+  })
+
   it.each(['commands', 'roles'] as const)(
     'keeps the missing %s folder when rolling back the other folder',
     async (missing) => {
@@ -527,7 +645,7 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     expect(await readFile(role, 'utf8')).toBe('another edit')
   })
 
-  it('rolls back additions to a directory read as empty', async () => {
+  it('keeps commands added by the user after a snapshot of an empty folder', async () => {
     const { a, b, settle } = await makePair()
     await seedFiles(a)
     await settle()
@@ -539,7 +657,7 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     const later = join(a.commandsDir, 'later.md')
     await writeFile(later, 'new')
     await a.manager.rollback(backupCreated!.id)
-    expect(await fileExists(later)).toBe(false)
+    expect(await readFile(later, 'utf8')).toBe('new')
     expect(await readFile(join(a.rolesDir, 'reviewer.md'), 'utf8')).toBe('# Reviewer v1\n')
   })
 
