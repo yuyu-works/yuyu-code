@@ -59,7 +59,7 @@ function fixture(enabled = kit.IOS_PARITY_UI, initialPath = '/app') {
   parts.BackStep = load('components/BackStep.ets', parts).BackStep;
   parts.Scrim = load('components/Scrim.ets', parts).Scrim;
   const { PopEntry, PopMenu, popSections } = load('components/PopMenu.ets', parts);
-  const { Drawer } = load('components/Drawer.ets', parts);
+  const { Drawer } = load('components/Drawer.ets', { ...parts, withAlpha: color => color });
   const view = {};
   Object.assign(parts, { PopEntry, popSections, Drawer: props => {
     view.drawer = props;
