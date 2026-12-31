@@ -70,7 +70,7 @@ function windows(value: Object | null | undefined): UsageLimitsWindow[] {
       : undefined;
     return { window: text(row.window), label: text(row.label), usedPercent: optionalNumber(row.usedPercent),
       resetsAt: optionalNumber(row.resetsAt), state: text(row.state), observedAt: numeric(row.observedAt), models,
-      extraUsage: optionalBoolean(row.extraUsage) };
+      extraUsage: optionalBoolean(row.extraUsage), amount: row.amount ?? undefined };
   });
 }
 function balances(value: Object | null | undefined): UsageLimitsBalance[] {

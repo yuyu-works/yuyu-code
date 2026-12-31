@@ -85,15 +85,15 @@ test('computerFigure reports the primary group percentage rather than a used-up 
   assert.equal(computerFigure('h1', expiredPrimary, agent, 'used', 'en', now), undefined);
 });
 
-test('orderedQuota sorts both risk and reset by the primary group', () => {
+test('orderedQuota ranks risk by the primary group and reset by all windows', () => {
   const antigravity = makeCard('ag', 'Antigravity', limitsOf('gemini primary while claude and gpt are used up'));
   const other = makeCard('other', 'Other', [
     { window: 'five_hour', label: '5-hour', usedPercent: 80, resetsAt: now + 5400000, state: 'ok', observedAt: now },
   ]);
   const ids = new Map([['ag', 'ag'], ['other', 'other']]);
   assert.deepEqual(orderedQuota([antigravity, other], 'risk', ids, '', now).map(card => card.id), ['other', 'ag']);
-  // Gemini resets in 2h while Claude and GPT resets in 1h; Other resets in 1.5h, so Other comes first.
-  assert.deepEqual(orderedQuota([antigravity, other], 'reset', ids, '', now).map(card => card.id), ['other', 'ag']);
+  // The secondary group resets before Other, so the reset order differs from risk.
+  assert.deepEqual(orderedQuota([antigravity, other], 'reset', ids, '', now).map(card => card.id), ['ag', 'other']);
 });
 
 test('UsageLimitsSection priority follows primary group and untimed reached windows avoid empty reset text', () => {

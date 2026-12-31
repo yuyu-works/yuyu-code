@@ -25,6 +25,7 @@ export function formattedPlanPercent(usedPercent: number, mode: PlanLimitDisplay
 }
 
 export interface UsageLimitsWindow {
+  amount?: Object;
   window: string;
   label: string;
   usedPercent?: number | null;
