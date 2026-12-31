@@ -63,7 +63,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
-import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
@@ -244,9 +243,6 @@ fun MarketplaceScreen(
     }
     var activeHostId by remember(host.id, initialTab, initialFilter) { mutableStateOf(initialEntryHostId) }
     val activeHost = appState.hosts.firstOrNull { it.id == activeHostId } ?: host
-    LaunchedEffect(activeHostId, activeHost) {
-        if (activeHostId != activeHost.id) activeHostId = activeHost.id
-    }
     val hostUi by activeHost.state.collectAsState()
     val agentNames = remember(hostUi.agents) { hostUi.agents.associate { it.id to it.name } }
 
@@ -295,15 +291,7 @@ fun MarketplaceScreen(
     val ownPlugins = marketState.ownPlugins
     val builtInSkills = marketState.builtInSkills
     val skillUpdates = marketState.skillUpdates
-    val updatingAll = marketStore.updates.busy
-    var selectionEpoch by remember { mutableStateOf(0L) }
-    val batchSelection = remember(activeHost, routes, selectionEpoch) {
-        marketStore.updates.selection {
-            activeHostId == activeHost.id && app.hostById(activeHost.id) === activeHost &&
-                activeHost.state.value.marketRoutes === routes && marketStore.state.value.routes === routes
-        }
-    }
-    DisposableEffect(batchSelection) { onDispose { batchSelection.close() } }
+    val updatingAll = marketState.updatingAll
     val hostMarketAccount = rememberPublishingAccount(activeHost, hostUi)
     val published = marketState.published?.takeIf { it.account == hostMarketAccount }
     val workflowList = marketState.workflowList
@@ -422,7 +410,7 @@ fun MarketplaceScreen(
     }
 
     // Live host events
-    LaunchedEffect(activeHost, routes) {
+    LaunchedEffect(activeHost.id) {
         activeHost.channel.events.collect { raw ->
             val obj = raw.payload as? JsonObject ?: return@collect
             MarketConnectionChange.fromEvent(obj)?.let { change ->
@@ -438,12 +426,9 @@ fun MarketplaceScreen(
                 return@collect
             }
             if (obj.str("type") == "plugins.changed") {
-                val before = marketStore.state.value.installedPlugins
-                val refreshedPlugins = runCatchingActive { activeHost.client.plugins() }.getOrNull() ?: return@collect
-                if (activeHost.state.value.marketRoutes !== routes) return@collect
-                marketStore.updateFor(routes) {
-                    it.copy(installedPlugins = reconcilePluginRead(before, it.installedPlugins, refreshedPlugins))
-                }
+                val refreshedPlugins = runCatching { activeHost.client.plugins() }
+                    .getOrDefault(marketStore.state.value.installedPlugins)
+                marketStore.update { it.copy(installedPlugins = refreshedPlugins) }
             }
         }
     }
@@ -995,89 +980,90 @@ fun MarketplaceScreen(
                                 onUpdateAll = {
                                     if (updatingAll || updateCandidates.isEmpty()) return@installedSectionItems
                                     val initialCandidates = updateCandidates
-                                    val hostName = hostUi.name
-                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                        batchSelection.run(
-                                            hostName = hostName,
-                                            allow = {
-                                                marketStore.updateFor(routes) { it.copy(error = null) }
-                                                initialCandidates.none { it is InstalledUpdateCandidate.PluginUpdate } ||
-                                                    activeHost.answers.verifyAllow(allows = true, grantsFullAccess = false)
-                                            },
-                                            update = { current ->
-                                                // A completed item may need a fresh read if the page leaves mid-batch.
-                                                marketStore.markInstalledDirty()
-                                                runMarketUpdateAll(
-                                                    candidates = initialCandidates,
-                                                    expectedSession = routes,
-                                                    checkPluginUpdates = { pluginId ->
-                                                        activeHost.client.checkPluginUpdates(pluginId)
-                                                    },
-                                                    applyPluginUpdate = { pluginId ->
-                                                        activeHost.client.applyPluginUpdate(pluginId)
-                                                    },
-                                                    latestState = {
-                                                        val raw = marketStore.state.value
-                                                        val activeSession = if (current()) routes else null
-                                                        val cur = raw.keptFor(routes)
-                                                        val themes = themeStore.state.value
-                                                        MarketUpdateAllSnapshot(
-                                                            plugins = cur.installedPlugins,
-                                                            skills = cur.settings.skills,
-                                                            skillUpdates = cur.skillUpdates,
-                                                            communityInstalled = cur.communityInstalledState,
-                                                            workflows = cur.workflowList,
-                                                            installedThemes = themes.installed,
-                                                            installingKeys = cur.installingKeys,
-                                                            installingThemeListingId = themes.installingListingId,
-                                                            selectedThemeId = themes.selectedId,
-                                                            session = activeSession,
+                                    marketStore.update { it.copy(updatingAll = true, error = null) }
+                                    scope.launch {
+                                        try {
+                                            if (initialCandidates.any { it is InstalledUpdateCandidate.PluginUpdate } &&
+                                                !activeHost.answers.verifyAllow(allows = true, grantsFullAccess = false)
+                                            ) {
+                                                return@launch
+                                            }
+                                            val result = runMarketUpdateAll(
+                                                candidates = initialCandidates,
+                                                expectedSession = routes,
+                                                checkPluginUpdates = { pluginId ->
+                                                    activeHost.client.checkPluginUpdates(pluginId)
+                                                },
+                                                applyPluginUpdate = { pluginId ->
+                                                    activeHost.client.applyPluginUpdate(pluginId)
+                                                },
+                                                latestState = {
+                                                    val raw = marketStore.state.value
+                                                    val liveRoutes = activeHost.state.value.marketRoutes
+                                                    val activeSession = when {
+                                                        liveRoutes !== routes -> liveRoutes
+                                                        raw.routes != null && raw.routes !== routes -> raw.routes
+                                                        else -> routes
+                                                    }
+                                                    val cur = raw.keptFor(routes)
+                                                    val themes = themeStore.state.value
+                                                    MarketUpdateAllSnapshot(
+                                                        plugins = cur.installedPlugins,
+                                                        skills = cur.settings.skills,
+                                                        skillUpdates = cur.skillUpdates,
+                                                        communityInstalled = cur.communityInstalledState,
+                                                        workflows = cur.workflowList,
+                                                        installedThemes = themes.installed,
+                                                        installingKeys = cur.installingKeys,
+                                                        installingThemeListingId = themes.installingListingId,
+                                                        selectedThemeId = themes.selectedId,
+                                                        session = activeSession,
+                                                    )
+                                                },
+                                                reloadPlugins = { activeHost.client.plugins() },
+                                                onPluginsUpdated = { incoming ->
+                                                    marketStore.updateFor(routes) { cur ->
+                                                        cur.copy(
+                                                            installedPlugins = mergeUpdatedPlugins(
+                                                                cur.installedPlugins,
+                                                                incoming,
+                                                            ),
                                                         )
-                                                    },
-                                                    reloadPlugins = { activeHost.client.plugins() },
-                                                    onPluginsUpdated = { incoming ->
-                                                        marketStore.updateFor(routes) { cur ->
-                                                            cur.copy(
-                                                                installedPlugins = mergeUpdatedPlugins(
-                                                                    cur.installedPlugins,
-                                                                    incoming,
-                                                                ),
-                                                            )
-                                                        }
-                                                    },
-                                                    onPluginUpdated = { updated ->
-                                                        marketStore.updateFor(routes) { cur ->
-                                                            cur.copy(
-                                                                installedPlugins = mergeUpdatedPlugins(
-                                                                    cur.installedPlugins,
-                                                                    listOf(updated),
-                                                                ),
-                                                            )
-                                                        }
-                                                    },
-                                                    addSkill = { src -> activeHost.client.addSkill(src) },
-                                                    reloadSkill = { skillId -> activeHost.client.reloadSkill(skillId) },
-                                                    addCommunityWorkflow = { listingId ->
-                                                        activeHost.client.addCommunityWorkflow(listingId)
-                                                    },
-                                                    installTheme = { listingId, use ->
-                                                        themeStore.installMarketplace(
-                                                            listingId = listingId,
-                                                            host = activeHost,
-                                                            update = true,
-                                                            use = use,
-                                                            isCurrent = current,
+                                                    }
+                                                },
+                                                onPluginUpdated = { updated ->
+                                                    marketStore.updateFor(routes) { cur ->
+                                                        cur.copy(
+                                                            installedPlugins = mergeUpdatedPlugins(
+                                                                cur.installedPlugins,
+                                                                listOf(updated),
+                                                            ),
                                                         )
-                                                    },
-                                                )
-                                            },
-                                            show = { app.showToast(it) },
-                                            reload = { current ->
-                                                marketStore.loadAll(activeHost, true, routes, isCurrent = current) {
-                                                    if (current()) themeStore.refresh(activeHost, current)
-                                                }
-                                            },
-                                        )
+                                                    }
+                                                },
+                                                addSkill = { src -> activeHost.client.addSkill(src) },
+                                                reloadSkill = { skillId -> activeHost.client.reloadSkill(skillId) },
+                                                addCommunityWorkflow = { listingId ->
+                                                    activeHost.client.addCommunityWorkflow(listingId)
+                                                },
+                                                installTheme = { listingId, use ->
+                                                    themeStore.installMarketplace(
+                                                        listingId = listingId,
+                                                        host = activeHost,
+                                                        update = true,
+                                                        use = use,
+                                                    )
+                                                },
+                                            )
+                                            result.summary?.let { summary ->
+                                                app.showToast(formatMarketUpdateAllSummary(summary))
+                                            }
+                                            if (activeHost.state.value.marketRoutes === routes) {
+                                                reloadCore(refreshRemote = true)
+                                            }
+                                        } finally {
+                                            marketStore.update { it.copy(updatingAll = false) }
+                                        }
                                     }
                                 },
                                 onOpenImportAgents = { modals.showImportAgentsSheet = true },
@@ -1222,8 +1208,6 @@ fun MarketplaceScreen(
         modals = modals,
         onSwitchHost = { nextHost ->
             if (nextHost.id != activeHost.id) {
-                batchSelection.close()
-                selectionEpoch++
                 marketStore.cancelCommunityPagination()
             }
             marketStore.saveScrollPosition(

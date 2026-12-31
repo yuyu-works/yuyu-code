@@ -167,13 +167,13 @@ internal data class MarketplaceUiSnapshot(
     val ownPlugins: AgentOwnPlugins? = null,
     val builtInSkills: List<BuiltInSkill> = emptyList(),
     val skillUpdates: List<SkillUpdateInfo> = emptyList(),
+    val updatingAll: Boolean = false,
     val published: MarketPublished? = null,
     val workflowList: List<WorkflowEntry> = emptyList(),
 
     val hasLoadedOnce: Boolean = false,
     val loading: Boolean = true,
     val refreshing: Boolean = false,
-    val refreshOwner: Any? = null,
     val error: String? = null,
     val installingKeys: Set<String> = emptySet(),
     val lastSkillInstall: SkillInstalled? = null,
@@ -182,7 +182,6 @@ internal data class MarketplaceUiSnapshot(
     val lastFetchedCommunityQuery: MarketplaceCommunityQuery? = null,
     val lastFetchedSearchQuery: String? = null,
     val installedDirty: Boolean = false,
-    val installedRevision: Long = 0L,
     val catalogDirty: Boolean = false,
     val lastLoadedConnectionEpoch: Long = -1L,
     /** The signed-in connection the account's datasets were read over; see [keptFor]. */
@@ -206,7 +205,6 @@ internal data class MarketplaceUiSnapshot(
         hasLoadedOnce = false,
         loading = true,
         refreshing = false,
-        refreshOwner = null,
         error = null,
         pendingSkillError = null,
         installingKeys = emptySet(),
@@ -251,7 +249,6 @@ internal data class MarketplaceUiSnapshot(
  * without resetting to loading or refetching unnecessarily.
  */
 internal class MarketplaceStateHolder {
-    val updates = MarketUpdateSlot()
     private val _state = MutableStateFlow(MarketplaceUiSnapshot())
     val state: StateFlow<MarketplaceUiSnapshot> = _state.asStateFlow()
 
@@ -778,7 +775,7 @@ internal class MarketplaceStateHolder {
 
     /** Flags that installed/connection state changed on a detail screen and should refresh silently on return. */
     fun markInstalledDirty() {
-        _state.update { cur -> cur.copy(installedDirty = true, installedRevision = cur.installedRevision + 1) }
+        _state.update { cur -> if (cur.installedDirty) cur else cur.copy(installedDirty = true) }
     }
 
     /** Flags that catalog/published listings changed (e.g. publish/delete) and need a full reload on return. */

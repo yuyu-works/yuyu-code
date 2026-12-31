@@ -414,45 +414,6 @@ class MarketplaceCancelledLoadTest {
     }
 
     @Test
-    fun olderRefreshCannotClearANewerBatchChange() = runTest {
-        for (full in listOf(false, true)) {
-            val routes = host.state.value.marketRoutes
-            val holder = MarketplaceStateHolder()
-            holder.keepFor(routes)
-            holder.update { it.copy(hasLoadedOnce = true, loading = false) }
-            holder.markInstalledDirty()
-            val release = CompletableDeferred<Unit>()
-            val old = launch(start = CoroutineStart.UNDISPATCHED) {
-                holder.refresh(routes, full) { release.await() }
-            }
-            holder.markInstalledDirty()
-            release.complete(Unit)
-            old.join()
-            assertEquals(
-                MarketplaceEntryLoadAction.REFRESH_INSTALLED_ONLY,
-                holder.resolveEntryLoadAction(host.state.value.connectionEpoch),
-            )
-        }
-    }
-
-    @Test
-    fun `leaving during the final batch refresh keeps the installed list dirty for the next visit`() = runTest {
-        val holder = MarketplaceStateHolder()
-        holder.update { it.copy(hasLoadedOnce = true, loading = false, lastLoadedConnectionEpoch = 1L) }
-        holder.markInstalledDirty()
-        var selected = true
-        channel.handle("settings.get") {
-            selected = false
-            Json.parseToJsonElement(oneInstalled)
-        }
-        holder.loadAll(host, refreshRemote = true, isCurrent = { selected }) { error("stale refresh") }
-        assertEquals(listOf("settings.get"), channel.recorded.map { it.method })
-        assertFalse(holder.state.value.refreshing)
-        assertNull(holder.state.value.error)
-        assertEquals(MarketplaceEntryLoadAction.REFRESH_INSTALLED_ONLY, holder.resolveEntryLoadAction(1L))
-    }
-
-    @Test
     fun `a cancelled refresh keeps the catalog and stops refreshing`() = runTest {
         val holder = MarketplaceStateHolder()
         holder.update { it.copy(hasLoadedOnce = true, loading = false, installedDirty = true) }

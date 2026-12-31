@@ -58,8 +58,6 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 /**
  * Local typography preference on this device.
@@ -337,25 +335,19 @@ class ThemeStore(
         return hosts.firstOrNull { it.state.value.linkVisual == HostLinkVisual.Online }
     }
 
-    private val refreshSequence = AtomicLong()
-    private val installSequence = AtomicLong()
-
     /** Fetches installed themes from [host], updates the offline cache, and syncs active assets. */
-    suspend fun refresh(host: HostModel?, isCurrent: () -> Boolean = { true }) {
+    suspend fun refresh(host: HostModel?) {
         if (host == null || !host.isOnline) return
-        val request = refreshSequence.incrementAndGet()
         _state.update { it.copy(loadingThemes = true) }
         try {
             val result = host.client.hostThemes()
-            if (!isCurrent()) return
             applyHostThemesSnapshot(result, hostId = host.id, hostName = host.state.value.name)
             assetSyncJob?.cancel()
-            fetchMissingAssetsForActiveTheme(host, isCurrent)
+            fetchMissingAssetsForActiveTheme(host)
         } catch (_: Throwable) {
-            currentCoroutineContext().ensureActive()
             // Older hosts without `themes.get` keep the local offline cache intact.
         } finally {
-            if (request == refreshSequence.get()) _state.update { it.copy(loadingThemes = false) }
+            _state.update { it.copy(loadingThemes = false) }
         }
     }
 
@@ -499,9 +491,7 @@ class ThemeStore(
     }
 
     /** Selects a theme locally on this device (`kettu` or an installed theme ID) and updates UI immediately. */
-    fun select(id: String, host: HostModel? = null) = select(id, host, syncInBackground = true)
-
-    private fun select(id: String, host: HostModel?, syncInBackground: Boolean) {
+    fun select(id: String, host: HostModel? = null) {
         val cur = _state.value
         if (id == YuyuThemeConstants.BUILTIN_ID) {
             assetCacheEpoch.incrementAndGet()
@@ -556,7 +546,7 @@ class ThemeStore(
             )
         }
         applyAudioForCurrentState()
-        if (syncInBackground && host != null && host.isOnline) {
+        if (host != null && host.isOnline) {
             syncActiveAssetsInBackground(host)
         }
     }
@@ -614,10 +604,7 @@ class ThemeStore(
         host: HostModel,
         update: Boolean = false,
         use: Boolean = true,
-        isCurrent: (() -> Boolean)? = null,
     ): ThemeInstallResponse {
-        val current = isCurrent ?: { true }
-        val request = installSequence.incrementAndGet()
         _state.update { it.copy(installingListingId = listingId) }
         return try {
             val response = host.client.installMarketplaceTheme(
@@ -625,21 +612,18 @@ class ThemeStore(
                 update = update,
                 use = use,
             )
-            if (current() && response.status == "installed" && !response.id.isNullOrBlank()) {
+            if (response.status == "installed" && !response.id.isNullOrBlank()) {
                 val installedId = response.id!!
                 invalidateCachedAssets(installedId)
-                refresh(host, current)
-                if (!current()) return response
+                refresh(host)
                 val shouldActivate = use || response.show == true
                 if (shouldActivate) {
-                    select(installedId, host, syncInBackground = isCurrent == null)
-                    // Keep any missing assets in the batch coroutine, including after activation.
-                    if (isCurrent != null && current()) fetchMissingAssetsForActiveTheme(host, current)
+                    select(installedId, host = host)
                 }
             }
             response
         } finally {
-            if (request == installSequence.get()) _state.update { it.copy(installingListingId = null) }
+            _state.update { it.copy(installingListingId = null) }
         }
     }
 
@@ -837,7 +821,7 @@ class ThemeStore(
     }
 
     /** Downloads any missing applicable assets (backgrounds, fonts, sounds) for the active theme. */
-    suspend fun fetchMissingAssetsForActiveTheme(host: HostModel, isCurrent: () -> Boolean = { true }) {
+    suspend fun fetchMissingAssetsForActiveTheme(host: HostModel) {
         val diskCache = cache ?: return
         if (!host.isOnline) return
         val active = _state.value.activeInstalledTheme ?: return
@@ -849,15 +833,10 @@ class ThemeStore(
         val existing = diskCache.cachedAssets(active.id, requiredPaths).toMutableMap()
         var downloadedAny = false
         for (assetPath in requiredPaths) {
-            currentCoroutineContext().ensureActive()
-            if (!isCurrent()) return
             if (assetCacheEpoch.get() != startEpoch || _state.value.selectedId != active.id) return
             if (assetPath in existing) continue
             val classified = YuyuThemePath.classifyAsset(assetPath) ?: continue
-            val payload = runCatching { host.client.themeAsset(active.id, assetPath) }.getOrNull()
-            currentCoroutineContext().ensureActive()
-            if (!isCurrent()) return
-            if (payload == null) continue
+            val payload = runCatching { host.client.themeAsset(active.id, assetPath) }.getOrNull() ?: continue
             if (assetCacheEpoch.get() != startEpoch || _state.value.selectedId != active.id) return
             val bytes = payload.decodedBytes() ?: continue
             if (bytes.size > YuyuThemePath.maxBytes(classified.first)) continue
@@ -868,7 +847,7 @@ class ThemeStore(
             existing[assetPath] = saved
             downloadedAny = true
         }
-        if (downloadedAny && isCurrent() && assetCacheEpoch.get() == startEpoch && _state.value.selectedId == active.id) {
+        if (downloadedAny && assetCacheEpoch.get() == startEpoch && _state.value.selectedId == active.id) {
             ThemeBackgroundImageCache.clear()
             ThemeFontLoader.clear()
             _state.update { cur ->

@@ -31,10 +31,6 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
 import com.anzhiyu.yuyucode.kit.model.WorkflowSource
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeDefinition
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
@@ -180,115 +176,6 @@ class MarketUpdateAllTest {
         )
         assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 2, failed = 1), result.summary)
         assertFalse(result.summary!!.ok)
-    }
-
-    @Test
-    fun sessionChangesDuringPluginCheckStopWritesAndInstall() = runTest {
-        val plugin = samplePlugin()
-        val checked = plugin.copy(availableUpdate = PluginAvailableUpdate(version = "1.1.0", revision = "1.1.0"))
-        val original = Any()
-        var session = original
-        val calls = mutableListOf<String>()
-        runMarketUpdateAll(
-            candidates = listOf(InstalledUpdateCandidate.PluginUpdate(plugin, "1.1.0")),
-            expectedSession = original,
-            latestState = {
-                MarketUpdateAllSnapshot(
-                    listOf(plugin), emptyList(), emptyList(),
-                    CommunityInstalled(standings = mapOf(
-                        "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
-                    )), emptyList(), emptyList(), session = session,
-                )
-            },
-            checkPluginUpdates = { session = Any(); listOf(checked) },
-            onPluginsUpdated = { calls += "store" },
-            applyPluginUpdate = { calls += "install"; plugin },
-            onPluginUpdated = { calls += "applied" },
-            reloadPlugins = { error("unexpected reload") },
-            addSkill = { error("unexpected skill") },
-            reloadSkill = { error("unexpected skill") },
-            addCommunityWorkflow = { error("unexpected workflow") },
-            installTheme = { _, _ -> error("unexpected theme") },
-        )
-        assertTrue(calls.isEmpty())
-    }
-
-    @Test
-    fun approvalNeededAfterListingIsCountedWithoutInstalling() = runTest {
-        val plugin = samplePlugin()
-        val workflow = sampleWorkflow()
-        val result = runMarketUpdateAll(
-            candidates = listOf(
-                InstalledUpdateCandidate.PluginUpdate(plugin, "1.1.0"),
-                InstalledUpdateCandidate.CommunityWorkflowUpdate(workflow, "cccccccccc", "1.1.0"),
-            ),
-            latestState = {
-                MarketUpdateAllSnapshot(
-                    listOf(plugin.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "v2"))),
-                    emptyList(), emptyList(), null,
-                    listOf(workflow.copy(pending = WorkflowEntry.PendingVersion(hash = "v2", version = "1.1.0", at = 1.0))),
-                    emptyList(),
-                )
-            },
-            checkPluginUpdates = { error("unexpected check") },
-            applyPluginUpdate = { error("unexpected install") },
-            reloadPlugins = { error("unexpected reload") },
-            addSkill = { error("unexpected skill") },
-            reloadSkill = { error("unexpected skill") },
-            addCommunityWorkflow = { error("unexpected workflow") },
-            installTheme = { _, _ -> error("unexpected theme") },
-        )
-        assertEquals(List(2) { MarketUpdateOutcome.NEEDS_CONFIRMATION }, result.outcomes)
-    }
-
-    @Test
-    fun checkingOnePluginKeepsAnotherPluginsNewApproval() = runTest {
-        checkSecondApproval(fromCheck = false)
-        checkSecondApproval(fromCheck = true)
-    }
-
-    private suspend fun checkSecondApproval(fromCheck: Boolean) {
-        val first = samplePlugin()
-        val second = samplePlugin("p2", "bbbbbbbbbb")
-        val original = listOf(first, second)
-        var live = original
-        val checked = mutableListOf<String>()
-        val result = runMarketUpdateAll(
-            candidates = original.map { InstalledUpdateCandidate.PluginUpdate(it, "1.1.0") },
-            latestState = {
-                MarketUpdateAllSnapshot(
-                    live, emptyList(), emptyList(),
-                    CommunityInstalled(standings = listOf("aaaaaaaaaa", "bbbbbbbbbb").associateWith {
-                        CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0"))
-                    }), emptyList(), emptyList(),
-                )
-            },
-            checkPluginUpdates = { id ->
-                checked += id
-                val held = listOf(first, second.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "v2")))
-                if (fromCheck) held else original.also { live = held }
-            },
-            onPluginsUpdated = { live = mergeUpdatedPlugins(live, it) },
-            applyPluginUpdate = { error("unexpected install") },
-            reloadPlugins = { error("unexpected reload") },
-            addSkill = { error("unexpected skill") },
-            reloadSkill = { error("unexpected skill") },
-            addCommunityWorkflow = { error("unexpected workflow") },
-            installTheme = { _, _ -> error("unexpected theme") },
-        )
-        assertEquals(listOf(first.id), checked)
-        assertEquals(1, result.summary?.needsConfirmation)
-    }
-
-    @Test
-    fun disablingDuringCheckKeepsTheNewApprovalAndTheLocalToggle() {
-        val plugin = samplePlugin()
-        val disabled = plugin.copy(enabled = false)
-        val approval = PluginHeldUpdate(version = "1.1.0", revision = "v2")
-        val result = reconcilePluginRead(listOf(plugin), listOf(disabled), listOf(plugin.copy(held = approval))).single()
-        assertFalse(result.enabled)
-        assertEquals(approval, result.held)
-        assertEquals(MarketUpdateOutcome.NEEDS_CONFIRMATION, MarketUpdateOutcome.forPluginUpdate(plugin, result))
     }
 
     @Test
@@ -748,63 +635,13 @@ class MarketUpdateAllTest {
         )
         assertEquals(MarketUpdateBatchSummary(updated = 0, needsConfirmation = 0, failed = 3), preStart.summary)
 
-    }
-
-    @Test
-    fun leavingDuringConfirmationOrCheckDoesNotFinishANewerRun() = runTest {
-        for (duringCheck in listOf(false, true)) {
-            val slot = MarketUpdateSlot()
-            val first = slot.selection { true }
-            val started = CompletableDeferred<Unit>()
-            val resume = CompletableDeferred<Unit>()
-            val calls = mutableListOf<String>()
-            suspend fun pause() {
-                started.complete(Unit)
-                withContext(NonCancellable) { resume.await() }
-            }
-            val old = launch {
-                first.run(
-                    hostName = "A",
-                    allow = { if (!duringCheck) pause(); true },
-                    update = { current ->
-                        calls += "check"
-                        pause()
-                        if (current()) calls += "install"
-                        MarketUpdateAllResult(emptyList(), MarketUpdateBatchSummary(1, 0, 0))
-                    },
-                    show = { calls += it },
-                    reload = { calls += "reload" },
-                )
-            }
-            started.await()
-            first.close()
-            val returned = slot.selection { true }
-            returned.run("A", { true }, {
-                resume.complete(Unit)
-                old.join()
-                assertTrue(slot.busy)
-                MarketUpdateAllResult(emptyList(), null)
-            }, { calls += it }, { calls += "fresh" })
-            assertEquals(if (duringCheck) listOf("check", "fresh") else listOf("fresh"), calls)
-            assertFalse(slot.busy)
-        }
-    }
-
-    @Test
-    fun onlyTheCurrentComputerReportsAndReloads() = runTest {
-        val slot = MarketUpdateSlot()
-        val calls = mutableListOf<String>()
-        var sameAccount = true
-        val selected = slot.selection { sameAccount }
-        val result = MarketUpdateAllResult(emptyList(), MarketUpdateBatchSummary(1, 0, 0))
-        selected.run("Laptop", { true }, { result }, { calls += it }, { calls += "reload" })
-        assertTrue(calls.first().startsWith("Laptop"))
-        assertEquals("reload", calls.last())
-        calls.clear()
-        selected.run("Laptop", { sameAccount = false; true }, { calls += "check"; result },
-            { calls += it }, { calls += "reload" })
-        assertTrue(calls.isEmpty())
-        assertFalse(slot.busy)
+        val marketScreen = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketplaceScreen.kt")
+            .readText()
+        val afterSummary = marketScreen.substringAfter("result.summary?.let").substringBefore("} finally {")
+        assertTrue(
+            afterSummary.substringAfter("}").contains("reloadCore(refreshRemote = true)"),
+            "reloadCore should run even when result.summary is null",
+        )
     }
 
     @Test
