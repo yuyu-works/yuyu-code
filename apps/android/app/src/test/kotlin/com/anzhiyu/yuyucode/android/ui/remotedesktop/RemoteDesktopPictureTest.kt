@@ -961,6 +961,59 @@ class RemoteDesktopPictureTest {
     }
 
     @Test
+    fun aRestartedCaptureClockRendersItsFirstPositiveFrameWithoutFurtherRequests() = runTest {
+        // The second restart is below only the rejected timestamp, not the last rendered one.
+        for (binary in listOf(true, false)) for (restart in listOf(1L, 60_100_000L)) {
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+                legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
+                put("mode", "view")
+            } }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            val c = h.controller
+            try {
+                c.start()
+                runCurrent()
+                val stream = h.transport?.openedSessions?.single()
+                if (stream != null) bringToLive(stream, RemoteDesktopRouteKind.DIRECT,
+                    ready = sampleSessionReady(stream.viewerId, RemoteDesktopMode.VIEW))
+                fun frame(seq: Int, time: Long, cursor: Boolean = false) {
+                    val kind = if (time == 0L) RemoteDesktopFrameKind.CONFIG else RemoteDesktopFrameKind.KEY
+                    if (stream != null) sendVideoPacket(stream, kind, seq.toUInt(), included = cursor, capturedUs = time)
+                    else legacyPacket(channel, kind, seq, 0, included = cursor, capturedUs = time)
+                }
+                fun requests() = stream?.sentMessages?.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                    ?: channel.count("remoteDesktop.requestKeyframe")
+                frame(1, 0)
+                frame(2, 60_000_000)
+                assertTrue(c.uiState.value.hasCurrentPicture)
+                advanceTimeBy(500)
+                if (binary) notify(h, "display_asleep") else channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", "display_asleep")
+                })
+                runCurrent()
+                advanceTimeBy(1_000)
+                frame(3, 0)
+                frame(4, 60_480_000)
+                assertTrue(c.uiState.value.waitingForPicture)
+                assertEquals(1, requests())
+                advanceTimeBy(100)
+                frame(5, restart)
+                assertTrue(c.uiState.value.hasCurrentPicture)
+                assertFalse(c.uiState.value.canControl)
+                advanceTimeBy(300)
+                frame(6, restart + 300_000, cursor = true)
+                assertTrue(c.uiState.value.cursorIncluded)
+                advanceTimeBy(4_000)
+                assertEquals(1, requests())
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun sleepingViewersCoalesceRejectedPicturesAndRecheckTheDisplayBeforeRetrying() = runTest {
         for (binary in listOf(true, false)) for (end in listOf("still", "gap", "picture", "closed", "paused", "switch")) {
             val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {

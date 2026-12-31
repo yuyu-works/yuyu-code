@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 
 /** Translate a display interruption into the host's capture clock, shared by video and legacy RPC. */
 internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
+    private var lastUs = 0L
     private var offsetUs: Long? = null
     private var afterUs: Long? = null
     private var undatedAfterUs = 0L
@@ -18,6 +19,7 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
         private set
 
     fun reset() {
+        lastUs = 0L
         offsetUs = null
         afterUs = null
         undatedAfterUs = 0L
@@ -41,6 +43,14 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
 
     fun accepts(kind: RemoteDesktopFrameKind, capturedUs: Long): Boolean {
         if (kind == RemoteDesktopFrameKind.CONFIG) return true
+        // Older Windows hosts restart the clock when capture restarts. Count rejected samples too.
+        if (capturedUs > 0) {
+            if (capturedUs < lastUs) {
+                afterUs = null
+                offsetUs = null
+            }
+            lastUs = capturedUs
+        }
         val limit = afterUs
         retryAtMs = if (capturedUs == 0L) (undatedAfterUs + 999) / 1000 else 0L
         if (limit != null && capturedUs == 0L) return nowUs() >= undatedAfterUs
