@@ -104,7 +104,6 @@ import com.anzhiyu.yuyucode.kit.model.DiscoveredConfigProvider
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.BalanceScope
 import com.anzhiyu.yuyucode.kit.model.balanceScope
-import com.anzhiyu.yuyucode.kit.model.UsageMoney
 import com.anzhiyu.yuyucode.kit.model.usageMoney
 import com.anzhiyu.yuyucode.kit.model.ProviderAuthKind
 import com.anzhiyu.yuyucode.kit.model.ProviderConnectionState
@@ -452,15 +451,16 @@ fun ModelProvidersScreen(
     }
 }
 
-internal fun UsageMoney.providerBalanceLabel(isZh: Boolean): String? {
-    if (kind == "unlimited") return trU(isZh, "Unlimited", "不限额")
-    val value = amount ?: left ?: old ?: return null
-    val text = ProviderFormat.money(value, currency ?: return null)
-    return when {
-        old != null -> trU(isZh, "Last $text", "上次 $text")
-        left != null -> trU(isZh, "Key quota $text", "密钥额度 $text")
-        else -> text
-    }
+internal val HostModelProvider.hasBalanceError get() = !balance?.error.isNullOrEmpty()
+
+internal fun HostModelProvider.providerBalanceLabel(isZh: Boolean): String? {
+    // Invalid keys and failed auto detection can still carry the last amount.
+    if (hasBalanceError) return ProviderFormat.balance(balance)?.let { trU(isZh, "Last $it", "上次 $it") }
+    val reading = usageMoney(isLocal, balanceSpec?.reader, balance)
+    if (reading.kind == "unlimited") return trU(isZh, "Unlimited", "不限额")
+    val value = reading.amount ?: reading.left ?: return null
+    val text = ProviderFormat.money(value, reading.currency ?: return null)
+    return if (reading.left != null) trU(isZh, "Key quota $text", "密钥额度 $text") else text
 }
 
 @Composable
@@ -475,8 +475,7 @@ private fun ProviderListRow(
         ProviderConnectionState.AUTH_ERROR, ProviderConnectionState.ERROR, ProviderConnectionState.UNREACHABLE -> colors.dangerStrong
         ProviderConnectionState.UNKNOWN -> colors.faint
     }
-    val reading = usageMoney(provider.isLocal, provider.balanceSpec?.reader, provider.balance)
-    val balanceLabel = reading.providerBalanceLabel(YuyuStrings.isChinese())
+    val balanceLabel = provider.providerBalanceLabel(YuyuStrings.isChinese())
     val subtitle = buildList {
         provider.endpoints.primaryHost?.let { add(it) }
         add(YuyuStrings.tf("%lld models", provider.enabledModelsCount))
@@ -538,8 +537,8 @@ private fun ProviderListRow(
         if (balanceLabel != null) {
             YuyuTag(
                 text = balanceLabel,
-                color = if (reading.old != null) colors.warning else colors.success,
-                background = if (reading.old != null) colors.warningTint else colors.successTint,
+                color = if (provider.hasBalanceError) colors.warning else colors.success,
+                background = if (provider.hasBalanceError) colors.warningTint else colors.successTint,
             )
         }
         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)

@@ -6,9 +6,12 @@ import com.anzhiyu.yuyucode.android.app.balanceRequestKey
 import com.anzhiyu.yuyucode.android.app.retainingBalanceFailures
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.hosts.providerBalanceLabel
+import com.anzhiyu.yuyucode.android.ui.hosts.hasBalanceError
 import com.anzhiyu.yuyucode.kit.model.*
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -32,6 +35,51 @@ class BalanceRefreshTest {
     private val original = listOf(first, second)
     private val host = MutableStateFlow(HostUiState("host", "Mac", linkVisual = HostLinkVisual.Online, providers = original))
     private val requests = BalanceRequests(host)
+
+    @Test
+    fun cardRetryOutlivesTheListItemButNotTheUsagePage() = runTest {
+        val pageJob = Job()
+        val scope = CoroutineScope(coroutineContext + pageJob)
+        host.value = host.value.copy(providers = listOf(first))
+        val target = UsageProviders(listOf(host.value)).rows.values.single().target
+        val reply = CompletableDeferred<HostProviderBalance>()
+        var calls = 0
+        val retry = balanceRetry(scope, read = { source ->
+            requests.refresh(source.provider) { calls++; reply.await() }
+        }) { error("Unexpected failure for $it") }
+        val item = launch(start = CoroutineStart.UNDISPATCHED) {
+            retry(target)
+            awaitCancellation()
+        }
+        testScheduler.runCurrent()
+        val syncing = CompletableDeferred<Unit>()
+        val page = async {
+            refreshUsageBalances(listOf(host.value), sync = { syncing.await() }) { state, provider ->
+                requests.refresh(provider, state.onlineEpoch) { calls++; reply.await() }
+            }
+        }
+        testScheduler.runCurrent()
+        item.cancelAndJoin()
+        assertEquals(1, calls)
+        assertEquals(true, first.balanceRequestKey in requests.inFlight.value)
+        reply.complete(HostProviderBalance(total = 7.0))
+        testScheduler.runCurrent()
+        assertEquals(7.0, host.value.providers.single().balance?.total)
+        syncing.complete(Unit)
+        assertEquals(emptyList<String>(), page.await())
+        assertEquals(1, calls)
+        assertEquals(7.0, host.value.providers.single().balance?.total)
+
+        val hanging = balanceRetry(scope, read = { source ->
+            requests.refresh(source.provider) { awaitCancellation() }
+        }) { error("Cancellation must not report a failure") }
+        hanging(target)
+        testScheduler.runCurrent()
+        assertEquals(true, first.balanceRequestKey in requests.inFlight.value)
+        pageJob.cancelAndJoin()
+        assertEquals(true, requests.inFlight.value.isEmpty())
+        assertNull(host.value.providers.single().balance?.error)
+    }
 
     @Test
     fun changedConfigurationStartsItsOwnReadAndKeepsItsBusyState() = runTest {
@@ -128,10 +176,23 @@ class BalanceRefreshTest {
 
     @Test
     fun providerListLabelsThePreviousAmountInItsOwnCurrency() {
-        val old = usageMoney(false, "auto", first.balance?.copy(error = "timeout", currency = "CNY"))
-        assertEquals("上次 ¥30.00", old.providerBalanceLabel(true))
-        assertEquals("Last ¥30.00", old.providerBalanceLabel(false))
-        assertNull(old.copy(old = null).providerBalanceLabel(true))
+        for ((reader, error) in listOf(
+            "auto" to "timeout",
+            "deepseek" to "Balance request failed (HTTP 401).",
+            "auto" to "No supported balance endpoint was detected.",
+        )) {
+            val old = first.copy(balanceSpec = ProviderBalanceSpec(reader),
+                balance = first.balance?.copy(error = error, currency = "CNY"))
+            assertEquals(true, old.hasBalanceError)
+            assertEquals("上次 ¥30.00", old.providerBalanceLabel(true))
+            assertEquals("Last ¥30.00", old.providerBalanceLabel(false))
+            assertNull(old.copy(balance = old.balance?.copy(total = null)).providerBalanceLabel(true))
+            assertNull(old.copy(balance = old.balance?.copy(total = Double.NaN)).providerBalanceLabel(true))
+        }
+        val key = first.copy(balance = HostProviderBalance(total = 7.0, currency = "CNY", scope = "key"))
+        assertEquals(false, key.hasBalanceError)
+        assertEquals("密钥额度 ¥7.00", key.providerBalanceLabel(true))
+        assertEquals("Unlimited", key.copy(balance = HostProviderBalance(unlimited = true)).providerBalanceLabel(false))
     }
 
     @Test
@@ -200,9 +261,12 @@ class BalanceRefreshTest {
             assertEquals(providers, host.value.providers)
         }
         host.value = host.value.copy(providers = listOf(first))
+        val reconnected = CompletableDeferred<Unit>()
         val failed = refreshUsageBalances(listOf(host.value), sync = {
             host.update { it.copy(connectionEpoch = it.connectionEpoch + 1) }
+            reconnected.complete(Unit)
         }) { state, provider ->
+            reconnected.await()
             requests.refresh(provider, state.onlineEpoch) { first.balance }
         }
         assertEquals(listOf("Alpha"), failed)
