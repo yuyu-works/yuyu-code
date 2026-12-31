@@ -34,7 +34,10 @@ import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.client.providerPresets
 import com.anzhiyu.yuyucode.kit.model.*
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 internal class UsageProviders(states: List<HostUiState>) {
@@ -78,25 +81,29 @@ internal class UsageProviders(states: List<HostUiState>) {
         val action = words(CountForms.english("%lld {needs|need} attention", page.needs), "${page.needs} 家要处理")
         return "$count · $action"
     }
-
-    suspend fun refresh(app: AppModel, one: ProviderRow? = null) = refreshBalances(one) { target ->
-        val reading = app.hostById(target.hostId)?.refreshUsageBalance(target.provider)
-        reading != null && reading.error.isNullOrEmpty()
-    }
-
-    suspend fun refreshBalances(one: ProviderRow? = null, read: suspend (BalanceSource) -> Boolean): List<String> {
-        val targets = (one?.let(::listOf) ?: rows.values).filter {
-            it.online && it.target.provider.balanceSpec != null && it.reading.kind != "unsupported"
-        }
-        val failed = ConcurrentHashMap.newKeySet<String>()
-        refreshVisibleFirst(targets, { it.reading.priority < 3 }) { row ->
-            if (!read(row.target)) failed.add(row.target.provider.name)
-        }
-        return failed.sorted()
-    }
 }
 
-internal fun balanceRefreshFailure(names: List<String>, isZh: Boolean): String {
+// Read every eligible configuration, including synced copies that share a single card.
+internal suspend fun refreshUsageBalances(
+    states: List<HostUiState>, sync: suspend () -> Unit,
+    read: suspend (HostUiState, HostModelProvider) -> HostProviderBalance?,
+): List<String> = coroutineScope {
+    withTimeoutOrNull(30_000L) { sync() }
+    states.filter { it.onlineEpoch != null }.map { state ->
+        async {
+            val failures = mutableListOf<String>()
+            for (provider in state.providers) {
+                if (provider.isLocal || provider.balanceSpec == null) continue
+                val reading = read(state, provider)
+                if (reading == null || !reading.error.isNullOrEmpty()) failures.add(provider.name)
+            }
+            failures
+        }
+    }.awaitAll().flatten().distinct().sorted()
+}
+
+internal fun balanceRefreshFailure(names: List<String>, isZh: Boolean): String? {
+    if (names.isEmpty()) return null
     val providers = names.joinToString(if (isZh) "、" else ", ")
     return trU(isZh, "Couldn’t refresh balances for $providers", "${providers} 的余额没刷到")
 }
@@ -342,8 +349,11 @@ internal fun LazyListScope.balances(
                 val tile = if (columns == 1) Modifier.weight(1f) else Modifier.weight(1f).fillMaxHeight()
                 BalanceCard(row, tile, { edit(row) }, { scope.launch { website(row, context) } },
                     { scope.launch {
-                        val failed = data.refresh(app, row)
-                        if (failed.isNotEmpty()) app.showToast(balanceRefreshFailure(failed, YuyuStrings.isChinese()))
+                        val target = row.target
+                        val reading = app.hostById(target.hostId)?.refreshUsageBalance(target.provider)
+                        if (reading == null || !reading.error.isNullOrEmpty()) {
+                            balanceRefreshFailure(listOf(target.provider.name), YuyuStrings.isChinese())?.let { app.showToast(it) }
+                        }
                     } })
             }
             if (keys.size < columns) Spacer(Modifier.weight((columns - keys.size).toFloat()))

@@ -519,14 +519,16 @@ fun UsageTabScreen(
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
         if (online.isEmpty() || syncing) return
+        val targets = if (pinnedAgent == null) online.map { it.state.value } else emptyList()
         syncing = true
         scope.launch {
             try {
-                coordinator.refreshUsage(online, pinnedAgent, plans.visible.toSet())
-                val failed = if (pinnedAgent == null) UsageProviders(online.map { it.state.value }).refresh(app)
-                    else emptyList()
-                app.showToast(if (failed.isEmpty()) trU(isZh, "Usage synced", "已同步最新用量与限额")
-                    else balanceRefreshFailure(failed, isZh))
+                val failed = refreshUsageBalances(targets, sync = {
+                    coordinator.refreshUsage(online, pinnedAgent, plans.visible.toSet())
+                }) { state, provider ->
+                    app.hostById(state.id)?.refreshUsageBalance(provider, state.onlineEpoch)
+                }
+                balanceRefreshFailure(failed, isZh)?.let { app.showToast(it) }
             } finally {
                 syncing = false
             }

@@ -3734,8 +3734,11 @@ class HostModel(
         val mainModel: String,
     )
 
-    internal suspend fun refreshUsageBalance(provider: HostModelProvider): HostProviderBalance? =
-        _state.refreshUsageBalance(provider, active = { scope.isActive }) { client.refreshProviderBalance(provider.id) }
+    internal suspend fun refreshUsageBalance(
+        provider: HostModelProvider, epoch: Long? = _state.value.onlineEpoch,
+    ): HostProviderBalance? = _state.refreshUsageBalance(provider, epoch, active = { scope.isActive }) {
+        client.refreshProviderBalance(provider.id)
+    }
 
     /** Refreshes cached model providers from `providers.list`. */
     suspend fun refreshProviders() {
