@@ -832,6 +832,40 @@ describe('desktop daemon pair retry', () => {
   })
 })
 
+it('passes the actual resource editor to both the draft read and the queued publication', async () => {
+  const manager = {
+    act: (_id: string, run: () => unknown) => run(),
+    formDraft: vi.fn().mockResolvedValue(null),
+    publishResourceVersion: vi.fn().mockResolvedValue({ ok: true }),
+  }
+  registerIpcHandlers({
+    hosted: { require: () => manager },
+  } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const teamId = '11111111-1111-4111-8111-111111111111'
+  const resourceId = '22222222-2222-4222-8222-222222222222'
+  for (const contents of [new FakeContents(), new FakeContents()]) {
+    watch(contents)
+    const event = eventFrom(contents)
+    await ipcHandlers.get('teams:form-draft')!(event, {
+      teamId,
+      resourceId,
+      form: 'resource',
+      instanceId: 'company',
+      myAccountId: '33333333-3333-4333-8333-333333333333',
+    })
+    await ipcHandlers.get('teams:resource-publish')!(event, {
+      teamId,
+      resourceId,
+      scope: 'team',
+      name: 'Guide',
+      kind: 'skill',
+      body: 'Some text',
+    })
+    expect(manager.formDraft.mock.lastCall?.[1]).toBe(contents)
+    expect(manager.publishResourceVersion.mock.lastCall?.[1]).toBe(contents)
+  }
+})
+
 describe('the team edition while its flag is off', () => {
   it('refuses every call for company servers and teams before a manager sees it', async () => {
     const asked: string[] = []
