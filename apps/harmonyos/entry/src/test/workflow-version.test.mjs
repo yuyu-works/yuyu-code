@@ -155,6 +155,7 @@ function openDetailPage(t, { file, extraReads = [], onRead, onApprove, online = 
     hosts: [{ id: 'h1', version: '0.2.19', signal: 'connected' }],
     isHostConnected: () => connected,
     hostById: () => store.hosts[0],
+    workflowsLoadedByHost: { h1: true },
     workflowFor: () => currentEntry,
     readWorkflowFile: async (hostId, workflowId) => {
       reads.push([hostId, workflowId]);
