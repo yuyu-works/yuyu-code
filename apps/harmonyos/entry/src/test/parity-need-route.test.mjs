@@ -300,6 +300,7 @@ test('a waiting sender opens the unanswered hand-off ahead of a later report', t
 });
 
 test('sender read follows foreground and leaves a new message unread while the original is open', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1800000000000 });
   const writes = [];
   const { page, store } = mount(t, {
     hosts: [host('a')], markInboxThread: async (thread, unread) => { writes.push([thread.latest.id, unread]); return true; },
@@ -313,12 +314,16 @@ test('sender read follows foreground and leaves a new message unread while the o
   page.sync();
   page.sync();
   assert.deepEqual(writes, [['m', false]]);
-  await page.threadAction(store.inboxThreads()[0], 'unread');
+  const shown = store.inboxThreads()[0];
+  t.mock.timers.tick(1000);
+  assert.notEqual(store.inboxThreads()[0].hostNow, shown.hostNow);
+  await page.threadAction(shown, 'unread');
   page.sync();
   assert.deepEqual(writes, [['m', false], ['m', true]]);
   store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'a',
     { item: { ...report('Newer'), createdAt: 3, id: 'after' } });
   page.sync();
+  await page.threadAction(shown, 'read');
   assert.deepEqual(writes, [['m', false], ['m', true]]);
 });
 
