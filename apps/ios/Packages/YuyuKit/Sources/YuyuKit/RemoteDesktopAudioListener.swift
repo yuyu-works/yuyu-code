@@ -38,7 +38,8 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
   public var selected: Bool { visible && wanted && !channelEnded }
   @ObservationIgnored public var onFailure: ((RemoteDesktopAudioFailure) -> Void)?
   @ObservationIgnored var callInProgress: (() -> Bool)?
-  @ObservationIgnored public var beginPlayback: (() -> Bool)?
+  @ObservationIgnored var otherAudioActive: (() -> Bool)?
+  @ObservationIgnored var beginPlayback: (() -> MediaAudioPlaybackCoordinator.Activation)?
   @ObservationIgnored public var endPlayback: (() -> Void)?
 
   private let defaults: UserDefaults
@@ -51,8 +52,8 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
   private let access: RemoteDesktopAudioAccess
   private var windowActive = false
   private var active = false
-  private var speaking = false
-  private enum Interruption { case none, waiting, recheck, resumed }
+  private var suspended = false
+  private enum Interruption { case none, waiting, busy, recheck }
   private var interruption = Interruption.none
   private var playing = false
   @ObservationIgnored private weak var session: RemoteDesktopBinarySession?
@@ -97,7 +98,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
   }
 
   private func choose(_ enabled: Bool) {
-    if enabled, interruption == .waiting { interruption = .recheck }
+    if enabled, interruption != .none { interruption = .recheck }
     wanted = enabled
     channelEnded = false
     defaults.set(enabled, forKey: key)
@@ -117,12 +118,13 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     let active = windowActive && access.allowed
     guard self.active != active else { return }
     self.active = active
-    if active, interruption == .waiting { interruption = .recheck }
+    if active, interruption != .none { interruption = .recheck }
     reconcile()
   }
 
-  public func setSpeaking(_ speaking: Bool) {
-    self.speaking = speaking
+  func setSuspended(_ suspended: Bool) {
+    guard self.suspended != suspended else { return }
+    self.suspended = suspended
     reconcile()
   }
 
@@ -133,29 +135,52 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
   }
 
   public func interruptionBegan() {
-    interruption = .waiting
-    reconcile()
+    interruption = selected && otherAudioActive?() == true ? .busy : .waiting
+    stop()
+    if interruption == .busy { reconcile() }
   }
 
   public func interruptionEnded(shouldResume: Bool) {
     guard interruption != .none else { return }
+    if shouldResume { return playbackAvailable() }
     interruption = .none
-    if !shouldResume { wanted = false }
+    wanted = false
+    reconcile()
+  }
+
+  func playbackAvailable() {
+    guard interruption == .waiting || interruption == .busy else { return }
+    interruption = .recheck
     reconcile()
   }
 
   private func reconcile() {
-    guard selected, active, !speaking, interruption != .waiting else { return stop() }
-    if reader == nil { listen(retry: false) }
+    guard selected, active, !suspended, interruption != .waiting else { return stop() }
+    guard reader == nil else { return }
+    clock?.cancel()
+    clock = nil
+    if interruption == .busy {
+      // Inactive sessions can miss the release hint. Check only after a known interruption
+      // or contention error, never in response to a quiet stream.
+      clock = Task { [weak self, retryDelay] in
+        repeat {
+          do { try await Task.sleep(for: retryDelay) } catch { return }
+          guard !Task.isCancelled else { return }
+        } while self?.otherAudioActive?() == true
+        self?.playbackAvailable()
+      }
+    } else {
+      listen(retry: false)
+    }
   }
 
   private func stop() {
+    clock?.cancel()
+    clock = nil
     guard let reader else { return }
     reader.cancel()
     self.reader = nil
     session?.stopAudio()
-    clock?.cancel()
-    clock = nil
     buffer?.reset()
     if playing {
       playing = false
@@ -163,33 +188,35 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     }
   }
 
-  /// An interruption can outlive its notification pair. Only a foreground transition or an
-  /// explicit tap can request a recheck. Wait for the current viewer and the microphone first.
-  private func prepareOpen() -> Bool {
-    guard callInProgress?() != true else {
-      interruptionBegan()
+  private func canListen(to viewerID: String) -> Bool {
+    guard active, session?.audioPath?.viewerId == viewerID else {
+      stop()
       return false
     }
-    if interruption == .recheck || interruption == .resumed {
-      guard activatePlayback() else { return false }
-      // A delayed end notification can still forbid automatic playback.
-      interruption = .resumed
-    }
-    return true
+    if callInProgress?() != true { return true }
+    interruptionBegan()
+    return false
   }
 
-  private func activatePlayback() -> Bool {
-    guard callInProgress?() != true, beginPlayback?() ?? (interruption == .none) else {
-      // System contention isn't a capture failure. Keep the saved choice and don't retry on a timer.
-      if !Task.isCancelled { interruptionBegan() }
-      return false
-    }
+  private func activatePlayback(retry: Bool) -> Bool {
+    let result = beginPlayback?() ?? .success
     guard !Task.isCancelled else {
-      endPlayback?()
+      if result == .success { endPlayback?() }
       return false
     }
-    playing = true
-    return true
+    switch result {
+    case .busy:
+      stop()
+      interruption = .busy
+      reconcile()
+      return false
+    case .failed:
+      finished(.failed, retry: retry)
+      return false
+    case .success:
+      playing = true
+      return true
+    }
   }
 
   private func listen(retry: Bool) {
@@ -198,7 +225,9 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
       if retry {
         do { try await Task.sleep(for: retryDelay) } catch { return }
       }
-      guard !Task.isCancelled, self?.active == true, self?.prepareOpen() == true else { return }
+      guard !Task.isCancelled, self?.canListen(to: viewerID) == true else { return }
+      // Keep accepting a delayed refusal even after a successful foreground recheck.
+      if self?.interruption == .recheck, self?.activatePlayback(retry: retry) != true { return }
       let stream: MuxStream
       do {
         stream = try await session.openAudio(for: viewerID)
@@ -208,17 +237,8 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
         self?.finished(code.flatMap(RemoteDesktopAudioFailure.init(rawValue:)), retry: retry)
         return
       }
-      guard !Task.isCancelled, self?.active == true else { return stream.cancel() }
-      guard session.audioPath?.viewerId == viewerID else {
-        self?.stop()
-        return
-      }
-      if self?.playing != true {
-        guard self?.activatePlayback() == true else { return }
-      } else if self?.callInProgress?() == true {
-        self?.interruptionBegan()
-        return
-      }
+      guard !Task.isCancelled, self?.canListen(to: viewerID) == true else { return stream.cancel() }
+      if self?.playing != true, self?.activatePlayback(retry: retry) != true { return }
       let start = ContinuousClock.now
       for await event in stream.events {
         guard !Task.isCancelled, let self, self.active else { return }

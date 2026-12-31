@@ -80,7 +80,7 @@ import Testing
   }
 
   /// The payload names the level of both channels. Read in the middle, away from fades.
-  @MainActor private final class Sound: RemoteDesktopAudioDecoding, RemoteDesktopAudioPlaying {
+  @MainActor final class Sound: RemoteDesktopAudioDecoding, RemoteDesktopAudioPlaying {
     enum Failure: Error, Equatable { case decode, play }
     var failure: Failure?
     var decoded: [UInt8] = []
