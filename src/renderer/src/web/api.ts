@@ -127,7 +127,7 @@ import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { SettingsFile } from '@shared/settings'
 import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
-import { pushProblem, type WebPush } from './push'
+import { pushProblem, usePlanLimitNotices, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
 import { REFUSED_HOSTS, refused as unsupported } from './refused-hosts'
@@ -494,7 +494,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       (!SUBSCRIPTION_NOTICES || !attention.items?.length)
     )
       return
-    const currentSettings = settings.current()
+    let currentSettings = settings.current()
+    if (attention.kind === 'plan-limit') {
+      const sender = hostId === null ? link : pool?.linkOf(hostId)
+      if (!sender || !usePlanLimitNotices.getState().get(sender)) return
+      currentSettings = {
+        ...currentSettings,
+        notifications: { ...currentSettings.notifications, planLimits: true },
+      }
+    }
     const isPushed =
       document.visibilityState === 'hidden' &&
       (hostId === null ? context.push?.active : context.pushedBy?.(hostId)) === true &&

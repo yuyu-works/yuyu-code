@@ -538,6 +538,61 @@ describe('RemoteHost relay credentials', () => {
 })
 
 describe('RemoteHost liveActivity lifecycle', () => {
+  it('forwards only new, still pending task notices once when remote access starts or restarts', async () => {
+    const { host } = createRemoteHost()
+    const tell = (taskId: string) =>
+      host.attention({
+        type: 'host:attention',
+        kind: 'task-needs-you',
+        taskId,
+        sessionId: 'step',
+        title: 'Review',
+        body: 'Ship',
+      })
+    const task = { status: 'running', title: 'Ship', told: true } as const
+    const snapshot = {
+      running: [],
+      error: [],
+      ended: [],
+      waitingMeta: {},
+      limit: null,
+      follow: { bySession: {}, tasks: { disabled: task, active: task } },
+    }
+    tell('disabled')
+    const starting = host.setEnabled(true)
+    tell('answered')
+    tell('active')
+    host.setLiveActivity(snapshot)
+    tell('newer')
+    await starting
+    const child = fakeHosts.instances[0]!
+    const status = {
+      type: 'remote-host:status',
+      status: {
+        publicKey: Buffer.alloc(32, 5).toString('base64'),
+        plainTextKey: false,
+        devices: [],
+        online: [],
+        refused: 0,
+        direct: { state: 'off' },
+        relays: [],
+      },
+    } satisfies RemoteHostToMain
+    child.emit(status)
+    child.emit(status)
+    child.nextPostResult = false
+    tell('restarting')
+    child.config.onExit?.(false)
+    child.emit(status)
+    child.emit(status)
+    expect(child.posted.filter((m) => m.type === 'remote-host:attention')).toMatchObject([
+      { attention: { ofTask: 'active' } },
+      { attention: { ofTask: 'newer' } },
+      { attention: { ofTask: 'restarting' } },
+    ])
+    await host.stop()
+  })
+
   it('excludes offline quota pauses from the first report and count after a switch', async () => {
     let account = 'one'
     const { host } = createRemoteHost({ account: () => account })

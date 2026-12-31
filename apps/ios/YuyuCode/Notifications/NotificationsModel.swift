@@ -674,6 +674,12 @@ final class NotificationsModel {
     }
   }
 
+  /// Whether the workflow a notice is about is the page in front, which shows it already.
+  func isInFront(_ notice: PushNotice) -> Bool {
+    guard let app, let taskId = notice.taskId, let host = host(signedAs: notice.host) else { return false }
+    return app.selection == nil && app.paths[.home]?.last == .task(TaskRef(hostId: host.id, taskId: taskId))
+  }
+
   /// Resolves the local session origin and parent-session hint for a push notice so foreground
   /// notification sounds distinguish Bot (`bot_main`) and subtask/subagent turns cleanly.
   func sessionSoundContext(for notice: PushNotice) -> (origin: SessionOrigin?, hasParent: Bool) {
@@ -718,6 +724,12 @@ final class NotificationsModel {
         }
         if notice.kind == .subscriptionExpiry {
           if notice.subscriptionReplay == true || states[host.id]?.choices.subscriptionExpiry == false {
+            stale.append(request.identifier)
+          }
+          continue
+        }
+        if let taskId = notice.taskId {
+          if host.isLive, host.missing(of: [.tasks]) == nil, !notice.applies(to: host.tasks[taskId]) {
             stale.append(request.identifier)
           }
           continue
