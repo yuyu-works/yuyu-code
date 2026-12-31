@@ -598,10 +598,17 @@ export function reachable(hostId: string | null): boolean {
 
 const keptPages = new UsagePages()
 /** Tile days are independent of the selected range. Keep just the last 30 days per computer. */
-const keptTiles = new BoundedMap<
-  string | null,
-  { today: number; scope: UsageScope; days: UsageSummary['days'] }
->(20)
+const keptTiles = new BoundedMap<string, { today: number; days: UsageSummary['days'] }>(20)
+
+function tileKey(host: string | null, scope: UsageScope): string {
+  return JSON.stringify([host, scope])
+}
+
+function forgetTiles(host: string | null): void {
+  keptTiles.delete(tileKey(host, 'computer'))
+  keptTiles.delete(tileKey(host, 'kettu'))
+}
+
 let tileRequest = 0
 // A page narrowed to a model or a project reads one shared tile. Its query covers all changes up to
 // its start, including changes on computers whose narrowed answers are still on the way.
@@ -627,14 +634,15 @@ function tileOf(
   let read = false
   for (const host of hosts) {
     const answer = answers?.get(host)
-    const kept = keptTiles.get(host)
-    if (kept?.today === today && kept.scope === scope && (!answers || !reachable(host))) {
+    const key = tileKey(host, scope)
+    const kept = keptTiles.get(key)
+    if (kept?.today === today && (!answers || !reachable(host))) {
       days.push(...kept.days)
     } else if (answer && offset >= 0) {
       const rows = answer.days
         .filter((row) => row.day >= offset && row.day < offset + TILE_SPARK_DAYS)
         .map((row) => ({ ...row, day: row.day - offset }))
-      if (save) keptTiles.set(host, { today, scope, days: rows })
+      if (save) keptTiles.set(key, { today, days: rows })
       days.push(...rows)
     } else continue
     read = true
@@ -872,6 +880,7 @@ export function usagePageShown(shown: boolean): void {
 export function setUsageFilters(patch: Partial<UsageFilters>): void {
   const { filters: before, generations } = useUsageStore.getState()
   const filters = { ...before, ...patch }
+  if (filters.scope !== before.scope) tileEpoch = -1
   if (filters.agent !== before.agent && !patch.range) filters.range = withoutWindow(before.range)
   // The agent filter is applied to the figures already read.
   const read =
@@ -986,7 +995,11 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
         loading: false,
         error: null,
       })
-      if (existingTile?.today !== today || startedDirty > tileEpoch) {
+      // A partial tile is displayable, but cannot stand in for an online computer.
+      const complete = targets.every(
+        (host) => keptTiles.get(tileKey(host, filters.scope))?.today === today,
+      )
+      if (!complete || startedDirty > tileEpoch) {
         void loadUsageTile(next, targets, kind)
       }
     }
@@ -1555,7 +1568,7 @@ export function followUsageHosts(): () => void {
       for (const { id, connection } of otherHosts(previous)) {
         if (!known.has(id)) {
           keptPages.clear(id)
-          keptTiles.delete(id)
+          forgetTiles(id)
         } else if (known.get(id) !== connection.state) keptPages.invalidate(id)
       }
       followSidebar()
@@ -1635,7 +1648,7 @@ async function replaceUsageRecord(
   const invalidate = () => {
     firstRecord = null
     keptPages.clear(hostId)
-    keptTiles.delete(hostId)
+    forgetTiles(hostId)
     cancelWarm?.()
     cancelWarm = null
     if (!usageHosts().includes(hostId)) return
