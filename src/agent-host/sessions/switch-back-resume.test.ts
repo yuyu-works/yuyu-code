@@ -1005,7 +1005,21 @@ async function failedReopen(hooks: Hooks = {}, withParent = false) {
       await hooks.onEnsureReady?.(agentId)
     },
   })
-  const parent = withParent ? await h.start('codex') : undefined
+  let parent: string | undefined
+  if (withParent) {
+    const run = await h.sessions.createRun({
+      agentId: 'codex',
+      projectPath: h.repoDir,
+      options: {},
+      prompt: 'first question',
+      routine: { routineId: 'r', runId: 'run', trigger: 'manual', scheduledFor: null },
+      scope: { level: 'commands', web: false },
+      mode: 'agent',
+      allowSubsessions: true,
+    })
+    parent = run.id
+    await h.ready(parent)
+  }
   const id = withParent ? await h.start('pi', undefined, parent) : await h.start('codex', providerA)
   if (withParent) await h.change(id, codex, 'second question')
   await h.change(id, claude)
@@ -1038,7 +1052,7 @@ async function pendingRetry(onPiCheck?: () => Promise<void>) {
   failCodex = true
   await h.sessions.retry(id, 'win', codex)
   expect(h.sessions.summary(id).status).toBe('failed')
-  return { h, id, revoke: () => h.sessions.delete(parent, true) }
+  return { h, id, revoke: () => h.sessions.keepRun(parent, 'Routine') }
 }
 
 describe('retrying a pending first message', () => {
