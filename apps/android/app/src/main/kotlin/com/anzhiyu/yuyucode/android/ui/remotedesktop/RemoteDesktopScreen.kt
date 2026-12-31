@@ -390,7 +390,7 @@ fun RemoteDesktopScreen(
             .onPreviewKeyEvent { event ->
                 // Text dictated for the computer is still being edited here.
                 if (!canControl || voiceShown) return@onPreviewKeyEvent false
-                controller.externalKeyEvent(event.nativeKeyEvent, isMacHost, stickyModifiers) {
+                controller.externalKeyEvent(event.nativeKeyEvent, isMacHost, { stickyModifiers }) {
                     scroll.stop()
                     stickyModifiers = it
                 }
@@ -533,8 +533,8 @@ fun RemoteDesktopScreen(
                         getDisplay = { controller.uiState.value.activeDisplay },
                         isMac = { latestIsMac.value },
                         getActiveModifiers = { stickyModifiers.activeModifiers() },
-                        onConsumeOneShotModifiers = {
-                            stickyModifiers = stickyModifiers.consumeOneShot()
+                        onConsumeOneShotModifiers = { used ->
+                            stickyModifiers = stickyModifiers.consumeOneShot(used)
                         },
                         onSetLocalDragging = { dragging ->
                             if (isLocalDragging && !dragging) lastTouchEndMs = SystemClock.uptimeMillis()

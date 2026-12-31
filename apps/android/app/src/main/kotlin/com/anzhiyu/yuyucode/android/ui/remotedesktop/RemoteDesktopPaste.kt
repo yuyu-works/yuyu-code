@@ -26,7 +26,7 @@ internal fun RemoteDesktopSessionController.panelShortcut(
 internal fun RemoteDesktopSessionController.externalKeyEvent(
     event: KeyEvent,
     mac: Boolean,
-    sticky: StickyModifierState,
+    getSticky: () -> StickyModifierState,
     onPress: (StickyModifierState) -> Unit,
 ): Boolean {
     val raw = externalKey(event, mac) ?: return false
@@ -34,10 +34,13 @@ internal fun RemoteDesktopSessionController.externalKeyEvent(
     if (event.action == KeyEvent.ACTION_UP) {
         keys.up(event.deviceId, event.keyCode)
     } else if (event.action == KeyEvent.ACTION_DOWN && clipboardAccess.acceptsInput) {
-        val key = raw.withArmed(sticky.activeModifiers())
         val enabled = canPasteImages
-        val paste = enabled && key == shortcutKey(RemoteDesktopShortcut.PASTE, mac)
         val repeat = event.repeatCount > 0
+        // A lifted tap can still own the one-shot modifier that would turn V into paste.
+        if (enabled && !repeat) screenInput.finishPictureTap?.invoke()
+        val sticky = getSticky()
+        val key = raw.withArmed(sticky.activeModifiers())
+        val paste = enabled && key == shortcutKey(RemoteDesktopShortcut.PASTE, mac)
         val stroke = keys.down(event.deviceId, event.keyCode, repeat, paste) ?: return true
         if (enabled && repeat && stroke.paste) return true
         onPress(sticky.consumeOneShot())

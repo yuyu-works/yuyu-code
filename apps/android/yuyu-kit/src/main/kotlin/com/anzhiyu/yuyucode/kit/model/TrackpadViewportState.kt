@@ -74,10 +74,10 @@ data class StickyModifierState(
         }
     }
 
-    /** Clears all `ONE_SHOT` modifiers after dispatching an input event while keeping `LOCKED` ones. */
-    fun consumeOneShot(): StickyModifierState {
+    /** A deferred click consumes only the modifiers it used. Others may have been armed since lift. */
+    fun consumeOneShot(used: Collection<RemoteDesktopModifier> = modes.keys): StickyModifierState {
         if (modes.values.none { it == StickyModifierMode.ONE_SHOT }) return this
-        val remaining = modes.filterValues { it == StickyModifierMode.LOCKED }
+        val remaining = modes.filter { (key, mode) -> mode == StickyModifierMode.LOCKED || key !in used }
         return StickyModifierState(remaining)
     }
 

@@ -197,10 +197,11 @@ class RemoteDesktopClipEntryTest {
         controller.panelShortcut(RemoteDesktopShortcut.PASTE, mac, ::sendKey)
 
     private var sticky = StickyModifierState()
+    private fun picture() = DesktopClipPicture(controller.screenInput, { sticky }) { sticky = it }
 
     private fun hardware(code: Int, action: Int, repeat: Int = 0, meta: Int = 0, mac: Boolean = false) {
         val key = KeyEvent(1L, 2L, action, code, repeat, meta, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
-        assertTrue(controller.externalKeyEvent(key, mac, sticky) { sticky = it })
+        assertTrue(controller.externalKeyEvent(key, mac, { sticky }) { sticky = it })
     }
 
     private fun physical(mac: Boolean = false, repeat: Int = 0, action: Int = KeyEvent.ACTION_DOWN) {
@@ -315,6 +316,90 @@ class RemoteDesktopClipEntryTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun windowsTapConsumesItsOwnModifiersBeforeV() = tapAndV(mac = false, clicks = false)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun macTapConsumesItsOwnModifiersBeforeV() = tapAndV(mac = true, clicks = false)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun countedWindowsTapsConsumeTheirModifiersBeforeV() = tapAndV(mac = false, clicks = true)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun countedMacTapsConsumeTheirModifiersBeforeV() = tapAndV(mac = true, clicks = true)
+
+    private fun tapAndV(mac: Boolean, clicks: Boolean) = desktop(clicks = clicks) { request ->
+        val clip = requireNotNull(request).accept()
+        val primary = if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.CTRL
+        val shift = RemoteDesktopModifier.SHIFT
+        picture().use { picture ->
+            suspend fun expectTap(modifiers: List<RemoteDesktopModifier>, timed: Boolean) {
+                if (clicks || timed) expectInput(MouseMove(0.5, 0.5))
+                expectInput(MouseButton(
+                    RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK, 0.5, 0.5,
+                    modifiers, if (clicks) 1 else null,
+                ))
+            }
+
+            suspend fun tapFirst(
+                modifier: RemoteDesktopModifier?, paste: Boolean, shortcut: Boolean = false,
+                armAfter: Boolean = false, locked: Boolean = false, timed: Boolean = false,
+            ) {
+                sticky = StickyModifierState()
+                if (modifier != null) sticky = sticky.onTap(modifier, isDoubleTap = locked)
+                val before = reads
+                phone.stamp++
+                text = "phone ${phone.stamp}"
+                picture.tap()
+                picture.advance(if (timed) 350 else 50)
+                if (!clicks) assertEquals(!timed, controller.screenInput.finishPictureTap != null)
+                if (armAfter) sticky = sticky.onTap(primary)
+                val meta = when {
+                    !shortcut -> 0
+                    mac -> KeyEvent.META_META_ON
+                    else -> KeyEvent.META_CTRL_ON
+                }
+                hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, meta = meta, mac = mac)
+                if (paste) hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, 1, meta, mac)
+                hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_UP, meta = meta, mac = mac)
+                expectTap(listOfNotNull(modifier), timed)
+                if (paste) assertEquals(text, nextControl().str("text")) else expectInput(Key("KeyV"))
+                picture.advance(350)
+                hardware(KeyEvent.KEYCODE_A, KeyEvent.ACTION_DOWN, mac = mac)
+                hardware(KeyEvent.KEYCODE_A, KeyEvent.ACTION_UP, mac = mac)
+                expectInput(Key("KeyA", modifiers = if (locked) listOf(primary) else emptyList()))
+                assertEquals(before + (if (paste) 1 else 0), reads)
+                assertEquals(reads, inspections)
+            }
+
+            tapFirst(primary, paste = false)
+            tapFirst(shift, paste = true, shortcut = true)
+            tapFirst(null, paste = true, armAfter = true)
+            tapFirst(shift, paste = true, armAfter = true)
+            tapFirst(primary, paste = true, locked = true)
+            tapFirst(primary, paste = false, timed = true)
+
+            val before = reads
+            physical(mac)
+            physical(mac, action = KeyEvent.ACTION_UP)
+            sticky = sticky.onTap(shift)
+            picture.tap()
+            picture.advance(350)
+            assertEquals(text, nextControl().str("text"))
+            expectTap(listOf(shift), timed = true)
+            sendKey(RemoteKey("KeyC"))
+            expectInput(Key("KeyC"))
+            assertEquals(before + 1, reads)
+            assertEquals(reads, inspections)
+            assertEquals(0, opens)
+            assertTrue(clip.events.tryReceive().isFailure)
+        }
+    }
+
+    @Test
     fun lockedHostKeepsPhysicalPasteEvenAfterAnotherBanner() = desktop { request ->
         val clip = requireNotNull(request).accept()
         suspend fun notice(code: String) {
@@ -359,7 +444,7 @@ class RemoteDesktopClipEntryTest {
     fun pasteSettlesTheLeftKeyAndPictureTapBeforeTextOrImageTarget() = desktop { request ->
         val clip = requireNotNull(request).accept()
         val input = controller.screenInput
-        DesktopClipPicture(input).use { picture ->
+        picture().use { picture ->
             for (touch in listOf(false, true)) {
                 for (words in listOf("words", "")) {
                     text = words
@@ -395,7 +480,7 @@ class RemoteDesktopClipEntryTest {
     fun pasteRestartsBothClickCountsAtOne() = desktop(clicks = true) { request ->
         requireNotNull(request).accept()
         text = "between"
-        DesktopClipPicture(controller.screenInput).use { picture ->
+        picture().use { picture ->
             for (touch in listOf(false, true)) {
                 repeat(2) { index ->
                     val left = RemoteDesktopMouseButton.LEFT
@@ -607,7 +692,7 @@ class RemoteDesktopClipEntryTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun deferredClicksKeepEarlierTextAndPasteKeysOnEitherSideOfTheTimer() = desktop { request ->
         requireNotNull(request).accept()
-        DesktopClipPicture(controller.screenInput).use { picture ->
+        picture().use { picture ->
             for (touch in listOf(false, true)) {
                 for (timerFirst in listOf(false, true)) {
                     val blocked = CompletableDeferred<Unit>()
@@ -646,7 +731,7 @@ class RemoteDesktopClipEntryTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun liftedPictureTapMakesALoadingImageStoreOnlyBeforeTheClickFires() = desktop { request ->
         val clip = requireNotNull(request).accept()
-        DesktopClipPicture(controller.screenInput).use { picture ->
+        picture().use { picture ->
             loading = CompletableDeferred()
             physical()
             until { opens == 1 }

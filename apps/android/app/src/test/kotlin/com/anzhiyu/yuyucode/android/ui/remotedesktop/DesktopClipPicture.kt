@@ -16,13 +16,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.fragment.app.FragmentActivity
+import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import java.util.concurrent.TimeUnit
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 
 /** Dispatch touches to the picture with the same input object that forwards keys to the mux. */
-internal class DesktopClipPicture(input: RemoteDesktopInput) : AutoCloseable {
+internal class DesktopClipPicture(
+    input: RemoteDesktopInput,
+    sticky: () -> StickyModifierState,
+    setSticky: (StickyModifierState) -> Unit,
+) : AutoCloseable {
     private val owner = Robolectric.buildActivity(FragmentActivity::class.java).setup()
     private val activity = owner.get()
     private var origin = Offset.Zero
@@ -37,7 +42,8 @@ internal class DesktopClipPicture(input: RemoteDesktopInput) : AutoCloseable {
                     detectRemoteDesktopGestures(
                         scope, input, scroll, { RemoteDesktopTouchMode.DIRECT }, { true }, { 2f },
                         { view }, { view = it }, { VideoCanvasRect(0f, 0f, 200f, 200f) },
-                        { null }, { false }, { emptyList() }, {}, {}, {}, {},
+                        { null }, { false }, { sticky().activeModifiers() },
+                        { used -> setSticky(sticky().consumeOneShot(used)) }, {}, {}, {},
                     )
                 })
         }

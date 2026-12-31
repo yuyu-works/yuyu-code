@@ -129,7 +129,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     getDisplay: () -> RemoteDesktopDisplay?,
     isMac: () -> Boolean,
     getActiveModifiers: () -> List<RemoteDesktopModifier>,
-    onConsumeOneShotModifiers: () -> Unit,
+    onConsumeOneShotModifiers: (List<RemoteDesktopModifier>) -> Unit,
     onSetLocalDragging: (Boolean) -> Unit,
     onHapticTick: () -> Unit,
     onReadOnlyTouchAttempt: () -> Unit,
@@ -193,7 +193,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                 clicks = clicks,
             ),
         )
-        if (modifiers.isNotEmpty()) onConsumeOneShotModifiers()
+        if (modifiers.isNotEmpty()) onConsumeOneShotModifiers(modifiers)
     }
 
     fun rememberReleasedTap() {
@@ -217,7 +217,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
             input.send(RemoteDesktopInputEvent.MouseButton(
                 RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK, x.toDouble(), y.toDouble(), modifiers,
             ))
-            if (modifiers.isNotEmpty()) onConsumeOneShotModifiers()
+            if (modifiers.isNotEmpty()) onConsumeOneShotModifiers(modifiers)
         }
     }
 
@@ -230,7 +230,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
             x = point.first,
             y = point.second,
         )
-        if (modifiers.isNotEmpty()) onConsumeOneShotModifiers()
+        if (modifiers.isNotEmpty()) onConsumeOneShotModifiers(modifiers)
     }
 
     /** Moves the pointer by a step of the finger, further for a quick one. */

@@ -129,7 +129,7 @@ class RemoteDesktopMouseSurfaceTest {
                         detectRemoteDesktopGestures(
                             scope, input, scroll, { mode }, { allowed.value }, { 2f },
                             { view }, { view = it }, { VideoCanvasRect(0f, -lift, canvas.width, canvas.height) },
-                            { null }, { false }, { emptyList() }, {}, {}, {}, {},
+                            { null }, { false }, { armed }, { sticky = sticky.consumeOneShot(it) }, {}, {}, {},
                         )
                     })
             }
