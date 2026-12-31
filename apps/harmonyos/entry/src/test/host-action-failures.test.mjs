@@ -81,6 +81,8 @@ const ASKING = update({ kind: 'ready', version: '1.1.0' }, {
 async function paired(status = READY, system = {}) {
   const lock = { isLocked: false, lockCount: 0 };
   const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText,
+    // The store's restart deadline can outlive the test.
+    setTimeout: (run, delayMs) => setTimeout(run, delayMs).unref(),
     ...batchUpdates, tabComputers, ...system, securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
   const mac = {
     store, lock, pairing: 1, answered: [], asked: [], refuse: undefined, plugin, applied: [],
