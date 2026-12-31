@@ -3,7 +3,10 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
-import { reportClipboardTransfer } from './remote-desktop/clipboard-transfers'
+import {
+  reportClipboardTransfer,
+  clipboardTransferEvent,
+} from './remote-desktop/clipboard-transfers'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -2713,15 +2716,16 @@ export class RemoteHost {
         break
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {
-          if (message.item.state === 'done') this.fileTransfers.delete(message.item.id)
           const item = message.item
-          const clipboard = reportClipboardTransfer(item, (savedPath) =>
-            this.deps.fileTransferEvent?.({ ...item, savedPath, updatedAt: Date.now() }),
+          if (item.state === 'done') this.fileTransfers.delete(item.id)
+          if (
+            !clipboardTransferEvent(item, (update) => {
+              if (update.retryable === false || update.state === 'cancelled')
+                this.fileTransfers.delete(update.id)
+              this.deps.fileTransferEvent?.(update)
+            })
           )
-          // Do not offer to reveal a staged file while the batch is being verified.
-          if (clipboard && item.direction === 'download' && item.state === 'done') {
-            this.deps.fileTransferEvent?.({ ...item, savedPath: undefined })
-          } else this.deps.fileTransferEvent?.(item)
+            this.deps.fileTransferEvent?.(item)
         }
         break
       case 'remote-host:sync-peer-notify':

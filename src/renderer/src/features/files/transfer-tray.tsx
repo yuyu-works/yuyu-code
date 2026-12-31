@@ -168,12 +168,15 @@ export function TransferTray() {
                       />
                     </button>
                   )}
-                  {item.state === 'error' && !isWeb && (
+                  {item.state === 'error' && item.retryable !== false && !isWeb && (
                     <button
                       type="button"
                       className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
                       title={t('yuyu:transfers.retry')}
                       aria-label={t('yuyu:transfers.retry')}
+                      onMouseDown={(event) => {
+                        if (item.retryable) event.preventDefault()
+                      }}
                       onClick={() => void retryTransfer(item.id)}
                     >
                       <HugeiconsIcon icon={RefreshIcon} size={13} strokeWidth={1.9} aria-hidden />

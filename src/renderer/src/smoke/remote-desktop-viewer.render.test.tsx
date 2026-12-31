@@ -1,3 +1,5 @@
+import type { FileProgress, PageFileCall } from '@shared/remote-desktop-files'
+import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import { readFileSync } from 'node:fs'
 import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -93,6 +95,163 @@ function renderViewerStyles() {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
   render(<style>{read('../features/remote-desktop/remote-desktop-viewer.css')}</style>)
 }
+
+it.each(['panel', 'standalone'])(
+  'accepts drops only on the negotiated file lane in the %s',
+  async (surface) => {
+    vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
+    vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
+    const finished = Promise.withResolvers<'done'>()
+    let report: FileProgress | undefined
+    const inspect = vi.fn<PageFileCall>(async (request, _drop, progress) => {
+      if (request.op === 'transfer') {
+        report = progress
+        return finished.promise
+      }
+      if (request.op === 'retry') {
+        finished.resolve('done')
+        return 'done'
+      }
+      if (request.op === 'inspect')
+        return { source: 'selection', offer: { kind: 'files', names: ['a'], count: 1, total: 1 } }
+      return null
+    })
+    const writeClip = vi.fn(async (_id: string, _bytes: Uint8Array) => {})
+    const send = vi.fn()
+    let emit!: (message: RemoteDesktopViewerInbound) => void
+    const api = window.kettu.remoteDesktop
+    Object.assign(window.kettu, {
+      remoteDesktop: {
+        ...api,
+        clipboard: { files: inspect, read: async () => ({ kind: 'none' }), write: async () => {} },
+      },
+    })
+    expect(window.kettu.remoteDesktop.clipboard?.files).toBe(inspect)
+    sessions.resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => ({
+        send,
+        writeClip,
+        onMessage: (fn) => {
+          emit = fn
+          return () => {}
+        },
+        close() {},
+      }),
+      supportsWebCodecs: () => false,
+      request: vi.fn().mockResolvedValue({}),
+      subscribe: () => () => {},
+    })
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as never)
+    try {
+      const { container } = render(
+        <TooltipProvider>
+          {surface === 'panel' ? (
+            <RemoteDesktopViewer hostId="studio" name="Studio" routeKind="relay" />
+          ) : (
+            <ScreenRoot
+              target={{
+                hostId: 'studio',
+                hostName: 'Studio',
+                mode: 'control',
+                quality: 'auto',
+                routeKind: 'p2p',
+              }}
+            />
+          )}
+        </TooltipProvider>,
+      )
+      await act(async () => {
+        emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+        emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId: 'v',
+            mode: 'control',
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+            clipboard: true,
+            capabilities: ['clipboard.image', 'clipboard.files'],
+          },
+        })
+        emit({
+          type: 'video',
+          packet: {
+            kind: 'jpeg',
+            displayIndex: 0,
+            cursorIncluded: false,
+            hardwareEncoded: false,
+            seq: 1,
+            timestampUs: 1,
+            width: 800,
+            height: 600,
+            payload: new Uint8Array([255, 216, 255, 217]),
+          },
+        })
+        await settle()
+      })
+      expect(store.getState().byKey[key]?.hasFirstFrame).toBe(true)
+      const stage = container.querySelector('.k-rd-stage')!
+      const dataTransfer = { files: [new File(['x'], 'a')], types: ['Files'], dropEffect: 'none' }
+      const drop = () => {
+        const event = new Event('drop', { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
+        return fireEvent(stage, event)
+      }
+      const lane = (open: boolean, files: boolean) =>
+        act(() => emit({ type: 'clip', viewerId: 'v', open, files }))
+      expect(fireEvent.dragOver(stage, { dataTransfer })).toBe(true)
+      lane(true, false)
+      expect(drop()).toBe(true)
+      expect(inspect).not.toHaveBeenCalled()
+      lane(true, true)
+      expect.soft(fireEvent.dragOver(stage, { dataTransfer })).toBe(false)
+      expect(drop()).toBe(false)
+      await settle()
+      expect(inspect).toHaveBeenCalledTimes(1)
+      expect(writeClip).toHaveBeenCalledTimes(1)
+      expect(writeClip.mock.calls[0]![1][3]).toBe(0)
+      const id = new DataView(writeClip.mock.calls[0]![1].buffer).getUint32(4)
+      await act(async () => {
+        emit({
+          type: 'control',
+          message: { type: 'clipboard.files', id, status: 'ready', token: 'a'.repeat(32) },
+        })
+        await settle()
+      })
+      act(() => report?.('connection_lost'))
+      const retry = button('Try again')
+      expect(fireEvent.mouseDown(retry)).toBe(false)
+      fireEvent.click(retry)
+      await settle()
+      expect(inspect.mock.calls.map(([r]) => r.op)).toEqual(['inspect', 'transfer', 'retry'])
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'clipboard.files', id }))
+      act(() =>
+        emit({ type: 'control', message: { type: 'clipboard.files', id, status: 'dropped' } }),
+      )
+      expect(button('Show on other computer')).toBeTruthy()
+      lane(false, false)
+      expect(fireEvent.dragOver(stage, { dataTransfer })).toBe(true)
+      expect(drop()).toBe(true)
+      expect(inspect.mock.calls.map(([r]) => r.op)).toEqual([
+        'inspect',
+        'transfer',
+        'retry',
+        'settle',
+      ])
+    } finally {
+      cleanup()
+      sessions.resetRemoteDesktopSessionsForTest()
+      Object.assign(window.kettu, { remoteDesktop: api })
+      vi.unstubAllGlobals()
+    }
+  },
+)
 
 it('keeps the same gap from the back divider to the host name when folded', () => {
   const { container } = mount(

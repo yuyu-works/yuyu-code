@@ -1,5 +1,6 @@
 import { basename, dirname } from 'node:path'
-import type { FileGrant } from '@shared/remote-desktop-files'
+import { lstat } from 'node:fs/promises'
+import { matchesVersion, type FileGrant, type FileVersion } from '@shared/remote-desktop-files'
 
 // Grants live on the host. Only an opaque per-device ticket crosses the network.
 const grants = new Map<string, FileGrant>()
@@ -25,5 +26,19 @@ export function resolveFiles(
   if (upload && meta.filename !== basename(path)) return null
   return upload
     ? { ...meta, projectPath: undefined, targetDir: dirname(path), overwrite: 'rename' }
-    : { ...meta, projectPath: undefined, path }
+    : { ...meta, projectPath: undefined, path, expected: grant.versions?.[Number(match[2])] }
+}
+
+export function clipboardPath(path: unknown): boolean {
+  return typeof path === 'string' && path.startsWith('rd-clip:')
+}
+
+export function isClipboardRequest(meta: Record<string, unknown> | undefined): boolean {
+  return clipboardPath(meta?.op === 'push-file' ? meta.targetDir : meta?.path)
+}
+
+export async function fileStillSelected(meta: Record<string, unknown>): Promise<boolean> {
+  if (!meta.expected || meta.op === 'push-file') return true
+  const info = await lstat(String(meta.path)).catch(() => null)
+  return !!info && info.isFile() && matchesVersion(info, meta.expected as FileVersion)
 }

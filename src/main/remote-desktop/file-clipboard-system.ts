@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url'
 import { app, clipboard, ClipboardItem, shell } from 'electron'
+import { sendEvent } from '../events'
 import { readOpenText } from '../clipboard-text'
 import { markDownloaded } from '../../agent-host/plugins/mac-app'
 import { FileShelf, PageFiles, URI_LIST, localClipboardFiles } from './clipboard-files'
@@ -30,11 +31,21 @@ export const fileShelf = new FileShelf({
 })
 export function registerFileClipboard(handle: SafeIpcHandle, host: TransferHost): void {
   const pages = new PageFiles(fileShelf, host)
+  const watched = new WeakSet<Electron.WebContents>()
   void fileShelf.clean().catch(() => {})
   handle('remote-desktop:clip-files', 2, async ({ event }, request, drop) => {
-    const page = (event as Electron.IpcMainInvokeEvent).sender.id
+    const { sender } = event as Electron.IpcMainInvokeEvent
+    if (!watched.has(sender)) {
+      watched.add(sender)
+      const id = sender.id
+      sender.once('destroyed', () => pages.close(id))
+    }
+    const operation = request as PageFileRequest
     return pages
-      .request(page, request as PageFileRequest, drop as string[] | undefined)
+      .request(sender.id, operation, drop as string[] | undefined, (retry) => {
+        if (operation?.op === 'transfer')
+          sendEvent(sender, 'remote-desktop:clip-progress', { token: operation.token, retry })
+      })
       .catch(() => 'failed' as const)
   })
 }

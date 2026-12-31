@@ -9,6 +9,8 @@ import {
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   type RemoteDesktopAttachOptions,
+  type RemoteDesktopCanvasSink,
+  type DeferredVideoAck,
   type RemoteDesktopCursorState,
   type RemoteDesktopLastConnection,
   type RemoteDesktopRouteCopyKey,
@@ -75,6 +77,7 @@ export {
   remoteDesktopSessionKey,
   type RemoteDesktopActivityEntry,
   type RemoteDesktopAttachOptions,
+  type RemoteDesktopCanvasSink,
   type RemoteDesktopCursorState,
   type RemoteDesktopLastConnection,
   type RemoteDesktopRouteCopyKey,
@@ -85,20 +88,6 @@ export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
 export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'> {
   phase: RemoteDesktopSessionPhase
   lastConnection?: RemoteDesktopLastConnection | null
-}
-
-export interface RemoteDesktopCanvasSink {
-  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
-  interactive?: boolean
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
-  captureThumbnail?(): string | null
-  resizeCanvas(width: number, height: number): void
-}
-
-interface DeferredVideoAck {
-  seq: number
-  recvAtUs: number
-  bytes: number
 }
 
 interface ManagedSession {
@@ -1802,6 +1791,16 @@ function controlled(
     return null
   if (notice?.code === 'display_asleep') return entry.sleep.allows(input) ? entry : null
   return hasFirstFrame ? entry : null
+}
+
+export function canDropRemoteDesktopFiles(hostId: string | null): boolean {
+  const entry = controlled(hostId)
+  return (
+    !!entry?.binary &&
+    entry.snapshot.sharesClipboard &&
+    !entry.snapshot.locked &&
+    entry.clipboard.filesConnected
+  )
 }
 
 export function pasteIntoRemoteDesktop(

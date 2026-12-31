@@ -26,6 +26,20 @@ import type {
 export type RemoteDesktopSessionPhase =
   'connecting' | 'p2p' | 'reconnecting-p2p' | 'live' | 'paused' | 'closed' | 'error'
 
+export interface RemoteDesktopCanvasSink {
+  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
+  interactive?: boolean
+  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
+  captureThumbnail?(): string | null
+  resizeCanvas(width: number, height: number): void
+}
+
+export interface DeferredVideoAck {
+  seq: number
+  recvAtUs: number
+  bytes: number
+}
+
 export interface RemoteDesktopCursorState {
   x: number
   y: number

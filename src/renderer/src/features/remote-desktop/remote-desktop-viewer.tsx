@@ -79,6 +79,7 @@ import {
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
   offerRemoteDesktopClipboard,
+  canDropRemoteDesktopFiles,
   pasteIntoRemoteDesktop,
   reconnectRemoteDesktopSession,
   remoteDesktopRouteCopyKey,
@@ -1502,7 +1503,7 @@ export function RemoteDesktopViewer({
             if (
               !isWeb &&
               sharing &&
-              session?.capabilities.includes('clipboard.files') &&
+              canDropRemoteDesktopFiles(hostId) &&
               event.dataTransfer.types.includes('Files')
             ) {
               event.preventDefault()
@@ -1514,7 +1515,7 @@ export function RemoteDesktopViewer({
             if (
               !isWeb &&
               sharing &&
-              session?.capabilities.includes('clipboard.files') &&
+              canDropRemoteDesktopFiles(hostId) &&
               event.dataTransfer.files.length
             ) {
               event.preventDefault()

@@ -41,6 +41,7 @@ export interface RemoteTransferItem {
   bytesTotal: number | null
   state: RemoteTransferState
   savedPath?: string
+  retryable?: boolean
   phase?: RemoteTransferPhase
   route?: RemoteTransferRoute
   failure?: RemoteTransferFailure

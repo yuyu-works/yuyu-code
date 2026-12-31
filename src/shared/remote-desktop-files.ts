@@ -1,3 +1,4 @@
+import type { RemoteTransferFailure } from './remote/transfers'
 import { sanitizeInboxFilename } from './remote/inbox'
 
 export const FILE_CAPABILITY = 'clipboard.files'
@@ -30,13 +31,21 @@ export function parseFileOffer(raw: unknown): FileOffer | null {
     return null
   return offer
 }
-export type FileGrant = { token: string; paths: string[]; direction: 'upload' | 'download' }
+export type FileVersion = { size: number; mtimeMs: number }
+export const matchesVersion = (info: FileVersion, expected: FileVersion) =>
+  info.size === expected.size && info.mtimeMs === expected.mtimeMs
+export type FileGrant = {
+  token: string
+  paths: string[]
+  direction: 'upload' | 'download'
+  versions?: FileVersion[]
+}
 export const grantToken = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{32}$/.test(value)
 export type FileAction = {
   type: 'clipboard.files'
   id: number
-  action: 'done' | 'store' | 'show' | 'cancel'
+  action: 'done' | 'store' | 'show' | 'cancel' | 'refresh'
 }
 export function parseFileAction(raw: Record<string, unknown>): FileAction | null {
   const { action, id } = raw
@@ -44,7 +53,11 @@ export function parseFileAction(raw: Record<string, unknown>): FileAction | null
     Number.isSafeInteger(id) &&
     id > 0 &&
     id <= 0xffffffff &&
-    (action === 'done' || action === 'store' || action === 'show' || action === 'cancel')
+    (action === 'done' ||
+      action === 'store' ||
+      action === 'show' ||
+      action === 'cancel' ||
+      action === 'refresh')
     ? { type: 'clipboard.files', id, action }
     : null
 }
@@ -53,13 +66,29 @@ export type FileStatus = {
   id: number
   status: 'ready' | 'done' | 'stored' | 'dropped' | 'folder' | 'failed'
   token?: string
+  failure?: RemoteTransferFailure
 }
 export type PageFileRequest =
   | { op: 'inspect'; hostId: string }
   | { op: 'cancel'; token: string }
+  | { op: 'retry'; token: string }
+  | { op: 'settle'; token: string; success: boolean; failure?: RemoteTransferFailure }
   | { op: 'transfer'; token: string; hostId: string; source?: string; offer: FileOffer }
-export type FileResult = { offer: FileOffer; source: string } | 'folder' | 'done' | 'failed' | null
-export type PageFileCall = (request: PageFileRequest, drop?: unknown[]) => Promise<FileResult>
+export type FileSelection = { offer: FileOffer; source: string }
+export type FileResult =
+  | FileSelection
+  | { failure: RemoteTransferFailure; updated?: FileSelection }
+  | 'folder'
+  | 'done'
+  | 'failed'
+  | 'cancelled'
+  | null
+export type FileProgress = (retry: 'connection_lost' | 'unreachable' | null) => void
+export type PageFileCall = (
+  request: PageFileRequest,
+  drop?: unknown[],
+  progress?: FileProgress,
+) => Promise<FileResult>
 export interface ClipFileHandler {
   offered(offer: FileOffer, id: number, paste: boolean): void
   want(id: number): void

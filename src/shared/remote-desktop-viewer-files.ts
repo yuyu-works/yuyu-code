@@ -5,20 +5,26 @@ import {
   type FileOffer,
   type FileStatus,
   type PageFileCall,
+  type FileSelection,
+  type FileProgress,
 } from './remote-desktop-files'
+import type { RemoteTransferFailure } from './remote/transfers'
 import type { ClipTransfer } from './remote-desktop-clip'
 
 export type FileNotice =
   | { kind: 'files' | 'confirmFiles'; count: number; total: number; accept(): void; cancel(): void }
   | { kind: 'fileProgress'; cancel(): void }
   | { kind: 'dropped'; show(): void }
-  | { kind: 'fileStored' | 'folder' | 'fileFailed' }
+  | { kind: 'fileRetry'; failure: 'connection_lost' | 'unreachable'; retry(): void; cancel(): void }
+  | { kind: 'fileFailed'; failure?: RemoteTransferFailure }
+  | { kind: 'fileStored' | 'folder' }
 
 interface Pending {
   id: number
   offer: FileOffer
   source?: string
   token?: string
+  drop?: boolean
   accepted: boolean
   focus: number
 }
@@ -45,22 +51,27 @@ export class ViewerFiles {
     )
     if (turn !== this.turn || !this.active()) return true
     if (!selection) return false
-    if (typeof selection === 'string') {
+    if (typeof selection === 'string' || 'failure' in selection) {
       this.say({ kind: selection === 'folder' ? 'folder' : 'fileFailed' })
       return true
     }
+    this.sendSelection(selection, !!drop, focus, false)
+    return true
+  }
+  private sendSelection(selection: FileSelection, drop: boolean, focus: number, changed: boolean) {
     const { offer, source } = selection
+    const turn = this.turn
     this.link().cancel()
     const open = () => {
       if (turn !== this.turn || !this.active()) return
       this.turn++
       this.asking = false
       this.link().offerFiles(offer, !drop, (id) => {
-        this.batch = { id, offer, source, accepted: true, focus }
+        this.batch = { id, offer, source, accepted: true, focus, drop }
         this.progress()
       })
     }
-    if (offer.total > ASK_FILE_BYTES) {
+    if (changed || offer.total > ASK_FILE_BYTES) {
       this.asking = true
       this.say({
         kind: 'confirmFiles',
@@ -72,7 +83,6 @@ export class ViewerFiles {
         },
       })
     } else open()
-    return true
   }
   offered(offer: FileOffer, id: number): void {
     this.turn++
@@ -96,7 +106,7 @@ export class ViewerFiles {
   private progress(): void {
     this.say({ kind: 'fileProgress', cancel: () => this.link().cancel() })
   }
-  status({ id, token, status }: FileStatus): void {
+  status({ id, token, status, failure }: FileStatus): void {
     if (!this.active()) return
     if (status === 'folder') return this.say({ kind: 'folder' })
     const batch = this.batch
@@ -106,6 +116,15 @@ export class ViewerFiles {
       batch.token = token
       void this.run(batch, token)
       return
+    }
+    if (batch.source && batch.token) {
+      void this.call({
+        op: 'settle',
+        token: batch.token,
+        failure,
+        success: status === 'done' || status === 'stored' || status === 'dropped',
+      }).catch(() => {})
+      batch.token = undefined
     }
     if (status === 'dropped') {
       this.say({
@@ -122,22 +141,66 @@ export class ViewerFiles {
       status === 'stored'
         ? { kind: 'fileStored' }
         : status === 'failed'
-          ? { kind: 'fileFailed' }
+          ? { kind: 'fileFailed', failure }
           : null,
     )
   }
   private async run(batch: Pending, token: string): Promise<void> {
     const { offer, source, id } = batch
-    const result = await this.call({
-      op: 'transfer',
-      hostId: this.hostId,
-      offer,
-      source,
-      token,
-    }).catch(() => null)
+    let waiting = false
+    const progress: FileProgress = (failure) => {
+      if (this.batch !== batch || !this.active()) return
+      waiting = !!failure
+      if (!failure) return this.progress()
+      this.say({
+        kind: 'fileRetry',
+        failure,
+        cancel: () => this.link().cancel(),
+        retry: () => {
+          if (!waiting || this.batch !== batch || !this.active()) return
+          waiting = false
+          this.progress()
+          void this.call({ op: 'retry', token })
+            .catch(() => null)
+            .then((response) => {
+              if (response !== 'done' && this.batch === batch && batch.token === token)
+                progress(failure)
+            })
+        },
+      })
+    }
+    const result = await this.call(
+      {
+        op: 'transfer',
+        hostId: this.hostId,
+        offer,
+        source,
+        token,
+      },
+      undefined,
+      progress,
+    ).catch(() => null)
+    waiting = false
     if (this.batch !== batch || !this.active()) return
     if (result !== 'done') {
+      if (
+        !source &&
+        result &&
+        typeof result === 'object' &&
+        'failure' in result &&
+        result.failure === 'changed'
+      ) {
+        this.say({ kind: 'fileFailed', failure: 'changed' })
+        this.action({ type: 'clipboard.files', id, action: 'refresh' })
+        return
+      }
       this.link().cancel()
+      if (result === 'cancelled') return
+      if (result && typeof result === 'object' && 'failure' in result) {
+        if (result.updated)
+          return this.sendSelection(result.updated, !!batch.drop, batch.focus, true)
+        return this.say({ kind: 'fileFailed', failure: result.failure })
+      }
       this.say({ kind: 'fileFailed' })
       return
     }

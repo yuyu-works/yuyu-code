@@ -1,3 +1,5 @@
+import { FileShelf, PageFiles } from './remote-desktop/clipboard-files'
+import type { RemoteTransferItem } from '@shared/remote/transfers'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -166,6 +168,7 @@ function sampleRelayNodes(overrides?: Partial<ClientRelayNodes>): ClientRelayNod
 }
 
 function createRemoteHost(options?: {
+  fileTransferEvent?: RemoteHostDeps['fileTransferEvent']
   relay?: RemoteHostDeps['relay']
   deviceKey?: RemoteHostDeps['deviceKey']
   resetDeviceKey?: RemoteHostDeps['resetDeviceKey']
@@ -184,6 +187,7 @@ function createRemoteHost(options?: {
   const changed = vi.fn(options?.changed ?? (() => {}))
   const relayTokenReady = vi.fn(options?.relayTokenReady ?? (async () => {}))
   const host = new RemoteHost({
+    fileTransferEvent: options?.fileTransferEvent,
     userDataPath: '/tmp/kettu-test',
     appVersion: '0.1.82',
     relayUrl: 'https://relay.kettu.test',
@@ -232,6 +236,164 @@ function createRemoteHost(options?: {
 async function flushChanges(host: InstanceType<typeof RemoteHost>): Promise<void> {
   await (host as unknown as { changes: Promise<void> }).changes
 }
+
+it.each([true, false])(
+  'reports clipboard uploads only after remote delivery (success %s)',
+  async (success) => {
+    const dir = await mkdtemp(join(tmpdir(), 'clip-tray-'))
+    const file = join(dir, 'sample')
+    const items: RemoteTransferItem[] = []
+    const { host } = createRemoteHost({ fileTransferEvent: (item) => items.push(item) })
+    try {
+      await host.setEnabled(true)
+      await writeFile(file, 'content')
+      const child = fakeHosts.instances[0]!
+      const shelf = new FileShelf({
+        data: () => dir,
+        downloads: () => dir,
+        read: async () => [file],
+        write: async () => {},
+        mark: async () => {},
+        show() {},
+      })
+      const page = new PageFiles(shelf, host)
+      const selection = await page.request(1, { op: 'inspect', hostId: 'h' })
+      if (!selection || typeof selection === 'string' || !('source' in selection))
+        throw Error('No selection')
+      const token = '9'.repeat(32)
+      const ready = page.request(1, { op: 'transfer', token, hostId: 'h', ...selection })
+      const job = () => child.posted.find((m) => m.type === 'remote-host:file-transfer-start')
+      await vi.waitFor(() => expect(job()).toBeDefined())
+      const id = job()!.transferId
+      child.emit({
+        type: 'remote-host:file-transfer-event',
+        item: {
+          id,
+          state: 'done',
+          hostId: 'h',
+          direction: 'upload',
+          kind: 'file',
+          name: 'sample',
+          bytesDone: 7,
+          bytesTotal: 7,
+          startedAt: 1,
+          updatedAt: 2,
+          savedPath: join(dir, 'stage'),
+        },
+      })
+      expect(await ready).toBe('done')
+      expect.soft(items.at(-1)).toMatchObject({ state: 'running', phase: 'verifying' })
+      await page.request(1, { op: 'settle', token, success })
+      expect.soft(items.at(-1)?.state).toBe(success ? 'done' : 'error')
+      expect(JSON.stringify(items)).not.toContain(dir)
+      expect(host.retryFileTransfer(id)).toBe(false)
+    } finally {
+      await host.setEnabled(false)
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+)
+
+it.each(['deliver', 'full', 'cancel', 'clear', 'dismiss'] as const)(
+  'finalizes clipboard download events on %s',
+  async (mode) => {
+    const dir = await mkdtemp(join(tmpdir(), 'clip-get-'))
+    const items: RemoteTransferItem[] = []
+    const { host } = createRemoteHost({ fileTransferEvent: (item) => items.push(item) })
+    const resume = Promise.withResolvers<void>(),
+      marking = Promise.withResolvers<void>()
+    const mark = async () => {
+      marking.resolve()
+      await resume.promise
+      if (mode === 'full') throw Object.assign(Error('full'), { code: 'ENOSPC' })
+    }
+    const destination = join(dir, 'received')
+    const written = vi.fn(async () => {})
+    const page = new PageFiles(
+      new FileShelf({
+        data: () => dir,
+        downloads: () => destination,
+        read: async () => [],
+        write: written,
+        mark,
+        show() {},
+      }),
+      host,
+    )
+    try {
+      await host.setEnabled(true)
+      const child = fakeHosts.instances[0]!
+      const token = '1'.repeat(32)
+      const task = page.request(1, {
+        op: 'transfer',
+        hostId: 'h',
+        token,
+        offer: { kind: 'files', count: 1, names: ['a'], total: 1 },
+      })
+      const job = () => child.posted.find((m) => m.type === 'remote-host:file-transfer-start')
+      await vi.waitFor(() => expect(job()).toBeDefined())
+      const { op, transferId: id } = job()!
+      if (op.kind !== 'pull-file') throw Error('Missing download')
+      const retry = mode === 'clear' || mode === 'dismiss'
+      await writeFile(op.destPath, 'x')
+      const item: RemoteTransferItem = {
+        id,
+        state: retry ? 'error' : 'done',
+        hostId: 'h',
+        direction: 'download',
+        kind: 'file',
+        name: 'a',
+        bytesDone: 1,
+        bytesTotal: 1,
+        startedAt: 1,
+        updatedAt: 2,
+        savedPath: op.destPath,
+        ...(retry ? { failure: 'unreachable' as const } : {}),
+      }
+      child.emit({ type: 'remote-host:file-transfer-event', item })
+      if (retry) {
+        expect(items.at(-1)).toMatchObject({ state: 'error', retryable: true })
+        if (mode === 'clear') host.cancelFileTransfer(id)
+        else await page.request(1, { op: 'cancel', token })
+      } else {
+        await marking.promise
+        expect(items.at(-1)).toMatchObject({ state: 'running', phase: 'verifying' })
+        if (mode === 'cancel') host.cancelFileTransfer(id)
+        resume.resolve()
+      }
+      const result = await task
+      expect(JSON.stringify(items)).not.toContain(op.destPath)
+      if (mode === 'deliver') {
+        expect(items.at(-1)).toMatchObject({ state: 'done', savedPath: join(destination, 'a') })
+        expect(result).toBe('done')
+        expect(written).toHaveBeenCalledOnce()
+      } else {
+        expect(written).not.toHaveBeenCalled()
+        if (mode === 'full')
+          expect(items.at(-1)).toMatchObject({
+            state: 'error',
+            failure: 'disk_full',
+            retryable: false,
+          })
+        else {
+          expect(result).toBe('cancelled')
+          if (mode !== 'clear') expect(items.at(-1)?.state).toBe('cancelled')
+        }
+      }
+      expect(host.retryFileTransfer(id)).toBe(false)
+      expect(
+        child.posted.filter(
+          (m) => m.type === 'remote-host:file-transfer-cancel' && m.transferId === id,
+        ).length,
+      ).toBeLessThanOrEqual(1)
+    } finally {
+      resume.resolve()
+      page.close(1)
+      await host.setEnabled(false)
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+)
 
 describe('online expiry snapshots', () => {
   it('seeds a newly started server once with the latest withdrawal and no push', async () => {

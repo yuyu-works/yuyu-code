@@ -38,6 +38,9 @@ export interface ViewerClipboardDeps {
 
 export class ViewerClipboard {
   private files?: ViewerFiles
+  get filesConnected(): boolean {
+    return !!this.files && this.connected
+  }
   async pasteFiles(drop?: unknown[]): Promise<boolean> {
     return (await this.files?.paste(drop)) ?? false
   }

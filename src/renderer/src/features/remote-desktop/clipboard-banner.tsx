@@ -21,7 +21,7 @@ export function ClipboardBanner({
   host: string
   notice: ClipboardNotice
 }) {
-  const { t } = useTranslation(['remoteDesktop', 'common'])
+  const { t } = useTranslation(['remoteDesktop', 'common', 'yuyu'])
   useEffect(() => {
     if (
       !['long', 'large', 'stored', 'folder', 'fileFailed', 'fileStored', 'dropped'].includes(
@@ -39,16 +39,23 @@ export function ClipboardBanner({
       <span className="k-rd-banner__lead">
         <Icon icon={InformationCircleIcon} size={15} />
         <span>
-          {notice.kind === 'progress'
-            ? t('viewer.clipboard.progress', { percent: notice.percent })
-            : 'count' in notice
-              ? t(`viewer.clipboard.${notice.kind}`, {
-                  count: notice.count,
-                  size: storageBytes(notice.total),
-                })
-              : t(`viewer.clipboard.${notice.kind}`, { host })}
+          {notice.kind === 'fileRetry' || (notice.kind === 'fileFailed' && notice.failure)
+            ? t(`yuyu:transfers.failure.${notice.failure!}`)
+            : notice.kind === 'progress'
+              ? t('viewer.clipboard.progress', { percent: notice.percent })
+              : 'count' in notice
+                ? t(`viewer.clipboard.${notice.kind}`, {
+                    count: notice.count,
+                    size: storageBytes(notice.total),
+                  })
+                : t(`viewer.clipboard.${notice.kind}`, { host })}
         </span>
       </span>
+      {notice.kind === 'fileRetry' && (
+        <button type="button" className="k-rd-btn" data-v="primary" onClick={notice.retry}>
+          {t('yuyu:transfers.retry')}
+        </button>
+      )}
       {notice.kind === 'dropped' && (
         <button type="button" className="k-rd-btn" data-v="primary" onClick={notice.show}>
           {t('viewer.clipboard.show')}

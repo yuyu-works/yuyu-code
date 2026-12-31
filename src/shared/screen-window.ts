@@ -103,6 +103,7 @@ export interface ScreenWindowEvents {
   'screen-window:last-frame': ScreenWindowLastFrame
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
+  'remote-desktop:clip-progress': { token: string; retry: 'connection_lost' | 'unreachable' | null }
   'remote-desktop:system-key': { id: number; event: SystemKeyEvent }
 }
 

@@ -155,6 +155,7 @@ async function setup(
     model: 'MacBook Pro',
   })
 
+  const answers: string[] = []
   const asked: Record<string, unknown>[] = []
   let device: string | null = null
   let loseAnswer = options.loseAnswer === true
@@ -180,6 +181,7 @@ async function setup(
       const stream = request.accept(accepted)
       const write = stream.write.bind(stream)
       stream.write = async (data, writing) => {
+        if (meta.op === 'push-file') answers.push(Buffer.from(data).toString())
         if (loseAnswer && Buffer.from(data).includes('"done":true')) {
           loseAnswer = false
           client.closeDataLane(host.id)
@@ -323,6 +325,7 @@ async function setup(
     inbox,
     host,
     asked,
+    answers,
     link,
     network,
     relays,
@@ -431,6 +434,135 @@ describe('a transfer whose connection is lost', () => {
     expect(env.asked.every((m) => !JSON.stringify(m).includes(env.remote))).toBe(true)
   })
 
+  it('keeps staging paths out of clipboard receipts, replays and transfer events', async () => {
+    const env = await setup({ loseAnswer: true })
+    env.actAs('desktop')
+    const name = 'copy.txt'
+    const token = 'b'.repeat(32)
+    const localPath = path.join(env.local, name)
+    const staged = path.join(env.remote, name)
+    await writeFile(localPath, 'copy')
+    const alias = 'rd-clip:' + token + ':0'
+    const items: RemoteTransferItem[] = []
+    const jobs = new TransferJobs({
+      open: env.open,
+      readyRelay: async () => {},
+      routeOf: () => null,
+      changed: (item) => items.push(item),
+      log: () => {},
+      timing,
+    })
+    const grant = (direction: 'upload' | 'download') =>
+      grantFiles('desktop', { token, paths: [staged], direction })
+    const revoke = grant('upload')
+    try {
+      await jobs.start({
+        type: 'remote-host:file-transfer-start',
+        hostId: env.host.id,
+        transferId: 'push',
+        op: { kind: 'push-file', name, localPath, targetDir: alias },
+      })
+      expect(items.at(-1)).toMatchObject({ name, state: 'done' })
+      const done = env.answers.filter((x) => x.includes('"done":true'))
+      expect(done).toHaveLength(2)
+      for (const reply of done) expect.soft(JSON.parse(reply)).not.toHaveProperty('savedPath')
+    } finally {
+      revoke()
+    }
+    const release = grant('download')
+    try {
+      await jobs.start({
+        type: 'remote-host:file-transfer-start',
+        hostId: env.host.id,
+        transferId: 'pull',
+        op: { kind: 'pull-file', name, path: alias, destPath: path.join(env.local, 'stage') },
+      })
+      expect(items.at(-1)).toMatchObject({ name, state: 'done' })
+      expect.soft(items.some((item) => 'savedPath' in item)).toBe(false)
+      expect(await readFile(staged, 'utf8')).toBe('copy')
+    } finally {
+      release()
+      await jobs.stop()
+    }
+  })
+
+  it('rejects a changed download at its grant without exposing the source', async () => {
+    const env = await setup({})
+    env.actAs('desktop')
+    const name = 'copy.txt',
+      file = path.join(env.remote, name)
+    await writeFile(file, 'before')
+    const { size, mtimeMs } = await stat(file)
+    const token = 'a'.repeat(32)
+    const release = grantFiles('desktop', {
+      token,
+      direction: 'download',
+      paths: [file],
+      versions: [{ size, mtimeMs }],
+    })
+    const items: RemoteTransferItem[] = []
+    const jobs = new TransferJobs({
+      open: env.open,
+      readyRelay: async () => {},
+      routeOf: () => null,
+      changed: (item) => items.push(item),
+      log: () => {},
+      timing,
+    })
+    try {
+      await appendFile(file, ' after')
+      await jobs.start({
+        type: 'remote-host:file-transfer-start',
+        hostId: env.host.id,
+        transferId: 'pull',
+        op: {
+          kind: 'pull-file',
+          name,
+          path: 'rd-clip:' + token + ':0',
+          destPath: path.join(env.local, 'stage'),
+        },
+      })
+      expect(items.at(-1)).toMatchObject({ state: 'error', failure: 'changed' })
+      expect(JSON.stringify(items)).not.toContain(env.remote)
+    } finally {
+      release()
+      await jobs.stop()
+    }
+  })
+
+  it('does not restart a clipboard upload with a changed file on reconnect', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2000 * KB } })
+    env.actAs('desktop')
+    const name = 'edit.bin',
+      localPath = path.join(env.local, name)
+    await writeFile(localPath, randomBytes(900 * KB))
+    const { size, mtimeMs } = await stat(localPath)
+    const token = 'd'.repeat(32)
+    const revoke = grantFiles('desktop', {
+      token,
+      paths: [path.join(env.remote, name)],
+      direction: 'upload',
+    })
+    const params = { localPath, targetDir: 'rd-clip:' + token + ':0', expected: { size, mtimeMs } }
+    let cut = false
+    try {
+      await expect(
+        new FileUpload(env.open, env.host.id, params).run({
+          ...env.run(),
+          onProgress: ({ bytesSent }) => {
+            if (cut || bytesSent < 300 * KB) return
+            cut = true
+            env.cut()
+            void appendFile(localPath, 'more')
+          },
+        }),
+      ).rejects.toMatchObject({ failure: 'changed' })
+      expect(env.asked.filter((m) => m.op === 'push-file')).toHaveLength(1)
+    } finally {
+      revoke()
+    }
+  })
+
   it('starts over when the file changed in between', async () => {
     const env = await setup({ direct: { bytesPerSec: 2_000 * KB } })
     const source = path.join(env.remote, 'a.log')
@@ -535,7 +667,7 @@ describe('a transfer whose connection is lost', () => {
     expect(resumed).toHaveLength(1)
     expect(resumed[0]).toBeGreaterThan(0)
     expect(await readdir(env.inbox)).toEqual(['b.bin'])
-    expect(await readFile(done.savedPath)).toEqual(content)
+    expect(await readFile(done.savedPath!)).toEqual(content)
   })
 
   it('uploads from the start to a host that keeps nothing, and leaves no part there', async () => {
@@ -552,7 +684,7 @@ describe('a transfer whose connection is lost', () => {
         env.cut()
       },
     })
-    expect(await readFile(done.savedPath)).toEqual(content)
+    expect(await readFile(done.savedPath!)).toEqual(content)
     expect(new Set(env.asked.map(({ transferId }) => transferId)).size).toBe(2)
     await vi.waitFor(async () => expect(await readdir(env.inbox)).toEqual(['b.bin']))
   })
