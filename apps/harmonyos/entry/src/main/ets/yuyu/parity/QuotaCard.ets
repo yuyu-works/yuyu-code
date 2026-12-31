@@ -1,5 +1,5 @@
 import { AgentMark } from '../../components/AgentMark';
-import { SubscriptionAction, subscriptionWebsite } from '../../components/UsageSubscriptionRow';
+import { subscriptionWebsite } from '../../components/UsageSubscriptionRow';
 import { usageLimitsText } from '../../state/UsageLimitsFormat';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
@@ -13,11 +13,12 @@ export struct QuotaRings {
   @Prop @Watch('draw') diameter: number = 62;
   @Prop @Watch('draw') dark: boolean = false;
   @Prop @Watch('draw') empty: boolean = false;
+  @Prop @Watch('draw') faint: string = '';
   private context: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private ready: boolean = false;
 
   private arc(radius: number, share: number, alpha: number): void {
-    if (share <= 0) return;
+    if (share <= 0 || radius <= 0) return;
     const c = this.context;
     c.beginPath();
     c.globalAlpha = alpha;
@@ -29,28 +30,36 @@ export struct QuotaRings {
     if (!this.ready) return;
     const c = this.context;
     c.clearRect(0, 0, this.diameter, this.diameter);
-    const width = this.diameter >= 100 ? 8 : this.diameter <= 54 ? 4 : 5;
+    const style = usageStyle(this.dark);
+    const scale = this.diameter / 62;
+    const width = this.diameter >= 128 ? 10 : this.diameter >= 100 ? 8 : (this.arcs.length > 2 ? 5.5 : 6) * scale;
+    const gap = this.diameter >= 128 ? 3.5 : this.diameter >= 100 ? 3 : 1.5 * scale;
     c.lineWidth = width;
-    c.lineCap = 'round';
+    c.lineCap = 'butt';
     if (!this.arcs.length) {
-      c.strokeStyle = usageStyle(this.dark).gray;
-      c.lineWidth = this.empty ? 1.5 : width;
-      if (this.empty) c.setLineDash([3, 4]);
-      this.arc((this.diameter - width) / 2, 1, 1);
+      c.strokeStyle = this.empty ? this.faint || style.gray : style.rail;
+      if (this.empty) {
+        c.lineWidth = 2;
+        c.setLineDash([2, 4.6]);
+      }
+      this.arc((this.diameter - width) / 2, 1, this.empty ? 0.75 : 1);
       c.setLineDash([]);
     }
-    for (let i = 0; i < this.arcs.length; i++) {
+    for (let i = 0; i < Math.min(this.arcs.length, 3); i++) {
       const arc = this.arcs[i];
-      const radius = (this.diameter - width) / 2 - i * (width + 2);
-      c.strokeStyle = usageStyle(this.dark).rings[arc.level];
+      const radius = (this.diameter - width) / 2 - i * (width + gap);
+      c.strokeStyle = style.rings[arc.level];
+      c.lineCap = 'butt';
       this.arc(radius, 1, this.dark ? 0.24 : 0.16);
       this.arc(radius, arc.elapsed, this.dark ? 0.26 : 0.20);
+      c.lineCap = 'round';
       this.arc(radius, arc.percent / 100, 1);
     }
   }
 
   build() {
-    Canvas(this.context).width(this.diameter).height(this.diameter).onReady((): void => { this.ready = true; this.draw(); });
+    Canvas(this.context).width(this.diameter).height(this.diameter)
+      .onReady((): void => { this.ready = true; this.draw(); }).onSizeChange((): void => this.draw());
   }
 }
 
@@ -66,124 +75,224 @@ export struct QuotaCard {
   @Prop narrow: boolean = false;
   @Prop online: boolean = false;
   @Prop compact: boolean = false;
+  @Prop minHeight: number = 0;
   onOpen: () => void = () => {};
-  onRetry: () => void = () => {};
+  onAction: () => void = () => {};
 
   private t(en: string, zh: string): string { return usageLimitsText(this.language, en, zh); }
   private font(n: number): number { return scaledFont(n, this.step); }
-  private diameter(): number { return this.compact ? 44 : this.large && this.step < 5 ? 104 : this.narrow ? 54 : 62; }
-  private tier(): string { return this.item.card.tier ?? this.item.card.plan ?? ''; }
-  private bottom(): string {
-    return [this.wide ? '' : this.tier(), this.item.date].filter(s => !!s).join(' · ');
+  private diameter(): number { return this.large ? 104 : this.narrow ? 54 : 62; }
+  private below(): boolean { return !this.large && !this.wide; }
+  private bottom(): string { return this.below() ? this.item.subtitle : this.item.date; }
+  private failed(): boolean {
+    return !this.item.blocked && (this.item.card.state === 'failed' || !!this.item.card.limitsError);
   }
-  private failed(): boolean { return this.item.card.state === 'failed' || !!this.item.card.limitsError; }
-  private noteColor(): string {
-    if (this.item.facts.attention === 'login') return usageStyle(this.dark).warning;
-    if (this.failed() || this.item.blocked || this.item.state === 'used') return this.palette.dangerStrong;
-    return this.item.state === 'early' ? usageStyle(this.dark).warning : this.palette.ink2;
+  private soon(): boolean { return this.item.facts.attention === 'soon'; }
+  private noteColor(normal: string): string {
+    const style = usageStyle(this.dark);
+    if (this.item.facts.attention === 'login') return style.warning;
+    if (this.failed() || this.item.blocked || this.item.state === 'used') return style.danger;
+    return this.item.state === 'early' ? style.warning : normal;
+  }
+  private figure(arc: RingArc): string {
+    return arc.usedUp ? this.t('Used up', '已用完') : arc.percent + '%';
+  }
+  private readingSize(): number { return this.font(this.large ? 15 : this.narrow ? 12.5 : 13); }
+  private hasAction(): boolean { return this.item.blocked || this.failed() || (this.compact && this.soon()); }
+  private details(): boolean {
+    return !this.failed() && this.item.facts.attention !== 'login' && !subscriptionWebsite(this.item.card.agentId);
+  }
+  private actionLabel(): string {
+    if (this.item.facts.attention === 'login') return this.t('Sign in again', '重新登录');
+    if (this.failed()) return this.t('Retry', '重试');
+    return this.details() ? this.t('Details', '查看详情') : this.t('Open website', '打开官网');
+  }
+
+  @Builder
+  private Action() {
+    Text(this.actionLabel()).fontSize(this.font(13.5)).fontWeight(600).fontColor(this.palette.ink)
+      .textAlign(TextAlign.Center).letterSpacing(-0.15)
+      .padding({ top: 4, bottom: 4, left: this.failed() ? 15 : 12, right: this.failed() ? 15 : 12 })
+      .constraintSize({ minHeight: 34, minWidth: this.compact || this.failed() ? 0 : '100%',
+        maxWidth: this.compact ? '48%' : this.failed() ? '55%' : '100%' })
+      .backgroundColor(usageStyle(this.dark).rail).borderRadius(17)
+      .accessibilityRole(AccessibilityRoleType.BUTTON).enabled(!this.failed() || this.online)
+      .opacity(this.failed() && !this.online ? 0.5 : 1)
+      .onClick((): void => { if (this.details()) this.onOpen(); else this.onAction(); });
   }
 
   @Builder
   private Name() {
-    Row({ space: 5 }) {
+    Row({ space: this.large ? 9 : this.narrow ? 6 : 7 }) {
       AgentMark({ agentId: this.item.card.agentId, agentName: this.item.facts.agent, isDark: this.dark,
-        ink: this.palette.ink, markSize: 18 }).opacity(this.item.blocked ? 0.4 : 1);
-      Text(this.item.name).fontColor(this.palette.ink).fontSize(this.font(14)).fontWeight(FontWeight.Medium)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.CENTER).layoutWeight(1);
-      if (this.wide && this.tier()) {
-        Text(this.tier()).fontColor(this.palette.ink3).fontSize(this.font(12)).maxLines(1).flexShrink(1);
+        ink: this.palette.ink, markSize: this.large ? 21 : 18 })
+        .grayscale(this.item.blocked ? 1 : 0).opacity(this.item.blocked ? 0.45 : 1);
+      Text(this.item.name).fontColor(this.palette.ink).fontSize(this.font(this.large ? 17 : this.narrow ? 13.5 : 14.5))
+        .fontWeight(600).letterSpacing(this.large ? -0.35 : this.narrow ? -0.4 : -0.25)
+        .maxLines(this.step >= 5 ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .ellipsisMode(EllipsisMode.CENTER).layoutWeight(1);
+      if (!this.below() && this.item.tier) {
+        Text(this.item.tier).fontColor(this.palette.ink3).fontSize(this.font(this.large ? 13 : 12))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '36%' });
       }
-    }.width('100%');
+    }.width('100%').constraintSize({ minHeight: this.large ? 24 : 20 });
+  }
+
+  @Builder
+  private Window(arc: RingArc) {
+    Column() {
+      Row({ space: 2 }) {
+        Text(arc.name).fontColor(this.large ? this.palette.ink : this.palette.ink3).fontSize(this.readingSize())
+          .letterSpacing(this.narrow ? -0.2 : -0.1).layoutWeight(1);
+        Text(this.figure(arc)).fontSize(this.readingSize()).fontFamily(arc.usedUp ? 'sans-serif' : usageNumberFont())
+          .fontWeight(600).letterSpacing(arc.usedUp ? -0.2 : usageTracking(this.readingSize()))
+          .fontColor(arc.level === 2 ? usageStyle(this.dark).danger :
+            arc.level === 1 ? usageStyle(this.dark).warning : this.palette.ink);
+      }.width('100%').constraintSize({ minHeight: this.font(!this.large && this.narrow ? 18 : 20) });
+      if (this.large && arc.reset) {
+        Text(arc.reset).fontColor(this.palette.ink3).fontSize(this.font(12.5)).lineHeight(this.font(16));
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start);
   }
 
   @Builder
   private Reading() {
-    Row({ space: this.large ? 18 : 7 }) {
-      QuotaRings({ arcs: this.item.arcs, dark: this.dark, diameter: this.diameter(), empty: this.item.card.state !== 'reading' });
-      Column({ space: this.large ? 7 : 2 }) {
-        ForEach(this.item.arcs, (arc: RingArc, i: number) => {
-          Row({ space: 2 }) {
-            Text(arc.name).fontColor(this.palette.ink2).fontSize(this.font(this.large ? 14 : 11))
-              .maxLines(1).minFontSize(8).maxFontSize(this.font(this.large ? 14 : 11)).layoutWeight(1);
-            Text(arc.percent + '%').fontSize(this.font(this.large ? 22 : 15)).fontFamily(usageNumberFont())
-              .letterSpacing(usageTracking(this.large ? 22 : 15)).fontColor(arc.level === 2 ? usageStyle(this.dark).danger :
-                arc.level === 1 ? usageStyle(this.dark).warning : this.palette.ink)
-              .maxLines(1).minFontSize(10).maxFontSize(this.font(this.large ? 22 : 15)).flexShrink(1);
-          }.width('100%');
-          if (this.large && arc.reset) {
-            Text(arc.reset).fontColor(this.palette.ink2).fontSize(this.font(12));
-          }
-        }, (arc: RingArc, i: number): string => i + JSON.stringify(arc));
-        if (this.item.card.state === 'reading' && !this.item.arcs.length) {
-          Row().width('75%').height(10).borderRadius(5).backgroundColor(usageStyle(this.dark).gray);
-          Row().width('60%').height(10).borderRadius(5).backgroundColor(usageStyle(this.dark).gray);
-        }
-        if (this.item.blocked) {
-          Text(this.item.note).fontSize(this.font(13)).fontColor(this.noteColor());
-        }
-        if (this.item.extra && !this.item.blocked && this.large) {
-          Text('+' + this.item.extra).fontColor(this.palette.ink3).fontSize(this.font(11));
+    Row({ space: this.large ? 20 : this.narrow ? 10 : 13 }) {
+      QuotaRings({ arcs: this.item.arcs, dark: this.dark, diameter: this.diameter(),
+        empty: this.item.card.state !== 'reading', faint: this.palette.faint });
+      Column({ space: this.large ? 9 : 0 }) {
+        if (this.item.blocked || this.item.card.state === 'notYet') {
+          Text(this.item.note).fontSize(this.font(this.item.blocked ? 15 : 12.5))
+            .fontWeight(this.item.blocked ? 600 : 400).fontColor(this.noteColor(this.palette.ink3));
+        } else if (!this.item.arcs.length && this.item.card.state === 'reading') {
+          Row().width(30).height(9).borderRadius(5).backgroundColor(usageStyle(this.dark).rail);
+          Row().width(30).height(9).borderRadius(5).backgroundColor(usageStyle(this.dark).rail).margin({ top: 10 });
+        } else {
+          ForEach(this.item.arcs, (arc: RingArc) => {
+            this.Window(arc);
+          }, (arc: RingArc, i: number): string => i + JSON.stringify(arc));
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-    }.width('100%').opacity(!this.item.blocked && this.failed() ? 0.48 : 1);
+    }.width('100%').margin({ top: this.large ? 14 : 12, bottom: this.large ? 14 : 12 })
+      .opacity(this.failed() && this.item.arcs.length ? 0.42 : 1);
   }
 
   @Builder
-  private Notes() {
-    if (this.item.note && !this.item.blocked && (!this.large || this.item.state !== 'ok' || !this.item.arcs.length)) {
-      Text(this.item.note).fontColor(this.noteColor()).fontSize(this.font(13));
-    }
-    if (this.bottom()) {
-      Text(this.bottom()).fontColor(this.item.facts.attention === 'soon' ? usageStyle(this.dark).warning : this.palette.ink2)
-        .fontSize(this.font(12)).maxLines(2);
-    }
-    if (this.item.extra && !this.large) {
-      Text('+' + this.item.extra).fontColor(this.palette.ink3).fontSize(this.font(11));
-    }
-    if (this.item.balance) {
-      Text(this.item.balance).fontColor(this.palette.ink2).fontSize(this.font(13));
-    }
-    if (this.item.hosts && (this.large || this.item.card.signInLabel || this.item.card.places.length > 1)) {
-      Text(this.item.hosts).fontSize(this.font(12)).fontColor(this.palette.ink3);
+  private DateRow() {
+    if (this.large && this.bottom()) {
+      Divider().strokeWidth(0.5).color(usageStyle(this.dark).line);
+      Row({ space: 8 }) {
+        Text(this.bottom()).fontColor(this.soon() ? usageStyle(this.dark).warning : this.palette.ink2)
+          .fontSize(this.font(13.5)).layoutWeight(1);
+        if (!this.soon() && this.item.remaining) {
+          Text(this.item.remaining).fontSize(this.font(13)).fontColor(this.palette.ink3)
+            .constraintSize({ maxWidth: '45%' }).textAlign(TextAlign.End);
+        }
+      }.width('100%').padding({ top: 12 });
+    } else if (this.bottom()) {
+      Text(this.bottom()).fontColor(this.soon() ? usageStyle(this.dark).warning : this.palette.ink3)
+        .fontSize(this.font(this.narrow ? 12 : 12.5)).lineHeight(this.font(17)).letterSpacing(-0.1);
     }
   }
 
-  build() {
-    Column({ space: 5 }) {
-      if (this.compact) {
-        Row({ space: 9 }) {
-          AgentMark({ agentId: this.item.card.agentId, agentName: this.item.facts.agent, isDark: this.dark,
-            ink: this.palette.ink, markSize: 26 }).opacity(this.item.blocked ? 0.4 : 1);
-          Column({ space: 3 }) {
-            Text(this.item.name).fontColor(this.palette.ink).fontWeight(FontWeight.Medium)
-              .fontSize(this.font(15)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.CENTER);
-            Text(this.item.blocked ? this.item.note : this.bottom() || this.item.hosts)
-              .fontColor(this.item.blocked ? this.noteColor() : this.palette.ink2).fontSize(this.font(12));
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-          if (!this.item.blocked) {
-            Column({ space: 3 }) {
-              Text(this.item.note).fontSize(this.font(13)).fontColor(this.noteColor());
-              Text(this.item.focus).fontSize(this.font(12)).maxLines(1).fontColor(this.palette.ink2);
-            }.alignItems(HorizontalAlign.End).constraintSize({ maxWidth: '46%' });
-          } else if (this.item.facts.attention === 'stopped' && subscriptionWebsite(this.item.card.agentId)) {
-            SubscriptionAction({ label: this.t('Open website', '打开官网'), websiteFor: this.item.card.agentId,
-              language: this.language, palette: this.palette, textSizeIndex: this.step });
+  @Builder
+  private Footer() {
+    if (this.item.blocked) {
+      this.Action();
+    } else if (this.failed()) {
+      Row({ space: 4 }) {
+        Column() {
+          Text(this.item.note).fontColor(usageStyle(this.dark).danger).fontSize(this.font(this.narrow ? 12 : 12.5))
+            .lineHeight(this.font(17));
+          if (this.item.age) {
+            Text(this.item.age).fontSize(this.font(this.narrow ? 12 : 12.5)).fontColor(this.palette.ink3)
+              .lineHeight(this.font(17));
           }
-        }.width('100%');
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+        this.Action();
+      }.width('100%');
+    } else {
+      Column() {
+        if (this.item.note && (!this.large || this.item.state !== 'ok' || !this.item.arcs.length)) {
+          Text(this.item.card.state === 'notYet' ? this.t('No report yet', '还没报告') : this.item.note)
+            .fontColor(this.noteColor(this.palette.ink2)).fontSize(this.font(this.narrow ? 12 : 12.5))
+            .lineHeight(this.font(17)).letterSpacing(-0.1);
+        }
+        this.DateRow();
+        if (this.item.balance) {
+          Text(this.item.balance).fontSize(this.font(12.5)).fontColor(this.palette.ink3).lineHeight(this.font(17));
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start);
+    }
+  }
+
+  private statusFirst(): boolean {
+    return !this.item.primary || ((this.item.state === 'early' || this.item.state === 'used') && !!this.item.note);
+  }
+  private contextLine(): string {
+    return this.statusFirst() ? this.item.focus : [this.item.primary?.name, this.item.note].filter(s => !!s).join(' · ');
+  }
+  private actionDetail(): string {
+    const detail = this.failed() ? this.item.age : this.item.tier;
+    return detail ? ' · ' + detail : '';
+  }
+
+  @Builder
+  private DirectoryRow() {
+    Row({ space: 10 }) {
+      AgentMark({ agentId: this.item.card.agentId, agentName: this.item.facts.agent, isDark: this.dark,
+        ink: this.palette.ink, markSize: 26 });
+      Column({ space: 1 }) {
+        Text(this.item.name).fontColor(this.palette.ink).fontWeight(600).letterSpacing(-0.32)
+          .fontSize(this.font(16)).lineHeight(this.font(21)).maxLines(this.step >= 5 ? 2 : 1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.CENTER);
+        if (this.hasAction()) {
+          Text() {
+            Span(this.soon() && !this.failed() ? this.item.date : this.item.note)
+              .fontWeight(500).fontColor(this.noteColor(usageStyle(this.dark).warning));
+            Span(this.actionDetail()).fontColor(this.palette.ink3);
+          }.fontSize(this.font(13)).lineHeight(this.font(17));
+        } else if (this.item.subtitle) {
+          Text(this.item.subtitle).fontSize(this.font(13)).lineHeight(this.font(17)).fontColor(this.palette.ink3);
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+      if (this.hasAction()) {
+        this.Action();
       } else {
-        this.Name();
-        this.Reading();
-        this.Notes();
+        Column({ space: 1 }) {
+          if (this.statusFirst()) {
+            Text(this.item.note).fontSize(this.font(15.5)).fontWeight(600).textAlign(TextAlign.End)
+              .lineHeight(this.font(19)).fontColor(this.noteColor(this.palette.ink));
+          } else {
+            Text(this.figure(this.item.primary!)).fontFamily(usageNumberFont()).fontSize(this.font(15.5))
+              .letterSpacing(usageTracking(this.font(15.5))).fontWeight(600).fontColor(this.noteColor(this.palette.ink));
+          }
+          if (this.contextLine()) {
+            Text(this.contextLine()).fontSize(this.font(12.5)).lineHeight(this.font(16))
+              .fontColor(this.palette.ink3).textAlign(TextAlign.End);
+          }
+        }.alignItems(HorizontalAlign.End).constraintSize({ maxWidth: '48%' });
       }
-      if (!this.compact && this.item.facts.attention === 'stopped' && subscriptionWebsite(this.item.card.agentId)) {
-        SubscriptionAction({ label: this.t('Open website', '打开官网'), websiteFor: this.item.card.agentId,
-          language: this.language, palette: this.palette, textSizeIndex: this.step });
-      } else if (!this.item.blocked && this.failed() && this.online) {
-        Text(this.t('Retry', '重试')).fontSize(this.font(14)).fontColor(usageStyle(this.dark).blue)
-          .padding(6).accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.onRetry);
+    }.width('100%').padding({ left: 16, right: 16, top: 9, bottom: 9 }).constraintSize({ minHeight: 66 });
+  }
+
+  build() {
+    Column() {
+      if (this.compact) {
+        this.DirectoryRow();
+      } else {
+        Column() {
+          this.Name();
+          this.Reading();
+        }.width('100%');
+        this.Footer();
       }
-    }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 13, bottom: 13, left: 14, right: 14 })
-      .constraintSize({ minHeight: this.compact ? 60 : this.large ? 190 : 166 })
-      .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.onOpen);
+    }.alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.SpaceBetween).width('100%')
+      .padding({ top: this.compact ? 0 : this.large ? 16 : this.narrow ? 12 : 13,
+        bottom: this.compact ? 0 : this.large ? 14 : this.narrow ? 12 : 13,
+        left: this.compact ? 0 : this.large ? 18 : this.narrow ? 12 : 14,
+        right: this.compact ? 0 : this.large ? 18 : this.narrow ? 12 : 14 })
+      .constraintSize({ minHeight: this.compact || this.large ? 0 : Math.max(this.minHeight, this.narrow ? 156 : 166) })
+      .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpen());
   }
 }

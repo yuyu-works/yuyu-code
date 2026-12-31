@@ -352,7 +352,7 @@ test('Usage on this account opens statistics for the current matching profiles w
   listing.resolve(profiles);
   await new Promise(setImmediate);
   textOn(shell);
-  const { YuyuUsagePage } = load('yuyu/parity/YuyuUsagePage.ets', { ...usage, ...subscriptions, ProviderBoard, balanceAmount, secondTab, QuotaBoard, ...load('yuyu/parity/UsageRows.ets'), Scroller: class {},
+  const { YuyuUsagePage } = load('yuyu/parity/YuyuUsagePage.ets', { ...usage, ...subscriptions, ...format, ...pages(), ...load('yuyu/parity/QuotaDrawer.ets', pages()), ProviderBoard, balanceAmount, secondTab, QuotaBoard, ...load('yuyu/parity/UsageRows.ets'), Scroller: class {},
     PersistentStorage: { persistProp() {} }, setInterval: () => 0, clearInterval() {} });
   const stats = open(YuyuUsagePage, child);
   assert.equal(stats.stats, true);

@@ -17,7 +17,8 @@ import { UsageFeed } from '../../state/UsageFeed';
 import { reportedPlans, UsageLimitsFeed } from '../../state/UsageLimitsFeed';
 import type { UsageLimitsFeedState } from '../../state/UsageLimitsFeed';
 import { refreshUsageLimits, usageLimitsTitle } from '../../state/UsageLimitsModel';
-import type { PlanLimitDisplayMode, UsageLimitsCard } from '../../state/UsageLimitsModel';
+import type { SubscriptionChange } from '../../state/UsageSubscriptions';
+import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsPlace } from '../../state/UsageLimitsModel';
 import type { UsageHost, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
@@ -449,6 +450,35 @@ export struct YuyuUsageRoute {
     return this.stopConnections !== undefined && this.owner === this.ownerKey();
   }
 
+  private async savePlan(key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]): Promise<UsageLimitsPlace[]> {
+    if (!this.active() || !this.limits || !this.input?.limits.cards.some(card => card.key === key)) {
+      throw new Error('Subscription unavailable');
+    }
+    return this.store.saveUsageSubscription(key, change, retry, this.limits);
+  }
+
+  private async readPlan(key: string): Promise<boolean> {
+    const limits = this.limits;
+    const card = this.input?.limits.cards.find(item => item.key === key);
+    if (!this.active() || !limits || !card) return false;
+    const epoch = this.epoch;
+    return refreshUsageLimits(card, (host: string, agent: string): Promise<void> => {
+      if (!this.current(host, epoch) || this.limits !== limits ||
+        !this.input?.limits.cards.some(item => item.key === key &&
+          item.places.some(place => place.hostId === host && place.agentId === agent))) {
+        return Promise.reject(new Error('Account unavailable'));
+      }
+      return limits.refreshAgent(host, agent);
+    });
+  }
+
+  private openPlace(key: string, host: string, agent: string): void {
+    if (this.active() && this.current(host, this.epoch) && this.input?.limits.cards.some(card => card.key === key &&
+      !card.provider && card.places.some(place => place.hostId === host && place.agentId === agent && place.connected))) {
+      this.onOpenAgent(host, agent);
+    }
+  }
+
   private openAgent(link: UsageAgentLink): void {
     if (!this.active() || !this.current(link.hostId, this.epoch) ||
       !usageAgentLinks(this.input, this.selected, link.key).some(item => item.hostId === link.hostId &&
@@ -678,6 +708,9 @@ export struct YuyuUsageRoute {
         onFocusChange: (focus: UsageFocus | null): void => this.showFocus(focus),
         onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.display(mode),
         onOpenCard: this.onOpenCard,
+        onOpenPlace: (key: string, host: string, agent: string): void => this.openPlace(key, host, agent),
+        onSavePlan: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) => this.savePlan(key, change, retry),
+        onReadPlan: (key: string) => this.readPlan(key),
         onOpenAgent: (link: UsageAgentLink): void => this.openAgent(link),
         onSpendReset: (card: UsageLimitsCard): void => this.present(card.resets?.hostId ?? '', 'reset', card),
         onOpenRecords: (id: string, kind: 'logs' | 'clear'): void => this.present(id, kind),

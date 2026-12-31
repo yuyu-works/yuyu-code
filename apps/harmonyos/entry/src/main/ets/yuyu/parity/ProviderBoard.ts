@@ -28,16 +28,24 @@ export function balanceAmount(value: number, code: string | undefined, language:
 }
 
 // Do not attribute daily totals to individual providers. The log records no such association.
-function recent(page: UsagePage | null, days: number, codes: string[], average: boolean, language: string): string {
-  if (!page || page.provisional || !page.starts.length) return '';
+interface RecentCosts { total: string; daily: number[]; }
+
+function recent(page: UsagePage | null, days: number, codes: string[], language: string): RecentCosts {
+  const result: RecentCosts = { total: '', daily: [] };
+  if (!page || page.provisional || !page.starts.length) return result;
   const from = page.calendar.add(1 - days, page.today);
-  if (page.starts[0] > from || page.starts[page.starts.length - 1] <= page.today) return '';
+  if (page.starts[0] > from || page.starts[page.starts.length - 1] <= page.today) return result;
+  const period = usageDayTotals(page.summary.days, page.starts).filter(day => day.day >= from && day.day <= page.today);
+  if (period.length !== days) return result;
   const total = emptyParts();
-  for (const day of usageDayTotals(page.summary.days, page.starts)) {
-    if (day.day >= from && day.day <= page.today) addUsageParts(total, day.parts);
-  }
+  for (const day of period) addUsageParts(total, day.parts);
+  const average = codes.length > 0;
   const amounts = usageAmounts(total).filter(c => !average || codes.includes(c.currency));
-  return amounts.map(c => balanceAmount((c.cost ?? 0) / (average ? days : 1), c.currency, language)).join(' + ');
+  result.total = amounts.map(c => balanceAmount((c.cost ?? 0) / (average ? days : 1), c.currency, language)).join(' + ');
+  if (!average && amounts.length === 1) {
+    result.daily = period.map(day => usageAmounts(day.parts).find(c => c.currency === amounts[0].currency)?.cost ?? 0);
+  }
+  return result;
 }
 
 interface Copy {
@@ -85,8 +93,10 @@ export class ProviderBoard {
   none: ProviderRow[] = [];
   page: BalancePage = balancePage([]);
   heading: string = '';
+  amounts: string[] = [];
   note: string = '';
   month: string = '';
+  monthCosts: number[] = [];
   loaded: boolean = false;
 
   constructor(hosts: UsageHost[] = [], providers: Record<string, HostModelProvider[]> = {},
@@ -170,21 +180,28 @@ export class ProviderBoard {
       case 'keys':
       case 'sum':
         if (title.sums) {
-          this.heading = title.sums.map(s => balanceAmount(s.amount, s.currency, language)).join(' + ');
+          this.amounts = title.sums.map(s => balanceAmount(s.amount, s.currency, language));
+          this.heading = this.amounts.join(' + ');
           const n = totals.filter(r => title.kind === 'keys' ? (r.left ?? 0) > 0 :
             (r.amount ?? r.old ?? 0) > 0).length;
           notes.push(title.kind === 'keys' ? t('Remaining quota', '密钥剩余额度') : t(n === 1 ? '1 account' : n + ' accounts', n + ' 个账户加起来'));
-          const avg = recent(stats, 7, title.sums.map(c => c.currency), true, language);
+          const avg = recent(stats, 7, title.sums.map(c => c.currency), language).total;
           if (avg) notes.push(t('7-day daily average ' + avg, '最近 7 天平均每天花 ' + avg));
         }
         break;
       case 'unlimited': this.heading = t('Unlimited', '不限额'); break;
-      case 'metered': this.heading = t('Pay as you go', '按用量付费'); break;
+      case 'metered': {
+        this.heading = t('Pay as you go', '按用量付费');
+        notes.push(t('No plan limit', '用多少扣多少，没有套餐额度'));
+        const costs = recent(stats, 30, [], language);
+        this.month = costs.total;
+        this.monthCosts = costs.daily;
+        break;
+      }
       case 'failed': this.heading = t('Could not read', '没读到'); break;
       case 'reading': this.heading = t('Reading…', '正在读'); break;
     }
     if (title.failed) notes.push(t(title.failed + ' failed to load', title.failed + ' 家没读到'));
-    this.note = notes.join(' · ');
-    if (title.kind === 'metered') this.month = recent(stats, 30, [], false, language);
+    this.note = notes.join(title.kind === 'need' ? t(', ', '，') : ' · ');
   }
 }

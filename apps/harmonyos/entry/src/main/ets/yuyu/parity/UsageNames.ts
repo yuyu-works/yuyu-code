@@ -5,12 +5,14 @@ export function usageHarness(id: string, reported?: string): string {
   if (title && !title.includes('@') && !title.includes('~')) return title;
   switch (id.split('~')[0]) {
     case 'codex': return 'Codex';
-    case 'claude-code': return 'Claude Code';
+    case 'claude': case 'claude-code': return 'Claude Code';
     case 'gemini': case 'gemini-cli': return 'Gemini CLI';
     case 'antigravity': return 'Antigravity';
     case 'opencode': return 'OpenCode';
     case 'deveco': return 'DevEco Code';
     case 'kimi': return 'Kimi';
+    case 'pi': return 'Pi';
+    case 'cline': return 'Cline';
     default: return 'Agent';
   }
 }

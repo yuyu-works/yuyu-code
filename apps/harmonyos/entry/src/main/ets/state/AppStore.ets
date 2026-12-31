@@ -21089,9 +21089,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async saveUsageSubscription(key: string, change: SubscriptionChange,
-    retry?: UsageLimitsPlace[]): Promise<UsageLimitsPlace[]> {
+    retry?: UsageLimitsPlace[], feed?: UsageLimitsFeed): Promise<UsageLimitsPlace[]> {
     if (!SUBSCRIPTION_DATES) throw new Error('Subscription unavailable');
-    return this.ensureUsageLimitsFeed().saveSubscription(key, change,
+    return (feed ?? this.ensureUsageLimitsFeed()).saveSubscription(key, change,
       async (hostId: string, agentId: string, patch: SubscriptionChange): Promise<void> => {
         const client = this.requireHostClient(hostId);
         await client.call(client.wire.setAgentSubscription(agentId, patch));

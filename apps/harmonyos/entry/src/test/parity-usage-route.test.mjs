@@ -1691,3 +1691,27 @@ test('a late provider list cannot publish after the balance page changes owner',
   assert.equal(store.providersRevision, before);
   assert.deepEqual(store.providersForHost('a'), []);
 });
+
+test('drawer actions use the route feed and reject stale accounts and places', async t => {
+  const saved = [], opened = [];
+  const f = route(t, 'a', new Map([['a', plan()]]), {
+    async saveUsageSubscription(...args) { saved.push(args); return []; },
+  });
+  f.page.onOpenAgent = (...args) => opened.push(args);
+  await settle();
+  const [card] = f.board().accounts;
+  const props = f.props();
+  const change = { renews: true };
+  await props.onSavePlan(card.key, change);
+  assert.equal(saved[0][3], f.page.limits);
+  assert.deepEqual(saved[0].slice(0, 3), [card.key, change, undefined]);
+  props.onOpenPlace(card.key, 'b', card.agentId);
+  props.onOpenPlace(card.key, 'a', card.agentId);
+  assert.deepEqual(opened, [['a', card.agentId]]);
+  f.accountSession.sessionGeneration++;
+  props.onOpenPlace(card.key, 'a', card.agentId);
+  assert.equal(opened.length, 1);
+  await assert.rejects(props.onSavePlan(card.key, change));
+  assert.equal(saved.length, 1);
+  assert.equal(await props.onReadPlan(card.key), false);
+});

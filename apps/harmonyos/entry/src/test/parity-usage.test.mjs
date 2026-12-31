@@ -145,10 +145,10 @@ function usagePage(overrides = {}) {
   };
   parts.usageChartColors = load('components/UsageCharts.ets', parts).usageChartColors;
   parts.PopEntry = load('components/PopMenu.ets', parts).PopEntry;
-  for (const name of ['UsageSubscriptionRow', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
+  for (const name of ['UsageSubscriptionRow', 'UsageSubscriptionPanel', 'UsageLimitsAccountPage', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
     Object.assign(parts, load('components/' + name + '.ets', parts));
   }
-  for (const name of ['UsagePicker', 'UsageRangePicker', 'UsageStatistics', 'QuotaCard', 'ProviderCards']) {
+  for (const name of ['UsagePicker', 'UsageRangePicker', 'UsageStatistics', 'QuotaCard', 'QuotaDrawer', 'ProviderCards']) {
     Object.assign(parts, load('yuyu/parity/' + name + '.ets', parts));
   }
   const page = load('yuyu/parity/YuyuUsagePage.ets', { ...parts, ...overrides }).YuyuUsagePage;
@@ -196,7 +196,9 @@ test('DevEco token and credit cards show the login label and open the exact loca
       palette: {}, onOpenCard: card => opened.push([card.hostId, card.agentId, card.plan, card.tier]) });
     assert.match(textOn(page), /HUAWEI ID/);
     press(page, 'HUAWEI ID');
-    assert.deepEqual(opened, [['a', 'deveco~work', null, null]]);
+    assert.deepEqual(opened, []);
+    assert.equal(page.quota.items.get(page.drawerKey).card.agentId, 'deveco~work');
+    assert.match(textOn(page), /Account settings/);
   }
 });
 
@@ -226,13 +228,13 @@ test('the quota tile dates the newest reading and tracks its computer even outsi
   laptop.online = true;
   t.mock.timers.setTime(new Date(2026, 11, 30, 0, 1).getTime());
   page.update();
-  assert.deepEqual(line(), ['Last read Dec 29, 14:30']);
+  assert.ok(textOn(page).includes('9h 31m ago'));
   page.language = 'zh-CN';
-  assert.deepEqual(line(), ['上次读取 12-29 14:30']);
+  assert.ok(textOn(page).includes('9小时31分钟前'));
   hour24 = false;
-  assert.deepEqual(line(), ['上次读取 12-29 下午2:30']);
+  assert.ok(textOn(page).includes('9小时31分钟前'));
   page.language = 'en';
-  assert.deepEqual(line(), ['Last read Dec 29, 2:30 PM']);
+  assert.ok(textOn(page).includes('9h 31m ago'));
 });
 
 test('statistics distinguish cached, offline, failed and missing readings across local midnight', async t => {
@@ -285,7 +287,9 @@ test('a quota card offers sign-in and verification for the affected places only'
   const opened = [];
   const page = open(usagePage(), { openQuota: true, store: storeFor([a, b], data.usage), input: data, palette: {},
     onOpenAgent: link => opened.push(link.hostId) });
+  press(page, 'Codex');
   press(page, 'Sign in');
+  press(page, 'Codex');
   press(page, 'Open agent');
   assert.deepEqual(opened, ['a', 'b']);
 });
@@ -342,11 +346,11 @@ test('empty and populated pages build in both languages, including the largest s
       const page = open(Page, { ...props, openQuota: true, store, onSelectHost: id => selected.push(id) });
       const content = textOn(page);
       assert.ok(content.includes(w.quota));
-      assert.match(content, /Studio · Laptop/);
-      assert.equal(content.split('Studio · Laptop').length, 2);
+      assert.match(content, /Codex/);
+      assert.doesNotMatch(content, /Studio · Laptop/);
       press(page, w.stats);
       const chart = textOn(page);
-      assert.match(chart, language === 'en' ? /Hourly tokens.*Breakdown/s : /每小时的Token.*明细/s);
+      assert.match(chart, language === 'en' ? /Hourly tokens.*Breakdown/s : /每小时的 Token.*明细/s);
       page.menu = 'filters';
       assert.ok(page.entries().some(row => row.name === w.export));
       assert.ok(!page.entries().some(row => row.name?.includes(w.clear)));
@@ -373,9 +377,11 @@ test('provider, window, records and export callbacks use the displayed account a
     onOpenCard: card => calls.push(card), onFocusChange: focus => calls.push(focus),
     onExport: file => calls.push(file), onOpenRecords: (id, action) => calls.push([id, action]) });
   assert.match(textOn(page), /Pool/);
-  press(page, 'Studio · Laptop');
-  assert.equal(calls.pop(), store.usageLimits.cards[0]);
-  page.showStats(store.usageLimits.cards[0]);
+  press(page, 'Codex');
+  assert.equal(calls.length, 0);
+  assert.equal(page.drawerKey, store.usageLimits.cards[0].key);
+  assert.match(textOn(page), /Studio.*Laptop/);
+  press(page, 'View usage for this account');
   page.focus = calls.pop();
   assert.equal(page.focus.places.length, 2);
   page.menu = 'filters';
@@ -403,7 +409,8 @@ test('a new reading replaces the tap target and a pending account never implies 
   next.agents[0].name = 'Updated agent';
   store.usageLimits = limits.usageLimitsCards([next]);
   press(page, 'Updated agent');
-  assert.equal(opened.limits[0].usedPercent, 72);
+  assert.equal(opened, undefined);
+  assert.equal(page.quota.items.get(page.drawerKey).card.limits[0].usedPercent, 72);
   store.usageLimits = { cards: [], unreported: [] };
   store.usageLimitsPhase = 'reading';
   assert.doesNotMatch(textOn(page), /No plan accounts|Updated agent/);
@@ -496,9 +503,10 @@ test('the usage subtitle announces a pending read and clears it on completion', 
   const store = storeFor([a], await reading([a]));
   const page = open(usagePage(), { store, palette: {} });
   store.usageLimitsBusy = true;
-  assert.match(textOn(page), /Studio · Reading/);
-  store.usageLimitsBusy = false;
+  assert.match(textOn(page), /Usage Reading/);
   assert.doesNotMatch(textOn(page), /Studio · Reading/);
+  store.usageLimitsBusy = false;
+  assert.doesNotMatch(textOn(page), /Usage Reading/);
 });
 
 test('a failed statistics page offers an inline retry for the displayed computer only', async () => {
@@ -635,7 +643,7 @@ for (const n of [1, 2, 3, 15, 16, 17, 100, 1000]) {
     if (n >= 17) {
       assert.equal(page.quota.cells.length, n);
       assert.equal(new Set(page.quota.cells.map(c => c.id)).size, n);
-      assert.ok(page.quota.height - 37 * page.quota.bands.length <= 212);
+      assert.ok(page.quota.height - (page.quota.bandHeight + 5) * page.quota.bands.length <= 212);
       assert.ok(page.rows.totalCount() < 30);
       page.query = 'Fixture ' + (n - 1);
       page.applyFilter();
@@ -719,4 +727,104 @@ test('the mini chart highlights its final bar only when it represents today', as
     plot.paint();
     assert.deepEqual(colors.splice(0), [gray, offset === 0 ? chart[0] : gray]);
   }
+});
+
+test('trend headers and series use product names, never the first account name', () => {
+  const { UsageStatistics } = load('yuyu/parity/UsageStatistics.ets', { ...numbers, ...charts, ...names });
+  const stats = open(UsageStatistics, { language: 'zh-CN' });
+  for (const [unit, prefix] of [['hour', '每小时'], ['day', '每天'], ['week', '每周'], ['month', '每月']]) {
+    stats.data.unit = unit;
+    for (const [index, metric] of [' Token', '请求', '费用', '缓存率'].entries()) {
+      stats.index = index;
+      assert.equal(stats.label(), prefix + '的' + metric);
+    }
+  }
+  for (const [key, expected] of [['codex', 'Codex'], ['google', 'Google'], ['claude', 'Claude'],
+    ['pi', 'Pi'], ['opencode', 'OpenCode'], ['new-agent', 'new-agent']]) {
+    const id = key + '~private';
+    stats.names = () => new Map([[id, 'Private account']]);
+    assert.equal(stats.legendName({ key, agents: [id], color: 1 }), expected);
+  }
+});
+
+test('the account picker sorts families stably and looks up recent names from the current list', () => {
+  const { UsageAccountPicker } = load('yuyu/parity/UsageAccountPicker.ets', {
+    ...load('yuyu/parity/UsageRows.ets'), ...load('components/YuyuIcon.ets'), ...words, ...style,
+  });
+  const options = Array.from({ length: 18 }, (_, i) => ({
+    id: 'id-' + i, group: i < 4 ? 'c' : i < 8 ? 'b' : 'a', key: 'key-' + i, name: 'Name ' + i, note: 'Plan',
+  }));
+  const picker = open(UsageAccountPicker, { recent: ['missing', 'key-5', 'key-3'], read: () => options });
+  assert.deepEqual([0, 1, 2].map(i => picker.rows.getData(i).group), ['a', 'c', 'b']);
+  assert.deepEqual(picker.viewed.map(row => row.name), ['Name 5', 'Name 3']);
+  options[5].name = 'Alias';
+  picker.update();
+  assert.equal(picker.viewed[0].name, 'Alias');
+  picker.query = 'alias';
+  picker.update();
+  assert.equal(picker.rows.totalCount(), 1);
+  assert.equal(picker.viewed.length, 0);
+});
+
+test('quota details and the map follow the later recovery when both windows are exhausted', () => {
+  const card = fakeAccounts(1)[0];
+  const week = { ...plan, window: 'seven_day', label: '7d', usedPercent: 100, resetsAt: now + 86400000 };
+  card.limits = [{ ...plan, usedPercent: 100 }, week];
+  const item = new quota.QuotaBoard([card], now).items.get(card.key);
+  assert.equal(item.focus, '7d Used up');
+  assert.equal(item.primary.at, week.resetsAt);
+  assert.match(item.note, /^Back in /);
+});
+
+test('an earlier runout takes precedence over a fuller short window in both display modes', () => {
+  const card = fakeAccounts(1)[0];
+  const week = { ...plan, window: 'seven_day', label: '7d', usedPercent: 74, resetsAt: now + 4 * 86400000 };
+  card.limits = [{ ...plan, usedPercent: 80, resetsAt: now + 1800000 }, week];
+  for (const left of [false, true]) {
+    const item = new quota.QuotaBoard([card], now, 'en', left).items.get(card.key);
+    assert.equal(item.primary?.percent, left ? 26 : 74);
+    assert.equal(item.primary.at, week.resetsAt);
+    assert.match(item.note, /^Runs out in /);
+  }
+});
+
+test('used-up filters group only populated recovery slots for risk and reset sorting', () => {
+  const cards = fakeAccounts(17);
+  for (const [i, hours] of [2, 1, 2, 96].entries()) {
+    cards[i].limits = [{ ...plan, usedPercent: 100, resetsAt: now + hours * 3600000 }];
+  }
+  const board = new quota.QuotaBoard(cards, now);
+  for (const sort of ['risk', 'reset', 'expiry', 'name', 'custom']) {
+    const rows = board.rows('used', '', '', -1, board.list(sort, new Map(), ''), sort);
+    assert.equal(rows.filter(row => row.kind === 'account').length, 4);
+    const groups = rows.filter(row => row.kind === 'recovery');
+    assert.deepEqual(groups.map(row => [row.slot, row.count]),
+      ['risk', 'reset'].includes(sort) ? [[0, 1], [1, 2], [5, 1]] : []);
+  }
+});
+
+test('a window menu can target the picked account before the route publishes its focus', async () => {
+  const store = storeFor([a], await reading([a]));
+  const card = store.usageLimits.cards[0];
+  const active = { ...plan, observedAt: Date.now(), resetsAt: Date.now() + 7200000 };
+  card.limits = [active];
+  const chosen = [];
+  const page = open(usagePage(), { store, palette: {}, onFocusChange: value => chosen.push(value) });
+  page.getUIContext = () => ({ px2vp: x => x, getComponentUtils: () => ({
+    getRectangleById: () => ({ size: { width: 320, height: 60 }, windowOffset: { x: 0, y: 0 } }),
+  }) });
+  page.showMenu('windows', card.key);
+  assert.equal(page.entries().length, 1);
+  page.entries()[0].action();
+  assert.equal(chosen.pop().window, active);
+  page.showMenu('windows');
+  assert.deepEqual(page.entries(), []);
+});
+
+test('hidden quota cards omit the sign-in label from the picker and drawer', () => {
+  const card = { ...fakeAccounts(1)[0], tier: null, plan: null, signInLabel: 'private@example.invalid' };
+  const aliases = new Map([[card.key, 'Agent 1']]);
+  const item = new quota.QuotaBoard([card], now, 'en', false, aliases).items.get(card.key);
+  assert.doesNotMatch(item.subtitle, /private/);
+  assert.equal(item.tier, '');
 });

@@ -9,7 +9,7 @@ import { series } from './UsageAccounts';
 import type { UsageSeries } from './UsageAccounts';
 
 export interface UsageDimension { kind: 'model' | 'project'; value: string; name: string; }
-export interface ChartRow { key: string; name: string; parts: TokenParts; value: number | null; }
+export interface ChartRow { key: string; name: string; parts: TokenParts; value: number | null; color?: number; }
 export interface ChartBar {
   at: number;
   parts: TokenParts;
@@ -103,7 +103,8 @@ export class UsageCharts {
     if (index === 2) {
       const sign = UsageFormat.qualifiedSymbols(this.currencies).get(this.currency) ??
         (this.currency === 'CNY' ? '¥' : this.currency === 'USD' ? '$' : this.currency + ' ');
-      return axis ? UsageFormat.axisUsd(v, sign) : UsageFormat.money(v, sign, this.language);
+      if (axis) return UsageFormat.axisUsd(v, sign);
+      return v >= 100 ? UsageFormat.usd(v, sign) : UsageFormat.money(v, sign, this.language);
     }
     if (index === 1 && v < 10000) return UsageFormat.whole(v, this.language);
     return UsageFormat.figure(Math.round(v), this.language);
@@ -112,6 +113,11 @@ export class UsageCharts {
   figure(p: TokenParts, index: number): string {
     if (index === 2) return usageMoney(p, this.language) || usageText(this.language, 'Unpriced', '无价格');
     return this.display(this.value(p, index), index);
+  }
+
+  currencyLabels(): string[] {
+    const symbols = UsageFormat.qualifiedSymbols(this.currencies);
+    return this.currencies.map(code => symbols.get(code) ?? (code === 'CNY' ? '¥' : code === 'USD' ? '$' : code));
   }
 
   difference(index: number): string {
@@ -127,7 +133,9 @@ export class UsageCharts {
 
   private breakdown(page: UsagePage, group: UsageGrouping, agent: string, names: Map<string, string>): void {
     const rows = new Map<string, TokenParts>();
+    const colors = new Map<string, number>();
     if (group === 'agent') {
+      for (const series of this.legends) for (const id of series.agents) colors.set(id, series.color);
       this.all.forEach((p, id) => { if ((!agent || agent === id) && inSeries(id, this.selection)) rows.set(id, p); });
     } else if (group === 'model') {
       for (const m of page.summary.models) if (!agent || m.agentId === agent) collect(rows, m.model, m.parts);
@@ -139,7 +147,7 @@ export class UsageCharts {
     rows.forEach((p, key) => {
       const name = group === 'agent' ? names.get(key) ?? key : group === 'project' ?
         key.split(/[\\/]/).pop() || usageText(this.language, 'No project', '无项目') : key;
-      this.rows.push({ key, name, parts: p, value: this.value(p) });
+      this.rows.push({ key, name, parts: p, value: this.value(p), color: colors.get(key) });
     });
     this.rows.sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
   }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHostModelProvider } from '../main/ets/state/ProvidersProtocol.ts';
+import { emptyParts } from '../main/ets/state/UsageTypes.ts';
 import { ProviderBoard } from '../main/ets/yuyu/parity/ProviderBoard.ts';
 import { quotaHeading } from '../main/ets/yuyu/parity/QuotaBoard.ts';
 import { usageWords } from '../main/ets/yuyu/parity/YuyuUsageText.ts';
@@ -109,4 +110,28 @@ test('English counts agree with singular subjects and Chinese labels stay unchan
   assert.equal(usageWords('en').requests(1), '1 request');
   assert.equal(usageWords('zh-CN').search(1), '搜 1 个账号');
   assert.equal(board({ a: {} }, 'zh-CN').note, '1 个账户加起来');
+});
+
+test('metered spending plots thirty complete days without mixing currencies', () => {
+  const stats = {
+    today: 30, calendar: { add: (delta, day) => day + delta },
+    starts: Array.from({ length: 32 }, (_, i) => i), summary: { days: [] },
+  };
+  const add = (day, currency, cost) => stats.summary.days.push({ day, agentId: 'agent',
+    parts: { ...emptyParts(), currencies: [{ currency, cost, cacheSaved: 0 }] } });
+  const metered = () => new ProviderBoard([{ id: 'a', online: true }],
+    { a: [{ id: 'api', enabled: true, name: 'API' }] }, {}, stats);
+  add(0, 'USD', 10);
+  add(1, 'CNY', 3);
+  add(30, 'CNY', 2);
+  add(30, 'CNY', 4);
+  const data = metered();
+  assert.equal(data.month, '¥9.00');
+  assert.deepEqual(data.monthCosts, [3, ...Array(28).fill(0), 6]);
+  add(2, 'USD', 1);
+  assert.equal(metered().month, '¥9.00 + $1.00');
+  assert.deepEqual(metered().monthCosts, []);
+  stats.starts = stats.starts.slice(2);
+  assert.equal(metered().month, '');
+  assert.deepEqual(metered().monthCosts, []);
 });

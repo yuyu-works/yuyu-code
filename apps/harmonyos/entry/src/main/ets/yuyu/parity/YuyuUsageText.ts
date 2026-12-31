@@ -69,6 +69,7 @@ export class UsageWords {
   source(): string { return this === zh ? '来源' : 'Source'; }
   allAccounts(): string { return this === zh ? '所有账号' : 'All accounts'; }
   search(n: number): string { return this === zh ? '搜 ' + n + ' 个账号' : 'Search ' + n + (n === 1 ? ' account' : ' accounts'); }
+  recentlyViewed(): string { return this === zh ? '最近看过' : 'Recently viewed'; }
   recent(): string { return this === zh ? '刚刚' : 'Just now'; }
 
   requests(count: number): string { return count + (this === zh ? ' 次请求' : count === 1 ? ' request' : ' requests'); }

@@ -256,16 +256,20 @@ export function rings(a: Account, max: number = 3): Rings {
   return { show: all.slice(0, max), more: Math.max(0, all.length - max) };
 }
 
-export function line(a: Account): QuotaLine {
+export function statusWindow(a: Account): WindowFact | null {
   const ws = lead(a);
   const used = ws.filter(usedUp).sort((x, y) => (y.resetsAt ?? Infinity) - (x.resetsAt ?? Infinity))[0];
-  if (used) return { kind: 'back', window: used.name, at: used.resetsAt ?? null };
   const covered = ws.find(w => w.reached && w.covered);
-  if (covered) return { kind: 'covered', window: covered.name, at: covered.resetsAt ?? null };
   const early = ws.filter(w => w.runsOutAt != null).sort((x, y) => x.runsOutAt! - y.runsOutAt!)[0];
-  if (early) return { kind: 'early', window: early.name, at: early.runsOutAt };
-  const w = fullest(a);
-  return w ? { kind: 'reset', window: w.name, at: w.resetsAt ?? null } : { kind: 'none', window: null, at: null };
+  return used ?? covered ?? early ?? fullest(a);
+}
+
+export function line(a: Account, w: WindowFact | null = statusWindow(a)): QuotaLine {
+  if (!w) return { kind: 'none', window: null, at: null };
+  if (usedUp(w)) return { kind: 'back', window: w.name, at: w.resetsAt };
+  if (w.reached && w.covered) return { kind: 'covered', window: w.name, at: w.resetsAt };
+  if (w.runsOutAt != null) return { kind: 'early', window: w.name, at: w.runsOutAt };
+  return { kind: 'reset', window: w.name, at: w.resetsAt };
 }
 
 function localDay(ms: number): number {
