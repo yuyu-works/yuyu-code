@@ -1,3 +1,4 @@
+import { needsResourceDraftReview } from '@shared/teams'
 import type {
   PublishResourceInput,
   TeamDetailSnapshot,
@@ -11,9 +12,7 @@ import { formDraftFile } from './storage'
 
 export type { TeamFormRequest }
 
-// One active resource editor per page. Keep the version in main, never in the
-// encrypted draft or on the wire. A submission queued behind a sync must still
-// refer to the version the page read.
+// A submission queued behind a sync must still refer to the version the page read.
 const opened = new WeakMap<object, string>()
 
 function latestResource(
@@ -67,6 +66,13 @@ export async function publicationVersion(
     })
     if (saved !== null) {
       const draft = parseTeamFormFields('resource', JSON.parse(saved))
+      if (
+        latest &&
+        needsResourceDraftReview(draft, latest) &&
+        (input.reviewed?.version !== latest.version ||
+          input.reviewed.digestHex !== latest.digestHex)
+      )
+        return 0
       if (
         draft.kind !== input.kind ||
         draft.name.trim() !== input.name.trim() ||

@@ -92,7 +92,12 @@ async function openPage(
 function showSharedResource(myRole: TeamRole, deviceNotAllowed = false) {
   const snapshot = useTeamsStore.getState().snapshot!
   const team = snapshot.byTeamId.team!
-  const resource = { ...team.resources[0]!, withdrawn: null, body: 'Original' }
+  const resource = {
+    ...team.resources[0]!,
+    withdrawn: null,
+    body: 'Original',
+    digestHex: 'a'.repeat(64),
+  }
   const summary = {
     ...team.summary,
     myRole,
@@ -177,6 +182,49 @@ function resourceDraftApi() {
   }
 }
 
+it.each(['older', 'other digest', 'legacy'])(
+  'shows the difference and requires confirmation for a reopened %s draft',
+  async (mode) => {
+    const current = { version: 2, digestHex: 'b'.repeat(64) }
+    const saved = {
+      kind: 'skill' as const,
+      name: 'Revised name',
+      body: 'Earlier text',
+      ...(mode === 'legacy'
+        ? {}
+        : {
+            base: { version: mode === 'older' ? 1 : 2, digestHex: 'a'.repeat(64) },
+          }),
+    }
+    const api = { ...resourceDraftApi(), formDraft: vi.fn(async () => saved) }
+    const view = await openPage(api, null)
+    showSharedResource('admin')
+    const snapshot = useTeamsStore.getState().snapshot!
+    const team = snapshot.byTeamId.team!
+    const resource = { ...team.resources[0]!, ...current, body: 'Current text' }
+    act(() => {
+      useTeamsStore.setState({
+        snapshot: { ...snapshot, byTeamId: { team: { ...team, resources: [resource] } } },
+      })
+    })
+    fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+    await settle()
+    const publish = view.getByRole('button', { name: 'Publish' })
+    fireEvent.click(publish)
+    await settle()
+    expect(api.publishResourceVersion).not.toHaveBeenCalled()
+    const diff = view.getByRole('tabpanel')
+    expect(diff.textContent).toContain('Current text')
+    expect(diff.textContent).toContain('Earlier text')
+    fireEvent.click(view.getByRole('button', { name: 'I reviewed the changes' }))
+    fireEvent.click(publish)
+    await settle()
+    expect(api.publishResourceVersion).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewed: current, body: 'Earlier text' }),
+    )
+  },
+)
+
 it('requires review when a newer resource version arrives while editing', async () => {
   const api = resourceDraftApi()
   const view = await openPage(api, null)
@@ -198,7 +246,10 @@ it('requires review when a newer resource version arrives while editing', async 
   fireEvent.click(view.getByRole('button', { name: 'Publish' }))
   await settle()
   expect(api.publishResourceVersion).not.toHaveBeenCalled()
-  expect(api.saved).toMatchObject({ name: 'Revised' })
+  expect(api.saved).toMatchObject({
+    name: 'Revised',
+    base: { version: 1, digestHex: 'a'.repeat(64) },
+  })
   expect(view.getByDisplayValue('Newly published content')).toBeTruthy()
   expect(view.getByRole('alert').textContent).toMatch(/review|refresh|reopen|check|compare/i)
 })

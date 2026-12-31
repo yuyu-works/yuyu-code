@@ -1231,6 +1231,8 @@
   },
   "teamWorkspace": {
     "draft": {
+      "compareVersion": "This draft may be based on an earlier version. Review the differences before publishing.",
+      "confirmVersion": "I reviewed the changes",
       "failed": "Couldn’t read or save this draft. Your edits are still in this window.",
       "skipped": "Draft not saved. Check your access and remove any credentials or private codes.",
       "retry": "Retry",

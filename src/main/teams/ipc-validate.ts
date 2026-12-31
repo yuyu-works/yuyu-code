@@ -127,6 +127,20 @@ function parseConfirmedGroups(
   })
 }
 
+function parseDraftBase(raw: unknown) {
+  const { version, digestHex } = asPlainObject(raw, 'resource version')
+  if (
+    typeof version !== 'number' ||
+    !Number.isSafeInteger(version) ||
+    version < 1 ||
+    typeof digestHex !== 'string' ||
+    !HEX_64_RE.test(digestHex)
+  ) {
+    throw new TypeError('Invalid resource version')
+  }
+  return { version, digestHex }
+}
+
 // Pick only the fields that belong to each editor, even if a caller sent the whole form.
 export function parseTeamFormFields(form: TeamFormRequest['form'], raw: unknown): TeamFormFields {
   const fields = asPlainObject(raw, 'values')
@@ -142,6 +156,7 @@ export function parseTeamFormFields(form: TeamFormRequest['form'], raw: unknown)
     kind,
     summary: parseOptionalStringField(fields.summary, 'summary', 2048),
     body: parseStringField(fields.body, 'body', 524288, 0),
+    ...(fields.base !== undefined && { base: parseDraftBase(fields.base) }),
   }
 }
 
@@ -157,7 +172,12 @@ export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
   if (input.changed !== undefined) {
     const patch = asPlainObject(input.changed, 'changed')
     const fields = Object.keys(patch) as (keyof TeamFormFields)[]
-    if (!values || discard || !fields.length || fields.some((key) => !Object.hasOwn(values, key))) {
+    if (
+      !values ||
+      discard ||
+      !fields.length ||
+      fields.some((key) => key === 'base' || !Object.hasOwn(values, key))
+    ) {
       throw new TypeError('Invalid team draft fields')
     }
     const before = parseTeamFormFields(form, { ...values, ...patch })
@@ -529,6 +549,7 @@ export function parsePublishResourceInput(raw: unknown): PublishResourceInput {
     kind: kind as TeamResourceKind,
     name: parseStringField(obj.name, 'PublishResourceInput.name', 128),
     body: parseStringField(obj.body, 'PublishResourceInput.body', 262_144),
+    ...(obj.reviewed !== undefined && { reviewed: parseDraftBase(obj.reviewed) }),
     ...(summary !== undefined ? { summary } : {}),
   }
 }

@@ -5,6 +5,7 @@ import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Alert02Icon, PencilEdit02Icon, StackStarIcon } from '@hugeicons/core-free-icons'
 import {
   diffPlainTextLines,
+  needsResourceDraftReview,
   type DecryptedResourceVersion,
   type TeamActionResult,
   type TeamDetailSnapshot,
@@ -113,10 +114,19 @@ function Resources({
       kind: source?.kind ?? 'skill',
       summary: '',
       body: source?.body ?? '',
+      ...(source && { base: { version: source.version, digestHex: source.digestHex } }),
     },
   )
   const { name, summary = '', body = '', kind = 'skill' } = draft.values
-  const [editorTab, setEditorTab] = useState<'edit' | 'preview' | 'diff'>('edit')
+  const [review, setReview] = useState<{
+    source: DecryptedResourceVersion
+    saved: typeof draft.saved
+  }>()
+  const reviewed = source && source === review?.source && draft.saved === review.saved
+  const needsReview =
+    source && draft.saved && !reviewed && needsResourceDraftReview(draft.saved, source)
+  const showReview = needsReview && (!draft.issue || draft.issue === 'review')
+  const [editorTab, setEditorTab] = useState<'edit' | 'preview' | 'diff'>()
   const editorId = useId()
   const tabList = useRef<HTMLDivElement>(null)
   const [inspecting, setInspecting] = useState<DecryptedResourceVersion | null>(null)
@@ -229,6 +239,7 @@ function Resources({
   const canSubmitPublish =
     canPublishInScope &&
     !draft.loading &&
+    !needsReview &&
     !blocked &&
     name.trim().length > 0 &&
     body.trim().length > 0 &&
@@ -245,7 +256,7 @@ function Resources({
       // A write may have merged changes from another window. Show those fields
       // before sending the full form, then check the publication it was based on.
       if (!(await draft.check())) {
-        setEditorTab('edit')
+        setEditorTab(undefined)
         return
       }
       if (source) {
@@ -283,6 +294,7 @@ function Resources({
       }
       const res = await api.publishResourceVersion({
         teamId,
+        ...(reviewed && { reviewed: { version: source.version, digestHex: source.digestHex } }),
         scope: selectedProjectId ? 'project' : 'team',
         ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
         ...(editingResourceId ? { resourceId: editingResourceId } : {}),
@@ -421,12 +433,16 @@ function Resources({
       setInspecting(null)
       setWithdrawing(null)
     }
-    setEditorTab('edit')
+    setReview(undefined)
+    setEditorTab(undefined)
     setSource(resource)
   }
 
-  const tab = editorTab === 'diff' && !previousVersion ? 'edit' : editorTab
-  const tabs: { id: typeof editorTab; label: string }[] = [
+  const tab =
+    editorTab === 'diff' && !previousVersion
+      ? 'edit'
+      : (editorTab ?? (showReview ? 'diff' : 'edit'))
+  const tabs: { id: NonNullable<typeof editorTab>; label: string }[] = [
     { id: 'edit', label: t('teamWorkspace.resources.editTab') },
     { id: 'preview', label: t('teamWorkspace.resources.previewTab') },
   ]
@@ -579,7 +595,28 @@ function Resources({
 
       {composing && canPublishInScope && (
         <>
-          <TeamDraftNotice draft={draft} />
+          {showReview && source && (
+            <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
+              <div className="yy-team-banner__content">
+                {t('teamWorkspace.draft.compareVersion')}
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  if (tab !== 'diff') setEditorTab('diff')
+                  else setReview({ source, saved: draft.saved })
+                }}
+              >
+                {t(
+                  tab === 'diff'
+                    ? 'teamWorkspace.draft.confirmVersion'
+                    : 'teamWorkspace.resources.diffTab',
+                )}
+              </Button>
+            </div>
+          )}
+          {!(needsReview && draft.issue === 'review') && <TeamDraftNotice draft={draft} />}
           <Head
             title={
               editingResourceId

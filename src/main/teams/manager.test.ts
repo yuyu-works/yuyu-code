@@ -2844,6 +2844,47 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (!ycrsReject.ok) expect(ycrsReject.code).toBe('offline_only')
   })
 
+  it.each([true, false])(
+    'does not treat a read as review of an older draft (legacy: %s)',
+    async (legacy) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const input = {
+        teamId,
+        scope: 'team' as const,
+        kind: 'prompt' as const,
+        name: 'Guide',
+        body: 'First',
+      }
+      const first = await owner.publishResourceVersion(input)
+      if (!first.ok) throw new Error(first.code)
+      const { resourceId, version, digestHex } = first.data
+      const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+      const scope = { teamId, instanceId, myAccountId, resourceId, form: 'resource' as const }
+      const values = {
+        kind: input.kind,
+        name: 'Renamed',
+        body: input.body,
+        ...(!legacy && { base: { version, digestHex } }),
+      }
+      await owner.formDraft({ ...scope, values })
+      const newer = await owner.publishResourceVersion({ ...input, resourceId, body: 'Second' })
+      if (!newer.ok) throw new Error(newer.code)
+      const page = {}
+      await owner.formDraft(scope, page)
+      await owner.formDraft(scope, page)
+      const publish = { ...input, resourceId, name: values.name }
+      const writes = sent.length
+      expect(await owner.publishResourceVersion(publish, page)).toMatchObject({
+        ok: false,
+        message: 'version_conflict',
+      })
+      expect(sent.slice(writes).some((entry) => entry.startsWith('PUT '))).toBe(false)
+      const reviewed = { version: newer.data.version, digestHex: newer.data.digestHex }
+      expect((await owner.publishResourceVersion({ ...publish, reviewed }, page)).ok).toBe(true)
+    },
+  )
+
   it('rejects an editor that queued publication before another window published', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)

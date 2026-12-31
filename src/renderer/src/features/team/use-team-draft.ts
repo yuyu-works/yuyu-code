@@ -14,7 +14,9 @@ type Listener = {
 const fieldsOf = (fields: Partial<TeamFormFields>) =>
   Object.keys(fields) as (keyof TeamFormFields)[]
 const differs = (a: TeamFormFields, b: TeamFormFields) =>
-  fieldsOf({ ...a, ...b }).some((key) => (a[key] ?? '') !== (b[key] ?? ''))
+  a.base?.version !== b.base?.version ||
+  a.base?.digestHex !== b.base?.digestHex ||
+  fieldsOf({ ...a, ...b }).some((key) => key !== 'base' && (a[key] ?? '') !== (b[key] ?? ''))
 
 // A reopened editor waits for the last write, including a write delayed by the first read.
 const writes = new Map<string, Promise<boolean>>()
@@ -263,6 +265,7 @@ export function useTeamDraft(scope: TeamFormScope | null, initial: TeamFormField
   const values = { ...(saved ?? initial), ...edits }
   return {
     values,
+    saved,
     issue,
     loading: editor !== null && saved === undefined,
     change(patch: Partial<TeamFormFields>) {

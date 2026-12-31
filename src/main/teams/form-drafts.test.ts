@@ -102,6 +102,29 @@ it('distinguishes stored and filtered drafts and preserves a conflicting edit', 
   expect(await draft()).toEqual(merged)
 })
 
+it('round trips the base of a resource draft through the encrypted file and field merges', async () => {
+  const { owner, teams, teamId } = await approvedDesktop()
+  const scope = {
+    form: 'resource',
+    instanceId: owner.instanceId,
+    myAccountId: owner.accountId,
+    teamId,
+    resourceId: generateUuidV4(),
+  }
+  const draft = (patch: object = {}) =>
+    teams.formDraft(parseTeamFormRequest({ ...scope, ...patch }))
+  const base = { version: 1, digestHex: 'a'.repeat(64) }
+  const values = { name: 'Guide', kind: 'prompt', body: 'Original', base }
+  await draft({ values })
+  expect(await draft()).toMatchObject({ base })
+  const edited = { ...values, name: 'Renamed' }
+  await draft({ values: { ...edited, base: { ...base, version: 2 } }, changed: { name: 'Guide' } })
+  expect(await draft()).toMatchObject(edited)
+  expect(() => parseTeamFormRequest({ ...scope, values, changed: { base } })).toThrow()
+  await draft({ values: edited, discard: true })
+  expect(await draft()).toBeNull()
+})
+
 it('rejects malformed scope IDs and never stores credentials pasted into a normal field', async () => {
   const { teams, owner, teamId } = await approvedDesktop()
   const draft = (input: unknown) => teams.formDraft(parseTeamFormRequest(input))

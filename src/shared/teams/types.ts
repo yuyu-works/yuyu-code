@@ -546,7 +546,11 @@ export interface UpdateProjectMetadataInput {
   description?: string
 }
 
+export type ResourceDraftBase = Pick<DecryptedResourceVersion, 'version' | 'digestHex'>
+
 export interface PublishResourceInput {
+  /** Local review of the difference against this publication. Never sent to the server. */
+  reviewed?: ResourceDraftBase
   teamId: string
   scope: TeamResourceScope
   projectId?: string | null
@@ -630,6 +634,8 @@ export type LeaveMembershipResult = TeamActionResult<EmptyProjects> & { cleanupP
 
 /** Unsubmitted desktop text only. Recovery, invitation and sign-in fields have no place here. */
 export interface TeamFormFields {
+  /** Original publication, retained in encrypted resource drafts across restarts. */
+  base?: ResourceDraftBase
   name: string
   description?: string
   kind?: TeamResourceKind
