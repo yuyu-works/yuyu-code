@@ -508,7 +508,7 @@ interface AttachmentRowSpec {
 }
 
 type SubmitReplyInput =
-  | { kind: 'text'; text: string }
+  | { kind: 'text' | 'suggestion'; text: string }
   | { kind: 'option'; optionId: string; optionLabel: string; noteText?: string }
 
 export function InboxMessageView({
@@ -1054,7 +1054,8 @@ export function InboxMessageView({
       if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
-      const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
+      const trimmedText =
+        input.kind === 'option' ? (input.noteText ?? '').trim() : input.text.trim()
       const optionId = input.kind === 'option' ? input.optionId : undefined
       const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
 
@@ -1078,9 +1079,10 @@ export function InboxMessageView({
         expectsWork: willWakeSession,
         restored: wasArchived && willWakeSession,
       })
-      const receipt = replyReceipt(selectionSource, draft || trimmedText)
-      const finish = trimmedText ? inboxUndoQueue.beginImmediateReply() : undefined
-      setDraft(selectionSource, '')
+      const savedDraft = input.kind === 'suggestion' ? '' : draft
+      const receipt = replyReceipt(selectionSource, savedDraft)
+      const finish = savedDraft.trim() ? inboxUndoQueue.beginImmediateReply() : undefined
+      if (savedDraft) setDraft(selectionSource, '')
       try {
         if (latest && latest.status === 'open') {
           await useAgentInboxStore
@@ -1126,7 +1128,8 @@ export function InboxMessageView({
       if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
-      const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
+      const trimmedText =
+        input.kind === 'option' ? (input.noteText ?? '').trim() : input.text.trim()
       const optionId = input.kind === 'option' ? input.optionId : undefined
       const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
       if (!trimmedText && !optionId) return
@@ -1135,8 +1138,8 @@ export function InboxMessageView({
       const shortReply = bubbleText.length > 28 ? `${bubbleText.slice(0, 27)}…` : bubbleText
       const bannerLabel = t('inbox.undo.replied', { name: sender.name, text: shortReply })
       const bannerDetail = t('inbox.undo.actionReplied', { text: shortReply })
-      const savedDraft = draft
-      setDraft(selectionSource, '')
+      const savedDraft = input.kind === 'suggestion' ? '' : draft
+      if (savedDraft) setDraft(selectionSource, '')
 
       if (isReminderOnly && sender.dueReminder) {
         const rem = sender.dueReminder
@@ -1572,7 +1575,7 @@ export function InboxMessageView({
                           optionLabel: chip.label,
                           noteText: draft,
                         }
-                      : { kind: 'text', text: chip.label },
+                      : { kind: 'suggestion', text: chip.label },
                   )
                 }
               >

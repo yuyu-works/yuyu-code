@@ -416,6 +416,46 @@ describe('Inbox replies before close', () => {
     },
   )
 
+  it.each([
+    ['report', '', false],
+    ['report', 'half written', true],
+    ['hand_off', 'half written', true],
+    ['hand_off', 'half written', false],
+  ] as const)(
+    'keeps suggestions separate from typed replies (%s, %s, %s)',
+    async (kind, draft, success) => {
+      await applyLanguage('en')
+      const suggestion = 'Apply these upgrades'
+      const item = { ...ITEMS[kind === 'report' ? 3 : 2]!, suggestions: [suggestion] }
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+      const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer')
+      if (success) answer.mockResolvedValue(item)
+      else answer.mockRejectedValue(new Error('offline'))
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      const input = document.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+      if (draft) fireEvent.change(input, { target: { value: draft } })
+      const states: boolean[] = []
+      const off = inboxUndoQueue.subscribeWork((_, hasInput) => states.push(hasInput))
+      try {
+        fireEvent.click(screen.getByText(suggestion))
+        await act(async () => {
+          await inboxUndoQueue.flushNow()
+        })
+        expect(answer.mock.calls[0]?.[1]).toEqual({ text: suggestion })
+        expect(Object.values(useInboxUiStore.getState().drafts)).toEqual(draft ? [draft] : [])
+        expect(states).not.toContain(true)
+        await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      } finally {
+        off()
+      }
+    },
+  )
+
   it('waits for immediate replies and tracks the restored text until it is cleared', async () => {
     await applyLanguage('en')
     const item = ITEMS.find((value) => value.kind === 'report')!
