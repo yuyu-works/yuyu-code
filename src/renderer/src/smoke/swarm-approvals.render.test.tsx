@@ -418,6 +418,37 @@ describe('Swarm member approval binding', () => {
     },
   )
 
+  it.each(['working', 'killed'] as const)(
+    'rejects a case collision with a %s member on the same lane',
+    async (state) => {
+      seedSwarm({ [WORKER_2_ID]: [makeTool({})] })
+      const snapshot = useThreadsStore.getState().replicas[COORD_ID]!.state!.session.swarm!
+      snapshot.members[2]!.name = ' Alpha '
+      snapshot.members[1]!.name = 'gamma'
+      const { result, unmount } = renderHook(() => useSwarmApprovals(COORD_ID, snapshot))
+      const approval = result.current.approvals[0]!
+      expect(approval.sessionId).toBe(WORKER_2_ID)
+      unmount()
+      snapshot.members[1]!.state = state
+      snapshot.members[1]!.name = 'alpha'
+      const open = vi.fn()
+      await answerSwarmApproval(approval, true, COORD_ID, open)
+      expect(answers).toEqual([])
+      expect(open).toHaveBeenCalledOnce()
+      expect(
+        renderHook(() => useSwarmApprovals(COORD_ID, snapshot)).result.current.approvals,
+      ).toEqual([])
+    },
+  )
+
+  it('matches a unique structured name with the same key as its lane', () => {
+    const snapshot = identifiedWorker('fallback')
+    snapshot.members[1]!.name = ' Alpha '
+    expect(
+      renderHook(() => useSwarmApprovals(COORD_ID, snapshot)).result.current.approvals,
+    ).toMatchObject([{ sessionId: WORKER_ID, memberName: ' Alpha ' }])
+  })
+
   it('does not attach one session to two members', () => {
     seedSwarm({ [WORKER_ID]: [makeTool({})] })
     const snapshot = makeSnapshot()

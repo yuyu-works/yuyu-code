@@ -3,6 +3,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { canonicalClaudeModel } from '@shared/agents'
+import { swarmMemberKey } from '@shared/swarm'
 import type {
   SwarmBadgeSummary,
   SwarmMember,
@@ -80,6 +81,8 @@ export function resolveMemberSessionId(
       ? coordinatorSessionId
       : null
   }
+  const nameKey = swarmMemberKey(member.name)
+  if (!nameKey) return null
   const host = hostOfSession(coordinator)
   const matches = (summary: SessionSummary | undefined): boolean => {
     if (!summary || (member.conversationId && summary.acpSessionId !== member.conversationId))
@@ -97,7 +100,7 @@ export function resolveMemberSessionId(
         info.coordinatorSessionId !== coordinatorSessionId)
     )
       return false
-    if (info && (info.killed || info.name !== member.name)) return false
+    if (info && (info.killed || swarmMemberKey(info.name) !== nameKey)) return false
 
     // A worker can create another worker. Every link must lead to this root.
     const seen = new Set<string>()

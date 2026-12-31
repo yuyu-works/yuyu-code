@@ -2,7 +2,12 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { swarmApprovalWords, type SwarmPendingApproval, type SwarmSnapshot } from '@shared/swarm'
+import {
+  swarmApprovalWords,
+  swarmMemberKey,
+  type SwarmPendingApproval,
+  type SwarmSnapshot,
+} from '@shared/swarm'
 import { commandOf, filesOf } from '@shared/asked-text'
 import { parseJsonToolInput } from '@shared/mcp-call'
 import { textWidth } from '@shared/text-width'
@@ -246,14 +251,16 @@ function memberBindings(
   const names = new Set<string>()
   const duplicates = new Set<string>()
   for (const member of snapshot?.members ?? []) {
-    if (member.state === 'killed') continue
-    if (names.has(member.name)) duplicates.add(member.name)
-    names.add(member.name)
+    // A stopped member's posts can still occupy the same lane.
+    const key = swarmMemberKey(member.name)
+    if (names.has(key)) duplicates.add(key)
+    names.add(key)
+    if (!key || member.state === 'killed') continue
     const id = resolveMemberSessionId(member, coordinatorId, byId, replicas)
     if (id) bindings.set(id, bindings.has(id) ? null : member.name)
   }
   for (const [id, name] of bindings) {
-    if (!name || duplicates.has(name)) bindings.delete(id)
+    if (!name || duplicates.has(swarmMemberKey(name))) bindings.delete(id)
   }
   return bindings
 }
@@ -429,7 +436,7 @@ export function useSwarmApprovals(
     const map: Record<string, number> = {}
     for (const binding of bindings) {
       if (binding.turnStartedAt !== null) {
-        map[binding.memberName.trim().toLowerCase()] = binding.turnStartedAt
+        map[swarmMemberKey(binding.memberName)] = binding.turnStartedAt
       }
     }
     return map
@@ -452,7 +459,9 @@ function currentApproval(
   if (
     !summary ||
     summary.permissionCount <= 0 ||
-    memberBindings(coordinatorId, snapshot, byId).get(sessionId) !== memberName
+    !swarmMemberKey(memberName) ||
+    swarmMemberKey(memberBindings(coordinatorId, snapshot, byId).get(sessionId) ?? '') !==
+      swarmMemberKey(memberName)
   )
     return false
   const replica = replicas[sessionId]
