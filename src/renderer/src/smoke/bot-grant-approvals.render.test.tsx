@@ -5,6 +5,7 @@ import { Dialog } from '@renderer/components/ui/dialog'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
 import { GrantAskRow } from '@renderer/features/bots/bot-task-rows'
+import { AddGrantRow } from '@renderer/features/bots/grant-rows'
 import { HeldGrants } from '@renderer/features/bots/held-grants'
 import { SshGrantRow } from '@renderer/features/bots/ssh-grant-rows'
 import { BotChatLevelMenu } from '@renderer/features/session/composer/session-place'
@@ -1155,4 +1156,46 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
       expect(protectedText(), `task row ${reqLevel} permanent`).toMatch(/permanent/i)
     }
   })
+})
+
+it('adds a folder without submitting the surrounding Bot form', async () => {
+  const checkFolder = vi.spyOn(useBotsStore.getState(), 'checkFolder').mockResolvedValue({
+    ok: true,
+    path: '/docs',
+    name: 'docs',
+  })
+  const add = vi.fn()
+  const submit = vi.fn()
+  try {
+    const ui = render(
+      <TooltipProvider>
+        <form onSubmit={submit}>
+          <AddGrantRow
+            label="Grant"
+            home="peer"
+            grants={[]}
+            targets={[]}
+            servers={[]}
+            onAdd={add}
+          />
+        </form>
+      </TooltipProvider>,
+    )
+    fireEvent.click(ui.getByText('Grant'))
+    await settle()
+    fireEvent.click(await ui.findByText(/Choose a folder that/))
+    await settle()
+    const button = await ui.findByRole('button', { name: 'Add folder' })
+    expect(ui.container.querySelector('form form')).toBeNull()
+    expect(button.getAttribute('type')).toBe('button')
+    const input = ui.container.querySelector('.kbg-folder input')!
+    fireEvent.change(input, { target: { value: ' /docs ' } })
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false)
+    await settle()
+    expect(checkFolder).toHaveBeenCalledWith(null, '/docs', 'peer')
+    expect(add).toHaveBeenCalledOnce()
+    expect(submit).not.toHaveBeenCalled()
+  } finally {
+    checkFolder.mockRestore()
+  }
 })
