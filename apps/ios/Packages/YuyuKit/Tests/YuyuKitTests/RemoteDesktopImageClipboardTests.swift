@@ -1094,6 +1094,43 @@ private let png = Data(
     try await eventually { host.offers.count == 1 }
   }
 
+  @Test(arguments: ["read", "offer", "tail"])
+  func changingDisplaysDiscardsImagesWithoutRetry(_ phase: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.close() }
+    try await host.open()
+    host.board.holdRead = phase == "read"
+    host.pasteFromPanel()
+    if phase == "read" {
+      try await eventually { host.board.imageReads == 1 }
+    } else {
+      try await eventually { host.offers.count == 1 }
+      if phase == "tail" {
+        host.device.pause()
+        try await host.send(.init(.want, host.offers[0].id))
+        try await eventually { host.device.waitingForDrain }
+      }
+    }
+    host.phone.cancel()
+    host.session.send(.sessionSelectDisplay(displayIndex: 1))
+    host.device.resume()
+    host.board.holdRead = false
+    try await eventually { host.messages.contains { $0["type"] == "session.selectDisplay" } }
+    if let first = host.offers.first {
+      try await eventually { host.cancels == [first.id] }
+      try await host.send(.init(.want, first.id))
+      try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(first.id)])
+    }
+    try await host.flushInput()
+    #expect(!host.phone.transferring && host.offers.count == (phase == "read" ? 0 : 1))
+    #expect(!host.frames.contains { $0.kind == .content })
+    #expect(!host.notices.contains(.stored) && host.keyEvents.isEmpty)
+    let before = host.offers.count
+    host.pasteFromPanel()
+    try await eventually { host.offers.count == before + 1 }
+    #expect(host.offers.last?.paste == true)
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
