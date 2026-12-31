@@ -549,6 +549,8 @@ export interface UpdateProjectMetadataInput {
 export type ResourceDraftBase = Pick<DecryptedResourceVersion, 'version' | 'digestHex'>
 
 export interface PublishResourceInput {
+  /** One desktop submission, paired with the editor's final draft read. */
+  checkId?: string
   /** Local review of the difference against this publication. Never sent to the server. */
   reviewed?: ResourceDraftBase
   teamId: string
@@ -653,6 +655,8 @@ export interface TeamFormScope {
 }
 
 export interface TeamFormRequest extends TeamFormScope {
+  /** For a read before publication only. Never stored in the draft. */
+  preflight?: { id: string; values: TeamFormFields }
   /** Omitted to read. A discard compares against the submitted values before removing them. */
   values?: TeamFormFields
   /** Per edited field, the value seen before editing. Only used by the desktop draft store. */

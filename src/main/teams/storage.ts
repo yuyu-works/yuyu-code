@@ -515,7 +515,8 @@ export const formDraftFile = teamFile(
       return null
     }
     const read = await readTeamFile(file, (entry) => typeof entry.ciphertext === 'string')
-    if (read === 'missing' || read === 'damaged') return null
+    if (read === 'damaged') throw new TeamFileUnreadableError('Damaged team draft')
+    if (read === 'missing') return null
     const saved = await unseal(cipher, read.ciphertext as string)
     // A later edit in a reopened form belongs to a different submission.
     if (discard && values && saved === JSON.stringify(values)) await rm(file, { force: true })

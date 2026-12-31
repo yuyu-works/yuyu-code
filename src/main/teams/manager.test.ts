@@ -44,6 +44,8 @@ import {
 } from '@shared/teams'
 import * as jsonFile from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
+import { publicationVersion } from './form-drafts'
+import { parsePublishResourceInput, parseTeamFormRequest } from './ipc-validate'
 import { TaskStore, type StoredSubmission } from '../team-tasks/storage'
 import {
   TeamManager,
@@ -2872,8 +2874,9 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       if (!newer.ok) throw new Error(newer.code)
       const page = {}
       await owner.formDraft(scope, page)
-      await owner.formDraft(scope, page)
-      const publish = { ...input, resourceId, name: values.name }
+      const checkId = generateUuidV4()
+      await owner.formDraft({ ...scope, preflight: { id: checkId, values } }, page)
+      const publish = { ...input, resourceId, name: values.name, checkId }
       const writes = sent.length
       expect(await owner.publishResourceVersion(publish, page)).toMatchObject({
         ok: false,
@@ -2881,7 +2884,120 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       })
       expect(sent.slice(writes).some((entry) => entry.startsWith('PUT '))).toBe(false)
       const reviewed = { version: newer.data.version, digestHex: newer.data.digestHex }
-      expect((await owner.publishResourceVersion({ ...publish, reviewed }, page)).ok).toBe(true)
+      const id = generateUuidV4()
+      await owner.formDraft({ ...scope, preflight: { id, values } }, page)
+      expect(
+        (await owner.publishResourceVersion({ ...publish, checkId: id, reviewed }, page)).ok,
+      ).toBe(true)
+    },
+  )
+
+  it.each([
+    'withdrawn',
+    'deleted',
+    'unreadable',
+    'replaced',
+    'created',
+    'superseded',
+    'different text',
+    'absent',
+  ])('rechecks the resource and draft under the publication lock (%s)', async (change) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const input = {
+      teamId,
+      scope: 'team' as const,
+      name: 'Guide',
+      body: 'First',
+      kind: 'prompt' as const,
+    }
+    const made = await owner.publishResourceVersion(input)
+    if (!made.ok) throw new Error(made.code)
+    const { resourceId, version, digestHex } = made.data
+    const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+    const scope = { teamId, instanceId, myAccountId, resourceId, form: 'resource' as const }
+    const page = {}
+    const values = {
+      name: 'Revised',
+      kind: input.kind,
+      body: 'Edited',
+      base: { version, digestHex },
+    }
+    if (['deleted', 'unreadable', 'replaced'].includes(change))
+      await owner.formDraft({ ...scope, values })
+    const id = generateUuidV4()
+    await owner.formDraft(parseTeamFormRequest({ ...scope, preflight: { id, values } }), page)
+    if (change === 'withdrawn') {
+      const stopped = await owner.act(teamId, () =>
+        owner.withdrawResourceVersion({
+          teamId,
+          scope: 'team',
+          resourceScope: 'team',
+          resourceId,
+          version,
+          reason: 'security',
+          mode: 'security-stop',
+        }),
+      )
+      expect(stopped.ok).toBe(true)
+      await owner.syncTeam(instanceId, teamId)
+      expect(
+        owner.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+          ?.withdrawn,
+      ).toBeTruthy()
+    }
+    if (change === 'deleted') await owner.formDraft({ ...scope, values, discard: true })
+    if (change === 'unreadable') {
+      writeFileSync(
+        join(teamDir(ownerDir, ownerId, teamId), 'drafts', 'team', resourceId + '.enc.json'),
+        '{}',
+      )
+    }
+    if (change === 'replaced')
+      await owner.formDraft({ ...scope, values: { ...values, name: ' Revised ' } })
+    if (change === 'created') await owner.formDraft({ ...scope, values })
+    if (change === 'superseded')
+      await owner.formDraft({ ...scope, preflight: { id: generateUuidV4(), values } }, page)
+    const send = parsePublishResourceInput({
+      ...input,
+      resourceId,
+      name: values.name,
+      checkId: id,
+      body: change === 'different text' ? 'Different' : values.body,
+    })
+    const writes = sent.length
+    const result = await owner.act(teamId, () => owner.publishResourceVersion(send, page))
+    if (change === 'absent') expect(result).toMatchObject({ ok: true, data: { version: 2 } })
+    else {
+      expect(result).toMatchObject({ ok: false, message: 'version_conflict' })
+      expect(sent.slice(writes).some((entry) => entry.startsWith('PUT '))).toBe(false)
+    }
+  })
+
+  it.each(['account', 'team', 'window', 'same'])(
+    'binds a new resource check to its own context (%s)',
+    async (change) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const detail = owner.snapshot().byTeamId[teamId]!
+      const { instanceId, myAccountId } = detail.summary
+      const page = {}
+      const id = generateUuidV4()
+      const values = { kind: 'prompt' as const, name: 'Guide', body: 'First' }
+      await owner.formDraft(
+        { teamId, instanceId, myAccountId, form: 'resource', preflight: { id, values } },
+        page,
+      )
+      const accountId = change === 'account' ? generateUuidV4() : myAccountId
+      const target = change === 'team' ? generateUuidV4() : teamId
+      const next = await publicationVersion(
+        { userDataPath: ownerDir, cipher: fakeCipher() } as TeamManagerOptions,
+        { accountId, storageKey: STORAGE_KEY, instanceId },
+        { ...detail, summary: { ...detail.summary, myAccountId: accountId, teamId: target } },
+        { ...values, teamId: target, scope: 'team', checkId: id },
+        change === 'window' ? {} : page,
+      )
+      expect(next).toBe(change === 'same' ? 1 : 0)
     },
   )
 
@@ -2900,12 +3016,24 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const { resourceId } = first.data
     const page = {}
     const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
-    await owner.formDraft({ teamId, instanceId, myAccountId, resourceId, form: 'resource' }, page)
+    const checkId = generateUuidV4()
+    const values = { ...input, name: 'New name' }
+    await owner.formDraft(
+      {
+        teamId,
+        instanceId,
+        myAccountId,
+        resourceId,
+        form: 'resource',
+        preflight: { id: checkId, values },
+      },
+      page,
+    )
     const next = await owner.publishResourceVersion({ ...input, resourceId, body: 'Other window' })
     expect(next.ok).toBe(true)
     const writes = sent.length
     const stale = await owner.publishResourceVersion(
-      { ...input, resourceId, name: 'New name' },
+      { ...input, resourceId, name: 'New name', checkId },
       page,
     )
     expect(stale).toMatchObject({ ok: false, message: 'version_conflict' })

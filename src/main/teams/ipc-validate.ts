@@ -168,6 +168,15 @@ export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
   }
   const values = input.values === undefined ? undefined : parseTeamFormFields(form, input.values)
   const discard = parseOptionalBooleanField(input.discard, 'discard')
+  let preflight: TeamFormRequest['preflight']
+  if (input.preflight !== undefined) {
+    if (form !== 'resource' || values || discard) throw new TypeError('Invalid publication check')
+    const check = asPlainObject(input.preflight, 'preflight')
+    preflight = {
+      id: parseUuidField(check.id, 'preflight.id'),
+      values: parseTeamFormFields('resource', check.values),
+    }
+  }
   let changed: Partial<TeamFormFields> | undefined
   if (input.changed !== undefined) {
     const patch = asPlainObject(input.changed, 'changed')
@@ -195,6 +204,7 @@ export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
     values,
     changed,
     discard,
+    ...(preflight && { preflight }),
   }
 }
 
@@ -549,6 +559,7 @@ export function parsePublishResourceInput(raw: unknown): PublishResourceInput {
     kind: kind as TeamResourceKind,
     name: parseStringField(obj.name, 'PublishResourceInput.name', 128),
     body: parseStringField(obj.body, 'PublishResourceInput.body', 262_144),
+    ...(obj.checkId !== undefined && { checkId: parseUuidField(obj.checkId, 'checkId') }),
     ...(obj.reviewed !== undefined && { reviewed: parseDraftBase(obj.reviewed) }),
     ...(summary !== undefined ? { summary } : {}),
   }

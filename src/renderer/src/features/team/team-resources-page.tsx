@@ -15,6 +15,7 @@ import {
   type TeamRestoredList,
   type TeamsApi,
 } from '@shared/teams'
+import { randomId } from '@shared/random-id'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
@@ -255,7 +256,8 @@ function Resources({
     try {
       // A write may have merged changes from another window. Show those fields
       // before sending the full form, then check the publication it was based on.
-      if (!(await draft.check())) {
+      const checkId = randomId()
+      if (!(await draft.check(checkId))) {
         setEditorTab(undefined)
         return
       }
@@ -294,6 +296,7 @@ function Resources({
       }
       const res = await api.publishResourceVersion({
         teamId,
+        checkId,
         ...(reviewed && { reviewed: { version: source.version, digestHex: source.digestHex } }),
         scope: selectedProjectId ? 'project' : 'team',
         ...(selectedProjectId ? { projectId: selectedProjectId } : {}),

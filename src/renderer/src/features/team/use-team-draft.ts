@@ -4,7 +4,7 @@ import { setPendingFlush } from '@renderer/lib/pending-flush'
 import { isWeb } from '@renderer/lib/platform'
 
 type Edit = { initial: TeamFormFields; edits: Partial<TeamFormFields> }
-type Issue = 'failed' | 'skipped' | 'review' | TeamFormFields
+type Issue = 'failed' | 'skipped' | 'review' | 'refresh' | TeamFormFields
 type Listener = {
   loaded: (fields: TeamFormFields | null) => void
   issue: (value: Issue | null) => void
@@ -196,12 +196,16 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
         change(fields, local)
       }
     },
-    async check(values: TeamFormFields) {
+    async check(values: TeamFormFields, id: string) {
       const start = revision
       if (!(await flush()) || start !== revision || !listener) return false
       try {
-        const latest = await request(scope)
+        const latest = await request({ ...scope, preflight: { id, values } })
         if (start !== revision || !listener) return false
+        if (!latest && (loaded || fieldsOf(written).length)) {
+          notify('refresh')
+          return false
+        }
         if (latest && differs(values, latest)) {
           replace(latest)
           notify('review')
@@ -209,7 +213,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
         }
         return true
       } catch {
-        notify('failed')
+        notify('refresh')
         return false
       }
     },
@@ -275,7 +279,7 @@ export function useTeamDraft(scope: TeamFormScope | null, initial: TeamFormField
     },
     retry: () => editor?.retry(),
     resolve: (fields: TeamFormFields, keep: boolean) => editor?.resolve(fields, keep),
-    check: () => editor?.check(values) ?? Promise.resolve(true),
+    check: (id: string) => editor?.check(values, id) ?? Promise.resolve(false),
     discard: () => editor?.discard(values),
   }
 }

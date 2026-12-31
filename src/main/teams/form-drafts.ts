@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { needsResourceDraftReview } from '@shared/teams'
 import type {
   PublishResourceInput,
@@ -12,8 +13,25 @@ import { formDraftFile } from './storage'
 
 export type { TeamFormRequest }
 
-// A submission queued behind a sync must still refer to the version the page read.
-const opened = new WeakMap<object, string>()
+// Only the final read can authorize a publication. Keep no draft text in main.
+const checks = new WeakMap<
+  object,
+  { id: string; target: string; draft: string | null; content: string }
+>()
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+const content = (fields: TeamFormFields) =>
+  digest(
+    JSON.stringify([fields.kind, fields.name.trim(), fields.body, fields.summary?.trim() || '']),
+  )
+
+function canEdit(detail: TeamDetailSnapshot, projectId?: string | null) {
+  const member = detail.summary
+  if (member.myDeviceStatus !== 'approved' || member.deviceNotAllowed || member.removedInfo)
+    return false
+  return projectId
+    ? detail.projects.some((p) => p.projectId === projectId && p.myRole === 'lead')
+    : member.myRole === 'owner' || member.myRole === 'admin'
+}
 
 function latestResource(
   detail: TeamDetailSnapshot | undefined,
@@ -30,10 +48,15 @@ function latestResource(
     .sort((a, b) => b.version - a.version)[0]
 }
 
-function revision(detail: TeamDetailSnapshot, input: TeamFormRequest | PublishResourceInput) {
+function revision(
+  storageKey: string,
+  detail: TeamDetailSnapshot,
+  input: TeamFormRequest | PublishResourceInput,
+) {
   const resource = latestResource(detail, input)
   const { instanceId, myAccountId, teamId } = detail.summary
   return JSON.stringify([
+    storageKey,
     instanceId,
     myAccountId,
     teamId,
@@ -47,39 +70,59 @@ function revision(detail: TeamDetailSnapshot, input: TeamFormRequest | PublishRe
 /** Called under the same per-team lock as draft writes and signing. */
 export async function publicationVersion(
   { userDataPath, cipher }: TeamManagerOptions,
-  account: Pick<TeamAccount, 'storageKey' | 'accountId'>,
+  account: Pick<TeamAccount, 'storageKey' | 'accountId' | 'instanceId'>,
   detail: TeamDetailSnapshot | undefined,
   input: PublishResourceInput,
   page?: object,
 ): Promise<number> {
   const latest = latestResource(detail, input)
+  if (latest?.withdrawn || (!page && input.checkId)) return 0
   if (page) {
-    if (!detail || detail.summary.myAccountId !== account.accountId) return 0
-    if (input.resourceId && (!latest || opened.get(page) !== revision(detail, input))) return 0
-    const saved = await formDraftFile(userDataPath, account.storageKey, account.accountId, cipher, {
-      form: 'resource',
-      teamId: input.teamId,
-      projectId: input.projectId ?? undefined,
-      resourceId: input.resourceId ?? undefined,
-      instanceId: detail.summary.instanceId,
-      myAccountId: account.accountId,
-    })
-    if (saved !== null) {
-      const draft = parseTeamFormFields('resource', JSON.parse(saved))
-      if (
-        latest &&
-        needsResourceDraftReview(draft, latest) &&
-        (input.reviewed?.version !== latest.version ||
-          input.reviewed.digestHex !== latest.digestHex)
+    const check = checks.get(page)
+    if (!check || check.id !== input.checkId) return 0
+    checks.delete(page)
+    if (
+      !detail ||
+      detail.summary.myAccountId !== account.accountId ||
+      detail.summary.instanceId !== account.instanceId ||
+      detail.summary.teamId !== input.teamId ||
+      (input.scope === 'project') !== Boolean(input.projectId) ||
+      !canEdit(detail, input.projectId) ||
+      (input.resourceId && !latest) ||
+      check.target !== revision(account.storageKey, detail, input) ||
+      check.content !== content(input)
+    )
+      return 0
+    try {
+      const saved = await formDraftFile(
+        userDataPath,
+        account.storageKey,
+        account.accountId,
+        cipher,
+        {
+          form: 'resource',
+          teamId: input.teamId,
+          projectId: input.projectId ?? undefined,
+          resourceId: input.resourceId ?? undefined,
+          instanceId: detail.summary.instanceId,
+          myAccountId: account.accountId,
+        },
       )
-        return 0
-      if (
-        draft.kind !== input.kind ||
-        draft.name.trim() !== input.name.trim() ||
-        draft.body !== input.body ||
-        (draft.summary?.trim() ?? '') !== (input.summary?.trim() ?? '')
-      )
-        return 0
+      if (check.draft !== (saved === null ? null : digest(saved))) return 0
+      if (saved !== null) {
+        const draft = parseTeamFormFields('resource', JSON.parse(saved))
+        if (
+          latest &&
+          needsResourceDraftReview(draft, latest) &&
+          (input.reviewed?.version !== latest.version ||
+            input.reviewed.digestHex !== latest.digestHex)
+        )
+          return 0
+        if (content(draft) !== check.content) return 0
+      }
+    } catch {
+      // A failed read cannot establish that a publication had no draft.
+      return 0
     }
   }
   return (latest?.version ?? 0) + 1
@@ -96,6 +139,7 @@ export async function teamFormDraft(
   input: TeamFormRequest,
   page?: object,
 ): Promise<TeamFormFields | null> {
+  if (input.preflight && page) checks.delete(page)
   if (!account || account.accountId !== input.myAccountId) return null
   if (account.access !== 'open' && account.access !== 'away') return null
   const { teamId, projectId } = input
@@ -106,15 +150,10 @@ export async function teamFormDraft(
     if (
       member.instanceId !== input.instanceId ||
       member.myAccountId !== input.myAccountId ||
-      member.myDeviceStatus !== 'approved' ||
-      member.deviceNotAllowed ||
-      member.removedInfo
+      member.teamId !== teamId ||
+      !canEdit(detail, projectId)
     )
       return null
-    if (projectId) {
-      if (!detail.projects.some((p) => p.projectId === projectId && p.myRole === 'lead'))
-        return null
-    } else if (member.myRole !== 'owner' && member.myRole !== 'admin') return null
   }
   const file = (values?: TeamFormFields) =>
     formDraftFile(userDataPath, account.storageKey, account.accountId, cipher, { ...input, values })
@@ -145,7 +184,14 @@ export async function teamFormDraft(
     return null
   const saved = await file(values)
   if (values && !input.discard) return values
-  if (!values && page && detail && input.form === 'resource')
-    opened.set(page, revision(detail, input))
-  return saved === null ? null : parseTeamFormFields(input.form, JSON.parse(saved))
+  const fields = saved === null ? null : parseTeamFormFields(input.form, JSON.parse(saved))
+  if (input.preflight && !values && page && detail && input.form === 'resource') {
+    checks.set(page, {
+      id: input.preflight.id,
+      target: revision(account.storageKey, detail, input),
+      draft: saved === null ? null : digest(saved),
+      content: content(input.preflight.values),
+    })
+  }
+  return fields
 }

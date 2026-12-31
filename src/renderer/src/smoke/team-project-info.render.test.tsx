@@ -159,6 +159,9 @@ it.each([
     expect(publishResourceVersion).toHaveBeenCalledWith(
       expect.objectContaining({ scope: 'team', resourceId: 'guide', body: 'Updated' }),
     )
+    const check = formDraft.mock.lastCall?.[0].preflight
+    expect(check?.values.body).toBe('Updated')
+    expect(publishResourceVersion.mock.calls[0]![0].checkId).toBe(check!.id)
   },
 )
 
@@ -224,6 +227,23 @@ it.each(['older', 'other digest', 'legacy'])(
     )
   },
 )
+
+it('keeps a deleted draft on screen and asks for a refresh instead of publishing', async () => {
+  const saved = { name: 'Guide', kind: 'skill' as const, body: 'Original' }
+  const api = {
+    ...resourceDraftApi(),
+    formDraft: vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(null),
+  }
+  const view = await openPage(api, null)
+  showSharedResource('admin')
+  fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+  await settle()
+  fireEvent.click(view.getByRole('button', { name: 'Publish' }))
+  await settle()
+  expect(api.publishResourceVersion).not.toHaveBeenCalled()
+  expect(view.getByRole('alert').textContent).toMatch(/refresh/i)
+  expect(view.getByDisplayValue('Original')).toBeTruthy()
+})
 
 it('requires review when a newer resource version arrives while editing', async () => {
   const api = resourceDraftApi()

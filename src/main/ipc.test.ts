@@ -849,6 +849,7 @@ it('passes the actual resource editor to both the draft read and the queued publ
     await ipcHandlers.get('teams:form-draft')!(event, {
       teamId,
       resourceId,
+      preflight: { id: resourceId, values: { name: 'Guide', kind: 'skill', body: 'Some text' } },
       form: 'resource',
       instanceId: 'company',
       myAccountId: '33333333-3333-4333-8333-333333333333',
@@ -856,12 +857,15 @@ it('passes the actual resource editor to both the draft read and the queued publ
     await ipcHandlers.get('teams:resource-publish')!(event, {
       teamId,
       resourceId,
+      checkId: resourceId,
       scope: 'team',
       name: 'Guide',
       kind: 'skill',
       body: 'Some text',
     })
     expect(manager.formDraft.mock.lastCall?.[1]).toBe(contents)
+    expect(manager.formDraft.mock.lastCall?.[0].preflight.id).toBe(resourceId)
+    expect(manager.publishResourceVersion.mock.lastCall?.[0].checkId).toBe(resourceId)
     expect(manager.publishResourceVersion.mock.lastCall?.[1]).toBe(contents)
   }
 })
