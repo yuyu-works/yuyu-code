@@ -46,6 +46,8 @@ export type HostSignal = 'connecting' | 'connected' | 'reconnecting' | 'offline'
 
 export interface HostLinkCallbacks {
   onState(signal: HostSignal, reason?: string): void;
+  /** The signal may stay unchanged across a failed dial and its automatic retries. */
+  onRoundMissed?(): void;
   onConnected(host: PairedHost, resumed: boolean, deviceId: string): void;
   onReceive(raw: string): void;
   /** An answer that comes in parts starts here, in line with the events around it; `onReceive` has it once it is whole. */
@@ -2503,6 +2505,7 @@ export class HostLink {
       } else {
         this.reconnectReason = lookup;
       }
+      this.callbacks.onRoundMissed?.();
       const delay = Math.min(30000, 1000 * 2 ** Math.min(this.failures++, 5));
       if (this.foreground) {
         this.retryTimer = setTimeout((): void => this.dial(), delay);

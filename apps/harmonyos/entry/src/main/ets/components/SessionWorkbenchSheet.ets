@@ -45,6 +45,7 @@ import { formatCount } from '../state/CountWords';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { sessionStrings } from '../theme/SessionStrings';
+import { boardStatusLabel } from '../yuyu/BoardStrings';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { BrowserLivePage } from '../pages/BrowserLivePage';
@@ -482,7 +483,8 @@ export struct SessionWorkbenchGrid {
         kind: 'board',
         icon: 'layers',
         title: c.tileBoard,
-        subtitle: waitingAgents > 0
+        subtitle: !board.live && board.hasWork ? boardStatusLabel(board.status, this.strings.language)
+          : waitingAgents > 0
           ? fmtWb(waitingAgents === 1 ? c.subNeedsYouOne : c.subNeedsYouOther, [['count', `${waitingAgents}`]])
         : board.live && board.unnamed ? (this.strings.language === 'zh-CN' ? '运行中' : 'Running')
           : runningBg > 0 ? fmtWb(c.subRunning, [['count', `${runningBg}`]]) : c.subIdle,

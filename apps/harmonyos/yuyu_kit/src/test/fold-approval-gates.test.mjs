@@ -1533,7 +1533,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
         isOfficialDisabled: () => false,
         allHostSessions: () => [],
         boardWork(id) {
-          return kit.sessionBoardWork(this.allHostSessions(this.activeHost.id), id, this.activeThread, this.isLive(id));
+          return kit.sessionBoardWork(this.allHostSessions(this.activeHost.id), id, this.activeThread, this.isLive(id) ? 'live' : 'lost');
         },
         browserTabsForSession: () => [],
         surfaceNamesForSession: () => [],

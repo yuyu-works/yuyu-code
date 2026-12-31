@@ -393,6 +393,7 @@ import {
   decodeBase64Url,
   encodeBase64Url,
   rawSessionIdOf,
+  sessionBoardStatus,
   sessionBoardWork,
   BackgroundTask,
   SessionBoardWork,
@@ -2110,6 +2111,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** The store of paired computers could not be read at all. */
   hostsUnread: boolean = false;
   failedListHosts: string[] = [];
+  private boardMissedHosts: string[] = [];
   // A cached summary or an individual session event does not complete a shared list read.
   sessionListReads: Record<string, number> = {};
   // The current list request, or zero after a successful full read.
@@ -14072,7 +14074,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.foreground = foreground;
     this.publishDeviceJoins();
-    if (returning) this.hostUpdatesRevision++;
+    if (returning) {
+      this.hostUpdatesRevision++;
+      this.boardMissedHosts = [];
+    }
     // A QR scan can background the input sheet. Leaving during review or pairing cancels it.
     if (!foreground && (this.pairing.step === 'review' || this.pairing.step === 'resolving' ||
       this.pairing.step === 'preparing' || this.pairing.step === 'connecting' || this.pairing.step === 'verifying' ||
@@ -14116,7 +14121,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const active = this.activeSessionId;
     this.scheduleNotificationSync();
     if (active === null) return;
-    if (returning && this.resyncSeq !== null && this.resyncTimer === -1 &&
+    if (returning && (this.resyncSeq !== null || this.threadError === active) && this.resyncTimer === -1 &&
         this.signal(this.activeHost) === 'connected') void this.loadSession(active);
     if (foreground) this.scheduleHeld(active);
   }
@@ -14323,6 +14328,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.pairedHostsRead = false;
     this.sessionListReads = {};
     this.failedListHosts = [];
+    this.boardMissedHosts = [];
     this.hostStorageError = false;
     this.hostsUnread = false;
     this.unreadableHostIds = [];
@@ -15662,6 +15668,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } catch { /* Push notifications are optional on older hosts. */ }
   }
 
+  private boardRoundMissed(id: string): void {
+    if (!this.boardMissedHosts.includes(id)) this.boardMissedHosts = this.boardMissedHosts.concat(id);
+  }
+
   boardWork(id: string): SessionBoardWork {
     const hostId = id.split('/')[0];
     const summary = this.findRoutineSession(id);
@@ -15669,9 +15679,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (summary !== undefined && this.routineSessions.has(id)) rows.push(summary);
     // Routine runs can be watched without making the rest of their session editable.
     const thread = this.threads[id];
-    const live = summary?.hostId === hostId && this.hostOnline(hostId) && this.clients.has(hostId) &&
-      this.readySession === id && thread?.sessionId === id;
-    return sessionBoardWork(rows, id, thread, live);
+    const host = this.hosts.find((row: HostSummary): boolean => row.id === hostId);
+    const tracker = this.hostUpdateTrackersByHost[hostId];
+    const status = sessionBoardStatus({
+      signal: this.signal(host),
+      dialing: this.connections.get(hostId)?.timeToDial === 0,
+      missed: this.boardMissedHosts.includes(hostId),
+      restarting: tracker !== undefined && trackerIsRestarting(tracker) && !trackerIsRestartTimedOut(tracker),
+      closed: host?.connectionReason === 'remote_off',
+      summaryMatches: summary?.hostId === hostId,
+      hasClient: this.clients.has(hostId),
+      listReady: this.sessionCardListReady(hostId) && !this.failedListHosts.includes(hostId),
+      sessionReady: this.readySession === id,
+      threadMatches: thread?.sessionId === id,
+    });
+    return sessionBoardWork(rows, id, thread, status);
   }
 
   allHostSessions(hostId: string): SessionSummary[] {
@@ -16396,7 +16418,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async readTaskOutput(fullSessionId: string, taskId: string): Promise<TaskOutputResult> {
-    const target = this.target(fullSessionId);
+    const target = this.boardWork(fullSessionId).live ? this.target(fullSessionId) : undefined;
     if (target === undefined) throw new Error('Host is offline');
     const res = await target.client.call(target.client.wire.taskOutput(target.id, taskId));
     return res.taskOutput ?? { output: '', truncated: false };
@@ -18034,6 +18056,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.notifyHostConnectionChanged(id);
         if (this.activeSessionId?.startsWith(id + '/')) this.readySession = null;
       },
+      onRoundMissed: (): void => {
+        if (this.connections.get(id) === link) this.boardRoundMissed(id);
+      },
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
@@ -18181,6 +18206,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.botChatsOrder.reconnected(host.id);
       ahead?.connected();
     }
+    if (this.boardMissedHosts.includes(host.id)) this.boardMissedHosts = this.boardMissedHosts.filter(id => id !== host.id);
     this.showHost(host, 'connected');
     if (!wasOnline) this.refreshPendingAsks();
     if (restoreGit) {
@@ -18534,6 +18560,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async reconnect(id: string): Promise<void> {
     const host = this.savedHosts.get(id);
     if (!host) { return; }
+    if (this.boardMissedHosts.includes(id)) this.boardMissedHosts = this.boardMissedHosts.filter(hostId => hostId !== id);
     const existing = this.connections.get(id);
     if (existing !== undefined) {
       existing.retry();
@@ -18940,6 +18967,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
     this.botAvatarImages?.evictHost(hostId);
     this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
+    this.boardMissedHosts = this.boardMissedHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
     this.forgetRequestScope(hostId);
     this.clockAsked.delete(hostId);

@@ -1,6 +1,7 @@
 // Pure ArkTS-compatible helpers for the Session bar menus, ported 1:1 from Kettu for iOS
 // (SessionScreen.swift, SessionBar.swift, SessionMenuParts.swift, SessionPanel.swift, SubSessions.swift, FindBar.swift).
 
+import type { HostSignal } from '../protocol/HostLink';
 import type {
   ArtifactSummary,
   BackgroundTask,
@@ -381,7 +382,33 @@ export function hostFailureReason(task: BackgroundTask): string | undefined {
   return exitCodeFromSummary(task.summary) === undefined ? task.summary : undefined;
 }
 
+export type BoardStatus = 'live' | 'updating' | 'connecting' | 'lost';
+
+export interface BoardSource {
+  signal: HostSignal;
+  dialing: boolean;
+  missed: boolean;
+  restarting: boolean;
+  closed: boolean;
+  summaryMatches: boolean;
+  hasClient: boolean;
+  listReady: boolean;
+  sessionReady: boolean;
+  threadMatches: boolean;
+}
+
+export function sessionBoardStatus(source: BoardSource): BoardStatus {
+  if (source.signal === 'connected') {
+    return source.summaryMatches && source.hasClient && source.listReady && source.sessionReady && source.threadMatches
+      ? 'live' : 'updating';
+  }
+  if (source.restarting) return 'connecting';
+  if (source.closed || source.missed) return 'lost';
+  return source.signal === 'connecting' || source.signal === 'reconnecting' || source.dialing ? 'connecting' : 'lost';
+}
+
 export interface SessionBoardWork {
+  status: BoardStatus;
   agents: SessionSummary[];
   runningAgents: SessionSummary[];
   tasks: BackgroundTask[];
@@ -408,9 +435,10 @@ export function sessionBoardWork(
   sessions: ReadonlyArray<SessionSummary>,
   sessionId: string,
   thread: SessionThread | undefined,
-  live: boolean,
+  status: BoardStatus,
   hasSwarm: boolean = thread?.hasSwarm === true,
 ): SessionBoardWork {
+  const live = status === 'live';
   const hostId = sessionId.includes('/') ? sessionId.substring(0, sessionId.indexOf('/')) : '';
   const root = rawSessionIdOf(sessionId);
   const latest = new Map<string, SessionSummary>();
@@ -483,7 +511,7 @@ export function sessionBoardWork(
   const unnamed = lastCount === 0 && still?.unnamed === true;
   return {
     agents, runningAgents, tasks, runningTasks, taskCount, agentCount, unnamed, hasWork: lastCount > 0 || unnamed,
-    live, lastCount, runningCount: live ? lastCount : 0,
+    status, live, lastCount, runningCount: live ? lastCount : 0,
   };
 }
 
@@ -493,7 +521,7 @@ export function panelBoardRunningCount(
   thread?: SessionThread,
   live: boolean = true,
 ): number {
-  return sessionBoardWork(sessions, sessionId, thread, live).runningCount;
+  return sessionBoardWork(sessions, sessionId, thread, live ? 'live' : 'lost').runningCount;
 }
 
 /** True when the last thread entry is an error notice. Mirrors iOS `SessionScreen.endsInError`. */

@@ -1246,12 +1246,15 @@ test('network recovery cancels the old dial and resets backoff', async t => {
 
 test('the next try is told while the signal still says how the last one ended', async t => {
   const f = await fixture(t);
+  let missed = 0;
+  f.link.callbacks.onRoundMissed = () => { missed++; };
   const dial = f.dialer.dialDirect;
   f.dialer.dialDirect = async () => { throw new Error('No route'); };
   f.rounds[0].drop();
   await until(() => f.link.signal === 'reconnecting');
   f.link.retry();
   await until(() => f.link.signal === 'unreachable');
+  assert.ok(missed > 0);
   assert.ok(f.link.timeToDial > 0 && f.link.timeToDial <= 1000, `tries again in ${f.link.timeToDial} ms`);
 
   f.link.setForeground(false);

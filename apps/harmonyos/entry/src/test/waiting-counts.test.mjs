@@ -11,6 +11,7 @@ const strings = load('theme/Strings.ets');
 const parts = {
   formatCount, isSubSessionRunning, isSubSessionWaiting,
   ...waitingText, ...strings, ...load('theme/ProjectStrings.ets'), ...load('theme/SessionStrings.ets'),
+  ...load('yuyu/BoardStrings.ets', strings),
   hostNeedsKettuUpdate: () => false, hostSignalOf: () => 'connected',
 };
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', parts);
@@ -69,12 +70,17 @@ for (const count of [1, 2, 8]) {
     assert.equal(subtitle('en'), english);
     assert.equal(subtitle('zh-CN'), count + ' 项待处理');
 
-    const boardRunning = () => grid.tiles().find(tile => tile.kind === 'board').agentRunning;
-    assert.equal(boardRunning(), false);
+    const board = () => grid.tiles().find(tile => tile.kind === 'board');
+    assert.equal(board().agentRunning, false);
     store.threads[sessionId] = { sessionId, background: [{ id: 'task', kind: 'shell', status: 'running' }] };
-    assert.equal(boardRunning(), true);
+    assert.equal(board().subtitle, '正在更新…');
+    const wire = store.clients.get('h1').wire;
+    wire.receive({ type: 'response', id: wire.listSessions().id, result: [] });
+    assert.equal(board().agentRunning, true);
     store.readySession = null;
-    assert.equal(boardRunning(), false);
+    assert.equal(board().agentRunning, false);
+    store.hosts[0].signal = 'reconnecting';
+    assert.equal(board().subtitle, '正在连接');
   });
 
   test(`waiting captions agree across the wide page, computers and sub-sessions for ${count}`, () => {

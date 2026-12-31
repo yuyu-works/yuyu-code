@@ -584,12 +584,17 @@ test('routine board uses its own connected host, ready thread and separate summa
   store.readySession = 'h1/run';
   assert.equal(board().live, false);
   store.readySession = id;
+  assert.equal(board().status, 'updating');
+  const wire = store.clients.get('h2').wire;
+  wire.receive({ type: 'response', id: wire.listSessions().id, result: [] });
   assert.equal(board().live, true);
   assert.equal(board().runningCount, 3);
   assert.equal(store.isLive(id), false);
   const { load, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const strings = load('theme/Strings.ets', kit);
+  const { boardStatusLabel } = load('yuyu/BoardStrings.ets', strings);
   const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
-    ...kit, scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop' }),
+    ...kit, boardStatusLabel, scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop' }),
   });
   const sheet = Object.assign(new SessionPanelSheet.struct(), {
     panel: 'board', embedded: true, sessionId: id, palette: {}, strings: { language: 'en' }, store,
@@ -599,7 +604,7 @@ test('routine board uses its own connected host, ready thread and separate summa
   assert.ok(stop);
   store.hosts[1].signal = 'reconnecting';
   assert.equal(board().live, false);
-  assert.match(textOn(sheet), /Disconnected/);
+  assert.match(textOn(sheet), /Connecting…/);
   assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
   stop.press();
   assert.deepEqual(hosts.h2.asked, []);
