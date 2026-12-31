@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostCallError, ownAnswers } from '../main/ets/state/HostSessions.ts';
 import { deliverOverviewDecisionNote } from '../main/ets/state/OverviewDecisionNote.ts';
 import { openApp } from './app-store.mjs';
 
@@ -48,7 +49,7 @@ test('Later refreshes the inbox at each deadline without a new event and catches
   assert.equal(store.inboxThreads().filter(row => row.hasWaitingHandOff).length, 2);
 });
 
-test('switching accounts cancels a pending inbox deadline', async t => {
+test('a direct computer still signals a waiting hand-off at its deadline after an account switch', async t => {
   const now = Date.UTC(2027, 0, 1);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
   const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'next' } } } };
@@ -57,13 +58,49 @@ test('switching accounts cancels a pending inbox deadline', async t => {
   store.botShareQueue = () => ({ accountChanged() {} });
   store.closePairingSheet = store.refreshDevices = () => {};
   store.connections.get('h1').accountChanged = () => {};
-  answers['agentInbox.list'] = { agentInboxItems: [item('a', { kind: 'hand_off', laterAt: now + 1000 })] };
+  answers['agentInbox.list'] = { agentInboxItems: [item('a', { kind: 'hand_off', unread: false, laterAt: now + 1000 })] };
   await store.refreshAgentInbox('h1');
   assert.equal(store.inboxThreads().length, 1);
   store.accountChanged();
   const afterSwitch = store.agentInboxState;
-  t.mock.timers.tick(1000);
+  t.mock.timers.tick(999);
   assert.equal(store.agentInboxState, afterSwitch);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'none');
+  t.mock.timers.tick(1);
+  assert.notEqual(store.agentInboxState, afterSwitch);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'waiting');
+  assert.equal(store.inboxThreads()[0].waitingHandOff.id, 'a');
+});
+
+test('Later reports a move only when the sender actually moves back', async t => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const { overviewStrings } = load('theme/OverviewStrings.ets');
+  const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
+    ...kit, ...load('components/OverviewReviewTypes.ets', kit), overviewStrings, ownAnswers,
+  });
+  const s = overviewStrings('en');
+  for (const scenario of ['newer report', 'already last', 'moves back']) {
+    const { store, answers } = inbox();
+    const ask = item('ask', { kind: 'hand_off', botId: 'bot', createdAt: 2 });
+    const other = item('other', { botId: 'other', createdAt: scenario === 'already last' ? 4 : 1 });
+    const messages = [ask, other];
+    if (scenario === 'newer report') messages.push(item('report', { botId: 'bot', createdAt: 3 }));
+    answers['agentInbox.list'] = { agentInboxItems: messages };
+    answers['agentInbox.later'] = { agentInboxItem: kit.cloneAgentInboxItemLater(ask, now + 60000, now) };
+    await store.refreshAgentInbox('h1');
+    const toasts = [];
+    store.showToast = text => toasts.push(text);
+    const page = Object.assign(new YuyuInboxDetailPage.struct(), {
+      store, hostId: 'h1', rowId: 'msg:h1/ask', advanceAfterResolve() {}, refreshQueue() {},
+    });
+    page.desk.open(page.rowId, page.queueItems());
+    const selected = page.desk.view.item;
+    page.drawn.enter(page.desk.idOf(selected));
+    await page.deferActiveItem(selected);
+    assert.equal(store.agentInboxState.byKey['h1/ask'].item.laterAt, now + 60000);
+    assert.deepEqual(toasts, [scenario === 'moves back' ? s.toastMovedToEnd : s.tagDeferred], scenario);
+  }
 });
 
 test('the current host event wins over an older startup list and a late mark-read rollback', async () => {
