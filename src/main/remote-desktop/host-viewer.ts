@@ -50,6 +50,7 @@ export interface ViewerRecord {
   readonly portEntry: ClientPortEntry | null
   readonly pluginStreams: RemoteDesktopPluginViewerStreams
   capture?: CaptureGate
+  noPicture?: import('./no-picture').NoPicture
   readonly videoDecoder: RemoteDesktopVideoStreamDecoder
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality

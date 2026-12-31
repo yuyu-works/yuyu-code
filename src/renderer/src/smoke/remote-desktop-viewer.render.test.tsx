@@ -1032,6 +1032,31 @@ it('names the fallback relay only once when a connection fails in Chinese', () =
   ).toBeTruthy()
 })
 
+it.each(['en', 'zh-CN'] as const)(
+  'explains capture failure over a picture and offers reconnect in %s',
+  (lang) => {
+    applyLanguage(lang)
+    const reconnect = vi.spyOn(sessions, 'reconnectRemoteDesktopSession').mockReturnValue(undefined)
+    const { container } = mount({ notice: { code: 'capture_failed', message: '' } })
+    const retry = lang === 'en' ? 'Reconnect' : '重新连接'
+    const message = lang === 'en' ? /Retrying automatically/ : /正在自动重试/
+    expect(screen.getByText(message)).toBeTruthy()
+    expect(container.querySelector('canvas')).toBeTruthy()
+    fireEvent.click(button(retry))
+    expect(reconnect).toHaveBeenCalledWith('studio', 'Studio')
+    patch({ locked: 'dark' })
+    expect(screen.queryByText(message)).toBeNull()
+    expect(container.querySelector('[data-locked]')).toBeTruthy()
+    patch({ locked: null, notice: null })
+    expect(screen.queryByText(message)).toBeNull()
+    patch({ notice: { code: 'permission_lost', message: '' } })
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toMatch(lang === 'en' ? /its System Settings/ : /它的系统设置/)
+    fireEvent.click(within(alert).getByRole('button', { name: retry }))
+    expect(reconnect).toHaveBeenCalledTimes(2)
+  },
+)
+
 it('shows wake progress on a stationary tap without waiting for pointer motion', () => {
   applyLanguage('zh-CN')
   const { container } = mount({
@@ -1065,6 +1090,7 @@ it('shows wake progress, a display wait, and the localized first-frame timeout',
   expect(screen.getByText('正在等待这块显示器的画面…')).toBeTruthy()
   patch({ phase: 'error', viewerError: { code: 'frame_timeout', message: 'Raw message' } })
   expect(screen.getByText('未能及时收到画面，请重试。')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '重新连接' })).toBeTruthy()
 })
 
 it.each(['a display change', 'a reconnect'])(
@@ -1203,7 +1229,7 @@ it.each([false, true])('offers the speaker before preferences load (saved: %s)',
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
     const visibility = vi.spyOn(sessions, 'setRemoteDesktopDocumentHidden')
     mount({ mode: 'view', ownLane: true, capabilities: [] })
-    expect(visibility).toHaveBeenCalledWith('studio', true)
+    expect(visibility).toHaveBeenCalledWith('studio', true, expect.any(Object))
     await settle()
     expect(screen.queryByRole('button', { name })).toBeNull()
     patch({ ownLane: false, capabilities: ['audio.listen'] })
@@ -1232,7 +1258,7 @@ it.each([false, true])('offers the speaker before preferences load (saved: %s)',
     fireEvent(document, new Event('visibilitychange'))
     hidden.mockReturnValue(true)
     fireEvent(document, new Event('visibilitychange'))
-    expect(visibility).toHaveBeenLastCalledWith('studio', true)
+    expect(visibility).toHaveBeenLastCalledWith('studio', true, sink)
     expect(close).not.toHaveBeenCalled()
     expect(resume).toHaveBeenCalledTimes(1)
     expect(listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
@@ -1377,6 +1403,28 @@ it('retains the painted frame and thumbnail across automatic reconnection', () =
   patch({ phase: 'live', heldFrame: false, hasFirstFrame: true })
   paint()
   expect(thumbnail).toHaveBeenCalledTimes(1)
+})
+
+it('applies current window visibility to the attached standalone canvas', () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const visibility = vi.spyOn(sessions, 'setRemoteDesktopDocumentHidden')
+  const target = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'view',
+    quality: 'auto',
+    routeKind: null,
+  } as const
+  render(
+    <TooltipProvider>
+      <ScreenRoot target={target} />
+    </TooltipProvider>,
+  )
+  const sink = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![2]
+  expect(visibility).toHaveBeenCalledWith('studio', true, sink)
+  hidden.mockReturnValue(false)
+  fireEvent(document, new Event('visibilitychange'))
+  expect(visibility).toHaveBeenLastCalledWith('studio', false, sink)
 })
 
 it('disconnects and reconnects in a standalone window without handing the screen back', () => {

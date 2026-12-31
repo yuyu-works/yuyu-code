@@ -81,6 +81,7 @@ export interface RemoteDesktopSessionSnapshot {
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
+  unlocking?: boolean
   closedReason: RemoteDesktopCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number
@@ -145,7 +146,6 @@ export interface ManagedSession {
   afterSeq?: number
   drawnSeq?: number
   configSeq?: number
-  unlocking?: boolean
   pingSeq: number
   privacyTimer?: ReturnType<typeof setTimeout>
   pingTimer: ReturnType<typeof setInterval> | null
@@ -155,6 +155,7 @@ export interface ManagedSession {
   /** The picture's line broke, and none has come since. */
   returning: boolean
   cancelReturn: (() => void) | null
+  endOpening?: (error?: RemoteDesktopViewerError) => boolean
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
   moves: PointerMoves
@@ -196,6 +197,14 @@ export interface RemoteDesktopAttachOptions extends ScreenChoice {
     watch: (choice: ScreenChoice) => void,
   ) => void
   replaces?: string
+}
+
+/** Sizes a canvas that shows nothing yet; one with a picture takes the size of the next one. */
+export function fitCanvas(entry: ManagedSession, width: number, height: number): void {
+  const { hasFirstFrame, heldFrame } = entry.snapshot
+  if (width > 0 && height > 0 && !hasFirstFrame && !heldFrame) {
+    entry.sink?.resizeCanvas(width, height)
+  }
 }
 
 export function remoteDesktopSessionKey(hostId: string | null): string {
@@ -296,7 +305,12 @@ export function createEmptyRemoteDesktopSnapshot(
 
 // The cover stays up after unlock until a fresh picture actually reaches the canvas.
 export function awaitingUnlockPicture(entry: ManagedSession): boolean {
-  return entry.snapshot.locked === 'dark' && entry.unlocking === true
+  return entry.snapshot.locked === 'dark' && entry.snapshot.unlocking === true
+}
+
+export function canReportCaptureFailure(entry: ManagedSession): boolean {
+  const { phase, attached, locked, unlocking } = entry.snapshot
+  return phase === 'live' && attached && !entry.documentHidden && (!locked || !!unlocking)
 }
 
 export function waitingForPicture(entry: ManagedSession): boolean {
@@ -306,7 +320,7 @@ export function waitingForPicture(entry: ManagedSession): boolean {
     attached &&
     !entry.documentHidden &&
     !hasFirstFrame &&
-    (locked !== 'dark' || entry.unlocking === true)
+    (locked !== 'dark' || entry.snapshot.unlocking === true)
   )
 }
 

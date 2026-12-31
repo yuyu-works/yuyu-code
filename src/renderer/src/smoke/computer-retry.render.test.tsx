@@ -237,6 +237,7 @@ function mountPane(
         .filter((msg) => msg.type === 'session.setMode' || msg.type === 'session.takeOver'),
     canvas,
     live,
+    lastSeq: () => seq,
     send,
     emit: (message: RemoteDesktopViewerInbound) => emit(message),
     clearRect,
@@ -1670,6 +1671,78 @@ it.each([
   expect(t.send.mock.calls.filter(([m]) => m.type === 'input')).toEqual([])
 })
 
+it.each([true, false])(
+  'keeps the sleeping pane covered and lets its controller wake it (%s)',
+  async (control) => {
+    const t = control ? await controlledPane(false) : mountPane('agent')
+    if (!control) {
+      t.ready('view')
+      await t.live()
+    }
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: t.lastSeq() },
+      })
+      t.emit({ type: 'control', message: { type: 'notice', code: 'display_asleep', message: '' } })
+    })
+    const cover = t.view.container.querySelector('.k-rd-overlay[data-locked]')
+    expect(cover?.textContent).toMatch(/asleep/)
+    expect(cover?.textContent?.includes('Move the mouse')).toBe(control)
+    t.send.mockClear()
+    t.input(control)
+  },
+)
+
+it.each(['page', 'pane'])(
+  'offers reconnect under a dark cover after unlock in the %s',
+  async (surface) => {
+    const t = surface === 'pane' ? await controlledPane(false) : mountPane('agent', undefined, page)
+    if (surface === 'page') {
+      t.ready('control', myself)
+      await t.live()
+    }
+    const notify = (code: 'screen_locked' | 'screen_unlocked' | 'capture_failed') =>
+      act(() =>
+        t.emit({
+          type: 'control',
+          message: {
+            type: 'notice',
+            code,
+            message: '',
+            afterSeq: code === 'screen_locked' ? t.lastSeq() : undefined,
+          },
+        }),
+      )
+    notify('screen_locked')
+    notify('capture_failed')
+    expect(t.view.queryByText(/Retrying automatically/)).toBeNull()
+    notify('screen_unlocked')
+    notify('capture_failed')
+    const cover = t.view.container.querySelector('.k-rd-overlay[data-locked]')
+    expect(cover?.textContent).toMatch(/Retrying automatically/)
+    expect(cover?.hasAttribute('data-soft')).toBe(false)
+    expect(t.view.queryByText('The other computer is locked')).toBeNull()
+    fireEvent.click(t.view.getByRole('button', { name: 'Reconnect' }))
+    expect(t.opens).toHaveLength(2)
+  },
+)
+
+it('offers to reconnect over the last picture in the computer pane', async () => {
+  const t = mountPane('you')
+  t.ready('control', myself)
+  await t.live()
+  const canvas = t.canvas()
+  act(() =>
+    t.emit({ type: 'control', message: { type: 'notice', code: 'capture_failed', message: '' } }),
+  )
+  expect(t.view.getByText(/Retrying automatically/)).toBeTruthy()
+  expect(t.canvas()).toBe(canvas)
+  fireEvent.click(t.view.getByRole('button', { name: 'Reconnect' }))
+  expect(t.opens).toHaveLength(2)
+  expect(t.view.queryByText(/Retrying automatically/)).toBeNull()
+})
+
 it('resumes a paused page with a clear poster but waits for a real frame before input', async () => {
   vi.useFakeTimers()
   try {
@@ -1711,6 +1784,66 @@ it('resumes a paused page with a clear poster but waits for a real frame before 
     )
     expect(t.opens).toEqual(['control', 'control'])
     expect(t.modes()).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  ['pane', pane],
+  ['page', page],
+] as const)(
+  'resumes the %s after missing a visibility change while unmounted',
+  async (_, surface) => {
+    vi.useFakeTimers()
+    try {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      const t = mountPane('you', undefined, surface)
+      t.ready('control', myself)
+      await t.live()
+      hidden.mockReturnValue(true)
+      fireEvent(document, new Event('visibilitychange'))
+      t.view.rerender(<></>)
+      hidden.mockReturnValue(false)
+      t.send.mockClear()
+      t.view.rerender(surface)
+      expect(t.send).toHaveBeenCalledWith({ type: 'video.pause', paused: false })
+      expect(t.send).toHaveBeenCalledWith({ type: 'video.requestKeyframe' })
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(false)
+      t.input(false)
+      act(() => vi.advanceTimersByTime(15_001))
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.viewerError?.code).toBe(
+        'frame_timeout',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
+it.each([
+  ['pane', pane],
+  ['page', page],
+] as const)('keeps a %s mounted in the background paused until visible', async (_, surface) => {
+  vi.useFakeTimers()
+  try {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const t = mountPane('you', undefined, surface)
+    t.ready('control', myself)
+    await t.live()
+    t.view.rerender(<></>)
+    hidden.mockReturnValue(true)
+    t.send.mockClear()
+    t.view.rerender(surface)
+    act(() => vi.advanceTimersByTime(16_000))
+    expect(t.send).not.toHaveBeenCalledWith({ type: 'video.pause', paused: false })
+    expect(t.send).not.toHaveBeenCalledWith({ type: 'video.requestKeyframe' })
+    hidden.mockReturnValue(false)
+    fireEvent(document, new Event('visibilitychange'))
+    expect(t.send).toHaveBeenCalledWith({ type: 'video.pause', paused: false })
+    expect(t.send).toHaveBeenCalledWith({ type: 'video.requestKeyframe' })
+    await t.live(2)
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(true)
   } finally {
     vi.useRealTimers()
   }

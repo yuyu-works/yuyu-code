@@ -2975,6 +2975,35 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot()).toMatchObject({ locked: null, hasFirstFrame: true })
   })
 
+  it('waits for a real picture after unlock and capture failure', async () => {
+    const t = await paintedSession()
+    const drawFrame = vi.fn(() => false)
+    attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, cover: vi.fn(), drawFrame })
+    t.control({ type: 'notice', code: 'capture_failed', message: '' })
+    t.control({ type: 'notice', code: 'screen_locked', message: '', afterSeq: 2 })
+    t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    t.control({ type: 'notice', code: 'capture_failed', message: '' })
+    t.frame(2)
+    await flushMicrotasks()
+    expect(drawFrame).not.toHaveBeenCalled()
+    t.frame(3)
+    await flushMicrotasks()
+    expect(drawFrame).toHaveBeenCalledOnce()
+    expect(t.snapshot()).toMatchObject({
+      locked: 'dark',
+      hasFirstFrame: false,
+      notice: { code: 'capture_failed' },
+    })
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([])
+    drawFrame.mockReturnValue(true)
+    t.frame(4)
+    await flushMicrotasks()
+    expect(t.snapshot()).toMatchObject({ locked: null, hasFirstFrame: true, notice: null })
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([enter])
+  })
+
   it('blocks cached canvas input until a confirmed picture actually draws', async () => {
     const t = await paintedSession()
     const drawFrame = vi.fn(() => true)
@@ -3020,6 +3049,52 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       sendRemoteDesktopInput('pointer', enter)
       expect(t.inputs()).toEqual([click])
     }
+  })
+
+  it('releases held input on capture failure and waits for a new picture', async () => {
+    const t = await paintedSession()
+    const key = { kind: 'key', code: 'ShiftLeft', action: 'down' } as const
+    sendRemoteDesktopInput('pointer', key)
+    const notify = (code: RemoteDesktopNoticeCode) =>
+      t.control({ type: 'notice', code, message: '' })
+    notify('capture_failed')
+    notify('display_waiting')
+    sendRemoteDesktopInput('pointer', click)
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.fake.sent).toContainEqual({ type: 'input.releaseAll' })
+    expect(t.inputs()).toMatchObject([key, { kind: 'key', code: key.code, action: 'up' }])
+    expect(t.snapshot().notice?.code).toBe('capture_failed')
+    t.frame(2)
+    await flushMicrotasks()
+    expect(t.snapshot().notice).toBeNull()
+    sendRemoteDesktopInput('pointer', click)
+    expect(t.inputs().at(-1)).toEqual(click)
+  })
+
+  it.each(['ready', 'paused', 'hidden', 'reconnect'])(
+    'clears a capture failure on %s',
+    async (end) => {
+      const t = await paintedSession()
+      t.control({ type: 'notice', code: 'capture_failed', message: '' })
+      expect(t.snapshot().notice?.code).toBe('capture_failed')
+      if (end === 'ready') t.control({ type: 'notice', code: 'display_ready', message: '' })
+      if (end === 'paused') detachRemoteDesktopViewer('pointer')
+      if (end === 'hidden') setRemoteDesktopDocumentHidden('pointer', true)
+      if (end === 'reconnect') reconnectRemoteDesktopSession('pointer')
+      expect(t.snapshot().notice).toBeNull()
+    },
+  )
+
+  it('allows wake input through the lock cover only while asleep', async () => {
+    const t = await paintedSession()
+    t.control({ type: 'notice', code: 'screen_locked', afterSeq: 1, message: '' })
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([])
+    t.control({ type: 'notice', code: 'display_asleep', message: '' })
+    sendRemoteDesktopInput('pointer', click)
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([enter])
+    expect(t.snapshot().locked).toBe('dark')
   })
 
   it('admits a wake key but not a paste on a sleeping, unpainted display', async () => {
@@ -3183,6 +3258,48 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(requests()).toHaveLength(3)
       if (end === 'draw') expect(t.snapshot()).toMatchObject({ phase: 'live', hasFirstFrame: true })
       else expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+    },
+  )
+
+  it.each(['switch', 'restore', 'late confirmation'])(
+    'restores a single first-picture deadline after capture failure and %s',
+    async (cause) => {
+      const t = await paintedSession()
+      const advance = async (ms: number) => {
+        fakeNow += ms
+        await vi.advanceTimersByTimeAsync(ms)
+      }
+      const report = (activeDisplayIndex: number) =>
+        t.control({ type: 'displays.changed', activeDisplayIndex, displays: screens })
+      const requests = () => t.fake.sent.filter((m) => m.type === 'video.requestKeyframe').length
+      report(0)
+      t.control({ type: 'notice', code: 'capture_failed', message: '' })
+      if (cause === 'restore') {
+        t.control({ type: 'notice', code: 'no_active_display', message: '' })
+        await advance(30_000)
+        report(0)
+      } else {
+        await selectRemoteDesktopDisplay('pointer', 1)
+        if (cause === 'switch') report(1)
+      }
+      expect(t.snapshot().notice).toBeNull()
+      if (cause === 'late confirmation') {
+        await advance(14_000)
+        report(1)
+        await advance(999)
+      } else {
+        const initial = requests()
+        await advance(1499)
+        expect(requests()).toBe(initial)
+        await advance(1)
+        expect(requests()).toBe(initial + 1)
+        await advance(2500)
+        expect(requests()).toBe(initial + 2)
+        await advance(10_999)
+      }
+      expect(t.snapshot().phase).toBe('live')
+      await advance(1)
+      expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
     },
   )
 
@@ -5465,6 +5582,109 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         expect(vi.getTimerCount()).toBe(0)
       })
 
+      it.each(['desktop', 'web'])(
+        'uses one %s return during an opening after it fails',
+        async (kind) => {
+          const web = kind === 'web'
+          const link = (up: boolean) => {
+            const connection = up ? online : offline
+            if (web) useWebHostStore.setState({ host: { ...home, connection } })
+            else report(connection)
+          }
+          link(true)
+          const t = watch(web ? null : 'host-1')
+          t.live('p2p')
+          await t.picture()
+          link(false)
+          t.drop('p2p')
+          for (const wait of [0, 1000, 2000, 4000, 8000]) {
+            await t.pass(wait)
+            fail(t)
+          }
+          await t.pass(10_000)
+          const count = t.opens.length
+          const pending = t.last()
+          link(true)
+          link(false)
+          link(true)
+          await t.pass(10)
+          expect(t.last()).toBe(pending)
+          fail(t)
+          expect(t.opens).toHaveLength(count + 1)
+          expect(t.opens.filter((o) => !o.isClosed())).toEqual([t.last()])
+          link(true)
+          fail(t)
+          await t.pass(9_999)
+          expect(t.opens).toHaveLength(count + 1)
+          await t.pass(1)
+          expect(t.opens).toHaveLength(count + 2)
+        },
+      )
+
+      it.each([
+        ['ice_failed', undefined, 3],
+        ['closed', undefined, 3],
+        ['closed', 2000, 2],
+        ['symmetric_nat', undefined, 2],
+      ] as const)(
+        'handles a web return during %s with delay %s',
+        async (p2pReason, retryAfterMs, count) => {
+          useWebHostStore.setState({ host: { ...home, connection: offline } })
+          const t = watch(null)
+          t.live('p2p')
+          t.drop('p2p')
+          await t.pass(0)
+          useWebHostStore.setState({ host: home })
+          t.last().emit({
+            type: 'error',
+            error: {
+              code: 'restricted',
+              message: '',
+              officialRelayRestricted: true,
+              p2pReason,
+              retryAfterMs,
+            },
+          })
+          expect(t.opens).toHaveLength(count)
+        },
+      )
+
+      it.each(['success', 'stop', 'change screen', 'busy', 'change computer'])(
+        'discards a return during opening on %s',
+        async (end) => {
+          const web = end === 'change computer'
+          if (web) useWebHostStore.setState({ host: { ...home, connection: offline } })
+          else report(offline)
+          const t = watch(web ? null : 'host-1')
+          t.live('p2p')
+          t.drop('p2p')
+          await t.pass(0)
+          if (web) {
+            useWebHostStore.setState({ host: home })
+            useWebHostStore.setState({ host: { ...home, id: 'different' } })
+          } else report(online)
+          if (end === 'success') {
+            t.live('p2p')
+            await t.picture()
+          } else if (end === 'stop') disconnectRemoteDesktopSession('host-1', 'user')
+          else if (end === 'busy') {
+            t.last().emit({ type: 'error', error: { code: 'busy', message: '' } })
+          } else {
+            if (!web) {
+              await selectRemoteDesktopDisplay('host-1', 1)
+              await selectRemoteDesktopDisplay('host-1', 0)
+            }
+            fail(t)
+          }
+          await t.pass(999)
+          expect(t.opens).toHaveLength(2)
+          if (end === 'success' || end === 'stop') {
+            await t.pass(10_000)
+            expect(t.opens).toHaveLength(2)
+          }
+        },
+      )
+
       it('keeps the original deadline when an early return fails', async () => {
         const t = watch()
         t.live('p2p')
@@ -5706,6 +5926,22 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.session()).toMatchObject({ phase: 'connecting', heldFrame: false })
     })
 
+    it('resumes a hidden live sink on replacement and ignores its late visibility events', async () => {
+      const t = watch()
+      t.live('p2p')
+      await t.picture()
+      setRemoteDesktopDocumentHidden('host-1', true)
+      t.last().sent.length = 0
+      attachRemoteDesktopViewer('host-1', 'Mac', { ...t.sink })
+      expect(t.last().sent).toContainEqual({ type: 'video.pause', paused: false })
+      expect(t.last().sent).toContainEqual({ type: 'video.requestKeyframe' })
+      setRemoteDesktopDocumentHidden('host-1', true, t.sink)
+      expect(t.last().sent).not.toContainEqual({ type: 'video.pause', paused: true })
+      expect(t.session().hasFirstFrame).toBe(false)
+      await t.picture()
+      expect(t.session().hasFirstFrame).toBe(true)
+    })
+
     it('asks for no picture while the window is hidden, and at once when it is back', async () => {
       const t = watch()
       t.live('p2p')
@@ -5781,6 +6017,19 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         lastRoute: 'rd-relay',
         avoidP2p: true,
       })
+    })
+
+    it('defers the first picture timeout during capture failure', async () => {
+      const t = watch()
+      t.live('p2p')
+      t.last().emit({
+        type: 'control',
+        message: { type: 'notice', code: 'capture_failed', message: '' },
+      })
+      await t.pass(31_000)
+      expect(t.session()).toMatchObject({ phase: 'live', notice: { code: 'capture_failed' } })
+      await t.picture()
+      expect(t.session()).toMatchObject({ hasFirstFrame: true, notice: null })
     })
 
     it('stays open without a picture when the other computer says why', async () => {
@@ -6689,10 +6938,10 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const tReqEn = i18n.getFixedT('en', 'remoteDesktop')
 
       expect(formatRemoteDesktopViewerError(snap.viewerError, tZh)).toBe(
-        '该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）。',
+        '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。',
       )
       expect(formatRemoteDesktopViewerError(snap.viewerError, tEn)).toBe(
-        'Not allowed on this computer yet. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override).',
+        'That computer hasn’t allowed screen recording or control. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.',
       )
 
       const unavailable = {
