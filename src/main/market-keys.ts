@@ -10,6 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { stamped } from '@shared/file-stamp'
+import { MCP_INPUT_SAVE_FAILED, UNINSTALL_HOLD_MS } from '@shared/mcp-server-edit'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PROVIDER_ID_RE, PROVIDER_MAX_COUNT } from '@shared/providers'
@@ -29,7 +30,6 @@ import {
 import type { MarketKeyState, MarketServer, McpSpec } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
 import { earlyNames, fitEarly, withoutEarly } from './early-keys'
-import { MCP_INPUT_SAVE_FAILED } from '@shared/mcp-server-edit'
 import {
   firstTargets,
   inputsOf,
@@ -37,6 +37,7 @@ import {
   listsFrom,
   movedInputs,
   nextTargets,
+  targetsForUndo,
 } from './market-key-targets'
 import { MarketKeyVersions } from './market-key-version'
 import { MarketReplacementKeys, type DeviceEdit } from './market-replacement-keys'
@@ -595,11 +596,7 @@ function parsePatch(raw: unknown): {
   }
 }
 
-/**
- * How long the keys and sign-in of an uninstalled server are held, in memory only, so Undo of the
- * uninstall brings the server back as it was.
- */
-export const UNINSTALL_HOLD_MS = 10 * 60_000
+export { UNINSTALL_HOLD_MS }
 
 /** The keys and sign-in of an uninstalled server, held for Undo. */
 interface HeldServer {
@@ -615,8 +612,12 @@ function specOf(server: MarketServer): string {
   return JSON.stringify(server.spec)
 }
 
-function knownSpec(known: ReadonlyMap<string, string> | null, id: string): McpSpec | undefined {
-  const spec = known?.get(id)
+function knownSpec(
+  known: ReadonlyMap<string, string> | null,
+  id: string,
+  held?: HeldServer,
+): McpSpec | undefined {
+  const spec = known?.get(id) ?? held?.spec
   return spec === undefined ? undefined : (JSON.parse(spec) as McpSpec)
 }
 
@@ -1705,7 +1706,7 @@ export class MarketKeys {
     for (const server of servers) {
       const { id, spec } = server
       const before = { keys: this.contents.keys.get(id), targets: this.contents.targets.get(id) }
-      const previous = knownSpec(this.known, id)
+      const previous = knownSpec(this.known, id, this.held.get(id))
       if (previous) {
         const kept = [...(before.keys ?? [])].filter(([name]) => inputsOf(spec).has(name))
         const isInput = movedInputs(server, previous, before, new Map(kept)).length > 0
@@ -1775,9 +1776,8 @@ export class MarketKeys {
     this.replacements.forget(id)
     const keys = this.contents.keys.get(id)
     // Only the explicitly removed server can supply a destination for a legacy value.
-    const targets =
-      this.contents.targets.get(id) ??
-      (keys && original && firstTargets(new Map([[id, keys]]), [original]).get(id))
+    const stored = this.contents.targets.get(id)
+    const targets = keys && original ? targetsForUndo(original, keys, stored) : stored
     const oauth = this.contents.oauth.get(id)
     if (targets === undefined && oauth === undefined) return
     const entry: HeldServer = { spec, keys, targets, oauth, at: now }

@@ -35,6 +35,19 @@ export function inputTargets(
   )
 }
 
+// Only lists inferred without a server can be migrated on removal. An empty list read
+// from the file or supplied by sync is an explicit restriction and must stay empty.
+const inferredWithoutServer = new WeakSet<Map<string, string[]>>()
+
+export function targetsForUndo(
+  original: MarketServer,
+  keys: Map<string, string>,
+  targets: Map<string, string[]> | undefined,
+): Map<string, string[]> | undefined {
+  if (targets && !inferredWithoutServer.has(targets)) return targets
+  return firstTargets(new Map([[original.id, keys]]), [original]).get(original.id)
+}
+
 /**
  * For a store from before these: each value is for its server as the settings have known it. One
  * that its server has no input for is for nothing, so it goes without a question.
@@ -47,7 +60,9 @@ export function firstTargets(keys: Keys, servers: readonly MarketServer[]): Targ
       const here = server ? [mcpTargetOf(server)] : []
       const given = (name: string): string[] =>
         server?.keyTargets?.[name] ?? (declared?.has(name) ? here : [])
-      return [id, inputTargets(server, inputs, given)]
+      const lists = inputTargets(server, inputs, given)
+      if (!server) inferredWithoutServer.add(lists)
+      return [id, lists]
     }),
   )
 }

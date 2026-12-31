@@ -41,6 +41,7 @@ import type { McpProjects } from '@shared/mcp-insight'
 import {
   applyMarketServerChange,
   MCP_INPUT_SAVE_FAILED,
+  UNINSTALL_HOLD_MS,
   mcpProjectRevision,
   mcpProjectsEdit,
   type MarketServerChangeResult,
@@ -318,6 +319,7 @@ export async function uninstallServer(
 ): Promise<void> {
   const server = keptServers(scope).find((s) => s.id === id)
   if (!server) return
+  const expiresAt = Date.now() + UNINSTALL_HOLD_MS
   let saveError: Error | undefined
   try {
     await editServers(scope, { remove: [id] })
@@ -335,7 +337,10 @@ export async function uninstallServer(
     t(server.spec.type === 'http' ? 'market.get.removed' : 'market.get.gone', {
       name: name(),
     }),
-    { label: t('get.ready.undo'), onClick: () => void restoreServer(scope, server, giveBack) },
+    {
+      label: t('get.ready.undo'),
+      onClick: () => void restoreServer(scope, server, giveBack, expiresAt),
+    },
     saveError
       ? { tone: 'warning', description: saveError.message }
       : { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
@@ -346,24 +351,31 @@ async function restoreServer(
   scope: HostScope,
   server: MarketServer,
   giveBack: () => Promise<void>,
+  expiresAt: number,
   retry = false,
 ): Promise<void> {
   const name = serverTitle(scope, server)
   const failed = (error: string) => t('get.uninstall.restoreFailed', { name, error })
-  const current = keptServers(scope).find((s) => s.id === server.id)
-  if (current ? mcpProjectRevision(current) !== mcpProjectRevision(server) : retry) {
-    warn(failed(t('get.uninstall.serverChanged')))
+  if (Date.now() >= expiresAt) {
+    warn(failed(t('get.uninstall.undoExpired')))
     return
   }
+  const revision = mcpProjectRevision(server)
+  const changed = (required: boolean) => {
+    const current = keptServers(scope).find((s) => s.id === server.id)
+    return current ? mcpProjectRevision(current) !== revision : required
+  }
+  if (changed(retry)) return warn(failed(t('get.uninstall.serverChanged')))
   try {
     await editServers(scope, { put: [server] })
+    if (changed(true)) return warn(failed(t('get.uninstall.serverChanged')))
     await giveBack()
     toast(t('market.get.back', { name }), undefined, { tone: 'success' })
   } catch (e) {
     const message = errorMessage(e)
     if (message.endsWith(MCP_INPUT_SAVE_FAILED)) {
       warnRetry(failed(t('get.uninstall.inputsNotSaved')), () =>
-        void restoreServer(scope, server, giveBack, true),
+        void restoreServer(scope, server, giveBack, expiresAt, true),
       )
     } else warn(failed(message))
   }

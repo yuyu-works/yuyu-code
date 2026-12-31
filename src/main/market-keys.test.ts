@@ -596,16 +596,24 @@ describe('OAuth sign-ins in the key store', () => {
     spec: { ...github.spec, url: 'https://other.example/mcp' } as MarketServer['spec'],
   }
 
-  async function unknownServers(now: () => number = Date.now) {
+  async function unknownServers(
+    now: () => number = Date.now,
+    initial: 'unknown' | 'empty' | 'unapproved' = 'unknown',
+  ) {
     const path = join(dir, 'settings.json')
     await writeFile(path, '{}')
     await rememberFiles(dir)
     await rm(path)
     const store = await SettingsStore.load(dir)
     const values = { [github.id]: { Authorization: TOKEN }, [notes.id]: { NOTES_TOKEN: 'later' } }
-    await writeFile(marketKeysFile(dir), JSON.stringify({ version: 1, encrypted: false, values }))
+    const keyTargets = { [github.id]: { Authorization: [] } }
+    const data =
+      initial === 'unapproved'
+        ? { version: 2, encrypted: false, contents: { values, keyTargets, oauth: {} } }
+        : { version: 1, encrypted: false, values }
+    await writeFile(marketKeysFile(dir), JSON.stringify(data))
     const protection = cipher()
-    let unknown = true
+    let unknown = initial === 'unknown'
     const keys = await MarketKeys.load({
       file: marketKeysFile(dir),
       cipher: protection,
@@ -631,18 +639,26 @@ describe('OAuth sign-ins in the key store', () => {
     return { keys, store, values, protection, reopen }
   }
 
-  it('restores legacy inputs after Undo with a partial server list', async () => {
-    const { store, keys, values, reopen } = await unknownServers()
-    await applySettingsChange(store, removeGithub)
-    await keys.flush()
-    expect(keys.values()).toEqual({ [notes.id]: values[notes.id] })
-    await applySettingsChange(store, put(github))
-    await keys.flush()
-    const again = await reopen()
-    expect(again.values()).toEqual(values)
-    expect(again.state()[github.id]).toEqual(['Authorization'])
-    expect(again.contentsForHost().keyTargets?.[github.id]?.Authorization).toEqual(['key', GITHUB])
-  })
+  it.each(['unknown', 'empty', 'unapproved'] as const)(
+    'restores legacy inputs after Undo with a partial server list (%s)',
+    async (initial) => {
+      const { store, keys, values, reopen } = await unknownServers(Date.now, initial)
+      await applySettingsChange(store, removeGithub)
+      expect(keys.values()).toEqual({ [notes.id]: values[notes.id] })
+      await applySettingsChange(store, put(github))
+      const again = await reopen()
+      expect(again.values()).toEqual(values)
+      if (initial === 'unapproved') {
+        expect(again.state()[github.id]).toEqual([])
+        return
+      }
+      expect(again.state()[github.id]).toEqual(['Authorization'])
+      expect(again.contentsForHost().keyTargets?.[github.id]?.Authorization).toEqual([
+        'key',
+        GITHUB,
+      ])
+    },
+  )
 
   it.each(['different spec', 'timeout', 'newer sync'])(
     'checks the original destination and lifetime on Undo (%s)',
@@ -695,6 +711,19 @@ describe('OAuth sign-ins in the key store', () => {
     protection.encrypt = encrypt
     await applySettingsChange(store, edit)
     expect(keys.state()).toEqual({ [github.id]: ['Authorization'] })
+    await store.flush()
+  })
+
+  it('warns other devices about a new destination after an explicit removal', async () => {
+    const { keys, store } = await unknownServers()
+    await applySettingsChange(store, removeGithub)
+    await applyRemoteSettingsChange(store, put(movedServer), keys, 'editor', 'darwin')
+    expect(keys.state()[github.id]).toBeUndefined()
+    const patch = { serverId: github.id, values: { Authorization: 'typed' } }
+    await expect(keys.set(patch, 'another')).rejects.toThrow(t('marketKeys.serverChanged'))
+    await expect(keys.set(patch, 'editor')).resolves.toMatchObject({
+      [github.id]: ['Authorization'],
+    })
     await store.flush()
   })
 
