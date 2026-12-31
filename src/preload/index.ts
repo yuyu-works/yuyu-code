@@ -141,6 +141,8 @@ const onBetaChanged = subscribe('update:beta-changed')
 const onConfirmQuitResolved = subscribe('app:confirm-quit-resolved')
 const onDebugChanged = subscribe('debug:changed')
 const onRecordingChanged = subscribe('report:recording-changed')
+const onPerfSamplingChanged = subscribe('perf:sampling-changed')
+const onPerfRecordingChanged = subscribe('perf:recording-changed')
 const onShortcut = subscribe('app:shortcut')
 const onAttention = subscribe('app:attention')
 const onArtifactBlocked = subscribe('artifact:blocked')
@@ -724,6 +726,7 @@ const api: YuyuApi = {
   },
   loginItem: {
     getStatus: () => invoke('login-item:status'),
+    openSettings: () => invoke('login-item:open-settings'),
   },
   dialogs: {
     openProject: () => invoke('dialog:open-project'),
@@ -780,6 +783,12 @@ const api: YuyuApi = {
   diagnostics: {
     clearVerbose: () => invoke('diagnostics:clear-verbose'),
     recordActions: (actions) => send('diagnostics:actions', actions),
+    recordPerf: (records) => send('perf:records', records),
+    isPerfSampling: () => invoke('perf:get-sampling'),
+    onPerfSamplingChanged,
+    perfRecording: () => invoke('perf:recording'),
+    recordPerfSession: (on) => invoke('perf:record', on),
+    onPerfRecording: onPerfRecordingChanged,
   },
   storage: {
     scan: () => invoke('storage:scan'),

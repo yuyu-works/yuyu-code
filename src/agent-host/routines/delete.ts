@@ -5,6 +5,7 @@ import { withoutWait } from '@shared/routine-wait'
 import { mapLimit } from '../map-limit'
 import { raceAbort } from '../race-abort'
 import type { LogFn } from '../storage'
+import type { ThreadStore } from '../threads/store'
 import { messageOf } from './helpers'
 import type { RoutineSessions } from './hooks'
 import type { LiveRun } from './live-run'
@@ -49,6 +50,17 @@ export function haltPendingRunsForDelete<T extends DeletableLiveRun>(
       actions.stopClock(live)
     }
   }
+}
+
+/** Best-effort clears unseen ended/failed runs for routines that were just turned off. */
+export async function clearUnseenForDisabledRoutines(
+  threads: ThreadStore | null,
+  routineIds: readonly string[],
+): Promise<void> {
+  if (!threads || routineIds.length === 0) return
+  await Promise.allSettled(
+    routineIds.map(async (routineId) => threads.routine('markSeen', { routineId })),
+  )
 }
 
 /** Stop the first prompt and wait for the published start that this deletion owns. */

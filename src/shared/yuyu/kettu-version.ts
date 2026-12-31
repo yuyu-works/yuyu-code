@@ -7,10 +7,10 @@ import { compareVersions, VERSION } from '../version'
 // tools/yuyu/sync-upstream.mjs writes both constants when it merges a release.
 
 /** The release's version, without the `v` of its tag. */
-export const KETTU_VERSION = '0.2.0'
+export const KETTU_VERSION = '0.2.3'
 
 /** The commit that release was built from: `main` in tools/yuyu/upstream-bases.json. */
-export const KETTU_COMMIT = '3dcbb083bb747ccd4ef57eda92e5eb0f00c2a66b'
+export const KETTU_COMMIT = '2d03a949cc7f41377660ed946d9c2027c99394b6'
 
 /**
  * The first Yuyu Code release with what came in after Kettu 0.1.96, up to 0.1.107. Kettu tells what

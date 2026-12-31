@@ -610,6 +610,17 @@ test('quota status picks and recovery bars partition accounts without moving dat
   for (const [i, count] of board.dates.entries()) assert.equal(board.rows('date', '', '', i).length, count);
 });
 
+test('a key-only reading is labelled as quota on the tile and provider card', async () => {
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  store.hostProvidersByHost = { a: [{ id: 'p', enabled: true, name: 'Gateway', balanceReader: 'new-api',
+    balance: { total: 8, currency: 'USD', scope: 'key' } }] };
+  const page = open(usagePage(), { store, openQuota: true, palette: {} });
+  assert.match(textOn(page), /Key quota.*\$8.00.*Gateway.*Key quota.*\$8.00\s+left/);
+  assert.doesNotMatch(textOn(page), /Balance \$8.00|undefined%|Left in account/);
+});
+
 test('API-only, mixed and unavailable balances use provider bindings, not agent cost estimates', async () => {
   const store = storeFor([a], await reading([a]));
   const plan = store.usageLimits;
@@ -751,7 +762,7 @@ test('the balance tile keeps readable totals when a different provider needs att
   store.usageLimits = { cards: [], unreported: [] };
   store.usageLimitsPhase = 'empty';
   store.hostProvidersByHost = { a: [0, 20, 12].map((total, i) => ({
-    enabled: true, id: 'p' + i, name: 'Vendor ' + i, balanceReader: 'custom',
+    enabled: true, id: 'p' + i, name: 'Vendor ' + i, presetId: 'vendor-' + i, balanceReader: 'custom',
     balance: { total, currency: i === 2 ? 'USD' : 'CNY' },
   })) };
   const page = open(usagePage(), { store, openQuota: true, palette: {} });
@@ -794,4 +805,48 @@ test('the original dashboard uses masked labels only when names are hidden', asy
   textOn(page);
   assert.equal(shown.agentNames?.codex, page.board.names.get('codex'));
   assert.ok(shown.agentNames?.codex);
+});
+
+test('one turn using two models counts once per agent and once per model', () => {
+  const row = { agentId: 'codex', day: 0, parts: { ...types.emptyParts(), input: 8, turns: 1 } };
+  const page = { starts: [10], range: { from: 10, to: 20 }, scope: 'kettu',
+    summary: { days: [row], models: ['first', 'second'].map(model => ({ ...row, model })) } };
+  assert.equal(stats.usageBreakdown(page, 'agent', 'requests')[0].value, 1);
+  assert.deepEqual(stats.usageBreakdown(page, 'model', 'requests').map(r => r.value), [1, 1]);
+});
+
+test('Codex credits follow the computer with the newest limits', () => {
+  const first = computer(a, 'same@example.org', 30);
+  const latest = computer(b, 'same@example.org', 80);
+  first.agents[0].balances = [{ label: 'Balance', amount: 50, currency: 'credits' }];
+  latest.agents[0].balances = [{ label: 'Balance', amount: 0, currency: 'credits' }];
+  const card = () => limits.usageLimitsCards([first, latest]).cards[0];
+  assert.equal(card().readOn, 'b');
+  assert.equal(card().balances[0].amount, 0);
+  delete latest.agents[0].balances;
+  assert.deepEqual(card().balances, []);
+});
+
+test('new and legacy New API copies show one quota card and never add the old amount to the wallet', async () => {
+  const provider = (total, fetchedAt, scope) => ({
+    id: 'p', name: 'Gateway', enabled: true, last4: '1234', endpoints: { openaiChat: 'https://api.example/v1' },
+    balanceReader: 'new-api', balance: { total, fetchedAt, currency: 'USD', scope },
+  });
+  for (const hosts of [[a, b], [b, a]]) {
+    const store = storeFor(hosts, await reading(hosts));
+    store.usageLimits = { cards: [], unreported: [] };
+    store.usageLimitsPhase = 'empty';
+    store.hostProvidersByHost = { a: [provider(8, 2, 'key')], b: [provider(12, 1)] };
+    const page = open(usagePage(), { store, openQuota: true, palette: {} });
+    assert.equal(page.providers.cards.length, 1);
+    assert.match(textOn(page), /Key quota.*\$8.00.*Gateway.*Key quota.*\$8.00/);
+    store.hostProvidersByHost.a.push({ ...provider(30, 2, 'account'), id: 'w', name: 'Wallet',
+      endpoints: { openaiChat: 'https://different.example/v1' } });
+    page.update();
+    assert.equal(page.providers.cards.length, 2);
+    assert.equal(page.providers.total, '$30.00');
+    assert.match(textOn(page), /Balance.*\$30.00/);
+    assert.doesNotMatch(textOn(page), /\$12.00|\$42.00/);
+    assert.equal(store.hostProvidersByHost.b[0].balance.scope, undefined);
+  }
 });

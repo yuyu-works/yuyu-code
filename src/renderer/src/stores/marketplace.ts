@@ -51,7 +51,7 @@ export type MarketplaceTab =
   'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'installed' | 'published'
 
 /** Routes of earlier versions that links may still name; each opens its new home. */
-export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin'
+export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin' | 'templates'
 
 /**
  * Maps a Marketplace route, old ones included, to the page it opens now: Updates opens Installed,
@@ -63,6 +63,7 @@ export function resolveMarketplaceRoute(
   subtab: MarketplaceInstalledTabLink | undefined,
   lastInstalledTab: MarketplaceInstalledTab,
 ): { tab: MarketplaceTab | undefined; subtab?: MarketplaceInstalledTab } {
+  if (tab === 'templates') return { tab: 'all' }
   if (tab === 'builtin' || subtab === 'builtin') {
     return { tab: 'installed', subtab: 'builtin' }
   }

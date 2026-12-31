@@ -418,23 +418,23 @@ describe('SSH commands (#9295)', () => {
 })
 
 describe('rounds that background work sets off (#10219)', () => {
-  it('keeps the reply before the line out of the folded steps, with or without a turn end', () => {
-    for (const signature of ['utabtae', 'utaebtae']) {
+  it('keeps the reply unfolded and shows a divider only for a background-ended notice', () => {
+    for (const signature of ['utabtae', 'utaebtae', 'utaetae']) {
       const order = [...signature].map((char, i) => `${char}${i}`)
-      const second = signature.indexOf('b')
+      const lastAgent = order[signature.lastIndexOf('a')]!
       const items = buildItems(order, signature, false, true)
       expect(items.map((item) => (item.type === 'entry' ? item.id : item.type))).toEqual([
         'u0',
         'turn_steps',
         'a2',
         'reply',
-        `b${second}`,
+        ...(signature.includes('b') ? [order[signature.indexOf('b')]!] : []),
         'turn_steps',
-        `a${second + 2}`,
+        lastAgent,
         'reply',
       ])
       const replies = items.flatMap((item) => (item.type === 'reply' ? [item.agentIds] : []))
-      expect(replies).toEqual([['a2'], [`a${second + 2}`]])
+      expect(replies).toEqual([['a2'], [lastAgent]])
     }
   })
 

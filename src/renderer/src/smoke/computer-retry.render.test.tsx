@@ -325,6 +325,8 @@ it('clears the Computer canvas immediately and keeps its lock cover until a fres
     expect(t.getContext.mock.contexts.at(-1)).toBe(canvas)
   })
   expect(cover()?.textContent).toContain('The other computer is locked')
+  expect(cover()?.textContent).toContain('Waiting for the lock screen')
+  expect(cover()?.textContent).not.toContain('Unlock it at the computer itself')
   expect(t.view.queryByText(/Connecting live view/)).toBeNull()
   act(() =>
     t.emit({ type: 'control', message: { type: 'notice', code: 'screen_unlocked', message: '' } }),

@@ -30,7 +30,7 @@ const save = editor => controls(editor).find(b => b.label === editor.copy().save
 const press = (editor, label) => controls(editor).findLast(b => b.label === label).press();
 const note = 'sub/note.txt';
 
-async function project() {
+async function project(edit = true) {
   const accountSession = { state: { status: 'signedOut' } };
   let instance = 'official';
   const { store, disk } = openApp(new Map(), {
@@ -103,6 +103,7 @@ async function project() {
   store.showToast = () => {};
   store.hostOnline = () => !f.offline;
   store.clients.get('h1').call = async ({ method, params }) => {
+    if (method === 'bots.list') return { result: { bots: [] } };
     if (method === 'files.watch' || method === 'files.unwatch') return {};
     if (method === 'files.write') {
       f.writes.push(params);
@@ -116,8 +117,10 @@ async function project() {
     return { result: {} };
   };
   await f.mount();
-  await f.edit();
-  f.editor.applyTextChange('B', true);
+  if (edit) {
+    await f.edit();
+    f.editor.applyTextChange('B', true);
+  }
   return f;
 }
 
@@ -521,7 +524,7 @@ test('two prop updates never request the previous project on the next computer',
 test('drafts and browser locations follow the instance and account, including signed out', async () => {
   const f = await project();
   const store = f.store;
-  store.requireHostClient = () => { throw new Error('offline'); };
+  f.failure = new Error('offline');
   const browser = async (hostId = 'h1') => {
     const files = new HostFilesState(store, hostId, () => {});
     await files.start();
@@ -750,6 +753,89 @@ async function watchedFiles(t, legacy = false) {
   reads.length = 0;
   return Object.assign(f, { page, preview, change, tick });
 }
+
+test('file preview shows text before Git and ignores a late baseline from a previous read', async () => {
+  const f = await project(false);
+  const pending = Promise.withResolvers();
+  f.store.gitFileDiff = () => pending.promise;
+  const preview = open(FilePreviewPage, {
+    store: f.store, hostId: 'h1', projectPath: '/p', relativePath: note, palette: {},
+  });
+  await settle();
+  assert.equal(preview.loading, false);
+  assert.equal(preview.content.text, 'A');
+  assert.equal(preview.diffResult, null);
+  f.content = { ...f.content, text: 'B', version: 'v2' };
+  f.store.gitFileDiff = async () => ({ path: note, oldText: 'new baseline', newText: 'B' });
+  await preview.reload();
+  pending.resolve({ path: note, oldText: 'late', newText: 'A' });
+  await settle();
+  assert.equal(preview.content.text, 'B');
+  assert.equal(preview.diffResult.oldText, 'new baseline');
+  preview.aboutToDisappear();
+});
+
+test('a delayed diff cannot replace an edit saved while the file preview is open', async () => {
+  const f = await project(false);
+  const pending = Promise.withResolvers();
+  f.store.gitFileDiff = () => pending.promise;
+  await f.mount();
+  const editor = await f.edit();
+  editor.onSaved('saved', 'v2', 5);
+  pending.resolve({ path: note, oldText: 'old', newText: 'A' });
+  await settle();
+  assert.equal(f.preview.content.text, 'saved');
+  assert.equal(f.preview.diffResult?.oldText, 'old');
+  assert.equal(f.preview.diffResult?.newText, 'saved');
+  f.preview.aboutToDisappear();
+  f.page.aboutToDisappear();
+});
+
+test('file search preserves the rename source for large patches without another status read', async () => {
+  const f = await project(false);
+  const calls = [];
+  f.store.gitChangesDetailed = async () => [{ path: note, status: 'renamed', oldPath: 'before.txt' }];
+  f.store.gitFileDiff = async (_, __, path, oldPath) => {
+    calls.push([path, oldPath]);
+    return { path, tooLarge: true, patch: '@@ -1 +1 @@\n-old\n+A\n' };
+  };
+  await f.mount();
+  await f.edit();
+  assert.deepEqual(calls, [[note, 'before.txt']]);
+  assert.equal(f.preview.diffView.kind, 'patch');
+  f.page.aboutToDisappear();
+});
+
+test('a missing Git baseline resolves a nested Windows project, but never retries a terminal diff limit', async () => {
+  const f = await project(false);
+  const calls = [];
+  let reason = 'file-too-large';
+  const projectPath = 'C:\\repo\\docs\\';
+  let statusAllowed;
+  f.store.gitFullStatus = async (_, __, guard) => {
+    statusAllowed = guard;
+    assert.ok(guard());
+    return { projectPath, repo: { root: 'C:\\repo' } };
+  };
+  f.store.gitChangesDetailed = async () => [{ path: 'docs/' + note, oldPath: 'docs/before.txt' }];
+  f.store.gitFileDiff = async (_, __, path, oldPath) => {
+    calls.push([path, oldPath]);
+    return oldPath ? { path, oldText: 'before', newText: 'A' } : { path, tooLarge: true, tooLargeReason: reason };
+  };
+  const preview = open(FilePreviewPage, {
+    store: f.store, hostId: 'h1', projectPath, relativePath: note, palette: {},
+  });
+  await settle();
+  assert.deepEqual(calls, [[note, null], ['docs/' + note, 'docs/before.txt']]);
+  assert.equal(preview.diffResult.oldText, 'before');
+  reason = 'long-lines';
+  calls.length = 0;
+  await preview.reload();
+  assert.deepEqual(calls, [[note, null]]);
+  preview.aboutToDisappear();
+  assert.equal(statusAllowed(), false);
+  f.page.aboutToDisappear();
+});
 
 test('project file events debounce by host and project and keep the mounted tree and preview', async t => {
   const f = await watchedFiles(t);

@@ -14,6 +14,7 @@ import {
   LISTING_SCREENSHOTS,
   PUBLISH_VISIBILITIES,
   VERSION,
+  isPublishableKind,
   isSourcedFrom,
   nextPatch,
   PUBLISH_FIXES_MAX,
@@ -55,7 +56,7 @@ import type { ListingOrigins } from '@shared/market-inspect'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { LISTING_TEXT, MARKETPLACE_CARDS, MARKETPLACE_PEOPLE } from '@shared/yuyu/features'
+import { LISTING_TEXT, MARKETPLACE_PEOPLE } from '@shared/yuyu/features'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import type { MarketPublishAsk, MarketPublishChange, MarketPublishOutcome } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
@@ -612,6 +613,8 @@ const KIND_NAMES: Record<PublishableKind, string> = {
   theme: 'theme',
   'avatar-pack': 'Bot avatar pack',
   card: 'card for replies',
+  'bot-template': 'Bot template',
+  role: 'role template',
 }
 
 export class MarketTools {
@@ -691,9 +694,7 @@ export class MarketTools {
   /** Marketplace › Published: what the account published, the drafts and where each came from. */
   async published(): Promise<MarketPublished> {
     const account = this.deps.account()
-    const all = this.deps.drafts
-      .list()
-      .filter((d) => MARKETPLACE_CARDS || d.manifest.kind !== 'card')
+    const all = this.deps.drafts.list().filter((d) => isPublishableKind(d.manifest.kind))
     const waiting = (mine: MarketMine | null) => all.filter((draft) => !isSpentDraft(draft, mine))
     const drafts = waiting(null)
     const origins = this.deps.drafts.origins()
@@ -716,8 +717,12 @@ export class MarketTools {
 
   private async ownListings(): Promise<MarketMine> {
     const mine = await this.deps.call({ kind: 'mine' })
-    if (MARKETPLACE_CARDS) return mine
-    return { ...mine, listings: mine.listings.filter((item) => item.kind !== 'card') }
+    return {
+      ...mine,
+      listings: mine.listings.filter(
+        (item) => item.kind === 'plugin' || isPublishableKind(item.kind),
+      ),
+    }
   }
 
   /** The account's plugins' icons as data URLs, by listing id. */
@@ -1598,7 +1603,7 @@ export class MarketTools {
     ephemeral = false,
     screenshots?: readonly PublishScreenshot[],
   ): Promise<PublishResult> {
-    if (!MARKETPLACE_CARDS && manifest.kind === 'card') {
+    if (!isPublishableKind(manifest.kind)) {
       throw new Refusal('not_ready', 'This type of listing is unavailable.')
     }
     const picked = screenshots ? pickScreenshots(screenshots, plan.check.files) : null
@@ -1865,10 +1870,7 @@ export class MarketTools {
     const mine = await this.ownListings()
     const drafts = this.deps.drafts
       .list()
-      .filter(
-        (draft) =>
-          (MARKETPLACE_CARDS || draft.manifest.kind !== 'card') && !isSpentDraft(draft, mine),
-      )
+      .filter((draft) => isPublishableKind(draft.manifest.kind) && !isSpentDraft(draft, mine))
     const listings = mine.listings.map((listing) => ({
       id: listing.id,
       listing: listingName(listing),

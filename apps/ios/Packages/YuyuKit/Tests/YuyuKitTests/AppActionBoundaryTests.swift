@@ -18,9 +18,13 @@ struct AppActionBoundaryTests {
 
   @Test func selectingAnAgentDoesNotWaitForBackgroundDelivery() throws {
     let composer = try source("Session/Composer", from: "AgentPanel(", to: "pickProvider:")
-    let modes = try source("Session/Composer", from: "return ModeMenu.items(", to: "setOption(mode.id")
+    let botModes = try source("Session/Composer", from: "return context.modeItems(", to: "selection:")
+    let modes = try source("Bots/BotChatHeader", from: "return ModeMenu.items(", to: "isDisabled:")
+    let ordinary = try source("Session/Composer", from: "return ModeMenu.items(", to: "setOption(mode.id")
     let provider = try source("App/SessionModel", from: "func selectProvider(", to: "let nextView:")
     #expect(composer.contains("running: running"))
+    #expect(botModes.contains("running: running"))
+    #expect(ordinary.contains("running: running"))
     #expect(modes.contains("running: running"))
     #expect(provider.contains("let running = session?.isActivelyRunning == true"))
     #expect(

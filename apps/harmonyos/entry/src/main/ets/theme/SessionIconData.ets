@@ -69,6 +69,10 @@ export const SESSION_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, I
     { d: 'M7 5H10V19H7V5Z', strokeWidth: 1.6, filled: false },
     { d: 'M14 5H17V19H14V5Z', strokeWidth: 1.6, filled: false },
   ]],
+  ['pause-circle', [
+    { d: 'M22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C17.5228 22 22 17.5228 22 12Z', strokeWidth: 1.5, filled: false },
+    { d: 'M9.5 9V15M14.5 9V15', strokeWidth: 1.6, filled: false },
+  ]],
   ['play', [
     { d: 'M7 4.5L19 12L7 19.5V4.5Z', strokeWidth: 1.6, filled: false },
   ]],

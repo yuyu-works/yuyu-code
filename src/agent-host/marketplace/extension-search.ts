@@ -8,7 +8,7 @@ export type SearchRiskSummary =
 
 export interface SearchResultItem {
   id: string
-  kind: 'plugin' | 'skill' | 'theme' | 'mcp'
+  kind: 'plugin' | 'skill' | 'theme' | 'mcp' | 'bot-template' | 'role' | 'avatar-pack' | 'card'
   title: string
   publisher: string
   trust: 'official' | 'verified' | 'community' | 'private'
@@ -45,6 +45,9 @@ export function searchKindToCommunity(kind: SearchResultItem['kind']): Publishab
       return 'theme'
     case 'mcp':
       return 'mcp-server'
+    default:
+      // The extension tool only supports the kinds advertised in its input schema.
+      throw new Error('This type of listing is unavailable.')
   }
 }
 

@@ -139,6 +139,15 @@ interface TasksStore {
   clearNeedDraft(taskId: string, needKey: string): void
 }
 
+// Older hosts can send a final running snapshot after the stop, even with the same timestamp.
+function staleRunningTask(current: TaskSummary | undefined, next: TaskSummary): boolean {
+  return (
+    current?.status === 'cancelled' &&
+    next.status === 'running' &&
+    next.updatedAt <= current.updatedAt
+  )
+}
+
 /** 轻量比对侧栏依赖的 TaskSummary 字段，摘要未变化时不换引用，避免侧栏整树无意义重绘。 */
 function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
   if (!a) return false
@@ -173,6 +182,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
       s1.id !== s2.id ||
       s1.displayName !== s2.displayName ||
       s1.state !== s2.state ||
+      s1.heldByUser !== s2.heldByUser ||
       s1.rounds !== s2.rounds ||
       s1.agentId !== s2.agentId ||
       s1.sessionId !== s2.sessionId ||
@@ -278,6 +288,15 @@ function receiveResponse(pending: PendingRequest, view: TaskView): TaskView {
   const arrived = arrivedSince(state, pending, view.id)
   // Archiving can keep updatedAt, so the view that arrived during a tie wins.
   if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
+  const summary = state.summaries[view.id]
+  if (summary && staleRunningTask(summary, view)) {
+    const current = state.views[view.id]
+    if (current?.status === 'cancelled') return current
+    // A list can report the stop first. Keep the history readable without reviving its needs.
+    const history: TaskView = { ...view, ...summary, needs: [], waiting: [] }
+    state.receive(history, pending.hostId)
+    return history
+  }
   state.receive(view, pending.hostId)
   return view
 }
@@ -366,7 +385,9 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
           needDrafts = clearTaskNeedDrafts(needDrafts, id)
         }
         for (const summary of list) {
-          if (pending.removed.has(summary.id)) continue
+          if (pending.removed.has(summary.id) || staleRunningTask(summaries[summary.id], summary)) {
+            continue
+          }
           const arrived = arrivedSince(state, pending, summary.id)
           if (arrived && arrived.updatedAt >= summary.updatedAt) continue
           if (views[summary.id] && !sameTaskSummary(views[summary.id]!, summary))
@@ -444,6 +465,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     }
   },
   receive(view, hostId) {
+    if (staleRunningTask(get().summaries[view.id], view)) return
     learnTaskHost(view.id, hostId)
     set((state) => {
       const summaryUnchanged = sameTaskSummary(state.summaries[view.id], view)

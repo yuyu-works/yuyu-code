@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { AgentAccount } from '@shared/agent-host'
 import { amountLimit, number, object, percentLimit, time, type VendorUsage } from './common'
 import { isInvalidParamsError, isMethodNotFoundError, requestBatchOverStdio } from './stdio-rpc'
@@ -161,10 +162,18 @@ export function parseCopilotAuth(value: unknown): CopilotAuthSnapshot | null {
   const cleanedLogin = rawLogin?.replace(/^@+/, '') ?? null
   const email = cleanedLogin && EMAIL_PATTERN.test(cleanedLogin) ? cleanedLogin : null
   const handle = cleanedLogin && !email ? `@${cleanedLogin}` : null
+  const accountId = cleanedLogin
+    ? createHash('sha256').update(['copilot', cleanedLogin.toLowerCase()].join('\0')).digest('hex')
+    : undefined
 
   if (type === 'api-key') {
     return {
-      account: { kind: 'api_key', label: 'API key', email },
+      account: {
+        kind: 'api_key',
+        label: 'API key',
+        email,
+        ...(accountId ? { id: accountId } : {}),
+      },
       signedOut: false,
       copilotUser,
     }
@@ -177,6 +186,7 @@ export function parseCopilotAuth(value: unknown): CopilotAuthSnapshot | null {
         kind: 'account',
         label: handle ? `${plan} · ${handle}` : plan,
         email,
+        ...(accountId ? { id: accountId } : {}),
       },
       signedOut: false,
       copilotUser,
@@ -206,6 +216,7 @@ export function parseCopilotAuth(value: unknown): CopilotAuthSnapshot | null {
       kind: 'external',
       label: handle ? `${source} · ${handle}` : source,
       email,
+      ...(accountId ? { id: accountId } : {}),
     },
     signedOut: false,
     copilotUser,
@@ -237,7 +248,7 @@ export function parseCopilotQuota(value: unknown, now: number): VendorUsage | nu
   const unit = selected === credits ? 'credits' : 'requests'
 
   if (isUnlimited(selected)) {
-    return { limits: [], balances: [] }
+    return { limits: [], balances: [], authoritativeEmpty: true }
   }
 
   const resetsAt = time(

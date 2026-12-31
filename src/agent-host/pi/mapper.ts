@@ -21,6 +21,13 @@ import {
   type ToolKind,
   type UserContent,
 } from '@shared/thread'
+import type { AutoCompactPolicy } from '../auto-compact/effective-window'
+import {
+  createPiAutoCompactState,
+  pendingCompactionUsage,
+  withPiAutoCompact,
+  type PiAutoCompactState,
+} from './auto-compact'
 import { diffHunks, fenced } from '../codex/mapper'
 import type { RewindPoint } from '../connection'
 import { t, titled } from '../i18n'
@@ -64,7 +71,7 @@ import {
   type PiUiRequest,
   type PiUsage,
 } from './protocol'
-import { confirmedPiCost, nonNegInt, nonNegNum, parsePiTimes, piModelName } from './usage'
+import { cleanPricingModel, confirmedPiCost, nonNegInt, nonNegNum, parsePiTimes } from './usage'
 
 /** A running command's output reaches the thread at most this often. */
 const OUTPUT_EVERY_MS = 150
@@ -690,12 +697,6 @@ export interface PiMapperOptions {
   fallbackModel?: string | null
 }
 
-function cleanPricingModel(raw: string | null | undefined): string | null {
-  const named = piModelName(raw)
-  if (!named) return null
-  return piModelName(named.replace(/\s*\([^)]*\)$/, ''))
-}
-
 /**
  * Instance-scoped cumulative usage accumulator for stored/replayed Pi `.jsonl` entries.
  * Accumulates from zero per mapper/replay instance so reopening a subagent whose prior usage was
@@ -820,6 +821,7 @@ export class SessionMapper {
   /** When Pi last sent the model a request: its `turn_start`, which comes before each one. */
   private sentAt: number | null = null
   private contextWindow: number | null = null
+  private autoCompact: PiAutoCompactState = createPiAutoCompactState()
   private compaction: string | null = null
   private compactions = 0
   private compactedPending = false
@@ -836,6 +838,18 @@ export class SessionMapper {
   /** The context window of the session's model, which the usage names as its size. */
   setContextWindow(size: number | null | undefined): void {
     this.contextWindow = typeof size === 'number' && size > 0 ? size : null
+  }
+
+  /** Sets Pi's auto-compact state (policy, active `provider/id` model key, and toggle). */
+  setAutoCompact(
+    stateOrPolicy: PiAutoCompactState | AutoCompactPolicy | null,
+    model: string | null = null,
+    enabled = true,
+  ): void {
+    this.autoCompact =
+      stateOrPolicy && 'policy' in stateOrPolicy
+        ? { ...stateOrPolicy }
+        : { policy: stateOrPolicy, model, enabled }
   }
 
   /** Whether a parent context compaction is currently in progress. */
@@ -1218,21 +1232,24 @@ export class SessionMapper {
     out.patches.push({
       op: 'session.update',
       changes: {
-        usage: {
-          used,
-          size: this.contextWindow ?? previous?.size ?? 0,
-          cost: accumulated
-            ? (accumulated.cost ?? previous?.cost ?? null)
-            : (previous?.cost ?? null),
-          tokens: accumulated
-            ? (accumulated.tokens ?? previous?.tokens ?? null)
-            : (previous?.tokens ?? null),
-          ...(live
-            ? { cache: { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null } }
-            : previous?.cache
-              ? { cache: previous.cache }
-              : {}),
-        },
+        usage: withPiAutoCompact(
+          {
+            used,
+            size: this.contextWindow ?? previous?.size ?? 0,
+            cost: accumulated
+              ? (accumulated.cost ?? previous?.cost ?? null)
+              : (previous?.cost ?? null),
+            tokens: accumulated
+              ? (accumulated.tokens ?? previous?.tokens ?? null)
+              : (previous?.tokens ?? null),
+            ...(live
+              ? { cache: { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null } }
+              : previous?.cache
+                ? { cache: previous.cache }
+                : {}),
+          },
+          this.autoCompact,
+        ),
       },
     })
     if (live) {
@@ -1269,14 +1286,17 @@ export class SessionMapper {
         {
           op: 'session.update',
           changes: {
-            usage: {
-              used,
-              size: context.contextWindow,
-              cost,
-              tokens: previous?.tokens ?? null,
-              ...(cache ? { cache } : {}),
-              ...(pending ? { pending: true } : {}),
-            },
+            usage: withPiAutoCompact(
+              {
+                used,
+                size: context.contextWindow,
+                cost,
+                tokens: previous?.tokens ?? null,
+                ...(cache ? { cache } : {}),
+                ...(pending ? { pending: true } : {}),
+              },
+              this.autoCompact,
+            ),
             ...(pending ? { lastRequest: null } : {}),
           },
         },
@@ -1501,17 +1521,7 @@ export class SessionMapper {
         changes: {
           context: { key: '', breakdown: null, loading: false, error: null },
           lastRequest: null,
-          ...(previous
-            ? {
-                usage: {
-                  used: 0,
-                  size: previous.size,
-                  cost: previous.cost,
-                  tokens: previous.tokens,
-                  pending: true,
-                },
-              }
-            : {}),
+          ...(previous ? { usage: pendingCompactionUsage(previous, this.autoCompact) } : {}),
         },
       })
     }
@@ -1609,13 +1619,7 @@ export class SessionMapper {
             changes: {
               context: { key: '', breakdown: null, loading: false, error: null },
               lastRequest: null,
-              usage: {
-                used: 0,
-                size: previous.size,
-                cost: previous.cost,
-                tokens: previous.tokens,
-                pending: true,
-              },
+              usage: pendingCompactionUsage(previous, this.autoCompact),
             },
           })
         } else if (ctx.thread.session.lastRequest) {
@@ -1688,14 +1692,17 @@ export class SessionMapper {
           out.patches.push({
             op: 'session.update',
             changes: {
-              usage: {
-                used: previous?.used ?? 0,
-                size: this.contextWindow ?? previous?.size ?? 0,
-                cost: accumulatedCost,
-                tokens: this.storedUsage.tokens ?? previous?.tokens ?? null,
-                ...(previous?.cache ? { cache: previous.cache } : {}),
-                ...(previous?.pending ? { pending: true } : {}),
-              },
+              usage: withPiAutoCompact(
+                {
+                  used: previous?.used ?? 0,
+                  size: this.contextWindow ?? previous?.size ?? 0,
+                  cost: accumulatedCost,
+                  tokens: this.storedUsage.tokens ?? previous?.tokens ?? null,
+                  ...(previous?.cache ? { cache: previous.cache } : {}),
+                  ...(previous?.pending ? { pending: true } : {}),
+                },
+                this.autoCompact,
+              ),
             },
           })
         }

@@ -11,10 +11,15 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import type { PublishableKind } from '@shared/market-publish'
 import type { SortableMarketCategory } from '@shared/marketplace-discover'
+import { MARKETPLACE_CARDS } from '@shared/yuyu/features'
 
 // The catalog and the desktop must both support these before they can be offered.
-export const MARKET_REPLY_CARDS: boolean = false
+export const MARKET_REPLY_CARDS: boolean = MARKETPLACE_CARDS
 export const MARKET_PEOPLE: boolean = false
+
+export function hiddenMarketTab(tab: string): boolean {
+  return tab === 'templates' || (tab === 'cards' && !MARKET_REPLY_CARDS)
+}
 
 export const KIND_ORDER: readonly SortableMarketCategory[] = [
   'mcp',
@@ -35,11 +40,11 @@ export const KIND_ICON: Record<SortableMarketCategory, IconSvgElement> = {
 }
 
 /** What each kind is listed as; the packs of Bot avatars are listed apart from the themes. */
-export const LISTED_AS: Record<SortableMarketCategory, PublishableKind> = {
+export const LISTED_AS: Record<SortableMarketCategory, PublishableKind | null> = {
   mcp: 'mcp-server',
   skills: 'skill',
   workflow: 'workflow',
   plugins: 'agent-plugin',
   themes: 'theme',
-  cards: 'card',
+  cards: MARKET_REPLY_CARDS ? 'card' : null,
 }

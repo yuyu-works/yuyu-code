@@ -78,7 +78,7 @@ class ReplyCardTest {
         ).galleryItems().map { it.path }
         assertEquals(listOf("1.png", "2.png"), paths("1.png", "2.png"))
         assertEquals(listOf("1.a.png", "2.b.png"), paths("1.a.png", "2.b.png"))
-        assertEquals(listOf("a.png", "b.png"), paths("1. a.png", "2. b.png"))
+        assertEquals(listOf("1. a.png", "2. b.png"), paths("1. a.png", "2. b.png"))
     }
 
     @Test
@@ -204,6 +204,40 @@ class ReplyCardTest {
         assertEquals(
             listOf(ReplyCard.GalleryItem("shots/first.png", "Ready", "")),
             partial.galleryItems(),
+        )
+    }
+
+    @Test
+    fun `gallery preserves numbered image filenames without stripping leading digits`() {
+        val card = ReplyCard.parse(
+            name = "gallery",
+            source = """
+                | File | Caption |
+                |---|---|
+                | 1.png | First |
+                | 2.png | Second |
+            """.trimIndent(),
+            done = true,
+        )
+        assertEquals(
+            listOf(
+                ReplyCard.GalleryItem("1.png", "First", ""),
+                ReplyCard.GalleryItem("2.png", "Second", ""),
+            ),
+            card.galleryItems(),
+        )
+        assertEquals(
+            "| File | Caption |\n|---|---|\n| 1.png | First |\n| 2.png | Second |",
+            card.markdown(),
+        )
+        assertEquals(
+            listOf(
+                ReplyCard.GalleryItem("1. Cover.png", "Cover", ""),
+                ReplyCard.GalleryItem("2. Detail.png", "Detail", ""),
+            ),
+            ReplyCard.galleryItemsInMarkdown(
+                "```ui gallery\n| File | Caption |\n|---|---|\n| 1. Cover.png | Cover |\n| 2. Detail.png | Detail |\n```",
+            ),
         )
     }
 }

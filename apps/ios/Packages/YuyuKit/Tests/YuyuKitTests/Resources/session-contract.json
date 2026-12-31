@@ -13,7 +13,7 @@
           "provider": null, "pinnedAt": null, "archivedAt": null, "autoArchived": null, "acpSessionId": "acp-1",
           "plan": null, "turnStartedAt": null, "activity": null, "phase": null, "modelWait": null,
           "supportsTargetedRetry": true,
-          "lastTurn": {"reason": "cancelled", "endedAt": 6000, "workedMs": 700}, "userTurnAt": 5200,
+          "lastTurn": {"reason": "cancelled", "cancelledByUser": true, "endedAt": 6000, "workedMs": 700}, "userTurnAt": 5200,
           "stillRunning": null
         }
       ],

@@ -48,7 +48,7 @@ struct BotView {
 final class Host {
   var live: BotView?
   func bot(_ id: String) -> BotView? { live }
-  let isConnected = true, version = "0.2.20"
+  let isConnected = true, botsLoadedLive = true, version = "0.2.20"
   var state: Host { self }
   var admin: Host { self }
   var details: Host? { self }

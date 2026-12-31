@@ -47,6 +47,8 @@ export const MARKETPLACE_FEATURED: boolean = false
 export const MARKETPLACE_PEOPLE: boolean = false
 /** Downloaded or locally authored HTML cards, separate from built-in reply formats. */
 export const MARKETPLACE_CARDS: boolean = false
+/** Keep template discovery, publishing and host calls off until the directory supports them. */
+export const MARKETPLACE_TEMPLATES: boolean = false
 /** Bots backed by an account at an external service. */
 export const EXTERNAL_BOTS: boolean = false
 export const MARKETPLACE_SHARE_LINK: boolean = false

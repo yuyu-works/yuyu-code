@@ -53,7 +53,7 @@ import {
   BOT_CHATS_PAGE_LIMIT,
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, effectiveContextLimit, effectiveContextSize, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResponse, parseSessionAutoArchived, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMcpServer, parseNoticeMessages,
   parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, hasOtherRequestContent, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
@@ -814,7 +814,7 @@ interface PendingRequest {
   clockOnly?: boolean;
   peekEntry?: boolean;
   acceptRoutine?: (routine: Routine) => boolean;
-  clockGeneration?: number;
+  welcomeGeneration?: number;
   onRetryAck?: (failureRevision: number) => void;
   acceptTaskDelete?: () => boolean;
 }
@@ -954,6 +954,11 @@ export function mapSessionUsage(value: unknown): SessionUsage | undefined {
   if (raw === undefined) return undefined;
   const used = Math.max(0, Math.round(number(raw.used)));
   const size = Math.max(0, Math.round(number(raw.size)));
+  const rawCompact = optionalNumber(raw.autoCompactWindow);
+  const roundedCompact = rawCompact !== undefined && rawCompact > 0 ? Math.round(rawCompact) : undefined;
+  const autoCompactWindow = roundedCompact !== undefined && (size === 0 || roundedCompact < size)
+    ? roundedCompact
+    : undefined;
   const pending = raw.pending === true ? true : undefined;
   const rawCost = optionalObject(raw.cost);
   let cost: SessionCost | undefined;
@@ -983,8 +988,11 @@ export function mapSessionUsage(value: unknown): SessionUsage | undefined {
   }
   const tokens = mapTokenTotals(raw.tokens);
   const cache = mapPromptCache(raw.cache);
-  if (size <= 0 && pending !== true && tokens === undefined && cache === undefined && cost === undefined) return undefined;
+  if (size <= 0 && autoCompactWindow === undefined && pending !== true && tokens === undefined && cache === undefined && cost === undefined) {
+    return undefined;
+  }
   const result: SessionUsage = { used, size };
+  if (autoCompactWindow !== undefined) result.autoCompactWindow = autoCompactWindow;
   if (pending === true) result.pending = true;
   if (cost !== undefined) result.cost = cost;
   if (tokens !== undefined) result.tokens = tokens;
@@ -2287,6 +2295,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
     if (raw.dismissed === true) entry.dismissed = true;
     const mcpServer = parseNoticeMcpServer(raw.mcpServer);
     if (mcpServer !== undefined) entry.mcpServer = mcpServer;
+    if (raw.backgroundEnded === true) entry.backgroundEnded = true;
     return entry;
   }
   if (raw.kind === 'compaction') {
@@ -2721,7 +2730,8 @@ export class LiveSessions {
         ? { ...wire, locale: shownLanguage() } : wire,
     };
     const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
-    if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
+    if (method === 'sessions.open' || method === 'sessions.snapshot' || method === 'bots.sendChat' ||
+      method === 'bots.sendMain') pending.welcomeGeneration = this.connectionGeneration();
     this.pending.set(request.id, pending);
     return request;
   }
@@ -5145,9 +5155,13 @@ export class LiveSessions {
             this.latestSharing = update.sharingStatus;
           }
         }
+        // HostSessions publishes the Bot before the caller resumes. Keep the receipt but drop an old Bot.
+        if (update.botSendMain !== undefined && pending.welcomeGeneration !== this.connectionGeneration()) {
+          update.botChanged = undefined;
+        }
         // Only publish samples from this connection in request order, including clock-only reads.
         if (update.hostNow !== undefined) {
-          if (update.hostNow <= 0 || pending.clockGeneration !== this.connectionGeneration() || id <= this.clockThrough) {
+          if (update.hostNow <= 0 || pending.welcomeGeneration !== this.connectionGeneration() || id <= this.clockThrough) {
             update.hostNow = undefined;
           } else {
             this.clockThrough = id;
@@ -6993,7 +7007,7 @@ export class LiveSessions {
         ? status : undefined;
     const needsYou = pendingRequestCount > 0 || raw.attention === 'permission' || status === 'awaiting_permission' || status === 'auth_required';
     const usage = raw.usage === undefined || raw.usage === null ? {} : object(raw.usage);
-    const limit = number(usage.size);
+    const limit = effectiveContextLimit(number(usage.size), optionalNumber(usage.autoCompactWindow));
     const cache = mapPromptCache(raw.cache ?? usage.cache);
     const rawOrigin = text(raw.origin);
     const origin: SessionOrigin | undefined =
@@ -7326,6 +7340,7 @@ function mapLastTurn(value: unknown): LastTurnInfo | undefined {
   if (exitCode !== undefined) out.exitCode = Math.round(exitCode);
   const err = text(obj.error);
   if (err.length > 0) out.error = err;
+  if (typeof obj.cancelledByUser === 'boolean') out.cancelledByUser = obj.cancelledByUser;
   if (obj.rateLimited === true) out.rateLimited = true;
   const switchAgentNoticeId = text(obj.switchAgentNoticeId).trim();
   if (reason === 'failed' && switchAgentNoticeId.length > 0) {
@@ -7428,7 +7443,7 @@ function buildMappedThread(
     const config = configOptions(raw.session.config);
     const sessionUsage = mapSessionUsage(raw.session.usage);
     const used = sessionUsage?.used ?? 0;
-    const size = sessionUsage?.size ?? 0;
+    const size = effectiveContextSize(sessionUsage);
     const turnStartUsed = raw.session.turnStartUsed;
     const rawOrigin = text(raw.session.origin);
     const origin: SessionOrigin | undefined =

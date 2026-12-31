@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import com.anzhiyu.yuyucode.android.app.ReadingStore
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -58,7 +59,7 @@ internal fun formatCacheTimeLeft(remainingMs: Long): String {
 }
 
 /** Formats token counts compactly (e.g. `850`, `12.4k`, `1.2M`). */
-internal fun formatCompactTokens(tokens: Int): String = when {
+internal fun formatCompactTokens(tokens: Int): String = ReadingStore.compactTokens(tokens.toLong()) ?: when {
     tokens >= 1_000_000 -> {
         val scaled = tokens / 1_000_000.0
         val raw = String.format(Locale.US, "%.1f", scaled)
@@ -188,7 +189,7 @@ internal fun EditFromHereDialog(
         }
     }
 
-    val presentation = remember(facts, cacheExpiry, nowMs, YuyuStrings.currentLocale) {
+    val presentation = remember(facts, cacheExpiry, nowMs, YuyuStrings.currentLocale, ReadingStore.current.kmb) {
         buildEditConfirmPresentation(facts, cacheExpiry, nowMs)
     }
 

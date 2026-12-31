@@ -30,6 +30,7 @@ const TEXT = [
     'You, and people you set to “Act without asking” on the computer, are answered right away.',
     '你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。',
   ],
+  ['Applies to all Bots on this computer.', '适用于这台电脑上的所有 Bot。'],
 ]
 
 /** Each key with its English and its Chinese. */
