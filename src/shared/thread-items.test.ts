@@ -418,7 +418,7 @@ describe('SSH commands (#9295)', () => {
 })
 
 describe('rounds that background work sets off (#10219)', () => {
-  it('keeps the reply before the round break out of folded steps and hides legacy background-ended dividers', () => {
+  it('keeps the reply unfolded and shows a divider only for a background-ended notice', () => {
     for (const signature of ['utabtae', 'utaebtae', 'utaetae']) {
       const order = [...signature].map((char, i) => `${char}${i}`)
       const lastAgent = order[signature.lastIndexOf('a')]!
@@ -428,6 +428,7 @@ describe('rounds that background work sets off (#10219)', () => {
         'turn_steps',
         'a2',
         'reply',
+        ...(signature.includes('b') ? [order[signature.indexOf('b')]!] : []),
         'turn_steps',
         lastAgent,
         'reply',

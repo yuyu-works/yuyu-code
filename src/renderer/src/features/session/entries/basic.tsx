@@ -641,7 +641,7 @@ export const NoticeEntry = memo(function NoticeEntry({
     const last = s.byId[sessionId]?.lastTurn
     return last?.reason === 'limit' || last?.reason === 'failed' ? last.endedAt : undefined
   })
-  if (!entry || entry.dismissed || entry.backgroundEnded) return null
+  if (!entry || entry.dismissed) return null
   const { title, description } = localizeThreadNotice(entry, i18n.language)
   if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
     return (
@@ -690,7 +690,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       />
     )
   }
-  if (entry.restarted || entry.runsOn) {
+  if (entry.restarted || entry.backgroundEnded || entry.runsOn) {
     return (
       <Marker variant="separator" className={cn('text-xs', animation)}>
         <MarkerContent>
