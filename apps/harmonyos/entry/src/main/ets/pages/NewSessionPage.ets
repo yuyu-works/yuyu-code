@@ -31,7 +31,6 @@ import type {
   TaskStartInput,
   UnreadableWorkflow,
   WorkflowEntry,
-  WorkflowPace,
   WorkflowStep,
   YuyuRole,
 } from '@yuyu/kit';
@@ -216,7 +215,6 @@ export struct NewSessionPage {
   @State @Watch('keepOptions') taskWorktreeChoice: WorktreeDraftChoice | undefined = undefined;
   @State showWorkflowSheet: boolean = false;
   @State @Watch('keepOptions') selectedWorkflowId: string = '';
-  @State @Watch('keepOptions') taskPace: WorkflowPace = 'balanced';
   @State @Watch('keepOptions') taskPins: Record<string, StepPick> = {};
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State previewArtifact: ArtifactSummary | null = null;
@@ -480,7 +478,6 @@ export struct NewSessionPage {
       } : undefined,
       workflowOwner: this.workflowOwner,
       workflowId: this.modeTab === 'workflow' ? this.selectedWorkflowId : undefined,
-      pace: this.taskPace,
       pins: this.taskPins,
     };
     if (draft) {
@@ -1092,7 +1089,6 @@ export struct NewSessionPage {
         saved.workflowOwner === this.workflowOwner) {
         this.applyWorkflow(saved.workflowId ?? '');
         if (route?.options && saved.workflowId === '') this.modeTab = 'workflow';
-        this.taskPace = saved.pace ?? this.taskPace;
         this.taskPins = saved.pins ?? {};
       } else {
         this.restoreWorkflow();
@@ -1472,7 +1468,6 @@ export struct NewSessionPage {
     const owner = this.store.workflowOwner();
     if (owner === this.workflowOwner) return false;
     this.workflowOwner = owner;
-    this.taskPace = 'balanced';
     return true;
   }
 
@@ -1824,7 +1819,6 @@ export struct NewSessionPage {
           projectPath: projectPath ?? '',
           workflowId: wf.id,
           text,
-          pace: this.taskPace,
           agentId: agent,
           options,
           pins: ovKeys.length > 0 ? taskPins : undefined,
@@ -2074,7 +2068,7 @@ export struct NewSessionPage {
             agentName: this.accountUnavailable() ? '' : this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.name ?? '',
             roleLabel: this.roleLabel(), agentNote: this.agentSwitchNote,
             workflowMode: this.modeTab === 'workflow', hasWorkflowProject: !!this.workflowPath(), workflow: this.selectedWorkflow(),
-            pace: this.taskPace, pins: this.taskPins,
+            pins: this.taskPins,
             sharing: !!this.shareId, inbox: this.inbox, retryableFiles: this.retryableFiles,
             canRetry: this.retryableFiles.length > 0 && !this.reuploading && this.store.canUpload(this.initialHostId),
             failure: this.failureWords(),
@@ -2091,7 +2085,6 @@ export struct NewSessionPage {
             onAgent: (): void => { this.showAgentSheet = true; },
             onAgentsChanged: (): void => this.syncAgentsFromStore(),
             onWorkflow: (): void => { this.showWorkflowSheet = true; },
-            onPace: (pace: WorkflowPace): void => { this.taskPace = pace; },
             onStep: (step: WorkflowStep): void => { this.pickingStep = step; },
             onClearWorkflow: (): void => { this.chooseWorkflow(''); },
             onStar: (): void => { void this.handleStarLineTap(); },
@@ -2210,11 +2203,9 @@ export struct NewSessionPage {
                     store: this.store,
                     hostId: this.hostId,
                     workflow: this.selectedWorkflow()!,
-                    pace: this.taskPace,
                     pins: this.taskPins,
                     palette: this.palette,
                     lang: this.strings.language,
-                    onChangePace: (p: WorkflowPace): void => { this.taskPace = p; },
                     onTapStep: (step: WorkflowStep): void => { this.pickingStep = step; },
                     onClearWorkflow: (): void => {
                       this.chooseWorkflow('');

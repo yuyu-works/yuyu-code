@@ -1223,11 +1223,11 @@ export function encodeTaskStart(input: TaskStartInput): WireObj {
     projectPath: input.projectPath,
     workflowId: input.workflowId,
     text: input.text,
-    pace: input.pace,
     agentId: input.agentId,
     options: input.options,
   };
   if (input.title !== undefined && input.title.length > 0) params.title = input.title;
+  if (input.pace !== undefined) params.pace = input.pace;
   if (input.paceReason !== undefined && input.paceReason.length > 0) params.paceReason = input.paceReason;
   if (input.pins !== undefined) {
     const encodedPins: WireObj = {};

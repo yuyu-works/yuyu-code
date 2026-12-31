@@ -247,14 +247,12 @@ test('project search, open folder, import, working tree settings and agent manag
   assert.deepEqual(events, [['h1', '/a', 'Atlas'], ['agents', 'h1']]);
 });
 
-test('a workflow can be picked, paced, assigned and cleared in the shared sheets', async () => {
+test('a workflow can be picked, assigned and cleared in the shared sheets', async () => {
   const { page, press, back, store } = await route();
   press(/^flowchart$/);
   press(/Build notes/);
   assert.equal(store.projectWorkflow('h1', '/a'), 'build');
   assert.equal(all(page, 'TaskStepsCard').length, 1);
-  press(/Quick/);
-  assert.equal(page.taskPace, 'quick');
   press(/Write draft/);
   assert.equal(all(page, 'StepPickSheet').length, 1);
   back();

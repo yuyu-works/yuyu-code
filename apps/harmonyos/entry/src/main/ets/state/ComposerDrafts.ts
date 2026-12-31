@@ -5,7 +5,7 @@ import { attachmentFingerprintOf, pruneHostShareSends, readStepPickExtra, SHARE_
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { ProviderProtocol, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import { NEW_SESSION_DRAFT_PREFIX, newSessionDraftKey } from '../../../../../yuyu_kit/src/main/ets/model/NewSessionDraft';
-import type { StepPick, WorkflowPace } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
+import type { StepPick } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import type { HeldMessage, SessionSwitchPick } from './DraftTypes';
 import { savedSend, sentMessage } from './PendingSend';
 import type { PendingSend } from './PendingSend';
@@ -38,10 +38,9 @@ export interface DraftOptions {
   model?: string;
   effort?: string;
   mode?: string;
-  /** Server and sign-in that chose the workflow, pace and step overrides. */
+  /** Server and sign-in that chose the workflow and step overrides. */
   workflowOwner?: string;
   workflowId?: string;
-  pace?: WorkflowPace;
   /** The workflow's steps that run with another agent than it says. */
   pins?: Record<string, StepPick>;
   /** Summarize the thread for the agent the session is switched to. */
@@ -259,7 +258,6 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     workflowOwner: savedString(value.workflowOwner),
     workflowId: savedString(value.workflowId),
   };
-  if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;
   if (value.automaticAgent === true) options.automaticAgent = true;
   if (value.noProject === true) options.noProject = true;
   if (value.summarize === true) options.summarize = true;

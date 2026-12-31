@@ -152,11 +152,11 @@ test('encodeTaskStart encodes omitted, false, and object worktree choices', () =
     projectPath: '/srv/api',
     workflowId: 'ship',
     text: 'Go',
-    pace: 'balanced',
     agentId: 'claude-code',
     options: {},
   };
   const omitted = encodeTaskStart(baseInput);
+  assert.equal('pace' in omitted, false);
   assert.equal('worktree' in omitted, false);
 
   const local = encodeTaskStart({ ...baseInput, worktree: false });

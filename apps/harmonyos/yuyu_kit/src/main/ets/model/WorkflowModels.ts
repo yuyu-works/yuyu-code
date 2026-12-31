@@ -606,7 +606,7 @@ export interface TaskStartInput {
   workflowId: string;
   text: string;
   title?: string;
-  pace: WorkflowPace;
+  pace?: WorkflowPace;
   paceReason?: string;
   agentId: string;
   options: Record<string, string | boolean>;
