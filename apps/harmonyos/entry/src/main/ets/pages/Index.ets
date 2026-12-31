@@ -3472,7 +3472,8 @@ struct Index {
       this.store.dropArtifactLink();
       const retryHost = target.retryHostId;
       if (IOS_PARITY_UI && !retryHost && (target.usage || target.overview)) {
-        if (target.usage) this.switchToUsageForHost(target.hostId ?? this.store.selectedHostId ?? '', undefined, !!target.hostId);
+        if (target.usage) this.switchToUsageForHost(target.hostId ?? this.store.selectedHostId ?? '', undefined,
+          target.openQuota === true || !!target.hostId);
         else this.pushShell({ kind: 'overview' });
         return;
       }

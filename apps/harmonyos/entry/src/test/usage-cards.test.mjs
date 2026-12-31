@@ -118,6 +118,8 @@ test('a tap can only open a current computer and a live Bot', () => {
   const { feed, update } = cards();
   const resolve = value => feed.destination(feed.link({ homeCard: value }), [host], [session], 'en');
   update();
+  assert.deepEqual(resolve(homeData('PlanLimits', null, false, now, 2).link), { usage: true, openQuota: true });
+  assert.deepEqual(resolve(homeData('Usage', null, false, now, 2).link), { usage: true });
   assert.equal(resolve('usage/h').hostId, 'h');
   assert.ok(resolve('usage/removed').notice);
   assert.equal(resolve('bot/h/a').botId, 'a');

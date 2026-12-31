@@ -13,6 +13,9 @@ export class UsageStyle {
   chart: string[];
   rings: string[];
   heat: string[];
+  warning: string;
+  danger: string;
+  shades: number[] = [0.15, 0.32, 0.52, 0.74, 1];
   parts: string[] = ['#2878DB', '#80B1F2', '#13B482', '#F36A2D', '#8037FA'];
 
   constructor(dark: boolean) {
@@ -29,7 +32,9 @@ export class UsageStyle {
     this.shadow = dark ? '#00000000' : '#07000000';
     this.chart = dark ? ['#5B7BFA', '#D9805A', '#12A594', '#C48F2A', this.gray] :
       ['#5B7BFA', '#E08A63', '#119FA0', '#E2A93B', this.gray];
-    this.rings = dark ? ['#3987E5', '#DBA21A', '#E85F59'] : ['#2878DB', '#E6A000', '#E43F39'];
+    this.rings = dark ? ['#3987E5', '#D4A017', '#E5605A'] : ['#2A78D6', '#E5A000', '#DC3F3A'];
+    this.warning = dark ? '#E0B04A' : '#A96F00';
+    this.danger = dark ? '#EE7A74' : '#CF352F';
     this.heat = dark ? ['#323235', '#5D3929', '#8F4626', '#C9521D', '#FF702E'] :
       ['#F0F1F2', '#FFE0D2', '#FFB99B', '#FF8651', '#FF5A0A'];
   }

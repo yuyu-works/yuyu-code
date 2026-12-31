@@ -1,4 +1,4 @@
-import { usageHarness } from './UsageNames';
+import { usageLogAlias } from './UsageNames';
 import { common } from '@kit.AbilityKit';
 import { showAppToast } from '../../components/ToastOverlay';
 import type { UsageFile } from '../../components/UsageExport';
@@ -155,7 +155,7 @@ export struct UsageRecordsSheet {
   @StorageProp('usageHideAccountNames') hidden: boolean = false;
 
   private name(id: string): string {
-    if (this.hidden) return usageHarness(id);
+    if (this.hidden) return usageLogAlias(this.host?.id ?? '', id);
     return this.limitHosts.find(item => item.id === this.host?.id)?.agents.find(item => item.id === id)?.name ?? id;
   }
 

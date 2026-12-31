@@ -1,3 +1,4 @@
+import { usageAlias } from '../yuyu/parity/UsageNames';
 import { i18n } from '@kit.LocalizationKit';
 import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsLeadTightest,
   usageLimitsScope, usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
@@ -214,6 +215,7 @@ export struct UsageLimitsSection {
 
 @Component
 struct UsageLimitsCardView {
+  @StorageProp('usageHideAccountNames') hidden: boolean = false;
   @Prop card: UsageLimitsCard;
   @Prop @Watch('updateCard') cards: UsageLimitsCard[] = [];
   @Prop now: number;
@@ -334,9 +336,9 @@ struct UsageLimitsCardView {
     Column() {
       Column({ space: 10 }) {
         Row({ space: 6 }) {
-          AgentBubble({ agentId: this.card.agentId, agentName: this.card.name, bubbleColor: this.palette.subtle,
+          AgentBubble({ agentId: this.card.agentId, agentName: this.hidden ? usageAlias(this.card) : this.card.name, bubbleColor: this.palette.subtle,
             bubbleSize: 22, isDark: this.isDark, ink: this.palette.ink });
-          Text(usageLimitsHeading(this.card, this.cards)).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+          Text(this.hidden ? usageAlias(this.card) : usageLimitsHeading(this.card, this.cards)).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           if (this.card.state === 'failed') {
             YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });

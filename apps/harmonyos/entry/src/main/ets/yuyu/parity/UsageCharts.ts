@@ -1,5 +1,5 @@
 import { emptyParts, partsTotal } from '../../state/UsageTypes';
-import type { TokenParts, UsageMetric, UsagePage, UsageCurrency } from '../../state/UsageTypes';
+import type { TokenParts, UsageMetric, UsagePage, UsageSummary, UsageCurrency } from '../../state/UsageTypes';
 import { UsageFormat, usageText } from '../../components/UsageFormat';
 import { addUsageParts, usageActivity, usageCacheRate, usageCurrencies, usageDayTotals, usageHeatLevels,
   usagePageClock, usageValue, usageScaleTop } from '../../components/UsageStats';
@@ -43,6 +43,26 @@ export function chartFamily(id: string): string {
   return base === 'gemini-cli' ? 'gemini' : base;
 }
 
+function inSeries(id: string, key: string): boolean {
+  const base = chartFamily(id);
+  if (key === 'google') return base === 'gemini' || base === 'antigravity';
+  return !key || base === (key === 'claude' ? 'claude-code' : key);
+}
+
+function seriesSummary(source: UsageSummary, key: string): UsageSummary {
+  return { ...source, days: source.days.filter(d => inSeries(d.agentId, key)),
+    models: source.models.filter(m => inSeries(m.agentId, key)),
+    projects: source.projects.filter(p => inSeries(p.agentId, key)),
+    clock: source.clock.filter(h => inSeries(h.agentId, key)),
+    agents: source.agents.filter(id => inSeries(id, key)) };
+}
+
+export function seriesPage(page: UsagePage, key: string): UsagePage {
+  if (!key) return page;
+  return { ...page, summary: seriesSummary(page.summary, key),
+    hours: page.hours ? { starts: page.hours.starts, summary: seriesSummary(page.hours.summary, key) } : null };
+}
+
 export function chartMetric(index: number): UsageMetric {
   return index === 2 ? 'cost' : index === 1 ? 'requests' : 'tokens';
 }
@@ -84,6 +104,7 @@ export class UsageCharts {
         (this.currency === 'CNY' ? '¥' : this.currency === 'USD' ? '$' : this.currency + ' ');
       return axis ? UsageFormat.axisUsd(v, sign) : UsageFormat.money(v, sign, this.language);
     }
+    if (index === 1 && v < 10000) return UsageFormat.whole(v, this.language);
     return UsageFormat.figure(Math.round(v), this.language);
   }
 
@@ -101,10 +122,12 @@ export class UsageCharts {
     return (delta > 0 ? '+' : '') + delta + (index === 3 ? usageText(this.language, ' pt', ' 点') : '%');
   }
 
+  private selection: string = '';
+
   private breakdown(page: UsagePage, group: UsageGrouping, agent: string, names: Map<string, string>): void {
     const rows = new Map<string, TokenParts>();
     if (group === 'agent') {
-      this.all.forEach((p, id) => { if (!agent || agent === id) rows.set(id, p); });
+      this.all.forEach((p, id) => { if ((!agent || agent === id) && inSeries(id, this.selection)) rows.set(id, p); });
     } else if (group === 'model') {
       for (const m of page.summary.models) if (!agent || m.agentId === agent) collect(rows, m.model, m.parts);
     } else {
@@ -143,7 +166,7 @@ export class UsageCharts {
       const bar = this.bars[this.bars.length - 1];
       day.agents.forEach((p, id) => {
         collect(bar.agents, id, p);
-        if (!agent || agent === id) addUsageParts(bar.parts, p);
+        if ((!agent || agent === id) && inSeries(id, this.selection)) addUsageParts(bar.parts, p);
       });
     }
     let peak = 0;
@@ -154,7 +177,7 @@ export class UsageCharts {
       low = Math.min(low, bar.value ?? 1);
       for (const group of this.legends) {
         const p = agent ? (group.agents.includes(agent) ? bar.parts : emptyParts()) : this.groupParts(group, bar.agents);
-        bar.values.push(this.value(p) ?? 0);
+        bar.values.push(this.selection && this.selection !== group.key ? 0 : this.value(p) ?? 0);
       }
     }
     this.ceiling = this.index === 3 ? 1 : usageScaleTop(peak);
@@ -193,13 +216,15 @@ export class UsageCharts {
   }
 
   constructor(page?: UsagePage, names: Map<string, string> = new Map(), agent: string = '', index: number = 0,
-    group: UsageGrouping = 'model', currency: string = '', language: string = 'en', catalog: string[] = []) {
+    group: UsageGrouping = 'model', currency: string = '', language: string = 'en', catalog: string[] = [], selection: string = '') {
     if (!page) return;
     this.language = language;
+    this.selection = selection;
     this.index = index;
     this.turns = page.scope === 'kettu';
     const days = usageDayTotals(page.summary.days, page.starts);
-    const selected = agent ? usageDayTotals(page.summary.days, page.starts, agent) : days;
+    const filtered = seriesPage(page, selection);
+    const selected = agent || selection ? usageDayTotals(filtered.summary.days, page.starts, agent || null) : days;
     const before = page.calendar.add(-page.calendar.days(page.range.from, page.range.to), page.range.from);
     const prior = emptyParts();
     for (let i = 0; i < days.length; i++) {
@@ -223,7 +248,7 @@ export class UsageCharts {
       if (ids.length) this.legends.push({ key: s.key, color: s.color, agents: ids });
     }
     this.timeline(page, days, agent);
-    this.breakdown(page, group, agent, names);
-    if (!page.provisional) this.history(page, selected, agent);
+    this.breakdown(filtered, group, agent, names);
+    if (!page.provisional) this.history(filtered, selected, agent);
   }
 }

@@ -560,6 +560,36 @@ test('credits, cache gaps, currency selection and anonymized exports use the dis
   assert.equal(summary.split(',')[header.split(',').indexOf('cache_rate_percent')], '50');
 });
 
+test('selecting a series keeps the other legends and filters every account of that family', async () => {
+  const page = (await reading([a])).page;
+  page.hours = null;
+  const row = page.summary.days[0];
+  const start = page.starts[row.day];
+  page.range = { from: start, to: page.calendar.add(2, start) };
+  page.starts = [start, page.calendar.add(1, start), page.range.to];
+  page.provisional = false;
+  page.dailyOnly = false;
+  const ids = ['codex', 'codex~two', 'gemini-cli', 'antigravity', 'claude-code'];
+  page.summary.agents = ids;
+  page.summary.days = ids.map((agentId, i) => ({ ...row, day: 0, agentId, parts: { ...row.parts, input: i + 1 } }));
+  page.summary.models = page.summary.days.map(d => ({ ...d, model: 'Example' }));
+  page.summary.clock = page.summary.days.map(d => ({ ...d, hour: 7 }));
+  for (const [key, expected] of [['codex', 3], ['google', 7], ['claude', 5]]) {
+    const chart = new charts.UsageCharts(page, new Map(), '', 0, 'model', '', 'en', ids, key);
+    assert.equal(chart.total.input, expected);
+    assert.equal(chart.rows[0].parts.input, expected);
+    assert.equal(chart.hours[7], expected);
+    assert.equal(chart.bars[0].value, expected);
+    assert.equal(chart.legends.length, 3);
+    assert.deepEqual(chart.bars[0].values, chart.legends.map(s => s.key === key ? expected : 0));
+    const selected = charts.seriesPage(page, key);
+    const file = usageExport(selected, 'tokens', null, new Map(), 'json', now, false, 'Example');
+    assert.equal(JSON.parse(file.text).totals.input, expected);
+    assert.equal(JSON.parse(file.text).filters.model, 'Example');
+  }
+  assert.equal(page.summary.days.length, 5);
+});
+
 test('local aliases keep numbers when accounts move or disappear and store no labels', () => {
   const rows = ['a', 'b', 'c'].map(id => ({ group: 'Codex', digest: id.repeat(64) }));
   const book = new names.UsageNumbers('');
@@ -568,6 +598,20 @@ test('local aliases keep numbers when accounts move or disappear and store no la
   const next = new names.UsageNumbers(book.save());
   assert.deepEqual([...next.labels([rows[1], rows[2]]).values()], ['Codex 2', 'Codex 3']);
   assert.deepEqual([...next.labels(rows.reverse()).values()], ['Codex 3', 'Codex 2', 'Codex 1']);
+});
+
+test('account labels stay separate across computers and ambiguous upgrades', () => {
+  const book = new names.UsageNumbers('');
+  const previous = 'a'.repeat(64);
+  book.labels([{ group: 'Codex', digest: previous }]);
+  const labels = book.labels(['b', 'c'].map(id => ({ group: 'Codex', previous, digest: id.repeat(64) })));
+  assert.deepEqual([...labels.values()], ['Codex 2', 'Codex 3']);
+  const cards = ['west', 'east'].map(hostId => ({ key: hostId, places: [{ hostId, agentId: 'codex' }] }));
+  names.publishUsageNames(new Map([['west', 'Codex 2'], ['east', 'Codex 3']]), cards);
+  assert.equal(names.usageLogAlias('west', 'codex'), 'Codex 2');
+  assert.equal(names.usageLogAlias('east', 'codex'), 'Codex 3');
+  names.publishUsageNames(new Map());
+  assert.equal(names.usageLogAlias('west', 'codex'), 'Codex');
 });
 
 function fakeAccounts(n) {

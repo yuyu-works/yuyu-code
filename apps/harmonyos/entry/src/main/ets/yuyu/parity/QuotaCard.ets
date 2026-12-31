@@ -71,16 +71,16 @@ export struct QuotaCard {
 
   private t(en: string, zh: string): string { return usageLimitsText(this.language, en, zh); }
   private font(n: number): number { return scaledFont(n, this.step); }
-  private diameter(): number { return this.compact ? 44 : this.large ? 104 : this.narrow ? 54 : 62; }
+  private diameter(): number { return this.compact ? 44 : this.large && this.step < 5 ? 104 : this.narrow ? 54 : 62; }
   private tier(): string { return this.item.card.tier ?? this.item.card.plan ?? ''; }
   private bottom(): string {
     return [this.wide ? '' : this.tier(), this.item.date].filter(s => !!s).join(' · ');
   }
   private failed(): boolean { return this.item.card.state === 'failed' || !!this.item.card.limitsError; }
   private noteColor(): string {
-    if (this.item.facts.attention === 'login') return usageStyle(this.dark).rings[1];
+    if (this.item.facts.attention === 'login') return usageStyle(this.dark).warning;
     if (this.failed() || this.item.blocked || this.item.state === 'used') return this.palette.dangerStrong;
-    return this.item.state === 'early' ? usageStyle(this.dark).rings[1] : this.palette.ink2;
+    return this.item.state === 'early' ? usageStyle(this.dark).warning : this.palette.ink2;
   }
 
   @Builder
@@ -106,7 +106,8 @@ export struct QuotaCard {
             Text(arc.name).fontColor(this.palette.ink2).fontSize(this.font(this.large ? 14 : 11))
               .maxLines(1).minFontSize(8).maxFontSize(this.font(this.large ? 14 : 11)).layoutWeight(1);
             Text(arc.percent + '%').fontSize(this.font(this.large ? 22 : 15)).fontFamily(usageNumberFont())
-              .letterSpacing(usageTracking(this.large ? 22 : 15)).fontColor(usageStyle(this.dark).rings[arc.level])
+              .letterSpacing(usageTracking(this.large ? 22 : 15)).fontColor(arc.level === 2 ? usageStyle(this.dark).danger :
+                arc.level === 1 ? usageStyle(this.dark).warning : this.palette.ink)
               .maxLines(1).minFontSize(10).maxFontSize(this.font(this.large ? 22 : 15)).flexShrink(1);
           }.width('100%');
           if (this.large && arc.reset) {
@@ -120,7 +121,7 @@ export struct QuotaCard {
         if (this.item.blocked) {
           Text(this.item.note).fontSize(this.font(13)).fontColor(this.noteColor());
         }
-        if (this.item.extra && !this.item.blocked) {
+        if (this.item.extra && !this.item.blocked && this.large) {
           Text('+' + this.item.extra).fontColor(this.palette.ink3).fontSize(this.font(11));
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start);
@@ -133,8 +134,11 @@ export struct QuotaCard {
       Text(this.item.note).fontColor(this.noteColor()).fontSize(this.font(13));
     }
     if (this.bottom()) {
-      Text(this.bottom()).fontColor(this.item.facts.attention === 'soon' ? usageStyle(this.dark).rings[1] : this.palette.ink2)
+      Text(this.bottom()).fontColor(this.item.facts.attention === 'soon' ? usageStyle(this.dark).warning : this.palette.ink2)
         .fontSize(this.font(12)).maxLines(2);
+    }
+    if (this.item.extra && !this.large) {
+      Text('+' + this.item.extra).fontColor(this.palette.ink3).fontSize(this.font(11));
     }
     if (this.item.balance) {
       Text(this.item.balance).fontColor(this.palette.ink2).fontSize(this.font(13));
@@ -146,25 +150,32 @@ export struct QuotaCard {
 
   build() {
     Column({ space: 5 }) {
-      if (this.compact && !this.item.blocked) {
-        Row({ space: 10 }) {
-          Column({ space: 4 }) {
-            this.Name();
-            this.Notes();
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+      if (this.compact) {
+        Row({ space: 9 }) {
+          AgentMark({ agentId: this.item.card.agentId, agentName: this.item.facts.agent, isDark: this.dark,
+            ink: this.palette.ink, markSize: 26 }).opacity(this.item.blocked ? 0.4 : 1);
           Column({ space: 3 }) {
-            ForEach(this.item.arcs, (arc: RingArc) => {
-              Text(arc.name + ' ' + arc.percent + '%').fontSize(this.font(12)).maxLines(1)
-                .fontColor(usageStyle(this.dark).rings[arc.level]);
-            });
-          }.constraintSize({ maxWidth: '35%' });
+            Text(this.item.name).fontColor(this.palette.ink).fontWeight(FontWeight.Medium)
+              .fontSize(this.font(15)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.CENTER);
+            Text(this.item.blocked ? this.item.note : this.bottom() || this.item.hosts)
+              .fontColor(this.item.blocked ? this.noteColor() : this.palette.ink2).fontSize(this.font(12));
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+          if (!this.item.blocked) {
+            Column({ space: 3 }) {
+              Text(this.item.note).fontSize(this.font(13)).fontColor(this.noteColor());
+              Text(this.item.focus).fontSize(this.font(12)).maxLines(1).fontColor(this.palette.ink2);
+            }.alignItems(HorizontalAlign.End).constraintSize({ maxWidth: '46%' });
+          } else if (this.item.facts.attention === 'stopped' && subscriptionWebsite(this.item.card.agentId)) {
+            SubscriptionAction({ label: this.t('Open website', '打开官网'), websiteFor: this.item.card.agentId,
+              language: this.language, palette: this.palette, textSizeIndex: this.step });
+          }
         }.width('100%');
       } else {
         this.Name();
         this.Reading();
         this.Notes();
       }
-      if (this.item.facts.attention === 'stopped' && subscriptionWebsite(this.item.card.agentId)) {
+      if (!this.compact && this.item.facts.attention === 'stopped' && subscriptionWebsite(this.item.card.agentId)) {
         SubscriptionAction({ label: this.t('Open website', '打开官网'), websiteFor: this.item.card.agentId,
           language: this.language, palette: this.palette, textSizeIndex: this.step });
       } else if (!this.item.blocked && this.failed() && this.online) {
@@ -172,7 +183,7 @@ export struct QuotaCard {
           .padding(6).accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.onRetry);
       }
     }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 13, bottom: 13, left: 14, right: 14 })
-      .constraintSize({ minHeight: this.compact ? 60 : this.large ? 190 : 158 })
+      .constraintSize({ minHeight: this.compact ? 60 : this.large ? 190 : 166 })
       .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.onOpen);
   }
 }

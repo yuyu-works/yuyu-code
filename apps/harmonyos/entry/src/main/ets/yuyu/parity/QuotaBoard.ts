@@ -1,8 +1,9 @@
 import { usageLimitsDuration, usageLimitsMoney, usageLimitsText } from '../../state/UsageLimitsFormat';
 import type { UsageLimitsCard } from '../../state/UsageLimitsModel';
 import { subscriptionCopy, limitsErrorText } from '../../state/UsageSubscriptionText';
-import { quotaMetrics } from './QuotaRules';
-import { accountFacts, agents, backAt, cell, count, dueRows, dueSlot, fit, fullest, kindOf,
+import type { QuotaSort, SortableQuotaCard } from './QuotaRules';
+import { quotaMetrics, sortQuotaCards } from './QuotaRules';
+import { accountFacts, agents, backAt, cell, count, dueRows, dueSlot, fit, kindOf,
   line, order, resetRows, resetSlot, rings, ringWindows, title } from './UsageAccounts';
 import type { Account, AgentRow, Heading } from './UsageAccounts';
 import { accountFamily } from './UsageNames';
@@ -21,6 +22,7 @@ export interface QuotaItem {
   hosts: string;
   card: UsageLimitsCard;
   facts: Account;
+  metric: SortableQuotaCard;
   state: string;
   note: string;
   date: string;
@@ -28,18 +30,20 @@ export interface QuotaItem {
   blocked: boolean;
   arcs: RingArc[];
   extra: number;
+  focus: string;
   stamp: string;
 }
 
 function delay(at: number, now: number, lang: string): string {
-  return usageLimitsDuration(at - now, lang).replace(/ (?:0m|0h|0 分钟|0 小时)$/, '').replace(/ (分钟|小时|天)/g, '$1');
+  const raw = usageLimitsDuration(at - now, lang).replace(/ (?:0m|0h|0 分钟|0 小时)$/, '');
+  return lang.startsWith('zh') ? raw.replace(/ /g, '') : raw;
 }
 
 function time(at: number | null | undefined, now: number, lang: string, kind: string): string {
   const d = at && at > now ? delay(at, now, lang) : '';
   if (kind === 'covered') return usageLimitsText(lang, 'Using credits', '正在用积分');
   if (kind === 'back') return d ? usageLimitsText(lang, 'Back in ' + d, d + '后恢复') : usageLimitsText(lang, 'Used up', '用完了');
-  if (kind === 'early') return usageLimitsText(lang, 'Runs out in ' + d, d + '后提前用完');
+  if (kind === 'early') return usageLimitsText(lang, 'Runs out in ' + d, '预计 ' + d + '后用完');
   return d ? usageLimitsText(lang, 'Resets in ' + d, d + '后重置') : '';
 }
 
@@ -82,7 +86,8 @@ export function quotaHeading(h: Heading | null, now: number, lang: string, left:
 function makeItem(card: UsageLimitsCard, name: string, hosts: string, now: number, lang: string,
   left: boolean, stamp: string): QuotaItem {
   const t = (en: string, zh: string): string => usageLimitsText(lang, en, zh);
-  const a = accountFacts(quotaMetrics(card, card.key, name, now), accountFamily(card), now, lang);
+  const metric = quotaMetrics(card, card.key, name, now);
+  const a = accountFacts(metric, accountFamily(card), now, lang);
   const blocked = a.attention === 'stopped' || a.attention === 'login';
   const windows = ringWindows(a);
   const shown = rings(a);
@@ -106,16 +111,17 @@ function makeItem(card: UsageLimitsCard, name: string, hosts: string, now: numbe
     if (card.readAt) note += ' · ' + delay(card.readAt, now, lang) + t(' ago', '前的数');
   } else if (card.state === 'reading') note = t('Reading…', '正在读');
   else if (card.state === 'notYet') note = t('Available after first use', '用过一次以后才有额度');
+  const focus = arcs.find(arc => arc.name === summary.window) ?? arcs[0];
   const date = !blocked && card.subscription ? subscriptionCopy(card, now, lang).title : '';
   const balance = card.balances.length ? t('Balance ', '余额 ') +
     card.balances.map(b => usageLimitsMoney(b, lang)).join(' + ') : '';
-  return { id: card.key, name, hosts, card, facts: a, state: kindOf(a), note, date, balance, blocked, arcs,
-    extra: shown.more, stamp };
+  return { id: card.key, name, hosts, card, metric, facts: a, state: kindOf(a), note, date, balance, blocked, arcs,
+    extra: shown.more, focus: focus ? focus.name + ' ' + focus.percent + '%' : '', stamp };
 }
 
 export interface MapCell { id: string; x: number; y: number; color: number | string; state: string; }
 export interface MapBand { row: AgentRow; top: number; }
-export interface Rollup { kind: string; id: string; count: number; bars: number[]; stamp: string; }
+export interface Rollup { version?: number; average?: number | null; agentId?: string; kind: string; id: string; count: number; bars: number[]; stamp: string; }
 
 export class QuotaBoard {
   items: Map<string, QuotaItem> = new Map();
@@ -130,10 +136,13 @@ export class QuotaBoard {
   resets: number[] = [];
   dates: number[] = [];
   now: number = 0;
+  changed: boolean = false;
 
   constructor(cards: UsageLimitsCard[] = [], now: number = 0, lang: string = 'en', left: boolean = false,
     aliases?: Map<string, string>, previous?: QuotaBoard) {
     this.now = now;
+    this.changed = !previous || previous.items.size !== cards.length;
+    const priorKeys = previous ? Array.from(previous.items.keys()) : [];
     const names = new Map<string, number>();
     const list: Account[] = [];
     for (const c of cards) names.set(c.name, (names.get(c.name) ?? 0) + 1);
@@ -141,14 +150,23 @@ export class QuotaBoard {
       const twin = (names.get(c.name) ?? 0) > 1;
       const hosts = Array.from(new Set(c.places.map(place => place.hostName)));
       if (c.signInLabel && !aliases) hosts.unshift(c.signInLabel);
-      const label = aliases ? aliases.get(c.key) ?? accountFamily(c) : c.provider ? c.plan ?? c.name :
-        twin && c.email ? c.email : c.name;
+      const label = aliases ? aliases.get(c.key) ?? accountFamily(c) : c.provider ? c.plan ?? c.name : c.name;
       const name = !aliases && twin ? label + ' · ' + hosts.join(' · ') : label;
       const old = previous?.items.get(c.key);
       const stamp = JSON.stringify([c, name, !!aliases, left, lang, Math.floor(now / 30000)]);
       const item = old?.stamp === stamp ? old : makeItem(c, name, twin && !aliases ? '' : hosts.join(' · '), now, lang, left, stamp);
+      if (item !== old || priorKeys[list.length] !== c.key) this.changed = true;
       this.items.set(c.key, item);
       list.push(item.facts);
+    }
+    if (!this.changed && previous) {
+      this.big = previous.big;
+      this.small = previous.small;
+      this.counts = previous.counts;
+      this.ordered = previous.ordered;
+      this.resets = previous.resets;
+      this.dates = previous.dates;
+      return;
     }
     const header = title(list, left);
     this.big = quotaHeading(header.big, now, lang, left);
@@ -162,6 +180,15 @@ export class QuotaBoard {
     this.big = quotaHeading({ kind: 'usable', count: totals.ok + totals.early }, now, lang, left);
     this.small = [totals.used ? quotaHeading({ kind: 'used', count: totals.used }, now, lang, left) : '',
       totals.need ? quotaHeading({ kind: 'need', count: totals.need }, now, lang, left) : ''].filter(s => s).join(usageLimitsText(lang, ', ', '，'));
+  }
+
+  list(sort: QuotaSort, ids: Map<string, string>, saved: string): Account[] {
+    if (sort === 'risk') return this.ordered;
+    const original = new Map<string, string>();
+    if (sort === 'custom') ids.forEach((digest, key) => original.set(digest, key));
+    const keys = saved.split('\n').map(digest => original.get(digest) ?? '');
+    return sortQuotaCards(this.ordered.map(a => this.items.get(a.id)!.metric), sort, this.now, keys)
+      .map(row => this.items.get(row.key)!.facts);
   }
 
   layout(width: number): void {
@@ -185,14 +212,15 @@ export class QuotaBoard {
     }
   }
 
-  rows(filter: string, query: string, family: string, slot: number): Rollup[] {
+  rows(filter: string, query: string, family: string, slot: number, sorted?: Account[]): Rollup[] {
+    const list = sorted ?? this.ordered;
     const result: Rollup[] = [];
     const append = (a: Account): void => {
       result.push({ kind: 'account', id: a.id, stamp: this.items.get(a.id)!.stamp, count: 1, bars: [] });
     };
     const text = query.trim().toLowerCase();
     if (filter || text || family || slot >= 0) {
-      for (const a of this.ordered) {
+      for (const a of list) {
         const item = this.items.get(a.id)!;
         if (filter && filter !== 'date' && item.state !== filter) continue;
         if (family && a.agent !== family) continue;
@@ -203,12 +231,12 @@ export class QuotaBoard {
       return result;
     }
     for (const kind of ['need', 'used', 'early', 'ok', 'blank']) {
-      const group = this.ordered.filter(a => this.items.get(a.id)!.state === kind);
+      const group = list.filter(a => this.items.get(a.id)!.state === kind);
       if (!group.length) continue;
       result.push({ kind: 'heading', id: kind, count: group.length, bars: [], stamp: '' });
       if (kind === 'ok') {
         for (const row of agents(group, group.length)) {
-          result.push({ kind: 'family', id: row.agent!, count: row.count, bars: [], stamp: '' });
+          result.push({ kind: 'family', average: row.average, agentId: this.items.get(row.ids[0])?.card.agentId, id: row.agent!, count: row.count, bars: [], stamp: '' });
         }
         continue;
       }

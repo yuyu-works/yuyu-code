@@ -627,6 +627,7 @@ export struct YuyuUsageRoute {
       YuyuUsagePage({
         store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
+        onVisibleCard: (key: string, visible: boolean): void => this.limits?.setVisible(key, visible),
         readInput: (): UsageInput | null => this.input, revision: this.revision, quotaVisit: this.quotaVisit,
         openQuota: this.openQuota, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
         balanceBusy: this.balanceBusy,

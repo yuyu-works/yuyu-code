@@ -363,3 +363,24 @@ test('source, discovery day and remaining time occupy the right subtitle once', 
   assert.equal(subtitle({ stoppedAt: now }), '今天发现的');
   assert.equal(subtitle({ stoppedAt: now - 5 * 86400000 }), '12月20日发现的');
 });
+
+test('visible accounts go first without scheduling a new read', async () => {
+  const rows = ['a', 'b'].map(id => agent({ id, limits: [window],
+    account: { ...account, email: id + '@example.invalid' } }));
+  const { feed, requests, cards } = setup(() => rows);
+  feed.open([one]);
+  await feed.refresh();
+  const key = cards().find(card => card.agentId === 'b').key;
+  requests.length = 0;
+  feed.setVisible(key, true);
+  await tick();
+  assert.deepEqual(requests, []);
+  await feed.refresh();
+  const order = () => requests.filter(r => r[1] === 'agents.refreshLimits').map(r => r[2].agentId);
+  assert.deepEqual(order(), ['b', 'a']);
+  requests.length = 0;
+  feed.setVisible(key, false);
+  await feed.refresh();
+  assert.deepEqual(order(), ['a', 'b']);
+  feed.close();
+});

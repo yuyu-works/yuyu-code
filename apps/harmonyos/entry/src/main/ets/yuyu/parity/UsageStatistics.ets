@@ -4,7 +4,7 @@ import { YuyuIcon } from '../../components/YuyuIcon';
 import { UsageFormat, usageText } from '../../components/UsageFormat';
 import type { UsageGrouping } from '../../components/UsageStats';
 import { partsTotal } from '../../state/UsageTypes';
-import type { TokenParts, UsagePage } from '../../state/UsageTypes';
+import type { UsagePage } from '../../state/UsageTypes';
 import type { ThemePalette } from '../../theme/Palette';
 import { usageNumberFont, usageTracking } from '../../theme/UsageNumbers';
 import { scaledFont } from '../../theme/Typography';
@@ -16,6 +16,9 @@ import type { ChartRow, UsageDimension } from './UsageCharts';
 import type { UsageSeries } from './UsageAccounts';
 import { usageHarness } from './UsageNames';
 
+interface FigureLabel { value: string; points: number; }
+interface FigureTitle { name: string; note: string; value: string; savings?: boolean; time?: boolean; }
+
 @Component
 export struct UsageStatistics {
   @Prop palette: ThemePalette;
@@ -26,6 +29,7 @@ export struct UsageStatistics {
   @Prop @Watch('refresh') revision: number = 0;
   @Prop @Watch('refresh') index: number = 0;
   @Prop @Watch('refresh') agent: string = '';
+  @Prop @Watch('refresh') selection: string = '';
   @Prop dimension: UsageDimension | null = null;
   @Prop widthVp: number = 390;
   read: () => UsagePage | null = () => null;
@@ -33,7 +37,8 @@ export struct UsageStatistics {
   catalog: () => string[] = () => [];
   onIndex: (index: number) => void = () => {};
   onAgent: (agent: string) => void = () => {};
-  onOther: () => void = () => {};
+  onOther: (ids: string[]) => void = () => {};
+  onSeries: (key: string, name: string) => void = () => {};
   onDimension: (dimension: UsageDimension | null) => void = () => {};
   @State private data: UsageCharts = new UsageCharts();
   @State private version: number = 0;
@@ -47,7 +52,7 @@ export struct UsageStatistics {
   private startX: number = 0;
   private startY: number = 0;
   private groups: UsageGrouping[] = ['model', 'project', 'agent'];
-  private icons: string[] = ['sparkles', 'message', 'chart-line', 'database'];
+  private icons: string[] = ['chart-line', 'arrow-up', 'database', 'database'];
 
   aboutToAppear(): void { this.refresh(); }
 
@@ -55,7 +60,7 @@ export struct UsageStatistics {
     const page = this.read();
     if (!page) return;
     this.data = new UsageCharts(page, this.names(), this.agent, this.index, this.groups[this.group],
-      this.currency, this.language, this.catalog());
+      this.currency, this.language, this.catalog(), this.selection);
     this.version++;
     this.held = -1;
     this.day = -1;
@@ -63,9 +68,14 @@ export struct UsageStatistics {
 
   private t(en: string, zh: string): string { return usageText(this.language, en, zh); }
   private points(n: number): number { return scaledFont(n, this.step); }
+  private pitch(): number {
+    const width = this.widthVp >= 720 && this.step <= 4 ? (this.widthVp - 32) * 0.49 : this.widthVp - 32;
+    return Math.max(10, Math.floor((width - 30) / 26));
+  }
+
   private columns(): number { return this.step > 4 ? 1 : this.widthVp >= 720 ? 4 : 2; }
   private cell(): number { return (this.widthVp - 22) / this.columns() - 10; }
-  private heightVp(): number { return Math.max(86, this.points(48) + 34); }
+  private heightVp(): number { return Math.max(82, this.points(48) + 34); }
   private metric(i: number): string {
     return [this.t('Tokens', 'Token'), this.data.turns ? this.t('Turns', '回合') : this.t('Requests', '请求'),
       this.t('Cost', '费用'), this.t('Cache rate', '缓存率')][i];
@@ -132,7 +142,7 @@ export struct UsageStatistics {
 
   private amounts(): number[] {
     const p = this.data.total;
-    return [p.input, p.output, p.cacheRead, p.cacheWrite, p.reasoning];
+    return [p.cacheRead, p.cacheWrite, p.input, p.output, p.reasoning];
   }
 
   private breakdownLabels(): string[] {
@@ -144,23 +154,36 @@ export struct UsageStatistics {
       this.t('Active days', '有用量的天数'), this.t('Longest', '最长连续')];
   }
 
-  @Builder
-  private NumberLabel(value: string, points: number) {
-    Text(value).fontFamily(usageNumberFont()).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
-      .fontSize(this.points(points)).letterSpacing(usageTracking(this.points(points))).maxLines(1)
-      .maxFontSize(this.points(points)).minFontSize(9).flexShrink(1);
+  private unit(i: number): string {
+    const match = /(万亿|万|亿|%|[KMBT])$/.exec(this.value(i));
+    return i === 2 ? '' : match?.[1] ?? '';
+  }
+
+  private numeral(i: number): string {
+    const value = this.value(i);
+    return value.slice(0, value.length - this.unit(i).length);
   }
 
   @Builder
-  private Title(name: string, note: string, value: string) {
+  private NumberLabel($$: FigureLabel) {
+    Text($$.value).fontFamily(usageNumberFont()).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+      .fontSize(this.points($$.points)).letterSpacing(usageTracking(this.points($$.points))).maxLines(1)
+      .maxFontSize(this.points($$.points)).minFontSize(9).flexShrink(1);
+  }
+
+  @Builder
+  private Title($$: FigureTitle) {
     Row({ space: 5 }) {
-      Text(name).fontSize(this.points(16)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).flexShrink(1);
+      Text($$.name).fontSize(this.points(16)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).flexShrink(1);
       Blank();
-      if (note) {
-        Text(note).fontSize(this.points(12)).fontColor(this.palette.ink2).flexShrink(1);
+      if ($$.note) {
+        Text($$.note).fontSize(this.points(12)).fontColor(this.palette.ink2).flexShrink(1);
       }
-      if (value) {
-        this.NumberLabel(value, 16);
+      if ($$.value) {
+        Text($$.value).fontColor($$.savings ? this.palette.success : this.palette.ink)
+          .fontFamily($$.time ? 'sans-serif' : usageNumberFont()).fontSize(this.points($$.time ? 13 : 16))
+          .letterSpacing($$.time ? 0 : usageTracking(16)).maxLines(1).flexShrink(1)
+          .minFontSize(10).maxFontSize(this.points($$.time ? 13 : 16));
       }
     }.width('100%');
   }
@@ -178,7 +201,11 @@ export struct UsageStatistics {
           .maxLines(1).flexShrink(1);
       }.width('100%');
       Row({ space: 3 }) {
-        this.NumberLabel(this.value(i), this.widthVp < 392 ? 25 : 28);
+        this.NumberLabel({ value: this.numeral(i), points: this.widthVp < 392 ? 25 : 28 });
+        if (this.unit(i)) {
+          Text(this.unit(i)).fontSize(this.points(15)).fontColor(this.palette.ink).fontWeight(FontWeight.Medium)
+            .fontFamily(usageNumberFont()).maxLines(1).margin({ left: -3, top: 7 });
+        }
         Blank();
         if (this.space(i) >= 34) {
           UsagePlot({ read: (): UsageCharts => this.data, version: this.version, mini: i,
@@ -210,8 +237,8 @@ export struct UsageStatistics {
   @Builder
   private Trend() {
     Column({ space: 12 }) {
-      this.Title(this.label(), this.index === 3 ? this.t('Average', '平均') :
-        this.data.unit === 'day' ? this.t('Daily avg', '日均') : this.t('Average', '平均'), this.data.display(this.data.average));
+      this.Title({ name: this.label(), note: this.index === 3 ? this.t('Average', '平均') :
+        this.data.unit === 'day' ? this.t('Daily avg', '日均') : this.t('Average', '平均'), value: this.data.display(this.data.average) });
       if (this.index === 2 && this.data.currencies.length > 1) {
         UsagePicker({ labels: this.data.currencies, index: this.data.currencies.indexOf(this.data.currency),
           heightVp: 32, points: 13, palette: this.palette, dark: this.dark, reduceMotion: this.reduceMotion,
@@ -224,14 +251,16 @@ export struct UsageStatistics {
           Row({ space: 4 }) {
             AgentMark({ agentId: s.agents[0], agentName: this.legendName(s), markSize: 15, isDark: this.dark, ink: this.palette.ink });
             Text(this.legendName(s)).maxLines(1).fontSize(this.points(12)).fontColor(this.palette.ink2).flexShrink(1);
-            this.NumberLabel(this.data.display(this.data.value(this.data.groupParts(s,
-              this.data.bars[this.held]?.agents ?? this.data.all))), 14);
+            this.NumberLabel({ value: this.data.display(this.data.value(this.data.groupParts(s,
+              this.data.bars[this.held]?.agents ?? this.data.all))), points: 14 });
           }.width(this.step > 4 ? '100%' : this.widthVp < 392 || this.widthVp >= 720 || this.data.legends.length > 3 ?
             '50%' : 100 / this.data.legends.length + '%').padding({ top: 6, bottom: 6 })
-            .opacity(!this.agent || s.agents.includes(this.agent) ? 1 : 0.38)
+            .opacity(this.selection ? (this.selection === s.key ? 1 : 0.38) :
+              !this.agent || s.agents.includes(this.agent) ? 1 : 0.38)
             .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => {
-              if (s.agents.includes(this.agent)) this.onAgent('');
-              else if (!s.color || s.agents.length > 1) this.onOther();
+              if (this.selection === s.key || s.agents.includes(this.agent)) this.onAgent('');
+              else if (!s.color) this.onOther(s.agents);
+              else if (s.agents.length > 1) this.onSeries(s.key, this.legendName(s));
               else this.onAgent(s.agents[0]);
             });
         }, (s: UsageSeries): string => JSON.stringify(s));
@@ -244,8 +273,8 @@ export struct UsageStatistics {
   @Builder
   private Parts() {
     Column({ space: 12 }) {
-      this.Title(this.t('Token breakdown', 'Token 构成'), usageMoney(this.data.total, this.language, true) ?
-        this.t('Cache saved', '缓存省了') : '', usageMoney(this.data.total, this.language, true));
+      this.Title({ name: this.t('Token breakdown', 'Token 构成'), note: usageMoney(this.data.total, this.language, true) ?
+        this.t('Cache saved', '缓存省了') : '', value: usageMoney(this.data.total, this.language, true), savings: true });
       Row() {
         ForEach(this.amounts(), (amount: number, i: number) => {
           if (amount > 0) {
@@ -254,12 +283,14 @@ export struct UsageStatistics {
         }, (amount: number, i: number): string => i + '/' + amount);
       }.width('100%').borderRadius(5).clip(true);
       Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach([this.t('Input', '输入'), this.t('Output', '输出'), this.t('Cache read', '缓存读取'),
-          this.t('Cache write', '缓存写入'), this.t('Reasoning', '推理')], (label: string, i: number) => {
-          Column({ space: 3 }) {
-            Text(label).fontSize(this.points(11)).fontColor(this.palette.ink2);
-            this.NumberLabel(UsageFormat.figure(this.amounts()[i], this.language), 15);
-          }.width(this.step > 4 ? '50%' : '20%');
+        ForEach([this.t('Cache read', '缓存读取'), this.t('Cache write', '缓存写入'), this.t('Input', '输入'),
+          this.t('Output', '输出'), this.t('Reasoning', '推理')], (label: string, i: number) => {
+          Row({ space: 5 }) {
+            Row().width(8).height(8).borderRadius(2).backgroundColor(usageStyle(this.dark).parts[i]);
+            Text(label).fontSize(this.points(13)).fontColor(this.palette.ink2).flexShrink(1);
+            Blank();
+            this.NumberLabel({ value: UsageFormat.figure(this.amounts()[i], this.language), points: 15 });
+          }.width(this.step > 4 ? '100%' : '50%').padding({ top: 4, bottom: 4, left: i % 2 ? 12 : 0, right: i % 2 ? 0 : 12 });
         });
       }.width('100%');
     }.width('100%').padding(15).borderRadius(22).backgroundColor(usageStyle(this.dark).card)
@@ -269,11 +300,14 @@ export struct UsageStatistics {
   @Builder
   private Details() {
     Column({ space: 12 }) {
-      this.Title(this.t('Breakdown', '明细'), '', '');
-      UsagePicker({ labels: this.breakdownLabels(), index: this.group, heightVp: 34, palette: this.palette,
-        dark: this.dark, reduceMotion: this.reduceMotion, step: this.step, onPick: (i: number): void => {
-          this.group = i; this.expanded = false; this.refresh();
-        } });
+      Row({ space: 6 }) {
+        Text(this.t('Breakdown', '明细')).fontSize(this.points(16)).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
+        Blank();
+        UsagePicker({ labels: this.breakdownLabels(), index: this.group, heightVp: 31, points: 13, palette: this.palette,
+          dark: this.dark, reduceMotion: this.reduceMotion, step: this.step, onPick: (i: number): void => {
+            this.group = i; this.expanded = false; this.refresh();
+          } }).width('59%');
+      }.width('100%');
       ForEach(this.data.rows.slice(0, this.expanded ? this.data.rows.length : 5), (row: ChartRow) => {
         Column({ space: 5 }) {
           Row({ space: 7 }) {
@@ -281,8 +315,8 @@ export struct UsageStatistics {
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
             Text(this.index === 2 ? this.data.figure(row.parts, 0) + ' Token' : this.data.figure(row.parts, 2))
               .fontColor(this.palette.ink2).fontSize(this.points(12)).maxLines(1).flexShrink(1);
-            this.NumberLabel(row.value === null && this.index === 2 ? this.t('Unpriced', '无价格') :
-              this.data.display(row.value), 16);
+            this.NumberLabel({ value: row.value === null && this.index === 2 ? this.t('Unpriced', '无价格') :
+              this.data.display(row.value), points: 16 });
           }.width('100%');
           Row() {
             Row().height(5).borderRadius(3).backgroundColor(usageStyle(this.dark).heat[4])
@@ -306,20 +340,42 @@ export struct UsageStatistics {
   @Builder
   private Activity() {
     Column({ space: 12 }) {
-      this.Title(this.t('Activity', '活动'), this.day >= 0 ? UsageFormat.weekdayDay(this.data.activity[this.day].day, this.language) : '',
-        this.day >= 0 ? this.data.figure(this.data.activity[this.day].parts, this.index) : '');
+      Row({ space: 4 }) {
+        Text(this.t('Activity', '活动')).fontSize(this.points(16)).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
+        Blank();
+        if (this.day >= 0 && this.data.activity[this.day]) {
+          Text(UsageFormat.weekdayDay(this.data.activity[this.day].day, this.language))
+            .fontSize(this.points(12)).fontColor(this.palette.ink2);
+          this.NumberLabel({ value: this.data.figure(this.data.activity[this.day].parts, this.index), points: 15 });
+        } else {
+          Text(this.t('Less', '少')).fontSize(12).fontColor(this.palette.ink2);
+          ForEach(usageStyle(this.dark).heat, (color: string) => {
+            Row().width(10).height(10).borderRadius(3).backgroundColor(color);
+          });
+          Text(this.t('More', '多')).fontSize(12).fontColor(this.palette.ink2);
+        }
+      }.width('100%');
       Scroll(this.scroll) {
-        UsagePlot({ read: (): UsageCharts => this.data, version: this.version, history: true, dark: this.dark,
+        UsagePlot({ read: (): UsageCharts => this.data, version: this.version, history: true, dark: this.dark, pitch: this.pitch(), ink: this.palette.ink2,
           onHold: (i: number): void => { this.day = i < this.data.activity.length ? i : -1; } })
-          .width(Math.ceil(this.data.activity.length / 7) * 12);
+          .width(Math.ceil(this.data.activity.length / 7) * this.pitch());
       }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
         .onAppear((): void => this.scroll.scrollEdge(Edge.End));
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(this.factLabels(), (name: string, i: number) => {
           Column({ space: 4 }) {
-            this.NumberLabel(this.data.facts[i], 16);
-            Text(name).fontSize(this.points(11)).fontColor(this.palette.ink2);
-          }.width(this.step > 4 ? '50%' : '20%');
+            Text(name).fontSize(this.points(12)).fontColor(this.palette.ink2);
+            if (i === 2) {
+              Text(this.data.facts[i]).fontSize(this.points(15)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+            } else {
+              Row({ space: 2 }) {
+                this.NumberLabel({ value: this.data.facts[i], points: 17 });
+                if (i === 1 || i === 4 || i === 3) {
+                  Text(i === 3 ? '/ 365' : this.t('days', '天')).fontSize(this.points(12)).fontColor(this.palette.ink2);
+                }
+              }
+            }
+          }.width(this.step > 4 ? '50%' : '33.33%').alignItems(HorizontalAlign.Start).padding({ top: 6, bottom: 5 });
         });
       }.width('100%');
     }.width('100%').padding(15).borderRadius(22).backgroundColor(usageStyle(this.dark).card)
@@ -333,8 +389,8 @@ export struct UsageStatistics {
     }
     if (this.data.hours.length) {
       Column({ space: 12 }) {
-        this.Title(this.t('Time of day', '一天里什么时候用'), this.t('Peak', '最忙'),
-          UsageFormat.hourSpan(this.data.busiest, this.language));
+        this.Title({ name: this.t('Time of day', '一天里什么时候用'), note: this.t('Peak', '最忙'),
+          value: UsageFormat.hourSpan(this.data.busiest, this.language), time: true });
         UsagePlot({ read: (): UsageCharts => this.data, version: this.version, clock: true, dark: this.dark,
           reduceMotion: this.reduceMotion, ink: this.palette.ink2 });
       }.width('100%').padding(16).borderRadius(22).backgroundColor(usageStyle(this.dark).card)
@@ -367,6 +423,8 @@ export struct UsageStatistics {
         Text(this.t('Estimates exclude models without prices.', '没有单价的模型不算进费用。'))
           .fontSize(this.points(13)).fontColor(this.palette.ink2);
       }
+      Text(this.t('Costs use API prices. Times are local to this device.', '费用按 API 价格估算。时间是这部手机的时区。'))
+        .fontSize(this.points(12)).fontColor(this.palette.ink2).width('100%').padding(5);
     }.width('100%');
   }
 }

@@ -25,6 +25,7 @@ export struct UsagePlot {
   @Prop reduceMotion: boolean = false;
   @Prop mini: number = -1;
   @Prop clock: boolean = false;
+  @Prop @Watch('paint') pitch: number = 12;
   @Prop history: boolean = false;
   onHold: (index: number) => void = () => {};
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
@@ -120,7 +121,8 @@ export struct UsagePlot {
       c.fillStyle = style.line;
       c.fillRect(0, y, width, 0.6);
       c.fillStyle = this.ink;
-      c.fillText(data.display(data.ceiling - span * i / 2, data.index, true), c.width, y + 4, 48);
+      const tick = data.ceiling - span * i / 2;
+      c.fillText(data.display(data.index === 3 ? Math.round(tick * 10) / 10 : tick, data.index, true), c.width, y + 4, 48);
     }
     if (data.average !== null) {
       const old = ((this.old.average ?? 0) - this.old.floor) / (this.old.ceiling - this.old.floor);
@@ -161,18 +163,25 @@ export struct UsagePlot {
     const c = this.ctx;
     c.clearRect(0, 0, c.width, c.height);
     c.globalAlpha = 1;
-    c.font = '11vp ' + usageNumberFont(true);
+    c.font = '11px ' + usageNumberFont(true);
     if (this.history) {
       const colors = usageStyle(this.dark).heat;
+      let last = -1;
       for (let i = 0; i < data.levels.length; i++) {
+        const date = new Date(data.activity[i].day);
+        if (date.getMonth() !== last) {
+          last = date.getMonth();
+          c.fillStyle = this.ink;
+          c.fillText(UsageFormat.month(data.activity[i].day, data.language), Math.floor(i / 7) * this.pitch, 12, this.pitch * 3);
+        }
         c.fillStyle = colors[data.levels[i]];
-        c.fillRect(Math.floor(i / 7) * 12, i % 7 * 12, 10, 10);
+        c.fillRect(Math.floor(i / 7) * this.pitch, 18 + i % 7 * this.pitch, this.pitch - 2, this.pitch - 2);
       }
     } else if (this.clock) {
       this.simple(data.hours, data.busiest);
     } else if (this.mini >= 0) {
-      const values = data.daily.map(p => data.value(p, this.mini));
-      if (this.mini === 3) this.line(values, c.width, c.height, 0);
+      const values = (data.unit === 'hour' ? data.bars.map(bar => bar.parts) : data.daily).map(p => data.value(p, this.mini));
+      if (this.mini === 3) this.line(values, c.width, c.height, Math.max(0, values.reduce<number>((min: number, v) => Math.min(min, v ?? 1), 1) - 0.05));
       else this.simple(values.map(v => v ?? 0), values.length - 1);
     } else if (data.bars.length > 0 && c.width > 52) this.chart(data);
   }
@@ -181,7 +190,9 @@ export struct UsagePlot {
     if (this.clock || this.mini >= 0) return;
     const point = event.changedTouches[0];
     if (this.history) {
-      if (event.type === TouchType.Up && point) this.onHold(Math.floor(point.x / 12) * 7 + Math.floor(point.y / 12));
+      if (event.type === TouchType.Up && point && point.y >= 18) {
+        this.onHold(Math.floor(point.x / this.pitch) * 7 + Math.floor((point.y - 18) / this.pitch));
+      }
       return;
     }
     if (event.type === TouchType.Down && point) {
@@ -199,7 +210,7 @@ export struct UsagePlot {
   }
 
   build() {
-    Canvas(this.ctx).width('100%').height(this.mini >= 0 ? 28 : this.history ? 84 : this.clock ? 90 : 150)
+    Canvas(this.ctx).width('100%').height(this.mini >= 0 ? 28 : this.history ? 18 + 7 * this.pitch : this.clock ? 90 : 150)
       .onReady((): void => { this.current = this.read(); this.ready = true; this.paint(); })
       .onSizeChange((): void => this.paint()).onTouch((event: TouchEvent): void => this.touch(event));
   }

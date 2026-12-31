@@ -246,6 +246,14 @@ export class UsageLimitsFeed {
   private accounts: ExternalQuotaAccounts = new ExternalQuotaAccounts();
   private snapshots: Map<string, LimitsSnapshot> = new Map();
   private selected: string[] = [];
+  private visible: Set<string> = new Set();
+
+  // Visibility only changes dispatch order on the next scheduled read.
+  setVisible(key: string, visible: boolean): void {
+    if (visible) this.visible.add(key);
+    else this.visible.delete(key);
+  }
+
   private used: Record<string, string[]> = {};
   private reads: Map<string, UsageLimitsReadState> = new Map();
   private refreshing: Promise<void> | null = null;
@@ -507,7 +515,10 @@ export class UsageLimitsFeed {
           groups.set(key, ways);
         }
       }
-      await Promise.all(Array.from(groups.values()).map(async (ways: LimitsWay[]): Promise<void> => {
+      const keys = Array.from(groups.keys());
+      if (this.visible.size) keys.sort((a, b) => Number(this.visible.has(b)) - Number(this.visible.has(a)));
+      await Promise.all(keys.map(async (key: string): Promise<void> => {
+        const ways = groups.get(key)!;
         ways.sort((a, b) => Number(b.agent.state === 'ready') - Number(a.agent.state === 'ready'));
         for (const way of ways) {
           if (generation !== this.generation) return;

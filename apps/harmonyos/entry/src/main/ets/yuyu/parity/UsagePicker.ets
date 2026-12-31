@@ -92,6 +92,7 @@ export struct UsagePicker {
   @State private span: number = 0;
   @State private pressed: boolean = false;
   private startX: number = 0;
+  private startY: number = 0;
   private dragging: boolean = false;
 
   private pick(i: number): void {
@@ -110,8 +111,9 @@ export struct UsagePicker {
     if (event.type === TouchType.Down) {
       this.pressed = true;
       this.startX = point.x;
+      this.startY = point.y;
       this.dragging = false;
-    } else if (this.pressed && (this.dragging || Math.abs(point.x - this.startX) > 8)) {
+    } else if (this.pressed && (this.dragging || Math.abs(this.stacked ? point.y - this.startY : point.x - this.startX) > 8)) {
       this.dragging = true;
       const ratio = this.stacked ? point.y / this.heightVp : point.x / this.span * this.labels.length;
       this.pick(Math.floor(ratio));
@@ -135,7 +137,8 @@ export struct UsagePicker {
               Text(String(this.badge)).fontSize(11).fontColor(this.palette.dangerStrong)
                 .padding({ left: 4, right: 4 }).borderRadius(7).backgroundColor(this.palette.dangerTint);
             }
-          }.layoutWeight(1).height(this.heightVp - 4).justifyContent(FlexAlign.Center)
+          }.width(this.stacked ? '100%' : 100 / this.labels.length + '%')
+          .height(this.heightVp - 4).justifyContent(FlexAlign.Center)
           .accessibilityGroup(true).accessibilitySelected(this.index === i)
           .accessibilityText(label + this.tabHint + (i === 1 && this.badge ? ' ' + this.badge : ''))
           .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.pick(i));

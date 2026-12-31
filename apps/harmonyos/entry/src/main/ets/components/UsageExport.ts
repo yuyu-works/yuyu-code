@@ -31,7 +31,7 @@ interface Fields {
 interface TokenType { type: string; tokens: number; share: number; }
 interface ExportRange { from: string; to: string; }
 interface Filters {
-  host: string; scope: string; metric: string; agent: string | null; model: null; project: null;
+  host: string; scope: string; metric: string; agent: string | null; model: string | null; project: string | null;
   range: ExportRange; cached: boolean; dailyOnly: boolean;
 }
 interface Breakdowns { models: Fields[]; projects: Fields[]; agents: Fields[]; tokenTypes: TokenType[]; }
@@ -115,7 +115,8 @@ function csvLine(section: string, row: Row, codes: string[], names: Map<string, 
 
 // Finish serializing the displayed page before opening a file or awaiting the share panel.
 export function usageExport(page: UsagePage, metric: UsageMetric, agent: string | null, names: Map<string, string>,
-  format: UsageFileFormat, now: number = Date.now(), hidden: boolean = false): UsageFile | null {
+  format: UsageFileFormat, now: number = Date.now(), hidden: boolean = false,
+  model: string | null = null, project: string | null = null): UsageFile | null {
   const days = usageDayTotals(page.summary.days, page.starts, agent)
     .filter(day => day.day >= page.range.from && day.day < page.range.to);
   const facts = usageFigures(days, page.range, metric, page.scope);
@@ -211,7 +212,7 @@ export function usageExport(page: UsagePage, metric: UsageMetric, agent: string 
     schemaVersion: 1, exportedAt: new Date(now).toISOString(), currencies: codes,
     timezone: clean(page.calendar.timeZone), pricesAsOf: clean(page.summary.pricesAsOf),
     filters: { host: clean(host), scope: page.scope, metric, agent: agent === null ? null : clean(hidden ? alias(agent) : agent),
-      model: null, project: null, range: { from, to }, cached: page.cached === true, dailyOnly: page.dailyOnly === true },
+      model, project, range: { from, to }, cached: page.cached === true, dailyOnly: page.dailyOnly === true },
     totals, breakdowns: { models: entries(modelRows, codes), projects: entries(projectRows, codes),
       agents: entries(agentRows, codes), tokenTypes: [kind('cacheRead', totals.cacheRead), kind('cacheWrite', totals.cacheWrite),
         kind('input', totals.input), kind('output', totals.output), kind('reasoning', totals.reasoning)] },
