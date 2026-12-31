@@ -143,31 +143,108 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     #expect(plugins.installed.isEmpty)
   }
 
-  @Test(arguments: ["preferences", "removed", "replaced", "upgraded"])
+  @Test func checkingOnePluginDoesNotMaskAnotherPluginsPendingHold() async throws {
+    let host = HostModel("First")
+    let plugins = host.model.kettuPlugins
+    let first: InstalledYuyuPlugin = try installed().decode()
+    let other = installed(extra: ["id": "other"])
+    plugins.keep(first)
+    plugins.keep(try other.decode())
+    host.channel.otherPlugin = other
+    host.channel.pause = "plugins.checkUpdates"
+    let check = Task { await host.model.checkPluginUpdate(first, announce: false) }
+    try await waitFor { host.channel.waiting != nil }
+
+    // The newer list has arrived but cannot publish until the roles request finishes.
+    let held = installed(extra: [
+      "id": "other", "held": ["version": "2", "revision": "new", "script": false, "permissions": [], "foundAt": 1],
+    ])
+    host.channel.plugins = [installed(), held]
+    host.channel.pauseRoles = true
+    let refresh = Task { await plugins.load() }
+    try await waitFor { host.channel.rolesWaiting != nil && host.channel.sent.contains("plugins.list") }
+    host.channel.release()
+    _ = await check.value
+    host.channel.rolesWaiting?.resume()
+    await refresh.value
+    #expect(plugins.plugin(first.id)?.revision == "2")
+    #expect(plugins.plugin("other")?.held?.revision == "new")
+  }
+
+  @Test(arguments: [false, true])
+  func subscribedSkillWaitsForFreshSettingsBeforeSaving(readFails: Bool) async throws {
+    let host = HostModel("First")
+    let model = host.model
+    try model.installSkill("one", source: "github")
+    let cached = model.kept
+    host.channel.pause = "market.checkSkillUpdates"
+    let subscription = Task { await model.followSettings() }
+    defer {
+      host.channel.release()
+      host.events.continuation.finish()
+    }
+    try await waitFor { host.channel.waiting != nil }
+    let latest = try host.channel.changedSkill()
+    host.channel.skill = .object(latest)
+    let expected: MarketSkill = try host.channel.skill.decode()
+    host.channel.failSettingsRead = readFails
+    host.events.continuation.yield(.event(settingsChanged([host.channel.skill])))
+    #expect(model.isFollowingKept && model.kept == cached)
+
+    let fleet = MarketFleet([host])
+    MarketFleet.UpdatePage().updateAll(fleet)
+    try await waitFor { !fleet.updating }
+    #expect(model.busy.isEmpty)
+    let requests = host.channel.sent.filter { ["settings.get", "market.reloadSkill", "settings.update"].contains($0) }
+    let reads = ["settings.get", "market.reloadSkill", "settings.get"]
+    #expect(requests == (readFails ? reads : reads + ["settings.update"]))
+    if readFails {
+      #expect(host.channel.saved == nil)
+      #expect(model.kept == cached)
+      let failure = MarketUpdateBatchSummary(updated: 0, needsConfirmation: 0, failed: 1)
+      #expect(model.toast?.text == "First · \(model.updateAllMessage(for: failure))")
+      #expect(model.toast?.ok == false)
+    } else {
+      let saved = try #require(host.channel.saved)
+      for key in ["on", "agents", "projects", "displayName"] {
+        #expect(saved[key] == latest[key])
+      }
+      #expect(model.keptSkill("one") == expected)
+    }
+    host.channel.release()
+    host.events.continuation.finish()
+    await subscription.value
+    #expect(model.keptSkill("one") == expected)
+  }
+
+  @Test(arguments: ["preferences", "notification", "removed", "replaced", "source", "upgraded", "account", "page"])
   func ordinarySkillUsesTheRegistrationAtSaveTime(_ change: String) async throws {
     let host = HostModel("First")
     let model = host.model
     try model.installSkill("one")
+    model.isFollowingKept = change != "preferences"
     host.channel.pause = "settings.get"
     let fleet = MarketFleet([host])
-    MarketFleet.UpdatePage().updateAll(fleet)
-    try await waitFor { host.channel.waiting != nil }
-    var latest = try #require(host.channel.skill.objectValue)
-    latest["on"] = false
-    latest["agents"] = ["codex"]
-    latest["projects"] = ["mode": "only", "paths": ["/new"]]
-    latest["displayName"] = "Personal"
+    let page = MarketFleet.UpdatePage()
+    page.updateAll(fleet)
+    try await waitFor { host.channel.waiting != nil || !fleet.updating }
+    try #require(host.channel.waiting != nil)
+    var latest = try host.channel.changedSkill()
     if change == "replaced" { latest["origin"] = "different" }
+    if change == "source" { latest["source"] = "github" }
     if change == "upgraded" { latest["version"] = "3" }
-    if change == "preferences" {
-      host.channel.skill = .object(latest)
-    } else {
-      model.kept = MarketSettings(skills: change == "removed" ? [] : [try JSONValue.object(latest).decode()])
+    switch change {
+    case "preferences": host.channel.skill = .object(latest)
+    case "account": model.clearAccountData()
+    case "page": page.invalidate()
+    default:
+      await model.take(settingsChanged(change == "removed" ? [] : [.object(latest)]))
     }
     let before = model.kept
     host.channel.release()
     try await waitFor { !fleet.updating }
-    if change == "preferences" {
+    #expect(model.busy.isEmpty)
+    if change == "preferences" || change == "notification" {
       let saved = try #require(host.channel.saved)
       for key in ["on", "agents", "projects", "displayName"] {
         #expect(saved[key] == latest[key])
@@ -178,6 +255,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     } else {
       #expect(!host.channel.sent.contains("settings.update"))
       #expect(model.kept == before)
+      if change == "account" || change == "page" { #expect(model.toast == nil) }
     }
   }
 
@@ -285,6 +363,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   var skill: JSONValue = .null
   var saved: JSONValue?
   var failReload = false
+  var failSettingsRead = false
   var safeUpdate = true
   var otherPlugin: JSONValue?
   var themeInstalls = 0
@@ -293,6 +372,15 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   var rolesWaiting: CheckedContinuation<Void, Never>?
 
   nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+
+  func changedSkill() throws -> JSONObject {
+    var latest = try #require(skill.objectValue)
+    latest["on"] = false
+    latest["agents"] = ["codex"]
+    latest["projects"] = ["mode": "only", "paths": ["/new"]]
+    latest["displayName"] = "Personal"
+    return latest
+  }
 
   func release() {
     waiting?.resume()
@@ -321,12 +409,15 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
       if let otherPlugin { list.append(otherPlugin) }
       return ["plugins": .array(list)]
     case "plugins.applyUpdate": return installed(extra: ["revision": "2"])
-    case "settings.get": return ["marketplace": ["mcp": [], "skills": [skill]]]
+    case "settings.get":
+      if failSettingsRead { throw HostRequestError(code: "internal", message: "Offline") }
+      return ["marketplace": ["mcp": [], "skills": [skill]]]
     case "settings.update":
       if case .array(let put)? = params["patch"]?["marketplace"]?["skillsEdit"]?["put"] { saved = put.first }
       return ["marketplace": ["mcp": [], "skills": [saved ?? .null]]]
     case "market.addSkill", "market.reloadSkill":
       if failReload { throw HostRequestError(code: "internal", message: "Offline") }
+      if skill["source"] == "github" { return skill }
       var next = try #require(skill.objectValue)
       if method == "market.reloadSkill" { next["id"] = params["id"] }
       next["displayName"] = nil
@@ -347,6 +438,8 @@ final class HostModel {
   var app: HostModel? { self }
   func host(_ id: String) -> HostModel? { self }
   let channel = MarketChannel()
+  let events = AsyncStream.makeStream(of: HostUpdate.self)
+  func updates() -> AsyncStream<HostUpdate> { events.stream }
   lazy var model = MarketplaceModel(host: self)
   lazy var client = HostClient(channel: channel)
   let saves = SaveQueue()
@@ -363,7 +456,8 @@ final class MarketplaceModel {
   var kept: MarketSettings?
   var skillUpdates: [String: SkillUpdateInfo] = [:]
   var accountRevision = 0
-  let canEditMarketplace = true, isFollowingKept = false
+  let canEditMarketplace = true
+  var isFollowingKept = false
   var kettuPlugins: HostPlugins { HostPlugins.of(host) }
   var communityInstalled: CommunityInstalled? = CommunityInstalled(standings: [
     "abcdefghij": .listed(current: "2.0.0", versions: ["1.2.0", "2.0.0"], unlisted: false)
@@ -374,9 +468,26 @@ final class MarketplaceModel {
   func pluginName(_ plugin: InstalledYuyuPlugin) -> String { plugin.contents.title }
   func keptSkill(_ id: String) -> MarketSkill? { kept?.skills.first { $0.id == id } }
 
-  func installSkill(_ id: String) throws {
+  func followSettings() async {
+    isFollowingKept = true
+    defer { isFollowingKept = false }
+    await runKept()
+  }
+
+  func readKept() async {
+    await loadKept()
+    await checkSkillUpdates()
+  }
+
+  func take(_ event: JSONValue) async {
+    if event["type"]?.stringValue == "settings.changed", let settings = event["settings"] {
+      kept = try? MarketSettings(hostSettings: settings)
+    }
+  }
+
+  func installSkill(_ id: String, source: String = "catalog") throws {
     let item: JSONValue = [
-      "id": .string(id), "name": "same", "description": "", "source": "catalog", "origin": "origin",
+      "id": .string(id), "name": "same", "description": "", "source": .string(source), "origin": "origin",
       "version": "1.2.0", "on": true, "agents": "all", "displayName": "Custom",
       "projects": ["mode": "only", "paths": ["/work"]],
     ]
@@ -387,9 +498,8 @@ final class MarketplaceModel {
 }
 
 extension WorkflowLocale { static var code: String { "en" } }
-extension HostModel {
-  enum Update: Sendable { case connected, foreground, event(JSONValue) }
-  func updates() -> AsyncStream<Update> { AsyncStream { $0.finish() } }
+private func settingsChanged(_ skills: [JSONValue]) -> JSONValue {
+  ["type": "settings.changed", "settings": ["marketplace": ["mcp": [], "skills": .array(skills)]]]
 }
 
 final class WorkflowLibrary {

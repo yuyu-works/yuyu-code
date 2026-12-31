@@ -332,12 +332,9 @@ extension MarketplaceModel {
           if batch != nil, let latest = self.kettuPlugins.plugin(plugin.id), latest.held != nil {
             return .success(CheckResult(plugin: latest, outcome: .needsConfirmation))
           }
-          // Even a single-ID check returns a full list, possibly older than a live hold.
-          for item in found {
-            if batch != nil, self.kettuPlugins.plugin(item.id)?.held != nil { continue }
-            self.kettuPlugins.keep(item)
-          }
+          // A single-ID check returns a full list. Other rows may predate a pending refresh.
           let checked = found.first { $0.id == plugin.id }
+          if let checked { self.kettuPlugins.keep(checked) }
           let first = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: checked)
           guard first == .noUpdate, checked?.availableUpdate != nil else {
             return .success(CheckResult(plugin: checked, outcome: first))

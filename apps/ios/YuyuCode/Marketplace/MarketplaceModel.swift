@@ -676,7 +676,8 @@ final class MarketplaceModel {
           do {
             let reloaded = try await host.client.reloadSkill(skill.id)
             guard batch.current else { throw CancellationError() }
-            try await editSkillsByID(batch: batch) { skills in
+            // The initial upstream check can still be holding up settings notifications.
+            try await editSkillsByID(batch: batch, refreshSettings: true) { skills in
               guard reloaded.id == skill.id, let current = skills.first(where: { $0.id == skill.id }),
                 current.source == skill.source, current.origin == skill.origin, current.version == skill.version
               else { return [] }
@@ -816,10 +817,10 @@ final class MarketplaceModel {
 
   var canEditMarketplace: Bool { !host.wasRemoved && host.app?.lock.locked != true }
 
-  /// Read a computer without a subscription again before deriving a name or changing an entry.
-  private func settingsForEdit(batch: MarketFleet.Batch? = nil) async throws -> MarketSettings {
+  /// Prefer a settings change received during the read over the reply.
+  private func settingsForEdit(batch: MarketFleet.Batch? = nil, refresh: Bool = false) async throws -> MarketSettings {
     guard canEditMarketplace, batch?.current != false else { throw CancellationError() }
-    if isFollowingKept, let kept { return kept }
+    if !refresh, isFollowingKept, let kept { return kept }
     let previous = kept
     let read = try await host.client.marketplace()
     guard canEditMarketplace, batch?.current != false else { throw CancellationError() }
@@ -851,11 +852,12 @@ final class MarketplaceModel {
   }
 
   func editSkillsByID(
-    batch: MarketFleet.Batch? = nil, put: @escaping @MainActor ([MarketSkill]) -> [MarketSkill], remove: [String] = []
+    batch: MarketFleet.Batch? = nil, refreshSettings: Bool = false,
+    put: @escaping @MainActor ([MarketSkill]) -> [MarketSkill], remove: [String] = []
   ) async throws {
     let revision = batch?.expectedAccountRevision ?? accountRevision
     try await host.saves.run("market/skills") { [self] in
-      let current = try await settingsForEdit(batch: batch)
+      let current = try await settingsForEdit(batch: batch, refresh: refreshSettings)
       guard batch?.current != false else { throw CancellationError() }
       var changed = put(current.skills)
       // A new version from the catalog has no project scope. Only the computer edits that scope.

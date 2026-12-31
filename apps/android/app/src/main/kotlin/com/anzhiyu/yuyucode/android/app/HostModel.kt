@@ -2837,10 +2837,7 @@ class HostModel(
                         -> app?.onHostAdminPairingEvent(this@HostModel, adminEvent)
                         else -> Unit
                     }
-                    val otherEventName = (parsed.json as? JsonObject)
-                        ?.get("event")
-                        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                    if (otherEventName == "plugins.changed") {
+                    if (parsed.type == "plugins.changed") {
                         marketplaceState.markInstalledDirty()
                         scope.launch { refreshPluginRefs() }
                         scope.launch { refreshYuyuCommands() }

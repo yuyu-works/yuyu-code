@@ -26,6 +26,7 @@ market=YuyuCode/Marketplace
   echo '}
   extension MarketplaceModel {'
   sed -n '
+    /^  private func runKept(/,/^  }/p
     /^  func loadKept(/,/^  }/p
     /^  func checkSkillUpdates(/,/^  }/p
     /^  func pendingUpdateSelection(/,/^  \/\/\/ Imports an external/p
