@@ -2720,7 +2720,6 @@ export class LiveSessions {
       params: wire !== null && method.startsWith('market.') && Object.keys(wire).length > 0
         ? { ...wire, locale: shownLanguage() } : wire,
     };
-    if (method === 'sessions.list') this.latestListId = request.id;
     const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
     if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
     this.pending.set(request.id, pending);
@@ -5506,7 +5505,11 @@ export class LiveSessions {
       }
       return null;
     } catch (cause) {
-      if (request?.id === this.latestListId && listEpoch === this.sessionsSyncEpoch) this.markSessionsNeedSync(true);
+      if (request !== undefined && listEpoch !== undefined && request.id >= this.latestListId) {
+        this.latestListId = request.id;
+        if (listEpoch === this.sessionsSyncEpoch) this.markSessionsNeedSync(true);
+        else this.sessionListRev = undefined;
+      }
       if (request !== undefined) this.releaseBuffer(request);
       if (cause instanceof ReportNotSubmittedError) {
         const error: LiveSessionError = {
@@ -6384,6 +6387,7 @@ export class LiveSessions {
       }
       this.summaries = summaries;
       this.removalParents.clear();
+      this.latestListId = request.id;
       const lists = this.partitionedLists();
       const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
         ? array(object(result).removed ?? []).map(identifier) : undefined;

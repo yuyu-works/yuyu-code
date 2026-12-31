@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { isSessionPending } from '../../../entry/src/main/ets/state/RequestStore.ts';
 import { HostLink } from '../main/ets/protocol/HostLink.ts';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import { exitCodeFromSummary, hostFailureReason, sessionBoardWork } from '../main/ets/model/SessionMenuModel.ts';
@@ -70,6 +71,47 @@ async function missingList(t, succeedOn = Infinity) {
     await new Promise(resolve => setImmediate(resolve));
   };
   return { ...app, advance, reads: () => reads };
+}
+
+for (const outcome of ['cancelled', 'refused', 'two unreadable replies']) {
+  test(`overlapping session lists keep Home readable: ${outcome}`, async t => {
+    const { store } = openApp();
+    store.refreshPendingAsks = store.scheduleNotificationSync = () => {};
+    const sent = [];
+    const client = new HostSessions('h1', 'Mac', async raw => {
+      const request = JSON.parse(raw);
+      if (request.method === 'sessions.list') sent.push(request);
+    }, update => store.receiveUpdate('h1', update));
+    t.after(() => client.close());
+    store.clients.set('h1', client);
+    const home = store.loadHostList('h1', client);
+    let cancel;
+    const page = store.requestHost('h1', 'sessions.list', null, stop => { cancel = stop; });
+    assert.equal(sent.length, 2);
+    const answer = (request, result) => client.receive({ type: 'response', id: request.id, result });
+    const rows = [{ id: 's', agentId: 'codex', title: 'Home', status: 'ready', updatedAt: 5 }];
+    if (outcome === 'two unreadable replies') {
+      const broken = { revision: 8, full: false, changed: [{ id: 's' }], removed: [] };
+      answer(sent[0], broken);
+      answer(sent[1], broken);
+      await assert.rejects(page);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(sent.length, 3);
+      assert.equal(client.wire.listRevision, undefined);
+      assert.equal(client.wire.sessionListReady, false);
+      assert.deepEqual(sent[2].params, {});
+      answer(sent[2], rows);
+    } else {
+      if (outcome === 'cancelled') cancel();
+      else client.receive({ type: 'error', id: sent[1].id, error: { code: 'forbidden', message: 'Denied' } });
+      await assert.rejects(page);
+      answer(sent[0], rows);
+    }
+    await home;
+    assert.equal(client.wire.sessionListReady, true);
+    assert.deepEqual(store.sessions.map(row => row.id), ['h1/s']);
+    assert.deepEqual(store.failedListHosts, []);
+  });
 }
 
 test('one unreadable delta row keeps the board stale until a full list survives resume', () => {
