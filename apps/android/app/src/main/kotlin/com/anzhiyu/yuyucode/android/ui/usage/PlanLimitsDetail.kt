@@ -485,7 +485,7 @@ internal fun PlanBalancesAndCredits(
                         )
                         Text(
                             text = formatPlanBalance(total.amount, total.currency, detailBalanceLocale),
-                            style = YuyuType.navTitle.tabular,
+                            style = YuyuType.navTitle.merge(usageNumberStyle),
                             color = colors.ink,
                         )
                     }
@@ -515,7 +515,7 @@ internal fun PlanBalancesAndCredits(
                         }
                         Text(
                             text = bal.formattedAmount(detailBalanceLocale),
-                            style = YuyuType.buttonSmall.tabular,
+                            style = YuyuType.buttonSmall.merge(usageNumberStyle),
                             color = colors.ink,
                         )
                     }
@@ -539,11 +539,11 @@ internal fun PlanBalancesAndCredits(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = trU(
+                        text = usageFigures(trU(
                             isZh,
                             CountForms.english("%lld {credit|credits} available", resets.count),
                             "当前持有 ${resets.count} 次重置额度",
-                        ),
+                        )),
                         style = YuyuType.rowTitle.tabular,
                         color = colors.ink,
                     )
@@ -727,7 +727,7 @@ private fun PlanWindowDetailRow(
             }
             Text(
                 text = window.formattedPercent(displayMode),
-                style = YuyuType.mono.copy(fontWeight = FontWeight.SemiBold).tabular,
+                style = YuyuType.mono.merge(usageNumberStyle),
                 color = pctTextColor,
             )
         }

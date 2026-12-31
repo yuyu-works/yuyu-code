@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -59,7 +60,7 @@ internal fun QuotaHeading(
 ) {
     UsageRow(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(words(CountForms.english("%lld {account|accounts}", count), "$count 个账号"),
+        Text(usageFigures(words(CountForms.english("%lld {account|accounts}", count), "$count 个账号")),
             Modifier.weight(1f), fontSize = 13.5.sp, lineHeight = 20.sp, color = Palette.colors.ink3)
         QuotaOrder(sort, left, choose, display)
     }
@@ -321,8 +322,12 @@ internal fun QuotaTile(
                 }
             }
             for (balance in card.balances) {
-                UsageCaption(listOfNotNull(balance.localizedLabel(locale), balance.formattedAmount(locale),
-                    balance.expiryNote(now, locale)).joinToString(" · "), size = 12)
+                UsageCaption(buildAnnotatedString {
+                    append(balance.localizedLabel(locale))
+                    append(" · ")
+                    append(usageFigures(balance.formattedAmount(locale)))
+                    balance.expiryNote(now, locale)?.let { append(" · $it") }
+                }, size = 12)
             }
             card.resets?.let { credits ->
                 PlanButton(if (credits.count > 0) YuyuStrings.tf("Reset credits · %lld", credits.count)

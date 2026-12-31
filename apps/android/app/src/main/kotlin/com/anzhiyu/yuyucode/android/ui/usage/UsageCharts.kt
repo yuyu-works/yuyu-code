@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -242,7 +243,7 @@ internal fun OverviewMetricsCard(
                                     )
                                     Text(
                                         text = "${formatCompactNumber(seg.tokens.toDouble())} ($pct%)",
-                                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium).tabular,
+                                        style = YuyuType.tag.merge(usageNumberStyle),
                                         color = colors.ink3,
                                     )
                                 }
@@ -290,7 +291,7 @@ private fun MetricTile(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (amount in amounts.ifEmpty { listOf(value) }) {
                 Text(
-                    text = amount,
+                    text = usageFigures(amount),
                     style = YuyuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold).tabular,
                     color = colors.ink,
                     maxLines = usageLineLimit,
@@ -430,7 +431,7 @@ internal fun InteractiveTrendChartCard(
                         ) {
                             Text(
                                 text = formatMetricValue(activeSum, metric, scope, currency),
-                                style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
+                                style = YuyuType.buttonSmall.merge(usageNumberStyle),
                                 color = colors.ink,
                             )
                             Text(
@@ -466,7 +467,10 @@ internal fun InteractiveTrendChartCard(
                                             .background(agentColorMap[id] ?: colors.chart),
                                     )
                                     Text(
-                                        text = "${agentNameMap[id] ?: id}: ${formatMetricValue(v, metric, scope, currency)}",
+                                        text = buildAnnotatedString {
+                                            append("${agentNameMap[id] ?: id}: ")
+                                            append(usageFigures(formatMetricValue(v, metric, scope, currency)))
+                                        },
                                         style = YuyuType.tag.tabular,
                                         color = colors.ink2,
                                     )
@@ -492,15 +496,15 @@ internal fun InteractiveTrendChartCard(
                     } else {
                         trU(isZh, "Touch or drag bars to inspect", "点击或滑动柱条查看每日明细")
                     }
-                    Text(text = avgText, style = YuyuType.facts.tabular, color = colors.ink3)
+                    Text(text = usageFigures(avgText), style = YuyuType.facts.tabular, color = colors.ink3)
                     if (showCostMetrics) {
                         figures.peak?.let { pk ->
                             Text(
-                                text = trU(
+                                text = usageFigures(trU(
                                     isZh,
                                     "Peak ${formatMetricValue(pk.total, metric, scope, currency)}",
                                     "峰值 ${formatMetricValue(pk.total, metric, scope, currency)}",
-                                ),
+                                )),
                                 style = YuyuType.facts.tabular,
                                 color = colors.ink2,
                             )
@@ -542,17 +546,17 @@ internal fun InteractiveTrendChartCard(
                     ) {
                         Text(
                             text = formatMetricValue(maxVal, metric, scope, currency),
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
+                            style = YuyuType.tag.copy(fontSize = 10.sp).merge(usageNumberStyle),
                             color = colors.faint,
                         )
                         Text(
                             text = formatMetricValue(maxVal / 2.0, metric, scope, currency),
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
+                            style = YuyuType.tag.copy(fontSize = 10.sp).merge(usageNumberStyle),
                             color = colors.faint,
                         )
                         Text(
                             text = "0",
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
+                            style = YuyuType.tag.copy(fontSize = 10.sp).merge(usageNumberStyle),
                             color = colors.faint,
                         )
                     }
@@ -842,7 +846,7 @@ internal fun AgentBreakdownCard(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    text = formatBreakdownPrimaryValue(entry, metric, scope, currency),
+                                    text = usageFigures(formatBreakdownPrimaryValue(entry, metric, scope, currency)),
                                     style = YuyuType.facts.copy(
                                         fontWeight = if (entry.isUnpriced) FontWeight.Medium else FontWeight.SemiBold,
                                     ).tabular,
@@ -872,7 +876,7 @@ internal fun AgentBreakdownCard(
                                     }
                                 }
                                 Text(
-                                    text = formatBreakdownAgentMeta(entry, metrics.kind),
+                                    text = usageFigures(formatBreakdownAgentMeta(entry, metrics.kind)),
                                     style = YuyuType.tag.tabular,
                                     color = colors.ink3,
                                 )
@@ -922,7 +926,7 @@ internal fun RankedBreakdownCard(
             ) {
                 Text(text = title, style = YuyuType.rowTitle, color = colors.ink)
                 Text(
-                    text = "${formatMetricBadgeLabel(metric, scope)} · ${rows.size}",
+                    text = usageFigures("${formatMetricBadgeLabel(metric, scope)} · ${rows.size}"),
                     style = YuyuType.facts.tabular,
                     color = colors.ink3,
                 )
@@ -948,7 +952,7 @@ internal fun RankedBreakdownCard(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = formatBreakdownPrimaryValue(entry, metric, scope, currency),
+                            text = usageFigures(formatBreakdownPrimaryValue(entry, metric, scope, currency)),
                             style = YuyuType.facts.copy(
                                 fontWeight = if (entry.isUnpriced) FontWeight.Medium else FontWeight.SemiBold,
                             ).tabular,
@@ -956,7 +960,7 @@ internal fun RankedBreakdownCard(
                         )
                         if (metrics.kind != UsageMetric.Kind.TOKENS) {
                             Text(
-                                text = YuyuStrings.tf("%@ tokens", formatCompactNumber(row.total.toDouble())),
+                                text = usageFigures(YuyuStrings.tf("%@ tokens", formatCompactNumber(row.total.toDouble()))),
                                 style = YuyuType.tag.tabular,
                                 color = colors.ink3,
                             )
@@ -986,7 +990,7 @@ internal fun RankedBreakdownCard(
                             }
                         }
                         Text(
-                            text = formatBreakdownShare(entry.share),
+                            text = usageFigures(formatBreakdownShare(entry.share)),
                             style = YuyuType.tag.tabular,
                             color = colors.ink3,
                             modifier = Modifier.widthIn(min = 40.dp),
@@ -1019,7 +1023,7 @@ internal fun RankedBreakdownCard(
                     )
                     if (!expanded) {
                         Text(
-                            text = formatBreakdownRestValue(rest, metric, scope, currency),
+                            text = usageFigures(formatBreakdownRestValue(rest, metric, scope, currency)),
                             style = YuyuType.facts.tabular,
                             color = colors.ink3,
                         )
@@ -1088,7 +1092,10 @@ internal fun TimeOfDayChartCard(
                     if (selectedHour != null && selectedHour in values.indices) {
                         val hStr = "%02d:00–%02d:00".format(Locale.US, selectedHour, (selectedHour + 1) % 24)
                         Text(
-                            text = "$hStr · ${formatMetricValue(values[selectedHour], metric, scope, currency)}",
+                            text = buildAnnotatedString {
+                                append("$hStr · ")
+                                append(usageFigures(formatMetricValue(values[selectedHour], metric, scope, currency)))
+                            },
                             style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
                             color = colors.primaryInk,
                         )
@@ -1097,11 +1104,11 @@ internal fun TimeOfDayChartCard(
                         val endH = (startH + 9) % 24
                         val pct = (busiest.second * 100.0).roundToInt()
                         Text(
-                            text = trU(
-                                isZh,
-                                "Peak %02d:00–%02d:00 · $pct%%".format(Locale.US, startH, endH),
-                                "主力时段 %02d:00–%02d:00 · 占 $pct%%".format(Locale.US, startH, endH),
-                            ),
+                            text = buildAnnotatedString {
+                                append(trU(isZh, "Peak %02d:00–%02d:00 · ", "主力时段 %02d:00–%02d:00 · 占 ")
+                                    .format(Locale.US, startH, endH))
+                                append(usageFigures("$pct%"))
+                            },
                             style = YuyuType.facts.tabular,
                             color = colors.ink3,
                         )
@@ -1356,20 +1363,22 @@ internal fun YearActivityHeatmapCard(
                     }
                     val costPart = if (amounts.isEmpty()) "" else amounts.joinToString(" · ", prefix = " · ")
                     Text(
-                        text = if (selectedDay.total > 0) {
+                        text = usageFigures(if (selectedDay.total > 0) {
                             "${formatCompactNumber(selectedDay.total.toDouble())} tokens$costPart" // not a count: shortened, such as 1.2M
                         } else {
                             trU(isZh, "No recorded usage on this day", "当日无用量记录")
-                        },
+                        }),
                         style = YuyuType.facts.tabular,
                         color = colors.ink,
                     )
                     if (selectedDay.byAgent.isNotEmpty()) {
-                        val agentsLine = selectedDay.byAgent.entries
-                            .sortedByDescending { it.value }
-                            .joinToString(" · ") { (aid, t) ->
-                                "${agentNameMap[aid] ?: aid} ${formatCompactNumber(t.toDouble())}"
+                        val agentsLine = buildAnnotatedString {
+                            selectedDay.byAgent.entries.sortedByDescending { it.value }.forEachIndexed { i, (aid, t) ->
+                                if (i > 0) append(" · ")
+                                append("${agentNameMap[aid] ?: aid} ")
+                                append(usageFigures(formatCompactNumber(t.toDouble())))
                             }
+                        }
                         Text(
                             text = agentsLine,
                             style = YuyuType.tag.tabular,
@@ -1461,13 +1470,13 @@ internal fun YearActivityHeatmapCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = trU(isZh, "Current streak: ${streaks.current}d", "当前连续 ${streaks.current} 天"),
+                    text = usageFigures(trU(isZh, "Current streak: ${streaks.current}d", "当前连续 ${streaks.current} 天")),
                     style = YuyuType.tag.tabular,
                     color = colors.ink2,
                 )
                 streaks.longest?.let { longest ->
                     Text(
-                        text = trU(isZh, "Longest: ${longest.days}d", "最长 ${longest.days} 天"),
+                        text = usageFigures(trU(isZh, "Longest: ${longest.days}d", "最长 ${longest.days} 天")),
                         style = YuyuType.tag.tabular,
                         color = colors.ink3,
                     )
@@ -1475,11 +1484,11 @@ internal fun YearActivityHeatmapCard(
                 busiestWeekday?.let { (dow, share) ->
                     val wdName = weekdayLabel(dow, isZh)
                     Text(
-                        text = trU(
+                        text = usageFigures(trU(
                             isZh,
                             "Peak $wdName (${(share * 100.0).roundToInt()}%)",
                             "最忙$wdName (${(share * 100.0).roundToInt()}%)",
-                        ),
+                        )),
                         style = YuyuType.tag.tabular,
                         color = colors.ink3,
                     )

@@ -48,7 +48,7 @@ internal fun UsagePill(
 private fun CountHeading(title: String, count: Int, modifier: Modifier = Modifier) {
     Text(buildAnnotatedString {
         append(title)
-        withStyle(SpanStyle(color = Palette.colors.ink3, fontWeight = FontWeight.Normal)) { append("  $count") }
+        withStyle(SpanStyle(color = Palette.colors.ink3)) { append(usageFigures("  $count")) }
     }, modifier, color = Palette.colors.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
 }
 
@@ -122,11 +122,16 @@ private fun DirectoryEntry(
                     Text(row.message, fontSize = 15.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
                         textAlign = androidx.compose.ui.text.style.TextAlign.End, color = color)
                 } else if (window != null) {
-                    Text(window.quotaText(left), style = usageNumber(16).copy(fontSize = 15.5.sp), color = color)
+                    val value = window.quotaText(left)
+                    Text(value, style = usageNumber(16, value).copy(fontSize = 15.5.sp), color = color)
                 }
                 if (window != null) {
-                    val note = if (statusFirst) "${window.name} ${window.quotaText(left)}"
-                        else listOf(window.name, row.message).filter { it.isNotEmpty() }.joinToString(" · ")
+                    val note = buildAnnotatedString {
+                        if (statusFirst) {
+                            append("${window.name} ")
+                            append(usageFigures(window.quotaText(left)))
+                        } else append(listOf(window.name, row.message).filter { it.isNotEmpty() }.joinToString(" · "))
+                    }
                     Text(note, fontSize = 12.5.sp, lineHeight = 16.sp, color = Palette.colors.ink3,
                         textAlign = androidx.compose.ui.text.style.TextAlign.End)
                 }
@@ -286,9 +291,9 @@ internal fun LazyListScope.quotaDirectory(
                     AgentMark(name, size = 22.dp)
                     Column(Modifier.weight(1f)) {
                         UsageHeading(usageHarness(name))
-                        UsageCaption(agent.count.toString() + agent.average?.let {
+                        UsageCaption(usageFigures(agent.count.toString() + agent.average?.let {
                             words(" · Avg $it% used", " 个 · 平均用了 $it%")
-                        }.orEmpty())
+                        }.orEmpty()))
                     }
                     YuyuIconView(YuyuIcon.ChevronRight, size = 16.dp, tint = Palette.colors.ink3)
                 }

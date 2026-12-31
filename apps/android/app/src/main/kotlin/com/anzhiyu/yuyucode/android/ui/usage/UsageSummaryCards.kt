@@ -23,10 +23,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -139,7 +140,7 @@ private fun SummaryFigure(value: String, label: String, color: Color = Palette.c
         BasicText(buildAnnotatedString {
             append(value.dropLast(unit.length))
             withStyle(SpanStyle(fontSize = .55.em)) { append(unit) }
-        }, modifier = Modifier.widthIn(max = 94.dp), style = usageNumber(29).copy(color = color),
+        }, modifier = Modifier.widthIn(max = 94.dp), style = usageNumber(29, value).copy(color = color),
             maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 29.sp))
         Text(label, Modifier.weight(1f), fontSize = 12.5.sp, lineHeight = 15.sp, color = Palette.colors.ink3)
     }
@@ -164,11 +165,14 @@ private fun ColumnScope.StatisticsSummary(days: List<DayTotal>, today: Long?, lo
     SummaryFigure(compactUsage(total.toDouble(), zh), label)
     if (days.isEmpty()) return
     val amounts = (day?.parts ?: month).usageAmounts(zh)
-    val summary = if (day != null) {
-        if (day.total == 0L) words("No usage", "没有用量") else amounts.joinToString(" + ")
-    } else {
-        val tokens = compactUsage(month.total.toDouble(), zh)
-        listOfNotNull(words("30d $tokens", "近 30 天 $tokens"), amounts.takeIf { it.isNotEmpty() }?.joinToString(" + ")).joinToString(" · ")
+    val summary = buildAnnotatedString {
+        if (day == null) {
+            append(words("30d ", "近 30 天 "))
+            append(usageFigures(compactUsage(month.total.toDouble(), zh)))
+            if (amounts.isNotEmpty()) append(" · ")
+        }
+        if (day?.total == 0L) append(words("No usage", "没有用量"))
+        else append(usageFigures(amounts.joinToString(" + ")))
     }
     UsageCaption(summary, Modifier.padding(top = 4.dp))
     Spacer(Modifier.weight(1f))
@@ -188,16 +192,18 @@ private fun BalanceSummary(providers: UsageProviders, width: Dp) {
     val text = providers.headline()
     val ink = Palette.colors.ink
     val amount = buildAnnotatedString {
-        append(text.substringBefore(" + "))
-        if (" + " in text) withStyle(SpanStyle(fontSize = .68.em)) { append(" + " + text.substringAfter(" + ")) }
+        append(usageFigures(text.substringBefore(" + ")))
+        if (" + " in text) withStyle(SpanStyle(fontSize = .68.em)) {
+            append(usageFigures(" + " + text.substringAfter(" + ")))
+        }
     }
     val measurer = rememberTextMeasurer()
     val available = with(LocalDensity.current) { width.roundToPx() }
-    val lines = if (measurer.measure(amount, usageNumber(13), softWrap = false).size.width <= available) 1 else 2
+    val lines = if (measurer.measure(amount, usageLabel(13), softWrap = false).size.width <= available) 1 else 2
     BasicText(amount, modifier = Modifier.fillMaxWidth().heightIn(min = 34.dp),
-        style = usageNumber(23).copy(color = ink), maxLines = lines,
+        style = usageLabel(23).copy(color = ink), maxLines = lines,
         autoSize = TextAutoSize.StepBased(minFontSize = 13.sp, maxFontSize = 23.sp))
-    UsageCaption(providers.subtitle(), Modifier.padding(top = 4.dp))
+    UsageCaption(usageFigures(providers.subtitle()), Modifier.padding(top = 4.dp))
 }
 
 private fun AccountRow.ringLabel(left: Boolean): String {
@@ -225,36 +231,41 @@ private fun ColumnScope.QuotaSummary(
         held != null -> {
             SummaryFigure(held.ringLabel(left), held.name, colors.status(held, Palette.colors.ink))
             val window = held.previewRing?.source?.takeUnless { held.unavailable }
-            listOfNotNull(window?.name, held.message.takeIf { it.isNotBlank() }).joinToString(" · ")
+            AnnotatedString(listOfNotNull(window?.name, held.message.takeIf { it.isNotBlank() }).joinToString(" · "))
         }
         need > 0 && detail != null -> {
             SummaryFigure(need.toString(), words(if (need == 1) "account needs attention" else "accounts need attention",
                 "个账号要你处理"), colors.warn)
-            words("Ended ${detail.stopped} · Sign in ${detail.login} · Soon ${detail.soon}",
-                "已停 ${detail.stopped} · 要登录 ${detail.login} · 快到期 ${detail.soon}")
+            usageFigures(words("Ended ${detail.stopped} · Sign in ${detail.login} · Soon ${detail.soon}",
+                "已停 ${detail.stopped} · 要登录 ${detail.login} · 快到期 ${detail.soon}"))
         }
         used > 0 -> {
             SummaryFigure(used.toString(), words(if (used == 1) "account used up" else "accounts used up",
                 "个账号用完了"), colors.red)
-            val at = detail?.at
-            listOfNotNull(
-                if (data.early > 0) words("${data.early} early", "${data.early} 个会提前用完") else null,
-                at?.let { remaining(it, now) }?.let { words("One back in $it", "${it}后恢复一个") },
-            ).joinToString(" · ")
+            buildAnnotatedString {
+                if (data.early > 0) append(usageFigures(words("${data.early} early", "${data.early} 个会提前用完")))
+                detail?.at?.let { at ->
+                    if (length > 0) append(" · ")
+                    val time = remaining(at, now)
+                    append(words("One back in $time", "${time}后恢复一个"))
+                }
+            }
         }
         data.early > 0 -> {
             SummaryFigure(data.early.toString(), words(if (data.early == 1) "account running low" else "accounts running low",
                 "个账号会提前用完"), colors.warn)
-            detail?.at?.let { remaining(it, now) }?.let { words("First in $it", "最早${it}后") }.orEmpty()
+            val time = detail?.at?.let { remaining(it, now) }
+            AnnotatedString(time?.let { words("First in $it", "最早${it}后") }.orEmpty())
         }
         else -> {
-            Text(title.big.headline(now, left), Modifier.heightIn(min = 34.dp), style = usageNumber(22),
+            val headline = title.big.headline(now, left)
+            Text(usageFigures(headline), Modifier.heightIn(min = 34.dp), style = usageLabel(22),
                 color = Palette.colors.ink)
-            when {
+            usageFigures(when {
                 total == 0 -> words("Sign in with a plan", "登录套餐账号")
                 detail?.kind == "tightest" -> words("Tightest window ${detail.percent}%", "最紧的窗口 ${detail.percent}%")
                 else -> detail?.headline(now, left).orEmpty()
-            }
+            })
         }
     }
     if (note.isNotEmpty()) {

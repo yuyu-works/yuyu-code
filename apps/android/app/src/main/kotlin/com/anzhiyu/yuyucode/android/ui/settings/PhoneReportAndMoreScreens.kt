@@ -867,6 +867,7 @@ internal fun AcknowledgementsSettingsSubScreen(
             Triple("KaTeX", "MIT", "https://github.com/KaTeX/KaTeX"),
             Triple("Mermaid", "MIT", "https://github.com/mermaid-js/mermaid"),
             Triple("JetBrains Mono", "OFL-1.1", "https://github.com/JetBrains/JetBrainsMono"),
+            Triple("Outfit", "OFL-1.1", "https://github.com/Outfitio/Outfit-Fonts"),
             Triple("Frost UI Serif", "OFL-1.1", "https://github.com/adobe-fonts/source-serif"),
             Triple("Simple Icons", "CC0-1.0", "https://simpleicons.org"),
             Triple("Lobe Icons", "MIT", "https://github.com/lobehub/lobe-icons"),

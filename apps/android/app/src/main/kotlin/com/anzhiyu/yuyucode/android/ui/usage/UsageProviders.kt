@@ -248,7 +248,7 @@ private fun BalanceCard(
                         "warn" -> colors.warn
                         else -> Palette.colors.ink2
                     }
-                    UsageCaption(if (r.out) words("Used up", "已用完") else words("$left left", "还剩 $left"),
+                    UsageCaption(usageFigures(if (r.out) words("Used up", "已用完") else words("$left left", "还剩 $left")),
                         Modifier.weight(1f), 13, color)
                 } else if (row.users.isNotEmpty()) {
                     UsageCaption(words(CountForms.english("%lld {agent|agents}", row.users.size), "${row.users.size} 个智能体在用"),

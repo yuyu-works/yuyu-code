@@ -128,6 +128,7 @@ val writeThirdPartyNotices = tasks.register<WriteThirdPartyNotices>("writeThirdP
     notices.from(
         "src/main/kotlin/com/anzhiyu/yuyucode/android/theme/Hugeicons-LICENSE.txt",
         "src/main/assets/licenses/JetBrainsMono-OFL.txt",
+        "src/main/assets/licenses/Outfit-OFL.txt",
         "../../../src/renderer/src/components/agents/marks/LICENSES.txt",
         "src/main/assets/licenses/SourceSerif4-OFL.txt",
         "src/main/assets/licenses/SymbolsNerdFont-LICENSE.txt",

@@ -55,7 +55,8 @@ private fun MapHeading(hold: State<String?>, byId: Map<String, AccountRow>, left
         Column(Modifier.width(width + 24.dp).height(height).background(usageColors.card, RoundedCornerShape(20.dp))
             .padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AccountName(held, Modifier.fillMaxWidth(), 23, 24.dp)
-            val reading = held.account.statusWindow?.takeUnless { held.unavailable }?.let {
+            val window = held.account.statusWindow?.takeUnless { held.unavailable }
+            val reading = window?.let {
                 if (it.displayPercent(left) == null) "${it.name} ${it.quotaText(left)}"
                 else YuyuStrings.tf(if (left) "Plan: %@ left %@" else "Plan: %@ used %@", it.name, it.quotaText(left))
             }
@@ -63,6 +64,11 @@ private fun MapHeading(hold: State<String?>, byId: Map<String, AccountRow>, left
             val status = usageColors.status(held, Palette.colors.ink)
             Text(buildAnnotatedString {
                 append(detail)
+                window?.displayPercent(left)?.let { percent ->
+                    val value = "$percent%"
+                    val start = detail.lastIndexOf(value)
+                    if (start >= 0) addStyle(usageNumberStyle.toSpanStyle(), start, start + value.length)
+                }
                 if (detail.isNotEmpty() && held.message.isNotEmpty()) append(words(", ", "，"))
                 withStyle(SpanStyle(color = status, fontWeight = FontWeight.SemiBold)) { append(held.message) }
             }, color = Palette.colors.ink3, fontSize = 14.sp, lineHeight = 20.sp,
@@ -108,7 +114,7 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         UsageValue(agent.count.toString(), 14, color = Palette.colors.ink3)
                     }
-                    agent.average?.let { UsageCaption(words("Avg $it% used", "平均用了 $it%"), size = 12) }
+                    agent.average?.let { UsageCaption(usageFigures(words("Avg $it% used", "平均用了 $it%")), size = 12) }
                 }
             }
             val height = bands.lastOrNull()?.let { it.y + it.height } ?: 0
