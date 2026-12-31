@@ -285,12 +285,26 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
 // summary to start another read with the version that just cleared it.
 const clearedBeforeFrame = new WeakSet<SessionSummary>()
 
-export function inboxRequestCurrent(sessionId: string, version: number): boolean {
+function inboxRequestCurrent(sessionId: string, version: number): boolean {
   const summary = useSessionsStore.getState().byId[sessionId]
   return (
     (useInboxRequestsStore.getState().versions[sessionId] ?? 0) === version &&
     (!summary || !clearedBeforeFrame.has(summary))
   )
+}
+
+function requestRevision(summary: SessionSummary, hostKey: string, version: number): string {
+  return `${userWaitingCount(summary)}:${hostKey}:${version}`
+}
+
+/** Swarm shares the overview queue, including the identity of each in-flight read and its retry. */
+export function fetchMemberRequests(summary: SessionSummary, version: number): void {
+  const hostKey = hostKeyFor(summary, useHostsStore.getState().status)
+  if (hostKey === 'away') return
+  const revision = requestRevision(summary, hostKey, version)
+  const bucket = useInboxRequestsStore.getState().bySession[summary.id]
+  if (bucket?.signature.startsWith(`${revision}:`)) return
+  fetchSessionRequests(summary.id, `${revision}:swarm`, revision, version)
 }
 
 function fetchSessionRequests(
@@ -302,6 +316,11 @@ function fetchSessionRequests(
   // Different mounts can share a read, but a late reply to an invalidated read never wins.
   if (!inboxRequestCurrent(sessionId, version)) return
   if (inFlight.get(sessionId)?.revision === revision) return
+  if (retryTimers.has(sessionId)) {
+    const bucket = useInboxRequestsStore.getState().bySession[sessionId]
+    if (bucket?.signature.startsWith(`${revision}:`)) return
+    clearSessionRetry(sessionId)
+  }
   const read = { revision }
   const current = () => inFlight.get(sessionId) === read && inboxRequestCurrent(sessionId, version)
   inFlight.set(sessionId, read)
@@ -314,7 +333,11 @@ function fetchSessionRequests(
         clearSessionRetry(sessionId)
         const suggestions = result.suggestions ?? []
         const receive = useSuggestionsStore.getState().receive
-        for (const suggestion of suggestions) receive(suggestion)
+        for (const suggestion of suggestions) {
+          if (!current()) return
+          receive(suggestion)
+        }
+        if (!current()) return
         useInboxRequestsStore.getState().setBucket(sessionId, {
           signature,
           version,
@@ -842,7 +865,7 @@ export function useInboxRequests(
       waitingSessions.map((summary) => {
         const hostKey = hostKeyFor(summary, hostsStatus)
         const version = versions[summary.id] ?? 0
-        const revision = `${userWaitingCount(summary)}:${hostKey}:${version}`
+        const revision = requestRevision(summary, hostKey, version)
         return {
           sessionId: summary.id,
           away: hostKey === 'away',
@@ -870,10 +893,6 @@ export function useInboxRequests(
         continue
       }
       if (current[sessionId]?.signature === signature) continue
-      if (retryTimers.has(sessionId)) {
-        if (current[sessionId]?.signature.startsWith(`${revision}:`)) continue
-        clearSessionRetry(sessionId)
-      }
       fetchSessionRequests(sessionId, signature, revision, version)
     }
   }, [planKey, scoped]) // eslint-disable-line react-hooks/exhaustive-deps
