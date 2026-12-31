@@ -5,8 +5,8 @@ import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.LaneTarget
 import com.anzhiyu.yuyucode.kit.remote.MuxStream
 import com.anzhiyu.yuyucode.kit.remote.MuxStreamEvent
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
@@ -21,27 +21,29 @@ class RemoteDesktopClipPath internal constructor(
     private val video: MuxStream,
     private val aim: (RemoteDesktopViewerToHostControl.ClipboardTarget) -> Boolean,
 ) {
-    private class Write(val bytes: ByteArray, val done: CompletableDeferred<Unit>?)
-    private val writes = Channel<Write>(32)
-    private val received = Channel<ClipFrame>(2)
-    internal val frames: ReceiveChannel<ClipFrame> get() = received
+    internal class Inbound(val source: MuxStream, val frame: ClipFrame)
+    private class Write(val source: MuxStream?, val bytes: ByteArray?, val frame: MuxStream.Frame)
+    private val writes = Channel<Write>(32, onUndeliveredElement = { it.frame.written.cancel() })
+    private val received = Channel<Inbound>(2)
+    internal val frames: ReceiveChannel<Inbound> get() = received
     internal val pace = ClipPace()
-    internal val ready = CompletableDeferred<Boolean>()
     @Volatile private var stream: MuxStream? = null
     @Volatile private var retired = false
+    val isClosed: Boolean get() = retired
     internal val connected: Boolean
         get() = !retired && !lane.isClosed && !control.isClosed && !control.isRemoteEnded && !video.isClosed &&
             stream?.let { !it.isClosed && !it.isRemoteEnded } == true
 
     private val job = scope.launch {
         try {
-            val clip = lane.openStream(
-                LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.CLIP_CHANNEL),
-                initWindow = CLIP_WINDOW, meta = jsonObj("viewerId" to viewerId, "v" to 1),
-            )
-            stream = clip
-            ready.complete(connected)
-            if (!retired) run(clip)
+            do {
+                val clip = lane.openStream(
+                    LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.CLIP_CHANNEL),
+                    initWindow = CLIP_WINDOW, meta = jsonObj("viewerId" to viewerId, "v" to 1),
+                )
+                stream = clip
+                if (!connected || !run(clip)) break
+            } while (!retired)
         } catch (_: Exception) {
             // Unsupported, declined, interrupted and malformed streams all leave text available.
         } finally {
@@ -56,33 +58,60 @@ class RemoteDesktopClipPath internal constructor(
 
     private fun finish() {
         retired = true
-        ready.complete(false)
         received.cancel()
         writes.cancel()
         stream?.cancel()
         stream = null
     }
 
-    internal suspend fun target(id: Long): Boolean {
-        val marker = RemoteDesktopViewerToHostControl.ClipboardTarget(id)
-        if (!connected || !aim(marker)) return false
-        marker.written.await()
+    /** A new paste waits behind the preceding cancellation, including any stream replacement. */
+    internal suspend fun awaitReady(): Boolean {
+        val wait = MuxStream.Frame { true }
+        if (!enqueue(Write(null, null, wait))) return false
+        wait.written.await()
         return connected
     }
 
-    internal fun send(frame: ClipFrame, done: CompletableDeferred<Unit>? = null): Boolean {
-        if (!connected) return false
-        if (writes.trySend(Write(frame.encode(), done)).isSuccess) return true
+    internal suspend fun target(id: Long, current: suspend () -> Boolean): Boolean {
+        var started = false
+        val delivery = MuxStream.Frame { started || current().also { started = it } }
+        if (!connected || !aim(RemoteDesktopViewerToHostControl.ClipboardTarget(id, delivery))) return false
+        delivery.written.await()
+        return connected
+    }
+
+    internal fun send(frame: ClipFrame, delivery: MuxStream.Frame = MuxStream.Frame { true }): Boolean =
+        connected && enqueue(Write(stream, frame.encode(), delivery))
+
+    private fun enqueue(write: Write): Boolean {
+        if (writes.trySend(write).isSuccess) return true
         retire()
         return false
     }
 
-    private suspend fun run(clip: MuxStream) = coroutineScope {
-        // Once a header is sent, finish the frame even if a paste is cancelled while awaiting credit.
+    private suspend fun run(clip: MuxStream): Boolean = coroutineScope {
+        var restart = false
         val writer = launch {
             for (write in writes) {
-                clip.write(write.bytes)
-                write.done?.complete(Unit)
+                val delivery = write.frame
+                if (write.bytes == null) {
+                    delivery.written.complete(Unit)
+                    continue
+                }
+                if (write.source !== clip) {
+                    delivery.written.cancel()
+                    continue
+                }
+                val sending = launch(start = CoroutineStart.LAZY) { clip.write(write.bytes, delivery) }
+                delivery.written.invokeOnCompletion { if (it != null) sending.cancel() }
+                sending.start()
+                sending.join()
+                if (delivery.partial) {
+                    // A CANCEL here would be decoded as the missing image bytes.
+                    restart = true
+                    clip.cancel()
+                    break
+                }
             }
         }
         try {
@@ -90,7 +119,7 @@ class RemoteDesktopClipPath internal constructor(
             for (event in clip.events) {
                 when (event) {
                     is MuxStreamEvent.Data -> {
-                        for (frame in decoder.push(event.data)) received.send(frame)
+                        for (frame in decoder.push(event.data)) received.send(Inbound(clip, frame))
                         clip.consume(event.data.size)
                     }
                     else -> break
@@ -98,6 +127,8 @@ class RemoteDesktopClipPath internal constructor(
             }
         } finally {
             writer.cancel()
+            writer.join()
         }
+        restart
     }
 }

@@ -5,7 +5,9 @@ import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { HostLink, LinkState } from '@shared/remote/link'
 import type { Welcome } from '@shared/remote/protocol'
+import { makeWelcome as hostWelcome } from '@shared/remote/testing-link'
 import type { WebDataLane } from '@shared/remote/web-data-lane'
+import { DEFAULT_SCHEDULE, DEFAULT_SCOPE } from '@shared/routines'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { HostPool } from './host-pool'
@@ -42,6 +44,9 @@ function stubBrowserGlobals() {
   })
 }
 
+const connected: LinkState = { kind: 'connected', welcome: hostWelcome() }
+const reconnecting: LinkState = { kind: 'reconnecting', reason: null, kept: true }
+
 function createFakeLink(
   requestImpl: (
     method: string,
@@ -55,7 +60,7 @@ function createFakeLink(
   const adminListeners = new Set<(event: HostAdminEvent) => void>()
   const request = vi.fn(requestImpl)
   const stop = vi.fn()
-  let currentState: LinkState = { kind: 'connecting' }
+  let currentState: LinkState = connected
   const link = {
     get state(): LinkState {
       return currentState
@@ -86,6 +91,7 @@ function createFakeLink(
     link,
     request,
     stop,
+    stateListeners,
     setState: (next: LinkState) => {
       currentState = next
       for (const listener of stateListeners) listener(next)
@@ -1088,7 +1094,9 @@ describe('webApi avatars and resync recovery', () => {
       onClose: (listener: (error?: PortError) => void) => void closing.push(listener),
       cancel: async () => {},
     }
-    const api = webApi(createFakeLink(async () => null).link, fakeSettings, {
+    const { link, setState } = createFakeLink(async () => null)
+    setState({ kind: 'connected', welcome: { ...hostWelcome(), features: [DATA_LANE_FEATURE] } })
+    const api = webApi(link, fakeSettings, {
       id: 'host-1',
       address: null,
       known: { name: 'Mac', deviceName: 'Chrome' },
@@ -1606,6 +1614,85 @@ describe('webApi avatars and resync recovery', () => {
         command: { kind: 'open-session', sessionId: 'sess-peer' },
       },
     })
+  })
+
+  async function pendingRequest(state: LinkState = connected) {
+    vi.useFakeTimers()
+    stubBrowserGlobals()
+    const { webApi } = await import('./api')
+    const reply = Promise.withResolvers<unknown>()
+    const fake = createFakeLink((method) => {
+      if (method === 'host.info') return Promise.resolve({})
+      if (method === 'themes.get') return Promise.resolve({ installed: [], failed: [] })
+      return reply.promise
+    })
+    fake.setState(state)
+    const api = webApi(fake.link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+    return { api, fake, reply, listeners: fake.stateListeners.size }
+  }
+
+  it.each([reconnecting, { kind: 'connecting' } as const])(
+    'waits for a single routines.create reply while $kind',
+    async (state) => {
+      const { api, fake, reply, listeners } = await pendingRequest(state)
+      const done = vi.fn()
+      const result = api.agents.request('routines.create', {
+        name: 'Daily check',
+        prompt: 'Check status',
+        projectPath: null,
+        agentId: 'codex',
+        options: [],
+        trigger: { kind: 'schedule', schedule: DEFAULT_SCHEDULE },
+        scope: DEFAULT_SCOPE,
+        timeLimitMinutes: 15,
+        keptRunSessions: 25,
+      })
+      void result.then(done, done)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(done).not.toHaveBeenCalled()
+      fake.setState(connected)
+      reply.resolve({ id: 'r-000000000001' })
+      await expect(result).resolves.toEqual({ id: 'r-000000000001' })
+      const creates = fake.request.mock.calls.filter(([method]) => method === 'routines.create')
+      expect(creates).toHaveLength(1)
+      expect(fake.stateListeners.size).toBe(listeners)
+    },
+  )
+
+  it('gives a resumed request a full limit and stops listening on timeout', async () => {
+    const { api, fake, listeners } = await pendingRequest()
+    const done = vi.fn()
+    void api.providers.list().then(done, done)
+    await vi.advanceTimersByTimeAsync(5_000)
+    fake.setState(reconnecting)
+    // Late progress from the old connection must not restart the timer.
+    const progress = fake.request.mock.calls[0]![3]!
+    progress()
+    await vi.advanceTimersByTimeAsync(30_000)
+    fake.setState(connected)
+    await vi.advanceTimersByTimeAsync(hostRequestLimit('providers.list')! - 1)
+    expect(done).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'timeout' }))
+    expect(fake.stateListeners.size).toBe(listeners)
+    expect(fake.stop).not.toHaveBeenCalled()
+  })
+
+  it('reports a lost session and stops listening while disconnected', async () => {
+    const { api, fake, reply, listeners } = await pendingRequest()
+    const result = api.agentProviders.listAll()
+    expect(fake.stateListeners.size).toBe(listeners + 1)
+    fake.setState(reconnecting)
+    const error = { name: 'PortRequestError', code: 'host_restarted' }
+    reply.reject(error)
+    await expect(result).rejects.toBe(error)
+    expect(fake.stateListeners.size).toBe(listeners)
   })
 
   it('times out stalled direct host requests per hostRequestLimit without disconnecting or killing unlimited methods', async () => {

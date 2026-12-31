@@ -55,6 +55,13 @@ extension View {
     modifier(DrawerPresenter(shown: isPresented, drawer: content))
   }
 
+  /// Run before the closing animation, including when the user pulls the drawer down.
+  func drawer<C: View>(
+    isPresented: Binding<Bool>, willDismiss: @escaping @MainActor () -> Void, @ViewBuilder content: @escaping () -> C
+  ) -> some View {
+    modifier(DrawerPresenter(shown: isPresented, willDismiss: willDismiss, drawer: content))
+  }
+
   /// Opens a drawer for the item set.
   func drawer<Item: Identifiable, C: View>(item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> C)
     -> some View
@@ -98,6 +105,7 @@ private struct ItemDrawerPresenter<Item: Identifiable, C: View>: ViewModifier {
 
 private struct DrawerPresenter<C: View>: ViewModifier {
   @Binding var shown: Bool
+  var willDismiss: (@MainActor () -> Void)? = nil
   @ViewBuilder let drawer: () -> C
   @Environment(\.inSplitLayout) private var inSplitLayout
   @State private var source = CGRect.zero
@@ -110,7 +118,7 @@ private struct DrawerPresenter<C: View>: ViewModifier {
         if inSplitLayout { source = frame }
       }
       .fullScreenCover(isPresented: $shown) {
-        DrawerStage(shown: $shown, source: inSplitLayout ? source : nil, content: drawer)
+        DrawerStage(shown: $shown, source: inSplitLayout ? source : nil, willDismiss: willDismiss, content: drawer)
           .presentationBackground(.clear)
       }
       .transaction(value: shown) { $0.disablesAnimations = true }
@@ -121,6 +129,7 @@ private struct DrawerStage<C: View>: View {
   @Binding var shown: Bool
   /// The control a card hangs from; nil for a drawer.
   let source: CGRect?
+  let willDismiss: (@MainActor () -> Void)?
   @ViewBuilder let content: () -> C
   @State private var out = false
   @State private var leaving = false
@@ -188,6 +197,7 @@ private struct DrawerStage<C: View>: View {
   private func away() {
     guard !leaving, !dismissLocked else { return }
     leaving = true
+    willDismiss?()
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     withAnimation(.spring(duration: 0.32, bounce: 0)) {
       out = false

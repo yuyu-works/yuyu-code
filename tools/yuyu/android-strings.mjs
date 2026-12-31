@@ -1178,6 +1178,7 @@ function brandTable(source) {
     ],
     ['The sound stopped. Tap to try again', '声音断了，再点一次试试'],
     ['Transferring image · %lld%%', '正在送图片 · %lld%%'],
+    ['Couldn’t paste the image.', '这张图没贴成'],
     ['This image is too large to transfer.', '这张图太大，没有带过去'],
     ['The image is on the other computer’s clipboard.', '图已经在那边的剪贴板里了'],
     ['Switch display', '换显示器'],

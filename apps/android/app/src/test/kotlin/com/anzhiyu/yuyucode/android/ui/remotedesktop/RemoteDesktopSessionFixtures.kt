@@ -147,6 +147,7 @@ internal class FakeRemoteTransport(
     override val sessions = MutableStateFlow<Int?>(null)
     var readiness = RemoteChannel.DesktopReadiness.READY
     override suspend fun readiness() = readiness
+    var openSession: ((RemoteDesktopBinaryOpenParams) -> RemoteDesktopBinarySessionHandle)? = null
     val openedSessions = CopyOnWriteArrayList<FakeBinarySession>()
     val closeP2pCount = AtomicInteger(0)
     private val nextSessionIndex = AtomicInteger(1)
@@ -158,6 +159,7 @@ internal class FakeRemoteTransport(
     }
 
     override fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle {
+        openSession?.let { return it(params) }
         val idx = nextSessionIndex.getAndIncrement()
         return FakeBinarySession(viewerId = "rd_test_$idx", openParams = params).also {
             openedSessions.add(it)
@@ -225,6 +227,7 @@ internal fun TestScope.createHarness(
         RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024)
     },
     phoneClipboard: RemoteDesktopPhoneClipboard? = null,
+    onToast: (String) -> Unit = {},
     mainExecutor: (() -> Unit) -> Unit = { it() },
     attachSurface: Boolean = true,
     confirm: suspend (String) -> Boolean = { false },
@@ -242,7 +245,7 @@ internal fun TestScope.createHarness(
         host = host,
         scope = controllerScope,
         onRemoteCursorUpdate = {},
-        onToast = {},
+        onToast = onToast,
         confirmRdRelay = confirm,
         remoteTransport = transport,
         mainExecutor = mainExecutor,

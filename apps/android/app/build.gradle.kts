@@ -81,6 +81,8 @@ android {
         checkReleaseBuilds = false
     }
 
+    sourceSets.getByName("test").java.srcDir("../yuyu-kit/src/test/kotlin/fixtures")
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }

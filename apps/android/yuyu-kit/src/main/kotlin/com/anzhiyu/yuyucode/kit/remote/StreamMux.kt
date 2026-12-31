@@ -52,6 +52,11 @@ enum class StreamMuxRole {
 interface StreamMuxTransport {
     fun sendJson(message: DataLaneControlMessage)
     fun sendBytes(stream: UInt, data: ByteArray)
+    fun sendBytesIf(stream: UInt, data: ByteArray, permitted: () -> Boolean): Boolean {
+        if (!permitted()) return false
+        sendBytes(stream, data)
+        return true
+    }
     fun bufferedBytes(): Int = 0
     suspend fun drained(below: Int) {}
 }
@@ -99,6 +104,7 @@ class MuxStream internal constructor(
 ) {
     private val lock = Any()
     private val writeMutex = Mutex()
+    private val initialWindow = initialSendCredit
     private var _sendCredit: Int = initialSendCredit
     private var _receiveWindow: Int = initialReceiveWindow
     private var recvInFlight: Int = 0
@@ -136,7 +142,16 @@ class MuxStream internal constructor(
      * Writes [data] in chunks bounded by frame limit and per-stream [sendCredit].
      * Suspends waiting for `lane.credit` when `sendCredit == 0` without blocking sibling streams.
      */
-    suspend fun write(data: ByteArray) {
+    suspend fun write(data: ByteArray) = write(data, null)
+
+    /** Optional frame boundary for callers that can withdraw a write while it waits for credit. */
+    internal class Frame(val permitted: suspend () -> Boolean) {
+        val written = CompletableDeferred<Unit>()
+        @Volatile var submittingTail = false
+        var partial = false
+    }
+
+    internal suspend fun write(data: ByteArray, frame: Frame?) {
         if (data.isEmpty()) return
         writeMutex.withLock {
             checkWritable()
@@ -147,12 +162,40 @@ class MuxStream internal constructor(
                 currentCoroutineContext().ensureActive()
 
                 val desired = minOf(DataLaneConstants.BYTES_PER_FRAME, data.size - offset)
-                val reserved = reserveSendCredit(desired)
+                // Leave room for batched credit updates. Tiny peer windows still need split writes.
+                val minimum = if (frame != null && desired <= initialWindow * (1 - creditThreshold)) desired else 1
+                val reserved = reserveSendCredit(desired, minimum)
+                if (frame != null) {
+                    try {
+                        if (!frame.permitted()) {
+                            applyRemoteCredit(reserved)
+                            frame.written.cancel()
+                            return
+                        }
+                        currentCoroutineContext().ensureActive()
+                    } catch (error: Throwable) {
+                        applyRemoteCredit(reserved)
+                        throw error
+                    }
+                }
                 val slice = data.copyOfRange(offset, offset + reserved)
                 offset += reserved
 
                 try {
-                    mux.transport.sendBytes(id, slice)
+                    if (frame == null) {
+                        mux.transport.sendBytes(id, slice)
+                    } else {
+                        val sent = mux.transport.sendBytesIf(id, slice) {
+                            if (offset == data.size) frame.submittingTail = true
+                            frame.written.isActive
+                        }
+                        if (!sent) {
+                            applyRemoteCredit(reserved)
+                            return
+                        }
+                        frame.partial = offset < data.size
+                        if (!frame.partial) frame.written.complete(Unit)
+                    }
                 } catch (e: CancellationException) {
                     finalize(HostRpcException("unavailable", "Failed writing to stream $id"))
                     throw e
@@ -340,7 +383,7 @@ class MuxStream internal constructor(
         }
     }
 
-    private suspend fun reserveSendCredit(maxDesired: Int): Int {
+    private suspend fun reserveSendCredit(maxDesired: Int, minimum: Int): Int {
         while (true) {
             currentCoroutineContext().ensureActive()
             var taken = 0
@@ -348,7 +391,7 @@ class MuxStream internal constructor(
             synchronized(lock) {
                 when {
                     _closed -> failErr = closeError ?: HostRpcException("unavailable", "Stream $id is closed")
-                    _sendCredit > 0 -> {
+                    _sendCredit >= minimum -> {
                         taken = minOf(maxDesired, _sendCredit)
                         _sendCredit -= taken
                     }
@@ -363,7 +406,7 @@ class MuxStream internal constructor(
                         _closed -> Result.failure(
                             closeError ?: HostRpcException("unavailable", "Stream $id is closed"),
                         )
-                        _sendCredit > 0 -> Result.success(Unit)
+                        _sendCredit >= minimum -> Result.success(Unit)
                         else -> {
                             creditWaiters.add(cont)
                             null

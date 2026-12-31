@@ -93,7 +93,7 @@ internal interface RemoteDesktopBinarySessionHandle {
     fun close()
 }
 
-private class RealRemoteDesktopBinarySessionHandle(
+internal class RealRemoteDesktopBinarySessionHandle(
     private val delegate: RemoteDesktopBinarySession,
 ) : RemoteDesktopBinarySessionHandle {
     override val viewerToReplace get() = delegate.viewerToReplace
@@ -235,6 +235,8 @@ internal class RemoteDesktopSessionController(
                         RemoteDesktopClipboardShare.Notice.TOO_LONG -> longClipboardText()
                         RemoteDesktopClipboardShare.Notice.IMAGE_STORED ->
                             YuyuStrings.t("The image is on the other computer’s clipboard.")
+                        RemoteDesktopClipboardShare.Notice.IMAGE_FAILED ->
+                            YuyuStrings.t("Couldn’t paste the image.")
                         RemoteDesktopClipboardShare.Notice.IMAGE_LARGE ->
                             YuyuStrings.t("This image is too large to transfer.")
                         RemoteDesktopClipboardShare.Notice.NOT_TAKEN ->
@@ -244,6 +246,8 @@ internal class RemoteDesktopSessionController(
             },
         )
     }
+
+    val clipboardAccess = RemoteDesktopClipboardAccess({ clipboard?.loseFocus() }) { clipboard?.interrupt() }
 
     private var lastKeyframeReqAtMs: Long? = null
     private var pictureGeneration: Long = 0L
@@ -571,10 +575,12 @@ internal class RemoteDesktopSessionController(
     }
 
     /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */
-    fun pasteFromPhone(onUnavailable: () -> Unit = {}): Boolean = clipboard?.paste(onUnavailable) == true
+    fun pasteFromPhone(physical: Boolean = false, fallback: () -> Unit = {}) = clipboard?.paste(physical, fallback) == true
 
-    fun pasteShortcut(key: RemoteKey, mac: Boolean): Boolean =
-        key == shortcutKey(RemoteDesktopShortcut.PASTE, mac) && pasteFromPhone {
+    val imagesNegotiated get() = clipboard?.imagesNegotiated == true
+
+    fun pasteShortcut(key: RemoteKey, mac: Boolean, physical: Boolean = false): Boolean =
+        key == shortcutKey(RemoteDesktopShortcut.PASTE, mac) && pasteFromPhone(physical) {
             sendInput(RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers))
         }
 
@@ -584,7 +590,7 @@ internal class RemoteDesktopSessionController(
         val state = _uiState.value
         val session = binarySession ?: return false
         return !stopped && !pausedByLifecycle && !session.isClosed && state.viewerId == session.viewerId &&
-            state.sharesClipboard && state.canControl &&
+            clipboardAccess.allowed && state.sharesClipboard && state.canControl &&
             (state.activeController == null || state.activeController.viewerId == state.viewerId)
     }
 
@@ -1684,7 +1690,7 @@ internal class RemoteDesktopSessionController(
             if (bin.pendingMode == RemoteDesktopMode.VIEW && !event.isRelease()) return
             trackHeldInput(event)
             clipboard?.noteInput(event)
-            bin.send(RemoteDesktopViewerToHostControl.Input(event))
+            bin.send(inputCoalescer.message(event))
             return
         }
         val vid = _uiState.value.viewerId ?: return

@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.remote.MuxStream
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -393,6 +394,9 @@ enum class RemoteDesktopKeyAction(val rawValue: String) {
  * Typed remote desktop input event serialized over `remoteDesktop.input`.
  */
 sealed class RemoteDesktopInputEvent {
+    // Local only. A paste shortcut or explicit typing can wait behind earlier control messages.
+    internal var pasteDelivery: MuxStream.Frame? = null
+
     /** Absolute cursor move with coordinates normalized and clamped to `[0.0, 1.0]`. */
     data class MouseMove(
         val x: Double,
@@ -869,6 +873,11 @@ class RemoteDesktopOpenEventBuffer(
  */
 class RemoteDesktopInputCoalescer {
     private val lock = Any()
+    private val pending = RemoteDesktopQueuedInput()
+
+    /** Bind discrete events and flushed moves to this period of control before joining the FIFO. */
+    fun message(event: RemoteDesktopInputEvent) = synchronized(lock) { pending.message(event) }
+
     private var pendingMove: RemoteDesktopInputEvent.MouseMove? = null
     private var pendingRel: RemoteDesktopInputEvent.MouseMoveRel? = null
     private var pendingWheel: RemoteDesktopInputEvent.Wheel? = null
@@ -931,6 +940,7 @@ class RemoteDesktopInputCoalescer {
         }
 
     fun reset() = synchronized(lock) {
+        pending.invalidate()
         pendingMove = null
         pendingRel = null
         pendingWheel = null

@@ -16,6 +16,8 @@ val BackgroundTask.reportedExitCode: Long?
 val BackgroundTask.hostFailureReason: String?
     get() = summary?.takeIf { status == BackgroundTask.Status.FAILED && it.isNotBlank() && reportedExitCode == null }
 
+enum class BoardStatus { LIVE, UPDATING, CONNECTING, LOST }
+
 data class SessionBoardWork(
     val runningAgents: List<SessionSummary>,
     val waitingAgents: List<SessionSummary>,
@@ -27,8 +29,9 @@ data class SessionBoardWork(
     val taskCount: Int,
     val agentCount: Int,
     val unnamed: Boolean,
-    val live: Boolean,
+    val status: BoardStatus,
 ) {
+    val live get() = status == BoardStatus.LIVE
     val hasWork get() = lastCount > 0 || unnamed
     val lastCount get() = agentCount + taskCount
     val runningCount get() = if (live) lastCount else 0
@@ -39,10 +42,22 @@ fun sessionBoardWork(
     id: String,
     sessions: List<SessionSummary>,
     tasks: List<BackgroundTask>,
-    live: Boolean,
+    online: Boolean,
     hasSwarm: Boolean = false,
     swarmMembers: List<SwarmMember> = emptyList(),
+    connecting: Boolean = false,
+    awaitingRound: Boolean? = null,
+    restarting: Boolean = false,
+    closed: Boolean = false,
+    sessionsPending: Boolean = false,
+    sessionMatches: Boolean = true,
+    threadLive: Boolean = true,
 ): SessionBoardWork {
+    val status = when {
+        online -> if (sessionsPending || !sessionMatches || !threadLive) BoardStatus.UPDATING else BoardStatus.LIVE
+        restarting || (!closed && (awaitingRound ?: connecting)) -> BoardStatus.CONNECTING
+        else -> BoardStatus.LOST
+    }
     val summaries = sessions.associateBy { it.id }
     val children = summaries.values
         .filter { it.origin == SessionOrigin.SUBAGENT && it.archivedAt == null && it.prepared == null }
@@ -112,6 +127,6 @@ fun sessionBoardWork(
         taskCount = taskCount,
         agentCount = agents,
         unnamed = taskCount == 0 && agents == 0 && still.unnamed,
-        live = live,
+        status = status,
     )
 }

@@ -1,0 +1,742 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package com.anzhiyu.yuyucode.android.ui.remotedesktop
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipDescription
+import android.net.Uri
+import android.os.PersistableBundle
+import android.view.InputDevice
+import android.view.KeyEvent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import com.anzhiyu.yuyucode.android.system.AppLockAndPrivacyTest.FakeAppLockPrefs
+import com.anzhiyu.yuyucode.android.system.AppLockController
+import com.anzhiyu.yuyucode.android.system.BiometricAuthOutcome
+import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
+import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.ClipImage
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControlDecoder
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import com.anzhiyu.yuyucode.kit.remote.DataLaneRouteKind
+import com.anzhiyu.yuyucode.kit.remote.MuxIncomingRequest
+import com.anzhiyu.yuyucode.kit.remote.MuxStream
+import com.anzhiyu.yuyucode.kit.remote.MuxStreamEvent
+import com.anzhiyu.yuyucode.kit.remote.createInMemoryDataLaneHarness
+import java.nio.ByteBuffer
+import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, manifest = Config.NONE)
+class RemoteDesktopClipEntryTest {
+    private val png = Base64.getDecoder().decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    )
+    private var snapshot: ClipData? = null
+    private var text = ""
+    private var image = true
+    private var privateCopy = false
+    private var privateOnRead = false
+    private var inspections = 0
+    private var reads = 0
+    private var duringRead: () -> Unit = {}
+    private var denied = false
+    private var unavailableImage = false
+    private var opens = 0
+    private var loading: CompletableDeferred<Unit>? = null
+    private var storing: CompletableDeferred<Unit>? = null
+    private var staging = false
+    private var publications = 0
+    private var texts = 0
+    @Volatile private var drain: suspend () -> Unit = {}
+    private val phone = object : RemoteDesktopPhoneClipboard {
+        override var stamp = 1L
+        override val revision get() = RemoteDesktopPhoneClipboard.Revision(stamp)
+        override fun pasteStamp(images: Boolean, physical: Boolean): Long? {
+            inspections++
+            val types = listOfNotNull("image/png".takeIf { image }, "text/plain".takeIf { text.isNotEmpty() })
+            val metadata = ClipDescription("sample", types.toTypedArray()).apply {
+                extras = PersistableBundle().apply { putBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE, privateCopy) }
+            }
+            return stamp.takeIf { metadata.allowsPaste(images, physical) }
+        }
+        override fun read(): RemoteDesktopPhoneClipboard.Held? {
+            reads++
+            duringRead()
+            if (denied) return null
+            val load: (suspend () -> ByteArray?)? = if (image) suspend {
+                opens++
+                withContext(NonCancellable) { loading?.await() }
+                png.takeUnless { unavailableImage }
+            } else null
+            snapshot?.let { clip -> return requireNotNull(clip.forRemotePaste { requireNotNull(load).invoke() }) }
+            return RemoteDesktopPhoneClipboard.Held(text, privateCopy || privateOnRead, load)
+        }
+        override fun write(text: String): Boolean {
+            texts++
+            stamp++
+            return true
+        }
+        override suspend fun writeImage(
+            image: ClipImage, bytes: ByteArray, current: () -> Boolean, published: (Long?) -> Unit,
+        ): Boolean {
+            staging = true
+            withContext(NonCancellable) { storing?.await() }
+            staging = false
+            if (!current()) return false
+            publications++
+            published(++stamp)
+            return true
+        }
+    }
+
+    private val ui = TestScope()
+    private val notices = mutableListOf<String>()
+    private lateinit var controller: RemoteDesktopSessionController
+    private lateinit var session: RemoteDesktopBinarySession
+    private lateinit var control: MuxStream
+    private val decoder = RemoteDesktopControlDecoder()
+
+    private suspend fun until(condition: () -> Boolean) {
+        while (true) {
+            ui.runCurrent()
+            if (condition()) return
+            delay(1)
+        }
+    }
+
+    private fun desktop(images: Boolean = true, test: suspend (MuxIncomingRequest?) -> Unit) = runBlocking {
+        val incoming = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+        val lane = createInMemoryDataLaneHarness(this, DataLaneRouteKind.DIRECT, drain = { drain() }) { incoming.trySend(it) }
+        val h = ui.createHarness(phoneClipboard = phone, onToast = { notices += it })
+        try {
+            withTimeout(15_000) {
+                requireNotNull(h.transport).openSession = { params ->
+                    session = RemoteDesktopBinarySession.attach(lane.lane, params)
+                    RealRemoteDesktopBinarySessionHandle(session)
+                }
+                controller = h.controller
+                controller.start()
+                ui.runCurrent()
+                control = incoming.receive().accept()
+                val video = incoming.receive().accept()
+                val capabilities = if (images) listOf(JsonPrimitive("clipboard.image")) else emptyList()
+                control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+                    "type" to "session.ready", "viewerId" to session.viewerId, "mode" to "control",
+                    "codec" to "h264", "width" to 1920, "height" to 1080,
+                    "clipboard" to true, "capabilities" to JsonArray(capabilities),
+                )))
+                until { controller.uiState.value.sharesClipboard }
+                for ((index, kind) in listOf(RemoteDesktopFrameKind.CONFIG, RemoteDesktopFrameKind.KEY).withIndex()) {
+                    val payload = if (index == 0) buildValidAvcC() else buildAvccAccessUnit(64)
+                    video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(RemoteDesktopVideoPacket(
+                        kind, 0, false, true, index.toUInt() + 1u, 1uL, 1920, 1080, payload,
+                    )))
+                }
+                until { controller.uiState.value.canControl }
+                test(if (images) incoming.receive() else null)
+            }
+        } finally {
+            h.tearDown()
+            lane.close()
+        }
+    }
+
+    private fun sendKey(key: RemoteKey) {
+        controller.sendInput(RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers))
+    }
+
+    private fun panel(mac: Boolean = false) =
+        controller.panelShortcut(RemoteDesktopShortcut.PASTE, mac, ::sendKey)
+
+    private fun physical(mac: Boolean = false, repeat: Int = 0, action: Int = KeyEvent.ACTION_DOWN) {
+        val modifier = if (mac) KeyEvent.META_META_ON else KeyEvent.META_CTRL_ON
+        val key = KeyEvent(1L, 2L, action, KeyEvent.KEYCODE_V, repeat, modifier, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        assertTrue(controller.externalKeyEvent(key, mac, ::sendKey))
+    }
+
+    private suspend fun receive(stream: MuxStream): ByteArray {
+        var event: MuxStreamEvent? = null
+        until {
+            event = stream.events.tryReceive().getOrNull()
+            event != null
+        }
+        val data = (event as MuxStreamEvent.Data).data
+        stream.consume(data.size)
+        return data
+    }
+
+    private suspend fun expect(clip: MuxStream, kind: Int, id: Int): ByteBuffer {
+        val data = ByteBuffer.wrap(receive(clip))
+        assertEquals(kind, data.get(1).toInt())
+        assertEquals(id, data.getInt(4))
+        return data
+    }
+
+    private suspend fun hostFrame(clip: MuxStream, kind: Int, id: Int) {
+        val body = when (kind) {
+            1 -> """{"kind":"image","mime":"image/png","width":1,"height":1}""".encodeToByteArray()
+            3 -> png
+            else -> byteArrayOf()
+        }
+        clip.write(ByteBuffer.allocate(16 + body.size).put(1).put(kind.toByte()).putShort(0)
+            .putInt(id).putInt(if (kind == 1) png.size else 0).putInt(body.size).put(body).array())
+    }
+
+    private suspend fun hostText(id: Int) {
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard", "id" to id, "part" to 0, "parts" to 1, "text" to "remote",
+        )))
+    }
+
+    private suspend fun nextControl(): JsonObject {
+        while (true) {
+            val bytes = receive(control)
+            val message = decoder.push(bytes).single()
+            if (message.str("type") in listOf("input", "clipboard", "clipboard.target")) return message
+        }
+    }
+
+    @Test
+    fun oldHostForwardsEveryPressWithoutInspectingThePhone() = desktop(images = false) {
+        for (mac in listOf(true, false)) {
+            for (copy in listOf("new words", "")) {
+                text = copy
+                phone.stamp++
+                physical(mac)
+                physical(mac, repeat = 1)
+                physical(mac, action = KeyEvent.ACTION_UP)
+                val key = shortcutKey(RemoteDesktopShortcut.PASTE, mac)
+                val event = RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers)
+                repeat(2) { assertEquals(RemoteDesktopViewerToHostControl.Input(event).toJson(), nextControl()) }
+            }
+        }
+        assertEquals(0, inspections)
+        assertEquals(0, reads)
+        assertEquals(0, opens)
+        text = "panel"
+        phone.stamp++
+        panel()
+        assertEquals("panel", nextControl().str("text"))
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun newHostSharesOneImageAcrossRepeatedPresses() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        physical()
+        physical(repeat = 1)
+        physical(action = KeyEvent.ACTION_UP)
+        physical(mac = true)
+        until { opens == 1 }
+        expect(clip, 1, 1)
+        assertEquals("clipboard.target", nextControl().str("type"))
+        sendKey(RemoteKey("KeyA"))
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyA")).toJson(), nextControl())
+        assertEquals(2, reads)
+        assertEquals(1, opens)
+    }
+
+    @Test
+    fun newCopiesStayOrderedAndOnlyTheSameImageIsCoalesced() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "first"
+        physical()
+        until { blocked.isCompleted }
+        text = "second"
+        phone.stamp++
+        panel()
+        release.complete(Unit)
+        assertEquals("first", nextControl().str("text"))
+        assertEquals("second", nextControl().str("text"))
+        text = ""
+        phone.stamp++
+        loading = CompletableDeferred()
+        physical()
+        until { opens == 1 }
+        panel()
+        phone.stamp++
+        physical()
+        panel()
+        assertEquals(6, reads)
+        loading!!.complete(Unit)
+        expect(clip, 1, 2)
+        assertEquals(2, opens)
+        assertEquals("clipboard.target", nextControl().str("type"))
+    }
+
+    @Test
+    fun everyGestureReadsBeforeOnlyTheNewestImageFollowsBlockedText() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "same stamp"
+        physical()
+        until { blocked.isCompleted }
+        panel()
+        text = "new text"
+        physical(mac = true)
+        text = ""
+        phone.stamp++
+        panel()
+        phone.stamp++
+        physical()
+        panel()
+        assertEquals(6, reads)
+        assertEquals(0, opens)
+        release.complete(Unit)
+        assertEquals("same stamp", nextControl().str("text"))
+        assertEquals("same stamp", nextControl().str("text"))
+        assertEquals("new text", nextControl().str("text"))
+        assertEquals("clipboard.target", nextControl().str("type"))
+        expect(clip, 1, 2)
+        assertEquals(1, opens)
+        assertTrue(clip.events.tryReceive().isFailure)
+    }
+
+    @Test
+    fun emptyPrimaryUsesOtherTextOrStartsTheImageWithoutHoldingInput() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        fun copy(alternate: String) = ClipData(
+            ClipDescription("sample", arrayOf("text/plain", "image/png")), ClipData.Item(""),
+        ).apply {
+            addItem(ClipData.Item(Uri.parse("content://sample/picture")))
+            addItem(ClipData.Item(alternate))
+        }
+        snapshot = copy("second item")
+        physical()
+        assertEquals("second item", nextControl().str("text"))
+        assertEquals(0, opens)
+        phone.stamp++
+        snapshot = copy("")
+        loading = CompletableDeferred()
+        val start = ui.testScheduler.currentTime
+        panel()
+        until { opens == 1 }
+        assertEquals(start, ui.testScheduler.currentTime)
+        sendKey(RemoteKey("KeyB"))
+        val click = RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK)
+        controller.sendInput(click)
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyB")).toJson(), nextControl())
+        assertEquals(RemoteDesktopViewerToHostControl.Input(click).toJson(), nextControl())
+        loading!!.complete(Unit)
+        expect(clip, 1, 1)
+    }
+
+    @Test
+    fun returningWindowFocusCannotRestoreThePendingPaste() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        loading = CompletableDeferred()
+        physical()
+        until { opens == 1 }
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        controller.clipboardAccess.onWindowFocusChanged(true)
+        loading!!.complete(Unit)
+        assertEquals(0, expect(clip, 1, 1).getShort(2).toInt())
+        assertEquals("clipboard.target", nextControl().str("type"))
+        controller.cancelImage()
+        expect(clip, 4, 1)
+        panel()
+        assertEquals(1, expect(clip, 1, 2).getShort(2).toInt())
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        controller.clipboardAccess.onWindowFocusChanged(true)
+        expect(clip, 4, 2)
+        assertEquals(0, expect(clip, 1, 3).getShort(2).toInt())
+        assertEquals(2, opens)
+    }
+
+    private fun loseAndRegainFocus() {
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        controller.clipboardAccess.onWindowFocusChanged(true)
+    }
+
+    @Test
+    fun aFocusChangeDuringReadDropsFallbackAndTextButCanStillStoreAnImage() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        duringRead = ::loseAndRegainFocus
+        denied = true
+        physical()
+        denied = false
+        text = "wrong target"
+        panel()
+        text = ""
+        phone.stamp++
+        physical()
+        assertEquals("clipboard.target", nextControl().str("type"))
+        assertEquals(0, expect(clip, 1, 1).getShort(2).toInt())
+        assertEquals(3, reads)
+        assertEquals(1, opens)
+    }
+
+    @Test
+    fun returningFocusDoesNotReleaseQueuedPasteKeysOrText() = desktop { request ->
+        requireNotNull(request).accept()
+        sendKey(RemoteKey("KeyA"))
+        assertEquals("input", nextControl().str("type"))
+        for (source in listOf("denied", "unavailable", "text", "explicit")) {
+            val blocked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            drain = { blocked.complete(Unit); release.await() }
+            denied = source == "denied"
+            unavailableImage = source == "unavailable"
+            privateCopy = source == "explicit"
+            text = if (privateCopy || source == "text") "wrong target" else ""
+            phone.stamp++
+            if (privateCopy) panel() else physical()
+            until { blocked.isCompleted }
+            loseAndRegainFocus()
+            release.complete(Unit)
+            sendKey(RemoteKey("KeyB"))
+            assertEquals(source, RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyB")).toJson(), nextControl())
+        }
+    }
+
+    @Test
+    fun anUnreadableImageLosesItsFallbackOnBlurButNotOnRelease() = desktop { request ->
+        requireNotNull(request).accept()
+        unavailableImage = true
+        loading = CompletableDeferred()
+        panel()
+        until { opens == 1 }
+        loseAndRegainFocus()
+        loading!!.complete(Unit)
+        ui.runCurrent()
+        loading = CompletableDeferred()
+        phone.stamp++
+        physical()
+        until { opens == 2 }
+        physical(action = KeyEvent.ACTION_UP)
+        loading!!.complete(Unit)
+        val key = shortcutKey(RemoteDesktopShortcut.PASTE, false)
+        assertEquals(RemoteDesktopViewerToHostControl.Input(
+            RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers),
+        ).toJson(), nextControl())
+        sendKey(RemoteKey("KeyC"))
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyC")).toJson(), nextControl())
+    }
+
+    private val paired = listOf(
+        RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.DOWN),
+        RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.UP),
+        RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.DOWN),
+        RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.UP),
+        RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.CLICK),
+    )
+
+    @Test
+    fun ordinaryReleasesKeepEarlierPairsAndClicksInOrderBehindText() = desktop { request ->
+        requireNotNull(request).accept()
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "first"
+        physical()
+        until { blocked.isCompleted }
+        paired.forEach(controller::sendInput)
+        physical(action = KeyEvent.ACTION_UP)
+        physical()
+        release.complete(Unit)
+        assertEquals("first", nextControl().str("text"))
+        for (event in paired) assertEquals(RemoteDesktopViewerToHostControl.Input(event).toJson(), nextControl())
+        assertEquals("first", nextControl().str("text"))
+    }
+
+    @Test
+    fun backgroundDropsUnsentPairsButReleasesWhatTheHostReceived() = desktop { request ->
+        requireNotNull(request).accept()
+        val held = RemoteDesktopInputEvent.Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+        controller.sendInput(held)
+        assertEquals(RemoteDesktopViewerToHostControl.Input(held).toJson(), nextControl())
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        paired.forEach(controller::sendInput)
+        until { blocked.isCompleted }
+        denied = true
+        physical()
+        controller.setLifecyclePaused(true)
+        controller.setLifecyclePaused(false)
+        until { controller.uiState.value.canControl }
+        release.complete(Unit)
+        val up = held.copy(action = RemoteDesktopKeyAction.UP)
+        assertEquals(RemoteDesktopViewerToHostControl.Input(up).toJson(), nextControl())
+        sendKey(RemoteKey("KeyC"))
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyC")).toJson(), nextControl())
+    }
+
+    @Test
+    fun physicalPasteChecksPrivateCopiesBeforeAndAfterReading() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val key = shortcutKey(RemoteDesktopShortcut.PASTE, false)
+        val hostPaste = RemoteDesktopViewerToHostControl.Input(
+            RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers),
+        ).toJson()
+        for ((words, picture) in listOf("private" to false, "private" to true, "" to true)) {
+            text = words
+            image = picture
+            phone.stamp++
+            privateCopy = true
+            val before = reads
+            physical()
+            assertEquals(hostPaste, nextControl())
+            assertEquals(before, reads)
+            privateCopy = false
+            privateOnRead = true
+            physical()
+            assertEquals(hostPaste, nextControl())
+            assertEquals(before + 1, reads)
+            privateOnRead = false
+        }
+        assertEquals(0, opens)
+        assertTrue(clip.events.tryReceive().isFailure)
+        text = "explicit"
+        privateCopy = true
+        panel()
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Text(text)).toJson(), nextControl())
+        phone.stamp++
+        privateCopy = false
+        text = "public"
+        physical()
+        assertEquals(text, nextControl().str("text"))
+        assertEquals(0, opens)
+    }
+
+    private fun toggleViewOnly() {
+        controller.onToggleViewOnly({ error("Unexpected denial") }, {})
+        assertEquals(RemoteDesktopMode.CONTROL, controller.uiState.value.mode)
+    }
+
+    @Test
+    fun panelViewOnlyInterruptsReadsRequestsAndPublication() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        loading = CompletableDeferred()
+        panel()
+        until { opens == 1 }
+        toggleViewOnly()
+        toggleViewOnly()
+        loading!!.complete(Unit)
+        panel()
+        expect(clip, 1, 2)
+        assertEquals("clipboard.target", nextControl().str("type"))
+        toggleViewOnly()
+        expect(clip, 4, 2)
+        hostFrame(clip, 2, 2)
+        hostText(11)
+        hostFrame(clip, 1, 12)
+        expect(clip, 4, 12)
+        assertEquals(0, texts)
+        assertEquals(2, reads)
+        toggleViewOnly()
+        hostFrame(clip, 2, 2)
+        storing = CompletableDeferred()
+        hostFrame(clip, 1, 13)
+        expect(clip, 2, 13)
+        hostFrame(clip, 3, 13)
+        until { staging }
+        toggleViewOnly()
+        expect(clip, 4, 13)
+        toggleViewOnly()
+        storing!!.complete(Unit)
+        until { !staging }
+        assertEquals(0, publications)
+        hostFrame(clip, 1, 14)
+        expect(clip, 2, 14)
+        hostFrame(clip, 3, 14)
+        until { publications == 1 }
+        panel()
+        assertEquals("input", nextControl().str("type"))
+        assertEquals(2, opens)
+    }
+
+    @Test
+    fun viewOnlyDropsQueuedTextWithoutClosingControl() = desktop { request ->
+        requireNotNull(request).accept()
+        sendKey(RemoteKey("KeyA"))
+        assertEquals("input", nextControl().str("type"))
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "queued"
+        panel()
+        until { blocked.isCompleted }
+        toggleViewOnly()
+        toggleViewOnly()
+        release.complete(Unit)
+        sendKey(RemoteKey("KeyB"))
+        assertEquals("input", nextControl().str("type"))
+        panel()
+        assertEquals(text, nextControl().str("text"))
+    }
+
+    @Test
+    fun lockedDirectSessionRejectsLateOffersAndInterruptedWrites() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        var now = 1_000L
+        var confirmed = true
+        val lock = AppLockController(
+            prefs = FakeAppLockPrefs(
+                mutableMapOf(AppLockController.KEY_LOCK_APP to true),
+                mutableMapOf(AppLockController.KEY_LOCK_DELAY_SECONDS to 5),
+            ),
+            authenticateOutcome = { _, _, _, done ->
+                done(if (confirmed) BiometricAuthOutcome.Confirmed else BiometricAuthOutcome.Cancelled)
+            },
+            nowMs = { now },
+        )
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        var systemBlocked = false
+        val soundLocks = mutableListOf<Boolean>()
+        val observer = DesktopSoundLifecycle(owner.lifecycle, lock, { systemBlocked }, controller.clipboardAccess) {
+            soundLocks += it
+        }
+        val watch = observer.watch(ui.backgroundScope)
+        owner.lifecycle.addObserver(observer)
+        suspend fun rejectLateCopy(id: Int) {
+            val before = reads
+            assertFalse(controller.pasteFromPhone())
+            assertEquals(before, reads)
+            hostText(id)
+            hostFrame(clip, 1, id)
+            expect(clip, 4, id)
+            assertEquals(0, texts)
+            assertEquals(0, publications)
+            assertTrue(controller.uiState.value.canControl)
+        }
+        try {
+            lock.unlockInternal(null, "Unlock")
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            ui.runCurrent()
+            assertFalse(soundLocks.last())
+            toggleViewOnly()
+            assertFalse(soundLocks.last())
+            toggleViewOnly()
+
+            panel()
+            expect(clip, 1, 1)
+            assertEquals("clipboard.target", nextControl().str("type"))
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            expect(clip, 4, 1)
+            hostFrame(clip, 2, 1)
+            rejectLateCopy(10)
+            lock.onEnterBackground()
+            now += 6_000
+            lock.onEnterForeground()
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            confirmed = false
+            lock.unlockInternal(null, "Unlock")
+            assertTrue(lock.locked.value)
+            rejectLateCopy(11)
+            confirmed = true
+            lock.unlockInternal(null, "Unlock")
+            ui.runCurrent()
+
+            storing = CompletableDeferred()
+            hostFrame(clip, 1, 12)
+            expect(clip, 2, 12)
+            hostFrame(clip, 3, 12)
+            until { staging }
+            // The cover is live even before the lock collector runs.
+            lock.onEnterBackground()
+            assertFalse(controller.pasteFromPhone())
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            expect(clip, 4, 12)
+            rejectLateCopy(13)
+            now += 6_000
+            lock.onEnterForeground()
+            rejectLateCopy(14)
+            lock.unlockInternal(null, "Unlock")
+            ui.runCurrent()
+            storing!!.complete(Unit)
+            until { !staging }
+            assertEquals(0, publications)
+
+            panel()
+            expect(clip, 1, 2)
+            assertEquals("clipboard.target", nextControl().str("type"))
+            systemBlocked = true
+            assertFalse(controller.pasteFromPhone())
+            observer.lock()
+            expect(clip, 4, 2)
+            hostFrame(clip, 2, 2)
+            observer.refresh()
+            rejectLateCopy(15)
+            systemBlocked = false
+            observer.refresh()
+            hostFrame(clip, 2, 2)
+            hostFrame(clip, 1, 16)
+            expect(clip, 2, 16)
+            hostFrame(clip, 3, 16)
+            until { publications == 1 }
+            hostText(17)
+            until { texts == 1 }
+            assertFalse(soundLocks.last())
+        } finally {
+            watch.cancel()
+            owner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    private fun brokenPath(reject: Boolean) = desktop { request ->
+        val path = checkNotNull(session.clipPath)
+        if (reject) requireNotNull(request).reject() else {
+            val clip = requireNotNull(request).accept()
+            clip.write(ByteArray(16))
+            until { clip.isClosed }
+        }
+        until { path.isClosed }
+        panel()
+        physical()
+        ui.runCurrent()
+        assertEquals(2, notices.size)
+        assertEquals(0, opens)
+        text = "normal"
+        phone.stamp++
+        panel()
+        sendKey(RemoteKey("KeyA"))
+        assertEquals("clipboard", nextControl().str("type"))
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyA")).toJson(), nextControl())
+        assertTrue(controller.uiState.value.canControl)
+    }
+
+    @Test fun rejectedPathConsumesBothPastes() = brokenPath(true)
+    @Test fun malformedPathConsumesBothPastes() = brokenPath(false)
+}

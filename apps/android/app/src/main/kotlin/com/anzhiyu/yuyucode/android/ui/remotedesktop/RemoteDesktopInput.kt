@@ -42,6 +42,9 @@ internal class RemoteDesktopInput(
     /** Only a completed tap on a computer without click counts can still be waiting. */
     var finishPictureTap: (() -> Unit)? = null
 
+    /** A tap can change the paste target even while waiting for the second tap. */
+    var onDeferredClick: () -> Unit = {}
+
     /** Presses of the left key in a row, which all go with the modifiers of the first one. */
     private class Presses(
         val count: Int,
@@ -204,6 +207,7 @@ internal class RemoteDesktopInput(
         when {
             liftedAt == null -> settle()
             first == null -> {
+                onDeferredClick()
                 clicked = modifiers
                 settleAfter(DOUBLE_PRESS_MS)
             }

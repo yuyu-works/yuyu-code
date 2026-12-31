@@ -1,7 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -610,7 +609,9 @@ class RemoteDesktopControlDecoder(
 
 /** Control messages sent from viewer to host over the binary Data Lane `rd/control` stream. */
 sealed class RemoteDesktopViewerToHostControl {
-    data class Input(val event: RemoteDesktopInputEvent) : RemoteDesktopViewerToHostControl()
+    data class Input(val event: RemoteDesktopInputEvent) : RemoteDesktopViewerToHostControl() {
+        internal var delivery = event.pasteDelivery
+    }
     data class VideoAck(
         val seq: Int,
         val recvAtUs: Long? = null,
@@ -627,9 +628,7 @@ sealed class RemoteDesktopViewerToHostControl {
     data object SessionTakeOver : RemoteDesktopViewerToHostControl()
     data class SessionPing(val id: Int, val sentAtMs: Long) : RemoteDesktopViewerToHostControl()
     data class Clipboard(val part: RemoteDesktopClipboardPart) : RemoteDesktopViewerToHostControl()
-    internal class ClipboardTarget(val id: Long) : RemoteDesktopViewerToHostControl() {
-        val written = CompletableDeferred<Unit>()
-    }
+    internal class ClipboardTarget(val id: Long, val delivery: MuxStream.Frame) : RemoteDesktopViewerToHostControl()
 
     internal val isSetting: Boolean
         get() = this is SessionSetQuality || this is SessionSetLocalCursor ||
@@ -1441,8 +1440,13 @@ class RemoteDesktopBinarySession internal constructor(
             val encoded = runCatching { RemoteDesktopBinaryCodec.encodeControlMessage(message.toJson()) }.getOrNull()
                 ?: continue
             try {
-                stream.write(encoded)
-                if (message is RemoteDesktopViewerToHostControl.ClipboardTarget) message.written.complete(Unit)
+                val delivery = when (message) {
+                    is RemoteDesktopViewerToHostControl.Clipboard -> message.part.delivery
+                    is RemoteDesktopViewerToHostControl.Input -> message.delivery
+                    is RemoteDesktopViewerToHostControl.ClipboardTarget -> message.delivery
+                    else -> null
+                }
+                stream.write(encoded, delivery)
             } catch (_: Throwable) {
                 return
             }

@@ -81,15 +81,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -188,6 +187,7 @@ fun RemoteDesktopScreen(
     val scope = rememberCoroutineScope()
     val haptics = rememberYuyuHaptics()
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
 
@@ -205,7 +205,6 @@ fun RemoteDesktopScreen(
     var touchMode by remember(host.id) { mutableStateOf(prefs.touchMode) }
     var pointerSpeed by remember(host.id) { mutableFloatStateOf(prefs.pointerSpeed) }
     var mouseKeysShown by remember(host.id, touchMode) { mutableStateOf(prefs.mouseKeysShown(touchMode)) }
-    var localTouchLocked by remember(host.id) { mutableStateOf(false) }
     var showsLatency by remember(host.id) { mutableStateOf(prefs.showsLatency) }
     var panelOpen by remember(host.id) { mutableStateOf(false) }
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
@@ -217,7 +216,7 @@ fun RemoteDesktopScreen(
     var stickyModifiers by remember(host.id) { mutableStateOf(StickyModifierState()) }
 
     var soundSelected by remember(host.id) { mutableStateOf<Boolean?>(null) }
-    val sound = rememberDesktopSound(host.id, prefs, app.lock, { app.showToast(it) }) { soundSelected = it }
+    val sound = rememberDesktopSound(host.id, prefs, { app.showToast(it) }) { soundSelected = it }
     val confirmNode = rememberRelayConsent(host.id)
     val controller = remember(host.id) {
         RemoteDesktopSessionController(
@@ -242,19 +241,24 @@ fun RemoteDesktopScreen(
                     Log.i("RemoteDesktop", line)
                 }
             },
-            phoneClipboard = AndroidPhoneClipboard(context.applicationContext),
+            phoneClipboard = AndroidPhoneClipboard(context.applicationContext, view::hasWindowFocus),
         )
     }
+    WatchDesktopSound(sound, app.lock, controller.clipboardAccess)
+    controller.clipboardAccess.WatchFocus(view)
     val session by controller.uiState.collectAsState()
     val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
 
+    val localTouchLocked = controller.clipboardAccess.viewOnly
     val canControl = session.canControl && !localTouchLocked
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
 
     val latestCanControl = rememberUpdatedState(canControl)
     val latestIsMac = rememberUpdatedState(isMacHost)
     val input = remember(controller) {
-        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendScreenInput)
+        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendScreenInput).apply {
+            onDeferredClick = controller.clipboardAccess.loseFocus
+        }
     }
     // It slows down like the lists of this device. That goes by dp, so it takes no density.
     val scroll = remember(controller) { RemoteDesktopScroll(SplineBasedFloatDecayAnimationSpec(Density(1f))) }
@@ -387,13 +391,7 @@ fun RemoteDesktopScreen(
             .onPreviewKeyEvent { event ->
                 // Text dictated for the computer is still being edited here.
                 if (!canControl || voiceShown) return@onPreviewKeyEvent false
-                val key = externalKey(event.nativeKeyEvent, isMacHost) ?: return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyDown) {
-                    val paste = key == shortcutKey(RemoteDesktopShortcut.PASTE, isMacHost)
-                    if (paste && event.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
-                    if (!controller.pasteShortcut(key, isMacHost)) sendKey(key)
-                }
-                true
+                controller.externalKeyEvent(event.nativeKeyEvent, isMacHost) { sendKey(it) }
             }
             .focusRequester(screenFocus)
             .focusable()
@@ -732,18 +730,9 @@ fun RemoteDesktopScreen(
                         }
                     },
                     onTogglePrivacy = controller::togglePrivacy,
-                    onToggleViewOnly = {
-                        val watching = session.mode == RemoteDesktopMode.VIEW
-                        if (watching && otherController != null && !localTouchLocked) {
-                            sayWhyNoControl()
-                        } else {
-                            localTouchLocked = !localTouchLocked && !watching
-                            haptics.toggle(localTouchLocked)
-                            if (watching && otherController == null) controller.requestControl()
-                        }
-                    },
+                    onToggleViewOnly = { controller.onToggleViewOnly(::sayWhyNoControl, haptics::toggle) },
                     onTakeOver = {
-                        localTouchLocked = false
+                        controller.clipboardAccess.setLocalViewOnly(false)
                         if (otherController != null) controller.takeOver() else controller.requestControl()
                     },
                     onSound = sound::toggle,
@@ -790,8 +779,7 @@ fun RemoteDesktopScreen(
                         prefs.showsLatency = shown
                     },
                     onShortcut = { shortcut ->
-                        val key = shortcutKey(shortcut, isMacHost)
-                        if (!controller.pasteShortcut(key, isMacHost)) sendKey(key)
+                        controller.panelShortcut(shortcut, isMacHost) { sendKey(it) }
                     },
                     onQuality = { controller.setQuality(it) },
                     onLocalCursor = { enabled ->

@@ -9,6 +9,71 @@ class SessionBoardWorkTest {
     )
     private val task = BackgroundTask("t", "shell", "Build")
 
+    private fun board(
+        online: Boolean = false,
+        connecting: Boolean = false,
+        awaitingRound: Boolean? = null,
+        restarting: Boolean = false,
+        closed: Boolean = false,
+        sessionsPending: Boolean = false,
+        matches: Boolean = true,
+        threadLive: Boolean = true,
+        tasks: List<BackgroundTask> = listOf(task),
+    ) = sessionBoardWork(
+        "p", emptyList(), tasks, online,
+        connecting = connecting, awaitingRound = awaitingRound, restarting = restarting, closed = closed,
+        sessionsPending = sessionsPending, sessionMatches = matches, threadLive = threadLive,
+    )
+
+    @Test
+    fun reconnectWaitsForFreshBoard() {
+        val states = listOf(
+            board(connecting = true),
+            board(awaitingRound = true),
+            board(online = true, sessionsPending = true),
+            board(online = true),
+        )
+        assertEquals(
+            listOf(BoardStatus.CONNECTING, BoardStatus.CONNECTING, BoardStatus.UPDATING, BoardStatus.LIVE),
+            states.map { it.status },
+        )
+        assertEquals(listOf(0, 0, 0, 1), states.map { it.runningCount })
+        assertEquals(listOf(1, 1, 1, 1), states.map { it.lastCount })
+    }
+
+    @Test
+    fun foregroundRoundAndAutomaticRetries() {
+        assertEquals(BoardStatus.LOST, board().status)
+        assertEquals(BoardStatus.LOST, board(awaitingRound = false).status)
+        assertEquals(BoardStatus.CONNECTING, board(awaitingRound = true).status)
+        assertEquals(BoardStatus.LOST, board(awaitingRound = true, closed = true).status)
+        assertEquals(BoardStatus.LOST, board(connecting = true, awaitingRound = false).status)
+        assertEquals(BoardStatus.CONNECTING, board(restarting = true, awaitingRound = false, closed = true).status)
+    }
+
+    @Test
+    fun everyStaleInputBlocksLiveActions() {
+        for (work in listOf(
+            board(online = true, matches = false),
+            board(online = true, sessionsPending = true),
+            board(online = true, threadLive = false),
+        )) {
+            assertEquals(BoardStatus.UPDATING, work.status)
+            assertEquals(false, work.live)
+            assertEquals(0, work.runningCount)
+        }
+    }
+
+    @Test
+    fun noWorkInAnyState() {
+        for (work in listOf(
+            board(tasks = emptyList()),
+            board(tasks = emptyList(), connecting = true),
+            board(tasks = emptyList(), online = true, threadLive = false),
+            board(tasks = emptyList(), online = true),
+        )) assertEquals(false, work.hasWork)
+    }
+
     @Test
     fun readsOnlyTheTrailingExitCode() {
         fun code(summary: String?) = task.copy(status = BackgroundTask.Status.FAILED, summary = summary).reportedExitCode

@@ -22,8 +22,9 @@ export function useWindowArtifacts(): WindowArtifacts {
   const shows = useShowsHost()
   const hostId = host.kind === 'one' ? host.hostId : undefined
   const away = useWindowHostAway() !== null
-  const list = useArtifactsStore((s) => s.list)
-  const deleted = useArtifactsStore((s) => s.deleted)
+  const remote = useArtifactsStore((s) => (hostId == null ? undefined : s.remoteLists.get(hostId)))
+  const list = useArtifactsStore((s) => s.list) ?? remote?.list ?? null
+  const deleted = useArtifactsStore((s) => s.deleted) ?? remote?.deleted ?? null
   const read = useArtifactsStore((s) => hostId == null || s.hostsRead.includes(hostId))
   const kept = useArtifactsStore((s) => (hostId ? s.awayLists[hostId] : undefined))
   return useMemo(() => {

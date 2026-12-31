@@ -48,16 +48,23 @@ internal class DesktopSoundLifecycle(
     private val lifecycle: Lifecycle,
     private val appLock: AppLockController,
     private val blocked: () -> Boolean,
+    private val clipboard: RemoteDesktopClipboardAccess? = null,
     private val setLocked: (Boolean) -> Unit,
 ) : LifecycleEventObserver {
-    fun refresh() {
-        setLocked(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
-            appLock.cover != AppLockCover.CLEAR || blocked())
+    private fun lockedNow() = !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+        appLock.cover != AppLockCover.CLEAR || blocked()
+
+    fun refresh() = update(lockedNow())
+    fun lock() = update(true)
+
+    private fun update(locked: Boolean) {
+        setLocked(locked)
+        clipboard?.updateLock(locked, ::lockedNow)
     }
 
     override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
         when (event) {
-            Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> setLocked(true)
+            Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> lock()
             Lifecycle.Event.ON_RESUME -> refresh()
             else -> Unit
         }
@@ -76,13 +83,11 @@ internal class DesktopSoundLifecycle(
 internal fun rememberDesktopSound(
     hostId: String,
     prefs: RemoteDesktopPrefs,
-    appLock: AppLockController,
     toast: (String) -> Unit,
     show: (Boolean?) -> Unit,
 ): RemoteDesktopSound {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current.applicationContext
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val sound = remember(hostId) {
         RemoteDesktopSound(
             scope, initiallyEnabled = prefs.sound(hostId), save = { prefs.setSound(hostId, it) },
@@ -96,9 +101,21 @@ internal fun rememberDesktopSound(
         sound.decoderAvailable { AndroidDesktopAudioOutput.open(name, currentCoroutineContext().job) }
     }
 
+    return sound
+}
+
+@Composable
+internal fun WatchDesktopSound(
+    sound: RemoteDesktopSound,
+    appLock: AppLockController,
+    clipboard: RemoteDesktopClipboardAccess,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Keep the route watch during interruptions. Unplugging while recording or on a call
     // must clear the saved choice before the phone can resume on its speaker.
-    DisposableEffect(sound, lifecycle, appLock) {
+    DisposableEffect(sound, lifecycle, appLock, clipboard) {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         val power = context.getSystemService(PowerManager::class.java)
         val audio = context.getSystemService(AudioManager::class.java)
@@ -106,6 +123,7 @@ internal fun rememberDesktopSound(
         val observer = DesktopSoundLifecycle(
             lifecycle, appLock,
             blocked = { !watching || keyguard?.isKeyguardLocked == true || power?.isInteractive == false },
+            clipboard = clipboard,
             setLocked = sound::setLocked,
         )
         val receiver = object : BroadcastReceiver() {
@@ -113,7 +131,7 @@ internal fun rememberDesktopSound(
                 if (!watching) return
                 when (intent?.action) {
                     AudioManager.ACTION_AUDIO_BECOMING_NOISY -> sound.headphonesRemoved()
-                    Intent.ACTION_SCREEN_OFF -> sound.setLocked(true)
+                    Intent.ACTION_SCREEN_OFF -> observer.lock()
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> observer.refresh()
                 }
             }
@@ -141,13 +159,12 @@ internal fun rememberDesktopSound(
         onDispose {
             watching = false
             lockWatch.cancel()
-            sound.setLocked(true)
+            observer.lock()
             lifecycle.removeObserver(observer)
             if (devicesRegistered) runCatching { audio?.unregisterAudioDeviceCallback(devices) }
             if (receiverRegistered) runCatching { context.unregisterReceiver(receiver) }
         }
     }
-    return sound
 }
 
 private fun isHeadphones(type: Int): Boolean = type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
