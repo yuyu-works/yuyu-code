@@ -238,7 +238,7 @@ function commitSnapshot(
     else entry.clipboard.cancelInput()
     entry.jpeg = null
     closeDecoder(entry)
-    if (wasPainted) {
+    if (wasPainted || (!entry.watchdogTimers.length && (switched || replaced || restored))) {
       patch.hasFirstFrame = false
       if (entry.snapshot.phase === 'live' && !entry.documentHidden)
         scheduleFirstFrameWatchdog(entry)

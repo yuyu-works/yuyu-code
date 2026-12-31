@@ -1042,6 +1042,7 @@ it('shows wake progress, a display wait, and the localized first-frame timeout',
   expect(screen.getByText('正在等待这块显示器的画面…')).toBeTruthy()
   patch({ phase: 'error', viewerError: { code: 'frame_timeout', message: 'Raw message' } })
   expect(screen.getByText('未能及时收到画面，请重试。')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '重新连接' })).toBeTruthy()
 })
 
 it.each(['a display change', 'a reconnect'])(

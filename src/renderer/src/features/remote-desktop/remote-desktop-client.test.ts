@@ -2853,6 +2853,48 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
+  it.each(['switch', 'restore', 'late confirmation'])(
+    'restores a single first-picture deadline after capture failure and %s',
+    async (cause) => {
+      const t = await paintedSession()
+      const advance = async (ms: number) => {
+        fakeNow += ms
+        await vi.advanceTimersByTimeAsync(ms)
+      }
+      const report = (activeDisplayIndex: number) =>
+        t.control({ type: 'displays.changed', activeDisplayIndex, displays: screens })
+      const requests = () => t.fake.sent.filter((m) => m.type === 'video.requestKeyframe').length
+      report(0)
+      t.control({ type: 'notice', code: 'capture_failed', message: '' })
+      if (cause === 'restore') {
+        t.control({ type: 'notice', code: 'no_active_display', message: '' })
+        await advance(30_000)
+        report(0)
+      } else {
+        await selectRemoteDesktopDisplay('pointer', 1)
+        if (cause === 'switch') report(1)
+      }
+      expect(t.snapshot().notice).toBeNull()
+      if (cause === 'late confirmation') {
+        await advance(14_000)
+        report(1)
+        await advance(999)
+      } else {
+        const initial = requests()
+        await advance(1499)
+        expect(requests()).toBe(initial)
+        await advance(1)
+        expect(requests()).toBe(initial + 1)
+        await advance(2500)
+        expect(requests()).toBe(initial + 2)
+        await advance(10_999)
+      }
+      expect(t.snapshot().phase).toBe('live')
+      await advance(1)
+      expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+    },
+  )
+
   it('keeps the original timeout when a selection is confirmed with one second left', async () => {
     const t = await paintedSession()
     await selectRemoteDesktopDisplay('pointer', 1)

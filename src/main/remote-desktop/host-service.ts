@@ -2946,6 +2946,7 @@ export class RemoteDesktopHostService {
     const removed = displays.length > 0 && !display
     const replaced = known && viewer.displayId !== undefined && viewer.displayId !== id
     if (switched || removed || replaced) {
+      if (!renumbered && (switched || replaced)) viewer.noPicture?.cancel()
       if (renumbered) viewer.capture?.discard()
       else viewer.capture?.pause()
       this.agentByViewerId.get(viewer.viewerId)?.picture.changed()

@@ -8538,6 +8538,28 @@ describe('media controls on the video port', () => {
     expect(t.notices().map((n) => n.code)).toEqual(['display_asleep', 'screen_locked'])
   })
 
+  it('starts a separate capture wait only on an actual display switch', async () => {
+    const t = await openPictureViewer()
+    const wait = () =>
+      t.handle.emitControl({ type: 'notice', code: 'display_waiting', message: '' })
+    const select = (displayIndex: number) =>
+      t.port.rpc('remoteDesktop.selectDisplay', { viewerId: t.viewerId, displayIndex })
+    const failures = () => t.notices().filter((n) => n.code === 'capture_failed')
+    wait()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(failures()).toHaveLength(1)
+    await select(0)
+    wait()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(failures()).toHaveLength(1)
+    await select(1)
+    wait()
+    await vi.advanceTimersByTimeAsync(9999)
+    expect(failures()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(failures()).toHaveLength(2)
+  })
+
   it('ignores a sleep probe from an earlier empty display list', async () => {
     const t = await openPictureViewer()
     const pending = Promise.withResolvers<'asleep'>()
