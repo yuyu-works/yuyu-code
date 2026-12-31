@@ -298,15 +298,20 @@ public struct ProviderBalancePart: Codable, Hashable, Sendable {
 
 public struct HostProviderBalance: Codable, Hashable, Sendable {
   public var total: Double?
+  public var limit: Double?
+  public var unlimited: Bool?
   public var currency: String
   public var parts: [ProviderBalancePart]?
   public var fetchedAt: Double
   public var error: String?
 
   public init(
-    total: Double?, currency: String, parts: [ProviderBalancePart]? = nil, fetchedAt: Double = 0, error: String? = nil
+    total: Double?, currency: String, parts: [ProviderBalancePart]? = nil, fetchedAt: Double = 0, error: String? = nil,
+    limit: Double? = nil, unlimited: Bool? = nil
   ) {
     self.total = total
+    self.limit = limit
+    self.unlimited = unlimited
     self.currency = currency
     self.parts = parts
     self.fetchedAt = fetchedAt
