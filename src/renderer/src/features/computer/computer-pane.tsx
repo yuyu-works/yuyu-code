@@ -60,6 +60,7 @@ import {
   setRemoteDesktopMode,
   alignComputerPane,
   paneMode,
+  canControlPane,
   takeOverComputer,
   handBackComputer,
   useRemoteDesktopSessionsStore,
@@ -288,12 +289,14 @@ function RemoteScreenWatch({
   const [box, setBox] = useState<{ width: number; height: number; radius: number } | null>(null)
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null)
 
+  const askId = control.kind === 'asks' ? control.ask.id : undefined
   const interactive =
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
     session.mode === 'control' &&
-    session.hasFirstFrame
+    session.hasFirstFrame &&
+    canControlPane(hostId, pointer.id, turn, askId)
   const interactiveRef = useRef(interactive)
   const bindCanvas = useCallback(
     (canvas: HTMLCanvasElement | null) => {
@@ -313,12 +316,10 @@ function RemoteScreenWatch({
   const { handlers, onPointerDown, blur } = useRemotePointer(hostId, interactive, canvasRef)
 
   const initialModeRef = useRef<RemoteDesktopMode>('view')
-  useEffect(() => {
-    initialModeRef.current =
-      readOnly || control.kind === 'agent'
-        ? 'view'
-        : paneMode(hostId, pointer.id, turn, control.kind === 'asks' ? control.ask.id : undefined)
-  }, [control, hostId, pointer.id, readOnly, session, turn])
+  useLayoutEffect(() => {
+    const mode = paneMode(hostId, pointer.id, turn, askId)
+    initialModeRef.current = readOnly || control.kind === 'agent' ? 'view' : mode
+  }, [askId, control.kind, hostId, pointer.id, readOnly, session, turn])
 
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
@@ -419,17 +420,11 @@ function RemoteScreenWatch({
     prevControlKindRef.current = control.kind
     if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
-      alignComputerPane(
-        hostId,
-        canvasRef.current,
-        pointer.id,
-        turn,
-        control.kind === 'asks' ? control.ask.id : undefined,
-      )
+      alignComputerPane(hostId, canvasRef.current, pointer.id, turn, askId)
     } else if (control.kind === 'agent' && prev !== 'agent') {
       void setRemoteDesktopMode(hostId, 'view')
     }
-  }, [control, hostId, pointer.id, readOnly, session, turn])
+  }, [askId, control, hostId, pointer.id, readOnly, session, turn])
 
   const resolutionWidth = session?.resolution?.width ?? intrinsicSize?.width ?? 1600
   const resolutionHeight = session?.resolution?.height ?? intrinsicSize?.height ?? 1000

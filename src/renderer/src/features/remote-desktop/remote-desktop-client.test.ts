@@ -1720,46 +1720,65 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       },
     )
 
-    it.each(['free', 'busy', 'failed', 'automatic'] as const)(
-      'rechecks a temporarily busy screen only on a new opening: %s',
-      async (state) => {
-        const t = desktop()
-        t.page()
-        t.ready('view', true)
-        await flushMicrotasks()
-        t.request.mockClear()
-        if (state === 'automatic') {
-          t.lane().emit({ type: 'closed', transportDropped: true })
-          vi.advanceTimersByTime(1000)
-          expect(t.opens.at(-1)?.mode).toBe('view')
-          t.ready('view')
-        } else {
-          detachRemoteDesktopViewer('pc')
-          t.confirm('view')
-          await flushMicrotasks()
-          expect(t.requests()).toEqual([])
-          expect(t.request).not.toHaveBeenCalled()
-          if (state === 'busy')
-            t.request.mockResolvedValue(
-              makeStatus({
+    describe.each(['started busy', 'lost control'])('%s', (source) => {
+      it.each(['free', 'busy', 'failed', 'automatic'] as const)(
+        'rechecks a temporarily busy screen only on a new opening: %s',
+        async (state) => {
+          const t = desktop()
+          t.page()
+          if (source === 'started busy') t.ready('view', true)
+          else {
+            t.ready('control')
+            t.lane().emit({
+              type: 'control',
+              message: {
+                type: 'mode.changed',
+                viewerId: 'v',
+                mode: 'view',
                 activeController: {
                   viewerId: 'other',
                   deviceId: 'd',
                   deviceName: 'Other',
                   via: 'direct',
                 },
-              }),
-            )
-          if (state === 'failed') t.request.mockRejectedValue(new Error('offline'))
-          t.page()
+              },
+            })
+          }
           await flushMicrotasks()
-          expect(t.request).toHaveBeenCalledTimes(1)
-        }
-        expect(t.requests()).toEqual(
-          state === 'free' ? [{ type: 'session.setMode', mode: 'control' }] : [],
-        )
-      },
-    )
+          t.request.mockClear()
+          if (state === 'automatic') {
+            t.lane().emit({ type: 'closed', transportDropped: true })
+            vi.advanceTimersByTime(1000)
+            expect(t.opens.at(-1)?.mode).toBe('view')
+            t.ready('view')
+          } else {
+            detachRemoteDesktopViewer('pc')
+            t.confirm('view')
+            await flushMicrotasks()
+            expect(t.requests()).toEqual([])
+            expect(t.request).not.toHaveBeenCalled()
+            if (state === 'busy')
+              t.request.mockResolvedValue(
+                makeStatus({
+                  activeController: {
+                    viewerId: 'other',
+                    deviceId: 'd',
+                    deviceName: 'Other',
+                    via: 'direct',
+                  },
+                }),
+              )
+            if (state === 'failed') t.request.mockRejectedValue(new Error('offline'))
+            t.page()
+            await flushMicrotasks()
+            expect(t.request).toHaveBeenCalledTimes(1)
+          }
+          expect(t.requests()).toEqual(
+            state === 'free' ? [{ type: 'session.setMode', mode: 'control' }] : [],
+          )
+        },
+      )
+    })
 
     it('never takes a busy screen from a pane or retries when the other controller leaves', async () => {
       const t = desktop()

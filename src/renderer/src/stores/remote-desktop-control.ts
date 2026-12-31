@@ -11,12 +11,20 @@ import {
 import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { useScreenWindowsStore } from './screen-window-list'
 
+const GRANT_WAIT_MS = 5000
+
 type Snapshot = RemoteDesktopSessionSnapshot
 type Reason = 'desktop' | 'open' | 'temporary' | 'pane-watch' | 'pane-control' | 'demoted'
 type PaneAction = {
   task: string
   askId?: number
+  sentAt?: number
   state: 'done' | 'awaiting-release' | 'pending' | 'ready' | 'checking' | 'sent' | 'granted'
+}
+
+function markSent(action: PaneAction) {
+  action.state = 'sent'
+  action.sentAt = performance.now()
 }
 
 function choice(watchOnly?: ScreenChoice['watchOnly']): ScreenChoice {
@@ -47,6 +55,7 @@ function mayControl(session: Snapshot): boolean {
 /** One control decision per computer. Renderers share only explicit choices, never pending work. */
 export class ViewerAccess {
   intent: Reason = 'desktop'
+  private retrying = false
   action?: PaneAction
   handBack?: { viewerId: string; id: string; cancel: () => void }
   granted?: RemoteDesktopMode
@@ -85,14 +94,24 @@ export class ViewerAccess {
       resolve(received)
     }
     // A busy older host can ignore an ordinary request without replying.
-    const timer = setTimeout(() => finish(false), 5000)
+    const timer = setTimeout(() => finish(false), GRANT_WAIT_MS)
     this.waiting = { result, finish }
   }
 
-  open(snapshot: Snapshot, options?: RemoteDesktopAttachOptions & { automatic?: boolean }) {
-    if (options?.automatic) {
+  open(
+    snapshot: Snapshot,
+    options?: RemoteDesktopAttachOptions & { automatic?: boolean; retry?: boolean },
+  ) {
+    // A retry can itself fail before reaching live. Keep the last working mode until a fresh open.
+    if (!options?.automatic)
+      this.retrying = !!options?.retry && (snapshot.connectedAt !== null || this.retrying)
+    if (options?.automatic || this.retrying) {
       if (this.intent === 'open') this.intent = 'temporary'
-      return { mode: snapshot.mode, watchOnly: snapshot.watchOnly, choiceAt: snapshot.choiceAt }
+      return {
+        mode: snapshot.watchOnly ? 'view' : snapshot.mode,
+        watchOnly: snapshot.watchOnly,
+        choiceAt: snapshot.choiceAt,
+      } as const
     }
     const { watchOnly, choiceAt } = options?.handover ? latestChoice(snapshot, options) : snapshot
     const pane = options?.initialMode !== undefined && !options.handover
@@ -111,7 +130,19 @@ export class ViewerAccess {
       return merged
     }
     if (this.intent === 'demoted') return
-    if (options?.initialMode === 'view' || (!options?.initialMode && snapshot.watchOnly)) {
+    if (!options?.initialMode && snapshot.watchOnly) {
+      if (this.action?.state === 'sent') this.finishAction()
+      this.intent = 'pane-watch'
+      return
+    }
+    const action = this.action
+    if (
+      action?.state === 'sent' &&
+      (options?.initialMode ||
+        (action.sentAt !== undefined && performance.now() - action.sentAt < GRANT_WAIT_MS))
+    )
+      return
+    if (options?.initialMode === 'view') {
       this.intent = 'pane-watch'
     } else if (
       !options?.initialMode &&
@@ -151,6 +182,14 @@ export class ViewerAccess {
     { mode, activeController, viewerId }: Pick<Snapshot, 'mode' | 'activeController' | 'viewerId'>,
   ): Partial<Snapshot> {
     if (this.probe) this.probe.modeChanged = true
+    // The agent's release can arrive after the pane has already sent its takeover.
+    if (
+      this.action?.state === 'sent' &&
+      snapshot.activeController?.callerKind === 'agent' &&
+      mode === 'view' &&
+      !activeController
+    )
+      return { activeController }
     if (this.action?.state === 'awaiting-release') {
       if (!activeController) this.action.state = 'ready'
       else if (activeController.callerKind !== 'agent') this.finishAction()
@@ -167,7 +206,7 @@ export class ViewerAccess {
     } else {
       if (snapshot.mode === 'control' && this.intent !== 'pane-watch') {
         this.finishAction()
-        if (this.handBack?.viewerId === viewerId && !activeController) {
+        if (!snapshot.watchOnly && (activeController || this.handBack?.viewerId === viewerId)) {
           this.intent = 'temporary'
         } else {
           this.intent = 'demoted'
@@ -319,22 +358,41 @@ export function createViewerControl(
     return JSON.stringify([sessionId, turn])
   }
 
+  function canControlPane(hostId: string, sessionId: string, turn: Turn, askId?: number) {
+    const action = managed.get(hostId)?.access.action
+    return (
+      action?.task === taskKey(sessionId, turn) &&
+      action.askId === askId &&
+      (action.state === 'granted' || (askId !== undefined && action.state === 'ready'))
+    )
+  }
+
   function paneMode(
     hostId: string,
     sessionId: string,
     turn: Turn,
     askId?: number,
   ): RemoteDesktopMode {
-    const access = getEntry(hostId, '').access
+    const entry = getEntry(hostId, '')
+    const { access } = entry
     const task = taskKey(sessionId, turn)
-    if (access.action && access.action.task !== task) access.action = undefined
+    const previous = access.action
+    if (previous && (previous.task !== task || previous.askId !== askId)) {
+      access.action = undefined
+      if (previous.state === 'checking') access.cancelRequest()
+      if (
+        previous.state === 'sent' ||
+        previous.state === 'granted' ||
+        access.intent === 'pane-control'
+      ) {
+        // The canvas can survive a task switch. Return both an existing and a late grant.
+        access.intent = 'pane-watch'
+        applyHandoff(entry)
+      }
+    }
     if (askId !== undefined && access.action?.askId !== askId)
       access.action = { task, askId, state: 'ready' }
-    const action = access.action
-    if (!action || action.askId !== askId) return 'view'
-    return action.state === 'granted' || (askId !== undefined && action.state === 'ready')
-      ? 'control'
-      : 'view'
+    return canControlPane(hostId, sessionId, turn, askId) ? 'control' : 'view'
   }
 
   async function takeOverComputer(
@@ -352,22 +410,26 @@ export function createViewerControl(
     try {
       await host('computer.takeOver', { sessionId })
       if (access.action !== action) return
-      const now = entry.snapshot.activeController?.viewerId
-      if ((currentPane && !currentPane()) || (now && now !== holder)) {
-        access.action = undefined
-        return
-      }
-      action.state = 'ready'
-      if (
+      const { snapshot } = entry
+      const now = snapshot.activeController?.viewerId
+      const samePane =
         currentPane &&
         entry.sink === sink &&
         entry.connectEpoch === connectEpoch &&
-        entry.snapshot.phase === 'live'
-      ) {
+        snapshot.phase === 'live'
+      const granted = samePane && snapshot.mode === 'control' && (!now || now === snapshot.viewerId)
+      if ((currentPane && !currentPane()) || (now && now !== holder && !granted)) {
+        access.action = undefined
+        return
+      }
+      if (samePane && !granted) {
         // Only the pane's explicit button can replace another viewer.
-        action.state = 'sent'
+        markSent(action)
         await setRemoteDesktopMode(hostId, 'control')
-      } else commitSnapshot(entry, {})
+      } else {
+        action.state = granted ? 'granted' : 'ready'
+        commitSnapshot(entry, {})
+      }
     } catch (error) {
       if (access.action === action) access.action = undefined
       throw error
@@ -385,7 +447,7 @@ export function createViewerControl(
     if (!entry || !canvas || entry.sink?.canvas !== canvas) return
     const { access, snapshot } = entry
     const task = taskKey(sessionId, turn)
-    if (access.action && access.action.task !== task) access.action = undefined
+    if (access.action?.task !== task) return
     if (snapshot.phase !== 'live' || !snapshot.viewerId || snapshot.mode !== 'view') return
     if (snapshot.watchOnly || access.intent === 'demoted') return
     if (access.intent !== 'pane-watch' && access.intent !== 'temporary') return
@@ -411,9 +473,9 @@ export function createViewerControl(
         entry.snapshot.activeController
       )
         return
-      action.state = 'sent'
+      markSent(action)
       access.intent = 'pane-control'
-      void changeMode(entry, 'control').catch(() => {
+      void changeMode(entry, 'control', { action }).catch(() => {
         if (access.action === action) access.finishAction()
       })
     }
@@ -479,14 +541,34 @@ export function createViewerControl(
     if (targetMode === 'control' || entry.access.intent !== 'demoted')
       entry.access.intent = targetMode === 'view' ? 'pane-watch' : 'pane-control'
     if (entry.snapshot.mode !== targetMode) {
-      await changeMode(entry, targetMode, true)
+      await changeMode(entry, targetMode, { takeOver: true, action: entry.access.action })
+    }
+  }
+
+  function acceptRpcMode(
+    entry: ManagedSession,
+    viewerId: string,
+    reply: Pick<Snapshot, 'mode' | 'activeController'>,
+    action?: PaneAction,
+  ) {
+    const { mode, activeController } = reply
+    if (mode === 'control') {
+      commitSnapshot(
+        entry,
+        entry.access.changed(entry.snapshot, { mode, activeController, viewerId }),
+      )
+      applyHandoff(entry)
+    } else {
+      if (action && entry.access.action !== action) return
+      if (action?.state === 'sent') entry.access.finishAction()
+      commitSnapshot(entry, { mode, activeController })
     }
   }
 
   async function changeMode(
     entry: ManagedSession,
     mode: RemoteDesktopMode,
-    pane = false,
+    pane?: { takeOver?: boolean; action?: PaneAction },
   ): Promise<void> {
     const { activeController, viewerId } = entry.snapshot
     if (entry.hostId) useScreenWindowsStore.getState().cancelMove?.(entry.hostId)
@@ -495,7 +577,7 @@ export function createViewerControl(
       // A handover or reconnect can start before the mode acknowledgement.
       if (entry.binary) commitSnapshot(entry, { mode })
     } else if (activeController && activeController.viewerId !== viewerId) {
-      if (pane) await takeOver(entry)
+      if (pane?.takeOver) await takeOver(entry, pane.action)
       return
     }
     if (entry.binary) return entry.binary.send({ type: 'session.setMode', mode })
@@ -503,7 +585,8 @@ export function createViewerControl(
     const epoch = entry.connectEpoch
     const res = await request(entry.hostId, 'remoteDesktop.setMode', { viewerId, mode })
     if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
-    commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
+    if (mode === 'control') acceptRpcMode(entry, viewerId, res, pane?.action)
+    else commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
   }
 
   async function takeOverRemoteDesktopSession(hostId: string | null): Promise<void> {
@@ -515,7 +598,7 @@ export function createViewerControl(
     return takeOver(entry)
   }
 
-  async function takeOver(entry: ManagedSession): Promise<void> {
+  async function takeOver(entry: ManagedSession, action?: PaneAction): Promise<void> {
     if (entry.binary) {
       entry.binary.send({ type: 'session.takeOver' })
       return
@@ -525,7 +608,7 @@ export function createViewerControl(
     const epoch = entry.connectEpoch
     const res = await request(entry.hostId, 'remoteDesktop.takeOver', { viewerId: id })
     if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
-    commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
+    acceptRpcMode(entry, id, res, action)
   }
 
   async function toggleRemoteDesktopReadOnly(hostId: string | null): Promise<void> {
@@ -559,6 +642,7 @@ export function createViewerControl(
       commitSnapshot(entry, merged)
     },
     paneMode,
+    canControlPane,
     takeOverComputer,
     alignComputerPane,
     markHandBack,
