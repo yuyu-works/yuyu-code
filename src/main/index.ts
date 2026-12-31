@@ -67,7 +67,7 @@ import {
 } from '@shared/remote/hosts'
 import { PERSONAL_AGENT_V1_FEATURE } from '@shared/remote/protocol'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
+import { RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
@@ -2129,6 +2129,7 @@ async function start(): Promise<void> {
   const account = await Account.load({
     file: accountFile(userDataPath),
     daemonLoginChanged: () => remoteHostRef?.accountChanged(),
+    relayAccessRejected: (access) => relayToken.rejectAccess(access),
     credentialsRestored: () => {
       void hosted?.accountChanged()
       void (teams ?? hosted?.active)?.credentialsRestored(OFFICIAL_INSTANCE_ID)
@@ -2230,15 +2231,14 @@ async function start(): Promise<void> {
       : Promise.resolve([]),
   )
   const relayToken = new RelayToken({
-    current: (refused) => account.currentToken(refused),
-    exchange: async () =>
-      (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? account.relayToken() : null,
-    signedIn: accountInUse,
+    current: (refused) => account.currentToken(refused, 'relay'),
+    ...mainRelay.exchanges(account),
+    signedIn: () => (accountInUse() ? account.relayLogin() : null),
     needed: () =>
       settings.get().remote.enabled ||
       remoteHost.pairingHosts ||
       (remoteHost.hosts?.length ?? 0) > 0,
-    send: (token, relay, nodes) => remoteHost.setToken(token, relay, nodes),
+    send: (...args) => remoteHost.setToken(...args),
   })
   // Asks once per other client of the account whether to let it use this computer.
   const remoteOffers = new RemoteOffers({
@@ -2764,7 +2764,7 @@ async function start(): Promise<void> {
     relayTokenReady: () => relayToken.ready(),
     relayUnauthorized: (token) => relayToken.unauthorized(token),
     relayReconnect: () => relayToken.reconnect(),
-    nodeTokensMissing: () => relayToken.nodeTokensMissing(),
+    nodeTokensMissing: (refused) => relayToken.nodeTokensMissing(refused),
     ...deviceKeyStore(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
     hostsKnown: async () => {

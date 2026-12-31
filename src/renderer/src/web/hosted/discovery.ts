@@ -35,7 +35,7 @@ import {
 import { regionGroupOf, type ListedRegion } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import type { SystemLogoName } from '@renderer/components/system-logo'
-import type { HostedHost } from './hosts'
+import type { DialRegions, HostedHost } from './hosts'
 
 const FETCH_TIMEOUT_MS = 15_000
 const HOSTS_FETCH_CONCURRENCY = 6
@@ -108,6 +108,7 @@ export interface ListAccountHostsOptions {
   main: string
   /** Bearer token for the relays (relay token when supported, else account access token). */
   token(): Promise<string | null>
+  credentials?: DialRegions['credentials']
   /** Filters relay origins to those allowed to receive the token from `token()`. */
   allowed(urls: string[]): string[]
   /** Cloud relay groups the current relay token is entitled to; falls back to `kr1` token `g` claim. */
@@ -231,6 +232,8 @@ export async function listAccountHosts(
   options: ListAccountHostsOptions,
 ): Promise<HostedDiscoveredHosts> {
   const fetchJson = options.fetchJson ?? fetchRelayJsonDefault
+  let token: string | null = null
+  const credentials = options.credentials?.(() => token)
   let regions: RelayRegion[] = []
   try {
     const { status, body } = await fetchJson(
@@ -246,10 +249,10 @@ export async function listAccountHosts(
     // Fall back to querying the main relay directly.
   }
 
-  if (options.signal?.aborted) return { state: 'unavailable' }
-  const token = await options.token()
-  if (options.signal?.aborted) return { state: 'unavailable' }
-  if (!token) {
+  if (options.signal?.aborted || credentials?.current?.() === false) return { state: 'unavailable' }
+  token = await options.token()
+  if (options.signal?.aborted || credentials?.current?.() === false) return { state: 'unavailable' }
+  if (!token && !(credentials && options.isSignedIn?.())) {
     return options.isSignedIn?.() ? { state: 'unavailable' } : { state: 'signed_out' }
   }
 
@@ -295,12 +298,19 @@ export async function listAccountHosts(
       const index = next++
       const url = relays[index]!
       try {
-        const { status, body } = await fetchJson(`${url}${hostsPath()}`, token, options.signal)
-        if (status === 401) answers[index] = 'unauthorized'
-        else answers[index] = status === 200 ? parseRelayHosts(body) : null
+        if (credentials?.current?.() === false) return
+        const bearer = credentials ? credentials.tokenFor(url) : token
+        if (!bearer) continue
+        const { status, body } = await fetchJson(`${url}${hostsPath()}`, bearer, options.signal)
+        if (credentials?.current?.() === false) return
+        if (status === 401) {
+          credentials?.refused(url, bearer)
+          answers[index] = credentials && url !== options.main ? null : 'unauthorized'
+        } else answers[index] = status === 200 ? parseRelayHosts(body) : null
       } catch {
         answers[index] = null
       }
+      if (credentials?.current?.() === false) return
       const answer = answers[index]
       if (options.onHosts && !options.signal?.aborted && Array.isArray(answer) && answer.length) {
         const hosts = mergedHosts(options, relays, answers)
@@ -309,7 +319,7 @@ export async function listAccountHosts(
     }
   }
   await Promise.all(Array.from({ length: HOSTS_FETCH_CONCURRENCY }, worker))
-  if (options.signal?.aborted) return { state: 'unavailable' }
+  if (options.signal?.aborted || credentials?.current?.() === false) return { state: 'unavailable' }
 
   if (!answers.some(Array.isArray)) {
     if (answers.includes('unauthorized')) {
