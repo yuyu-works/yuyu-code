@@ -78,11 +78,12 @@ struct SshServerForm: View {
           Banner(tone: .bad, icon: .alertCircle) { Text(verbatim: refusal) }
         }
         if case .refused = addition.phase {
-          Button("Keep it anyway") { addition.keep() }
+          Button("Keep it anyway") { submit(keeping: true) }
+            .disabled(!ready)
             .buttonStyle(.ghost(.regular))
         }
         Button {
-          connect()
+          submit(keeping: false)
         } label: {
           if addition.phase.busy {
             ProgressView().controlSize(.small)
@@ -119,13 +120,13 @@ struct SshServerForm: View {
     if let login = pasted.user { user = login }
   }
 
-  private func connect() {
+  private func submit(keeping: Bool) {
     // A port typed after the address, rather than pasted with it.
     if let typed = SshAddress(pasted: address), let number = typed.port {
       address = typed.host
       port = String(number)
     }
-    guard let portNumber else { return }
+    guard ready, let portNumber else { return }
     let title = name.trimmed
     let label = title.isEmpty ? "\(user.trimmed)@\(address.trimmed)" : title
     let alias = SshAddress.alias(name: title, host: address.trimmed, taken: Set(model.servers.map(\.alias)))
@@ -134,7 +135,12 @@ struct SshServerForm: View {
       groups: groups.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty },
       tier: production ? .production : .standard, note: note.trimmed, jumpServerId: jump, credentialId: signIn.kept)
     if !title.isEmpty, title != alias { input.name = title }
-    addition.connect(input, credential: signIn.kept == nil ? signIn.input(name: label) : nil)
+    let credential = signIn.kept == nil ? signIn.input(name: label) : nil
+    if keeping {
+      addition.keep(input, credential: credential)
+    } else {
+      addition.connect(input, credential: credential)
+    }
   }
 }
 

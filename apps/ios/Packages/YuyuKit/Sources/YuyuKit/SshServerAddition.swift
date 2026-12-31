@@ -23,6 +23,8 @@ public final class SshServerAddition {
   private var draft: Draft?
   private var requestID: String?
   private var trusted: SshHostKey?
+  private var keyCheck: Task<[SshProbeResult], any Error>?
+  private var awaitingKey: (server: SshVaultServer, input: SshServerUpsertInput, reply: Reply)?
   public private(set) var phase = Phase.form
 
   public init(
@@ -47,10 +49,22 @@ public final class SshServerAddition {
     }
   }
 
+  private func valid(_ server: SshServerUpsertInput, _ credential: SshCredentialUpsertInput?) -> Bool {
+    guard server.id == nil, credential?.id == nil, !server.host.isEmpty, !server.username.isEmpty,
+      (1...65535).contains(server.port) else { return false }
+    if let saved = server.credentialId { return !saved.isEmpty && credential == nil }
+    guard let credential else { return false }
+    switch credential.authType {
+    case .managedPassword: return credential.password?.isEmpty == false
+    case .managedKey: return credential.privateKey?.isEmpty == false
+    case .keyFile: return credential.keyFilePath?.isEmpty == false
+    case .sshAgent: return credential.agentProvider != .custom || credential.agentSocketPath?.isEmpty == false
+    }
+  }
+
   @discardableResult
   public func connect(_ server: SshServerUpsertInput, credential: SshCredentialUpsertInput?) -> Task<Void, Never>? {
-    guard canConnect, server.id == nil, credential?.id == nil, (server.credentialId == nil) == (credential != nil)
-    else { return nil }
+    guard canConnect, valid(server, credential) else { return nil }
     let old = draft?.server
     if old?.host != server.host || old?.port != server.port || old?.jumpServerId != server.jumpServerId {
       trusted = nil
@@ -61,29 +75,60 @@ public final class SshServerAddition {
 
   public func refuse() {
     guard case .confirm = phase else { return }
-    cancel()
+    if awaitingKey != nil {
+      awaitingKey = nil
+      phase = .trustFailed
+      finished(phase, dismissed)
+      return
+    }
+    draft = nil
+    trusted = nil
+    phase = .form
   }
 
   @discardableResult
   public func trust() -> Task<Void, Never>? {
-    guard case .confirm(let result) = phase, let draft, let algorithm = result.algorithm,
-      let fingerprint = result.fingerprint
-    else { return nil }
-    trusted = SshHostKey(algorithm: algorithm, fingerprint: fingerprint)
+    guard case .confirm(let result) = phase, result.status == .newFingerprint,
+      let key = Self.key(result.algorithm, result.fingerprint) else { return nil }
+    if let pending = awaitingKey {
+      awaitingKey = nil
+      phase = .saving
+      return Task {
+        defer { finished(phase, dismissed) }
+        // A saved probe has no jump or credential ID. Check both before accepting its key.
+        guard let snapshot = try? await client.sshVaultDetails(),
+          let current = snapshot.servers.first(where: { $0.id == pending.server.id }),
+          matches(current, pending.input) else {
+          phase = .trustFailed
+          return
+        }
+        await record(key, on: current, input: pending.input)
+      }
+    }
+    guard let draft else { return nil }
+    trusted = key
     return probe(draft)
   }
 
   @discardableResult
-  public func keep() -> Task<Void, Never>? {
-    guard case .refused = phase, let draft else { return nil }
+  public func keep(_ server: SshServerUpsertInput, credential: SshCredentialUpsertInput?) -> Task<Void, Never>? {
+    guard case .refused = phase, valid(server, credential) else { return nil }
+    draft = nil
+    trusted = nil
     phase = .saving
-    return Task { await save(draft, key: nil) }
+    return Task { await save((server, credential), reply: nil) }
   }
 
   @discardableResult
   public func cancel() -> Task<Void, Never>? {
     if phase == .saving {
       dismissed = true
+      keyCheck?.cancel()
+      return nil
+    }
+    if awaitingKey != nil {
+      dismissed = true
+      refuse()
       return nil
     }
     draft = nil
@@ -92,6 +137,14 @@ public final class SshServerAddition {
     guard let id = requestID else { return nil }
     requestID = nil
     return Task { _ = try? await client.send("ssh.cancelDraftProbe", ["requestId": .string(id)]) }
+  }
+
+  private static func key(_ algorithm: String?, _ fingerprint: String?) -> SshHostKey? {
+    guard let algorithm, let fingerprint,
+      algorithm.range(of: #"^[A-Za-z0-9._@+-]{1,128}\z"#, options: .regularExpression) != nil,
+      fingerprint.range(of: #"^SHA256:[A-Za-z0-9+/]{43}\z"#, options: .regularExpression) != nil
+    else { return nil }
+    return SshHostKey(algorithm: algorithm, fingerprint: fingerprint)
   }
 
   private func probe(_ draft: Draft) -> Task<Void, Never> {
@@ -120,32 +173,32 @@ public final class SshServerAddition {
       let reply: Reply? = try? await client.call("ssh.probeDraft", .object(params))
       guard requestID == id else { return }
       requestID = nil
-      var key: SshHostKey?
-      if let algorithm = reply?.algorithm, !algorithm.isEmpty, let print = reply?.fingerprint, !print.isEmpty {
-        key = SshHostKey(algorithm: algorithm, fingerprint: print)
+      guard let reply else {
+        phase = .refused(.error)
+        return
       }
-      switch reply?.status {
+      switch reply.status {
       case .verified, .gitOnly:
         phase = .saving
-        await save(draft, key: key ?? trusted)
+        await save(draft, reply: reply)
       case .newFingerprint:
-        guard let key else {
+        guard let key = Self.key(reply.algorithm, reply.fingerprint) else {
           phase = .refused(.error)
           return
         }
         phase = .confirm(
           SshProbeResult(
-            serverId: id, alias: "", host: server.host, port: server.port, status: .newFingerprint,
+            serverId: "", alias: server.alias, host: server.host, port: server.port, status: .newFingerprint,
             algorithm: key.algorithm, fingerprint: key.fingerprint))
-      default: phase = .refused(reply?.status ?? .error)
+      default: phase = .refused(reply.status)
       }
     }
   }
 
-  private func save(_ draft: Draft, key: SshHostKey?) async {
+  private func save(_ draft: Draft, reply: Reply?) async {
     defer {
       self.draft = nil
-      finished(phase, dismissed)
+      if awaitingKey == nil { finished(phase, dismissed) }
     }
     var input = draft.server
     var created: SshCredentialMeta?
@@ -174,18 +227,47 @@ public final class SshServerAddition {
       phase = .unconfirmed
       return
     }
-    if let key {
-      // A recovered server may already have a key. Never replace it to finish an add.
-      var stored = server.hostKey
-      if stored == nil {
-        let entry = SshTrustHostKeyEntry(serverId: server.id, algorithm: key.algorithm, fingerprint: key.fingerprint)
-        let after = try? await client.trustSshHostKeys([entry])
-        stored = after?.servers.first { $0.id == server.id && matches($0, input) }?.hostKey
-      }
-      guard stored?.algorithm == key.algorithm, stored?.fingerprint == key.fingerprint else {
-        phase = .trustFailed
-        return
-      }
+    guard let reply else {
+      phase = .saved
+      return
+    }
+    if let key = Self.key(reply.algorithm, reply.fingerprint) ?? trusted {
+      await record(key, on: server, input: input)
+      return
+    }
+
+    // A Git-only response can omit the key known to the computer. Ask for the
+    // saved server's key, but never trust this later offer without confirmation.
+    guard !dismissed else {
+      phase = .trustFailed
+      return
+    }
+    let lookup = Task { try await client.probeSshServers([server.id]) }
+    keyCheck = lookup
+    let results = try? await lookup.value
+    keyCheck = nil
+    guard !dismissed, results?.count == 1, let offer = results?.first, offer.status == .newFingerprint,
+      offer.serverId == server.id, offer.alias == server.alias, offer.host == server.host,
+      offer.port == server.port, offer.username == server.username,
+      Self.key(offer.algorithm, offer.fingerprint) != nil else {
+      phase = .trustFailed
+      return
+    }
+    awaitingKey = (server, input, reply)
+    phase = .confirm(offer)
+  }
+
+  private func record(_ key: SshHostKey, on server: SshVaultServer, input: SshServerUpsertInput) async {
+    // A recovered server may already have a key. Never replace it to finish an add.
+    var stored = server.hostKey
+    if stored == nil {
+      let entry = SshTrustHostKeyEntry(serverId: server.id, algorithm: key.algorithm, fingerprint: key.fingerprint)
+      let after = try? await client.trustSshHostKeys([entry])
+      stored = after?.servers.first { $0.id == server.id && matches($0, input) }?.hostKey
+    }
+    guard stored?.algorithm == key.algorithm, stored?.fingerprint == key.fingerprint else {
+      phase = .trustFailed
+      return
     }
     phase = .saved
   }

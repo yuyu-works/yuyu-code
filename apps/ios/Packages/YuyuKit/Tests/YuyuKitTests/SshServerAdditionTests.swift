@@ -189,7 +189,7 @@ struct SshServerAdditionTests {
     let add = SshServerAddition(client: HostClient(channel: vault)) { _, dismissed in closed = dismissed }
     await add.connect(server, credential: typed)?.value
     vault.interrupt = { _ = add.cancel() }
-    await add.keep()?.value
+    await add.keep(server, credential: typed)?.value
     #expect(closed)
     #expect(vault.methods == [probe, login, save])
     #expect(add.phase == .saved)
@@ -203,7 +203,7 @@ struct SshServerAdditionTests {
     var input = server
     if saved { input.credentialId = "existing" }
     await add.connect(input, credential: saved ? nil : typed)?.value
-    await add.keep()?.value
+    await add.keep(input, credential: saved ? nil : typed)?.value
     #expect(vault.methods == (saved ? [probe, save] : [probe, login, save, remove]))
     if !saved { #expect(vault.calls.last?.params["id"] == "c") }
   }
@@ -214,7 +214,7 @@ struct SshServerAdditionTests {
     vault.rejected = [save, remove]
     let add = vault.start()
     await add.connect(server, credential: typed)?.value
-    await add.keep()?.value
+    await add.keep(server, credential: typed)?.value
     #expect(vault.methods == [probe, login, save, "sshVault.get", remove])
     #expect(add.phase == .loginLeft)
   }
@@ -249,7 +249,7 @@ struct SshServerAdditionTests {
       input.jumpServerId = nil
     default: input.username = ""
     }
-    await add.keep()?.value
+    await add.keep(input, credential: input.credentialId == nil ? typed : nil)?.value
     if edit == "empty" {
       #expect(vault.methods == [probe])
     } else {
@@ -264,18 +264,19 @@ struct SshServerAdditionTests {
      "status": "new_fingerprint", "algorithm": "ssh-ed25519", "fingerprint": key["fingerprint"] ?? .null]
   }
 
-  @Test(arguments: ["trust", "decline", "close", "empty", "wrong"])
+  @Test(arguments: ["trust", "decline", "close", "empty", "missing", "wrong", "rebound"])
   func gitOnlyNeedsConfirmationWithoutKey(_ action: String) async {
     let vault = Vault()
     let add = vault.start()
     vault.result = ["status": "git_only", "latencyMs": 31]
     var answer = offered.objectValue ?? [:]
     if action == "wrong" { answer["host"] = "other" }
+    if action == "missing" { answer.removeValue(forKey: "fingerprint") }
     vault.savedProbe = action == "empty" ? [] : [.object(answer)]
     await add.connect(server, credential: typed)?.value
     #expect(vault.methods == [probe, login, save, check])
     #expect(vault.calls.last?.params["serverIds"] == ["s"])
-    if action == "empty" || action == "wrong" {
+    if ["empty", "missing", "wrong"].contains(action) {
       #expect(add.phase == .trustFailed)
       return
     }
@@ -286,7 +287,14 @@ struct SshServerAdditionTests {
     #expect(add.target == "target:22")
     #expect(result.serverId == "s")
     #expect(result.fingerprint == key["fingerprint"]?.stringValue)
-    if action == "trust" {
+    if action == "rebound" {
+      var row = vault.server?.objectValue ?? [:]
+      row["credentialId"] = "other"
+      vault.server = .object(row)
+      await add.trust()?.value
+      #expect(add.phase == .trustFailed)
+      #expect(vault.methods == [probe, login, save, check, "sshVault.get"])
+    } else if action == "trust" {
       let first = add.trust()
       #expect(add.trust() == nil)
       await first?.value
