@@ -139,11 +139,16 @@ class RemoteDesktopMouseInputTest {
     @Test
     fun cursorAndKeysRespectThePictureAndTheUsersChoice() {
         for (mode in RemoteDesktopTouchMode.entries) {
-            fun show(included: Boolean, live: Boolean = true) =
-                drawsPointer(live, mode, true, false, true, included, mouseOver = true)
-            assertTrue(show(false))
-            assertFalse(show(true))
-            assertFalse(show(false, false))
+            for (included in listOf(false, true)) {
+                for (visible in listOf(false, true)) {
+                    fun show(live: Boolean = true, control: Boolean = true, over: Boolean = true) =
+                        drawsPointer(live, mode, control, false, visible, included, mouseOver = over)
+                    assertEquals(!(included && visible), show(), "$mode included=$included visible=$visible")
+                    assertFalse(show(live = false))
+                    assertEquals(visible && !included, show(control = false))
+                    assertEquals(mode == RemoteDesktopTouchMode.TRACKPAD && !(included && visible), show(over = false))
+                }
+            }
         }
         assertFalse(mouseKeysVisible(preferred = true, connected = true))
         assertTrue(mouseKeysVisible(preferred = true, connected = false))

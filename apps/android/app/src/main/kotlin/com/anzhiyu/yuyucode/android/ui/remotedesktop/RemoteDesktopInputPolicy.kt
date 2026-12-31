@@ -68,7 +68,7 @@ internal fun drawsPointer(
     !hasPicture -> false
     // Never draw a second pointer when the frame already contains a visible one.
     pointerInPicture && hostShowsPointer -> false
-    canControl && mouseOver -> !pointerInPicture
+    canControl && mouseOver -> true
     // The finger is not on the pointer, so losing sight of it means losing track of it.
     canControl && mode == RemoteDesktopTouchMode.TRACKPAD -> true
     pointerInPicture -> false
