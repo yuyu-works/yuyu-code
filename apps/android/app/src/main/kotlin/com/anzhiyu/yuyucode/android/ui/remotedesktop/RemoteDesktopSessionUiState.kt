@@ -211,6 +211,17 @@ internal data class RemoteDesktopSessionUiState(
     val takesClicks: Boolean
         get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities
 
+    fun changesDisplay(next: List<RemoteDesktopDisplay>, index: Int): Boolean {
+        if (index != activeDisplayIndex) return true
+        val previous = activeDisplay ?: return hasCurrentPicture && next.isNotEmpty()
+        val replacement = next.firstOrNull { it.index == index } ?: return true
+        return previous.id >= 0 && replacement.id >= 0 && previous.id != replacement.id
+    }
+
+    // Configuration can precede the ready message. Once selected, keep rejecting other screens
+    // even after the first frame, since control and video travel independently.
+    fun acceptsFrame(index: Int): Boolean = viewerId == null || index == activeDisplayIndex
+
     /** The one that is in the picture, or null when the computer has not told of it. */
     val activeDisplay: RemoteDesktopDisplay?
         get() = displays.firstOrNull { it.index == activeDisplayIndex }

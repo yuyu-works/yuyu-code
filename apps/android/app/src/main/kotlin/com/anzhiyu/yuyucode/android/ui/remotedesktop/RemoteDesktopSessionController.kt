@@ -180,7 +180,6 @@ internal class RemoteDesktopSessionController(
 
     private var stopped: Boolean = false
     private var trace: RdDesktopTrace? = null
-    private var switchingDisplay = false
     private var displayGeneration = 0
     private val heldButtons = LinkedHashSet<RemoteDesktopMouseButton>()
     private val heldKeys = LinkedHashSet<String>()
@@ -302,7 +301,6 @@ internal class RemoteDesktopSessionController(
 
     internal fun pictureCame(bitmap: Bitmap? = null, width: Int? = null, height: Int? = null) {
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
-        switchingDisplay = false
         if (!_uiState.value.hasCurrentPicture) {
             nodeChange?.let { change ->
                 nodeChange = null
@@ -506,7 +504,7 @@ internal class RemoteDesktopSessionController(
                             }
                         }
                     }
-                    startFirstFrameWatchdog(generation)
+                    startFirstFrameWatchdog(generation, immediate = true)
                 }
             } else {
                 val bin = binarySession
@@ -581,9 +579,10 @@ internal class RemoteDesktopSessionController(
 
     private fun updateDisplays(displays: List<RemoteDesktopDisplay>, activeIndex: Int) {
         val before = _uiState.value
-        _uiState.update { it.copy(displays = displays, activeDisplayIndex = activeIndex) }
-        if (activeIndex != before.activeDisplayIndex && before.phase is RemoteDesktopSessionUiState.Phase.Live) {
-            beginDisplaySwitch(activeIndex)
+        if (before.viewerId != null && before.changesDisplay(displays, activeIndex)) {
+            beginDisplaySwitch(activeIndex, displays, immediate = true)
+        } else {
+            _uiState.update { it.copy(displays = displays, activeDisplayIndex = activeIndex) }
         }
         // Some hosts only send the restored list, with no display_ready notice.
         if (displays.isNotEmpty() && before.hostWait.display == "no_active_display") {
@@ -591,23 +590,28 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun beginDisplaySwitch(displayIndex: Int) {
+    private fun beginDisplaySwitch(
+        displayIndex: Int,
+        displays: List<RemoteDesktopDisplay> = _uiState.value.displays,
+        immediate: Boolean = false,
+    ) {
         releaseHeldInputs()
-        switchingDisplay = true
         displayGeneration++
         lastVideoSeq = null
         decoder.reset()
-        val target = _uiState.value.displays.firstOrNull { it.index == displayIndex }
+        val target = displays.firstOrNull { it.index == displayIndex }
         _uiState.update { cur ->
             cur.copy(
+                displays = displays,
                 activeDisplayIndex = displayIndex,
+                wakeRequested = false,
                 hasRenderedVideo = false,
                 fallbackBitmap = null,
                 videoWidth = target?.width?.takeIf { it > 0 } ?: cur.videoWidth,
                 videoHeight = target?.height?.takeIf { it > 0 } ?: cur.videoHeight,
             )
         }
-        startFirstFrameWatchdog(generation)
+        startFirstFrameWatchdog(generation, immediate)
     }
 
     fun selectDisplay(displayIndex: Int) {
@@ -629,14 +633,19 @@ internal class RemoteDesktopSessionController(
                 runCatching { host.remoteDesktop.selectDisplay(vid, displayIndex) }
                     .onSuccess { res ->
                         if (stopped || generation != gen || displayGeneration != switchGen) return@onSuccess
-                        if (res.activeDisplayIndex != _uiState.value.activeDisplayIndex) {
-                            beginDisplaySwitch(res.activeDisplayIndex)
+                        val displays = _uiState.value.displays
+                        val selected = res.display
+                        if (selected != null) {
+                            val updated = if (displays.none { it.index == selected.index }) displays + selected
+                            else displays.map { if (it.index == selected.index) selected else it }
+                            updateDisplays(updated, res.activeDisplayIndex)
+                        } else if (res.activeDisplayIndex != _uiState.value.activeDisplayIndex) {
+                            beginDisplaySwitch(res.activeDisplayIndex, immediate = true)
                         }
                         _uiState.update { cur ->
                             cur.copy(
-                                activeDisplayIndex = res.activeDisplayIndex,
-                                videoWidth = res.display?.width?.takeIf { it > 0 } ?: cur.videoWidth,
-                                videoHeight = res.display?.height?.takeIf { it > 0 } ?: cur.videoHeight,
+                                videoWidth = selected?.width?.takeIf { it > 0 } ?: cur.videoWidth,
+                                videoHeight = selected?.height?.takeIf { it > 0 } ?: cur.videoHeight,
                             )
                         }
                     }
@@ -791,7 +800,6 @@ internal class RemoteDesktopSessionController(
         if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
         if (!automatic) claim.openedByUser()
         trace = newTrace(automatic)
-        switchingDisplay = false
         displayGeneration++
         wasActiveOrConnectingBeforePause = pausedByLifecycle
 
@@ -990,6 +998,7 @@ internal class RemoteDesktopSessionController(
 
                     RemoteDesktopBinaryInbound.Asking -> {
                         releaseHeldInputs()
+                        decoder.reset()
                         pausePrivacy()
                         nodePrompt?.job?.cancel()
                         pingJob?.cancel()
@@ -1045,6 +1054,7 @@ internal class RemoteDesktopSessionController(
                 if (claim.granted(message.mode ?: claim.mode, message.activeController?.viewerId, binarySession?.replacing == true)) {
                     binarySession?.send(RemoteDesktopViewerToHostControl.SessionTakeOver)
                 }
+                updateDisplays(message.displays, message.activeDisplayIndex)
                 if (message.width > 0 && message.height > 0) {
                     decoder.updateDimensionsHint(message.width, message.height)
                 }
@@ -1052,8 +1062,6 @@ internal class RemoteDesktopSessionController(
                     cur.copy(
                         viewerId = message.viewerId,
                         mode = message.mode ?: cur.mode,
-                        displays = message.displays,
-                        activeDisplayIndex = message.activeDisplayIndex,
                         activeCodec = message.codec,
                         usingJpegFallback = message.codec == RemoteDesktopCodec.JPEG,
                         hardwareEncoded = message.hardware,
@@ -1162,7 +1170,7 @@ internal class RemoteDesktopSessionController(
             )
         }
 
-        if (switchingDisplay && packet.displayIndex != _uiState.value.activeDisplayIndex) {
+        if (!_uiState.value.acceptsFrame(packet.displayIndex)) {
             return
         }
 
@@ -1260,7 +1268,7 @@ internal class RemoteDesktopSessionController(
                     is RemoteDesktopEvent.Frame -> {
                         val frame = ev.frame
                         if (frame.viewerId != currentId) return
-                        if (switchingDisplay && frame.displayIndex != _uiState.value.activeDisplayIndex) {
+                        if (!_uiState.value.acceptsFrame(frame.displayIndex)) {
                             if (legacyAckCoalescer.record(frame.seq, null)) {
                                 postToMain { scheduleLegacyAckDrain(gen) }
                             }
