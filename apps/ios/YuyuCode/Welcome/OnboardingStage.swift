@@ -1,14 +1,12 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
-// The onboarding's stage: snow-blue ground with falling snow over soft hills, and a picture of what
-// the step means. The pictures are illustrations, not screens to use: words are bars, buttons are
-// blocks of color, and only icons, marks and the site's address are drawn as they are.
+// The onboarding's stage: a sea illustration filling the card, and a picture of what the step
+// means. The pictures are illustrations, not screens to use: words are bars, buttons are blocks of
+// color, and only icons, marks and the site's address are drawn as they are.
 
 enum OnboardingInk {
   static let page = Palette.app
-  /// `--kind-document-tint`, the stage's sky.
-  static let sky = Color(light: 0xE8F0FC, dark: 0x1F2A3D)
   static let paper = Color(light: 0xFFFFFF, dark: 0x24252B)
   static let card = Color(light: 0xFFFFFF, dark: 0x1C1C1F)
   static let edge = Color(light: 0x000000, 0.08, dark: 0xFFFFFF, 0.1)
@@ -24,59 +22,71 @@ enum OnboardingInk {
   static let warn = Color(light: 0xA95A0A, dark: 0xF4B262)
 }
 
-/// The stage of a step, in the card above its words. Its picture is drawn on a board 402 pt wide
-/// and `design` tall and scaled to the card, its foot on the card's foot. `headroom` is the empty
-/// band at the top of the board, which the card may cut off.
-struct OnboardingStage<Picture: View>: View {
-  let design: CGFloat
-  var headroom: CGFloat = 0
-  /// The near hill, which a picture standing in the snow leaves out.
-  var nearHill = true
-  @ViewBuilder var picture: Picture
-
-  var body: some View {
-    GeometryReader { proxy in
-      let scale = min(1.2, proxy.size.height / (design - headroom), proxy.size.width / 402)
-      ZStack(alignment: .top) {
-        LinearGradient(
-          stops: [
-            .init(color: OnboardingInk.sky, location: 0),
-            .init(color: OnboardingInk.sky.mix(with: OnboardingInk.page, by: 0.3), location: 0.7),
-            .init(color: OnboardingInk.page, location: 1),
-          ], startPoint: .top, endPoint: .bottom)
-        OnboardingSnow()
-        OnboardingHills(near: nearHill)
-        picture
-          .frame(width: 402, height: design, alignment: .top)
-          .scaleEffect(scale, anchor: .bottom)
-          .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
-        if !nearHill {
-          LinearGradient(
-            colors: [OnboardingInk.page.opacity(0), OnboardingInk.page], startPoint: .top, endPoint: .bottom
-          )
-          .frame(height: 46)
-          .frame(maxHeight: .infinity, alignment: .bottom)
-        }
-      }
-      .clipped()
+private extension OnboardingSea {
+  var imageResource: ImageResource {
+    switch self {
+    case .arrive: .onboardingSeaArrive
+    case .light: .onboardingSeaLight
+    case .calm: .onboardingSeaCalm
+    case .harbor: .onboardingSeaHarbor
     }
-    .accessibilityHidden(true)
   }
 }
 
-/// The sky and snow behind a step, fading into the page.
-struct OnboardingSky: View {
+/// One of the sea scenes filling its stage without showing the page behind it.
+private struct OnboardingSeaBackdrop: View {
+  let sea: OnboardingSea
+
   var body: some View {
-    ZStack {
-      LinearGradient(
-        stops: [
-          .init(color: OnboardingInk.sky, location: 0),
-          .init(color: OnboardingInk.sky.mix(with: OnboardingInk.page, by: 0.45), location: 0.6),
-          .init(color: OnboardingInk.page, location: 1),
-        ], startPoint: .top, endPoint: .bottom)
-      OnboardingSnow()
-        .opacity(0.7)
-        .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
+    GeometryReader { proxy in
+      let place = sea.placement(in: proxy.size)
+      Image(sea.imageResource)
+        .resizable()
+        .interpolation(.high)
+        .frame(width: place.width, height: place.height)
+        .position(x: place.midX, y: place.midY)
+    }
+  }
+}
+
+/// The stage of a step, in the card above its words. Its backdrop is a sea illustration; its
+/// foreground is either a responsive sky overlay or a 402 pt board scaled to the card.
+struct OnboardingStage<Picture: View>: View {
+  let sea: OnboardingSea
+  let design: CGFloat?
+  var headroom: CGFloat = 0
+  let picture: Picture
+
+  init(sea: OnboardingSea, @ViewBuilder picture: () -> Picture) {
+    self.sea = sea
+    self.design = nil
+    self.headroom = 0
+    self.picture = picture()
+  }
+
+  init(sea: OnboardingSea, design: CGFloat, headroom: CGFloat = 0, @ViewBuilder picture: () -> Picture) {
+    self.sea = sea
+    self.design = design
+    self.headroom = headroom
+    self.picture = picture()
+  }
+
+  var body: some View {
+    GeometryReader { proxy in
+      ZStack(alignment: .top) {
+        OnboardingSeaBackdrop(sea: sea)
+        if let design {
+          let scale = min(1.2, proxy.size.height / (design - headroom), proxy.size.width / 402)
+          picture
+            .frame(width: 402, height: design, alignment: .top)
+            .scaleEffect(scale, anchor: .bottom)
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
+        } else {
+          picture
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+      }
+      .clipped()
     }
     .accessibilityHidden(true)
   }
@@ -92,92 +102,6 @@ extension EnvironmentValues {
   @Entry var onboardingPicture: OnboardingPictureSlot?
 }
 
-/// The hills at the stage's foot: two far ones tinted with the sky and the near one in the page's
-/// own white.
-private struct OnboardingHills: View {
-  let near: Bool
-
-  var body: some View {
-    GeometryReader { proxy in
-      let width = proxy.size.width
-      let height = proxy.size.height
-      ZStack(alignment: .topLeading) {
-        hill(
-          OnboardingInk.page.mix(with: OnboardingInk.sky, by: 0.56), left: -0.7 * width, right: 0.34 * width,
-          top: height - 106, tall: 190, in: width)
-        hill(
-          OnboardingInk.page.mix(with: OnboardingInk.sky, by: 0.38), left: 0.3 * width, right: -0.6 * width,
-          top: height - 124, tall: 220, in: width)
-        if near {
-          Ellipse()
-            .fill(OnboardingInk.page)
-            .shadow(color: OnboardingInk.page.opacity(0.85), radius: 20, y: -18)
-            .frame(width: width * 1.48, height: 250)
-            .offset(x: -0.24 * width, y: height - 100)
-        }
-      }
-      .frame(width: width, height: height, alignment: .topLeading)
-    }
-  }
-
-  /// An ellipse placed as the hi-fi's CSS places it, by its left and right edges.
-  private func hill(_ color: Color, left: CGFloat, right: CGFloat, top: CGFloat, tall: CGFloat, in width: CGFloat)
-    -> some View
-  {
-    Ellipse().fill(color)
-      .frame(width: width - left - right, height: tall)
-      .offset(x: left, y: top)
-  }
-}
-
-/// Snow falling over the sky: three grids of white dots, as the hi-fi draws them.
-private struct OnboardingSnow: View {
-  private static let grids: [(size: CGSize, at: CGPoint, radius: CGFloat, opacity: Double)] = [
-    (CGSize(width: 61, height: 67), CGPoint(x: 7, y: 12), 1.6, 0.95),
-    (CGSize(width: 37, height: 41), CGPoint(x: 23, y: 5), 1.2, 0.75),
-    (CGSize(width: 113, height: 97), CGPoint(x: 50, y: 40), 2.2, 0.85),
-  ]
-
-  var body: some View {
-    Canvas { context, size in
-      for grid in Self.grids {
-        var y = grid.at.y + grid.size.height / 2
-        while y < size.height {
-          var x = grid.at.x + grid.size.width / 2
-          while x < size.width {
-            let dot = CGRect(x: x - grid.radius, y: y - grid.radius, width: grid.radius * 2, height: grid.radius * 2)
-            context.fill(Path(ellipseIn: dot), with: .color(.white.opacity(grid.opacity * 0.9)))
-            x += grid.size.width
-          }
-          y += grid.size.height
-        }
-      }
-    }
-  }
-}
-
-/// The brand's fox standing in the snow, its soft shadow under it.
-struct OnboardingFox: View {
-  let size: CGFloat
-
-  var body: some View {
-    Image(.onboardingFox).resizable().interpolation(.high).frame(width: size, height: size)
-  }
-}
-
-/// The fox's shadow on the snow (`.fox-shadow`).
-struct OnboardingFoxShadow: View {
-  var body: some View {
-    Ellipse()
-      .fill(
-        RadialGradient(
-          colors: [Color(red: 60 / 255, green: 80 / 255, blue: 120 / 255).opacity(0.18), .clear], center: .center,
-          startRadius: 0, endRadius: 70)
-      )
-      .frame(width: 140, height: 18)
-  }
-}
-
 // MARK: Picture parts
 
 struct OnboardingBar: View {
@@ -190,7 +114,7 @@ struct OnboardingBar: View {
   }
 }
 
-/// A sheet of paper from the site or the app, tilted over the snow.
+/// A sheet of paper from the site or the app, tilted over the sea.
 struct OnboardingPaper<Content: View>: View {
   var url: String?
   var window = false
@@ -230,7 +154,7 @@ struct OnboardingPaper<Content: View>: View {
   }
 }
 
-/// A white tile with a symbol or a mark on it, lifted off the snow (`.stage > .tile`).
+/// A card tile with a symbol or a mark on it, floating in the sky (`.stage > .tile`).
 struct OnboardingTile<Content: View>: View {
   var size: CGFloat = 48
   var angle: Double = 0
@@ -246,7 +170,7 @@ struct OnboardingTile<Content: View>: View {
   }
 }
 
-/// The marks of the agents around the welcome's fox. GitHub Copilot and Pi are drawn here, since
+/// The marks of the agents in the onboarding. GitHub Copilot and Pi are drawn here, since
 /// the app has no other place for them yet.
 struct OnboardingAgentMark: View {
   let agent: String
@@ -288,59 +212,70 @@ let githubMark = SVGPath.parse(
 
 // MARK: Pictures
 
-/// The brand's fox in the snow saying hello, the agents' tiles around it.
+/// Agent tiles and the greeting bubble in the sky above the orange-sail boat.
 struct WelcomePicture: View {
   var body: some View {
-    ZStack(alignment: .topLeading) {
-      agent("claude-code", -6, 34, 150)
-      agent("codex", 5, 312, 146)
-      agent("opencode", 4, 18, 300)
-      agent("copilot", -5, 340, 290)
-      agent("gemini", -3, 44, 424)
-      agent("pi", 6, 318, 420)
-      Text("Hi, I'm Kettu")
-        .font(.system(size: 14.5, weight: .medium))
-        .foregroundStyle(Palette.ink)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background {
-          UnevenRoundedRectangle(
-            topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14,
-            style: .continuous
-          )
-          .fill(Palette.card)
-          .shadow(color: OnboardingInk.shadow, radius: 8, y: 8)
-        }
-        .raised(
-          .card,
-          in: UnevenRoundedRectangle(
-            topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14,
-            style: .continuous)
-        )
-        .offset(x: 226, y: 222)
-      OnboardingFoxShadow().offset(x: 121, y: 478)
-      OnboardingFox(size: 230).offset(x: 86, y: 260)
+    GeometryReader { proxy in
+      let width = proxy.size.width
+      let height = proxy.size.height
+      let tile = min(50, max(24, min(width * 0.135, height * 0.14)))
+      let icon = tile * 0.5
+      let font = min(14.5, max(10.5, height * 0.042))
+      let bubbleX = max(width * 0.258, width * 0.137 + tile / 2 + 10)
+      let bubbleSpace = max(0, width - bubbleX - 12)
+      let bubbleShape = UnevenRoundedRectangle(
+        topLeadingRadius: font, bottomLeadingRadius: 4, bottomTrailingRadius: font, topTrailingRadius: font,
+        style: .continuous)
+      ZStack(alignment: .topLeading) {
+        agent("claude-code", -7, tile: tile, icon: icon).position(x: width * 0.142, y: height * 0.153)
+        agent("opencode", 5, tile: tile, icon: icon).position(x: width * 0.406, y: height * 0.123)
+        agent("gemini", 4, tile: tile, icon: icon).position(x: width * 0.137, y: height * 0.410)
+        agent("codex", 6, tile: tile, icon: icon).position(x: width * 0.847, y: height * 0.178)
+        Text("Hi, I'm Kettu")
+          .font(.system(size: font, weight: .medium))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .padding(.horizontal, font * 0.9)
+          .padding(.vertical, font * 0.52)
+          .background { bubbleShape.fill(Palette.card).shadow(color: OnboardingInk.shadow, radius: 8, y: 8) }
+          .raised(.card, in: bubbleShape)
+          .frame(width: bubbleSpace, alignment: .leading)
+          .position(x: bubbleX + bubbleSpace / 2, y: height * 0.378)
+      }
+      .frame(width: width, height: height, alignment: .topLeading)
     }
-    .frame(width: 402, height: 540, alignment: .topLeading)
+    .dynamicTypeSize(.large)
   }
 
-  private func agent(_ id: String, _ angle: Double, _ x: CGFloat, _ y: CGFloat) -> some View {
-    OnboardingTile(angle: angle) { OnboardingAgentMark(agent: id, size: 24) }.offset(x: x, y: y)
+  private func agent(_ id: String, _ angle: Double, tile: CGFloat, icon: CGFloat) -> some View {
+    OnboardingTile(size: tile, angle: angle) { OnboardingAgentMark(agent: id, size: icon) }
   }
 }
 
-/// The fox between a laptop and a server: either way reaches both.
+/// A laptop and a server in the sky above the lighthouse and sailboat: either way reaches both.
 struct ChoosePicture: View {
   var body: some View {
-    ZStack(alignment: .topLeading) {
-      OnboardingFoxShadow().offset(x: 131, y: 214)
-      OnboardingFox(size: 130).offset(x: 136, y: 84)
-      OnboardingTile(angle: -6) { Image(icon: .laptop).font(.system(size: 22)).foregroundStyle(Palette.iconInk) }
-        .offset(x: 44, y: 150)
-      OnboardingTile(angle: 5) { Image(icon: .server).font(.system(size: 22)).foregroundStyle(Palette.iconInk) }
-        .offset(x: 318, y: 140)
+    GeometryReader { proxy in
+      let width = proxy.size.width
+      let height = proxy.size.height
+      let tile = min(48, max(24, height * 0.24))
+      let icon = tile * 0.46
+      let padX = max(12, min(22, width * 0.055))
+      let padY = max(8, min(20, height * 0.095))
+      ZStack(alignment: .topLeading) {
+        OnboardingTile(size: tile, angle: -6) {
+          Image(icon: .laptop).font(.system(size: icon)).foregroundStyle(Palette.iconInk)
+        }
+        .position(x: padX + tile / 2, y: padY + tile / 2)
+        OnboardingTile(size: tile, angle: 5) {
+          Image(icon: .server).font(.system(size: icon)).foregroundStyle(Palette.iconInk)
+        }
+        .position(x: width - padX - tile / 2, y: padY + 3 + tile / 2)
+      }
+      .frame(width: width, height: height, alignment: .topLeading)
     }
-    .frame(width: 402, height: 250, alignment: .topLeading)
+    .dynamicTypeSize(.large)
   }
 }
 
@@ -349,7 +284,7 @@ struct SignInPicture: View {
   var body: some View {
     OnboardingPaper(url: YuyuBrand.host, width: 232) {
       VStack(spacing: 0) {
-        Image(.onboardingSiteFox).resizable().frame(width: 30, height: 30)
+        FoxMark(size: 30)
         Text("Sign in").font(.system(size: 16, weight: .semibold)).foregroundStyle(Palette.ink).padding(.top, 8)
         RoundedRectangle(cornerRadius: 8, style: .continuous)
           .strokeBorder(OnboardingInk.bar, lineWidth: 1)
@@ -496,7 +431,7 @@ struct DownloadPicture: View {
   var body: some View {
     OnboardingPaper(url: YuyuBrand.sitePage("/download/"), width: 250) {
       VStack(spacing: 0) {
-        Image(.onboardingSiteFox).resizable().frame(width: 28, height: 28)
+        FoxMark(size: 28).dynamicTypeSize(.large)
         OnboardingBar(width: 130, height: 9, strong: true).padding(.top, 10)
         OnboardingBar(width: 96).padding(.top, 7)
         RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Palette.ink)
@@ -536,7 +471,7 @@ struct DownloadPicture: View {
   }
 }
 
-/// The top of a phone standing in the snow, a request to answer on its Lock Screen.
+/// The top of a phone rising over the sea, a request to answer on its Lock Screen.
 struct LockScreenPicture: View {
   var body: some View {
     ZStack(alignment: .topLeading) {
@@ -673,29 +608,37 @@ struct AddDevicePicture: View {
   }
 }
 
-/// The fox looking up at the computer just added.
+/// The computer just added, in the sky above the fleet entering harbor.
 struct AddedPicture: View {
   let info: HostInfo
+  var topInset: CGFloat = 0
 
   var body: some View {
-    ZStack {
-      Image(.onboardingFoxLookingUp).resizable()
-        .frame(width: 190, height: 190)
-        .position(x: 150, y: 330 - 40 - 95)
-      OnboardingTile(size: 72, angle: 6) {
-        HostIcon(info, size: 30).foregroundStyle(Palette.ink)
+    GeometryReader { proxy in
+      let width = proxy.size.width
+      let height = proxy.size.height
+      let tile = min(72, max(32, min(width * 0.18, height * 0.24)))
+      let padRight = max(16, width * 0.075)
+      let x = width - padRight - tile / 2
+      let minY = topInset + 8 + tile / 2
+      let maxY = max(tile / 2 + 8, height - tile / 2 - 14)
+      let y = min(max(height * 0.16 + tile / 2, minY), maxY)
+      let badge = max(18, tile * 0.33)
+      let badgeOffset = badge * 0.25
+      OnboardingTile(size: tile, angle: 6) {
+        HostIcon(info, size: tile * 0.42).foregroundStyle(Palette.ink)
       }
       .overlay(alignment: .bottomTrailing) {
         Image(icon: .check)
-          .font(.system(size: 14))
+          .font(.system(size: badge * 0.58))
           .foregroundStyle(.white)
-          .frame(width: 24, height: 24)
+          .frame(width: badge, height: badge)
           .background(Palette.ok, in: Circle())
-          .overlay(Circle().stroke(OnboardingInk.paper, lineWidth: 2.5))
-          .offset(x: 6, y: 6)
+          .overlay(Circle().stroke(OnboardingInk.paper, lineWidth: max(1.8, badge * 0.10)))
+          .offset(x: badgeOffset, y: badgeOffset)
       }
-      .position(x: 292, y: 128)
+      .position(x: x, y: y)
     }
-    .frame(width: 402, height: 330)
+    .dynamicTypeSize(.large)
   }
 }

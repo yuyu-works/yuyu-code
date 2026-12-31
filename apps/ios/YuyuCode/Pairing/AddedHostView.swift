@@ -62,7 +62,7 @@ private struct AddedHostPage: View {
     }
   }
 
-  /// The onboarding's step: the fox looking up at the computer, and this device's name on it.
+  /// The onboarding's step: the added computer above the harbor fleet, and this device's name on it.
   private func step(_ way: OnboardingWay) -> some View {
     GeometryReader { proxy in
       // While the name is edited the stage gives way, so the field stays above the keyboard, whose
@@ -71,7 +71,9 @@ private struct AddedHostPage: View {
       let stage = editing ? (full * 0.4).rounded() : full
       ZStack(alignment: .top) {
         OnboardingInk.page
-        OnboardingStage(design: 330) { AddedPicture(info: host.info) }
+        OnboardingStage(sea: OnboardingSeaPage.addedHost.sea) {
+          AddedPicture(info: host.info, topInset: proxy.safeAreaInsets.top)
+        }
           .frame(height: stage)
           .frame(maxWidth: .infinity)
           .clipped()

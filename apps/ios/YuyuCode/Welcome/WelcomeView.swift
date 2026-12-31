@@ -28,8 +28,8 @@ enum OnboardingWay: String {
   case account, local
 }
 
-/// A first launch, as the desktop app's onboarding: the step's picture in a card of snow, centered
-/// with its words under the sky, and its buttons at the bottom. Steps change with the house
+/// A first launch, as the desktop app's onboarding: the step's picture over its sea scene,
+/// centered with its words, and its buttons at the bottom. Steps change with the house
 /// blur-rise. Leaving midway comes back to the same step.
 struct WelcomeView: View {
   @Environment(AppModel.self) private var app
@@ -69,8 +69,6 @@ struct WelcomeView: View {
       let stage = onboardingStageHeight(design(in: proxy), in: proxy)
       ZStack(alignment: .top) {
         OnboardingInk.page
-        OnboardingSky()
-          .frame(height: proxy.size.height * 0.62 + proxy.safeAreaInsets.top)
         content
           .environment(\.onboardingPicture, OnboardingPictureSlot(height: (stage * 0.66).rounded()) { stageView })
           .padding(.top, proxy.safeAreaInsets.top + 54)
@@ -152,18 +150,22 @@ struct WelcomeView: View {
     return min(step.stage, max(120, screen - 684))
   }
 
-  /// The step's picture on its patch of snow, in a card above the step's words.
+  /// The step's picture over its sea scene, in a card above the step's words.
   private var stageView: AnyView {
     switch step {
-    case .welcome: AnyView(OnboardingStage(design: 540, headroom: 140) { WelcomePicture() })
-    case .choose: AnyView(OnboardingStage(design: 250, headroom: 80) { ChoosePicture() })
-    case .signIn: AnyView(OnboardingStage(design: 360) { SignInPicture() })
-    case .deviceLimit: AnyView(OnboardingStage(design: 210) { DevicesPicture() })
-    case .computers: AnyView(OnboardingStage(design: 180, headroom: 36) { ComputersPicture() })
-    case .install: AnyView(OnboardingStage(design: 260) { DownloadPicture() })
-    case .notifications: AnyView(OnboardingStage(design: 200, nearHill: false) { LockScreenPicture() })
-    case .localNetwork: AnyView(OnboardingStage(design: 330) { NetworkPicture() })
-    case .scan: AnyView(OnboardingStage(design: 210) { AddDevicePicture() })
+    case .welcome: AnyView(OnboardingStage(sea: OnboardingSeaPage.welcome.sea) { WelcomePicture() })
+    case .choose: AnyView(OnboardingStage(sea: OnboardingSeaPage.choose.sea) { ChoosePicture() })
+    case .signIn: AnyView(OnboardingStage(sea: OnboardingSeaPage.signIn.sea, design: 360) { SignInPicture() })
+    case .deviceLimit:
+      AnyView(OnboardingStage(sea: OnboardingSeaPage.deviceLimit.sea, design: 210) { DevicesPicture() })
+    case .computers:
+      AnyView(OnboardingStage(sea: OnboardingSeaPage.computers.sea, design: 180, headroom: 36) { ComputersPicture() })
+    case .install: AnyView(OnboardingStage(sea: OnboardingSeaPage.install.sea, design: 260) { DownloadPicture() })
+    case .notifications:
+      AnyView(OnboardingStage(sea: OnboardingSeaPage.notifications.sea, design: 200) { LockScreenPicture() })
+    case .localNetwork:
+      AnyView(OnboardingStage(sea: OnboardingSeaPage.localNetwork.sea, design: 330) { NetworkPicture() })
+    case .scan: AnyView(OnboardingStage(sea: OnboardingSeaPage.scan.sea, design: 210) { AddDevicePicture() })
     }
   }
 
