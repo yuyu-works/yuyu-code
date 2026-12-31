@@ -310,7 +310,9 @@ function Page() {
     [page, places],
   )
   // Account filters narrow the body and its export, never the computers in the tile.
-  const tileOnly = tileMissing.filter((host) => !shownPage?.missing.includes(host))
+  const sameMissing =
+    shownPage?.missing.length === tileMissing.length &&
+    tileMissing.every((host) => shownPage.missing.includes(host))
   const waiting = useWaiting(page) && !away
 
   const daily = page?.summary.days
@@ -456,26 +458,18 @@ function Page() {
   let panelBody: ReactNode
   if (view === 'quota') {
     panelBody = (
-      <>
-        {awayHost !== null && <HostAwayNotice host={awayHost} read={quota.cards.length > 0} />}
-        <AwayContent away={away}>
-          <QuotaView
-            wallets={wallets}
-            board={board}
-            quota={quota}
-            away={away}
-            scrollRoot={scroller}
-          />
-        </AwayContent>
-      </>
+      <AwayContent away={away}>
+        <QuotaView
+          wallets={wallets}
+          board={board}
+          quota={quota}
+          away={away}
+          scrollRoot={scroller}
+        />
+      </AwayContent>
     )
   } else if (away && (!page || empty)) {
-    panelBody = (
-      <>
-        <HostAwayNotice host={awayHost} read={!!page || hasTile} />
-        {!page && hasTile && <p className="k-u-note">{t('missing.unknown')}</p>}
-      </>
-    )
+    panelBody = !page && hasTile && <p className="k-u-note">{t('missing.unknown')}</p>
   } else if (unavailable) {
     panelBody = (
       <>
@@ -493,12 +487,13 @@ function Page() {
   } else {
     panelBody = (
       <>
-        {awayHost !== null && <HostAwayNotice host={awayHost} read />}
         {error && <ReadFailed error={error} kept={!!page} />}
         {page && importing && <ImportProgress alone={false} />}
         {page && <ExternalLogsBanner />}
         <AwayContent away={away}>
-          {!away && shownPage && <MissingHosts page={shownPage} />}
+          {!away && shownPage && !sameMissing && (
+            <MissingHosts missing={shownPage.missing} unread={shownPage.unread} />
+          )}
           {overview}
           {empty || shownPage?.unread ? null : shownPage ? (
             <Body
@@ -559,8 +554,13 @@ function Page() {
             </header>
           )}
 
-          {!away && tileOnly.length > 0 && (
-            <MissingHosts page={{ missing: tileOnly, unread: false }} />
+          {awayHost ? (
+            <HostAwayNotice
+              host={awayHost}
+              read={hasTile || !!page || (view === 'quota' && quota.cards.length > 0)}
+            />
+          ) : (
+            <MissingHosts missing={tileMissing} retry={sameMissing ? 'both' : 'tile'} />
           )}
           <UsageTopCards
             today={day}
@@ -1516,7 +1516,7 @@ function ReadFailed({ error, kept }: { error: string; kept: boolean }) {
       mark={<Icon icon={Alert02Icon} size={16} />}
       title={t('error.title')}
       action={
-        <Button size="md" variant="secondary" onClick={() => void loadUsagePage()}>
+        <Button size="md" variant="secondary" onClick={() => void loadUsagePage('manual', false)}>
           {t('error.retry')}
         </Button>
       }

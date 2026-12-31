@@ -79,6 +79,8 @@ import {
   moveUsageAccount,
   openUsageAccount,
   readLimitsThrough,
+  retryUsageTile,
+  retryUsageBody,
   reimportUsage,
   setUsageFilters,
   syncUsage,
@@ -371,18 +373,21 @@ describe('usage changes across computers', () => {
         return answerNow(...args)
       })
       if (cached) {
-        // A prior online reading must not stand in for this attempt.
+        // A change on the other source makes this reading due for confirmation.
         setUsageFilters({ scope: 'kettu' })
         await vi.advanceTimersByTimeAsync(0)
         expect(useUsageStore.getState().tile?.todayTokens).toBe(81)
         setUsageFilters({ scope: 'computer' })
+        await vi.advanceTimersByTimeAsync(0)
+        usageChanged('remote')
+        if (all) usageChanged(null)
         await vi.advanceTimersByTimeAsync(0)
       }
       setUsageFilters({ scope: 'kettu', project: '/work' })
       await vi.advanceTimersByTimeAsync(0)
       const state = useUsageStore.getState()
       expect(state.page?.missing).toEqual([])
-      expect(state.tile?.todayTokens).toBe(all ? undefined : 10)
+      expect(state.tile?.todayTokens).toBe(cached ? 81 : all ? undefined : 10)
       expect(state.tileMissing).toEqual(all ? [null, 'remote'] : ['remote'])
       used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 83 }])
       hostAt.mockClear()
@@ -403,7 +408,7 @@ describe('usage changes across computers', () => {
     },
   )
 
-  it('retries a cancelled tile refresh under the new range', async () => {
+  it('keeps the pending tile refresh under the new range', async () => {
     setUsageFilters({ project: '/work' })
     await vi.advanceTimersByTimeAsync(0)
     const gate = Promise.withResolvers<void>()
@@ -733,6 +738,330 @@ describe('usage changes across computers', () => {
     for (const listener of listeners) listener({ status: { ...away } }, previous)
   }
 
+  function record(host: string | null, tokens: number) {
+    used.set(host, tokens ? [{ at: Date.now(), agentId: 'codex', tokens }] : [])
+  }
+
+  const isTile = (params: HostParams<'usage.summary'>) =>
+    params.dayStarts.length === 31 && !params.project && !params.model
+
+  function summaries() {
+    return hostAt.mock.calls.filter(([, method]) => method === 'usage.summary')
+  }
+
+  async function missRemote() {
+    record(null, 10)
+    record('remote', 71)
+    await loadUsagePage()
+    const normal = hostAt.getMockImplementation()!
+    hostAt.mockImplementation((...args) =>
+      args[0] === 'remote' && args[1] === 'usage.summary'
+        ? Promise.reject(new Error('busy'))
+        : normal(...args),
+    )
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.missing).toEqual(['remote'])
+    hostAt.mockImplementation(normal)
+    hostAt.mockClear()
+    return normal
+  }
+
+  it.each([10, 0])(
+    'names the pending computer after a day or source change (local %i)',
+    async (local) => {
+      record(null, 10)
+      record('remote', 71)
+      await loadUsagePage()
+      setUsageFilters({ project: '/work' })
+      await vi.advanceTimersByTimeAsync(0)
+      setOffline(true)
+      await vi.advanceTimersByTimeAsync(0)
+      if (local) clockAt('UTC', '2026-12-22T00:01:00Z')
+      record(null, local)
+      record('remote', 89)
+      if (local) usageDayTurned(dayOf(Date.now()))
+      else setUsageFilters({ scope: 'kettu' })
+      await vi.advanceTimersByTimeAsync(0)
+      const gate = Promise.withResolvers<void>()
+      const normal = hostAt.getMockImplementation()!
+      hostAt.mockImplementation((...args) =>
+        args[0] === 'remote' && args[1] === 'usage.summary' && isTile(args[2])
+          ? gate.promise
+          : normal(...args),
+      )
+      setOffline(false)
+      await vi.advanceTimersByTimeAsync(2500)
+      const pending = () => {
+        const { tile, tileMissing, page } = useUsageStore.getState()
+        expect(page?.missing).toEqual([])
+        expect(page?.summary.models.reduce((sum, m) => sum + m.input, 0)).toBe(local + 89)
+        expect(tile?.todayTokens).toBe(local || undefined)
+        expect(tileMissing).toEqual(['remote'])
+      }
+      pending()
+      gate.reject(new Error('busy'))
+      await vi.advanceTimersByTimeAsync(15000)
+      pending()
+      hostAt.mockImplementation(normal)
+      await loadUsagePage()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useUsageStore.getState()).toMatchObject({
+        tile: { todayTokens: local + 89 },
+        tileMissing: [],
+      })
+    },
+  )
+
+  it.each([false, true])(
+    'keeps local changes across a remote tile read (already sent: %s)',
+    async (sent) => {
+      const normal = await missRemote()
+      const gate = Promise.withResolvers<void>()
+      hostAt.mockImplementation((...args) =>
+        args[1] === 'usage.summary' && args[0] === 'remote' && !!isTile(args[2]) === sent
+          ? gate.promise.then(() => normal(...args))
+          : normal(...args),
+      )
+      setUsageFilters({ project: '/work' })
+      await vi.advanceTimersByTimeAsync(1000)
+      record(null, 20)
+      usageChanged(null)
+      gate.resolve()
+      await vi.advanceTimersByTimeAsync(15000)
+      const { page, tile, tileMissing } = useUsageStore.getState()
+      expect(page?.summary.models.reduce((sum, m) => sum + m.input, 0)).toBe(91)
+      expect(tile?.todayTokens).toBe(91)
+      expect(tileMissing).toEqual([])
+      expect(
+        summaries()
+          .filter(([, , p]) => isTile(p))
+          .map(([id]) => id)
+          .sort(),
+      ).toEqual([null, 'remote'])
+      hostAt.mockClear()
+      setUsageFilters({ model: MODEL })
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(useUsageStore.getState().tile?.todayTokens).toBe(91)
+      expect(summaries()).toHaveLength(2)
+    },
+  )
+
+  it('uses an in-flight unfiltered page answer when opening a project', async () => {
+    record('remote', 71)
+    await loadUsagePage()
+    const gate = Promise.withResolvers<void>()
+    const normal = hostAt.getMockImplementation()!
+    hostAt.mockClear()
+    hostAt.mockImplementation((...args) =>
+      args[1] === 'usage.summary' && !args[2].project
+        ? gate.promise.then(() => normal(...args))
+        : normal(...args),
+    )
+    record('remote', 89)
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(summaries().filter(([, , p]) => !p.project)).toHaveLength(1)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 71 },
+      tileMissing: ['remote'],
+    })
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({ tile: { todayTokens: 89 }, tileMissing: [] })
+  })
+
+  it('shares one pending tile across filters on 21 computers', async () => {
+    for (let i = 0; i < 19; i++) {
+      extraHosts.push('extra-' + i)
+      record('extra-' + i, 1)
+    }
+    const normal = await missRemote()
+    const gate = Promise.withResolvers<void>()
+    hostAt.mockImplementation((...args) =>
+      args[1] === 'usage.summary' && args[0] === 'remote' && isTile(args[2])
+        ? gate.promise.then(() => normal(...args))
+        : normal(...args),
+    )
+    for (const patch of [
+      { project: '/work' },
+      { project: '/other' },
+      { model: 'one' },
+      { model: 'two' },
+      { range: { kind: '7' as const } },
+    ]) {
+      hostAt.mockClear()
+      setUsageFilters(patch)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(summaries()).toHaveLength(patch.project === '/work' ? 22 : 21)
+      expect(
+        summaries()
+          .filter(([, , p]) => isTile(p))
+          .map(([id]) => id),
+      ).toEqual(patch.project === '/work' ? ['remote'] : [])
+      expect(useUsageStore.getState()).toMatchObject({
+        tile: { todayTokens: 100 },
+        tileMissing: ['remote'],
+      })
+    }
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({ tile: { todayTokens: 100 }, tileMissing: [] })
+  })
+
+  it('records an unchanged foreground reply after a newer idle reading', async () => {
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => setTimeout(run, 0))
+    vi.stubGlobal('cancelIdleCallback', clearTimeout)
+    record('remote', 71)
+    const original = used.get('remote')!
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await vi.advanceTimersByTimeAsync(0)
+    record('remote', 98)
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(useUsageStore.getState().page?.summary.models[0]?.input).toBe(71)
+    used.set('remote', original)
+    hostAt.mockClear()
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    setOffline(true)
+    expect(useUsageStore.getState().page?.summary.models[0]?.input).toBe(71)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(71)
+  })
+
+  it('keeps separate missing lists until the matching computer answers', async () => {
+    record(null, 10)
+    record('remote', 71)
+    record('second', 11)
+    setOffline(false, false)
+    await vi.advanceTimersByTimeAsync(0)
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    setOffline(true, true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(92)
+    record('remote', 89)
+    record('second', 23)
+    const normal = hostAt.getMockImplementation()!
+    hostAt.mockImplementation((...args) =>
+      args[1] === 'usage.summary' && args[0] === (isTile(args[2]) ? 'remote' : 'second')
+        ? Promise.reject(new Error('busy'))
+        : normal(...args),
+    )
+    setOffline(false, false)
+    await vi.advanceTimersByTimeAsync(0)
+    const totals = () =>
+      useUsageStore.getState().page?.summary.models.reduce((sum, m) => sum + m.input, 0)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 104 },
+      tileMissing: ['remote'],
+      page: { missing: ['second'] },
+    })
+    expect(totals()).toBe(99)
+    hostAt.mockImplementation(normal)
+    hostAt.mockClear()
+    retryUsageTile()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 122 },
+      tileMissing: [],
+      page: { missing: ['second'] },
+    })
+    expect(totals()).toBe(99)
+    retryUsageBody(['second'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote', 'second'])
+    expect(totals()).toBe(122)
+    expect(useUsageStore.getState().page?.missing).toEqual([])
+  })
+
+  it.each([true, false])(
+    'ignores a late tile after a newer confirmation (midnight: %s)',
+    async (midnight) => {
+      const normal = await missRemote()
+      const gate = Promise.withResolvers<void>()
+      hostAt.mockImplementation((...args) => {
+        const result = normal(...args)
+        return args[0] === 'remote' && args[1] === 'usage.summary' && isTile(args[2])
+          ? gate.promise.then(() => result)
+          : result
+      })
+      setUsageFilters({ project: '/work' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useUsageStore.getState().tileMissing).toEqual(['remote'])
+      hostAt.mockImplementation(normal)
+      if (midnight) clockAt('UTC', '2026-12-22T00:01:00Z')
+      record(null, 10)
+      record('remote', 38)
+      if (midnight) usageDayTurned(dayOf(Date.now()))
+      else {
+        usageChanged('remote')
+        setUsageFilters({ project: null })
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      const confirmed = () =>
+        expect(useUsageStore.getState()).toMatchObject({
+          tile: { todayTokens: 48 },
+          tileMissing: [],
+        })
+      confirmed()
+      gate.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      confirmed()
+    },
+  )
+
+  it('marks the tile if all unfiltered range reads fail', async () => {
+    record(null, 10)
+    record('remote', 71)
+    await loadUsagePage()
+    hostAt.mockRejectedValueOnce(new Error('busy')).mockRejectedValueOnce(new Error('busy'))
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 81 },
+      tileMissing: [null, 'remote'],
+    })
+  })
+
+  it('counts a previous online reading through repeated failures until confirmed', async () => {
+    const normal = await missRemote()
+    record('remote', 89)
+    hostAt.mockImplementation((...args) =>
+      args[0] === 'remote' && args[1] === 'usage.summary' && isTile(args[2])
+        ? Promise.reject(new Error('busy'))
+        : normal(...args),
+    )
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 81 },
+      tileMissing: ['remote'],
+      page: { missing: [] },
+    })
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 71 },
+      tileMissing: ['remote'],
+      page: { missing: [] },
+    })
+    hostAt.mockClear()
+    retryUsageTile()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 71 },
+      tileMissing: ['remote'],
+    })
+    hostAt.mockImplementation(normal)
+    retryUsageTile()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({ tile: { todayTokens: 89 }, tileMissing: [] })
+  })
+
   it.each([true, false])(
     'keeps the prefetched tile when disconnecting before selection: %s',
     async (first) => {
@@ -841,7 +1170,7 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState()).toMatchObject({
       preview: null,
       tile: { todayTokens: 81 },
-      tileMissing: ['remote'],
+      tileMissing: [null, 'remote'],
     })
     hostAt.mockImplementation(answerNow)
     setOffline(false)
@@ -1188,6 +1517,8 @@ describe('usage changes across computers', () => {
     await vi.advanceTimersByTimeAsync(0)
     setUsageFilters({ model: MODEL })
     await vi.advanceTimersByTimeAsync(0)
+    usageChanged(null)
+    await vi.advanceTimersByTimeAsync(0)
     hostAt.mockClear()
     setUsageFilters({ scope: 'computer' })
     await vi.advanceTimersByTimeAsync(15_000)
@@ -1302,7 +1633,7 @@ describe('usage changes across computers', () => {
     expect(reads('usage.summary')).toEqual(['remote'])
   })
 
-  it('refreshes the shared unfiltered tile once when both computers change', async () => {
+  it('refreshes each unfiltered tile once in change order', async () => {
     setUsageFilters({ project: '/work' })
     await vi.advanceTimersByTimeAsync(0)
     hostAt.mockClear()
@@ -1312,7 +1643,7 @@ describe('usage changes across computers', () => {
     const tiles = hostAt.mock.calls.filter(
       ([, method, params]) => method === 'usage.summary' && !params.project,
     )
-    expect(tiles.map(([hostId]) => hostId)).toEqual([null, 'remote'])
+    expect(tiles.map(([hostId]) => hostId)).toEqual(['remote', null])
   })
 
   it('counts the tile from the answer behind the figures under Kettu only', async () => {

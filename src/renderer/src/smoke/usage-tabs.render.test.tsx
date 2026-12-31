@@ -1,12 +1,15 @@
 import { NO_USAGE, type UsageSummary } from '@shared/usage'
 import { dayOf, dayStarts, firstDayOfWeek, rangeOf } from '@renderer/features/usage/model'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { HostParams } from '@shared/agent-host'
+import * as host from '@renderer/lib/host'
 import UsagePage from '@renderer/features/usage/usage-page'
 import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   followUsageHosts,
+  loadUsagePage,
   setUsageView,
   useUsageStore,
   type UsagePage as PageData,
@@ -19,6 +22,7 @@ it.each(['en', 'zh-CN'] as const)('switches the usage summary cards in %s', asyn
   seedStores()
   applyLanguage(locale)
   setUsageView('usage')
+  const stop = followUsageHosts()
   const guard = mountGuard()
   try {
     const { container } = render(<UsagePage />, guard.rootOptions)
@@ -39,6 +43,7 @@ it.each(['en', 'zh-CN'] as const)('switches the usage summary cards in %s', asyn
     }
     guard.expectNoCrash('Usage')
   } finally {
+    stop()
     guard.restore()
   }
 })
@@ -83,6 +88,7 @@ it('enables export only when every selected computer has answered for the range'
   seedStores()
   const saved = useUsageStore.getState()
   const { filters, page } = reading()
+  const stop = followUsageHosts()
   try {
     useUsageStore.setState({ view: 'usage', filters, page: null, preview: page })
     const { container, unmount } = render(<UsagePage />)
@@ -95,6 +101,7 @@ it('enables export only when every selected computer has answered for the range'
     unmount()
   } finally {
     cleanup()
+    stop()
     useUsageStore.setState(saved, true)
   }
 })
@@ -106,6 +113,93 @@ function studio(state: 'online' | 'offline' | 'connecting') {
     state === 'online' ? { state, peer: true as const } : { state }
   useHostsStore.setState({ status: { ...status, hosts: [{ ...host, connection }] } })
 }
+
+it.each(['offline', 'tile', 'both', 'body'])(
+  'keeps one warning beside the cards and retries only missing reads (%s)',
+  async (scenario) => {
+    seedStores()
+    applyLanguage('zh-CN')
+    const saved = useUsageStore.getState()
+    const hosts = useHostsStore.getState()
+    studio('online')
+    const { filters, page } = reading()
+    filters.project = '/work'
+    const calls: string[] = []
+    let failTile = scenario === 'tile' || scenario === 'both'
+    let failBody = scenario === 'body' || scenario === 'both'
+    const original = host.hostAt
+    const spy = vi.spyOn(host, 'hostAt').mockImplementation(((id, method, params) => {
+      if (method !== 'usage.summary') return original(id, method, params)
+      const { project, dayStarts: starts } = params as HostParams<'usage.summary'>
+      const tile = !project && starts.length === 31
+      calls.push((id ?? 'local') + (tile ? '/tile' : '/body'))
+      if (id && (tile ? failTile : failBody)) return Promise.reject(new Error('busy'))
+      const input = id ? (scenario === 'offline' ? 71 : 89) : 10
+      return Promise.resolve({
+        ...page.summary,
+        days: [{ ...page.summary.days[0]!, day: starts.indexOf(page.today), input }],
+      })
+    }) as typeof host.hostAt)
+    useUsageStore.setState({ ...useUsageStore.getInitialState(), view: 'usage', filters }, true)
+    const stop = followUsageHosts()
+    try {
+      await loadUsagePage()
+      const { container } = render(<UsagePage />)
+      await settle()
+      const number = () => container.querySelector('.k-u-tile__num > span')?.textContent
+      const missing = () => container.querySelectorAll('.k-u-missing')
+      const warning = () => {
+        expect(missing()).toHaveLength(1)
+        expect(missing()[0]?.textContent).toContain('Studio')
+        return missing()[0]!.querySelector('button')!
+      }
+      if (scenario === 'offline') {
+        expect(number()).toBe('81')
+        act(() => studio('offline'))
+        await settle()
+        const tabs = container.querySelectorAll('.k-u-tiles [role="tab"]')
+        for (const i of [1, 0, 1]) {
+          expect(number()).toBe('81')
+          expect(warning().disabled).toBe(false)
+          fireEvent.click(tabs[i]!)
+          await settle()
+        }
+        act(() => studio('online'))
+        await settle()
+        expect(missing()).toHaveLength(0)
+        fireEvent.click(tabs[0]!)
+        expect(missing()).toHaveLength(0)
+        return
+      }
+      expect(number()).toBe(failTile ? '10' : '99')
+      calls.length = 0
+      failTile = false
+      failBody = scenario !== 'body'
+      const retry = warning()
+      fireEvent.click(retry)
+      if (scenario === 'tile') fireEvent.click(retry)
+      await settle()
+      expect(calls.sort()).toEqual(
+        scenario === 'both' ? ['studio/body', 'studio/tile'] : ['studio/' + scenario],
+      )
+      expect(number()).toBe('99')
+      if (scenario === 'both') {
+        failBody = false
+        calls.length = 0
+        fireEvent.click(warning())
+        await settle()
+        expect(calls).toEqual(['studio/body'])
+      }
+      expect(missing()).toHaveLength(0)
+    } finally {
+      cleanup()
+      stop()
+      spy.mockRestore()
+      useHostsStore.setState(hosts, true)
+      useUsageStore.setState(saved, true)
+    }
+  },
+)
 
 it('shows a dash and offers retry when the filtered page has no tile replies', () => {
   seedStores()
