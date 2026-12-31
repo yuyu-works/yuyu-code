@@ -138,6 +138,7 @@ import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
@@ -224,10 +225,17 @@ fun RemoteDesktopScreen(
     val sound = rememberDesktopSound(host.id, prefs, { app.showToast(it) }) { soundSelected = it }
     val confirmNode = rememberRelayConsent(host.id)
     val controller = remember(place) {
+        val server = app.state.value.activeInstance.key
         RemoteDesktopSessionController(
             host = host,
             scope = scope,
             place = place,
+            qualityChoice = if (host.channel is FixtureChannel) null else prefs.qualityChoice(server, owner) {
+                app.state.value.activeInstance.key == server &&
+                    app.account.status.value.accountOrNull?.profile?.id == owner.account &&
+                    app.hostById(host.id) === host && !host.isDeviceForgotten &&
+                    !host.currentKnownHost.belongsToOtherAccount(owner.account)
+            },
             pausedByLifecycle = true,
             onRemoteCursorUpdate = { cursor ->
                 // What the computer says while a finger moves the pointer, and just after, is where it was.
@@ -942,6 +950,9 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
 
     fun setSound(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("sound-$hostId", enabled) }
 
+    fun qualityChoice(server: String, owner: DesktopOwner, current: () -> Boolean) =
+        DesktopQualityChoice(prefs, server, owner, current)
+
     var showsLatency: Boolean
         get() = prefs.getBoolean("latency", true)
         set(value) = prefs.edit { putBoolean("latency", value) }
@@ -959,6 +970,29 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
 
     private fun mouseKeys(mode: RemoteDesktopTouchMode): String =
         if (mode == RemoteDesktopTouchMode.DIRECT) "touch-mouse-keys" else "mouse-keys"
+}
+
+/** The pairing token identifies a live page only. The computer ID survives an app restart. */
+internal class DesktopQualityChoice(
+    private val prefs: SharedPreferences,
+    server: String,
+    owner: DesktopOwner,
+    private val isCurrent: () -> Boolean,
+) {
+    val current get() = isCurrent()
+    private val key = owner.account?.takeIf { it.isNotBlank() && server.isNotBlank() && owner.host.isNotBlank() }
+        ?.let { "quality:$server:$it:${owner.host}" }
+
+    fun read(): RemoteDesktopQuality? {
+        if (key == null || !current) return null
+        val raw = runCatching { prefs.getString(key, null) }.getOrNull() ?: return null
+        return RemoteDesktopQuality.entries.firstOrNull { it.rawValue == raw }
+    }
+
+    fun save(value: RemoteDesktopQuality) {
+        if (key == null || !current) return
+        runCatching { prefs.edit { putString(key, value.rawValue) } }
+    }
 }
 
 /**

@@ -35,7 +35,7 @@ class RemoteDesktopMediaSessionTest {
     }
 
     private fun exercise(
-        feature: Boolean = true, metered: Boolean = true, quality: RemoteDesktopQuality = RemoteDesktopQuality.AUTO,
+        feature: Boolean = true, metered: Boolean = true, quality: RemoteDesktopQuality? = RemoteDesktopQuality.AUTO,
         codec: String = "h264", rate: Boolean = true, images: Boolean = false,
         route: DataLaneRouteKind = DataLaneRouteKind.P2P,
         block: suspend () -> Unit,
@@ -53,12 +53,15 @@ class RemoteDesktopMediaSessionTest {
                 val first = incoming.receive()
                 assertEquals("rd/control", (first.target as LaneTarget.Plugin).channel)
                 assertEquals(enabled.takeIf { it }, first.meta.bool("media"))
+                if (quality == null) assertFalse("quality" in first.meta.orEmpty())
+                else assertEquals(quality.rawValue, first.meta.str("quality"))
                 assertFalse("maxBitrateBps" in first.meta.orEmpty())
                 control = first.accept()
                 val second = incoming.receive()
                 assertEquals("rd/video", (second.target as LaneTarget.Plugin).channel)
                 assertEquals(enabled.takeIf { it }, second.meta.bool("media"))
-                assertEquals(4_000_000.takeIf { enabled && metered && quality == RemoteDesktopQuality.AUTO },
+                val automatic = quality == null || quality == RemoteDesktopQuality.AUTO
+                assertEquals(4_000_000.takeIf { enabled && metered && automatic },
                     second.meta.int("maxBitrateBps"))
                 control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
                     "type" to "session.ready","viewerId" to session.viewerId,"codec" to codec,
@@ -140,6 +143,9 @@ class RemoteDesktopMediaSessionTest {
 
     @Test fun oldHostAndUnsupportedEncodersStayReliable() {
         exercise(feature = false) { noProbe() }
+        exercise(feature = false, quality = null) { noProbe() }
+        exercise(quality = null, rate = false) { noProbe() }
+        exercise(quality = null, metered = false, rate = false) { noProbe() }
         exercise(route = DataLaneRouteKind.OWN_RELAY) { noProbe() }
         exercise(codec = "jpeg", metered = false) { noProbe() }
         exercise(quality = RemoteDesktopQuality.CRISP, rate = false) { noProbe() }

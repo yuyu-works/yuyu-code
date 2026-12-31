@@ -38,6 +38,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPrivacy
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSessionStats
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
@@ -50,6 +51,52 @@ import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteDesktopSessionControllerTest {
+
+    @Test
+    fun legacyOpensOmitQualityUntilSelectedAndIgnoreLateReplies() = runTest {
+        val opens = mutableListOf<JsonObject>()
+        val changes = mutableListOf<JsonElement?>()
+        val saved = mutableMapOf<String, Any?>()
+        val prefs = RemoteDesktopPrefs(desktopTestSettings(saved), false)
+        val choice = prefs.qualityChoice("official", DesktopOwner("a", Any(), "one")) { true }
+        val first = CompletableDeferred<Unit>()
+        val channel = FakeHostChannel()
+            .handle("remoteDesktop.open") { _, params ->
+                opens.add(params)
+                legacyOpen("rpc")
+            }.handle("remoteDesktop.setQuality") { count, params ->
+                changes.add(params["quality"])
+                if (count == 1) first.await()
+                params
+            }
+        val h = createHarness(useBinaryTransport = false, channel = channel, qualityChoice = choice)
+        try {
+            val c = h.controller
+            c.start()
+            runCurrent()
+            assertFalse("quality" in opens.single())
+            c.reconnect()
+            runCurrent()
+            assertFalse("quality" in opens[1])
+            assertTrue(changes.isEmpty())
+            c.setQuality(RemoteDesktopQuality.CRISP)
+            runCurrent()
+            repeat(2) { c.setQuality(RemoteDesktopQuality.AUTO) }
+            runCurrent()
+            first.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(JsonPrimitive("crisp"), JsonPrimitive("auto")), changes)
+            assertEquals(RemoteDesktopQuality.AUTO, c.uiState.value.quality)
+            assertEquals(RemoteDesktopQuality.AUTO, choice.read())
+            c.reconnect()
+            runCurrent()
+            assertEquals(JsonPrimitive("auto"), opens[2]["quality"])
+            assertEquals(2, changes.size)
+        } finally {
+            first.complete(Unit)
+            h.tearDown()
+        }
+    }
 
     @Test
     fun `a pending node choice ends with the control connection or the live picture`() = runTest {
@@ -316,14 +363,17 @@ class RemoteDesktopSessionControllerTest {
             val first = sessions.single()
             bringToLive(first, RemoteDesktopRouteKind.DIRECT)
             renderVideo(first)
+            h.controller.setQuality(RemoteDesktopQuality.CRISP)
             first.emit(RemoteDesktopBinaryInbound.Control(
                 RemoteDesktopHostToViewerControl.ModeChanged(first.viewerId, RemoteDesktopMode.VIEW, null),
             ))
             first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
             runCurrent()
             val next = sessions.last()
+            assertEquals(RemoteDesktopQuality.CRISP, next.openParams.quality)
             next.emit(RemoteDesktopBinaryInbound.FallbackRpc(RemoteDesktopRouteKind.DIRECT, next.openParams.replaces))
             runCurrent()
+            assertEquals(JsonPrimitive("crisp"), asked?.get("quality"))
             assertEquals(JsonPrimitive(first.viewerId), asked?.get("replaces"))
             assertEquals(JsonPrimitive("view"), asked?.get("mode"))
             assertNull(asked?.get("takeOver"))
@@ -574,7 +624,9 @@ class RemoteDesktopSessionControllerTest {
     @Test
     fun `without a data lane it says so as the session opens`() = runTest {
         for (names in listOf(listOf("input.clicks"), emptyList())) {
-            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ ->
+            var request: JsonObject? = null
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, params ->
+                request = params
                 buildJsonObject {
                     put("viewerId", "legacy_v1")
                     put("mode", "control")
@@ -592,6 +644,7 @@ class RemoteDesktopSessionControllerTest {
                 h.controller.start()
                 runCurrent()
                 assertEquals("legacy_v1", h.controller.uiState.value.viewerId)
+                assertFalse("quality" in requireNotNull(request))
                 assertEquals(names.isNotEmpty(), h.controller.uiState.value.takesClicks)
             } finally {
                 h.tearDown()

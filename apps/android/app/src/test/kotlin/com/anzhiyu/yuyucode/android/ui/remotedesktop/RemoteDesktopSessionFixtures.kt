@@ -247,6 +247,7 @@ internal fun TestScope.createHarness(
     metered: () -> Boolean = { false },
     paused: Boolean = false,
     place: RemoteDesktopReturn = RemoteDesktopReturn(),
+    qualityChoice: DesktopQualityChoice? = null,
     confirm: suspend (String) -> Boolean = { false },
 ): ControllerHarness {
     val dispatcher = StandardTestDispatcher(testScheduler)
@@ -265,6 +266,7 @@ internal fun TestScope.createHarness(
         onToast = onToast,
         pausedByLifecycle = paused,
         place = place,
+        qualityChoice = qualityChoice,
         confirmRdRelay = confirm,
         remoteTransport = transport,
         mainExecutor = mainExecutor,

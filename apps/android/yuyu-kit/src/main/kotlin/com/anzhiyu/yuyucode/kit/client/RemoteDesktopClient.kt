@@ -53,7 +53,7 @@ class RemoteDesktopClient(
     suspend fun open(
         mode: RemoteDesktopMode = RemoteDesktopMode.CONTROL,
         takeOver: Boolean = false,
-        quality: RemoteDesktopQuality = RemoteDesktopQuality.AUTO,
+        quality: RemoteDesktopQuality? = RemoteDesktopQuality.AUTO,
         codec: RemoteDesktopCodec = RemoteDesktopCodec.H264,
         displayIndex: Int? = null,
         mapPrimaryModifier: Boolean = false,
@@ -63,7 +63,7 @@ class RemoteDesktopClient(
         val params = buildJsonObject {
             put("mode", mode.rawValue)
             if (replaces != null) put("replaces", replaces) else if (takeOver) put("takeOver", true)
-            put("quality", quality.rawValue)
+            quality?.let { put("quality", it.rawValue) }
             put("codec", codec.rawValue)
             if (displayIndex != null) put("displayIndex", displayIndex)
             put("mapPrimaryModifier", mapPrimaryModifier)
