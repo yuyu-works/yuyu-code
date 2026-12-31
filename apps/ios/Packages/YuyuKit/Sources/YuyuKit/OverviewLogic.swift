@@ -780,7 +780,8 @@ public enum OverviewWaitingDeduplicator {
     let items = thread.allItems
     guard
       let handOff = items.first(where: {
-        $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs) && !isArchived($0)
+        $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs - thread.clockOffset)
+          && !isArchived($0)
       })
     else { return nil }
     var result = thread

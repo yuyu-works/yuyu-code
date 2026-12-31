@@ -1371,6 +1371,54 @@ private func sampleInboxItemJSON(
     #expect(state.tabDot(nowMs: clock.nowMs) == .waiting)
   }
 
+  @Test @MainActor func laterUsesEachComputersClockAcrossRowsBadgesAndWakeups() throws {
+    let host = HostClock()
+    let start = Date(timeIntervalSince1970: 6_000)
+    host.read(hostNow: 5_400_000, at: start)
+    let source = makeItem(id: "slow", kind: .handOff)
+    var delayed = try #require(InboxItemAction.later.optimisticUpdate(of: source, nowMs: host.hostMs(start)))
+    #expect(delayed.laterAt == 9_000_000)
+    delayed.unread = true
+    var time = 9_050_000.0
+    var pending: [Double: @MainActor () -> Void] = [:]
+    let clock = InboxDeferralClock(now: { time }) { delay, wake in
+      let deadline = time + delay
+      pending[deadline] = wake
+      return { pending[deadline] = nil }
+    }
+    var state = AgentInboxReducerState()
+    state.clockOffsets["mac"] = host.offset
+    state.clockOffsets["fast"] = -600_000
+    state.applyList(hostId: "mac", items: [delayed])
+    state.applyList(hostId: "pc", items: [makeItem(id: "same", kind: .handOff, laterAt: 9_750_000)])
+    state.applyList(hostId: "fast", items: [makeItem(id: "fast", kind: .handOff, laterAt: 10_300_000)])
+    clock.update(state)
+    let row = try #require(state.senderThread(hostId: "mac", sender: delayed.resolvedSender))
+    let pinned = try #require(state.messageThread(hostId: "mac", itemId: delayed.id, sessionId: delayed.sessionId))
+    let rows = state.senderThreads()
+    #expect(state.openItems(nowMs: time).map(\.hostId) == ["mac", "fast", "pc"])
+    #expect(state.tabDot(nowMs: time) == .none)
+    #expect(row.indicator(nowMs: time) == .none)
+    #expect(pinned.indicator(nowMs: time) == .none)
+    #expect(OverviewWaitingDeduplicator.waitingThread(row, nowMs: time) { _ in false } == nil)
+    #expect(OverviewBadgeState.resolve(waitingCount: 0, threads: rows, nowMs: time) == .hidden)
+    #expect(Array(pending.keys) == [9_600_000])
+    time = 9_600_000
+    let wake = try #require(pending[time])
+    wake()
+    #expect(state.tabDot(nowMs: clock.nowMs) == .waiting)
+    #expect(row.indicator(nowMs: clock.nowMs) == .waiting)
+    #expect(rows.filter { $0.waitingMessage(nowMs: clock.nowMs) != nil }.map(\.hostId) == ["mac"])
+    #expect(Array(pending.keys) == [9_700_000])
+    time = 9_700_000
+    let next = try #require(pending[time])
+    next()
+    #expect(Set(rows.filter { $0.waitingMessage(nowMs: clock.nowMs) != nil }.map(\.hostId)) == ["mac", "fast"])
+    #expect(Array(pending.keys) == [9_750_000])
+    state.removeHost("mac")
+    #expect(state.clockOffsets["mac"] == nil)
+  }
+
   @Test func nonBotWaitingHandOffSurvivesANewerReport() throws {
     let routineSender = AgentInboxSender(kind: .routine, id: "r-1")
     let handOff = makeItem(

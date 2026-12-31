@@ -239,6 +239,7 @@ final class AgentInboxStore {
       if host.welcomeGeneration != generation { continue }
       guard let response else { return }
       let previous = state
+      state.clockOffsets[id] = host.clock.offset
       state.applyRefresh(hostId: id, response: response, since: start, offline: offlineReads(id))
       let read = state.confirmedNotifications(hostId: id, since: previous)
       if !read.isEmpty {
@@ -481,7 +482,8 @@ final class AgentInboxStore {
     let key = "\(host.id)/\(item.id)"
     guard owns(host), app?.lock.locked == false, !isSending(hostId: host.id, itemId: item.id),
       let previous = state.items[key]?.item, previous.id == item.id, previous.answerTarget == item.answerTarget,
-      archiveState(previous, on: host).allowsItemActions, let optimistic = action.optimisticUpdate(of: previous)
+      archiveState(previous, on: host).allowsItemActions,
+      let optimistic = action.optimisticUpdate(of: previous, nowMs: host.clock.hostMs())
     else { return false }
     errors[key] = nil
     guard host.state.isConnected else {
@@ -489,6 +491,7 @@ final class AgentInboxStore {
         ?? String(localized: "Computer is offline")
       return false
     }
+    if action == .later { state.clockOffsets[host.id] = host.clock.offset }
     guard let token = state.stageItemAction(hostId: host.id, item: optimistic, through: through) else { return false }
     defer { state.finishItemAction(hostId: host.id, itemId: item.id, token: token) }
     @MainActor func rollback() {
@@ -501,6 +504,10 @@ final class AgentInboxStore {
       guard updated.id == item.id, updated.sessionId == item.sessionId else {
         rollback()
         return false
+      }
+      if action == .later {
+        host.clock.read(hostNow: updated.updatedAt, at: .now)
+        state.clockOffsets[host.id] = host.clock.offset
       }
       if !state.replaceItem(hostId: host.id, expected: optimistic, with: updated) {
         _ = state.replaceItem(hostId: host.id, expected: previous, with: updated)
