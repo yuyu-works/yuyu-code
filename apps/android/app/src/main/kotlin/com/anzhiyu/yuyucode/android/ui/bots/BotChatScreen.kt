@@ -1589,17 +1589,6 @@ fun BotChatScreen(
         }
     }
 
-    fun sendStarter(prompt: String) {
-        botComposer.sendStarter(
-            prompt, sessionModel, bot, activeChatId, hostState.agentOptions,
-            onConfirm = { haptics.confirm() },
-            onFailure = { msg ->
-                haptics.reject()
-                app.showToast(msg)
-            },
-        )
-    }
-
     fun openModelPicker() {
         showModelPicker = true
         if (resolvedModelOptions.isEmpty() && host.isOnline && !loadingModelOptions) {
@@ -1901,8 +1890,19 @@ fun BotChatScreen(
                                 otherBots = otherBots,
                                 isOnline = host.isOnline,
                                 sending = preSessionState.sending,
-                                composerEmpty = preSessionState.starterComposerEmpty(null),
-                                onPickSuggestion = ::sendStarter,
+                                onPickSuggestion = { promptText ->
+                                    botComposer.updateDraft(promptText)
+                                    botComposer.sendFirstChatMessage(
+                                        bot = bot,
+                                        chatId = activeChatId,
+                                        agentOptions = hostState.agentOptions,
+                                        onSuccess = { haptics.confirm() },
+                                        onFailure = { msg ->
+                                            haptics.reject()
+                                            app.showToast(msg)
+                                        },
+                                    )
+                                },
                                 onAttachPhotos = { attachmentPickers.pickImages() },
                                 onAttachFiles = { attachmentPickers.pickFiles() },
                             )
@@ -1945,8 +1945,11 @@ fun BotChatScreen(
                                 otherBots = otherBots,
                                 isOnline = host.isOnline,
                                 sending = isMainRunning,
-                                composerEmpty = preSessionState.starterComposerEmpty(sessionState),
-                                onPickSuggestion = ::sendStarter,
+                                onPickSuggestion = { promptText ->
+                                    sessionModel.updateDraft(promptText)
+                                    haptics.confirm()
+                                    sessionModel.send(steerNow = false)
+                                },
                                 onAttachPhotos = { attachmentPickers.pickImages() },
                                 onAttachFiles = { attachmentPickers.pickFiles() },
                             )
@@ -3989,7 +3992,6 @@ private fun BotEmptyChatView(
     otherBots: List<BotView> = emptyList(),
     isOnline: Boolean,
     sending: Boolean,
-    composerEmpty: Boolean,
     onPickSuggestion: (String) -> Unit,
     onAttachPhotos: () -> Unit,
     onAttachFiles: () -> Unit,
@@ -4158,16 +4160,14 @@ private fun BotEmptyChatView(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            val enabled = isOnline && !sending && composerEmpty
             suggestions.forEach { (icon, promptText) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .alpha(if (enabled) 1f else 0.45f)
                         .clip(RoundedCornerShape(14.dp))
                         .background(colors.subtle)
                         .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(14.dp))
-                        .clickable(enabled = enabled) { onPickSuggestion(promptText) }
+                        .clickable(enabled = isOnline && !sending) { onPickSuggestion(promptText) }
                         .padding(horizontal = 13.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp),

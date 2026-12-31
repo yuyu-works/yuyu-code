@@ -298,10 +298,6 @@ data class BotPreSessionState(
     val hasPayload: Boolean
         get() = draft.isNotBlank() || attachments.isNotEmpty()
 
-    // A first upload can still be moving to the session after the conversation opens.
-    internal fun starterComposerEmpty(session: SessionUiState?): Boolean =
-        !hasPayload && uploading == 0 && (session == null || !session.hasDraftPayload && session.uploading == 0)
-
     /** Effective agent ID that will start this conversation when the first message is sent. */
     fun effectiveAgentId(bot: BotView): String =
         agentId?.takeIf { it.isNotBlank() } ?: bot.agentId
@@ -920,29 +916,6 @@ class BotComposerController(
             onSuccess = onSuccess,
             onFailure = onFailure,
         )
-    }
-
-    internal fun sendStarter(
-        prompt: String,
-        session: SessionModel?,
-        bot: BotView,
-        chatId: String,
-        agentOptions: List<AgentOptions>,
-        onConfirm: () -> Unit = {},
-        onFailure: (String) -> Unit = {},
-    ) {
-        val before = state.value
-        val current = session?.state?.value
-        if (disposed || !host.isOnline || before.sending || current?.isRunning == true) return
-        if (!before.starterComposerEmpty(current)) return
-        if (session == null) {
-            updateDraft(prompt)
-            sendFirstChatMessage(bot, chatId, agentOptions, { onConfirm() }, onFailure)
-        } else {
-            if (!session.fillEmptyDraft(prompt)) return
-            onConfirm()
-            session.send(steerNow = false)
-        }
     }
 
     /**
