@@ -123,7 +123,7 @@ struct BotWorkSessionList: View {
     let agent = row.node?.cardAgent(in: app) ?? row.request?.agentId
     return HomeCardLabel(
       mark: .agent(agent), title: Text(verbatim: row.title),
-      detail: HomeCardStatus.joined([status.detail, byProject ? Text(verbatim: row.project) : nil]),
+      detail: status.line(context: [byProject ? Text(verbatim: row.project) : nil]),
       end: status.end, unread: status.unread)
   }
 }
