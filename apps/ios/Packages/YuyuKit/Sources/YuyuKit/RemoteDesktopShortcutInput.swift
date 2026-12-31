@@ -39,28 +39,50 @@ public struct RemoteDesktopShortcutInput: Sendable {
 /// Local to the editor. Only the explicit test button sends input.
 public struct RemoteDesktopShortcutDraft: Sendable {
   public static let order: [RemoteDesktopModifier] = [.ctrl, .alt, .shift, .meta]
-  public private(set) var modifiers: [RemoteDesktopModifier] = []
+  private var manual: Set<RemoteDesktopModifier> = []
+  private var automaticShift = false
+  public var modifiers: [RemoteDesktopModifier] {
+    Self.order.filter { manual.contains($0) || ($0 == .shift && automaticShift) }
+  }
   public private(set) var code: String?
   public var key: RemoteDesktopShortcut.Key? { code.map { .init(code: $0, modifiers: modifiers) } }
 
   public init() {}
 
   public mutating func toggle(_ modifier: RemoteDesktopModifier) {
-    var held = Set(modifiers)
-    if !held.insert(modifier).inserted { held.remove(modifier) }
-    modifiers = Self.order.filter(held.contains)
+    if modifier == .shift, automaticShift {
+      automaticShift = false
+    } else if !manual.insert(modifier).inserted {
+      manual.remove(modifier)
+    }
   }
 
   public mutating func select(_ special: String) {
+    automaticShift = false
     code = code == special ? nil : special
   }
 
+  /// Treat each typed character as new input even when it has the same physical key as the last.
   public mutating func type(_ text: String) {
+    automaticShift = false
+    code = nil
     guard let character = text.last, let byte = character.asciiValue else { return }
     switch byte {
-    case 48...57: code = "Digit" + String(character)
     case 65...90, 97...122: code = "Key" + character.uppercased()
-    default: break
+    case 32: code = "Space"
+    default:
+      guard let pair = Self.symbols.first(where: { $0.plain == character || $0.shifted == character }) else { return }
+      code = pair.code
+      automaticShift = character == pair.shifted && !manual.contains(.shift)
     }
   }
+
+  private static let symbols: [(plain: Character, shifted: Character, code: String)] = [
+    ("1", "!", "Digit1"), ("2", "@", "Digit2"), ("3", "#", "Digit3"), ("4", "$", "Digit4"),
+    ("5", "%", "Digit5"), ("6", "^", "Digit6"), ("7", "&", "Digit7"), ("8", "*", "Digit8"),
+    ("9", "(", "Digit9"), ("0", ")", "Digit0"), ("`", "~", "Backquote"),
+    ("-", "_", "Minus"), ("=", "+", "Equal"), ("[", "{", "BracketLeft"), ("]", "}", "BracketRight"),
+    ("\\", "|", "Backslash"), (";", ":", "Semicolon"), ("'", "\"", "Quote"),
+    (",", "<", "Comma"), (".", ">", "Period"), ("/", "?", "Slash"),
+  ]
 }

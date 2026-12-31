@@ -1235,6 +1235,42 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(channel.requests.count == 4)
   }
 
+  @Test(arguments: ["?", "+", "!"], [true, false])
+  func replacingASymbolOnlyDropsItsAutomaticShift(symbol: String, manual: Bool) throws {
+    var draft = RemoteDesktopShortcutDraft()
+    let code = symbol == "?" ? "Slash" : symbol == "+" ? "Equal" : "Digit1"
+    let plain = symbol == "?" ? "/" : symbol == "+" ? "=" : "1"
+    draft.toggle(.meta)
+    if manual { draft.toggle(.shift) }
+    draft.type(symbol)
+    #expect(draft.key == .init(code: code, modifiers: [.shift, .meta]))
+    draft.type(plain)
+    let held: [RemoteDesktopModifier] = manual ? [.shift, .meta] : [.meta]
+    #expect(draft.key == .init(code: code, modifiers: held))
+    let key = try #require(draft.key)
+    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
+    var events: [RemoteDesktopInputEvent] = []
+    input.send(key) { events.append($0) }
+    #expect(events == RemoteDesktopShortcut.Key(code: code, modifiers: held).events)
+    draft.type(symbol)
+    draft.type("k")
+    #expect(draft.key == .init(code: "KeyK", modifiers: held))
+    draft.type(symbol)
+    draft.select("Tab")
+    #expect(draft.key == .init(code: "Tab", modifiers: held))
+    draft.type(symbol)
+    draft.type("")
+    #expect(draft.key == nil && draft.modifiers == held)
+    draft.type(symbol)
+    draft.toggle(.shift)
+    #expect(draft.key == .init(code: code, modifiers: [.meta]))
+    draft.toggle(.shift)
+    draft.type(plain)
+    #expect(draft.key == .init(code: code, modifiers: [.shift, .meta]))
+    draft.type("汉")
+    #expect(draft.key == nil)
+  }
+
   @Test func composingAKeyUsesOneLetterOrDigitAndCanonicalModifiers() {
     var draft = RemoteDesktopShortcutDraft()
     draft.toggle(.meta)
