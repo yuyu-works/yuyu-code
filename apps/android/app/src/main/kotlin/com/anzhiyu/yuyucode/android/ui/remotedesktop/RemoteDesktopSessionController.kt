@@ -11,11 +11,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
 import com.anzhiyu.yuyucode.kit.remote.RdNodeSwitch
@@ -85,6 +87,7 @@ internal class RemoteDesktopSessionController(
     private val sound: RemoteDesktopSound? = null,
     private val media: RemoteDesktopMediaFactory? = null,
     private val metered: () -> Boolean = { false },
+    private val mediaCostChanges: Flow<Unit> = emptyFlow(),
     private var pausedByLifecycle: Boolean = false,
     val place: RemoteDesktopReturn = RemoteDesktopReturn(),
     private val qualityChoice: DesktopQualityChoice? = null,
@@ -912,6 +915,7 @@ internal class RemoteDesktopSessionController(
             media = media,
             mediaNow = elapsedRealtimeMs,
             metered = metered,
+            mediaCostChanges = mediaCostChanges,
             mediaChanged = { active ->
                 postToMain {
                     if (!stopped && generation == gen) _uiState.update { it.copy(mediaActive = active) }

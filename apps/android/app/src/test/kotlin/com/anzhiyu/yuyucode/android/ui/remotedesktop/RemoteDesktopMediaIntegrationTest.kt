@@ -2,11 +2,13 @@
 
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import android.net.ConnectivityManager
 import com.anzhiyu.yuyucode.kit.core.*
 import com.anzhiyu.yuyucode.kit.model.*
 import com.anzhiyu.yuyucode.kit.remote.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -35,7 +37,9 @@ class RemoteDesktopMediaIntegrationTest {
     private lateinit var video: MuxStream
     private lateinit var session: RemoteDesktopBinarySession
     private lateinit var controller: RemoteDesktopSessionController
-    private var expensive = true
+    private val costChanges = MutableSharedFlow<Unit>()
+    @Volatile private var metered = true
+    @Volatile private var dataSaver = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED
     private var opened = 0
     private var sequence = 0
     private var frame = 0
@@ -180,7 +184,8 @@ class RemoteDesktopMediaIntegrationTest {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val path = createInMemoryDataLaneHarness(owner, routeKind = route, media = true) { incoming.trySend(it) }
         val h = ui.createHarness(
-            media = factory, metered = { expensive }, decoderExecutor = decoder,
+            media = factory, metered = { desktopVideoLimited(metered, dataSaver) },
+            mediaCostChanges = costChanges, decoderExecutor = decoder,
             codecFactory = VideoCodecFactory { _, config ->
                 RemoteDesktopVideoDecoderTest.FakeCodecInstance(
                     config, inputCapacity = 1024, onReleaseOutputHook = { rendered.incrementAndGet() },
@@ -356,13 +361,59 @@ class RemoteDesktopMediaIntegrationTest {
         assertEquals(2L, rendered.get())
     }
 
-    private suspend fun acceptReplacement() {
+    private suspend fun acceptReplacement(): Int? {
         val next = incoming.receive()
         assertEquals("rd/video", (next.target as LaneTarget.Plugin).channel)
         assertEquals(session.viewerId, next.meta.str("viewerId"))
         val previous = video
         video = next.accept()
         pump { previous.isClosed }
+        return next.meta.int("maxBitrateBps")
+    }
+
+    @Test fun meteringAndDataSaverOnTheSameNetworkReplaceOnlyVideoAndOnlyOnce() = live {
+        holdKey()
+        suspend fun unchanged() {
+            costChanges.emit(Unit)
+            assertNull(withTimeoutOrNull(100) { incoming.receive() })
+            assertTrue(state.canControl)
+        }
+        unchanged()
+        assertFalse(closed.isCompleted)
+        metered = false
+        costChanges.emit(Unit)
+        assertNull(acceptReplacement())
+        closed.await()
+        unchanged()
+        dataSaver = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        costChanges.emit(Unit)
+        assertEquals(4_000_000, acceptReplacement())
+        metered = true
+        unchanged()
+        dataSaver = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED
+        unchanged()
+        metered = false
+        costChanges.emit(Unit)
+        assertNull(acceptReplacement())
+        metered = true
+        costChanges.emit(Unit)
+        assertEquals(4_000_000, acceptReplacement())
+        unchanged()
+        assertEquals(1, peerCloses)
+        checkKeys()
+    }
+
+    @Test fun mediaRetryRechecksTheVideoBudgetBeforeACostNotificationArrives() = live {
+        holdKey()
+        events.failed()
+        val (ms, retry) = waits.receive()
+        assertEquals(30_000L, ms)
+        metered = false
+        retry.complete(Unit)
+        assertNull(acceptReplacement())
+        costChanges.emit(Unit)
+        assertNull(withTimeoutOrNull(100) { incoming.receive() })
+        checkKeys()
     }
 
     private fun receipts() = received.filter { it.str("type") == "video.ack" && it.int("bytes") != null }

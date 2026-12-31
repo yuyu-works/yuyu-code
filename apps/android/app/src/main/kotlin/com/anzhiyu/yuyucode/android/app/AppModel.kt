@@ -32,8 +32,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -498,6 +500,11 @@ class AppModel(val context: Context) {
     val ownRelayDiscoveryStore: OwnRelayDiscoveryStore get() = activeScope.ownRelayDiscoveryStore
     val deviceKeyStore: DeviceKeyStore get() = activeScope.deviceKeyStore
     val knownHostStore: KnownHostStore get() = activeScope.knownHostStore
+
+    // Cost can change without a handoff. Active desktop viewers read the latest policy on receipt.
+    private val desktopCostSignals = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    internal val desktopCostChanges = desktopCostSignals.asSharedFlow()
+
     private val readAheadNetworkTracker = ReadAheadNetworkTracker()
 
     internal val readAheadNetwork: ThreadReadAhead.Network?
@@ -2253,6 +2260,7 @@ class AppModel(val context: Context) {
                 context,
                 object : BroadcastReceiver() {
                     override fun onReceive(context: Context, intent: Intent) {
+                        desktopCostSignals.tryEmit(Unit)
                         val next = queryReadAheadNetwork(cm)
                         if (readAheadNetworkTracker.onDataSaverChanged(next) ==
                             ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY
@@ -2278,6 +2286,9 @@ class AppModel(val context: Context) {
                     null
                 } else {
                     queryReadAheadNetwork(cm)
+                }
+                if (!decision.stale && decision.transition == NetworkTransitionFilter.Transition.NONE) {
+                    desktopCostSignals.tryEmit(Unit)
                 }
                 handleNetworkTransition(filter, decision, network)
             },

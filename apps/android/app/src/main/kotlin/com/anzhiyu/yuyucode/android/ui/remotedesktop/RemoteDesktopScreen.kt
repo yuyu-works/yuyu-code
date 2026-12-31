@@ -248,11 +248,11 @@ fun RemoteDesktopScreen(
             confirmRdRelay = confirmNode,
             sound = sound,
             media = DesktopMediaPeer.factory(app),
+            mediaCostChanges = app.desktopCostChanges,
             metered = {
                 runCatching {
                     context.getSystemService(ConnectivityManager::class.java)?.let {
-                        it.isActiveNetworkMetered ||
-                            it.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+                        desktopVideoLimited(it.isActiveNetworkMetered, it.restrictBackgroundStatus)
                     } ?: true
                 }.getOrDefault(true)
             },
@@ -924,6 +924,9 @@ private fun RemoteDesktopPicture(
         RemoteDesktopCursorOverlay(viewport = shown, videoRect = videoRect, shape = session.cursorShape)
     }
 }
+
+internal fun desktopVideoLimited(metered: Boolean, restrictBackgroundStatus: Int): Boolean =
+    metered || restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
 
 private fun desktopNetwork(context: Context): RdDesktopTrace.Network = runCatching {
     val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching RdDesktopTrace.Network.UNKNOWN

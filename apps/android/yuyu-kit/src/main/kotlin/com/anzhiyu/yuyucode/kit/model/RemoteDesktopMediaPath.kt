@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.remote.MuxStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +45,7 @@ internal class RemoteDesktopMediaPath(
     private val params: RemoteDesktopBinaryOpenParams,
     private val write: (Control) -> Unit,
     private val received: (Int) -> Unit,
+    private val recheckBudget: () -> Unit,
     private val emit: (RemoteDesktopBinaryInbound) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -80,6 +82,14 @@ internal class RemoteDesktopMediaPath(
     private val cursor = MediaCursor()
     private val copies = MediaInputs { line?.side(it) }
     private val live get() = scope.isActive && !control.isClosed && !lane.isClosed
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            params.mediaCostChanges.collect {
+                synchronized(lock) { if (live && !paused) recheckBudget() }
+            }
+        }
+    }
 
     fun installedVideo() {
         if (displayWait == null) installedRevision = videoRevision
@@ -265,6 +275,12 @@ internal class RemoteDesktopMediaPath(
                 val wait = if (ran >= 10000 && short < 3) 3000L else retryDelays[minOf(failures++, 3)]
                 params.mediaRetryDelay(wait)
                 synchronized(lock) { recovery }?.await()
+                // A policy change during backoff can precede its notification. Replacing
+                // the video stream cancels this cycle before it can reopen media.
+                synchronized(lock) {
+                    if (!live || generation != epoch) return@launch
+                    recheckBudget()
+                }
             }
         }
     }

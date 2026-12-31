@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -259,6 +260,7 @@ internal fun TestScope.createHarness(
     decoderExecutor: DecoderExecutor = InlineDecoderExecutor(),
     media: RemoteDesktopMediaFactory? = null,
     metered: () -> Boolean = { false },
+    mediaCostChanges: Flow<Unit> = emptyFlow(),
     paused: Boolean = false,
     place: RemoteDesktopReturn = RemoteDesktopReturn(),
     qualityChoice: DesktopQualityChoice? = null,
@@ -289,6 +291,7 @@ internal fun TestScope.createHarness(
         sound = null,
         media = media,
         metered = metered,
+        mediaCostChanges = mediaCostChanges,
         decoderExecutor = decoderExecutor,
         codecFactory = codecFactory,
         phoneClipboard = phoneClipboard,
