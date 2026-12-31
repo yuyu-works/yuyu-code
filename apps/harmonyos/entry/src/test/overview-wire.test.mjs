@@ -77,3 +77,12 @@ test('a notification for the work session expires when the Bot reroutes the same
   assert.notEqual(await key({ escalatedEntryId: 'request2' }), seen);
   assert.notEqual(await key({ createdAt: 300 }), seen);
 });
+
+for (const value of [true, false, undefined]) {
+  test(`session snapshots preserve cancelledByUser = ${value}`, () => {
+    const wire = new LiveSessions('h1', 'Mac');
+    const lastTurn = { reason: 'cancelled', endedAt: 2 };
+    if (value !== undefined) lastTurn.cancelledByUser = value;
+    assert.deepEqual(wire.mapSummary({ id: 's1', agentId: 'test', lastTurn }).lastTurn, lastTurn);
+  });
+}
