@@ -1325,6 +1325,43 @@ private func sampleInboxItemJSON(
     #expect(deferredThread.waitingMessage(nowMs: 500)?.id == "r-handoff")
   }
 
+  @Test func replaceItemOnlyUpdatesExpectedMessageAndPreservesNewerLiveChanges() {
+    let sender = AgentInboxSender(kind: .session, id: "s-1")
+    let first = makeItem(id: "m-1", sessionId: "s-1", sender: sender, kind: .handOff, status: .open, unread: false, createdAt: 100)
+    let sibling = makeItem(id: "m-2", sessionId: "s-1", sender: sender, kind: .report, status: .open, unread: true, createdAt: 200)
+
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "h1", items: [first, sibling], muted: [])
+
+    // Optimistically archive only m-1; m-2 remains visible, and rollback restores m-1 when unchanged.
+    var archived = first
+    archived.status = .done
+    archived.done = AgentInboxDone(answer: .archive, at: 300, label: "Archived", outcome: ["Archived"])
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: archived))
+    #expect(state.senderThread(hostId: "h1", sender: sender)?.allItems.map(\.id) == ["m-2"])
+    #expect(state.replaceItem(hostId: "h1", expected: archived, with: first) == true)
+    #expect(state.senderThread(hostId: "h1", sender: sender)?.allItems.map(\.id) == ["m-2", "m-1"])
+
+    // A live update arriving while the RPC is in flight must not be overwritten by a stale rollback.
+    var optimisticLater = first
+    optimisticLater.laterAt = 5_000
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: optimisticLater))
+    var liveAnswered = first
+    liveAnswered.status = .done
+    liveAnswered.updatedAt = 400
+    liveAnswered.done = AgentInboxDone(answer: .reply(option: "a", text: nil), at: 400, label: "Picked A")
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: liveAnswered))
+    #expect(state.replaceItem(hostId: "h1", expected: optimisticLater, with: first) == false)
+    #expect(state.items["h1/m-1"]?.item == liveAnswered)
+
+    // Removing the message while in flight must not allow rollback to resurrect it, nor can a mismatched id overwrite.
+    #expect(state.replaceItem(hostId: "h1", expected: liveAnswered, with: sibling) == false)
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(removedId: "m-1"))
+    #expect(state.replaceItem(hostId: "h1", expected: liveAnswered, with: first) == false)
+    #expect(state.items["h1/m-1"] == nil)
+    #expect(state.items["h1/m-2"]?.item == sibling)
+  }
+
   @Test func tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders() {
     var state = AgentInboxReducerState()
     let handOffSender = AgentInboxSender(kind: .routine, id: "r-todo")

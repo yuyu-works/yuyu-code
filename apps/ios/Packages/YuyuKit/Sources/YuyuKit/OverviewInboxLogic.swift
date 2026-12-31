@@ -730,6 +730,18 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     }
   }
 
+  /// Replaces a single message only when the local copy still matches `expected`, so a rollback
+  /// or late RPC response cannot overwrite a newer live event or resurrect a removed message.
+  @discardableResult
+  public mutating func replaceItem(hostId: String, expected: AgentInboxItem, with next: AgentInboxItem) -> Bool {
+    let key = "\(hostId)/\(expected.id)"
+    guard next.id == expected.id, items[key]?.item == expected else { return false }
+    localReads[key] = nil
+    checkPendingReply(key: key, next: next)
+    items[key] = ScopedAgentInboxItem(hostId: hostId, item: next)
+    return true
+  }
+
   /// Returns all currently unread items across all hosts (or a single host) for rollback snapshots.
   public func unreadItems(hostId: String? = nil) -> [ScopedAgentInboxItem] {
     items.values.filter { scoped in

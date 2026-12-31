@@ -26,6 +26,8 @@ final class AgentInboxStore {
 
   /// yuyu: Answering can dismiss the detail page. Keep any unsent note with its original message.
   private var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
+  /// Single-item status actions (`later`, `archive`, `reopen`) currently in flight.
+  private var pendingItemActions: [String: UUID] = [:]
 
   subscript(draft route: InboxDetailRoute) -> InboxReplyDraft {
     get { drafts[route] ?? InboxReplyDraft() }
@@ -149,6 +151,7 @@ final class AgentInboxStore {
     loadingHosts.removeValue(forKey: hostId)?.task.cancel()
     lastRemovals = lastRemovals.filter { !$0.key.hasPrefix("\(hostId)/") }
     state.removeHost(hostId)
+    pendingItemActions = pendingItemActions.filter { !$0.key.hasPrefix("\(hostId)/") }
     errors = errors.filter { !$0.key.hasPrefix("\(hostId)/") }
     sentReplies = sentReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
     drafts = drafts.filter { route, _ in
@@ -426,11 +429,118 @@ final class AgentInboxStore {
   // MARK: - Reply & Message Actions
 
   func isSending(hostId: String, itemId: String) -> Bool {
-    state.isSending(hostId: hostId, itemId: itemId)
+    state.isSending(hostId: hostId, itemId: itemId) || pendingItemActions["\(hostId)/\(itemId)"] != nil
+  }
+
+  /// Defers an open message for an hour (`agentInbox.later`), leaving any unsent draft intact.
+  @discardableResult
+  func later(host: HostModel, item: AgentInboxItem) async -> Bool {
+    await updateSingleItem(host: host, item: item, expectedStatus: .open, clearNotifications: true) { previous in
+      var optimistic = previous
+      optimistic.unread = false
+      optimistic.laterAt = Date.now.timeIntervalSince1970 * 1000 + 60 * 60_000
+      return optimistic
+    } request: {
+      try await host.client.agentInboxLater(id: item.id)
+    }
+  }
+
+  /// Archives a single open message (`agentInbox.archive`), leaving any unsent draft intact.
+  @discardableResult
+  func archive(host: HostModel, item: AgentInboxItem) async -> Bool {
+    await updateSingleItem(
+      host: host, item: item, expectedStatus: .open, clearNotifications: true, requireArchivedResult: true
+    ) { previous in
+      var optimistic = previous
+      optimistic.status = .done
+      optimistic.unread = false
+      optimistic.laterAt = nil
+      optimistic.done = AgentInboxDone(
+        answer: .archive,
+        at: Date.now.timeIntervalSince1970 * 1000,
+        label: "Archived",
+        outcome: ["Archived"],
+        artifacts: previous.artifacts?.isEmpty == false ? previous.artifacts : nil
+      )
+      return optimistic
+    } request: {
+      try await host.client.agentInboxArchive(id: item.id)
+    }
+  }
+
+  /// Reopens a completed message back to open status (`agentInbox.reopen`), leaving drafts intact.
+  @discardableResult
+  func reopen(host: HostModel, item: AgentInboxItem) async -> Bool {
+    await updateSingleItem(host: host, item: item, expectedStatus: .done, clearNotifications: false) { previous in
+      var optimistic = previous
+      optimistic.status = .open
+      optimistic.done = nil
+      optimistic.laterAt = nil
+      return optimistic
+    } request: {
+      try await host.client.agentInboxReopen(id: item.id)
+    }
+  }
+
+  private func updateSingleItem(
+    host: HostModel,
+    item: AgentInboxItem,
+    expectedStatus: AgentInboxStatus,
+    clearNotifications: Bool,
+    requireArchivedResult: Bool = false,
+    makeOptimistic: (AgentInboxItem) -> AgentInboxItem,
+    request: @MainActor () async throws -> AgentInboxItem
+  ) async -> Bool {
+    let key = "\(host.id)/\(item.id)"
+    errors[key] = nil
+    guard owns(host), app?.lock.locked == false, !isSending(hostId: host.id, itemId: item.id),
+      let previous = state.items[key]?.item, previous.id == item.id,
+      previous.status == expectedStatus, previous.answerTarget == item.answerTarget,
+      previous.autoArchiveSummary != true, !isArchived(previous, on: host)
+    else { return false }
+    guard host.state.isConnected else {
+      errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
+        ?? String(localized: "Computer is offline")
+      return false
+    }
+    let token = UUID()
+    pendingItemActions[key] = token
+    defer {
+      if pendingItemActions[key] == token { pendingItemActions[key] = nil }
+    }
+    let optimistic = makeOptimistic(previous)
+    state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
+    do {
+      let updated = try await request()
+      guard owns(host) else { return false }
+      guard updated.id == item.id else {
+        _ = state.replaceItem(hostId: host.id, expected: optimistic, with: previous)
+        return false
+      }
+      if !state.replaceItem(hostId: host.id, expected: optimistic, with: updated) {
+        _ = state.replaceItem(hostId: host.id, expected: previous, with: updated)
+      }
+      if requireArchivedResult, updated.status != .done || (updated.done != nil && !updated.isArchivedInInbox) {
+        return false
+      }
+      if clearNotifications {
+        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
+      }
+      return true
+    } catch {
+      guard owns(host) else { return false }
+      _ = state.replaceItem(hostId: host.id, expected: optimistic, with: previous)
+      errors[key] = host.words(for: error)
+      if let err = error as? HostRequestError, err.answeredAlready || err.code == "not_found" {
+        await refresh(hosts: [host])
+      }
+      return false
+    }
   }
 
   private func beginReply(host: HostModel, item: AgentInboxItem, draft: InboxReplyDraft) -> UUID? {
     guard owns(host), app?.lock.locked == false, !isArchived(item, on: host),
+      !isSending(hostId: host.id, itemId: item.id),
       self[draft: .message(hostId: host.id, itemId: item.id)] == draft
     else { return nil }
     let key = "\(host.id)/\(item.id)"

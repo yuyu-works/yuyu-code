@@ -349,14 +349,62 @@ struct InboxDetailPage: View {
   // MARK: - More Menu
 
   private func moreMenu(thread: InboxSenderThread, host: HostModel?) -> [PopItem] {
+    let item = thread.latest
+    let isSummary = item.autoArchiveSummary == true
+    let isSessionArchived = host.map { app.agentInbox.isArchived(item, on: $0) } ?? (item.sessionArchived == true)
+    let connected = host?.state.isConnected == true
+    let sending = app.agentInbox.isSending(hostId: thread.hostId, itemId: item.id)
+    let disabled = !connected || sending
     var items: [PopItem] = [
       .row(String(localized: "Mark as unread"), icon: .mailOpen) {
         guard let host else { return }
-        readTracker.didMarkUnread(sender: thread.scopedSender, latestItemId: thread.latest.id)
-        app.agentInbox.markRead(host: host, item: thread.latest, unread: true)
+        readTracker.didMarkUnread(sender: thread.scopedSender, latestItemId: item.id)
+        app.agentInbox.markRead(host: host, item: item, unread: true)
         if !embedded && !isSplitRoot { dismiss() }
       }
     ]
+    if !isSummary && !isSessionArchived {
+      if item.status == .open {
+        items.append(
+          .row(
+            String(localized: "Inbox action: Later", defaultValue: "Later"),
+            icon: .clock,
+            disabled: disabled
+          ) {
+            guard let host else { return }
+            let route = current
+            Task { @MainActor in
+              guard await app.agentInbox.later(host: host, item: item) else { return }
+              if !embedded && !isSplitRoot, isPageVisible, current == route { dismiss() }
+            }
+          })
+        items.append(
+          .row(
+            String(localized: "Archive"),
+            icon: .archive,
+            disabled: disabled
+          ) {
+            guard let host else { return }
+            let route = current
+            Task { @MainActor in
+              guard await app.agentInbox.archive(host: host, item: item) else { return }
+              if !embedded && !isSplitRoot, isPageVisible, current == route { dismiss() }
+            }
+          })
+      } else {
+        items.append(
+          .row(
+            String(localized: "Reopen"),
+            icon: .undo,
+            disabled: disabled
+          ) {
+            guard let host else { return }
+            Task { @MainActor in
+              _ = await app.agentInbox.reopen(host: host, item: item)
+            }
+          })
+      }
+    }
     if thread.supportsSenderActions {
       items.append(
         .row(
