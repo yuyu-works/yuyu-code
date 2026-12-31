@@ -535,6 +535,31 @@ test('reconnecting uses only the lock state and sequence of the new desktop', as
   assert.equal(second.state.canPasteImage, false);
 });
 
+test('a panel tap on a drawn lock screen reads once and types only text in pieces', async t => {
+  clock(t);
+  const f = await desktop(t);
+  const first = 'a'.repeat(4096);
+  let reads = 0;
+  const panel = () => focusActions(f, async () => { reads++; return copyData(first + '字'); });
+  await f.send({ type: 'notice', code: 'screen_locked', afterSeq: 1 });
+  panel().tap();
+  assert.equal(reads, 0);
+  await f.draw();
+  panel().tap();
+  await setImmediate();
+  assert.equal(reads, 1);
+  assert.deepEqual(f.messages('input').map(m => m.event), [
+    { kind: 'text', text: first }, { kind: 'text', text: '字' },
+  ]);
+  const image = focusActions(f, async () => ({ hasType: () => false }));
+  image.tap();
+  await setImmediate();
+  assert.deepEqual(f.notices, ['No plain text to paste']);
+  assert.deepEqual(image.decoded, []);
+  assert.deepEqual(f.messages('clipboard'), []);
+  assert.deepEqual(f.frames(OFFER), []);
+});
+
 test('a drawn lock screen gets physical paste keys without reading the phone until unlock', async t => {
   clock(t);
   const f = await desktop(t);

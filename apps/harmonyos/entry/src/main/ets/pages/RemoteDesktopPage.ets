@@ -1248,7 +1248,7 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (!this.info.lockCover && (this.reconnecting || this.info.askingHost)) {
+      if (this.reconnecting || this.info.askingHost) {
         if (!this.showsLatency || this.waitReason) {
           Column({ space: 4 }) {
             if (!this.showsLatency) {
