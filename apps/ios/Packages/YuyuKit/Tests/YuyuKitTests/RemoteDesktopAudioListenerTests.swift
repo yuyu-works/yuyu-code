@@ -16,6 +16,7 @@ import Testing
   }
   func reset() {}
   func play(_ samples: [Float]) throws { levels.append(Int(samples[960] * 128)) }
+  func discardPending() {}
   func stop() { stopped += 1 }
 }
 
