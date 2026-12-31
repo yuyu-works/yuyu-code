@@ -142,6 +142,38 @@ class HostModelDefaultAgentSettingsTest {
         }
     }
 
+    @Test
+    fun `refreshing the same settings or only agent B allows one write to A`() = runBlocking {
+        val initial = """{"atLimit":{},"general":{"continueAfterLimit":true}}"""
+        val changedB = """{"atLimit":{"b":{"mode":"stop"}},"general":{"continueAfterLimit":true}}"""
+        for (refresh in listOf(initial, changedB)) {
+            val channel = SettingsHostChannel(initial)
+            val host = HostModel(
+                knownHost = testKnownHost("Desk", 0x13),
+                channel = channel,
+                deviceCache = null,
+                dispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                val shown = requireNotNull(host.state.value.limitPolicy)
+                channel.pending = CompletableDeferred()
+                val write = async(Dispatchers.Unconfined) { host.saveLimitPolicy(shown, "a", false) { true } }
+                channel.emitSettingsChanged(refresh)
+                channel.pending?.complete(Unit)
+                assertTrue(write.await())
+                assertEquals("settings.update", channel.writes.single().first)
+                assertEquals(
+                    YuyuJson.parseToJsonElement("""{"patch":{"atLimit":{"a":{"mode":"stop"}}}}"""),
+                    channel.writes.single().second,
+                )
+                // A stale receipt cannot undo B's change.
+                assertEquals(refresh == changedB, host.state.value.limitPolicy?.hasRule("b"))
+            } finally {
+                host.stop()
+            }
+        }
+    }
+
     private fun testKnownHost(name: String, keyByte: Byte) = KnownHost(
         name = name,
         publicKey = ByteArray(32) { keyByte },

@@ -28,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.HostFsEntry
+import com.anzhiyu.yuyucode.kit.model.HostFsListDirResult
 import com.anzhiyu.yuyucode.kit.model.HostFsRoot
 import com.anzhiyu.yuyucode.kit.model.HostFsRootsResult
 import com.anzhiyu.yuyucode.kit.model.HostFsWriteResult
@@ -369,6 +370,17 @@ class HostRemoteFilesTest {
         )
         assertEquals(1, readCalls.get())
         assertArrayEquals(payload, freshWhenNoMeta.readBytes())
+    }
+
+    @Test
+    fun `offline completion ends only the current folder load and leaves its path for retry`() {
+        val result = HostDirectoryRead("/sent", listing = HostFsListDirResult("/sent"))
+        assertNull(result.finishIfCurrent(1, 2, sameConnection = true))
+        assertNull(result.finishIfCurrent(1, 2, sameConnection = false))
+        val retry = requireNotNull(result.finishIfCurrent(2, 2, sameConnection = false))
+        assertEquals("/sent", retry.path)
+        assertNull(retry.listing)
+        assertEquals(result, result.finishIfCurrent(2, 2, sameConnection = true))
     }
 
     @Test
