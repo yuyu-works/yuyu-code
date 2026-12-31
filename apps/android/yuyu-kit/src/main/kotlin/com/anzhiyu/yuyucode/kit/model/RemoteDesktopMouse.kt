@@ -76,11 +76,16 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         clearWheel()
     }
 
-    fun reset() {
+    /** Compose cancels a press on a tool switch, then may replay the old mouse position. */
+    fun cancel() {
         leave()
         press = null
         for (button in held.keys.toList()) release(button)
         previous = 0
+    }
+
+    fun reset() {
+        cancel()
         x = Float.NaN
         y = Float.NaN
     }
@@ -122,8 +127,9 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         // Android can send a duplicate button snapshot, then a synthetic enter at the old position.
         if (kind == Kind.BUTTON && added == 0) return viewport
         overPicture = true
-        if (kind == Kind.ENTER && atX == x && atY == y && !pointing) return viewport
-        if (kind == Kind.MOVE && atX == x && atY == y && !pointing && added == 0) return viewport
+        if (!pointing && atX == x && atY == y) {
+            if (kind == Kind.ENTER || kind == Kind.MOVE && (!pressing || added == 0)) return viewport
+        }
         x = atX
         y = atY
         pointing = true

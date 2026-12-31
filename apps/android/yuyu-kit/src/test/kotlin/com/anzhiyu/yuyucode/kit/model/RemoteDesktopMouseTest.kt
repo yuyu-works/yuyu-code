@@ -195,6 +195,25 @@ class RemoteDesktopMouseTest {
     }
 
     @Test
+    fun cancelledButtonSnapshotsCannotMoveThePointerButAFreshDownCan() {
+        point(Kind.BUTTON, 2)
+        mouse.cancel()
+        mouse.touch()
+        viewport = viewport.withRemoteCursor(0.625f, 0.5f, false)
+        point(Kind.ENTER, 2)
+        point(Kind.MOVE, 2)
+        point(Kind.BUTTON)
+        point(Kind.MOVE)
+        assertEquals(0.625f, viewport.cursorX)
+        assertFalse(mouse.pointing)
+        assertEquals(listOf(RIGHT to DOWN, RIGHT to UP), buttons.map { it.button to it.action })
+        assertTrue(sent.none { it is MouseMove })
+        point(Kind.BUTTON, 1)
+        assertEquals(0.25f, viewport.cursorX)
+        assertEquals(LEFT to DOWN, buttons.last().button to buttons.last().action)
+    }
+
+    @Test
     fun wheelCannotPullANewerMoveBackWhenTheFrameFlushes() {
         val queue = RemoteDesktopInputCoalescer()
         val scroll = Wheel(0.0, 40.0, 0.1, 0.3)

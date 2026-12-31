@@ -267,7 +267,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                 val time = withFrameMillis { it }
                 // It has yet to hear that the finger went anywhere.
                 if (early.isNotEmpty()) continue
-                if (time - (trackpad.deadline ?: break) > STALE_MS) taps.forget()
+                if (mouseMoved() || time - (trackpad.deadline ?: break) > STALE_MS) taps.forget()
                 trackpad.tick(time).forEach(::perform)
             }
         }
@@ -457,7 +457,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
             coroutineScope.launch {
                 delay(LONG_PRESS_MS)
                 goAhead()
-                if (slide != null || multiTouchEntered || mouseMoved()) return@launch
+                if (acted || slide != null || multiTouchEntered || mouseMoved()) return@launch
                 if (!tapClicks(mode, getCanControl(), input.keyHeld, onPicture)) return@launch
                 click(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.CLICK, target)
                 longPressTriggered = true
@@ -475,11 +475,16 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                 val pressed = fingers.filter { it.pressed }
                 val time = fingers[0].uptimeMillis
                 if (mouseMoved()) {
-                    // A lift is not a fresh move. Only a finger that actually moves takes over again.
-                    if (pressed.isEmpty()) break
-                    if (pressed.none { it.positionChanged() }) continue
+                    // A resting finger cannot reclaim the pointer with a tap, a hold or a tremor.
+                    acted = true
+                    longPressJob?.cancel()
                     early.clear()
                     taps.forget()
+                    if (pressed.isEmpty()) break
+                    val moved = pressed.any {
+                        it.positionChanged() && (it.position - prevSinglePos).getDistance() >= touchSlop
+                    }
+                    if (!moved) continue
                     revision = input.mouse.revision
                     input.mouse.touch()
                 }
@@ -512,7 +517,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                         }
                     } else if (steers && trackpad.isFollowing) {
                         act(trackpad.up(lifted.position / density, time))
-                    } else if (slide == null && !longPressTriggered) {
+                    } else if (!acted && slide == null && !longPressTriggered) {
                         if (!canControl) {
                             onReadOnlyTouchAttempt()
                         } else if (caught || !tapClicks(mode, getCanControl(), input.keyHeld, onPicture)) {

@@ -87,7 +87,7 @@ class RemoteDesktopMouseSurfaceTest {
     private fun dispatch(
         action: Int, x: Float, mask: Int = 0, meta: Int = 0,
         tool: Int = MotionEvent.TOOL_TYPE_MOUSE, generic: Boolean = false,
-        touchpad: Boolean = false, pinch: Float = 0f,
+        touchpad: Boolean = false, pinch: Float = 0f, device: Int = 2,
     ) {
         val now = SystemClock.uptimeMillis()
         val props = MotionEvent.PointerProperties().apply { id = 0; toolType = tool }
@@ -106,7 +106,7 @@ class RemoteDesktopMouseSurfaceTest {
             else -> InputDevice.SOURCE_TOUCHSCREEN
         }
         val event = MotionEvent.obtain(now, now, action, 1, arrayOf(props), arrayOf(coords), meta, mask,
-            1f, 1f, 2, 0, source, 0)
+            1f, 1f, device, 0, source, 0)
         try {
             when {
                 generic -> assertTrue(surface.buttonEvent(event))
@@ -143,16 +143,67 @@ class RemoteDesktopMouseSurfaceTest {
     }
 
     @Test
+    fun switchingToTouchReleasesTheMouseWithoutRestoringItsOldPosition() = mouseToTouch(false)
+
+    @Test
+    fun explicitCancellationAlsoIgnoresStationaryMouseReentry() = mouseToTouch(true)
+
+    private fun mouseToTouch(cancel: Boolean) = scene {
+        dispatch(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_SECONDARY)
+        if (cancel) dispatch(MotionEvent.ACTION_CANCEL, 100f)
+        dispatch(MotionEvent.ACTION_DOWN, 300f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3)
+        assertEquals(listOf(DOWN, UP), sent.filterIsInstance<MouseButton>().map { it.action })
+        dispatch(MotionEvent.ACTION_UP, 300f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3)
+        assertEquals(0.75f, view.cursorX, 0.0001f)
+        val afterTouch = sent.size
+        dispatch(MotionEvent.ACTION_UP, 100f)
+        dispatch(MotionEvent.ACTION_HOVER_ENTER, 100f)
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 100f)
+        assertEquals(afterTouch, sent.size)
+        assertEquals(0.75f, view.cursorX, 0.0001f)
+        assertEquals(listOf(DOWN, UP), sent.filterIsInstance<MouseButton>().filter { it.button == RIGHT }.map { it.action })
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 200f)
+        assertEquals(MouseMove(0.5, 0.5), sent.last())
+    }
+
+    @Test
+    fun aDifferentMouseMayEnterAtTheCancelledPosition() = scene {
+        dispatch(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_SECONDARY)
+        dispatch(MotionEvent.ACTION_CANCEL, 100f)
+        dispatch(MotionEvent.ACTION_HOVER_ENTER, 100f, device = 4)
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 100f, device = 4)
+        assertEquals(MouseMove(0.25, 0.5), sent.last())
+    }
+
+    @Test
     fun aWaitingFingerCannotClickOrLongPressAtItsOldPosition() = scene {
-        for ((duration, target) in listOf(10L to 300f, 500L to 320f)) {
+        for ((duration, target, x) in listOf(
+            Triple(10L, 300f, 100f), Triple(500L, 320f, 100f),
+            Triple(10L, 300f, 101f), Triple(500L, 320f, 101f),
+        )) {
             dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
             surface.point(Kind.MOVE, 0, target, 200f, SystemClock.uptimeMillis())
+            if (x != 100f) dispatch(MotionEvent.ACTION_MOVE, x, tool = MotionEvent.TOOL_TYPE_FINGER)
             idle(duration)
-            dispatch(MotionEvent.ACTION_UP, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
+            dispatch(MotionEvent.ACTION_UP, x, tool = MotionEvent.TOOL_TYPE_FINGER)
             idle(300)
             assertEquals(target / 400f, view.cursorX, 0.0001f)
             assertTrue(sent.none { it is MouseButton })
         }
+    }
+
+    @Test
+    fun aDragThatLostToTheMouseStillReleasesExactlyOnce() = scene {
+        dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        dispatch(MotionEvent.ACTION_MOVE, 160f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        idle(120)
+        surface.point(Kind.MOVE, 0, 300f, 200f, SystemClock.uptimeMillis())
+        dispatch(MotionEvent.ACTION_MOVE, 161f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        dispatch(MotionEvent.ACTION_UP, 161f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        val edges = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP), edges.map { it.action })
+        assertTrue(edges.last().x == null && edges.last().y == null)
+        assertEquals(0.75f, view.cursorX, 0.0001f)
     }
 
     @Test

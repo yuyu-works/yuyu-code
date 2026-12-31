@@ -120,9 +120,9 @@ internal class DesktopMouseSurface(
         connected = devices.isNotEmpty() || deviceId != null
     }
 
-    fun stop() {
+    fun stop(keepPosition: Boolean = false) {
         pan?.cancel()
-        mouse.reset()
+        if (keepPosition) mouse.cancel() else mouse.reset()
         overPicture = false
     }
 
@@ -170,7 +170,7 @@ internal class DesktopMouseSurface(
         if (input.touchpadSample) event.changes.filter { it.type == PointerType.Touch }.forEach { it.consume() }
         else change.consume()
         if (nativeDevice == unplugged) return
-        if (cancelled) return stop()
+        if (cancelled) return stop(keepPosition = true)
         if (deviceId != nativeDevice && (event.type == PointerEventType.Release || event.type == PointerEventType.Exit)) return
         if (deviceId != null && deviceId != nativeDevice) stop()
         deviceId = nativeDevice
