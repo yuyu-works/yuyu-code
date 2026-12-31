@@ -1687,7 +1687,7 @@ final class RemoteDesktopStream {
         take(code, rawCode, message, afterSeq: afterSeq)
       case .show, .showBriefly:
         toldNotices.insert(rawCode)
-        if repeatedNotices.remove(rawCode) == nil || code == .screenLocked {
+        if !code.isRepeat(rawCode, of: &repeatedNotices) {
           take(code, rawCode, message, afterSeq: afterSeq)
         }
       case .keep:

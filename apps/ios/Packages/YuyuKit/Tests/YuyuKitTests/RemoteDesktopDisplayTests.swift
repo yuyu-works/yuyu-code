@@ -651,6 +651,46 @@ import Testing
     #expect(lock == .clear)
   }
 
+  @Test(arguments: [false, true])
+  func aReturningPictureSaysAgainThatItWaits(beforeReady: Bool) throws {
+    var screen = try shownSide()
+    var banner: RemoteDesktopNoticeCode?
+    var told: Set<String> = []
+    var repeated: Set<String> = []
+    func take(_ code: RemoteDesktopNoticeCode) throws {
+      _ = try notice(code, rpc: false, screen: &screen)
+      switch code.effect(on: banner, message: "") {
+      case .show, .showBriefly:
+        told.insert(code.rawValue)
+        if !code.isRepeat(code.rawValue, of: &repeated) { banner = code }
+      case .clear: banner = nil
+      case .keep: break
+      }
+    }
+    func render() {
+      if banner?.endsWithPicture == true { banner = nil }
+      screen.rendered()
+    }
+    try take(.displayWaiting)
+    try take(.encoderFallback)
+    try take(.displayWaiting)
+    #expect(banner == .displayWaiting)
+    render()
+    #expect(banner == nil)
+
+    // The connection goes and comes back by itself.
+    screen.reset()
+    repeated = told
+    if beforeReady { try take(.displayWaiting) }
+    _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
+    if !beforeReady { try take(.displayWaiting) }
+    #expect(banner == .displayWaiting && screen.needsPicture)
+    render()
+    #expect(banner == nil)
+    try take(.encoderFallback)
+    #expect(banner == nil)
+  }
+
   @MainActor @Test(arguments: [false, true], [false, true])
   func onlyControllerCanRetryWakeAfterFiveSeconds(legacy: Bool, sequenced: Bool) async throws {
     let time = DesktopClock()
