@@ -4329,7 +4329,17 @@ describe('a device of another account', () => {
 })
 
 describe('control lane file.read and file.archive', () => {
-  it.each(['replace', 'truncate', 'append', 'rewrite', 'touch', 'middle', 'longer', 'tail'])(
+  it.each([
+    'replace',
+    'truncate',
+    'append',
+    'rewrite',
+    'touch',
+    'same-size middle edit',
+    'middle',
+    'longer',
+    'tail',
+  ])(
     'checks each file.read frame before delivery: %s',
     async (change) => {
       const t = await setup()
@@ -4367,8 +4377,16 @@ describe('control lane file.read and file.archive', () => {
             else if (change === 'append') await appendFile(file, 'log')
             else {
               if (change === 'rewrite') await writeFile(file, replacement)
+              if (change === 'same-size middle edit') {
+                const edited = Buffer.from(original)
+                edited[96 * 1024] = 2
+                await writeFile(file, edited)
+              }
               if (change === 'middle' || change === 'longer' || change === 'tail') {
-                const grown = Buffer.concat([change === 'tail' ? original : replacement, Buffer.of(3)])
+                const grown = Buffer.concat([
+                  change === 'tail' ? original : replacement,
+                  Buffer.of(3),
+                ])
                 if (change === 'tail') grown[offset - 1] = 2
                 await writeFile(file, grown)
               }
@@ -4386,7 +4404,7 @@ describe('control lane file.read and file.archive', () => {
         ) => Promise<unknown>
         const result = (await req('file.read', { path: file })) as { bytes: { $stream: number } }
         const stream = result.bytes.$stream
-        if (change === 'append' || change === 'touch') {
+        if (change === 'append') {
           expect(Buffer.from(await device.download(stream)).equals(original)).toBe(true)
         } else {
           const received = device.download(stream).then((bytes) => bytes.length)

@@ -195,8 +195,10 @@ suspend fun HostClient.downloadFileToDir(
                 while (received < totalSize) {
                     coroutineContext.ensureActive()
                     val next = chunk(received, minOf(totalSize - received, chunkSize.toLong()).toInt())
-                    if (next.fileId != first.fileId || next.size < previousSize) throw RemoteFileChangedException()
-                    if (next.size != previousSize || next.mtimeMs != stamp) {
+                    if (next.fileId != first.fileId || next.size < previousSize ||
+                        (next.size == previousSize && next.mtimeMs != stamp)
+                    ) throw RemoteFileChangedException()
+                    if (next.size > previousSize) {
                         val count = minOf(received, DOWNLOAD_SAMPLE_BYTES.toLong()).toInt()
                         RandomAccessFile(stagingFile, "r").use { local ->
                             val expected = ByteArray(count)

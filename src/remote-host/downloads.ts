@@ -82,7 +82,12 @@ export function fileSource(
     const buffer = Buffer.allocUnsafe(count)
     let filled = 0
     while (filled < count) {
-      const { bytesRead } = await handle.read(buffer, filled, count - filled, start + offset + filled)
+      const { bytesRead } = await handle.read(
+        buffer,
+        filled,
+        count - filled,
+        start + offset + filled,
+      )
       if (bytesRead === 0) throw new FileChanged()
       filled += bytesRead
     }
@@ -114,7 +119,10 @@ export function fileSource(
       ) {
         throw new FileChanged()
       }
-      if (current.size === previous.size && current.mtimeMs === previous.mtimeMs) return
+      if (current.size === previous.size) {
+        if (current.mtimeMs !== previous.mtimeMs) throw new FileChanged()
+        return
+      }
 
       // Include the pending frame: the file can change halfway through that read.
       const first = head.subarray(0, received)

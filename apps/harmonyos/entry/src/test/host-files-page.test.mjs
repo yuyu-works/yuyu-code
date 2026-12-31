@@ -691,12 +691,8 @@ test('a permission change or a changed file stops a project export before handof
     await settle();
     if (end === 'hostChanged') f.store.allowed = false;
     f.reply(end === 'fileChanged' ? { mtimeMs: 2 } : { kind: end });
-    if (end === 'fileChanged') {
-      await settle();
-      assert.equal(f.pending.at(-1).params.offset, 0);
-      f.reply({ mtimeMs: 2, bytes: Buffer.alloc(3, 8).toString('base64url') });
-    }
     await download;
+    if (end === 'fileChanged') assert.equal(f.pending.length, 2);
     assert.equal(page.exportError, end);
     assert.ok(textOn(page).includes(fileExportError('en', end)));
     page.language = 'zh-CN';

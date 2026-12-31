@@ -456,6 +456,26 @@ class HostRemoteFilesTest {
     }
 
     @Test
+    fun `a same-size middle edit fails without reading either sample`(@TempDir tempDir: Path) = runTest {
+        val received = 160 * 1024
+        val original = ByteArray(received + 1)
+        val edited = original.copyOf().apply { this[80 * 1024] = 1 }
+        val offsets = mutableListOf<Long>()
+        val client = HostClient(RecordingHostChannel { _, params ->
+            val first = offsets.isEmpty()
+            val offset = params.long("offset")!!
+            offsets.add(offset)
+            fileReadResponse("data", if (first) original else edited, offset, params.int("length")!!,
+                mtimeMs = if (first) 100.0 else 200.0)
+        })
+        val root = tempDir.toFile()
+        val failure = runCatching { client.downloadFileToDir(root, "/data", chunkSize = received) }
+        assertTrue(failure.exceptionOrNull() is RemoteFileChangedException)
+        assertEquals(listOf(0L, received.toLong()), offsets)
+        assertFalse(root.walkTopDown().any { it.isFile })
+    }
+
+    @Test
     fun `a change between chunks aborts the export and retry starts at zero`(@TempDir tempDir: Path) = runTest {
         for (mode in listOf("mtime", "replace", "rewrite", "legacyRewrite", "append", "legacyAppend", "touch")) {
             val root = tempDir.resolve(mode).toFile()
@@ -487,13 +507,14 @@ class HostRemoteFilesTest {
             val client = HostClient(channel)
             val hostId = if (mode == "mtime") null else "host"
             suspend fun download() = client.downloadFileToDir(root, "/sent.txt", chunkSize = 2, hostId = hostId)
-            if (mode in listOf("append", "legacyAppend", "touch")) {
+            if (mode in listOf("append", "legacyAppend")) {
                 assertArrayEquals(old, download().first.readBytes())
                 assertEquals(listOf(0L, 2L, 0L, 4L), offsets)
                 continue
             }
             assertTrue(runCatching { download() }.exceptionOrNull() is RemoteFileChangedException)
-            assertEquals(if (mode == "replace") listOf(0L, 2L) else listOf(0L, 2L, 0L), offsets)
+            val probes = if (mode == "rewrite" || mode == "legacyRewrite") listOf(0L) else emptyList()
+            assertEquals(listOf(0L, 2L) + probes, offsets)
             assertFalse(root.walkTopDown().any { it.isFile })
             if (hostId == null) assertTrue(root.listFiles().orEmpty().isEmpty())
             val retry = offsets.size

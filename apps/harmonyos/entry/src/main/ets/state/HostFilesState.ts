@@ -218,8 +218,9 @@ export class HostFileDownload {
       const bytes = part.bytes;
       if (total === undefined) total = chunk.size;
       if (offset > 0) {
-        if (chunk.fileId !== fileId || chunk.size < previousSize) throw new Error('fileChanged');
-        if (chunk.size !== previousSize || chunk.mtimeMs !== stamp) {
+        if (chunk.fileId !== fileId || chunk.size < previousSize ||
+          (chunk.size === previousSize && chunk.mtimeMs !== stamp)) throw new Error('fileChanged');
+        if (chunk.size > previousSize) {
           const verify = async (start: number, expected: Uint8Array): Promise<void> => {
             const sample = await read(start, expected.length);
             if (sample.info.fileId !== chunk.fileId || sample.info.size < chunk.size ||

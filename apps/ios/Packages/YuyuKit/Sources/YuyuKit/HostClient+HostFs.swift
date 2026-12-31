@@ -272,8 +272,10 @@ extension HostClient {
       let next = try await fileChunk(path: path, projectPath: projectPath, offset: offset, length: length)
       if case .notFound = next.read { throw incompleteDownload() }
       guard case .granted(_, let size, _, _, let bytes) = next.read else { throw next.read.failure }
-      guard next.id == first.id, size >= previousSize else { throw changedDownload() }
-      if size != previousSize || next.stamp != stamp {
+      guard next.id == first.id, size > previousSize || (size == previousSize && next.stamp == stamp) else {
+        throw changedDownload()
+      }
+      if size > previousSize {
         let count = min(offset, 64 * 1024)
         let local = try FileHandle(forReadingFrom: url)
         defer { try? local.close() }
