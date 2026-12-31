@@ -24,51 +24,6 @@ class RemoteDesktopVideoDecoderTest {
         override var isValid: Boolean = true,
     ) : DecoderSurface
 
-    /** Synchronous deterministic executor for state-machine and codec-boundary tests. */
-    private class InlineDecoderExecutor : DecoderExecutor {
-        private val queue = ArrayDeque<Runnable>()
-        private var running = false
-        var quitCalled = false
-            private set
-
-        override val isCurrentThread: Boolean
-            get() = running
-
-        override fun post(task: Runnable): Boolean {
-            if (quitCalled) return false
-            queue.addLast(task)
-            drain()
-            return true
-        }
-
-        override fun postAtFrontOfQueue(task: Runnable): Boolean {
-            if (quitCalled) return false
-            queue.addFirst(task)
-            drain()
-            return true
-        }
-
-        override fun removeCallbacks(task: Runnable) {
-            queue.remove(task)
-        }
-
-        override fun quitSafely() {
-            quitCalled = true
-        }
-
-        private fun drain() {
-            if (running) return
-            running = true
-            try {
-                while (queue.isNotEmpty()) {
-                    queue.removeFirst().run()
-                }
-            } finally {
-                running = false
-            }
-        }
-    }
-
     /** Real single-threaded worker executor mirroring HandlerThread FIFO + front-of-queue semantics. */
     private class ThreadedDecoderExecutor(
         private val onFrontOfQueuePosted: (() -> Unit)? = null,
@@ -105,6 +60,9 @@ class RemoteDesktopVideoDecoderTest {
             deque.addLast(task)
             return true
         }
+
+        override fun postDelayed(delayMs: Long, task: Runnable): Boolean =
+            error("This worker uses synchronous render callbacks")
 
         override fun postAtFrontOfQueue(task: Runnable): Boolean {
             if (quitting.get()) return false
@@ -297,6 +255,79 @@ class RemoteDesktopVideoDecoderTest {
                 currentMaxInputSize = 4_000_000,
             ),
         )
+    }
+
+    private fun deferredPicture(
+        current: () -> Boolean = { true },
+        check: (InlineDecoderExecutor, RemoteDesktopVideoDecoder, FakeCodecInstance, () -> Int) -> Unit,
+    ) {
+        val executor = InlineDecoderExecutor()
+        lateinit var codec: FakeCodecInstance
+        var pictures = 0
+        val decoder = RemoteDesktopVideoDecoder(
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = { pictures++ },
+            onHardwareDecoderUnavailable = {},
+            executor = executor,
+            codecFactory = VideoCodecFactory { _, config ->
+                FakeCodecInstance(config).also { it.deferRendering = true; codec = it }
+            },
+            needsRenderFallback = true,
+        )
+        try {
+            decoder.attachDecoderSurface(FakeSurface(), 1280, 720)
+            decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.CONFIG, 1, buildValidAvcC())) { _, _, _ -> }
+            decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.KEY, 2, buildAvccAccessUnit(64)), current) { _, _, _ -> }
+            assertEquals(1, codec.renderedOutputCount.get())
+            executor.advanceBy(99)
+            assertEquals(0, pictures)
+            check(executor, decoder, codec) { pictures }
+        } finally {
+            decoder.release()
+        }
+    }
+
+    @Test
+    fun aStaticPictureCanAppearWithoutAnyRenderCallback() = deferredPicture { time, _, _, count ->
+        time.advanceBy(1)
+        assertEquals(1, count())
+        time.advanceBy(1000)
+        assertEquals(1, count())
+    }
+
+    @Test
+    fun resetBeforeTheDeadlineKeepsTheOldPictureCovered() = deferredPicture { time, decoder, codec, count ->
+        decoder.reset(preserveConfig = true)
+        time.advanceBy(1)
+        codec.rendered()
+        assertEquals(0, count())
+    }
+
+    @Test
+    fun retiredMediaCannotConfirmItsLastFrame() {
+        var current = true
+        deferredPicture({ current }) { time, _, codec, count ->
+            current = false
+            time.advanceBy(1)
+            codec.rendered()
+            assertEquals(0, count())
+        }
+    }
+
+    @Test
+    fun lateRenderCallbackDoesNotRepeatTheFallback() = deferredPicture { time, _, codec, count ->
+        time.advanceBy(1)
+        assertEquals(1, count())
+        codec.rendered()
+        assertEquals(1, count())
+    }
+
+    @Test
+    fun renderCallbackBeatsTheFallback() = deferredPicture { time, _, codec, count ->
+        codec.rendered()
+        assertEquals(1, count())
+        time.advanceBy(1)
+        assertEquals(1, count())
     }
 
     @Test

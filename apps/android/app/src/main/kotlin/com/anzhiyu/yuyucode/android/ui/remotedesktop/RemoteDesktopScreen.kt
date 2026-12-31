@@ -1193,7 +1193,7 @@ private fun PhaseOverlay(
             is RemoteDesktopSessionUiState.Phase.Reconnecting -> Unit
 
             is RemoteDesktopSessionUiState.Phase.Live ->
-                if (session.waitingForPicture && session.noticeCode != "screen_locked") {
+                if (session.waitingForPicture && (session.noticeCode != "screen_locked" || onWake != null)) {
                     ConnectingOverlayCard(text = YuyuStrings.t("Waiting for video stream…")) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (onWake != null) {

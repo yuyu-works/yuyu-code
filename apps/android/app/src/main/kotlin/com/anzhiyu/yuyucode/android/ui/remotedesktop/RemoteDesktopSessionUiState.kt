@@ -31,7 +31,7 @@ internal data class RemoteDesktopHostWait(
     fun after(code: String): RemoteDesktopHostWait = when (code) {
         "display_asleep", "no_active_display" -> copy(display = code)
         "display_ready" -> copy(display = null)
-        "screen_locked" -> copy(locked = true, display = display.takeIf { it == "no_active_display" })
+        "screen_locked" -> copy(locked = true)
         "screen_unlocked" -> copy(locked = false)
         "screen_saver_view_only", "screen_saver_protected", "screen_saver_active" -> copy(screenSaver = true)
         "screen_saver_cleared" -> copy(screenSaver = false)

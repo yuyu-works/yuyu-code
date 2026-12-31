@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal interface DecoderExecutor {
     val isCurrentThread: Boolean
     fun post(task: Runnable): Boolean
+    fun postDelayed(delayMs: Long, task: Runnable): Boolean
     fun postAtFrontOfQueue(task: Runnable): Boolean
     fun removeCallbacks(task: Runnable)
     fun quitSafely()
@@ -39,6 +40,8 @@ private class HandlerThreadDecoderExecutor : DecoderExecutor {
         get() = Thread.currentThread() === thread
 
     override fun post(task: Runnable): Boolean = handler.post(task)
+
+    override fun postDelayed(delayMs: Long, task: Runnable): Boolean = handler.postDelayed(task, delayMs)
 
     override fun postAtFrontOfQueue(task: Runnable): Boolean = handler.postAtFrontOfQueue(task)
 
@@ -263,6 +266,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     private val executor: DecoderExecutor = HandlerThreadDecoderExecutor(),
     private val codecFactory: VideoCodecFactory = AndroidMediaCodecFactory,
     private val detachTimeoutMs: Long = DEFAULT_DETACH_TIMEOUT_MS,
+    private val needsRenderFallback: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
 ) {
     private val released = AtomicBoolean(false)
     private val surfaceAttached = AtomicBoolean(false)
@@ -664,11 +668,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
 
         if (started != null) {
             codec = started
-            started.setOnFrameRenderedListener { pts ->
-                if (codec !== started || released.get()) return@setOnFrameRenderedListener
-                val picture = picturesByPts.remove(pts) ?: return@setOnFrameRenderedListener
-                if (picture.valid && resetGeneration.get() == picture.generation) onPicture(picture)
-            }
+            started.setOnFrameRenderedListener { pts -> confirmPicture(started, pts) }
             configuredMaxInputSize = appliedMaxInputSize
             if (outputWidth != w || outputHeight != h) {
                 outputWidth = w
@@ -874,7 +874,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             }
         }
         val output = newest ?: return DrainOutcome(drainedAny = drainedAny, rendered = false)
-        // Releasing a buffer only schedules a draw. Keep its metadata until the surface confirms it.
+        // Releasing a buffer schedules a draw. Keep the metadata for the first confirmation.
         val picture = picturesByPts[output.presentationTimeUs]
         if (picture == null || !picture.valid || picture.generation != submitResetGen ||
             resetGeneration.get() != picture.generation
@@ -887,7 +887,19 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         if (!picture.valid || resetGeneration.get() != picture.generation || released.get()) {
             return DrainOutcome(drainedAny = true, rendered = false)
         }
+        // Before Android 14 a static desktop can leave the last buffer without a render callback.
+        val pts = output.presentationTimeUs
+        if (needsRenderFallback && picturesByPts[pts] === picture) {
+            executor.postDelayed(100L) { confirmPicture(instance, pts) }
+        }
         return DrainOutcome(drainedAny = true, rendered = true)
+    }
+
+    // Both callbacks run on the decoder thread. Only one can claim a given picture.
+    private fun confirmPicture(started: VideoCodecInstance, pts: Long) {
+        if (codec !== started || released.get()) return
+        val picture = picturesByPts.remove(pts) ?: return
+        if (picture.valid && resetGeneration.get() == picture.generation) onPicture(picture)
     }
 
     private fun updateOutputSize(w: Int, h: Int) {
