@@ -2629,6 +2629,7 @@ final class HostModel: Identifiable {
         dropped()
         if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
         app?.pairingRequests.dropped(id)
+        for view in marketViews.allObjects { view.keys = nil }
         clearMarketAccount()
       }
       let reloadGeneration = connectionRecovery.channelStateChanged(state, resuming: resuming)

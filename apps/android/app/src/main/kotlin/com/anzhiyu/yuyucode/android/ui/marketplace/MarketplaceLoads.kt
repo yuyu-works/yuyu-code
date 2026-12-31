@@ -10,7 +10,6 @@ import com.anzhiyu.yuyucode.kit.client.discoverMcp
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
 import com.anzhiyu.yuyucode.kit.client.marketConnections
-import com.anzhiyu.yuyucode.kit.client.marketKeys
 import com.anzhiyu.yuyucode.kit.client.marketSearch
 import com.anzhiyu.yuyucode.kit.client.marketSkills
 import com.anzhiyu.yuyucode.kit.client.marketplace
@@ -79,7 +78,7 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
     val prev = state.value
     val nextSettings = runCatchingActive { host.client.marketplace() }.getOrDefault(prev.settings)
     val nextConnections = runCatchingActive { host.client.marketConnections() }.getOrDefault(prev.connections)
-    val nextKeyNames = runCatchingActive { host.client.marketKeys() }.getOrDefault(prev.keyNames)
+    (routes ?: host.state.value.marketRoutes).reloadKeys(host.client)
     val nextPlugins = runCatchingActive { host.client.plugins() }.getOrDefault(prev.installedPlugins)
     val nextOwnPlugins = runCatchingActive { host.client.ownPlugins(refresh = false) }.getOrDefault(prev.ownPlugins)
     val nextWorkflows = runCatchingActive { host.client.workflows() }.getOrDefault(prev.workflowList)
@@ -105,7 +104,6 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
         cur.copy(
             settings = if (settingsChanged) cur.settings else nextSettings,
             connections = nextConnections,
-            keyNames = nextKeyNames,
             installedPlugins = nextPlugins,
             ownPlugins = nextOwnPlugins,
             workflowList = nextWorkflows,
@@ -142,7 +140,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
             val prev = state.value
             val nextSettings = runCatchingActive { host.client.marketplace() }.getOrDefault(prev.settings)
             val nextConnections = runCatchingActive { host.client.marketConnections() }.getOrDefault(prev.connections)
-            val nextKeyNames = runCatchingActive { host.client.marketKeys() }.getOrDefault(prev.keyNames)
+            (routes ?: host.state.value.marketRoutes).reloadKeys(host.client)
             val nextPlugins = runCatchingActive { host.client.plugins() }.getOrDefault(emptyList())
             val nextOwnPlugins = runCatchingActive { host.client.ownPlugins(refresh = refreshRemote) }.getOrNull()
             val nextWorkflows = runCatchingActive { host.client.workflows() }.getOrDefault(emptyList())
@@ -191,7 +189,6 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                 cur.copy(
                     settings = if (settingsChanged) cur.settings else nextSettings,
                     connections = nextConnections,
-                    keyNames = nextKeyNames,
                     installedPlugins = nextPlugins,
                     ownPlugins = nextOwnPlugins,
                     workflowList = nextWorkflows,

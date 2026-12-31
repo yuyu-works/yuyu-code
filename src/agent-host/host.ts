@@ -12579,8 +12579,8 @@ export class AgentHost {
         this.marketCommunity.report({ kind: 'report', ...report }),
       'market.translateListing': (params) => this.translateListing(params),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
-      'market.bundlePrepareLocal': ({ path: filePath }) =>
-        this.marketBundles.prepareLocal(filePath),
+      'market.bundlePrepareLocal': ({ path: filePath, review }) =>
+        this.marketBundles.prepareLocal(filePath, review),
       'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
       'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
       'mcp.retry': async () => {

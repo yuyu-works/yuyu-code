@@ -92,7 +92,7 @@ import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.communityListing
 import com.anzhiyu.yuyucode.kit.client.discardPlugin
 import com.anzhiyu.yuyucode.kit.client.dismissMcpNotice
-import com.anzhiyu.yuyucode.kit.client.editMarketServers
+import com.anzhiyu.yuyucode.kit.client.editExistingMarketServer
 import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
@@ -116,7 +116,6 @@ import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CommunityDirectory
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
-import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.CommunityListing
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.InstalledTheme
@@ -152,7 +151,7 @@ private data class McpImportSheetState(
 private class MarketplaceModalState {
     var showHostPicker by mutableStateOf(false)
     var installFlowStage by mutableStateOf<McpInstallFlowStage?>(null)
-    var bundlePlan by mutableStateOf<Pair<CommunityItem, BundlePlan>?>(null)
+    var bundlePlan by mutableStateOf<BundlePlan?>(null)
     var pluginPlan by mutableStateOf<PluginPlan?>(null)
     var showAddMenu by mutableStateOf(false)
     var addSheetMode by mutableStateOf<String?>(null)
@@ -249,6 +248,7 @@ fun MarketplaceScreen(
     val marketStore = activeHost.marketplaceState
     // Synchronously leaves out what was read before a disconnect or a change of account.
     val routes = hostUi.marketRoutes
+    val keyNames = key(routes) { routes.keyNames.collectAsState().value }
     val revision = hostUi.marketPublishedRevision
     val keptState by marketStore.state.collectAsState()
     val marketState = remember(keptState, routes) { keptState.keptFor(routes) }
@@ -507,7 +507,7 @@ fun MarketplaceScreen(
                                 when {
                                     detail?.bundle != null -> {
                                         val plan = activeHost.client.bundlePrepare(ci.id)
-                                        modals.bundlePlan = ci to plan
+                                        modals.bundlePlan = plan
                                     }
                                     detail?.server != null -> {
                                         val srv = detail.server!!
@@ -937,6 +937,7 @@ fun MarketplaceScreen(
                                 installedPlugins = installedPlugins,
                                 ownPlugins = ownPlugins,
                                 settings = settings,
+                                keyNames = keyNames,
                                 connections = connections,
                                 mcpStatus = mcpStatus,
                                 mcpChecks = mcpChecks,
@@ -1100,10 +1101,12 @@ fun MarketplaceScreen(
                                     val updatedSrv = srv.copy(on = on)
                                     scope.launch {
                                         runCatching {
-                                            val updatedSettings = activeHost.client.editMarketServers(
-                                                put = listOf(updatedSrv),
+                                            val updatedSettings = activeHost.client.editExistingMarketServer(
+                                                srv, updatedSrv,
+                                                isCurrent = { activeHost.state.value.marketRoutes === routes },
+                                                onRefresh = { next -> marketStore.updateFor(routes) { it.copy(settings = next) } },
                                             )
-                                            marketStore.update { it.copy(settings = updatedSettings) }
+                                            marketStore.updateFor(routes) { it.copy(settings = updatedSettings) }
                                         }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },
@@ -1481,13 +1484,12 @@ private fun MarketplaceModalHost(
         }
     }
 
-    modals.bundlePlan?.let { (ci, plan) ->
+    modals.bundlePlan?.let { plan ->
         BundleConfigSheet(
             app = app,
             pageScope = scope,
             onKeysNeeded = onError,
             host = activeHost,
-            item = ci,
             plan = plan,
             currentServers = settings.mcp,
             onDismiss = {
@@ -1497,7 +1499,7 @@ private fun MarketplaceModalHost(
             onInstalled = onSettingsUpdated,
             onComplete = {
                 modals.bundlePlan = null
-                app.showToast(YuyuStrings.tf("%@ installed", ci.name))
+                app.showToast(YuyuStrings.tf("%@ installed", plan.name))
                 onReloadCore()
             },
         )
@@ -1565,7 +1567,7 @@ private fun MarketplaceModalHost(
             hostName = hostName,
             onSkillAdded = ::skillAdded,
             onPluginPlanReady = { plan -> modals.pluginPlan = plan },
-            onBundlePlanReady = { item, plan -> modals.bundlePlan = item to plan },
+            onBundlePlanReady = { plan -> modals.bundlePlan = plan },
             onOpenWorkflowManual = { modals.addSheetMode = "workflow" },
             onDismiss = { modals.showFolderAddSheet = false },
         )

@@ -2555,6 +2555,14 @@ class HostModel(
     private fun observeHostEvents() {
         scope.launch {
             channel.events.collect { raw ->
+                if (raw.name == "market.keysChanged" || raw.name == "settings.changed") {
+                    val routes = state.value.marketRoutes
+                    if (routes.marketEvent(raw)) scope.launch { routes.keysChanged(client) }
+                    if (raw.name == "market.keysChanged") return@collect
+                    routes.settings.value?.let { next ->
+                        marketplaceState.updateFor(routes) { it.copy(settings = next) }
+                    }
+                }
                 if (raw.name == "market.publishedChanged") {
                     val changed = (raw.payload as? JsonObject)?.get("accountChanged") == JsonPrimitive(true)
                     _state.update { it.marketPublishedChanged(changed) }

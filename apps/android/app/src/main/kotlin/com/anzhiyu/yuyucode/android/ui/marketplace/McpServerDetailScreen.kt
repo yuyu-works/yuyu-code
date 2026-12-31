@@ -33,6 +33,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,12 +77,11 @@ import com.anzhiyu.yuyucode.kit.client.acceptMcpTools
 import com.anzhiyu.yuyucode.kit.client.checkMcp
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.disconnectServer
+import com.anzhiyu.yuyucode.kit.client.editExistingMarketServer
 import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketConnections
 import com.anzhiyu.yuyucode.kit.client.marketHeldKeys
-import com.anzhiyu.yuyucode.kit.client.marketKeys
-import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.mcpCalls
 import com.anzhiyu.yuyucode.kit.client.mcpChecks
 import com.anzhiyu.yuyucode.kit.client.mcpInsight
@@ -124,6 +124,11 @@ import kotlin.math.roundToInt
 // toggles, account card, and overflow menu sheets for Activity/Logs/Settings/Keys.
 // ============================================================================
 
+internal fun canCheckMcpUpdate(id: String): Boolean = !id.startsWith("local-mcpb:")
+
+internal suspend fun runMcpUpdateCheck(id: String, check: suspend () -> Unit): Result<Unit> =
+    runCatching { if (canCheckMcpUpdate(id)) check() }
+
 @Composable
 fun McpServerDetailScreen(
     app: AppModel,
@@ -140,11 +145,13 @@ fun McpServerDetailScreen(
     val agentNames = remember(hostUi.agents) { hostUi.agents.associate { it.id to it.name } }
     val allAgentIds = remember(hostUi.agents) { hostUi.agents.map { it.id }.ifEmpty { listOf("claude-code", "codex") } }
 
-    var settings by remember(host.id) { mutableStateOf(MarketSettings()) }
     var connection by remember(host.id, serverId) { mutableStateOf<MarketConnection?>(null) }
-    var keyNames by remember(host.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    val routes = hostUi.marketRoutes
+    val currentSettings = key(routes) { routes.settings.collectAsState().value }
+    val settings = currentSettings ?: MarketSettings()
+    val keyNames = key(routes) { routes.keyNames.collectAsState().value }
     // Saved keys the computer asks about before it uses them; not in keyNames.
-    var heldKeys by remember(host.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var heldKeys by remember(host.id, routes) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var check by remember(host.id, serverId) { mutableStateOf<McpCheck?>(null) }
     var insight by remember(host.id, serverId) { mutableStateOf<McpServerInsight?>(null) }
     var instances by remember(host.id, serverId) { mutableStateOf<List<McpInstanceInfo>>(emptyList()) }
@@ -174,7 +181,7 @@ fun McpServerDetailScreen(
     val server = remember(settings.mcp, serverId) { settings.mcp.firstOrNull { it.id == serverId } }
 
     suspend fun reloadKeys() {
-        keyNames = runCatching { host.client.marketKeys() }.getOrDefault(keyNames)
+        routes.reloadKeys(host.client)
         heldKeys = runCatching { host.client.marketHeldKeys() }.getOrDefault(heldKeys)
     }
 
@@ -182,7 +189,7 @@ fun McpServerDetailScreen(
         loading = true
         error = null
         runCatching {
-            settings = runCatching { host.client.marketplace() }.getOrDefault(settings)
+            routes.reloadSettings(host.client)
             val conns = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
             connection = conns[serverId]
             reloadKeys()
@@ -201,10 +208,10 @@ fun McpServerDetailScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, serverId) { reloadDetail() }
+    LaunchedEffect(host.id, serverId, routes) { reloadDetail() }
 
     // Live events for connection, health checks, and tool diffs
-    LaunchedEffect(host.id, serverId) {
+    LaunchedEffect(host.id, serverId, routes) {
         host.channel.events.collect { raw ->
             val obj = raw.payload as? JsonObject ?: return@collect
             MarketConnectionChange.fromEvent(obj)?.takeIf { it.serverId == serverId }?.let {
@@ -232,13 +239,24 @@ fun McpServerDetailScreen(
         }
     }
 
-    fun updateServer(updated: MarketServer, triggerRecheck: Boolean = false) {
+    suspend fun saveExisting(shown: MarketServer, updated: MarketServer) {
+        val accept = routes.settingsReceipt()
+        val saved = host.client.editExistingMarketServer(
+            shown, updated, isCurrent = { host.state.value.marketRoutes === routes },
+            onRefresh = accept,
+        )
+        accept(saved)
+        host.marketplaceState.markInstalledDirty()
+    }
+
+    fun updateServer(updated: MarketServer, triggerRecheck: Boolean = false, notify: Boolean = false) {
+        val shown = server ?: return
         scope.launch {
             busy = true
             error = null
             runCatching {
-                settings = host.client.editMarketServers(put = listOf(updated))
-                host.marketplaceState.markInstalledDirty()
+                saveExisting(shown, updated)
+                if (notify) app.showToast(YuyuStrings.t("Settings saved"))
                 if (triggerRecheck) {
                     runCatching { host.client.checkMcp(updated.id) }
                 }
@@ -273,50 +291,52 @@ fun McpServerDetailScreen(
                         onDismissRequest = { showOverflowMenu = false },
                         containerColor = colors.card,
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("Check for updates"), color = colors.ink) },
-                            onClick = {
-                                showOverflowMenu = false
-                                scope.launch {
-                                    busy = true
-                                    error = null
-                                    runCatching {
-                                        val srv = server
-                                        val listingId = CommunityIds.listingOf(serverId)
-                                        var foundUpdate: String? = null
-                                        when {
-                                            listingId != null -> {
-                                                val ci = host.client.communityInstalled(refresh = true)
-                                                host.marketplaceState.update { it.copy(communityInstalledState = ci) }
-                                                foundUpdate = ci.standings[listingId]?.updateFrom(srv?.version)
-                                            }
-                                            srv?.source == "registry" -> {
-                                                val catalog = host.client.marketCatalog(refresh = true)
-                                                val remote = catalog.sections.asSequence()
-                                                    .flatMap { it.items.asSequence() }
-                                                    .firstOrNull { it.id == srv.id }
-                                                val remoteVer = remote?.version?.takeIf { it.isNotBlank() }
-                                                if (remoteVer != null &&
-                                                    (srv.version.isNullOrBlank() || MarketVersion.compare(remoteVer, srv.version!!) > 0)
-                                                ) {
-                                                    foundUpdate = remoteVer
+                        if (canCheckMcpUpdate(serverId)) {
+                            DropdownMenuItem(
+                                text = { Text(YuyuStrings.t("Check for updates"), color = colors.ink) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    scope.launch {
+                                        busy = true
+                                        error = null
+                                        runMcpUpdateCheck(serverId) {
+                                            val srv = server
+                                            val listingId = CommunityIds.listingOf(serverId)
+                                            var foundUpdate: String? = null
+                                            when {
+                                                listingId != null -> {
+                                                    val ci = host.client.communityInstalled(refresh = true)
+                                                    host.marketplaceState.update { it.copy(communityInstalledState = ci) }
+                                                    foundUpdate = ci.standings[listingId]?.updateFrom(srv?.version)
+                                                }
+                                                srv?.source == "registry" -> {
+                                                    val catalog = host.client.marketCatalog(refresh = true)
+                                                    val remote = catalog.sections.asSequence()
+                                                        .flatMap { it.items.asSequence() }
+                                                        .firstOrNull { it.id == srv.id }
+                                                    val remoteVer = remote?.version?.takeIf { it.isNotBlank() }
+                                                    if (remoteVer != null &&
+                                                        (srv.version.isNullOrBlank() || MarketVersion.compare(remoteVer, srv.version!!) > 0)
+                                                    ) {
+                                                        foundUpdate = remoteVer
+                                                    }
+                                                }
+                                                else -> {
+                                                    host.client.checkMcp(serverId)
                                                 }
                                             }
-                                            else -> {
-                                                host.client.checkMcp(serverId)
-                                            }
-                                        }
-                                        reloadDetail()
-                                        availableUpdateVersion = foundUpdate
-                                        app.showToast(
-                                            if (foundUpdate != null) YuyuStrings.tf("Update v%@ available", foundUpdate)
-                                            else YuyuStrings.t("Up to date"),
-                                        )
-                                    }.onFailure { error = it.message }
-                                    busy = false
-                                }
-                            },
-                        )
+                                            reloadDetail()
+                                            availableUpdateVersion = foundUpdate
+                                            app.showToast(
+                                                if (foundUpdate != null) YuyuStrings.tf("Update v%@ available", foundUpdate)
+                                                else YuyuStrings.t("Up to date"),
+                                            )
+                                        }.onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(YuyuStrings.t("Re-check"), color = colors.ink) },
                             onClick = {
@@ -353,7 +373,7 @@ fun McpServerDetailScreen(
                                 showSettingsSheet = true
                             },
                         )
-                        if (server?.spec?.inputs.orEmpty().isNotEmpty() || keyNames[serverId].orEmpty().isNotEmpty()) {
+                        if (server?.spec?.inputs.orEmpty().isNotEmpty() || keyNames?.get(serverId).orEmpty().isNotEmpty()) {
                             DropdownMenuItem(
                                 text = { Text(YuyuStrings.t("Keys & secrets"), color = colors.ink) },
                                 onClick = {
@@ -462,7 +482,8 @@ fun McpServerDetailScreen(
                     MarketGroupedCard {
                         Box(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = YuyuStrings.t("This MCP server is no longer installed on this computer."),
+                                text = if (currentSettings == null) YuyuStrings.t("Not checked yet")
+                                    else YuyuStrings.t("This MCP server is no longer installed on this computer."),
                                 style = YuyuType.body,
                                 color = colors.ink3,
                             )
@@ -477,8 +498,7 @@ fun McpServerDetailScreen(
             val needsSignIn = server.on && hasOAuth && connection !is MarketConnection.Connected
             val changeCount = toolChanges?.count ?: 0
             val shownCheck = McpCheck.shown(check = check, oauth = hasOAuth, connection = connection)
-            val savedKeys = keyNames[server.id].orEmpty() + heldKeys[server.id].orEmpty()
-            val missingKeys = server.spec.inputs.filter { it.required && it.name !in savedKeys }
+            val missingKeys = server.missingRequiredInputs(keyNames)
             val keysHeld = server.on && shownCheck is McpCheck.KeysHeld
 
             // 1. Hero + status pill + primary fix CTA (matching m-and-gh)
@@ -540,7 +560,8 @@ fun McpServerDetailScreen(
                         changeCount > 0 -> (
                             YuyuStrings.tf("%lld tools changed", changeCount)
                         ) to "warn"
-                        missingKeys.isNotEmpty() -> YuyuStrings.t("Needs keys") to "warn"
+                        missingKeys == null -> YuyuStrings.t("Not checked yet") to "muted"
+                        missingKeys -> YuyuStrings.t("Needs keys") to "warn"
                         shownCheck is McpCheck.Error -> YuyuStrings.t("Could not reach") to "danger"
                         else -> YuyuStrings.t("Ready") to "ok"
                     }
@@ -618,7 +639,7 @@ fun McpServerDetailScreen(
                                 onClick = { showDiffSheet = true },
                             )
                         }
-                        missingKeys.isNotEmpty() -> {
+                        missingKeys == true -> {
                             MarketPillButton(
                                 text = YuyuStrings.t("Set up keys"),
                                 variant = MarketPillButtonVariant.Primary,
@@ -764,10 +785,7 @@ fun McpServerDetailScreen(
                                                         busy = true
                                                         error = null
                                                         runCatching {
-                                                            settings = host.client.editMarketServers(
-                                                                put = listOf(action.updatedServer),
-                                                            )
-                                                            host.marketplaceState.markInstalledDirty()
+                                                            saveExisting(server, action.updatedServer)
                                                         }.onFailure { err ->
                                                             error = if (isUnsupportedServerTerminalError(err)) {
                                                                 formatUnsupportedServerTerminalMessage(hostUi.name)
@@ -785,10 +803,7 @@ fun McpServerDetailScreen(
                                                             busy = true
                                                             error = null
                                                             runCatching {
-                                                                settings = host.client.editMarketServers(
-                                                                    put = listOf(toEnable),
-                                                                )
-                                                                host.marketplaceState.markInstalledDirty()
+                                                                saveExisting(server, toEnable)
                                                             }.onFailure { err ->
                                                                 error = if (isUnsupportedServerTerminalError(err)) {
                                                                     formatUnsupportedServerTerminalMessage(hostUi.name)
@@ -1269,7 +1284,7 @@ fun McpServerDetailScreen(
             stage = stage,
             currentServers = settings.mcp,
             onStageChange = { reconnectStage = it },
-            onSettingsUpdated = { settings = it },
+            onSettingsUpdated = routes::savedSettings,
             onDismiss = {
                 reconnectStage = null
                 scope.launch { reloadDetail() }
@@ -1331,8 +1346,7 @@ fun McpServerDetailScreen(
             projects = hostUi.projects,
             busy = busy,
             onSaveServer = { updated, recheck ->
-                updateServer(updated, triggerRecheck = recheck)
-                app.showToast(YuyuStrings.t("Settings saved"))
+                updateServer(updated, triggerRecheck = recheck, notify = true)
             },
             onReloadInstances = {
                 scope.launch {
@@ -1384,16 +1398,16 @@ fun McpServerDetailScreen(
             host = host,
             server = target,
             expectedTargetVersion = opened.mcpKeyTargetVersions[serverId],
-            setKeys = keyNames[serverId].orEmpty().toSet(),
+            setKeys = keyNames?.get(serverId).orEmpty().toSet(),
             heldKeys = heldKeys[serverId].orEmpty().toSet(),
             onDismiss = { keyForm = null },
             onTargetChanged = { latest ->
-                settings = latest
+                routes.savedSettings(latest)
                 host.marketplaceState.markInstalledDirty()
                 scope.launch { reloadKeys() }
             },
             onSaved = { updatedKeys ->
-                keyNames = updatedKeys
+                routes.savedKeys(updatedKeys)
                 keyForm = null
                 app.showToast(YuyuStrings.t("Keys saved"))
                 scope.launch {

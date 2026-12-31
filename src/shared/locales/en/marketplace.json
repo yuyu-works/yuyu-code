@@ -4253,6 +4253,7 @@
       "done": "Uninstalled {{name}}",
       "doneNote": "{{what}} can be restored for 10 minutes",
       "doneSettings": "settings",
+      "reinstallFromFile": "To reinstall, open the original .mcpb file.",
       "doneNoteHeld": "Undo within 10 minutes brings it back as it was",
       "restored": "Restored {{name}}",
       "restoreFailed": "Could not restore {{name}}: {{error}}",

@@ -35,6 +35,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,7 +87,6 @@ import com.anzhiyu.yuyucode.kit.client.approveWorkflow
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.keepMyWorkflow
 import com.anzhiyu.yuyucode.kit.client.marketConnections
-import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.pinWorkflowStep
 import com.anzhiyu.yuyucode.kit.client.refreshWorkflow
 import com.anzhiyu.yuyucode.kit.client.removeWorkflow
@@ -162,9 +162,11 @@ fun WorkflowDetailScreen(
     val clipboard = LocalClipboardManager.current
 
     var snapshot by remember(host.id, workflowId) { mutableStateOf(WorkflowDetailSnapshot()) }
+    val routes = hostUi.marketRoutes
+    val keyNames = key(routes) { routes.keyNames.collectAsState().value }
     val latestReloadSeq = remember(host.id, workflowId) { longArrayOf(0L) }
     val file = snapshot.file
-    var marketSettings by remember { mutableStateOf<MarketSettings?>(null) }
+    val marketSettings = key(routes) { routes.settings.collectAsState().value }
     var connections by remember { mutableStateOf<Map<String, MarketConnection>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
@@ -192,10 +194,10 @@ fun WorkflowDetailScreen(
                     if (baseline != null && remembered != null && MarketVersion.compare(remembered, baseline) <= 0) {
                         communityUpdateVersion = null
                     }
-                    val fetchedMarket = runCatching { host.client.marketplace() }.getOrNull()
+                    routes.reloadSettings(host.client)
                     val fetchedConnections = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
+                    routes.reloadKeys(host.client)
                     if (snapshot.isCurrentRead(readToken)) {
-                        marketSettings = fetchedMarket
                         connections = fetchedConnections
                     }
                 }
@@ -211,7 +213,7 @@ fun WorkflowDetailScreen(
         }
     }
 
-    LaunchedEffect(host.id, workflowId) { reload() }
+    LaunchedEffect(host.id, workflowId, routes) { reload() }
 
     val entry = file?.entry
     val workflow = entry?.workflow
@@ -813,7 +815,7 @@ fun WorkflowDetailScreen(
                                 Spacer(Modifier.height(4.dp))
                                 YuyuCard(modifier = Modifier.fillMaxWidth()) {
                                     neededMcp.forEach { name ->
-                                        val row = workflowMcpUseState(name, marketSettings, connections)
+                                        val row = workflowMcpUseState(name, marketSettings, connections, keyNames)
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -823,7 +825,11 @@ fun WorkflowDetailScreen(
                                         ) {
                                             Text(text = "MCP · ${row.displayName}", style = YuyuType.facts, color = colors.ink)
                                             YuyuTag(
-                                                text = if (row.ready) YuyuStrings.t("Ready") else YuyuStrings.t("Missing"),
+                                                text = when {
+                                                    row.unchecked -> YuyuStrings.t("Not checked yet")
+                                                    row.ready -> YuyuStrings.t("Ready")
+                                                    else -> YuyuStrings.t("Missing")
+                                                },
                                                 color = if (row.ready) colors.success else colors.warning,
                                                 background = if (row.ready) colors.successTint else colors.warningTint,
                                             )
@@ -2075,12 +2081,14 @@ private fun WorkflowFileSheet(
 internal data class WorkflowUseRowState(
     val displayName: String,
     val ready: Boolean,
+    val unchecked: Boolean = false,
 )
 
 internal fun workflowMcpUseState(
     name: String,
     marketSettings: MarketSettings?,
     connections: Map<String, MarketConnection>,
+    keyNames: Map<String, List<String>>? = null,
 ): WorkflowUseRowState {
     val srv = marketSettings?.mcp?.firstOrNull { it.name == name || it.id == name }
     if (srv == null && YuyuBrand.isBuiltinWorkflowServer(name)) {
@@ -2089,9 +2097,11 @@ internal fun workflowMcpUseState(
             ready = true,
         )
     }
+    if (marketSettings == null) return WorkflowUseRowState(name, false, unchecked = true)
     val conn = srv?.let { connections[it.id] }
     val ready = srv != null && srv.on && (srv.spec.oauthFlow == null || conn is MarketConnection.Connected)
-    return WorkflowUseRowState(displayName = name, ready = ready)
+    val missing = srv?.missingRequiredInputs(keyNames)
+    return WorkflowUseRowState(name, ready && missing == false, srv?.on == true && missing == null)
 }
 
 internal fun workflowSkillUseState(

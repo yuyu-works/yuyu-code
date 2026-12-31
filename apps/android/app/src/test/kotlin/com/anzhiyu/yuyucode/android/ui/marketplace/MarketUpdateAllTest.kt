@@ -2,6 +2,13 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.editExistingMarketServer
+import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
+import com.anzhiyu.yuyucode.kit.model.MarketServer
+import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.McpSpec
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
 import java.io.File
@@ -37,6 +44,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -55,6 +63,189 @@ class MarketUpdateAllTest {
             calls += method to params
             return handler(method, params)
         }
+    }
+
+    @Test
+    fun `local bundle switches use the latest row and never retry a conflict or revive a removal`() = runTest {
+        val id = "local-mcpb:echo-1234abcd"
+        val first = MarketServer(id, "echo", "Echo", "manual", "1.0.0", McpSpec(
+            Json.parseToJsonElement("""{"type":"stdio","command":"node","args":["/v1/index.js"],"env":[]}"""),
+        ))
+        val rev = "a".repeat(64)
+        fun current(on: Boolean) = """{
+          "id":"$id","name":"private","title":"New Echo","source":"manual","version":"2.0.0",
+          "spec":{"type":"stdio","command":"node","args":["/v2/index.js"],"env":[]},
+          "agents":["codex"],"projects":{"mode":"only","paths":["/repo"]},"toolsOff":["erase"],
+          "terminal":false,"run":{"mode":"folder","idleMinutes":8},"on":$on
+        }"""
+        fun reply(row: String) = Json.parseToJsonElement(
+            """{"marketplace":{"mcp":[$row]},"mcpServerRevisions":{"$id":"$rev"}}""",
+        )
+        var response = reply(current(true))
+        var conflict = false
+        var refreshed: MarketSettings? = null
+        val channel = RecordingChannel { method, _ ->
+            when (method) {
+                "settings.get" -> response
+                "settings.update" -> if (conflict) throw HostRpcException("conflict", "changed") else response
+                else -> error(method)
+            }
+        }
+        val client = HostClient(channel)
+        suspend fun toggle(on: Boolean) = client.editExistingMarketServer(
+            first.copy(on = !on), first.copy(on = on), onRefresh = { refreshed = it },
+        )
+        for (on in listOf(false, true)) {
+            response = reply(current(!on))
+            toggle(on)
+            assertEquals("settings.update", channel.calls.last().first)
+            val patch = channel.calls.last().second["patch"]!!.jsonObject["marketplace"]!!
+            assertEquals(Json.parseToJsonElement(
+                """{"mcpExpectedRevision":"$rev","mcpEdit":{"put":[${current(on)}]}}""",
+            ), patch)
+        }
+        response = reply(current(true))
+        assertTrue(runCatching {
+            client.editExistingMarketServer(first, first.copy(title = "Edited"), onRefresh = { refreshed = it })
+        }.isFailure)
+        conflict = true
+        assertTrue(runCatching { toggle(false) }.isFailure)
+        assertEquals("2.0.0", refreshed?.mcp?.single()?.version)
+        assertEquals(3, channel.calls.count { it.first == "settings.update" })
+        response = Json.parseToJsonElement("""{"marketplace":{"mcp":[${current(true)}]}}""")
+        assertTrue(runCatching { toggle(false) }.isFailure)
+        response = reply("")
+        assertTrue(runCatching { toggle(true) }.isFailure)
+        assertEquals(emptyList<MarketServer>(), refreshed?.mcp)
+        assertEquals(3, channel.calls.count { it.first == "settings.update" })
+    }
+
+    @Test
+    fun `local bundle update action cannot launch a connection check or claim a version`() = runTest {
+        val channel = RecordingChannel { _, _ -> error("No request for a local file") }
+        var reported = false
+        val id = "local-mcpb:echo-1234abcd"
+        assertFalse(canCheckMcpUpdate(id))
+        runMcpUpdateCheck(id) {
+            channel.request("market.checkMcp", JsonObject(emptyMap()))
+            reported = true
+        }
+        assertTrue(channel.calls.isEmpty())
+        assertFalse(reported)
+        for (other in listOf("io.example/echo", "kettu:abcdefghij")) {
+            assertTrue(canCheckMcpUpdate(other))
+            runMcpUpdateCheck(other) { reported = true }
+            assertTrue(reported)
+        }
+    }
+
+    @Test
+    fun `live settings and key events update an open workflow and inspector despite late reads`() = runTest {
+        val id = "local-mcpb:echo"
+        val routes = MarketRouteCache()
+        fun server(key: String, on: Boolean = true) = """{
+            "id":"$id","source":"manual","name":"echo","title":"Echo","on":$on,
+            "spec":{"type":"stdio","command":"node","env":[{"name":"$key","input":true,"required":true}]}
+        }"""
+        fun settings(row: String) = """{"marketplace":{"mcp":[$row]}}"""
+        val late = CompletableDeferred<JsonElement>()
+        val started = CompletableDeferred<Unit>()
+        var names = "{}"
+        val client = HostClient(RecordingChannel { method, _ ->
+            when (method) {
+                "settings.get" -> { started.complete(Unit); late.await() }
+                "market.keys" -> Json.parseToJsonElement(names)
+                else -> error(method)
+            }
+        })
+        fun change(row: String) = routes.marketEvent(HostEvent(
+            "settings.changed", Json.parseToJsonElement("""{"settings":${settings(row)}}"""),
+        ))
+        suspend fun keys() {
+            if (routes.marketEvent(HostEvent("market.keysChanged", null))) routes.reloadKeys(client)
+        }
+        fun status() = workflowMcpUseState("echo", routes.settings.value, emptyMap(), routes.keyNames.value)
+        val read = launch { routes.reloadSettings(client) }
+        started.await()
+        routes.savedKeys(emptyMap())
+        assertTrue(change(server("OLD")))
+        assertTrue(status().unchecked)
+        keys()
+        assertFalse(status().ready)
+        assertFalse(status().unchecked)
+        val oldReceipt = routes.settingsReceipt()
+        val oldSettings = routes.settings.value!!
+        names = """{"$id":["NEW"]}"""
+        keys()
+        assertTrue(change(server("NEW")))
+        routes.reloadKeys(client)
+        late.complete(Json.parseToJsonElement(settings(server("OLD"))))
+        read.join()
+        oldReceipt(oldSettings)
+        assertTrue(status().ready)
+        assertEquals(false, routes.settings.value!!.mcp.single().missingRequiredInputs(routes.keyNames.value))
+        change(server("NEW", false))
+        assertFalse(status().ready)
+        change("")
+        assertTrue(routes.settings.value!!.mcp.isEmpty())
+        assertFalse(status().ready)
+        assertNull(MarketRouteCache().settings.value)
+    }
+
+    @Test
+    fun `quick install and key events keep the workflow and market on the same computer`() = runTest {
+        var names: String? = "{}"
+        val channel = RecordingChannel { method, _ ->
+            Json.parseToJsonElement(when (method) {
+                "settings.update" -> """{"marketplace":{}}"""
+                "marketplace.setKeys" -> """{"demo/echo":["KEY"]}"""
+                "market.keys" -> names ?: error("offline")
+                else -> error(method)
+            })
+        }
+        val client = HostClient(channel)
+        val routes = MarketRouteCache()
+        val srv = MarketServer("demo/echo", "echo", "Echo", "registry", spec = McpSpec(
+            Json.parseToJsonElement("""{"type":"stdio","command":"echo","env":[{"name":"KEY","input":true,"required":true}]}"""),
+        ))
+        routes.reloadKeys(client)
+        assertEquals(true, srv.missingRequiredInputs(routes.keyNames.value))
+        val install = MarketServerInstall(client, srv.id)
+        assertTrue(install.install(mapOf("KEY" to "test"), {}, onKeysSaved = routes::savedKeys) { srv })
+        assertEquals(false, srv.missingRequiredInputs(routes.keyNames.value))
+        val done = McpInstallFlowStage.Ready(srv.id, srv.title, null, "all", "try")
+        fun completion() = done.missingInputs(listOf(srv), routes.keyNames.value)
+        assertEquals(false, completion())
+        assertTrue(workflowMcpUseState(srv.name, null, emptyMap(), null).unchecked)
+        val local = srv.copy(id = "local-mcpb:echo", source = "manual")
+        fun row(server: MarketServer = local) = workflowMcpUseState(
+            server.name, MarketSettings(mcp = listOf(server)), emptyMap(), routes.keyNames.value,
+        )
+        suspend fun change(reply: String?) {
+            names = reply
+            routes.keysChanged(client)
+        }
+        run {
+            val deferred = CompletableDeferred<JsonElement>()
+            val started = CompletableDeferred<Unit>()
+            val slow = HostClient(RecordingChannel { _, _ -> started.complete(Unit); deferred.await() })
+            val load = launch { routes.reloadKeys(slow) }
+            started.await()
+            change("{}")
+            deferred.complete(Json.parseToJsonElement("""{"local-mcpb:echo":["KEY"]}"""))
+            load.join()
+        }
+        assertFalse(row().ready)
+        assertFalse(row().unchecked)
+        assertEquals(true, completion())
+        change("""{"local-mcpb:echo":["KEY"]}""")
+        assertTrue(row().ready)
+        assertFalse(row(local.copy(on = false)).ready)
+        assertNull(MarketRouteCache().keyNames.value)
+        change(null)
+        assertNull(completion())
+        assertFalse(row().ready)
+        assertTrue(row().unchecked)
     }
 
     private fun samplePlugin(

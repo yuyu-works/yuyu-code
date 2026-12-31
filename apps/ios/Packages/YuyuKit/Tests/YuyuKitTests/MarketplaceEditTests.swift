@@ -5,10 +5,10 @@ import Testing
 @testable import YuyuKit
 
 private final class MarketplaceEditChannel: HostChannel {
-  private let handler: @Sendable (String, JSONValue) throws -> JSONValue
+  private let handler: @Sendable (String, JSONValue) async throws -> JSONValue
   private let calls = Mutex<[(method: String, params: JSONValue)]>([])
 
-  init(_ handler: @escaping @Sendable (String, JSONValue) throws -> JSONValue) {
+  init(_ handler: @escaping @Sendable (String, JSONValue) async throws -> JSONValue) {
     self.handler = handler
   }
 
@@ -16,7 +16,7 @@ private final class MarketplaceEditChannel: HostChannel {
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     calls.withLock { $0.append((method, params)) }
-    return try handler(method, params)
+    return try await handler(method, params)
   }
 
   func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
@@ -165,6 +165,249 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
       expectedTargetVersion: opened.mcpKeyTargetVersions[server.id])
   }
   #expect(channel.recorded.map(\.method) == ["settings.get", "settings.update", "marketplace.setKeys"])
+}
+
+@Test @MainActor func bundleFormRetainsReceiptAndRestrictionsAcrossRegistrationRetry() async throws {
+  let previous: JSONValue = [
+    "id": "local-mcpb:echo-1234abcd", "title": "Old", "name": "private", "source": "manual",
+    "version": "1", "on": false, "terminal": false, "agents": ["codex"], "toolsOff": ["erase"],
+    "run": ["idleMinutes": 42], "projects": ["mode": "only", "paths": ["/mine"]],
+    "spec": ["type": "stdio", "command": "node", "args": ["old.js"], "env": []],
+  ]
+  let first = Mutex(true)
+  let channel = MarketplaceEditChannel { method, params in
+    switch method {
+    case "market.bundleCommit":
+      #expect(params["values"] == ["room": "home"])
+      return [
+        "id": "local-mcpb:echo-1234abcd", "title": "New", "publisher": "Demo",
+        "official": false, "description": "Echo.", "version": "2",
+        "spec": ["type": "stdio", "command": "node", "args": ["new.js"],
+          "env": [["name": "KEY", "input": true, "required": true, "secret": true]]],
+      ]
+    case "settings.get":
+      return ["marketplace": ["mcp": [previous], "skills": []]]
+    case "settings.update":
+      if first.withLock({ let fail = $0; $0 = false; return fail }) {
+        throw HostRequestError(code: "invalid_params", message: "Registration refused")
+      }
+      let put = try #require(params["patch"]?["marketplace"]?["mcpEdit"]?["put"])
+      guard case .array(let entries) = put, var item = entries.first?.objectValue else {
+        throw HostRequestError(code: "invalid_params", message: "Missing server")
+      }
+      #expect(item["source"] == "registry")
+      item["source"] = "manual"
+      return [
+        "marketplace": ["mcp": [.object(item)], "skills": []],
+        "mcpKeyTargetVersions": ["local-mcpb:echo-1234abcd": "registered"],
+      ]
+    case "marketplace.setKeys":
+      #expect(params["expectedTargetVersion"] == "registered")
+      return [:]
+    default:
+      throw HostRequestError(code: "unknown_method", message: method)
+    }
+  }
+  let client = HostClient(channel: channel)
+  let attempt = BundleSubmission()
+  for n in 1...2 {
+    do {
+      let server = try await attempt.commit(client, token: "once", args: ["room": "home"])
+      let latest = try await client.marketplace()
+      let entry = server.installEntry(in: latest.mcp, agents: .all)
+      let saved = try await client.registerLocalBundle(entry, in: latest)
+      let result = try JSONValue(encoding: #require(saved.mcp.first))
+      for key in ["id", "name", "on", "agents", "terminal", "projects", "toolsOff", "run"] {
+        #expect(result[key] == previous[key])
+      }
+      #expect(result["title"] == "New")
+      #expect(result["version"] == "2")
+      _ = try await client.setMarketKeys(
+        serverId: server.id, values: ["KEY": "sample"], expectedTargetVersion: saved.mcpKeyTargetVersions[server.id])
+    } catch let error as HostRequestError {
+      #expect(n == 1 && error.message == "Registration refused")
+      #expect(attempt.committed != nil)
+    }
+  }
+  #expect(channel.recorded.map(\.method) == [
+    "market.bundleCommit", "settings.get", "settings.update", "settings.get", "settings.update", "marketplace.setKeys",
+  ])
+}
+
+@Test func requiredBundleInputsDependOnReadableKeyNamesAfterReopening() throws {
+  let raw: JSONValue = [
+    "id": "local-mcpb:echo", "title": "Echo", "name": "echo", "source": "manual",
+    "version": "1", "on": true, "agents": "all",
+    "spec": ["type": "stdio", "command": "node", "env": [
+      ["name": "API_KEY", "input": true, "required": true],
+      ["name": "OPTIONAL", "input": true, "required": false],
+    ]],
+  ]
+  let server: MarketServer = try raw.decode()
+  #expect(server.missingRequiredInputs(in: nil) == nil)
+  #expect(server.missingRequiredInputs(in: [:]) == true)
+  #expect(server.missingRequiredInputs(in: ["other": ["API_KEY"]]) == true)
+  #expect(server.missingRequiredInputs(in: [server.id: ["API_KEY"]]) == false)
+  #expect(makeServer(id: "test", name: "Test").missingRequiredInputs(in: nil) == false)
+}
+
+@Test @MainActor func workflowUsesLiveServerRequirementsEvenWhenItsFirstReadArrivesLast() async {
+  func settings(_ name: String?, on: Bool = true) -> JSONValue {
+    let servers: [JSONValue] = name.map { key in
+      let server: JSONValue = [
+        "id": "local-mcpb:echo", "title": "Echo", "name": "echo", "source": "manual",
+        "version": "2", "on": .bool(on), "agents": "all",
+        "spec": ["type": "stdio", "command": "node", "args": [], "env": [
+          ["name": .string(key), "input": true, "required": true, "secret": true]
+        ]],
+      ]
+      return [server]
+    } ?? []
+    return ["marketplace": ["mcp": .array(servers), "skills": []]]
+  }
+  let start = AsyncStream<Void>.makeStream()
+  let gate = AsyncStream<Void>.makeStream()
+  let old = settings("OLD")
+  let names = Mutex<JSONValue>([:])
+  let channel = MarketplaceEditChannel { method, _ in
+    if method == "settings.get" {
+      start.continuation.yield(())
+      for await _ in gate.stream { break }
+      return old
+    }
+    return method == "market.keys" ? names.withLock { $0 } : [:]
+  }
+  let client = HostClient(channel: channel)
+  let page = WorkflowMarketState()
+  func change(_ row: JSONValue) {
+    page.receive(.event(["type": "settings.changed", "settings": row]), from: client)
+  }
+  func missing() -> Bool? {
+    page.settings?.workflowServer("echo")?.missingRequiredInputs(in: page.inputs.saved)
+  }
+  page.receive(.connected, from: client)
+  let initial = page.reading
+  for await _ in start.stream { break }
+  change(old)
+  #expect(missing() == nil)
+  page.receive(.event(["type": "market.keysChanged"]), from: client)
+  await page.refreshing?.value
+  #expect(missing() == true)
+  names.withLock { $0 = ["local-mcpb:echo": ["NEW"]] }
+  page.receive(.event(["type": "market.keysChanged"]), from: client)
+  await page.refreshing?.value
+  change(settings("NEW"))
+  await page.refreshing?.value
+  gate.continuation.finish()
+  await initial?.value
+  #expect(missing() == false)
+  change(settings("NEW", on: false))
+  #expect(page.settings?.workflowServer("echo")?.on == false)
+  change(settings(nil))
+  #expect(page.settings?.mcp.isEmpty == true)
+  page.stop()
+  #expect(page.settings == nil)
+  #expect(page.inputs.saved == nil)
+}
+
+@Test @MainActor func workflowAndFleetUseFreshKeyNamesFromEachComputer() async throws {
+  let raw: JSONValue = [
+    "id": "local-mcpb:echo", "title": "Echo", "name": "echo", "source": "manual",
+    "version": "1", "on": true, "agents": "all",
+    "spec": ["type": "stdio", "command": "node", "args": [], "env": [
+      ["name": "KEY", "input": true, "required": true, "secret": true]
+    ]],
+  ]
+  let server: MarketServer = try raw.decode()
+  let installed = MarketSettings(mcp: [server])
+  #expect(installed.workflowServer(server.name) == server)
+  #expect(installed.workflowServer(server.id) == server)
+  let reply = Mutex<JSONValue?>(["local-mcpb:echo": ["KEY"]])
+  let channel = MarketplaceEditChannel { method, _ in
+    guard method == "market.keys", let result = reply.withLock({ $0 }) else {
+      throw HostRequestError(code: "unknown_method", message: method)
+    }
+    return result
+  }
+  let client = HostClient(channel: channel)
+  let primary = MarketplaceEditChannel { method, _ in
+    method == "market.keys" ? ["local-mcpb:echo": ["KEY"]] : [:]
+  }
+  let first = MarketInputNames()
+  let second = MarketInputNames()
+  await first.load(HostClient(channel: primary))
+  await second.load(client)
+  #expect(installed.workflowServer(server.name)?.missingRequiredInputs(in: second.saved) == false)
+  var disabled = server
+  disabled.on = false
+  #expect(MarketSettings(mcp: [disabled]).workflowServer(server.name)?.on == false)
+  second.replace(nil)
+  #expect(server.missingRequiredInputs(in: second.saved) == nil)
+  reply.withLock { $0 = [:] }
+  await second.load(client)
+  #expect(server.missingRequiredInputs(in: second.saved) == true)
+  #expect(installed.workflowServer(server.id)?.missingRequiredInputs(in: first.saved) == false)
+  reply.withLock { $0 = nil }
+  await second.load(client)
+  #expect(server.missingRequiredInputs(in: second.saved) == nil)
+  #expect(primary.recorded.filter { $0.method == "market.keys" }.count == 1)
+  #expect(channel.recorded.filter { $0.method == "market.keys" }.count == 3)
+}
+
+@Test func oldComputersDoNotStageLocalFilesButStillPrepareMarketplaceBundles() async throws {
+  let channel = MarketplaceEditChannel { _, _ in
+    ["token": "stage", "name": "Echo", "version": "1", "type": "node", "runs": "node", "inputs": []]
+  }
+  let client = HostClient(channel: channel)
+  for patch in 14...19 {
+    let plan = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.\(patch)")
+    #expect(plan == nil)
+  }
+  #expect(channel.recorded.isEmpty)
+  let catalog = try await client.bundlePrepare("abcdefghij")
+  let local = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.20")
+  #expect(catalog.localFile != true)
+  #expect(local?.localFile == true)
+  let downgraded = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.18")
+  #expect(downgraded == nil)
+  #expect(channel.recorded.map(\.method) == ["market.bundlePrepare", "market.bundlePrepareLocal"])
+}
+
+@Test func localFileHasNoSingleOrMultiHostUpdateAction() async throws {
+  let local = makeServer(id: "local-mcpb:echo-1234abcd", name: "echo")
+  let registry = makeServer(id: "io.example/echo", name: "echo")
+  let listed = makeServer(id: "kettu:abcdefghij", name: "echo")
+  #expect(!local.canCheckForUpdates)
+  #expect([local, local].filter(\.canCheckForUpdates).isEmpty)
+  #expect([registry, local, listed].filter(\.canCheckForUpdates) == [registry, listed])
+}
+
+@Test func localBundleCommitRegistersTheReturnedServerAsManual() async throws {
+  let channel = MarketplaceEditChannel { method, params in
+    switch method {
+    case "market.bundleCommit":
+      #expect(params["values"] == ["room": "home"])
+      return [
+        "id": "local-mcpb:echo-1234abcd", "title": "Echo", "publisher": "Demo",
+        "official": false, "description": "Echo.", "version": "1.0.0",
+        "spec": ["type": "stdio", "command": "node", "args": ["echo.js"], "env": []],
+      ]
+    case "settings.update":
+      let put = try #require(params["patch"]?["marketplace"]?["mcpEdit"]?["put"])
+      return ["marketplace": ["mcp": put, "skills": []]]
+    default:
+      throw HostRequestError(code: "unknown_method", message: method)
+    }
+  }
+  let client = HostClient(channel: channel)
+  let bundle = try await client.bundleCommit(token: "once", values: ["room": "home"])
+  let server = MarketServer(
+    id: bundle.id, name: MarketServer.name(for: bundle.id, kept: []), title: bundle.title,
+    source: bundle.source, version: bundle.version, spec: bundle.spec, agents: .all, on: true)
+  let updated = try await client.editMarketServers(put: [server])
+  #expect(updated.mcp.first?.id == "local-mcpb:echo-1234abcd")
+  #expect(updated.mcp.first?.source == "manual")
+  #expect(channel.recorded.map(\.method) == ["market.bundleCommit", "settings.update"])
 }
 
 @Test func editMarketServersUsesIncrementalMcpEditWithoutFullListReplacement() async throws {

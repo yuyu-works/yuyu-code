@@ -63,6 +63,14 @@ struct ShelfItem: Identifiable {
       return everywhere ? Text("Ready") : Text("On \(names)")
     case .server:
       guard let server else { return Text(verbatim: "") }
+      for model in places {
+        guard let copy = model.keptServer(key), copy.on else { continue }
+        switch copy.missingRequiredInputs(in: model.keys) {
+        case true?: return Text("Needs setup").foregroundStyle(Palette.warning)
+        case nil: return Text("Not checked yet").foregroundStyle(Palette.faint)
+        case false?: break
+        }
+      }
       let library = McpLibrary.of(places[0].host)
       let check = library.state(of: server, connection: places[0].connections[server.id])
       var parts: [String] = []

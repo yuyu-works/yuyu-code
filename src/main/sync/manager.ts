@@ -90,6 +90,7 @@ import {
   type SyncKeyStore,
 } from './crypto'
 import { isSameRevision, lostPlugins, mayStillExist, unreadGaps, wasUninstalled } from './deletions'
+import { isLocalBundleItem } from './local-bundles'
 import * as projectDeletes from './project-deletions'
 import { RemoteReads } from './remote-reads'
 import {
@@ -1835,6 +1836,7 @@ export class ConfigSyncManager {
       if (optKey !== null && !this.optionalDomains[optKey]) return false
     }
     // What earlier versions uploaded stays as it is: never taken, changed or deleted from here.
+    if (isLocalBundleItem(domain, itemId, value)) return false
     if (domain === 'secrets' && isAddedAgentEnv(itemId)) return false
     return true
   }
@@ -3219,10 +3221,9 @@ export class ConfigSyncManager {
       knownPrefs,
       originals: localOriginals(raw),
       keyTargets: new Map(
-        Object.entries(raw.secretsVault?.mcpTargets ?? {}).map(([id, targets]) => [
-          `mcp-values:${id}`,
-          withoutDigests(targets),
-        ]),
+        Object.entries(raw.secretsVault?.mcpTargets ?? {})
+          .filter(([id]) => exported.secrets[`mcp-values:${id}`])
+          .map(([id, targets]) => [`mcp-values:${id}`, withoutDigests(targets)]),
       ),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
