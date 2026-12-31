@@ -231,12 +231,13 @@ import Testing
     }
     try buffer.tick()
     #expect(sound.played.isEmpty)
-    for failure in [Sound.Failure.decode, .play] {
-      buffer.reset()
-      sound.failure = failure
-      try buffer.receive(bytes, atMs: 0)
-      #expect(throws: failure) { try buffer.tick() }
-      #expect(sound.played.isEmpty)
-    }
+    buffer.reset()
+    sound.failure = .decode
+    #expect(throws: Sound.Failure.decode) { try buffer.receive(bytes, atMs: 0) }
+    buffer.reset()
+    sound.failure = .play
+    try buffer.receive(bytes, atMs: 0)
+    #expect(throws: Sound.Failure.play) { try buffer.tick() }
+    #expect(sound.played.isEmpty)
   }
 }
