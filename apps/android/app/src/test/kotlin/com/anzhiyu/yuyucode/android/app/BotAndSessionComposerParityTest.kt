@@ -34,6 +34,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChatChannel
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotModePick
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -302,6 +303,7 @@ class BotAndSessionComposerParityTest {
             agentId = "droid",
             config = codexOptions().config.map { option ->
                 if (option.id != "mode") option else option.copy(
+                    id = "autonomy_level",
                     value = ConfigValue.Text("normal"),
                     choices = listOf("normal", "spec").map { ConfigOption.Choice(it, it) },
                 )
@@ -312,7 +314,6 @@ class BotAndSessionComposerParityTest {
         val channel = FixtureChannel()
             .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
             .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
-            .respondJson("host.info", """{"name":"Studio","version":"0.2.18","system":"macOS","updates":false}""")
             .handle("bots.sendChat") {
                 sent.add(it)
                 YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")
@@ -330,18 +331,19 @@ class BotAndSessionComposerParityTest {
                 preSessionPicks = mapOf(
                     "model" to ConfigValue.Text("gpt-5.4"),
                     "reasoning_effort" to ConfigValue.Text("high"),
-                    "mode" to ConfigValue.Text("spec"),
+                    "autonomy_level" to ConfigValue.Text("spec"),
                 ),
+                modePick = BotModePick("droid", "autonomy_level"),
             )
             host.saveDraft(draftKey, saved.toDraft())
             val controller = BotComposerController(botId = bot.id, host = host, draftKey = draftKey)
             try {
-                controller.pickPreSessionOption("mode", ConfigValue.Text("spec"), "droid", options)
                 val before = controller.state.value
-                assertEquals(saved.copy(modePick = BotPreSessionState.ModePick("droid", "mode")), before)
+                assertEquals(saved, before)
                 assertEquals(ConfigValue.Text("spec"), resolveBotModeOption(
                     bot, group, emptyList(), options, before.preSessionPicks, before.agentId,
                 )?.value)
+                channel.respondJson("host.info", """{"name":"Studio","version":"0.2.18","system":"macOS","updates":false}""")
                 host.refreshUpdateStatus()
                 assertEquals("0.2.18", host.state.value.effectiveVersion)
                 var error: String? = null

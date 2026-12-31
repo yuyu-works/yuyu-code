@@ -93,6 +93,10 @@ data class BotUnsentStart(
     val options: Map<String, ConfigValue> = emptyMap(),
 )
 
+/** The native permission selector that supplied a first-message option. */
+@Serializable
+data class BotModePick(val agentId: String, val optionId: String)
+
 /** What was picked for a Bot chat that has not started. */
 @Serializable
 data class BotStartDraft(
@@ -103,6 +107,7 @@ data class BotStartDraft(
     val providerOfficial: Boolean = false,
     /** By the id of the message in [SessionDraft.unsent]. */
     val unsent: Map<String, BotUnsentStart> = emptyMap(),
+    val modePick: BotModePick? = null,
 )
 
 /** What a session's composer holds and has not sent, kept on the device across restarts. */

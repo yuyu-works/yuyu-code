@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatStart
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotModePick
 import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.BotStartDraft
 import com.anzhiyu.yuyucode.kit.model.BotUnsentStart
@@ -215,6 +216,9 @@ internal fun draftWithQuote(draft: String, quote: String): String = when {
     else -> draft.trimEnd() + "\n" + quote
 }
 
+// Drafts saved before BotModePick only have the native keys.
+private val legacyModeKeys = setOf("mode", "autonomy_level", "__mode")
+
 /** Resolved `start` payload and post-creation option picks for a Bot's opening turn. */
 internal data class BotChatStartPlan(
     val start: BotChatStart?,
@@ -261,7 +265,8 @@ internal fun buildBotChatStart(
         null
     }
     val extraPostPicks = preSessionPicks.filterKeys { key ->
-        key != modelOpt?.id && key != modeOpt?.id && key !in (entry?.thoughtLevelIds ?: emptySet())
+        key !in legacyModeKeys && key != modelOpt?.id && key != modeOpt?.id &&
+            key !in (entry?.thoughtLevelIds ?: emptySet())
     }
     return BotChatStartPlan(start = start, extraPostPicks = extraPostPicks)
 }
@@ -287,10 +292,8 @@ data class BotPreSessionState(
     val unsentStarts: Map<String, BotUnsentStart> = emptyMap(),
     /** The draft's send that got no answer, so it may have arrived; the draft emptied drops it. */
     val pendingSend: PendingSend? = null,
-    val modePick: ModePick? = null,
+    val modePick: BotModePick? = null,
 ) {
-    data class ModePick(val agentId: String, val optionId: String)
-
     /** True when an agent, a model or an option was picked for this conversation. */
     val hasPicks: Boolean
         get() = agentId != null || preSessionPicks.isNotEmpty() || provider != null
@@ -331,6 +334,7 @@ data class BotPreSessionState(
                 provider = provider?.viewOrNull,
                 providerOfficial = provider is SessionProviderArg.Official,
                 unsent = unsentStarts,
+                modePick = modePick,
             )
         } else {
             null
@@ -351,6 +355,9 @@ data class BotPreSessionState(
                 provider = start?.provider?.let { SessionProviderArg.Provider(it) }
                     ?: SessionProviderArg.Official.takeIf { start?.providerOfficial == true },
                 unsentStarts = start?.unsent.orEmpty(),
+                modePick = start?.modePick ?: start?.agentId?.let { agent ->
+                    start.options.keys.singleOrNull { it in legacyModeKeys }?.let { BotModePick(agent, it) }
+                },
             )
         }
     }
@@ -723,10 +730,11 @@ class BotComposerController(
             }
             val mode = entry?.config?.firstOrNull { it.id == optionId && it.category == ConfigOption.Category.MODE }
             if (mode == null) return@update cur.copy(preSessionPicks = next)
-            val previous = cur.modePick?.optionId?.takeIf { it != optionId }
             cur.copy(
-                preSessionPicks = if (previous == null) next else next - previous,
-                modePick = BotPreSessionState.ModePick(agentId, optionId),
+                preSessionPicks = next.filterKeys { key ->
+                    key == optionId || (key != cur.modePick?.optionId && key !in legacyModeKeys)
+                },
+                modePick = BotModePick(agentId, optionId),
             )
         }
     }
@@ -1222,7 +1230,7 @@ class BotComposerController(
                 val chat = chatId?.let { current?.chat(it) }
                 // A restored mode must be resolved as a start option, never deferred to a live session.
                 val allowed = when {
-                    mode == null -> cur.modePick == null && "mode" !in plan.extraPostPicks
+                    mode == null -> cur.modePick == null && cur.preSessionPicks.keys.none { it in legacyModeKeys }
                     liveBot == null || agent == null -> false
                     chatId != null && chatId != "main" && chat == null -> false
                     else -> {
@@ -1231,7 +1239,8 @@ class BotComposerController(
                         val limit = if (chat?.isOutsideGroup == true) liveBot.effectiveChatLevel(chat) else BotGrantLevel.FULL
                         val normalized = BotPermissionMode.normalizedPick(agent, mode, live.effectiveVersion)
                         option != null &&
-                            (cur.modePick == null || cur.modePick == BotPreSessionState.ModePick(agent, option.id)) &&
+                            cur.preSessionPicks.keys.none { it in legacyModeKeys && it != option.id } &&
+                            (cur.modePick == null || cur.modePick == BotModePick(agent, option.id)) &&
                             option.takes(ConfigValue.Text(normalized)) &&
                             BotPermissionMode.isAllowed(agent, normalized, limit, live.effectiveVersion)
                     }

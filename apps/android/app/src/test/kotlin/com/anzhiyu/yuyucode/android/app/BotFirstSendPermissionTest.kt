@@ -27,6 +27,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChatChannel
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotModePick
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -336,5 +337,80 @@ class BotFirstSendPermissionTest {
         composer.confirmResend(requireNotNull(composer.resend.value))
         assertEquals(2, sent.size)
         assertTrue(sent.last().str("requestId") != original)
+    }
+
+    private fun modeOptions(agent: String, key: String, mode: String) = listOf(
+        AgentOptions(
+            agentId = agent,
+            config = listOf(
+                ConfigOption(
+                    id = key, name = "Permission", type = "select", category = ConfigOption.Category.MODE,
+                    value = ConfigValue.Text(mode), choices = listOf(ConfigOption.Choice(mode, mode)),
+                ),
+            ),
+        ),
+    )
+
+    @Test
+    fun draftRoundTripRetainsTheAgentAndModeKey() = withDraft {
+        val entry = modeOptions("droid", "autonomy_level", "spec")
+        composer.selectPreSessionAgent("droid", groupBot, entry)
+        composer.pickPreSessionOption("autonomy_level", ConfigValue.Text("spec"), "droid", entry)
+        val saved = composer.state.value.toDraft()
+        val restored = BotPreSessionState.of(YuyuJson.decodeFromString(
+            SessionDraft.serializer(),
+            YuyuJson.encodeToJsonElement(saved).toString(),
+        ))
+        assertEquals(BotModePick("droid", "autonomy_level"), restored.modePick)
+        assertEquals(composer.state.value, restored)
+    }
+
+    private fun legacyDraft(agent: String, key: String, mode: String) = BotPreSessionState(
+        draft = "Original", attachments = listOf(file), agentId = agent,
+        preSessionPicks = mapOf(key to ConfigValue.Text(mode)),
+    )
+
+    @Test
+    fun removedDroidOptionIsNeverAppliedAfterCreation() =
+        withDraft(legacyDraft("droid", "autonomy_level", "spec")) {
+            options = listOf(AgentOptions(agentId = "droid", config = emptyList()))
+            host.refreshAgentOptions().getOrThrow()
+            val before = composer.state.value
+            send()
+            assertTrue(sent.isEmpty())
+            assertEquals(before, composer.state.value)
+            assertTrue(buildBotChatStart(live, "droid", before.preSessionPicks, options).extraPostPicks.isEmpty())
+        }
+
+    @Test
+    fun legacyQoderPickNeedsReselectionWhenTheKeyChanges() =
+        withDraft(legacyDraft("qoder", "__mode", "default")) {
+            options = modeOptions("qoder", "permission", "default")
+            host.refreshAgentOptions().getOrThrow()
+            val before = composer.state.value
+            send()
+            assertTrue(sent.isEmpty())
+            assertEquals(before, composer.state.value)
+            composer.pickPreSessionOption("permission", ConfigValue.Text("default"), "qoder", options)
+            assertEquals(setOf("permission"), composer.state.value.preSessionPicks.keys)
+            send()
+            assertEquals("default", sent.single().obj("start").str("mode"))
+        }
+
+    @Test
+    fun rememberedModeDoesNotFollowADifferentDefaultAgent() = withDraft(
+        BotPreSessionState(
+            draft = "Original", attachments = listOf(file),
+            preSessionPicks = mapOf("__mode" to ConfigValue.Text("default")),
+            modePick = BotModePick("qoder", "__mode"),
+        ),
+    ) {
+        options = modeOptions("qoder-cn", "__mode", "default")
+        live = groupBot.copy(agentId = "qoder-cn")
+        host.refreshBots().getOrThrow()
+        host.refreshAgentOptions().getOrThrow()
+        send()
+        assertTrue(sent.isEmpty())
+        assertEquals(BotModePick("qoder", "__mode"), composer.state.value.modePick)
     }
 }
