@@ -606,7 +606,7 @@ export interface BotChanges {
   channels?: BotChannelsConfig;
   roleMarkdown?: string;
   paused?: boolean;
-  chatLevel?: BotGrantLevel;
+  chatLevel?: BotGrantLevel | null;
   notify?: BotNotify;
   collab?: BotCollab;
   routing?: BotRoutingProfile | null;
