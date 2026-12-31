@@ -175,11 +175,18 @@ export class RemoteDesktopGestures {
     const videoWidth = desktopWidth > 0 ? desktopWidth : 16;
     const videoHeight = desktopHeight > 0 ? desktopHeight : 9;
     if (place === this.place && videoWidth === this.desktopWidth && videoHeight === this.desktopHeight) {
-      if (this.mouseOver && (old.x !== mouseArea.x || old.y !== mouseArea.y || old.width !== mouseArea.width ||
-          oldBar !== mouseBar?.y || oldEdge !== this.mouseEdge(this.mousePoint))) {
+      if (old.x !== mouseArea.x || old.y !== mouseArea.y || old.width !== mouseArea.width ||
+          oldBar !== mouseBar?.y || oldEdge !== this.mouseEdge(this.mousePoint)) {
         // The desktop may already be panned to the old toolbar edge.
-        this.viewport = this.framed();
-        this.reprojectMouse();
+        const next = this.framed();
+        if (this.mouseOver) {
+          this.viewport = next;
+          this.reprojectMouse();
+        } else {
+          // A toolbar that comes back must not cover the pointer.
+          const smaller = mouseArea.width < old.width || (mouseBar !== undefined && oldBar === undefined);
+          this.update(smaller && this.pad && this.control && !this.keepView ? next.withEdgeFollowPan() : next);
+        }
       }
       return;
     }
@@ -212,8 +219,10 @@ export class RemoteDesktopGestures {
   }
 
   private framed(): TrackpadViewport {
-    const free = this.mouseOver ? this.mouseArea : this.free;
-    const bottom = this.mouseOver ? this.mouseEdge() : free.y + free.height;
+    // With the toolbar away, fingers get the edges that a mouse has.
+    const whole = this.mouseOver || (!this.ime && !this.mouseBar);
+    const free = whole ? this.mouseArea : this.free;
+    const bottom = whole ? this.mouseEdge() : free.y + free.height;
     const picture = this.picture;
     return this.viewport.withFrame({
       left: (free.x - picture.x) / picture.width, top: (free.y - picture.y) / picture.height,
