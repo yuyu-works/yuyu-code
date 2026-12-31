@@ -69,7 +69,7 @@ test('calls, temporary focus loss and a stopped media stream wait for release', 
   await setImmediate();
   assert.equal(renderer.state, 2);
   renderer.audioInterrupt({ hintType: 3 });
-  f.busy = 1;
+  f.busy = 4;
   f.emit('audioRendererChange', []);
   await setImmediate();
   assert.equal(renderer.state, 3);
@@ -86,6 +86,34 @@ test('calls, temporary focus loss and a stopped media stream wait for release', 
   f.emit('callStateChangeEx', 0);
   await setImmediate();
   assert.equal(renderer.state, 2);
+});
+
+test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes once with ongoing music', async t => {
+  for (const next of ['call', 'alarm', 'recording', 'idle', 'unplug', 'off']) {
+    const f = system(t);
+    f.music = next !== 'idle';
+    const renderer = await f.start();
+    renderer.audioInterrupt({ hintType: 2 });
+    renderer.audioInterrupt({ hintType: 3 });
+    if (next === 'call') f.emit('callStateChangeEx', 1);
+    if (next === 'recording') f.recording = true;
+    if (next !== 'idle' && next !== 'recording') f.busy = 4;
+    f.emit('audioRendererChange', []);
+    await setImmediate();
+    if (next !== 'idle') assert.equal(renderer.state, 3);
+    if (next === 'unplug') f.emit('deviceChange', { type: 1, deviceDescriptors: [{ deviceType: 4 }] });
+    if (next === 'off') f.player.close();
+    f.busy = 0;
+    f.recording = false;
+    if (next === 'call') f.emit('callStateChangeEx', 0);
+    f.emit('audioCapturerChange', []);
+    f.emit('audioRendererChange', []);
+    await setImmediate();
+    const starts = ['unplug', 'off'].includes(next) ? 1 : 2;
+    assert.equal(f.calls.filter(c => c === 'start').length, starts, next);
+    assert.equal(f.calls.filter(c => c[0] === 'mix').length, starts, next);
+    assert.deepEqual(f.errors, []);
+  }
 });
 
 test('wired and Bluetooth loss stop playback even while waiting for renderer creation', async t => {

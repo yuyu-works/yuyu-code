@@ -157,6 +157,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
     if (this.closed) return;
     switch (event.hintType) {
       case audio.InterruptHint.INTERRUPT_HINT_STOP:
+        this.interrupted = false;
         this.stopped = true;
         break;
       case audio.InterruptHint.INTERRUPT_HINT_PAUSE:
@@ -165,8 +166,8 @@ class DesktopPlayer implements DesktopAudioPlayer {
         break;
       case audio.InterruptHint.INTERRUPT_HINT_RESUME:
       case audio.InterruptHint.INTERRUPT_HINT_UNMUTE:
-        this.stopped = false;
         this.interrupted = false;
+        if (this.stopped) { this.streamsChanged(); return; }
         break;
       default:
         return;
@@ -178,11 +179,15 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private streamsChanged = (): void => {
     if (this.closed || !this.stopped || this.calling) return;
     try {
+      // Music may already have resumed. Request mixed focus again once the
+      // call, alarm or recorder has finished, even without a RESUME hint.
       if ([audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION, audio.StreamUsage.STREAM_USAGE_VIDEO_COMMUNICATION,
-        audio.StreamUsage.STREAM_USAGE_RINGTONE, audio.StreamUsage.STREAM_USAGE_ALARM,
-        audio.StreamUsage.STREAM_USAGE_MUSIC, audio.StreamUsage.STREAM_USAGE_MOVIE,
-        audio.StreamUsage.STREAM_USAGE_GAME, audio.StreamUsage.STREAM_USAGE_VOICE_ASSISTANT]
+        audio.StreamUsage.STREAM_USAGE_RINGTONE, audio.StreamUsage.STREAM_USAGE_ALARM]
         .some((usage: audio.StreamUsage): boolean => this.streams.isStreamActive(usage))) return;
+      if (canIUse('SystemCapability.Multimedia.Audio.Capturer') &&
+        this.streams.getCurrentAudioCapturerInfoArraySync().some((item: audio.AudioCapturerChangeInfo): boolean =>
+          item.capturerInfo.source !== audio.SourceType.SOURCE_TYPE_PLAYBACK_CAPTURE &&
+          item.capturerInfo.source !== audio.SourceType.SOURCE_TYPE_INVALID)) return;
       this.stopped = false;
       this.focusChanged();
     } catch { /* Wait for a focus notification. */ }
@@ -225,6 +230,9 @@ class DesktopPlayer implements DesktopAudioPlayer {
       this.renderer.on('outputDeviceChangeWithInfo', this.route);
       this.renderer.on('audioInterrupt', this.interrupt);
       this.streams.on('audioRendererChange', this.streamsChanged);
+      if (canIUse('SystemCapability.Multimedia.Audio.Capturer')) {
+        this.streams.on('audioCapturerChange', this.streamsChanged);
+      }
       this.renderer.on('writeData', (buffer: ArrayBuffer): void => {
         const out = new Int16Array(buffer);
         if (this.playing) this.pcm.pull(out);
@@ -271,6 +279,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
     this.silence();
     try { this.routing.off('deviceChange', this.devices); } catch { /* Already removed. */ }
     try { this.streams.off('audioRendererChange', this.streamsChanged); } catch { /* Already removed. */ }
+    try { this.streams.off('audioCapturerChange', this.streamsChanged); } catch { /* Already removed. */ }
     if (this.watchesCalls) {
       try { observer.off('callStateChangeEx', this.callChanged); } catch { /* Service already gone. */ }
     }
