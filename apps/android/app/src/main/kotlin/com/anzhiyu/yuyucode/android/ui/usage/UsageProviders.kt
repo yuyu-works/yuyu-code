@@ -192,7 +192,7 @@ private fun KeyRing(r: UsageMoney) {
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AmountLine(words("Used", "已用"), "$percent%")
-            AmountLine(words("Limit", "上限"), money(r.limit, r.currency))
+            AmountLine(words("Limit", "上限"), money(r.limit, r.currency).removeSuffix(".00"))
         }
     }
 }
@@ -256,7 +256,9 @@ private fun BalanceCard(
                 Column(Modifier.weight(1f)) {
                     UsageCaption(words("Couldn’t read", "没读到"), color = colors.red)
                     if (r.old != null) r.at?.takeIf { it > 0 }?.let { at ->
-                        val age = remaining(System.currentTimeMillis().toDouble(), at)
+                        val now = System.currentTimeMillis().toDouble()
+                        val hours = ((now - at) / 3_600_000).toInt()
+                        val age = if (hours in 1..23) words("${hours}h", "$hours 小时") else remaining(now, at)
                         UsageCaption(words("$age ago", "${age}前的数"), size = 12)
                     }
                 }
