@@ -65,8 +65,10 @@ private struct PersonRow<Trail: View>: View {
       TeamAvatar(account: account, name: team.name(of: account), size: 30)
       TeamLine {
         VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: team.listedName(of: account, hosted: app.activeInstance.isOfficial)).foregroundStyle(Palette.ink)
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+          Text(verbatim: team.listedName(of: account, hosted: app.activeInstance.isOfficial)).foregroundStyle(
+            Palette.ink
+          )
+          .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
           if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
         }
       } trail: {
@@ -277,7 +279,8 @@ struct NewKeyButton: View {
       ? yuyuText("Updated too often. Try again later.")
       : obstacle.note(
         server: app.activeInstance.nameInText,
-        whileUpdating: yuyuText("You can read, but not change anything yet. It usually takes a few minutes."))
+        whileUpdating: yuyuText("You can read, but not change anything yet. It usually takes a few minutes."),
+        hosted: app.activeInstance.isOfficial)
   }
 }
 
@@ -637,7 +640,7 @@ private struct TeamDevicesPage: View {
         let title = Text("My other devices", tableName: "Yuyu")
         if others.isEmpty { title } else { CountedHeader(title: title, count: others.count) }
       } footer: {
-        if let note = removal.note(server: app.activeInstance.nameInText) {
+        if let note = removal.note(server: app.activeInstance.nameInText, hosted: app.activeInstance.isOfficial) {
           FormFootnoteMark { TeamStepNote(text: note, ink: Palette.danger) }
         }
         if !others.isEmpty {
@@ -649,7 +652,8 @@ private struct TeamDevicesPage: View {
         Section {
           ForEach(read) { notice in
             TwoLineLabel(
-              title: Text(verbatim: notice.title(in: team, hosted: app.activeInstance.isOfficial)), note: Text(verbatim: notice.text(in: team, hosted: app.activeInstance.isOfficial)),
+              title: Text(verbatim: notice.title(in: team, hosted: app.activeInstance.isOfficial)),
+              note: Text(verbatim: notice.text(in: team, hosted: app.activeInstance.isOfficial)),
               icon: notice.icon
             )
             .accessibilityElement(children: .combine)
@@ -735,7 +739,7 @@ private struct TeamDevicePage: View {
           DestructiveRow(title: Text("Revoke this phone", tableName: "Yuyu")) { ask() }
             .disabled(removal.isBusy || team.holdup(hosted: app.activeInstance.isOfficial) != nil)
         } footer: {
-          if let note = removal.note(server: app.activeInstance.nameInText) {
+          if let note = removal.note(server: app.activeInstance.nameInText, hosted: app.activeInstance.isOfficial) {
             FormFootnoteMark { TeamStepNote(text: note, ink: Palette.danger) }
           }
         }
@@ -776,7 +780,8 @@ private struct TeamDevicePage: View {
 
   private var approval: String {
     guard let by = device.approvedBy else { return device.approved }
-    return "\(device.approved) · \(yuyuText("Approved by \(team.listedName(of: by, hosted: app.activeInstance.isOfficial))"))"
+    return
+      "\(device.approved) · \(yuyuText("Approved by \(team.listedName(of: by, hosted: app.activeInstance.isOfficial))"))"
   }
 }
 

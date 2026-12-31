@@ -703,21 +703,27 @@ extension TeamDetail {
     case .mismatch:
       TeamTrouble(
         title: yuyuText("Stopped. This phone didn’t join."),
-        text: hosted ? HostedTeamWords.joinMismatch : yuyuText(
-          "These numbers no longer work, and this phone got nothing. Request again and check once more. If they still don’t match, tell your company’s IT."
-        ))
+        text: hosted
+          ? HostedTeamWords.joinMismatch
+          : yuyuText(
+            "These numbers no longer work, and this phone got nothing. Request again and check once more. If they still don’t match, tell your company’s IT."
+          ))
     case .unproven:
       TeamTrouble(
         title: yuyuText("Couldn’t confirm which device approved this phone"),
-        text: hosted ? HostedTeamWords.unproven : yuyuText(
-          "So the approval wasn’t accepted, and the keys of this request were deleted from this phone. Request again and check a security code. If it happens again, contact your company’s IT."
-        ))
+        text: hosted
+          ? HostedTeamWords.unproven
+          : yuyuText(
+            "So the approval wasn’t accepted, and the keys of this request were deleted from this phone. Request again and check a security code. If it happens again, contact your company’s IT."
+          ))
     case .changed:
       TeamTrouble(
         title: yuyuText("Team details changed since you joined"),
-        text: hosted ? HostedTeamWords.changed : yuyuText(
-          "We stopped and cleared this phone’s team keys. Don’t use this invite again. Tell whoever invited you and your company’s IT."
-        ))
+        text: hosted
+          ? HostedTeamWords.changed
+          : yuyuText(
+            "We stopped and cleared this phone’s team keys. Don’t use this invite again. Tell whoever invited you and your company’s IT."
+          ))
     }
   }
 
@@ -769,7 +775,8 @@ private struct TeamLostDevices: View {
     TeamStep(
       reach: .cut, other: devices.first?.kind.icon ?? .computer, title: yuyuText("Don’t have your old devices?"),
       text: yuyuText("Revoke them first, then check a security code with the owner or an admin."),
-      note: removal.note(server: app.activeInstance.nameInText), isAsking: removal.isAsking
+      note: removal.note(server: app.activeInstance.nameInText, hosted: app.activeInstance.isOfficial),
+      isAsking: removal.isAsking
     ) {
       TeamFacts(facts: devices.map { TeamFact($0.model ?? $0.kind.name, $0.approved, icon: $0.kind.icon) })
     } actions: {

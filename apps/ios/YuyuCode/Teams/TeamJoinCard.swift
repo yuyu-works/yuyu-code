@@ -98,7 +98,8 @@ struct TeamJoinCard: View {
       return yuyuText(
         "Can’t reach \(app.activeInstance.nameInText). Your request is still there and picks up once you’re back.")
     }
-    return obstacle?.note(server: app.activeInstance.nameInText, whileUpdating: "")
+    return obstacle?.note(
+      server: app.activeInstance.nameInText, whileUpdating: "", hosted: app.activeInstance.isOfficial)
   }
 
   private func name(of checker: TeamChecker) -> String {

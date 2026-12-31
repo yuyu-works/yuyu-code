@@ -194,7 +194,7 @@ extension Date {
 }
 
 /// Guidance for teams on the official service.
-enum HostedTeamWords {
+nonisolated enum HostedTeamWords {
   static var retry: String {
     yuyuText(
       "Try again later. Ask the team owner if it persists. If that doesn’t help, use “Report a problem”."

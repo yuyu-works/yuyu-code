@@ -380,12 +380,15 @@ final class AccountModel {
 
   /// An account on this server, for its teams, which are asked for only while it is the one signed in here. Nil while
   /// teams are switched off.
-  func teamAccount(_ id: String, hosted: Bool = false, first: HostedTeamListing? = nil) -> TeamAccount? {
+  func teamAccount(_ id: String, hosted: Bool, first: HostedTeamListing? = nil) -> TeamAccount? {
     let (core, discover, instance, account) = (core, discover, instance, id.lowercased())
     let api = TeamServer(base: instance.originURL, fetch: fetch) { refused in
       await core.teamAccess(of: account, refused: refused)
     }
-    return TeamAccount(server: scope.instanceKey, id: account, api: api.withHostedListing(first), isOn: YuyuBrand.TEAM_INSTANCES || hosted) {
+    return TeamAccount(
+      server: scope.instanceKey, id: account, api: api.withHostedListing(first),
+      isOn: YuyuBrand.TEAM_INSTANCES || hosted
+    ) {
       // Another server in the place of this one says nothing about its teams.
       guard let found = await discover(), instance.isOfficial || found.instanceId == instance.instanceId else {
         return nil
