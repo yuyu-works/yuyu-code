@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
-import { ACCOUNT_URL } from '@shared/yuyu/brand'
+import { siteUrl } from '@shared/yuyu/brand'
 import type {
   LeaveMembershipResult,
   MembershipScope,
@@ -47,7 +47,7 @@ export function LeaveMembership({
   disabled: boolean
 }) {
   const { t } = useTeamWorkspaceText(!detail.summary.company)
-  const { t: tt } = useTeamText()
+  const { t: tt, i18n } = useTeamText()
   const [checking, setChecking] = useState(false)
   const [asked, setAsked] = useState<{ scope: MembershipScope; answer: Answer } | null>(null)
   const { teamId, instanceId, myAccountId, restoreReplayMode } = detail.summary
@@ -205,7 +205,11 @@ export function LeaveMembership({
                       <Button
                         size="md"
                         onClick={() =>
-                          window.open(`${ACCOUNT_URL}/account/teams/`, '_blank', 'noreferrer')
+                          window.open(
+                            siteUrl('/account/teams/', i18n.language),
+                            '_blank',
+                            'noreferrer',
+                          )
                         }
                       >
                         {t('teamWorkspace.leave.openTeams')}

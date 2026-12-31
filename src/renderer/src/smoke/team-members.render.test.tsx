@@ -156,7 +156,9 @@ it.each([
         expect(go).not.toBeNull()
         fireEvent.click(go!)
         expect(open).toHaveBeenCalledWith(
-          'https://code.anzhiyu.com/account/teams/',
+          lang === 'en'
+            ? 'https://code.anzhiyu.com/en/account/teams/'
+            : 'https://code.anzhiyu.com/account/teams/',
           '_blank',
           'noreferrer',
         )
