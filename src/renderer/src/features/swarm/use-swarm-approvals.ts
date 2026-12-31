@@ -31,6 +31,7 @@ import {
 import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
+  inboxRequestCurrent,
   refreshSessionRequests,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
@@ -217,11 +218,14 @@ function extractEntryApproval(
 }
 
 function fetchMemberRequests(sessionId: string, signature: string, version: number): void {
+  if (!inboxRequestCurrent(sessionId, version)) return
   if (inFlightRequests.get(sessionId) === signature) return
+  const current = () =>
+    inFlightRequests.get(sessionId) === signature && inboxRequestCurrent(sessionId, version)
   inFlightRequests.set(sessionId, signature)
   void host('sessions.requests', { sessionId })
     .then((result) => {
-      if (inFlightRequests.get(sessionId) !== signature) return
+      if (!current()) return
       const suggestions = result.suggestions ?? []
       const receive = useSuggestionsStore.getState().receive
       for (const suggestion of suggestions) receive(suggestion)
@@ -236,7 +240,7 @@ function fetchMemberRequests(sessionId: string, signature: string, version: numb
       })
     })
     .catch((caught: unknown) => {
-      if (inFlightRequests.get(sessionId) !== signature) return
+      if (!current()) return
       useInboxRequestsStore.getState().setBucket(sessionId, {
         signature,
         version,
