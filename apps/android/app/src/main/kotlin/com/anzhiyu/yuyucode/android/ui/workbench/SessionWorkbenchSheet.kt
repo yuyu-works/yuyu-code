@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.ui.board.rememberBoardWork
+import com.anzhiyu.yuyucode.android.ui.board.statusLabel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
@@ -298,7 +299,8 @@ fun SessionWorkbenchContent(
         !folder.isNullOrBlank() || hostUi.projects.isNotEmpty()
     }
 
-    val tiles = remember(swarmCtx, effectiveSummary, openedPlugins, locale, hasProject, sessionRef) {
+    val boardNotice = board?.takeIf { it.hasWork && !it.live }?.statusLabel()
+    val tiles = remember(swarmCtx, effectiveSummary, openedPlugins, locale, hasProject, sessionRef, boardNotice) {
         buildList<WorkbenchGridTile> {
             // 1. Conditional Swarm tile (at slot 0 when active/present)
             if (swarmCtx != null && swarmCtx.hasSwarm) {
@@ -406,6 +408,7 @@ fun SessionWorkbenchContent(
                         icon = YuyuIcon.TaskDaily,
                         label = YuyuStrings.t("Board"),
                         subtitle = when {
+                            boardNotice != null -> boardNotice
                             effectiveSummary.boardUnnamed -> YuyuStrings.t("running")
                             effectiveSummary.boardRunningCount > 0 -> YuyuStrings.tf("%lld running", effectiveSummary.boardRunningCount)
                             else -> YuyuStrings.t("Tasks")

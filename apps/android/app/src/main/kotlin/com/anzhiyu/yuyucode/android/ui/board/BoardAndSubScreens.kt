@@ -298,7 +298,7 @@ fun BoardPanelScreen(
             ) {
                 if (stale) {
                     item {
-                        val notice = if (YuyuStrings.isChinese()) "重新连接后会自动刷新看板" else "Reconnect to update the board"
+                        val notice = work.statusLabel(onBoard = true)
                         Text("${work.lastLabel()} · $notice", color = colors.ink2, style = YuyuType.facts)
                     }
                 } else if (unlisted != null) {
@@ -359,6 +359,7 @@ fun BoardPanelScreen(
                                 BackgroundTaskBoardItem(
                                     task = task,
                                     startedAtMs = hostUi.phoneTime(task.startedAt),
+                                    live = work.live,
                                     expanded = expandedTaskId == task.id,
                                     output = taskOutputs[task.id],
                                     loadingOutput = loadingOutputs[task.id] == true,
@@ -434,6 +435,7 @@ fun BoardPanelScreen(
                                     BackgroundTaskBoardItem(
                                         task = task,
                                         startedAtMs = hostUi.phoneTime(task.startedAt),
+                                        live = work.live,
                                         expanded = expandedTaskId == task.id,
                                         output = taskOutputs[task.id],
                                         loadingOutput = loadingOutputs[task.id] == true,
@@ -552,6 +554,7 @@ private fun BoardGroupHeader(icon: YuyuIcon, title: String, count: Int) {
 private fun BackgroundTaskBoardItem(
     task: BackgroundTask,
     startedAtMs: Double,
+    live: Boolean,
     expanded: Boolean,
     output: BackgroundTaskOutput?,
     loadingOutput: Boolean,
@@ -575,7 +578,7 @@ private fun BackgroundTaskBoardItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggleExpand)
+                .clickable(enabled = live, onClick = onToggleExpand)
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -631,7 +634,7 @@ private fun BackgroundTaskBoardItem(
         }
 
         // 展开后的末尾 8 KiB 等宽日志输出区
-        AnimatedVisibility(visible = expanded) {
+        if (live) AnimatedVisibility(visible = expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
