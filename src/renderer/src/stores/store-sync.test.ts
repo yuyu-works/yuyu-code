@@ -17089,7 +17089,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
     async function restoreReservedServer(
       editProjects: boolean,
-      failure?: 'remove' | 'undo' | 'changed' | 'during' | 'expired' | 'list' | 'offline' | 'old',
+      failure?:
+        'remove' | 'undo' | 'changed' | 'during' | 'expired' | 'list' | 'offline' | 'old' | 'whole',
       expireOffline = false,
     ) {
       const { applyListEdit } = await import('@shared/settings')
@@ -17119,11 +17120,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const { useSettingsStore } = LOCAL_SCOPE
       const settings = useSettingsStore.getState().settings
       const servers = () => useSettingsStore.getState().settings.marketplace.mcp
-      const marketplace = {
-        ...settings.marketplace,
-        mcp: editProjects ? [server, other] : [server],
-      }
-      let olderHost = failure === 'old'
+      const remaining = editProjects || failure === 'whole' ? [other] : []
+      const marketplace = { ...settings.marketplace, mcp: [server, ...remaining] }
+      const olderHost = failure === 'old' || failure === 'whole'
+      const writes: string[] = []
       const inputSave = failure && failure !== 'remove' && !olderHost ? deferred<void>() : null
       const saveError =
         failure === 'list'
@@ -17143,13 +17143,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             expect(scope.expected).toBe(mcpProjectRevision(kept))
             edit = { put: [withParts(kept, scope)] }
           }
-          if (!edit) throw new Error('Expected an MCP edit')
-          if (olderHost && patch.marketplace?.mcpUndo) {
-            olderHost = false
-            throw new Error('Unknown setting "marketplace.mcpUndo"')
+          if (olderHost) {
+            writes.push(patch.marketplace?.mcpUndo ? 'undo' : edit ? 'edit' : 'list')
+            if (failure === 'whole' && edit) {
+              throw new Error('Unknown setting "marketplace.mcpEdit"')
+            }
+            if (patch.marketplace?.mcpUndo) throw new Error('Unknown setting "marketplace.mcpUndo"')
           }
-          const mcp = applyListEdit(current.mcp, edit)
+          const mcp = edit
+            ? applyListEdit(current.mcp, edit)
+            : failure === 'whole' && patch.marketplace?.mcp
+          if (!mcp) throw new Error('Expected an MCP update')
           useSettingsStore.setState({ settings: { ...settings, marketplace: { ...current, mcp } } })
+          if (!edit) return
           if (edit.remove && failure === 'remove') throw new Error(saveError)
           if (edit.put?.[0]?.id === server.id) {
             if (failure === 'list' && !patch.marketplace?.mcpUndo) return
@@ -17175,7 +17181,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
 
       await actions.uninstallServer(LOCAL_SCOPE, server.id)
-      expect(servers()).toEqual(editProjects ? [other] : [])
+      expect(servers()).toEqual(remaining)
       expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
       if (failure === 'remove') {
         expect(toastMock).toHaveBeenCalledTimes(1)
@@ -17191,18 +17197,20 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(servers()).toEqual([scoped])
       }
       toastMock.mockClear()
+      writes.length = 0
       undo.onClick()
       await vi.advanceTimersByTimeAsync(0)
-      if (failure === 'old') {
-        expect(servers()).toEqual([])
-        expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
-        expect(toastMock.mock.calls[0]![0]).toContain(i18n.t('common:errors.hostTooOldGeneric'))
-        const retry = toastMock.mock.calls[0]![1] as { onClick: () => void }
-        toastMock.mockClear()
-        retry.onClick()
-        await vi.advanceTimersByTimeAsync(0)
+      expect(servers()).toEqual(editProjects ? [scoped, server] : [...remaining, server])
+      if (olderHost) {
+        expect(writes).toEqual(failure === 'old' ? ['undo', 'edit'] : ['undo', 'edit', 'list'])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![0]).not.toContain(i18n.t('common:errors.hostTooOldGeneric'))
+        expect(toastMock).toHaveBeenCalledWith(
+          t('market.get.back', { name: server.title }),
+          undefined,
+          { tone: 'success' },
+        )
       }
-      expect(servers()).toEqual(editProjects ? [scoped, server] : [server])
       if (inputSave) {
         expect(toastMock).not.toHaveBeenCalled()
         if (failure === 'during') {
@@ -17292,8 +17300,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await restoreReservedServer(false, 'list')
     })
 
-    it('retains Undo when an older host cannot confirm the write', async () => {
+    it('restores the server and Bot tool in one click when the host rejects mcpUndo', async () => {
       await restoreReservedServer(false, 'old')
+    })
+
+    it('restores the whole server list and Bot tool when the host rejects mcpEdit', async () => {
+      await restoreReservedServer(false, 'whole')
     })
 
     it('keeps Undo available through an offline retry and a timeout', async () => {

@@ -481,11 +481,11 @@ describe('Settings › Sync action error placement', () => {
     act(() => useSyncDialogStore.getState().openConflict())
     await settle()
     const text = () => queryProtectedOverlayLayers('[role="dialog"]')[0]?.textContent
-    expect(text()).toContain('one, two, three')
-    expect(text()).toContain('4 commands')
-    expect(text()).toContain('already existed')
-    expect(text()).toContain('You made changes, so we kept ship')
-    expect(text()).toContain('couldn’t confirm safe removal, so we kept publish')
+    expect(text()).toContain(
+      'The commands folder already existed, so we kept one, two, three (4 commands in all). ' +
+        'You made changes, so we kept ship. ' +
+        'We couldn’t confirm safe removal, so we kept publish.',
+    )
     act(() =>
       useConfigSyncStore.setState({
         actionError: 'Snapshot restore incomplete [sync_rollback_partial]',
@@ -500,11 +500,11 @@ describe('Settings › Sync action error placement', () => {
     await act(async () => applyLanguage('zh-CN'))
     act(() => useSyncDialogStore.getState().openConflict())
     await settle()
-    expect(text()).toContain('有 6 项没还原')
-    expect(text()).toContain('等 4 个')
-    expect(text()).toContain('原来就有')
-    expect(text()).toContain('你改过')
-    expect(text()).toContain('这次没法确认')
+    expect(text()).toContain(
+      '有 6 项没还原。命令文件夹原来就有，已保留 one、two、three 等 4 个命令。' +
+        '你改过这些命令，已保留 ship。' +
+        '这次没法确认能否移除，已保留 publish。',
+    )
   })
 
   it('never leaks a prior switch error into gate, key, or conflict/snapshot dialogs', async () => {

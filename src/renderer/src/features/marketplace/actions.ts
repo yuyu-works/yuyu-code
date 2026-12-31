@@ -370,7 +370,11 @@ async function restoreServer(
   if (changed(retry)) return warn(failed(t('get.uninstall.serverChanged')))
   try {
     const mcpEdit = { put: [server] }
-    await scope.useSettingsStore.getState().update({ marketplace: { mcpEdit, mcpUndo: true } })
+    const { update } = scope.useSettingsStore.getState()
+    await update({ marketplace: { mcpEdit, mcpUndo: true } }).catch((e: unknown) => {
+      if (!/Unknown setting "marketplace\.mcp(Undo|Edit)"/.test(errorMessage(e))) throw e
+      return editServers(scope, mcpEdit)
+    })
     if (changed(true)) return warn(failed(t('get.uninstall.serverChanged')))
     await giveBack()
     toast(t('market.get.back', { name }), undefined, { tone: 'success' })
@@ -381,9 +385,8 @@ async function restoreServer(
       : message.endsWith(MCP_LIST_SAVE_FAILED)
         ? t('get.uninstall.listNotSaved')
         : null
-    const old = /Unknown setting "marketplace\.mcp(Undo|Edit)"/.test(message)
-    const text = failed(old ? i18n.t('common:errors.hostTooOldGeneric') : (save ?? message))
-    if ((save || old || isAnswerLost(e)) && Date.now() < expiresAt) {
+    const text = failed(save ?? message)
+    if ((save || isAnswerLost(e)) && Date.now() < expiresAt) {
       warnRetry(text, () => void restoreServer(scope, server, giveBack, expiresAt, retry || !!save))
     } else warn(text)
   }

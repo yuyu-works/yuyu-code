@@ -35,9 +35,7 @@ export async function recordCommand(
   content: string,
   createdDir: boolean,
 ): Promise<void> {
-  const file = createdDir
-    ? await fileIdentity(join(dir, `${stem}.md`)).catch(() => null)
-    : null
+  const file = createdDir ? await fileIdentity(join(dir, `${stem}.md`)).catch(() => null) : null
   writes[`command:${stem}`] = file ? { file, content: computeSyncChecksum(content) } : null
 }
 
@@ -68,10 +66,11 @@ export function planCommandUndo(
     const file = current[domain][itemId]
     const receipt = added?.[itemId]
     const keep = (reason: string) => failed.push({ domain, itemId, status: 'failed', reason })
-    if (now.has(domain, itemId) || before.has(domain, itemId) || receipt === undefined) {
+    if (now.has(domain, itemId) || before.has(domain, itemId)) {
       keep('not_readable')
     } else if (file) {
-      if (!snapshot.missingScopes?.includes(scope)) keep('existing_folder')
+      if (receipt === undefined) keep('not_readable')
+      else if (!snapshot.missingScopes?.includes(scope)) keep('existing_folder')
       else if (!receipt) keep('not_readable')
       else if (computeSyncChecksum(file.content) !== receipt.content) keep('local_change')
       else batch.deletes.push({ domain, itemId })

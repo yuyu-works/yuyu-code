@@ -484,7 +484,7 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     operation: 'delete',
   } as const
 
-  it('reports unconfirmed commands on restore and retry after interrupted sync', async () => {
+  async function interruptedCommandSync() {
     const gateway = new FakeSyncGateway()
     const a = await device()
     const b = await device()
@@ -507,6 +507,22 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     await expect(restarted.rollback(id)).rejects.toMatchObject({
       failed: [expect.anything(), expect.anything()],
     })
+    return { b, restarted, id }
+  }
+
+  it('omits a manually deleted command on retry after interrupted sync', async () => {
+    const { b, restarted, id } = await interruptedCommandSync()
+    await b.remove('ship')
+    const deploy = { ...undoShip, itemId: 'command:deploy' }
+    await expect(restarted.rollback(id, { retryItems: [undoShip, deploy] })).rejects.toMatchObject({
+      failed: [{ ...deploy, reason: 'not_readable' }],
+    })
+    await expect(restarted.rollback(id, { retryItems: [undoShip] })).resolves.toMatchObject({ id })
+    expect(await b.read('deploy')).toBe('deploy')
+  })
+
+  it('reports unconfirmed commands on restore and retry after interrupted sync', async () => {
+    const { b, restarted, id } = await interruptedCommandSync()
     const encoded = { ...undoShip, itemId: encodeSyncItemId(undoShip.itemId) }
     await expect(restarted.rollback(id, { retryItems: [encoded] })).rejects.toMatchObject({
       failed: [{ ...undoShip, reason: 'not_readable' }],

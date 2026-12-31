@@ -629,7 +629,7 @@ function SyncKeyDialog({
 /** 3.3 文本并发冲突对比与最近 10 份本地回滚快照弹窗。 */
 function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useTranslation('settings')
-  const { t: own } = useTranslation('yuyu')
+  const { t: own, i18n } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useSyncActionError('dialog-conflict')
@@ -653,11 +653,12 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
   const kept = (id: string) => {
     const retry = retries.get(id)
     if (!retry?.kept?.length) return null
+    const zh = i18n.language.startsWith('zh')
     const details = retry.kept.map(({ reason, names, total }) => {
       const more = total > names.length ? own('sync.keptMore', { total }) : ''
-      return own(`sync.kept_${reason}`, { names: names.join(', ') + more })
+      return own(`sync.kept_${reason}`, { names: names.join(zh ? '、' : ', ') + more })
     })
-    return own('sync.keptCount', { count: retry.count, details: details.join(' ') })
+    return own('sync.keptCount', { count: retry.count, details: details.join(zh ? '' : ' ') })
   }
 
   const snapshotActions = (snap: SyncBackupSnapshot, index: number) => {
