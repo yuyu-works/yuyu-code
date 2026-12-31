@@ -106,7 +106,6 @@ import com.anzhiyu.yuyucode.kit.model.McpProjects
 import com.anzhiyu.yuyucode.kit.model.McpRun
 import com.anzhiyu.yuyucode.kit.model.McpServerInsight
 import com.anzhiyu.yuyucode.kit.model.McpServerLog
-import com.anzhiyu.yuyucode.kit.model.McpSpec
 import com.anzhiyu.yuyucode.kit.model.McpTerminalApps
 import com.anzhiyu.yuyucode.kit.model.McpTerminalRow
 import com.anzhiyu.yuyucode.kit.model.McpToolChanges
@@ -115,8 +114,6 @@ import com.anzhiyu.yuyucode.kit.model.hasRiskToolTags
 import com.anzhiyu.yuyucode.kit.model.preselectSafeChangedTools
 import com.anzhiyu.yuyucode.kit.model.McpToolsChange
 import com.anzhiyu.yuyucode.kit.model.commandLine
-import com.anzhiyu.yuyucode.kit.model.running
-import com.anzhiyu.yuyucode.kit.model.withUrl
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -2002,15 +1999,11 @@ private fun McpAdvancedSettingsSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var edit by remember(host, host.state.value.marketRoutes, server.id) {
-        mutableStateOf<Pair<McpSpec, String>?>(null)
+        mutableStateOf<McpEndpointDraft?>(null)
     }
-    val endpointDraft = edit?.second ?: server.spec.commandLine
-    val needsReview = edit?.first?.let { it != server.spec } == true
-    LaunchedEffect(server.spec) {
-        edit?.let { (base, text) ->
-            if (text.trim() == server.spec.commandLine || base.running(text) == server.spec) edit = null
-        }
-    }
+    val endpointDraft = edit?.text ?: server.spec.commandLine
+    val needsReview = edit?.needsReview(server.spec) == true
+    LaunchedEffect(server.spec) { edit = edit?.receiving(server.spec) }
     var endpointError by remember { mutableStateOf<String?>(null) }
     val canEditEndpoint = server.source == "manual" || server.source == "imported"
 
@@ -2040,7 +2033,7 @@ private fun McpAdvancedSettingsSheet(
                             MarketTextField(
                                 value = endpointDraft,
                                 onValueChange = {
-                                    edit = if (it == server.spec.commandLine) null else (edit?.first ?: server.spec) to it
+                                    edit = if (it == server.spec.commandLine) null else McpEndpointDraft(edit?.base ?: server.spec, it)
                                     endpointError = null
                                 },
                                 placeholder = if (server.spec.isRemote) "https://mcp.example.com/mcp" else "npx -y @org/server",
@@ -2059,14 +2052,10 @@ private fun McpAdvancedSettingsSheet(
                                 enabled = !busy && endpointDraft.trim() != server.spec.commandLine,
                                 onClick = {
                                     if (needsReview) {
-                                        edit = server.spec to endpointDraft
+                                        edit = edit?.checked(server.spec)
                                         return@YuyuButton
                                     }
-                                    val nextSpec = if (server.spec.isRemote) {
-                                        server.spec.withUrl(endpointDraft)
-                                    } else {
-                                        server.spec.running(endpointDraft)
-                                    }
+                                    val nextSpec = edit?.specToSave(server.spec)
                                     if (nextSpec == null) {
                                         endpointError = YuyuStrings.t("Invalid URL or command syntax.")
                                     } else {

@@ -13,6 +13,21 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
 }
 
 @Suite struct MarketBatches {
+  @Test func changedServerKeepsTheCommandDraftButRequiresReview() throws {
+    let opened = McpSpec(json: ["type": "stdio", "command": "old"])
+    let latest = McpSpec(json: ["type": "stdio", "command": "other", "cwd": "/new"])
+    let draft = McpCommandDraft(base: opened, text: "local --run")
+    let pending = try #require(draft.receiving(latest))
+    #expect(pending.text == "local --run")
+    #expect(pending.needsReview(latest))
+    #expect(pending.specToSave(latest) == nil)
+    let checked = pending.checked(latest)
+    #expect(!checked.needsReview(latest))
+    let saved = try #require(checked.specToSave(latest))
+    #expect(saved.commandLine == "local --run")
+    #expect(saved.json["cwd"] == "/new")
+  }
+
   @Test(arguments: [
     "plugins.checkUpdates", "market.skillFiles", "market.reloadSkill", "market.addSkill", "settings.get", "settings.update",
   ])
@@ -193,9 +208,13 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     let host = HostModel("First")
     try host.model.installSkill("one", source: "github")
     host.channel.changeFiles = changed
+    let before = await host.model.loadSkillFiles(id: "one", kind: "installed")
+    #expect(before?.skillMd == "old")
     let fleet = MarketFleet([host])
     MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { !fleet.updating }
+    let after = await host.model.loadSkillFiles(id: "one", kind: "installed")
+    #expect(after?.skillMd == (changed ? "new" : "old"))
     if changed {
       let done = MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 0)
       #expect(host.model.toast?.text == "First · \(host.model.updateAllMessage(for: done))")
@@ -494,6 +513,7 @@ final class MarketplaceModel {
   var toast: MarketToast?
   var kept: MarketSettings?
   var skillUpdates: [String: SkillUpdateInfo] = [:]
+  var skillFilesCache: [String: [String: SkillFilesResult]] = [:]
   var accountRevision = 0
   let canEditMarketplace = true
   var isFollowingKept = false

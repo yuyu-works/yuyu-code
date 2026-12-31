@@ -199,8 +199,8 @@ final class MarketplaceModel {
   var space: MarketSpace = .discover
   /// Discover type filter pill.
   var discoverFilter: DiscoverFilter = .all
-  /// Cached `SKILL.md` and file lists read from the host, keyed by skill id or path.
-  var skillFilesCache: [String: SkillFilesResult] = [:]
+  /// Group reads by skill so an update drops every cached kind and path for that skill.
+  var skillFilesCache: [String: [String: SkillFilesResult]] = [:]
   /// Upstream skill update statuses checked on this host, keyed by installed skill id.
   private(set) var skillUpdates: [String: SkillUpdateInfo] = [:]
 
@@ -564,10 +564,10 @@ final class MarketplaceModel {
 
   /// Reads a skill's `SKILL.md` and file list from the host, caching successful reads.
   func loadSkillFiles(id: String, kind: String? = nil, path: String? = nil) async -> SkillFilesResult? {
-    let cacheKey = "\(kind ?? ""):\(id):\(path ?? "")"
-    if let cached = skillFilesCache[cacheKey] { return cached }
+    let cacheKey = "\(kind ?? ""):\(path ?? "")"
+    if let cached = skillFilesCache[id]?[cacheKey] { return cached }
     guard let read = try? await host.client.skillFiles(id: id, kind: kind, path: path) else { return nil }
-    skillFilesCache[cacheKey] = read
+    skillFilesCache[id, default: [:]][cacheKey] = read
     return read
   }
 
@@ -742,9 +742,10 @@ final class MarketplaceModel {
               updated.on = current.on
               updated.agents = current.agents
               updated.projects = current.projects
-              updated.displayName = current.displayName ?? skill.displayName
+              updated.displayName = current.displayName
               return [updated]
             }
+            skillFilesCache[skill.id] = nil
             outcomes.append(changed ? .updated : .noUpdate)
           } catch {
             outcomes.append(.failed)
