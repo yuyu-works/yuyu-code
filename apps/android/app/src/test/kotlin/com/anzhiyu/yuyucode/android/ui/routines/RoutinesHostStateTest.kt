@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineAgentSelection
 import com.anzhiyu.yuyucode.kit.model.RoutineList
@@ -42,6 +43,36 @@ import com.anzhiyu.yuyucode.kit.model.Schedule
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoutinesHostStateTest {
+
+    @Test
+    fun routineExplainsUnavailableAgentsOnlyForAnOnlinePopulatedList() = runTest {
+        val online = hostState("a", "A", HostLinkVisual.Online)
+        val missing = AgentStatus("codex", "Codex", "not-installed")
+        val unavailable = online.copy(agents = listOf(missing))
+        var host by mutableStateOf(online)
+        var following by mutableStateOf(false)
+        var selection by mutableStateOf(RoutineAgentSelection(missing.id, emptyList()))
+        var picker: RoutineAgentState? = null
+
+        withComposition(content = {
+            picker = reconcileRoutineAgent(host, selection, following) { selection = it }
+        }) { driver ->
+            assertEquals(RoutineAgentState(ready = false, showUnavailable = false), picker)
+            host = unavailable
+            driver.settleFrames()
+            assertEquals(RoutineAgentState(ready = false, showUnavailable = true), picker)
+            following = true
+            driver.settleFrames()
+            assertEquals(RoutineAgentState(ready = true, showUnavailable = false), picker)
+            following = false
+            host = unavailable.copy(linkVisual = HostLinkVisual.Offline)
+            driver.settleFrames()
+            assertEquals(RoutineAgentState(ready = false, showUnavailable = false), picker)
+            host = online.copy(agents = listOf(missing, AgentStatus("claude-code", "Claude Code", "ready")))
+            driver.settleFrames()
+            assertEquals(RoutineAgentState(ready = true, showUnavailable = false), picker)
+        }
+    }
 
     @Test
     fun routineCopyTracksAgentIdsWhenMenuSizeStaysTheSame() = runTest {
@@ -54,7 +85,7 @@ class RoutinesHostStateTest {
         var ready = false
 
         withComposition(content = {
-            ready = reconcileRoutineAgent(host, selection, following) { selection = it }
+            ready = reconcileRoutineAgent(host, selection, following) { selection = it }.ready
         }) { driver ->
             assertTrue(ready)
             assertEquals(options, selection.options)
@@ -90,6 +121,106 @@ class RoutinesHostStateTest {
             driver.settleFrames()
             assertTrue(ready)
             assertEquals(codex.id, selection.agentId)
+        }
+    }
+
+    @Test
+    fun routineCopyRestoresTheOriginalProjectUnlessTheUserPickedOneOrNone() = runTest {
+        val original = Project("/work/original", "Original")
+        val shared = Project("/work/shared", "Shared")
+        val source = hostState("a", "A", HostLinkVisual.Online).copy(projects = listOf(original, shared))
+        val other = hostState("b", "B", HostLinkVisual.Online).copy(projects = listOf(shared))
+        var host by mutableStateOf(source)
+        var path: String? = null
+        lateinit var select: (String?) -> Unit
+        withComposition(content = {
+            val (current, pick) = rememberRoutineProject(host, source.id, original.path)
+            path = current
+            select = pick
+        }) { driver ->
+            assertEquals(original.path, path)
+            host = other
+            driver.settleFrames()
+            assertNull(path)
+            host = source
+            driver.settleFrames()
+            assertEquals(original.path, path)
+
+            host = source.copy(projects = emptyList())
+            driver.settleFrames()
+            assertNull(path)
+            host = source
+            driver.settleFrames()
+            assertEquals(original.path, path)
+
+            for (choice in listOf(null, shared.path)) {
+                host = other
+                driver.settleFrames()
+                select(choice)
+                driver.settleFrames()
+                assertEquals(choice, path)
+                host = source.copy(projects = emptyList())
+                driver.settleFrames()
+                assertNull(path)
+                host = source
+                driver.settleFrames()
+                assertEquals(choice, path)
+            }
+        }
+    }
+
+    @Test
+    fun routineCopyRestoresOriginalAgentModelAndEffortOnReturn() = runTest {
+        val codex = AgentStatus("codex", "Codex", "ready")
+        val claude = AgentStatus("claude-code", "Claude Code", "ready")
+        val source = hostState("a", "A", HostLinkVisual.Online).copy(agents = listOf(claude, codex))
+        val other = hostState("b", "B", HostLinkVisual.Online).copy(agents = listOf(claude))
+        val original = RoutineAgentSelection(codex.id, listOf(
+            RoutineOption("model", ConfigValue.Text("gpt-5")),
+            RoutineOption("reasoning_effort", ConfigValue.Text("high")),
+        ))
+        var host by mutableStateOf(source)
+        var selection by mutableStateOf(original)
+        var ready = false
+        withComposition(content = {
+            ready = reconcileRoutineAgent(host, selection, false, source.id, original) { selection = it }.ready
+        }) { driver ->
+            host = other
+            driver.settleFrames()
+            assertEquals(RoutineAgentSelection(claude.id, emptyList()), selection)
+            host = source
+            driver.settleFrames()
+            assertTrue(ready)
+            assertEquals(original, selection)
+
+            host = other.copy(agents = listOf(codex))
+            driver.settleFrames()
+            assertEquals(RoutineAgentSelection(codex.id, emptyList()), selection)
+            host = source.copy(agents = listOf(claude))
+            driver.settleFrames()
+            assertTrue(ready)
+            assertEquals(RoutineAgentSelection(claude.id, emptyList()), selection)
+        }
+    }
+
+    @Test
+    fun routineCopyKeepsAnExplicitAgentOnReturn() = runTest {
+        val codex = AgentStatus("codex", "Codex", "ready")
+        val claude = AgentStatus("claude-code", "Claude Code", "ready")
+        val source = hostState("a", "A", HostLinkVisual.Online).copy(agents = listOf(codex, claude))
+        val original = RoutineAgentSelection(codex.id, listOf(RoutineOption("model", ConfigValue.Text("gpt-5"))))
+        var host by mutableStateOf(source)
+        var selection by mutableStateOf(original)
+        withComposition(content = {
+            reconcileRoutineAgent(host, selection, false, source.id, original) { selection = it }
+        }) { driver ->
+            host = source.copy(id = "b")
+            driver.settleFrames()
+            selection = selection.onPickerResult(claude.id, followingBot = false)
+            driver.settleFrames()
+            host = source
+            driver.settleFrames()
+            assertEquals(RoutineAgentSelection(claude.id, emptyList(), agentChanged = true), selection)
         }
     }
 

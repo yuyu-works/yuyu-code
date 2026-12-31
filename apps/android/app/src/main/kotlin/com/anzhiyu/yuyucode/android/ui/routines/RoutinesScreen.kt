@@ -2830,13 +2830,17 @@ fun NewRoutineScreen(
 
     var name by remember { mutableStateOf(stagedDraft?.name ?: "") }
     var prompt by remember { mutableStateOf(stagedDraft?.prompt ?: "") }
-    var projectPath by remember { mutableStateOf(stagedDraft?.projectPath) }
-    var selection by remember {
+    val (projectPath, selectProject) = rememberRoutineProject(hState, stagedHostId, stagedDraft?.projectPath)
+    val initialSelection = remember {
         val initialAgent = stagedDraft?.agentId
             ?: selectedHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
             ?: "claude-code"
-        val options = stagedDraft?.options.takeIf { stagedHostId == selectedHost?.id }.orEmpty()
-        mutableStateOf(RoutineAgentSelection(initialAgent, options))
+        RoutineAgentSelection(initialAgent, stagedDraft?.options.orEmpty())
+    }
+    var selection by remember {
+        mutableStateOf(
+            if (stagedHostId == selectedHost?.id) initialSelection else initialSelection.copy(options = emptyList()),
+        )
     }
     val agentId = selection.agentId
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
@@ -2863,12 +2867,8 @@ fun NewRoutineScreen(
         }
     }
 
-    val agentReady = reconcileRoutineAgent(hState, selection, followingBot) { selection = it }
-    LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
-        val projects = hState?.projects.orEmpty()
-        if (projectPath != null && projects.none { it.path == projectPath }) {
-            projectPath = null
-        }
+    val agentState = reconcileRoutineAgent(hState, selection, followingBot, stagedHostId, initialSelection) {
+        selection = it
     }
 
     var hostTimeZone by remember(selectedHost?.id) { mutableStateOf<String?>(null) }
@@ -2889,7 +2889,7 @@ fun NewRoutineScreen(
     }
     val canSubmit = selectedHost != null &&
         selectedHostOnline &&
-        agentReady &&
+        agentState.ready &&
         name.trim().isNotEmpty() &&
         prompt.trim().isNotEmpty() &&
         scheduleProblem == null &&
@@ -3073,6 +3073,13 @@ fun NewRoutineScreen(
                     if (botGone) {
                         Text(
                             text = YuyuStrings.t("The original Bot was deleted, so the agent you choose here will run the copy."),
+                            style = YuyuType.facts,
+                            color = colors.ink2,
+                        )
+                    }
+                    if (agentState.showUnavailable) {
+                        Text(
+                            text = YuyuStrings.t("No available agent on this computer"),
                             style = YuyuType.facts,
                             color = colors.ink2,
                         )
@@ -3267,7 +3274,7 @@ fun NewRoutineScreen(
             selectedPath = projectPath,
             isZh = isZh,
             onSelect = { path ->
-                projectPath = path
+                selectProject(path)
                 showProjectPicker = false
             },
             onDismiss = { showProjectPicker = false },

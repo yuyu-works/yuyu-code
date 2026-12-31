@@ -136,6 +136,7 @@ import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
 import com.anzhiyu.yuyucode.kit.model.RemoteAccessStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
+import com.anzhiyu.yuyucode.kit.model.UsageCalendar
 import com.anzhiyu.yuyucode.kit.model.UsageTotal
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.work
@@ -148,6 +149,10 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+internal fun Pair<Double, UsageTotal>.dashboardTotalAt(
+    now: Double = System.currentTimeMillis().toDouble(),
+) = second.takeIf { first == UsageCalendar().day(now) }
 
 // ============================================================================
 // 4. HostDashboardScreen：单台电脑主机仪表盘（实时负载 4 格卡 + 完整管理入口）
@@ -175,7 +180,12 @@ fun HostDashboardScreen(
 
     var remote by remember(host.id) { mutableStateOf<RemoteAccessStatus?>(null) }
     var syncState by remember(host.id) { mutableStateOf<HostConfigSyncState?>(null) }
-    var todayUsage by remember(host.id) { mutableStateOf<UsageTotal?>(null) }
+    var todayUsage by remember(host.id) { mutableStateOf<Pair<Double, UsageTotal>?>(null) }
+    LaunchedEffect(todayUsage) {
+        val day = todayUsage?.first ?: return@LaunchedEffect
+        delay(UsageCalendar().addDays(1, day).toLong() - System.currentTimeMillis())
+        if (todayUsage?.first == day) todayUsage = null
+    }
     var activeRoutinesCount by remember(host.id) { mutableStateOf<Int?>(null) }
     val remoteDesktopStatus = rememberRemoteDesktopStatus(host = host, online = online)
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -226,6 +236,7 @@ fun HostDashboardScreen(
                 set(Calendar.MILLISECOND, 0)
             }
             host.client.dashboardUsageTotal(from = cal.timeInMillis.toDouble(), to = System.currentTimeMillis().toDouble())
+                ?.let { cal.timeInMillis.toDouble() to it }
         }.getOrNull()?.let { todayUsage = it }
         runCatching { host.client.routines() }.onSuccess { list ->
             activeRoutinesCount = list.routines.count { it.state.rawValue == "on" }
@@ -922,7 +933,7 @@ fun HostDashboardScreen(
                     HostNavRow(
                         title = YuyuStrings.t("Usage"),
                         icon = YuyuIcon.Usage,
-                        value = todayUsage?.let { formatCompactTokens(it.total) + " " + YuyuStrings.t("today") },
+                        value = todayUsage?.dashboardTotalAt()?.let { formatCompactTokens(it.total) + " " + YuyuStrings.t("today") },
                         enabled = online,
                         onClick = { onNavigate(AppRoute.Usage(host.id)) },
                     )
