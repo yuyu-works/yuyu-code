@@ -222,6 +222,8 @@ async function createSwitchBackHarness(params?: {
   piPermissionModes?: boolean
   seedSessions?: (repoDir: string) => SessionRecord[]
   withMemoryThreads?: boolean
+  sharedThreads?: ReturnType<typeof createMemoryThreadStore>
+  memoryText?: string
   writeCodexRollouts?: boolean
   useRealCodexOutside?: boolean
   outside?: OutsideReader
@@ -506,7 +508,8 @@ async function createSwitchBackHarness(params?: {
     await store.flush()
   }
 
-  const memThreads = params?.withMemoryThreads ? createMemoryThreadStore() : null
+  const memThreads =
+    params?.sharedThreads ?? (params?.withMemoryThreads ? createMemoryThreadStore() : null)
 
   const roles: SessionRoles = {
     resolve: async (ref) => ({
@@ -548,6 +551,15 @@ async function createSwitchBackHarness(params?: {
   }
   const sessions = new SessionManager({
     options,
+    memory: params?.memoryText
+      ? {
+          enabled: true,
+          index: async () => params.memoryText!,
+          save: vi.fn(),
+          remove: vi.fn(),
+          undo: vi.fn(),
+        }
+      : undefined,
     agents: {
       has: (id: AgentId) => Object.hasOwn(runtimes, id),
       isDisabled: () => false,
@@ -670,6 +682,8 @@ async function createSwitchBackHarness(params?: {
     codexResumeCalls: runtimes.codex.resumed,
     codexLoadCalls: runtimes.codex.loaded,
     codexInjected,
+    codexConnection: runtimes.codex.connection,
+    claudeConnection: runtimes['claude-code'].connection,
     codexPrompts: runtimes.codex.prompts,
     claudeNewCalls: runtimes['claude-code'].created,
     claudeLoadCalls: runtimes['claude-code'].loaded,
@@ -700,6 +714,139 @@ const codex = { agentId: 'codex', provider: providerA } as const
 const claude = { agentId: 'claude-code', provider: null } as const
 
 type Hooks = NonNullable<Parameters<typeof createSwitchBackHarness>[0]>
+
+describe('takeover context before dispatch', () => {
+  it.each(['attachments', 'ready', 'running'])(
+    'keeps history and first memory through a restart when stopped at %s',
+    async (stage) => {
+      const options = { sharedThreads: createMemoryThreadStore(), memoryText: 'Remember the map' }
+      const h = await createSwitchBackHarness(options)
+      const id = await h.start('pi')
+      const first = await h.saved(id)
+      const waiting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      if (stage === 'running') {
+        vi.spyOn(h.sessions.runningTurns, 'give').mockImplementationOnce(async () => {
+          waiting.resolve()
+          await release.promise
+        })
+      } else {
+        vi.spyOn(h.sessions.pluginMessages, 'attachments').mockImplementationOnce(async (live) => {
+          if (stage === 'ready') {
+            Object.defineProperty(live.turn!, 'ready', {
+              get() {
+                waiting.resolve()
+                return release.promise
+              },
+            })
+          } else {
+            waiting.resolve()
+            await release.promise
+          }
+          return null
+        })
+      }
+      const next = { sessionId: id, ...claude, content: message('never sent') }
+      await h.sessions.switchAgent(next, 'win')
+      await waiting.promise
+      if (stage !== 'ready') await h.sessions.cancel(id)
+      h.sessions.shutdown()
+      release.resolve()
+      await h.sessions.flush()
+      expect(h.claudePrompts).toHaveLength(0)
+      const pending = await h.saved(id)
+      expect.soft(pending?.carry).toBeDefined()
+      expect.soft(pending?.carried).toBeUndefined()
+      expect.soft(pending?.memorySentTo).toBeUndefined()
+      expect.soft(pending?.memorySentAt).toBe(first?.memorySentAt)
+
+      const back = await createSwitchBackHarness({ ...options, reopenDir: h.dir })
+      await back.prompt(id)
+      await back.prompt(id, 'one more')
+      expect(back.claudePrompts).toHaveLength(2)
+      for (const text of ['first question', options.memoryText]) {
+        expect(back.claudePrompts[0]!.text).toContain(text)
+        expect(back.claudePrompts[1]!.text).not.toContain(text)
+      }
+      expect(back.claudePrompts[0]!.text).not.toContain('never sent')
+      const sent = await back.saved(id)
+      expect(sent?.carry).toBeUndefined()
+      expect(sent?.carried?.entryId).toBe(sent?.memorySentAt)
+      expect(sent?.memorySentTo).toBe(sent?.acpSessionId)
+    },
+  )
+
+  it('refreshes memory on the next prompt if it changed while preparing attachments', async () => {
+    const options = { memoryText: 'Original memory' }
+    const h = await createSwitchBackHarness(options)
+    const id = await h.start('pi')
+    vi.spyOn(h.sessions.pluginMessages, 'attachments').mockImplementationOnce(async () => {
+      options.memoryText = 'New memory'
+      h.sessions.memorySwitched()
+      return null
+    })
+    await h.change(id, claude)
+    expect(h.claudePrompts[0]!.text).toContain('Original memory')
+    await h.prompt(id)
+    expect(h.claudePrompts[1]!.text).toContain('New memory')
+    expect(h.claudePrompts[1]!.text).not.toContain('first question')
+    await h.prompt(id, 'one more')
+    expect(h.claudePrompts[2]!.text).not.toContain('New memory')
+  })
+
+  it('keeps only memory pending after the agent accepted native history', async () => {
+    const h = await createSwitchBackHarness({ memoryText: 'Remember the map' })
+    const id = await h.start('pi')
+    vi.spyOn(h.sessions.pluginMessages, 'attachments').mockImplementationOnce(async () => {
+      await h.sessions.cancel(id)
+      return null
+    })
+    await h.change(id, codex)
+    expect(h.codexPrompts).toHaveLength(0)
+    expect(h.history()).toContain('first question')
+    await h.prompt(id)
+    expect(h.codexInjected).toHaveLength(1)
+    expect(h.codexPrompts[0]!.text).not.toContain('first question')
+    expect(h.codexPrompts[0]!.text).toContain('Remember the map')
+  })
+
+  it('does not consume another takeover when an earlier history injection finishes late', async () => {
+    const h = await createSwitchBackHarness()
+    const id = await h.start('pi')
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<boolean>()
+    h.codexConnection.injectHistory = async () => {
+      started.resolve()
+      return finish.promise
+    }
+    await h.sessions.switchAgent({ ...codex, sessionId: id, content: message('skip') }, 'win')
+    await started.promise
+    await h.sessions.cancel(id)
+    await h.change(id, claude)
+    const latest = await h.saved(id)
+    finish.resolve(true)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(h.codexPrompts).toHaveLength(0)
+    expect(h.claudePrompts[0]!.text).toContain('first question')
+    expect((await h.saved(id))?.carried).toEqual(latest?.carried)
+  })
+
+  it('does not repeat context after a stop during the prompt', async () => {
+    const h = await createSwitchBackHarness({ memoryText: 'Remember the map' })
+    const id = await h.start('pi')
+    const prompt = h.claudeConnection.prompt
+    h.claudeConnection.prompt = async () => {
+      await h.sessions.cancel(id)
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    await h.change(id, claude)
+    h.claudeConnection.prompt = prompt
+    await h.prompt(id)
+    expect(h.claudePrompts).toHaveLength(1)
+    expect(h.claudePrompts[0]!.text).not.toContain('first question')
+    expect(h.claudePrompts[0]!.text).not.toContain('Remember the map')
+  })
+})
 
 // Reopening Claude after an outside write fails, with the local conversation still available.
 async function failedReopen(hooks: Hooks = {}, withParent = false) {

@@ -636,6 +636,8 @@ export interface Live {
   handoffGeneration: number
   /** Monotonic history generation bumped on rewind, put-back, branch switch, takeover, and undo. */
   historyGeneration: number
+  /** A memory switch or compaction invalidates even a preamble still being prepared. */
+  memoryRevision?: number
   /** Set while the session's tree closes, so no late update brings a child back. */
   closing: boolean
   /** Set while a native branch switch is in progress for this session. */

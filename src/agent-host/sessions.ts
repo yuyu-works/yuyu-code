@@ -14849,6 +14849,7 @@ export class SessionManager {
       }
       const clearedCache = live.record.cache !== undefined
       if (clearedCache) delete live.record.cache
+      live.memoryRevision = (live.memoryRevision ?? 0) + 1
       const clearedMemory = live.record.memorySentTo !== undefined
       if (clearedMemory) delete live.record.memorySentTo
       if (clearedCache || clearedMemory) this.persist(live)
@@ -21816,6 +21817,7 @@ export class SessionManager {
    */
   memorySwitched(): void {
     for (const live of [...this.live.values()]) {
+      live.memoryRevision = (live.memoryRevision ?? 0) + 1
       if (live.prepared) void this.dropPrepared(live)
       else if (live.record.memorySentTo !== undefined) {
         delete live.record.memorySentTo
@@ -29533,36 +29535,27 @@ export class SessionManager {
     })
   }
 
-  /**
-   * The first turn of a takeover's agent: the conversation it missed goes into its history where
-   * its agent takes one, else in front of the prompt, and the takeover's line says what went.
-   */
-  private async withCarried(
+  /** Native history is delivered separately. Inline history waits for prompt dispatch. */
+  private async prepareCarry(
     live: Live,
     connection: AgentConnection,
     carry: PendingCarry,
-    wire: PromptBlock[],
-    entryId: string | null,
-  ): Promise<PromptBlock[]> {
-    const { record } = live
+    turn: Turn,
+  ): Promise<{ prefix?: PromptBlock; consume?: () => void }> {
+    const { record, handoffGeneration } = live
+    const { acpSessionId } = record
+    const current = () =>
+      this.isLiveCurrent(live.id, live) &&
+      live.record === record &&
+      live.handoffGeneration === handoffGeneration &&
+      record.acpSessionId === acpSessionId &&
+      record.carry === carry
     await this.ensureWhole(live)
-    const carried = this.carriedFor(live, carry, entryId)
-    let out = wire
-    if (carried) {
-      let injected = false
-      if (connection.injectHistory) {
-        injected = await connection
-          .injectHistory(record.acpSessionId, carried.messages)
-          .catch((error: unknown) => {
-            this.deps.diagnostics.log(
-              'warn',
-              `Could not add the earlier conversation to ${live.id}: ${agentError(error).message}`,
-            )
-            return false
-          })
-      }
-      if (!injected) out = [{ type: 'text', text: `${carried.text}\n\n` }, ...wire]
-      if (live.thread.byId[carry.entryId]?.kind === 'takeover') {
+    if (!current() || live.turn !== turn || turn.ended || turn.cancelRequested) return {}
+    const carried = this.carriedFor(live, carry, turn.entryId)
+    const consume = (): void => {
+      if (!current()) return
+      if (carried && live.thread.byId[carry.entryId]?.kind === 'takeover') {
         this.emit(live, [
           {
             op: 'entry.update',
@@ -29571,17 +29564,33 @@ export class SessionManager {
           },
         ])
       }
+      this.rememberTakeover(live, carry)
+      delete record.carry
+      // Editing the first message gives the history to the agent again.
+      if (turn.entryId) record.carried = { entryId: turn.entryId, carry }
+      else delete record.carried
+      if (record.earlier) {
+        record.earlier = clearEarlierEntries(record.earlier, record.agentId, acpSessionId)
+      }
+      this.save(live)
     }
-    this.rememberTakeover(live, carry)
-    delete record.carry
-    // An edit from this message gives the conversation to the agent again with the next one.
-    if (entryId) record.carried = { entryId, carry }
-    else delete record.carried
-    // The session it had is its current one now, no longer an earlier agent's to take back.
-    if (record.earlier)
-      record.earlier = clearEarlierEntries(record.earlier, record.agentId, record.acpSessionId)
-    this.save(live)
-    return out
+    if (!carried) return { consume }
+    if (connection.injectHistory) {
+      const injected = await connection
+        .injectHistory(acpSessionId, carried.messages)
+        .catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not add the earlier conversation to ${live.id}: ${agentError(error).message}`,
+          )
+          return false
+        })
+      if (injected) {
+        consume()
+        return {}
+      }
+    }
+    return { prefix: { type: 'text', text: `${carried.text}\n\n` }, consume }
   }
 
   /**
@@ -33441,12 +33450,12 @@ export class SessionManager {
           }
         }
         const carry = live.record.carry
-        const carried = carry
-          ? await this.withCarried(live, connection, carry, resolved.wire, turn.entryId)
-          : resolved.wire
+        const carried = carry ? await this.prepareCarry(live, connection, carry, turn) : null
         if (cancelledBeforePrompt()) return
         // A slash command must open the prompt to be one, so what goes ahead waits for the next.
         const slash = external || opensWithSlash(resolved.wire)
+        const { record, memoryRevision } = live
+        const aheadFor = record.acpSessionId
         const ahead = slash ? null : await this.aheadText(live, connection)
         if (cancelledBeforePrompt()) return
         const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
@@ -33472,23 +33481,11 @@ export class SessionManager {
         const notes = [beside, lacks, plan].filter((note) => note !== null)
         let wire = [
           ...notes.map((note) => ({ type: 'text' as const, text: `${note}\n\n` })),
-          ...carried,
+          ...(carried?.prefix ? [carried.prefix] : []),
+          ...resolved.wire,
         ]
         if (ahead) {
-          live.record.memorySentTo = live.record.acpSessionId
-          if (
-            harnessOf(live.record.agentId) === 'antigravity' &&
-            live.record.origin !== 'subagent' &&
-            live.record.suggestRoute === undefined
-          ) {
-            live.record.suggestRoute = this.wantsPromptSuggestions(live.record)
-              ? agySuggestMode()
-              : 'off'
-          }
-          if (turn.entryId) live.record.memorySentAt = turn.entryId
-          else delete live.record.memorySentAt
           this.dirtyBotContextSessions.delete(live.id)
-          this.persist(live)
           const preamble = botMentionGuidance ? `${ahead}\n\n${botMentionGuidance}` : ahead
           wire = [{ type: 'text', text: `${preamble}\n\n` }, ...wire]
         } else {
@@ -33534,16 +33531,10 @@ export class SessionManager {
           await live.originSaved
           if (cancelledBeforePrompt()) return
         }
-        // What was to go ahead of a message that does not go out goes ahead of the next one.
-        const keepAhead = (): void => {
-          if (carry && carried !== resolved.wire) live.record.carry = carry
-          if (ahead) delete live.record.memorySentTo
-        }
         const leaveIfWidened = (): boolean => {
           if (attempt !== 0 || !turn.openedWith || !this.waitsForUser(live, turn.openedWith)) {
             return false
           }
-          keepAhead()
           this.retractTurn(live, turn, turn.openedWith, false)
           return true
         }
@@ -33553,7 +33544,6 @@ export class SessionManager {
           const written = await this.runningTurns.give(live, turn)
           if (cancelledBeforePrompt()) return
           if (written === false && turn.worktreeFirst) {
-            keepAhead()
             this.worktrees.restoreUnsent(live, turn.worktreeFirst)
             this.endTurn(live, turn, 'cancelled', null)
             return
@@ -33568,7 +33558,6 @@ export class SessionManager {
           const unheld = await this.outsideTurns.apply(live)
           if (cancelledBeforePrompt()) return
           if (unheld) {
-            keepAhead()
             if (live.botTurn && turn.openedWith) {
               this.retractTurn(live, turn, turn.openedWith, true)
               await this.runningTurns.kept()
@@ -33621,6 +33610,22 @@ export class SessionManager {
           return
         }
         turn.promptDispatched = true
+        carried?.consume?.()
+        if (ahead && live.record === record && record.acpSessionId === aheadFor) {
+          if (live.memoryRevision === memoryRevision) {
+            record.memorySentTo = aheadFor
+            if (turn.entryId) record.memorySentAt = turn.entryId
+            else delete record.memorySentAt
+          }
+          if (
+            harnessOf(record.agentId) === 'antigravity' &&
+            record.origin !== 'subagent' &&
+            record.suggestRoute === undefined
+          ) {
+            record.suggestRoute = this.wantsPromptSuggestions(record) ? agySuggestMode() : 'off'
+          }
+          this.persist(live)
+        }
         this.outsideTurns.dispatched(turn)
         if (live.stopUnexplained && !slash) {
           live.stopUnexplained = false
