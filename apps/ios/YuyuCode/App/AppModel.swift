@@ -2502,6 +2502,18 @@ final class AppModel {
     paths[stack] = path
   }
 
+  /// Closes a page. What it waited for can come once it was left or covered: the page in front then stays.
+  func closePage(_ page: AppRoute) {
+    guard var path = paths[stack], let index = path.lastIndex(of: page) else { return }
+    path.remove(at: index)
+    paths[stack] = path
+  }
+
+  /// Opens what a page made in its place. Once the user has gone elsewhere, the page only closes.
+  func finishPage(_ page: AppRoute, open: () -> Void) {
+    if paths[stack]?.last == page { open() } else { closePage(page) }
+  }
+
   /// Goes back from a page of a Bot's overview to the chat under the overview.
   func goBackToBotChat() {
     if isRootBacking, let active = core.preferredNavigationWindow {

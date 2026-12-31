@@ -15,11 +15,14 @@ struct NewRoutinePage: View {
   @FocusState private var focused: Field?
   @State private var creating = false
   @State private var failure: String?
+  /// This page on the stack.
+  private let page: AppRoute
 
   private enum Field { case name, prompt }
 
   /// `hostId` is the computer it starts on, such as the one the tabs are filtered to.
   init(hostId: String?, example: RoutineExample?) {
+    page = .newRoutine(hostId: hostId, example: example)
     var draft = RoutineDraft()
     if let example {
       draft.scope = example.scope
@@ -212,7 +215,7 @@ struct NewRoutinePage: View {
         app.requests.routines.put(host.id, routine)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         // The routine's page takes this one's place.
-        app.replaceTop(.routine(hostId: host.id, routineId: routine.id))
+        app.finishPage(page) { app.replaceTop(.routine(hostId: host.id, routineId: routine.id)) }
       } catch {
         failure = host.words(for: error)
       }

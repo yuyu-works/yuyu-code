@@ -298,7 +298,9 @@ struct NewSubSessionPage: View {
         attachments?.sent()
         // The message shows at once, while the session's thread is read.
         host.session(summary.id).started(summary, config: config, prompt: content)
-        app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))
+        app.finishPage(.newSubSession(SessionRef(hostId: host.id, sessionId: parentId))) {
+          app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))
+        }
       } catch {
         failure = error.localizedDescription
       }
