@@ -89,6 +89,8 @@ export {
 export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
 export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'>, ScreenChoice {
   phase: RemoteDesktopSessionPhase
+  /** A paused picture can remain clear while the new canvas is still input-locked. */
+  resumingPreview?: boolean
   lastConnection?: RemoteDesktopLastConnection | null
 }
 
