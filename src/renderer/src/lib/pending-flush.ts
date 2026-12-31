@@ -3,18 +3,16 @@ type Flush = () => Promise<boolean>
 // Signal every new edit, but keep one listener per writer. Completing one
 // writer must not clear another editor's work or advance its version.
 const pending = new Map<Flush, (() => void) | undefined>()
-const inputs = new Map<Flush, true | 'inbox'>()
+const inputs = new Set<Flush>()
 
-export function setPendingFlush(flush: Flush, active: boolean | 'inbox' | 'background'): void {
+export function setPendingFlush(flush: Flush, active: boolean | 'background'): void {
   if (typeof window === 'undefined') return
   const app = window.kettu?.app
-  const hasInbox = () => [...inputs.values()].includes('inbox')
-  const hadInbox = hasInbox()
   if (active) {
     if (!pending.has(flush)) pending.set(flush, app?.onBeforeQuitFlush?.(flush))
-    if (active !== 'background') {
-      inputs.set(flush, active)
-      app?.setPendingFlush?.(hasInbox() ? 'inbox' : true)
+    if (active === true) {
+      inputs.add(flush)
+      app?.setPendingFlush?.(true)
       return
     }
   } else {
@@ -24,5 +22,4 @@ export function setPendingFlush(flush: Flush, active: boolean | 'inbox' | 'backg
   }
   inputs.delete(flush)
   if (inputs.size === 0) app?.setPendingFlush?.(pending.size ? 'background' : false)
-  else if (hadInbox && !hasInbox()) app?.setPendingFlush?.(true)
 }
