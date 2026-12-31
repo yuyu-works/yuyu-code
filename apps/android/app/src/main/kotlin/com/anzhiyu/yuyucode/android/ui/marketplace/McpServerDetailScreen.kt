@@ -1384,7 +1384,6 @@ fun McpServerDetailScreen(
             host = host,
             server = target,
             expectedTargetVersion = opened.mcpKeyTargetVersions[serverId],
-            isSelected = { keyForm === opened && app.hostById(host.id) === host },
             setKeys = keyNames[serverId].orEmpty().toSet(),
             heldKeys = heldKeys[serverId].orEmpty().toSet(),
             onDismiss = { keyForm = null },

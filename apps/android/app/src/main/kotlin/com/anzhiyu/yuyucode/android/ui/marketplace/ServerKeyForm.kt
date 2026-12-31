@@ -17,22 +17,13 @@ import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.PluginSetting
 import com.anzhiyu.yuyucode.kit.model.PluginSettingValue
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import java.net.URI
 
 /** Kept only by the open sheet, scoped to the computer and server that supplied the inputs. */
 internal class ServerKeyForm(private val server: MarketServer, private var version: String?) {
-    class Review(
-        val target: MarketServer?,
-        val origin: String?,
-        val nextVersion: String?,
-        val checkOnComputer: Boolean,
-    )
+    class Review(val origin: String?, val nextVersion: String?, val checkOnComputer: Boolean)
 
-    private var destination = server
-    var refreshFailed by mutableStateOf(false)
-        private set
+    private var origin = server.origin()
     val drafts = mutableStateMapOf<String, String>()
     var review by mutableStateOf<Review?>(null)
         private set
@@ -45,63 +36,44 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
     fun confirm() {
         val checked = review ?: return
         version = checked.nextVersion ?: return
-        destination = checked.target ?: return
+        origin = checked.origin
         review = null
     }
 
     suspend fun save(
         send: suspend (Map<String, String?>, String?) -> Map<String, List<String>>,
         refresh: suspend () -> MarketSettings,
-        isCurrent: () -> Boolean = { true },
-        onTargetChanged: (MarketSettings) -> Unit = {},
     ): Map<String, List<String>>? {
-        if (!canSave || !isCurrent()) return null
+        if (!canSave) return null
         busy = true
         error = null
-        refreshFailed = false
-        val values = drafts.filterValues { it.isNotBlank() }.mapValues { it.value.trim() }
-
-        suspend fun checkTarget(): Boolean {
-            val latest = try {
-                refresh()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                refreshFailed = true
-                return false
-            }
-            currentCoroutineContext().ensureActive()
-            if (!isCurrent()) return false
-            val target = latest.mcp.singleOrNull { it.id == server.id }
-            val next = latest.mcpKeyTargetVersions[server.id]
-            val matches = target != null && target.spec.isRemote == server.spec.isRemote &&
-                target.bindings() == server.bindings()
-            if (matches && next == version && target?.spec?.url == destination.spec.url) return true
-
-            val address = target?.origin()
-            review = Review(
-                target = target,
-                origin = address,
-                nextVersion = next?.takeIf { matches && it.isNotBlank() },
-                checkOnComputer = address == null || address == destination.origin(),
-            )
-            onTargetChanged(latest)
-            return false
-        }
-
         try {
-            if (!checkTarget()) return null
-            val saved = send(values, version)
-            currentCoroutineContext().ensureActive()
-            return saved.takeIf { isCurrent() }
+            return send(drafts.filterValues { it.isNotBlank() }.mapValues { it.value.trim() }, version)
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            if (!isCurrent()) return null
-            if (version != null && failure is HostRpcException && failure.code == "invalid_params") {
-                if (!checkTarget()) return null
-            }
             error = failure.message
+            if (version != null && failure is HostRpcException && failure.code == "invalid_params") {
+                val latest = try {
+                    refresh()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    return null
+                }
+                val next = latest.mcpKeyTargetVersions[server.id]
+                if (next != version) {
+                    val target = latest.mcp.singleOrNull { it.id == server.id }
+                    val matches = target?.bindings() == server.bindings()
+                    val address = target?.origin()
+                    review = Review(
+                        origin = address,
+                        nextVersion = next?.takeIf { matches && it.isNotBlank() },
+                        checkOnComputer = address == null || address == origin,
+                    )
+                    error = null
+                }
+            }
             return null
         } finally {
             busy = false

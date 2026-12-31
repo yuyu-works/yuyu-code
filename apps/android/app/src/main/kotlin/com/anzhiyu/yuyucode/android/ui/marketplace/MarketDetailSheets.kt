@@ -1226,7 +1226,6 @@ internal fun ServerKeysSheet(
     host: HostModel,
     server: MarketServer,
     expectedTargetVersion: String?,
-    isSelected: () -> Boolean,
     setKeys: Set<String>,
     heldKeys: Set<String>,
     onDismiss: () -> Unit,
@@ -1237,11 +1236,9 @@ internal fun ServerKeysSheet(
     val scope = rememberCoroutineScope()
     val hostName by host.state.collectSliceAsState { it.name }
     val form = remember(host, server.id) { ServerKeyForm(server, expectedTargetVersion) }
-    var open by remember(form) { mutableStateOf(true) }
-    DisposableEffect(form) { onDispose { open = false } }
 
     ModalBottomSheet(
-        onDismissRequest = { open = false; onDismiss() },
+        onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.card,
     ) {
@@ -1279,15 +1276,11 @@ internal fun ServerKeysSheet(
                     placeholder = inp.description ?: inp.name,
                     mono = true,
                     secret = inp.secret,
-                    enabled = !form.busy,
                 )
             }
-            if (form.refreshFailed) MarketBanner(text = YuyuStrings.t("Could not load MCP server"))
             form.error?.let { MarketBanner(text = it, tone = "danger") }
             form.review?.let { review ->
-                val notice = if (review.nextVersion == null) {
-                    YuyuStrings.t("The inputs changed. Reopen the form to check them.")
-                } else YuyuStrings.t("The key destination changed. Check it before saving again.")
+                val notice = YuyuStrings.t("The key destination changed. Check it before saving again.")
                 val instructions = if (review.checkOnComputer || review.nextVersion == null) {
                     YuyuStrings.t("Check the destination on your computer.")
                 } else null
@@ -1305,13 +1298,10 @@ internal fun ServerKeysSheet(
                 enabled = form.canSave,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    val routes = host.state.value.marketRoutes
                     scope.launch {
                         form.save(
                             send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
-                            refresh = { host.client.marketplace() },
-                            isCurrent = { open && isSelected() && host.state.value.marketRoutes === routes },
-                            onTargetChanged = onTargetChanged,
+                            refresh = { host.client.marketplace().also(onTargetChanged) },
                         )?.let(onSaved)
                     }
                 },
