@@ -738,13 +738,15 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
     case .uipiCleared: [.uipiBlocked]
     case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
     case .screenUnlocked: [.screenLocked]
-    case .displayReady: [.displayWaiting]
+    case .displayReady: [.displayWaiting, .displayAsleep, .noActiveDisplay]
     default: nil
     }
   }
 
   /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
-  public var endsWithPicture: Bool { self == .displayWaiting }
+  public var endsWithPicture: Bool {
+    self == .displayWaiting || self == .displayAsleep || self == .noActiveDisplay
+  }
 
   /// What a viewer does with the notice it shows once this one arrives.
   public enum Effect: Hashable, Sendable {
@@ -1014,8 +1016,27 @@ public struct RemoteDesktopFrameGate: Sendable {
   }
 
   public private(set) var waitingForKey = true
+  public private(set) var lastFrameIndex: Int?
 
   public init() {}
+
+  /// Carry the display generation and rendering decision through the asynchronous decoder.
+  public struct Job: Sendable {
+    public let step: Step
+    public let generation: Int
+    public let dropStaleDisplay: Bool
+  }
+
+  public mutating func receive(
+    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool
+  ) -> Job? {
+    guard display.accepts(frame) else { return nil }
+    lastFrameIndex = frame.displayIndex
+    // A skipped enqueue still reports a successful decode. The first H.264 image must actually
+    // replace what is on screen, including a JPEG covering the video layer.
+    return Job(
+      step: admit(frame.kind), generation: display.generation, dropStaleDisplay: !display.needsPicture && !showingJPEG)
+  }
 
   public mutating func admit(_ kind: RemoteDesktopFrame.Kind) -> Step {
     switch kind {
@@ -1035,6 +1056,7 @@ public struct RemoteDesktopFrameGate: Sendable {
   /// Marks decoder state lost (e.g. after a decode failure, resume, or display switch).
   public mutating func lost() {
     waitingForKey = true
+    lastFrameIndex = nil
   }
 }
 

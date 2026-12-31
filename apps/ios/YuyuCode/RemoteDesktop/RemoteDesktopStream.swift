@@ -119,8 +119,8 @@ final class RemoteDesktopStream {
   private(set) var mode: RemoteDesktopMode = .view
   private(set) var quality: RemoteDesktopQuality = .auto
   private(set) var codec: RemoteDesktopCodec = .h264
-  private(set) var displays: [RemoteDesktopDisplay] = []
-  private(set) var activeDisplayIndex = 0
+  var displays: [RemoteDesktopDisplay] { displaySwitch.displays }
+  var activeDisplayIndex: Int { displaySwitch.activeIndex }
   private(set) var activeController: RemoteDesktopControllerInfo?
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
@@ -147,7 +147,6 @@ final class RemoteDesktopStream {
   private(set) var privacy = RemoteDesktopPrivacy()
   private(set) var sound: RemoteDesktopAudioListener?
   @ObservationIgnored private let soundOwner = MediaAudioPlaybackOwner.remoteDesktop(UUID())
-  @ObservationIgnored private var soundActive = false
   @ObservationIgnored private var privacyTask: Task<Void, Never>?
   private(set) var isTakingOver = false
   var isSwitchingDisplay: Bool { displaySwitch.awaitingFrame }
@@ -188,6 +187,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var sharesClipboard = false
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
+  private var foreground = false
   @ObservationIgnored private var pausedByScene = false
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
@@ -250,7 +250,7 @@ final class RemoteDesktopStream {
 
   /// Active monitor metadata when reported by the host.
   var activeDisplay: RemoteDesktopDisplay? {
-    displays.first { $0.index == activeDisplayIndex } ?? displays.first
+    displaySwitch.active
   }
 
   /// Logical dimensions of the active monitor used for relative trackpad projection.
@@ -280,6 +280,28 @@ final class RemoteDesktopStream {
   }
 
   var canControl: Bool { hasControl && !displaySwitch.needsPicture }
+  var waitingWithControl: Bool { hasControl && displaySwitch.needsPicture }
+
+  var canWake: Bool {
+    displaySwitch.canWake(hasControl: hasControl, foreground: foreground)
+  }
+
+  /// The only press allowed over an unavailable picture. Never consume sticky modifiers.
+  func sendWake() {
+    guard let viewerId, let event = displaySwitch.wake(hasControl: hasControl, foreground: foreground) else { return }
+    if let binarySession {
+      binarySession.send(.input(event))
+    } else {
+      let token = displayGeneration
+      Task { [weak self] in
+        guard let self, self.viewerId == viewerId, self.displayGeneration == token,
+          self.displaySwitch.wakeSent, self.hasControl, self.foreground
+        else { return }
+        try? await self.client.input(viewerId: viewerId, event: event)
+      }
+    }
+    scheduleFirstFrameWatchdog(for: viewerId, generation: generation)
+  }
 
   /// Waiting over the previous picture should not by itself dismiss an open keyboard.
   var canKeepKeyboard: Bool { hasControl && !isSwitchingDisplay && hasRenderedFrame }
@@ -406,16 +428,17 @@ final class RemoteDesktopStream {
       connectionState = .connected
       viewerId = "gallery"
       mode = .control
-      displays = [
+      var screens = [
         RemoteDesktopDisplay(
           id: 1, index: 0, name: "Built-in Display", width: Int(size.width), height: Int(size.height),
           scaleFactor: 2, primary: true)
       ]
       if RemoteDesktopGallery.has("displays") {
-        displays.append(
+        screens.append(
           RemoteDesktopDisplay(
             id: 2, index: 1, name: "Studio Display", width: 2560, height: 1440, scaleFactor: 2, primary: false))
       }
+      displaySwitch.offer(screens)
       if RemoteDesktopGallery.has("controlled") {
         mode = .view
         activeController = RemoteDesktopControllerInfo(viewerId: "tablet", deviceId: "tablet", deviceName: "iPad")
@@ -500,9 +523,9 @@ final class RemoteDesktopStream {
 
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
   /// reconnects automatically with a fresh keyframe upon returning from it.
-  func setSceneActive(_ active: Bool, soundActive: Bool) {
-    self.soundActive = soundActive
-    sound?.setActive(soundActive)
+  func setSceneActive(_ active: Bool, foreground: Bool) {
+    self.foreground = foreground
+    sound?.setActive(foreground)
     guard sceneActive != active else { return }
     sceneActive = active
     guard started else { return }
@@ -511,6 +534,7 @@ final class RemoteDesktopStream {
       cancelNodeSwitch()
       stopScrollGlide()
       releaseInput()
+      firstFrameWatchdog.close()
       gate.lost()
       guard !pausedByScene else { return }
       pausedByScene = true
@@ -652,11 +676,10 @@ final class RemoteDesktopStream {
     guard let currentViewerId = viewerId, index != activeDisplayIndex else { return }
     let previousDisplayIndex = activeDisplayIndex
     resetDisplayInput()
-    beginDisplaySwitch()
+    beginDisplaySwitch(to: index)
 
     let gen = generation
     let switchGen = displayGeneration
-    activeDisplayIndex = index
     if let target = displays.first(where: { $0.index == index }), target.width > 0, target.height > 0 {
       pictureSize = CGSize(width: target.width, height: target.height)
     }
@@ -671,19 +694,13 @@ final class RemoteDesktopStream {
         guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId else {
           return
         }
-        if result.activeDisplayIndex != self.activeDisplayIndex {
-          self.beginDisplaySwitch()
-        }
-        self.activeDisplayIndex = result.activeDisplayIndex
-        if result.display.width > 0, result.display.height > 0 {
-          self.pictureSize = CGSize(width: result.display.width, height: result.display.height)
-        }
+        let update = self.displaySwitch.selected(result, foreground: self.sceneActive && !self.pausedByScene)
+        self.applyDisplaysUpdate(update)
         self.resetCursorForDisplayChange()
       } catch {
         guard self.generation == gen, self.viewerId == currentViewerId, self.displaySwitch.acceptsReply(switchGen)
         else { return }
-        self.beginDisplaySwitch()
-        self.activeDisplayIndex = previousDisplayIndex
+        self.beginDisplaySwitch(to: previousDisplayIndex)
         if let previous = self.displays.first(where: { $0.index == previousDisplayIndex }),
           previous.width > 0, previous.height > 0
         {
@@ -727,7 +744,7 @@ final class RemoteDesktopStream {
     if sound == nil, capabilities.names.contains(RemoteDesktopCapabilities.audioListen) {
       let listener = RemoteDesktopAudioListener(
         hostID: host.id, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
-      listener.setActive(soundActive)
+      listener.setActive(foreground)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
           Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
@@ -1401,8 +1418,8 @@ final class RemoteDesktopStream {
     case .sessionReady(
       let readyViewerId,
       let readyMode,
-      let readyDisplays,
-      let readyDisplayIndex,
+      _,
+      _,
       let readyCodec,
       let readyHardware,
       let readyWidth,
@@ -1413,10 +1430,11 @@ final class RemoteDesktopStream {
       let capabilities
     ):
       sharesClipboard = readyClipboard
-      viewerId = readyViewerId
+      let update = displaySwitch.receive(
+        control, foreground: sceneActive && !pausedByScene, lastFrameIndex: gate.lastFrameIndex)
+      if mode == .control && readyMode == .view && !update.releaseInput { releaseInput() }
+      applyDisplaysUpdate(update, readyViewer: readyViewerId)
       if let readyMode { mode = readyMode }
-      displays = readyDisplays
-      activeDisplayIndex = readyDisplayIndex
       codec = readyCodec
       hardwareEncoded = readyHardware
       activeController = controller
@@ -1441,12 +1459,12 @@ final class RemoteDesktopStream {
         pausedByScene = true
         phase = .paused
         binarySession?.send(.videoPause(paused: true))
-      } else {
-        scheduleFirstFrameWatchdog(for: readyViewerId, generation: gen)
       }
 
-    case .displaysChanged(let nextDisplays, let nextIndex):
-      applyDisplaysUpdate(nextDisplays, activeIndex: nextIndex)
+    case .displaysChanged:
+      let update = displaySwitch.receive(
+        control, foreground: sceneActive && !pausedByScene, lastFrameIndex: gate.lastFrameIndex)
+      applyDisplaysUpdate(update)
 
     case .cursorState(let nextCursor):
       handleHostCursorState(nextCursor)
@@ -1464,6 +1482,8 @@ final class RemoteDesktopStream {
       privacy.changed(state, removable: removable)
 
     case .notice(let code, let rawCode, let message):
+      let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene)
+      applyDisplayNotice(update)
       clipboard.notice(code)
       switch code.effect(on: notice?.code, message: message) {
       case .clear:
@@ -1643,8 +1663,8 @@ final class RemoteDesktopStream {
         self.viewerId = result.viewerId
         self.ownViewerIds.insert(result.viewerId)
         self.mode = result.mode
-        self.displays = result.displays
-        self.activeDisplayIndex = result.activeDisplayIndex
+        let update = self.displaySwitch.open(result, foreground: self.sceneActive && !self.pausedByScene)
+        self.applyDisplaysUpdate(update)
         self.codec = result.codec
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
@@ -1660,8 +1680,6 @@ final class RemoteDesktopStream {
           self.pausedByScene = true
           self.phase = .paused
           _ = try? await self.client.pause(viewerId: result.viewerId, paused: true)
-        } else {
-          self.scheduleFirstFrameWatchdog(for: result.viewerId, generation: gen)
         }
         for event in self.openBuffer.resolve(viewerId: result.viewerId) {
           self.apply(event)
@@ -1725,7 +1743,7 @@ final class RemoteDesktopStream {
       guard let event else { return }
       if !usingLegacyRpc {
         if case .status(let status) = event {
-          if !status.displays.isEmpty, displays.isEmpty { displays = status.displays }
+          displaySwitch.offer(status.displays)
           activeController = status.activeController
           agentOperator = status.agentOperator
         }
@@ -1741,9 +1759,7 @@ final class RemoteDesktopStream {
   private func apply(_ event: RemoteDesktopEvent) {
     switch event {
     case .status(let status):
-      if !status.displays.isEmpty, displays.isEmpty {
-        displays = status.displays
-      }
+      displaySwitch.offer(status.displays)
       activeController = status.activeController
       agentOperator = status.agentOperator
 
@@ -1760,9 +1776,10 @@ final class RemoteDesktopStream {
       guard eventViewerId == viewerId else { return }
       handleHostCursorState(nextCursor)
 
-    case .displays(let eventViewerId, let nextDisplays, let nextIndex):
+    case .displays(let eventViewerId, _, _):
       guard eventViewerId == viewerId else { return }
-      applyDisplaysUpdate(nextDisplays, activeIndex: nextIndex)
+      let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene)
+      applyDisplaysUpdate(update)
 
     case .modeChanged(let eventViewerId, let nextMode, let controller):
       guard eventViewerId == viewerId else { return }
@@ -1774,6 +1791,8 @@ final class RemoteDesktopStream {
 
     case .notice(let eventViewerId, let code, let rawCode, let message):
       guard eventViewerId == viewerId else { return }
+      let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene)
+      applyDisplayNotice(update)
       take(code, rawCode, message)
 
     case .stats(let eventViewerId, let stats):
@@ -1794,7 +1813,7 @@ final class RemoteDesktopStream {
   // MARK: - Decode & Latest-Frame Rendering
 
   private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool) {
-    if isSwitchingDisplay, frame.displayIndex != activeDisplayIndex {
+    guard let job = gate.receive(frame, display: displaySwitch, showingJPEG: usingJpegFallback) else {
       // Ignore stale in-flight frames from the previous display so they cannot render or
       // overwrite the new display's aspect ratio / `pictureSize`.
       if !binaryMode {
@@ -1803,7 +1822,6 @@ final class RemoteDesktopStream {
       return
     }
     if isSwitchingDisplay { displaySwitch.hostConfirmed() }
-    let frameDisplayGen = displayGeneration
     if frame.width > 0, frame.height > 0 {
       let announced = CGSize(width: frame.width, height: frame.height)
       if pictureSize == nil { pictureSize = announced }
@@ -1812,10 +1830,10 @@ final class RemoteDesktopStream {
     if hardwareEncoded != frame.hardwareEncoded { hardwareEncoded = frame.hardwareEncoded }
 
     let seq = frame.seq
-    switch gate.admit(frame.kind) {
+    switch job.step {
     case .configure:
       decoder.configure(record: frame.data, codec: .h264) { [weak self] size in
-        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
+        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
         if let size, size.width > 0, size.height > 0 {
           if self.pictureSize != size { self.pictureSize = size }
         } else if size == nil {
@@ -1836,7 +1854,7 @@ final class RemoteDesktopStream {
         let image = await Task.detached(priority: .userInitiated) {
           UIImage(data: data)?.preparingForDisplay()
         }.value
-        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
+        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
         self.pendingJpegDecodes = max(0, self.pendingJpegDecodes - 1)
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         // Render only the latest JPEG frame when bursts queue up.
@@ -1871,9 +1889,8 @@ final class RemoteDesktopStream {
 
     case .decode:
       let startedAt = ContinuousClock.now
-      let awaitingSwitchFrame = isSwitchingDisplay
-      decoder.decode(frame.data, dropStaleDisplay: !awaitingSwitchFrame) { [weak self] outcome in
-        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
+      decoder.decode(frame.data, dropStaleDisplay: job.dropStaleDisplay) { [weak self] outcome in
+        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
@@ -1997,6 +2014,9 @@ final class RemoteDesktopStream {
   }
 
   private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int) {
+    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !firstFrameWatchdog.isArmed,
+      displaySwitch.unavailable == nil || displaySwitch.wakeSent
+    else { return }
     firstFrameWatchdog.arm(
       viewerId: targetViewerId,
       generation: gen,
@@ -2194,6 +2214,7 @@ final class RemoteDesktopStream {
   }
 
   private func resumeLegacyPicture() {
+    firstFrameWatchdog.close()
     displaySwitch.interrupted()
     gate.lost()
     pendingJpegDecodes = 0
@@ -2207,44 +2228,48 @@ final class RemoteDesktopStream {
     resetCursorForDisplayChange()
   }
 
-  private func beginDisplaySwitch() {
-    displaySwitch.begin()
-    fallbackImage = nil
-    usingJpegFallback = false
-    pendingJpegDecodes = 0
-    gate.lost()
-    decoder.reset()
-    decoder.layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
-    // A binary display selection has no reply. Bound the wait for a matching picture,
-    // including when the monitor disappeared or the host keeps sending the old display.
+  private func beginDisplaySwitch(to index: Int) {
+    displaySwitch.begin(index: index)
+    clearDisplayPicture()
     if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
   }
 
-  private func applyDisplaysUpdate(_ nextDisplays: [RemoteDesktopDisplay], activeIndex nextIndex: Int) {
-    if isSwitchingDisplay { displaySwitch.hostConfirmed() }
-    let previousIndex = activeDisplayIndex
-    let previousDisplay = activeDisplay
-    displays = nextDisplays
-    activeDisplayIndex = nextIndex
-    let updatedDisplay = activeDisplay
-    if let active = updatedDisplay, active.width > 0, active.height > 0 {
+  private func clearDisplayPicture() {
+    firstFrameWatchdog.close()
+    fallbackImage = nil
+    usingJpegFallback = false
+    pendingJpegDecodes = 0
+    lastRecovery = nil
+    gate.lost()
+    decoder.reset(clearPicture: true)
+  }
+
+  private func applyDisplayNotice(_ update: RemoteDesktopDisplaySwitch.Change) {
+    guard update.lostPicture || update.recovered else { return }
+    applyDisplaysUpdate(update)
+  }
+
+  private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
+    if update.releaseInput { resetDisplayInput() }
+    if let readyViewer { viewerId = readyViewer }
+    if update.clearPicture { clearDisplayPicture() }
+    if update.lostPicture {
+      firstFrameWatchdog.close()
+      gate.lost()
+      pendingJpegDecodes = 0
+    }
+    if update.recovered {
+      if notice?.code == .displayAsleep || notice?.code == .noActiveDisplay { dismissNotice() }
+      lastRecovery = nil
+    }
+    if let active = activeDisplay, active.width > 0, active.height > 0 {
       pictureSize = CGSize(width: active.width, height: active.height)
     }
-    let topologyChanged =
-      previousIndex != nextIndex
-      || previousDisplay?.id != updatedDisplay?.id
-      || previousDisplay?.width != updatedDisplay?.width
-      || previousDisplay?.height != updatedDisplay?.height
-      || previousDisplay?.scaleFactor != updatedDisplay?.scaleFactor
-    if previousIndex != nextIndex {
-      stopScrollGlide()
+    // A display list can arrive before ready supplies the viewer needed to start the clock.
+    if update.armWatchdog || readyViewer != nil, let viewerId {
+      scheduleFirstFrameWatchdog(for: viewerId, generation: generation)
     }
-    if topologyChanged {
-      resetDisplayInput()
-      if previousIndex != nextIndex {
-        beginDisplaySwitch()
-      }
-    }
+    if update.requestPicture { requestKeyframeRecovery() }
   }
 
   private func handleHostCursorState(_ nextCursor: RemoteDesktopCursorState) {

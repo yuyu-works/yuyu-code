@@ -64,7 +64,7 @@ struct RemoteDesktopView: View {
       OrientationLock.allowLandscape(orientationToken)
       UIApplication.shared.isIdleTimerDisabled = true
       stream.start()
-      stream.setSceneActive(scenePhase != .background, soundActive: scenePhase == .active)
+      stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
     }
     .onDisappear {
       stream.stop()
@@ -75,7 +75,7 @@ struct RemoteDesktopView: View {
       // Control Center over the app, or a call, takes the hands off the computer, not its picture.
       if next != .active { stream.stopScrollGlide() }
       if next == .inactive { stream.releaseInput() }
-      stream.setSceneActive(next != .background, soundActive: next == .active)
+      stream.setSceneActive(next != .background, foreground: next == .active)
     }
     .onChange(of: host.app?.networkChanges) { _, _ in
       stream.networkChanged()
@@ -277,6 +277,8 @@ struct RemoteDesktopView: View {
     let text =
       if stream.isWaitingForHost || stream.viewerId == nil || stream.phase.isEnded {
         RemoteDesktopText.string("Not connected to the computer yet.")
+      } else if stream.waitingWithControl {
+        String(localized: "Waiting for this display's picture…")
       } else if stream.touchLocked {
         RemoteDesktopText.string("View only is on. Turn it off in Controls.")
       } else if let name = stream.controllerName {
@@ -400,7 +402,7 @@ struct RemoteDesktopView: View {
   // MARK: - Connection / Restriction / Ended Card
 
   private var showsState: Bool {
-    showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting || stream.phase.isEnded
+    stream.canWake || showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting || stream.phase.isEnded
       || stream.isWaitingForHost
   }
 
@@ -431,6 +433,8 @@ struct RemoteDesktopView: View {
   @ViewBuilder private var stateContent: some View {
     if let prompt = stream.nodePrompt {
       nodeConsent(prompt)
+    } else if stream.canWake {
+      cardButton(Text("Wake", tableName: "Yuyu"), prominent: true) { stream.sendWake() }
     } else if stream.isWaitingForHost && !showsRouteCard {
       progress(Text(verbatim: host.statusLabel))
     } else {
