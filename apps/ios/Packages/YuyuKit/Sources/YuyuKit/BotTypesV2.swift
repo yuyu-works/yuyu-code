@@ -1041,6 +1041,12 @@ public enum BotPermissionMode {
     return widestAllowedRankedMode(harness: harness, ceiling: tier, allowFullAccess: false, choices: nil) ?? trimmed
   }
 
+  static func normalizedPick(agentId: String, mode: String, hostVersion: String?) -> String {
+    let id = harness(of: agentId)
+    return usesModeRules(harness: id, hostVersion: hostVersion)
+      ? normalizeModeAlias(harness: id, value: mode) : mode.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   /// Checks whether native permission `mode` is within `ceiling`, matching `botModeAllowedByCeiling`.
   public static func isAllowed(
     agentId: String, mode: String, ceiling: BotGrantLevel, hostVersion: String? = nil
@@ -1159,7 +1165,7 @@ public enum BotPermissionMode {
 
     // 1. Explicit composer pick (outside groups remain capped at their entry ceiling).
     if let rawExplicit = explicitMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawExplicit.isEmpty {
-      let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawExplicit) : rawExplicit
+      let normalized = normalizedPick(agentId: agentId, mode: rawExplicit, hostVersion: hostVersion)
       if choiceSet.contains(normalized),
         !outside || isAllowed(agentId: agentId, mode: normalized, ceiling: ceiling, hostVersion: hostVersion)
       {

@@ -1197,6 +1197,11 @@ interface CommandLoad {
   error?: Error;
 }
 
+interface AgentOptionsSource {
+  client: HostSessions;
+  generation: number;
+}
+
 interface CommandRead {
   client: HostSessions;
   generation: number;
@@ -1515,6 +1520,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botListsRead: Set<string> = new Set();
   // Sequence overlapping list reads per connection, independently of the launcher account.
   private listReadSequence: number = 0;
+  private latestBotRead: Record<string, number> = {};
+  private optionSources: Record<string, AgentOptionsSource> = {};
   private botListGeneration: WeakMap<HostSessions, number> = new WeakMap();
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
@@ -8731,6 +8738,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return client !== undefined && this.botListGeneration.get(client) === this.hostConnectionGeneration(hostId);
   }
 
+  hasCurrentBotDefaults(hostId: string): boolean {
+    const source = this.optionSources[hostId];
+    return source !== undefined && source.client === this.clients.get(hostId) &&
+      source.generation === this.hostConnectionGeneration(hostId) && this.hasCurrentBotList(hostId) &&
+      this.lastBotList.get(source.client) === this.latestBotRead[hostId];
+  }
+
   async refreshBots(hostId?: string): Promise<void> {
     const targetIds: string[] = hostId !== undefined
       ? [hostId]
@@ -8746,6 +8760,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             const askedAt = this.botChatsOrder.taken;
             const request = ++this.listReadSequence;
             const generation = this.hostConnectionGeneration(id);
+            this.latestBotRead = recordSet(this.latestBotRead, id, request);
             const update = await client.call(client.wire.listBots());
             report(update.botList === undefined ? 'failed' : 'ready');
             if (this.clients.get(id) !== client || update.botList === undefined ||
@@ -8834,6 +8849,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private forgetComposerLists(hostId: string): void {
+    this.latestBotRead = recordDropKey(this.latestBotRead, hostId);
+    this.optionSources = recordDropKey(this.optionSources, hostId);
     this.commandReads.delete(hostId);
     this.draftImageUnsupported = recordDropKey(this.draftImageUnsupported, hostId);
     this.commandsByHost = recordDropKey(this.commandsByHost, hostId);
@@ -8913,6 +8930,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const generation = this.hostConnectionGeneration(hostId);
     const requestedLogins = this.agentLogins.get(hostId);
     const changes = new Map<string, AgentStartOptions>();
+    this.optionSources = recordDropKey(this.optionSources, hostId);
     this.optionUpdates.set(hostId, changes);
     try {
       const res = await client.call(client.wire.listAgentOptions());
@@ -8932,6 +8950,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (!listed.has(option.agentId)) rows.push(option);
       });
       this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
+      const source: AgentOptionsSource = { client, generation };
+      this.optionSources = recordSet(this.optionSources, hostId, source);
       return true;
     } catch { return false; }
     finally {
@@ -14417,6 +14437,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.sshLeasesLoadedHosts.clear();
     this.sshLeasesInFlight.clear();
     this.agentOptionsByHost = {};
+    this.latestBotRead = {};
+    this.optionSources = {};
     this.optionUpdates.clear();
     this.agentLogins.clear();
     this.commandsByHost = {};

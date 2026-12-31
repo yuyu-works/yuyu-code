@@ -16859,6 +16859,17 @@
         }
       }
     },
+    "This permission mode is unavailable in this chat. Choose another mode before sending.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前对话不能使用这个权限模式，请重新选择后再发送。"
+          }
+        }
+      }
+    },
     "This phone": {
       "extractionState": "manual",
       "localizations": {
