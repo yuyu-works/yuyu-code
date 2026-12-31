@@ -361,8 +361,9 @@ export function taskWorktreeRequest(value: unknown, platform: Platform): TaskWor
 }
 
 /** What a client that shows commits off the branch says it showed; an older one leaves it out. */
-function checkedOut(o: Fields): Pick<WorktreeInspection, 'checkout' | 'unsavedHead'> {
+function checkedOut(o: Fields): Pick<WorktreeInspection, 'checkout' | 'unsavedHead' | 'draft'> {
   return {
+    ...(o.draft === undefined ? {} : { draft: string(o, 'draft', 64) }),
     ...(o.checkout === undefined ? {} : { checkout: fullObjectId(o, 'checkout') }),
     ...(optionalFlag(o, 'unsavedHead') === true ? { unsavedHead: true } : {}),
   }

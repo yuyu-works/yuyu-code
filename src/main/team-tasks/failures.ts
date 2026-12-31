@@ -10,6 +10,7 @@ import {
 } from '@shared/teams'
 import type { PortError } from '@shared/port-rpc'
 import { describeError, type Logger } from '../log'
+import { needsUpdate, updateFailure } from '../teams/update-required'
 import type { TeamHttpError } from '../teams/http'
 
 /** Where failures go that no window is told of. */
@@ -75,6 +76,7 @@ const codes: Record<string, TeamTaskErrorCode> = {
 }
 
 export function failureOf(error: TeamHttpError): TeamTaskFailure {
+  if (needsUpdate(error)) return updateFailure
   const { errorCode, fromServer, status, body } = error
   const message = `${status} ${errorCode}${error.message ? ` ${error.message}` : ''}`
   if (!fromServer) {
@@ -87,13 +89,13 @@ export function failureOf(error: TeamHttpError): TeamTaskFailure {
   if (now && Number.isSafeInteger(body?.revision)) {
     failure.current = { status: now, revision: body!.revision as number }
   }
-  const { quota, limit, retryAfter } = body ?? {}
+  const { quota, limit } = body ?? {}
   const name = TEAM_TASK_QUOTAS.find((known) => known === quota)
   if (failure.code === 'quota_exceeded' && name && Number.isSafeInteger(limit)) {
     failure.quota = { name, limit: limit as number }
   }
-  if (failure.code === 'too_many_requests' && typeof retryAfter === 'number' && retryAfter > 0) {
-    failure.retryAfterMs = Math.ceil(retryAfter * 1000)
+  if (failure.code === 'too_many_requests' && error.retryAfterMs) {
+    failure.retryAfterMs = error.retryAfterMs
   }
   return failure
 }

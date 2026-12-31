@@ -1,5 +1,49 @@
 import Foundation
 
+/// A switch notice owns the write it can undo, including one still in flight.
+@MainActor
+public final class ProviderDefaultChange: Equatable {
+  private let agentId: String
+  private let previous: AgentDefaultProviderChoice?
+  private let update: @MainActor (AgentProvidersConfig) -> Void
+  let saved: Task<AgentDefaultProviderChoice?, Never>
+
+  public nonisolated static func == (lhs: ProviderDefaultChange, rhs: ProviderDefaultChange) -> Bool { lhs === rhs }
+
+  public init(
+    client: HostClient, agentId: String, previous: AgentDefaultProviderChoice?, choice: AgentDefaultProviderChoice,
+    replacing prior: ProviderDefaultChange? = nil, update: @escaping @MainActor (AgentProvidersConfig) -> Void
+  ) {
+    self.agentId = agentId
+    self.previous = if let prior, prior.agentId == agentId { prior.previous } else { previous }
+    self.update = update
+    saved = Task {
+      _ = await prior?.saved.value
+      guard let config = try? await client.setAgentDefaultProvider(agentId, choice: choice) else { return nil }
+      update(config)
+      var expected = choice
+      if expected.model == "" { expected.model = nil }
+      return config.defaultSelection == expected ? expected : nil
+    }
+  }
+
+  fileprivate func restore(using client: HostClient) async {
+    guard let written = await saved.value,
+      let current: AgentProvidersConfig = try? await client.call("agentProviders.get", ["agentId": .string(agentId)])
+    else { return }
+    // Another device may have picked a different model, even on the same provider.
+    guard current.defaultSelection == written, previous != written,
+      !(current.isOfficialDisabled && previous?.kind == .official)
+    else {
+      update(current)
+      return
+    }
+    if let restored = try? await client.setAgentDefaultProvider(agentId, choice: previous) {
+      update(restored)
+    }
+  }
+}
+
 extension HostClient {
   // MARK: Model providers (`providers.*` & `agentProviders.*`)
 
@@ -112,5 +156,12 @@ extension HostClient {
     ]
     if sameProtocol { params["sameProtocol"] = .bool(true) }
     return try await call("sessions.setProvider", .object(params))
+  }
+
+  public func undoProviderSwitch(
+    _ sessionId: String, provider: SessionProviderView?, defaultChange: ProviderDefaultChange?
+  ) async throws {
+    _ = try await setSessionProvider(sessionId, provider: provider, sameProtocol: true)
+    await defaultChange?.restore(using: self)
   }
 }

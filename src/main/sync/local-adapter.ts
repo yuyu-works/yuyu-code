@@ -18,6 +18,7 @@ import {
 } from '@shared/config-sync'
 import {
   isPortableAgent,
+  memorySyncFingerprint,
   normalizeLocalCustomSkillId,
   withLocalAgentIds,
   withLocalAgents,
@@ -26,7 +27,6 @@ import {
   type HostSyncBotPersonaItem,
   type HostSyncBotPersonaSnapshot,
   type HostSyncCustomSkillItem,
-  type HostSyncMemoryEntry,
   type HostSyncModelProviderItem,
   type HostSyncPluginItem,
   type HostSyncProjectMetaItem,
@@ -111,6 +111,7 @@ import {
   exportPortableWorkspace,
   isAddedAgentEnv,
   isClearedSetting,
+  memoryItemId,
   sanitizeSshBookmark,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
@@ -1119,14 +1120,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const modelProviderUpsertIds: string[] = []
     const modelProviderDeletes: string[] = []
     const modelProviderDeleteIds: string[] = []
-    const memoryUpserts: HostSyncMemoryEntry[] = []
+    const memoryUpserts: NonNullable<HostSyncApplyRequest['memoryUpserts']> = []
     const memoryUpsertIds: string[] = []
-    const memoryDeletes: Array<{
-      layer: 'global' | 'project' | 'bot'
-      id: string
-      projectKey?: string | null
-      botId?: string | null
-    }> = []
+    const memoryDeletes: NonNullable<HostSyncApplyRequest['memoryDeletes']> = []
     const memoryDeleteIds: string[] = []
     const projectMetaUpserts: HostSyncProjectMetaItem[] = []
     const projectMetaUpsertIds: string[] = []
@@ -2631,6 +2627,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(workflowDeletes.length > 0 ? { workflowDeletes } : {}),
     }
 
+    // Project aliases may have been remapped to a different local key.
+    if (batch.expectedMemories) {
+      for (const item of [...memoryUpserts, ...memoryDeletes]) {
+        const key = memoryItemId(item)
+        const expected = batch.expectedMemories[key]
+        const guards = (stage2Request.expectedMemoryFingerprints ??= {})
+        guards[key] = expected ? memorySyncFingerprint(expected) : null
+      }
+    }
     if (Object.keys(stage2Request).length > 0) {
       const hostDeletes = [
         ['skills', customSkillDeleteIds, 'customSkillDeletes'],

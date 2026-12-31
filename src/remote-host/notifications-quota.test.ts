@@ -16,6 +16,7 @@ vi.mock('@shared/remote/push', async (original) => ({
 }))
 vi.mock('./web-push', () => ({
   encryptWebPush: () => new Uint8Array(1),
+  openWebPushSecrets: () => ({ auth: new Uint8Array(16), vapidPrivateKey: new Uint8Array(32) }),
   vapidAuthorization: () => 'test',
 }))
 
@@ -201,3 +202,75 @@ for (const path of ['alert', 'activity', 'browser'] as const) {
     expect(dropped).toHaveBeenCalledOnce()
   })
 }
+
+it.each(['settled', 'disabled', 'still waiting'])(
+  'rechecks a workflow alert before retrying Web Push (%s)',
+  async (change) => {
+    const device = { id: 'browser', publicKey: 'device' }
+    let push: DevicePush = {
+      target: null,
+      web: { endpoint: 'https://example.test', p256dh: 'AA', vapidKey: 'AA', sealed: 'test' },
+      choices: { ...DEFAULT_CHOICES, permission: true, onlyAway: false },
+    }
+    const fetch = vi
+      .fn(async () => new Response())
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    const notifications = new DeviceNotifications({
+      devices: {
+        get: () => device,
+        list: () => [device],
+        push: () => push,
+        setPush: async (_id: string, next: DevicePush) => {
+          push = next
+          return true
+        },
+      } as unknown as DeviceStore,
+      key: { publicKey: new Uint8Array(32), sign: async () => new Uint8Array(64) },
+      hostId: 'host',
+      hostName: () => 'Host',
+      token: () => 'test',
+      url: 'https://example.test',
+      storeKey: new Uint8Array(32),
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      log: () => {},
+      mergeMs: 1,
+      retry: { firstMs: 1000, attempts: 2 },
+      fetch,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      notifications.attention({
+        kind: 'permission',
+        taskId: 'workflow',
+        sessionId: 'step',
+        title: 'Review',
+        body: '',
+        inFront: false,
+        devices: [],
+      })
+      vi.advanceTimersByTime(1)
+      await drain()
+      expect(fetch).toHaveBeenCalledOnce()
+      if (change === 'settled') {
+        notifications.setActivity({
+          running: [],
+          error: [],
+          ended: [],
+          limit: null,
+          waitingMeta: {},
+          follow: { bySession: {}, tasks: {} },
+        })
+      } else if (change === 'disabled') {
+        await notifications.update(device.id, { choices: { permission: false } })
+      }
+      vi.advanceTimersByTime(1000)
+      await drain()
+      expect(fetch).toHaveBeenCalledTimes(change === 'still waiting' ? 2 : 1)
+    } finally {
+      notifications.stop()
+      vi.useRealTimers()
+    }
+  },
+)

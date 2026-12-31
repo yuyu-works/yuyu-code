@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Top-bar badge state for the Home Inbox button: counts ONLY blocking requests (`Needs you`)
 /// across all paired computers. Non-blocking agent messages and ready sessions never increment it,
@@ -333,8 +334,44 @@ public enum InboxTabDot: Equatable, Hashable, Sendable {
   case waiting
 }
 
+/// A single wake-up for all hosts. A sleeping device can miss a deadline, so foregrounding
+/// also publishes the current wall time and discards any expired deadlines.
+@MainActor @Observable
+public final class InboxDeferralClock {
+  public private(set) var nowMs: Double
+  private let now: () -> Double
+  private let schedule: (Double, @escaping @MainActor () -> Void) -> () -> Void
+  @ObservationIgnored private var deadlines: [Double] = []
+  @ObservationIgnored private var cancel: (() -> Void)?
+
+  public init(
+    now: @escaping () -> Double = { Date.now.timeIntervalSince1970 * 1000 },
+    schedule: @escaping (Double, @escaping @MainActor () -> Void) -> () -> Void
+  ) {
+    self.now = now
+    self.schedule = schedule
+    nowMs = now()
+  }
+
+  public func update(_ state: AgentInboxReducerState) {
+    let updated = state.items.values.compactMap { $0.item.status == .open ? $0.item.laterAt : nil }
+    guard updated != deadlines else { return }
+    deadlines = updated
+    reschedule()
+  }
+
+  public func reschedule() {
+    cancel?()
+    cancel = nil
+    let time = now()
+    nowMs = time
+    guard let next = deadlines.lazy.filter({ $0.isFinite && $0 > time }).min() else { return }
+    cancel = schedule(next - time) { [weak self] in self?.reschedule() }
+  }
+}
+
 /// Pure read-state tracker for an open Inbox message page:
-/// - Automatically marks the entire sender read when the page is visible and the app is active.
+/// - Marks only the read target (one message or an unpinned sender) while visible and active.
 /// - Does not mark newly arrived messages read while the app is backgrounded or the page is obscured;
 ///   marks them once the app returns to the foreground and the page is visible.
 /// - Preserves an explicit "Mark as unread" action when staying on the page (e.g. iPad split view)
@@ -361,7 +398,16 @@ public struct InboxDetailReadTracker: Equatable, Sendable {
     attemptedUnreadIds.removeAll()
   }
 
-  /// Evaluates whether the detail page should mark the entire sender as read right now.
+  public mutating func automaticReads(
+    thread: InboxSenderThread?, isPageVisible: Bool, isAppForeground: Bool
+  ) -> [ScopedAgentInboxItem] {
+    guard shouldAutoMarkSenderRead(thread: thread, isPageVisible: isPageVisible, isAppForeground: isAppForeground),
+      let thread
+    else { return [] }
+    return thread.allItems.filter(\.unread).map { ScopedAgentInboxItem(hostId: thread.hostId, item: $0) }
+  }
+
+  /// Evaluates whether the visible read target should be marked as read right now.
   public mutating func shouldAutoMarkSenderRead(
     thread: InboxSenderThread?,
     isPageVisible: Bool,
@@ -411,16 +457,29 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   public var scopedSender: ScopedInboxSender { ScopedInboxSender(hostId: hostId, sender: sender) }
   public var allItems: [AgentInboxItem] { [latest] + earlier }
 
-  /// True when an unmuted `hand_off` item is still open and waiting for the user.
+  /// Newest open, non-deferred `hand_off` item for an unmuted sender, even when a newer report followed it.
+  public func waitingMessage(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> AgentInboxItem? {
+    guard !isMuted else { return nil }
+    return allItems.first { $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs) }
+  }
+
+  /// True when tapping a Bot thread should go straight to its chat instead of a message page.
+  public var opensBotPage: Bool { inboxRoute() == nil }
+
+  /// True when an unmuted, non-deferred `hand_off` item is still open and waiting for the user.
   public var hasWaitingHandOff: Bool {
-    guard !isMuted else { return false }
-    return allItems.contains { $0.kind == .handOff && $0.status == .open }
+    waitingMessage() != nil
+  }
+
+  public func indicator(nowMs: Double) -> InboxTabDot {
+    guard !isMuted else { return .none }
+    if waitingMessage(nowMs: nowMs) != nil { return .waiting }
+    return allItems.contains(where: \.unread) ? .unread : .none
   }
 
   /// True when this sender has any unread message and is neither muted nor waiting on a hand-off.
   public var hasUnread: Bool {
-    guard !isMuted, !hasWaitingHandOff else { return false }
-    return allItems.contains(where: \.unread)
+    indicator(nowMs: Date.now.timeIntervalSince1970 * 1000) == .unread
   }
 
   /// True when the newest message is an unread failure from an unmuted sender (styled in red).
@@ -719,6 +778,18 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     }
   }
 
+  /// Replaces a single message only when the local copy still matches `expected`, so a rollback
+  /// or late RPC response cannot overwrite a newer live event or resurrect a removed message.
+  @discardableResult
+  public mutating func replaceItem(hostId: String, expected: AgentInboxItem, with next: AgentInboxItem) -> Bool {
+    let key = "\(hostId)/\(expected.id)"
+    guard next.id == expected.id, items[key]?.item == expected else { return false }
+    localReads[key] = nil
+    checkPendingReply(key: key, next: next)
+    items[key] = ScopedAgentInboxItem(hostId: hostId, item: next)
+    return true
+  }
+
   /// Returns all currently unread items across all hosts (or a single host) for rollback snapshots.
   public func unreadItems(hostId: String? = nil) -> [ScopedAgentInboxItem] {
     items.values.filter { scoped in
@@ -834,9 +905,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     )
   }
 
-  /// Inbox tab dot state across visible items: orange when an unmuted hand-off waits, else blue
-  /// when something is unread.
+  /// Inbox tab dot state across visible items: orange when an unmuted, non-deferred hand-off
+  /// waits, else blue when something is unread.
   public func tabDot(
+    nowMs: Double = Date.now.timeIntervalSince1970 * 1000,
     isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
     isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
     taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
@@ -853,7 +925,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       else { continue }
       let sender = scoped.item.resolvedSender
       guard !isMuted(hostId: scoped.hostId, sender: sender) else { continue }
-      if scoped.item.kind == .handOff && scoped.item.status == .open {
+      if scoped.item.kind == .handOff && scoped.item.status == .open && !scoped.item.isDeferred(nowMs: nowMs) {
         return .waiting
       }
       if scoped.item.unread {
@@ -1048,7 +1120,7 @@ public enum AgentInboxApprovalAction: Equatable, Hashable, Sendable {
   /// Explicit Decline button. Always preserves `.decline` semantics even when a note is present,
   /// matching desktop and Android (`agentInbox.answer` has no note-bearing decline payload).
   case decline
-  /// Primary Approve / Send button: sends `.approve` when the note is empty, or `.reply(text:)` when non-empty.
+  /// Approve when there is no choice or note to send.
   case primary
 }
 
@@ -1081,21 +1153,22 @@ public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
   ///
   /// - `decline`: always resolves to `.decline` with `.declined` label regardless of draft note text,
   ///   preventing Decline from degrading into a generic `.reply`.
-  /// - `primary`: resolves to `.approve` with `.approved` label when the trimmed note is empty,
-  ///   or `.reply(option: nil, text: trimmed)` with `nil` label when a non-empty note is entered.
+  /// - `primary`: submits the selected option and any note. Only a plain approval uses `.approve`.
   public static func resolve(
     action: AgentInboxApprovalAction,
-    note: String
+    note: String,
+    selectedOption: AgentInboxOption? = nil
   ) -> AgentInboxApprovalSubmission {
     switch action {
     case .decline:
       return AgentInboxApprovalSubmission(answer: .decline, label: .declined)
     case .primary:
       let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-      if trimmed.isEmpty {
+      if selectedOption == nil && trimmed.isEmpty {
         return AgentInboxApprovalSubmission(answer: .approve, label: .approved)
       }
-      return AgentInboxApprovalSubmission(answer: .reply(option: nil, text: trimmed), label: nil)
+      return AgentInboxApprovalSubmission(
+        answer: .reply(option: selectedOption?.id, text: trimmed.isEmpty ? nil : trimmed), label: nil)
     }
   }
 }
@@ -1117,6 +1190,7 @@ public struct InboxReplyDraft: Sendable, Equatable {
   }
 
   public var reply: String { suggestion ?? text }
+  public var unsentText: String { text.isEmpty ? reply : text }
   public var hasNote: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
   public func activeOption(for item: AgentInboxItem) -> AgentInboxOption? {
@@ -1553,9 +1627,59 @@ public enum OverviewRunningNowLogic {
 
 // MARK: - Auto-Archive Summary Attachments & PR Deduplication
 
+public enum InboxItemAction: Equatable, Sendable {
+  case later, archive, reopen
+
+  public func optimisticUpdate(
+    of previous: AgentInboxItem, nowMs: Double = Date.now.timeIntervalSince1970 * 1000
+  ) -> AgentInboxItem? {
+    guard previous.status == (self == .reopen ? .done : .open), previous.autoArchiveSummary != true else { return nil }
+    var item = previous
+    switch self {
+    case .later:
+      item.unread = false
+      item.laterAt = nowMs + 60 * 60_000
+    case .archive:
+      item.status = .done
+      item.unread = false
+      item.laterAt = nil
+      item.done = AgentInboxDone(
+        answer: .archive, at: nowMs, label: "Archived", outcome: ["Archived"],
+        artifacts: previous.artifacts?.isEmpty == false ? previous.artifacts : nil)
+    case .reopen:
+      item.status = .open
+      item.done = nil
+      item.laterAt = nil
+    }
+    return item
+  }
+
+  public func request(client: HostClient, itemId: String) async throws -> AgentInboxItem {
+    switch self {
+    case .later: try await client.agentInboxLater(id: itemId)
+    case .archive: try await client.agentInboxArchive(id: itemId)
+    case .reopen: try await client.agentInboxReopen(id: itemId)
+    }
+  }
+
+  public func shouldDismiss(draft: InboxReplyDraft, inSplitView: Bool) -> Bool {
+    !inSplitView && (self == .later || (self == .archive && draft.unsentText.isEmpty))
+  }
+}
+
 /// Resolves whether an Inbox message's backing session is currently archived, preferring live
 /// `SessionSummary.archivedAt` over the snapshot recorded on the Inbox item.
-public enum InboxArchiveState {
+public enum InboxArchiveState: Equatable, Sendable {
+  case active, message, session, container
+
+  public var allowsItemActions: Bool { self == .active || self == .message }
+
+  public static func resolve(item: AgentInboxItem, sessionArchived: Bool, containerArchived: Bool) -> Self {
+    if sessionArchived { return .session }
+    if containerArchived { return .container }
+    return item.isArchivedInInbox ? .message : .active
+  }
+
   public static func isSessionArchived(summary: SessionSummary?, item: AgentInboxItem) -> Bool {
     if let summary {
       return summary.archivedAt != nil

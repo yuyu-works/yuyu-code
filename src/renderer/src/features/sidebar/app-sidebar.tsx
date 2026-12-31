@@ -607,7 +607,9 @@ export function SidebarList() {
                     onClick={() => openTeamProject(activeTeam.summary.teamId, proj.projectId)}
                   >
                     <Glyph icon={GitBranchIcon} size={15} />
-                    <span className="truncate">{proj.name ?? proj.code}</span>
+                    <span className="truncate" title={proj.name ?? proj.code}>
+                      {proj.name ?? proj.code}
+                    </span>
                   </button>
                 ))
               )}
@@ -685,7 +687,9 @@ export function SidebarList() {
                       onClick={() => void openTeam(team.teamId)}
                     >
                       <Glyph icon={UserGroupIcon} size={15} />
-                      <span className="truncate">{team.name}</span>
+                      <span className="truncate" title={team.name}>
+                        {team.name}
+                      </span>
                     </button>
                   ))}
               {!isWebShrinkOnly && (

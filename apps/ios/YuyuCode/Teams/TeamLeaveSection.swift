@@ -8,7 +8,7 @@ struct TeamLeaveSection: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    if let sync = app.teams.leaveSync {
+    if !team.requiresUpdate, let sync = app.teams.leaveSync {
       LeaveRow(team: team, project: project, sync: sync)
         .id(ObjectIdentifier(sync))
         .id(team.id)
@@ -128,7 +128,7 @@ private struct LeaveRow: View {
         "You’ll stay in the team and your other projects. This device will clear this project’s keys and saved content. A lead can add you back."
       )
     let work = yuyuText(
-      "Your running tasks here will stop. Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first."
+      "Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first."
     )
     var lines = [scope, work]
     if project == nil {
@@ -161,6 +161,7 @@ private struct LeaveRow: View {
 
   private func explanation(_ failure: TeamLeaveError) -> String {
     switch failure {
+    case .updateRequired: TeamAppUpdate.title
     case .owner:
       team.onlyMemberIsMe
         ? yuyuText("You’re the only member of this team. You can dissolve it under My account › Teams on the website without transferring ownership.")

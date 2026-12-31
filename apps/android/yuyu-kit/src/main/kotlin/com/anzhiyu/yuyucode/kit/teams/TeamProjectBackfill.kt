@@ -57,7 +57,7 @@ internal class TeamProjectBackfill(
             } catch (e: TeamCallException) {
                 // A failed handoff is not evidence of a bad record or a missing project. Try again
                 // after the next full read, observing the same request budget as the rest of sync.
-                if (e is TeamCallException.Spent || e is TeamCallException.SignInNeeded) throw e
+                if (e is TeamCallException.Spent || e is TeamCallException.SignInNeeded || e is TeamCallException.UpdateRequired) throw e
                 // A delivery cooldown does not consume the remaining budget for resource reads.
                 if (e is TeamCallException.Refused && e.isTooOften) return
                 if (e is TeamCallException.Unreachable) return

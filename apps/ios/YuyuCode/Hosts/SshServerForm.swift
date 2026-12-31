@@ -5,24 +5,8 @@ import UniformTypeIdentifiers
 /// The fields of a server being added: where it is, how to sign in, and the rest under More
 /// options. Connect tries it before anything counts as added.
 struct SshServerForm: View {
-  /// What Connect already saved on the computer, which a second try changes instead of adding twice.
-  struct Made {
-    var server: String
-    /// The sign-in made for it, removed with it.
-    var credential: String?
-
-    func undo(_ model: SshServersModel) async {
-      try? await model.remove([server])
-      if let credential { _ = try? await model.host.client.deleteSshCredential(credential) }
-      await model.load()
-    }
-  }
-
   let model: SshServersModel
-  @Binding var made: Made?
-  @Binding var refusal: String?
-  /// What the server answered.
-  let connected: (SshProbeResult?) -> Void
+  let addition: SshServerAddition
 
   @State private var address = ""
   @State private var port = "22"
@@ -34,16 +18,39 @@ struct SshServerForm: View {
   @State private var groups = ""
   @State private var note = ""
   @State private var production = false
-  @State private var connecting = false
-  @State private var failure: String?
 
-  private var host: HostModel { model.host }
   private var portNumber: Int? { Int(port).flatMap { (1...65535).contains($0) ? $0 : nil } }
   private var ready: Bool {
     !address.trimmed.isEmpty && !user.trimmed.isEmpty && portNumber != nil && signIn.ready
   }
 
   var body: some View {
+    content.onChange(of: addition.serverSaved) {
+      guard addition.serverSaved else { return }
+      signIn.password = ""
+      signIn.keyText = ""
+      signIn.passphrase = ""
+    }
+  }
+
+  @ViewBuilder private var content: some View {
+    if case .confirm(let probe) = addition.phase, let target = addition.target {
+      ScrollView {
+        Text(verbatim: target)
+          .yuyuFont(.mono(13, relativeTo: .footnote))
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 16)
+        SshKeyBody(
+          model: model, probe: probe, busy: false, failure: .constant(nil),
+          refuse: addition.refuse, trust: probe.status == .mismatch ? nil : { _ = addition.trust() })
+      }
+      .yuyuProtectedSurface()
+    } else {
+      fields
+    }
+  }
+
+  private var fields: some View {
     ScrollView {
       VStack(spacing: 0) {
         SetFieldCard {
@@ -58,7 +65,9 @@ struct SshServerForm: View {
           Text(
             "You can also paste \(Text(verbatim: "root@1.2.3.4:2222")) and it is split for you."))
         SetGroupTitle(Text("Sign in with"))
-        SshSignInFields(model: model, signIn: $signIn)
+        // A file picked earlier can finish loading after the server was saved.
+        SshSignInFields(
+          model: model, signIn: Binding(get: { signIn }, set: { if !addition.serverSaved { signIn = $0 } }))
         SetFieldCard {
           SetAction(chevron: !more) {
             withAnimation(.snappy) { more.toggle() }
@@ -69,33 +78,37 @@ struct SshServerForm: View {
           if more { options }
         }
         .padding(.top, 18)
-        if let refusal {
-          Banner(tone: .bad, icon: .alertCircle) { Text(verbatim: refusal) }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-        }
-        if refusal != nil, made != nil {
-          Button("Keep it anyway") { connected(keep()) }
-            .buttonStyle(.ghost(.regular))
-            .padding(.top, 10)
-        }
       }
+      .disabled(!addition.canConnect)
       .padding(.bottom, 20)
     }
     .scrollDismissesKeyboard(.interactively)
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      Button {
-        connect()
-      } label: {
-        if connecting { ProgressView().controlSize(.small) } else { Text("Connect and add") }
+      VStack(spacing: 10) {
+        if let refusal = addition.phase.message(on: model.host) {
+          Banner(tone: .bad, icon: .alertCircle) { Text(verbatim: refusal) }
+        }
+        if case .refused = addition.phase {
+          Button("Keep it anyway") { submit(keeping: true) }
+            .disabled(!ready)
+            .buttonStyle(.ghost(.regular))
+        }
+        Button {
+          submit(keeping: false)
+        } label: {
+          if addition.phase.busy {
+            ProgressView().controlSize(.small)
+          } else {
+            Text("Connect and add")
+          }
+        }
+        .buttonStyle(.primary(.large, fill: true))
+        .disabled(!ready || !addition.canConnect)
       }
-      .buttonStyle(.primary(.large, fill: true))
-      .disabled(!ready || connecting)
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
       .background(Palette.desk)
     }
-    .failureAlert($failure)
   }
 
   @ViewBuilder private var options: some View {
@@ -118,46 +131,54 @@ struct SshServerForm: View {
     if let login = pasted.user { user = login }
   }
 
-  /// A result that says to leave it as it is.
-  private func keep() -> SshProbeResult {
-    SshProbeResult(serverId: made?.server ?? "", alias: "", host: address, status: .verified)
-  }
-
-  private func connect() {
+  private func submit(keeping: Bool) {
     // A port typed after the address, rather than pasted with it.
     if let typed = SshAddress(pasted: address), let number = typed.port {
       address = typed.host
       port = String(number)
     }
-    guard let portNumber else { return }
-    connecting = true
-    refusal = nil
-    Task {
-      defer { connecting = false }
-      do {
-        let title = name.trimmed
-        let label = title.isEmpty ? "\(user.trimmed)@\(address.trimmed)" : title
-        let credential = try await signIn.save(on: host, name: label, replacing: made?.credential)
-        if case .new(let id) = credential {
-          made = made.map { Made(server: $0.server, credential: id) } ?? Made(server: "", credential: id)
-        }
-        let taken = Set(model.servers.filter { $0.id != made?.server }.map(\.alias))
-        let alias = SshAddress.alias(name: title, host: address.trimmed, taken: taken)
-        var input = SshServerUpsertInput(
-          id: made.flatMap { $0.server.isEmpty ? nil : $0.server }, alias: alias, host: address.trimmed,
-          port: portNumber, username: user.trimmed,
-          groups: groups.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty },
-          tier: production ? .production : .standard, note: note.trimmed, jumpServerId: jump,
-          credentialId: credential.id)
-        if !title.isEmpty, title != alias { input.name = title }
-        let server = try await host.client.upsertSshServer(input)
-        made = Made(server: server.id, credential: made?.credential)
-        await model.load()
-        await host.admin.refreshSshVault()
-        connected(await model.check([server.id]).first)
-      } catch {
-        failure = error.localizedDescription
+    guard ready, let portNumber else { return }
+    let title = name.trimmed
+    let label = title.isEmpty ? "\(user.trimmed)@\(address.trimmed)" : title
+    let alias = SshAddress.alias(name: title, host: address.trimmed, taken: Set(model.servers.map(\.alias)))
+    var input = SshServerUpsertInput(
+      alias: alias, host: address.trimmed, port: portNumber, username: user.trimmed,
+      groups: groups.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty },
+      tier: production ? .production : .standard, note: note.trimmed, jumpServerId: jump, credentialId: signIn.kept)
+    if !title.isEmpty, title != alias { input.name = title }
+    let credential = signIn.kept == nil ? signIn.input(name: label) : nil
+    if keeping {
+      addition.keep(input, credential: credential)
+    } else {
+      addition.connect(input, credential: credential)
+    }
+  }
+}
+
+extension SshServerAddition.Phase {
+  var busy: Bool { self == .probing || self == .saving }
+
+  @MainActor func message(on host: HostModel) -> String? {
+    switch self {
+    case .refused(_, .some(let reason)):
+      switch reason {
+      case .jumpChanged: yuyuText("The jump host’s key has changed. Check its fingerprint first.")
+      case .jumpUnverified: yuyuText("Check and trust the jump host’s fingerprint first.")
+      case .jumpFailed: yuyuText("Couldn’t connect through the jump host. Check its connection first.")
+      case .untrustedKey: yuyuText("The computer doesn’t trust this host key. Check the server’s fingerprint.")
+      case .unreadableHosts: yuyuText("The computer couldn’t read its known hosts file.")
+      case .unreadableKey: yuyuText("The computer couldn’t read the SSH key file.")
+      case .agentUnavailable: yuyuText("The SSH agent isn’t available on the computer.")
       }
+    case .refused(.authFailed, nil): String(localized: "It refused the sign-in. Check the user and the password or key.")
+    case .refused(.mismatch, nil): String(localized: "Its host key has changed")
+    case .refused(.unreachable, nil): String(localized: "It can't be reached from \(host.displayName).")
+    case .refused: String(localized: "Can't connect")
+    case .failed: yuyuText("Couldn’t save this server. Try again.")
+    case .unconfirmed: yuyuText("Check SSH servers and sign-ins on \(host.displayName). The save wasn’t confirmed.")
+    case .loginLeft: yuyuText("The server wasn’t saved. The sign-in may still be on \(host.displayName).")
+    case .trustFailed: yuyuText("Server saved on \(host.displayName). Check its fingerprint before connecting.")
+    default: nil
     }
   }
 }
@@ -179,16 +200,7 @@ enum SshJump {
 struct SshSignIn {
   enum Kind: Hashable { case password, key, agent }
 
-  enum Saved {
-    case kept(String)
-    case new(String)
-
-    var id: String {
-      switch self {
-      case .kept(let id), .new(let id): id
-      }
-    }
-  }
+  struct Saved { let id: String }
 
   var kind = Kind.password
   /// One the computer already keeps.
@@ -213,7 +225,11 @@ struct SshSignIn {
   }
 
   func save(on host: HostModel, name: String, replacing id: String?) async throws -> Saved {
-    if let kept { return .kept(kept) }
+    if let kept { return Saved(id: kept) }
+    return Saved(id: try await host.client.upsertSshCredential(input(name: name, replacing: id)).id)
+  }
+
+  func input(name: String, replacing id: String? = nil) -> SshCredentialUpsertInput {
     var input = SshCredentialUpsertInput(id: id, name: name, authType: .managedPassword)
     switch kind {
     case .password: input.password = password
@@ -230,7 +246,7 @@ struct SshSignIn {
       input.agentProvider = provider
       input.agentSocketPath = provider == .custom ? socket.trimmed : nil
     }
-    return .new(try await host.client.upsertSshCredential(input).id)
+    return input
   }
 }
 

@@ -329,7 +329,7 @@ import { withLocalProvider } from './team-isolation/local-provider'
 import { HtmlPreviews } from './html-preview'
 import { LiveActivityReport } from './live-activity'
 import { MediaService } from './media'
-import { MemoryService } from './memory/service'
+import { MemoryService, verifyMemoryEdit } from './memory/service'
 import { isMemoryToolName } from './memory/tools'
 import { catalogFile, MarketCatalogService } from './marketplace/catalog'
 import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
@@ -5701,7 +5701,8 @@ export class AgentHost {
       listBots: async () => (await this.bots.list({ includeRequests: false })).bots,
       createBot: (draft) => this.bots.create(draft),
       writeBotWorkspaceFiles: (botId, files) => this.bots.importWorkspaceFiles(botId, files),
-      saveBotMemory: (scope, id, draft, by) => this.memory.save(scope, id, draft, by),
+      saveBotMemory: (scope, id, draft, by, at) =>
+        this.memory.save(scope, id, draft, by, undefined, at),
       createRoutine: (draft) => this.routines.create(draft),
       onProgress: (progress) => this.hub.broadcast({ type: 'migration.progress', progress }),
       log: (level, message) => writeLog(level, 'migration', message),
@@ -6727,6 +6728,7 @@ export class AgentHost {
       steps.find((s) => s.question) ??
       steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
+    if (sessionId && kind === 'needs-you') this.activityReport.taskNeedsYou()
     const titleKey =
       kind === 'needs-you'
         ? 'tasks.needsYou'
@@ -8676,7 +8678,7 @@ export class AgentHost {
     keys: ServerKeys,
     project?: string,
   ): Promise<McpCheck> {
-    return this.mcpCheckTracker.run(server.id, () => {
+    return this.mcpCheckTracker.run(server.id, (current) => {
       const previous = this.mcpRouter.state(server)
       const token =
         server.spec.type === 'http' && server.spec.oauth
@@ -8695,7 +8697,9 @@ export class AgentHost {
             publicFetch: this.publicNet,
             declaredLocal: this.plugins.declaresLocal(server),
             log: (level, message) => this.diagnostics.log(level, message),
-            listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
+            listed: (tools) => {
+              if (current()) this.mcpToolChanges.seen(server.id, tools, 'list')
+            },
           }).then((check) =>
             check.state === 'connected' && previous.state === 'error'
               ? { ...check, sessionErrorAt: previous.at }
@@ -8717,7 +8721,7 @@ export class AgentHost {
     const last = this.mcpCheckTracker.last(serverId)
     const wasHeld = last?.state === 'error' && last.held === true
     const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
-    if (!server?.on || wasHeld === this.hasHeldKeys(serverId)) return
+    if (!server?.on || (last && wasHeld === this.hasHeldKeys(serverId))) return
     await this.checkMcpServer(server, this.marketKeys.get(serverId) ?? new Map())
   }
 
@@ -9219,12 +9223,13 @@ export class AgentHost {
     )
     const values = (held: MarketKeys) => JSON.stringify([...held].map(([id, of]) => [id, ...of]))
     if (servers === now && values(before) === values(next)) return
+    const checked = new Set(now.filter((s) => this.mcpCheckTracker.has(s.id)).map((s) => s.id))
     this.marketKeys = next
     this.marketChanged(servers, before)
     for (const server of now) {
       if (!server.on || serverSecretKeys(server).length === 0) continue
       const held = (keys: MarketKeys) => JSON.stringify([...(keys.get(server.id) ?? [])])
-      if (held(before) === held(next) || !this.mcpCheckTracker.has(server.id)) continue
+      if (held(before) === held(next) || !checked.has(server.id)) continue
       const again = () => {
         const current = this.settings.marketplace.mcp.find((item) => item.id === server.id)
         if (current?.on)
@@ -11746,21 +11751,30 @@ export class AgentHost {
         log,
       )
       this.sessions.endStarts()
+      // A late close keeps running after the save stage. Wait for the same work at the end.
+      const threadsClosed = (async () => {
+        // Bot storage still uses the thread worker after a slow bot.json write.
+        // Leave at least a quarter of this stage for the database close.
+        await Promise.all([
+          runQuitStage(
+            [['saving the last Bot changes', () => botsSaved]],
+            (QUIT_LIMITS.saveMs * 3) / 4,
+            log,
+          ),
+          // Again, for an edit that came in while the artifact service stopped.
+          runQuitStage(
+            [['saving the last artifact edits', () => this.artifacts.flush()]],
+            LAST_EDITS_MS,
+            log,
+          ),
+        ])
+        this.artifacts.canvases.dropAll()
+        await this.threads?.close()
+      })()
+      const closeThreads: QuitStep = ['closing the thread database', () => threadsClosed]
       await runQuitStage(
         [
-          [
-            'closing the thread database',
-            async () => {
-              // Again, for an edit that came in while the artifact service stopped.
-              await runQuitStage(
-                [['saving the last artifact edits', () => this.artifacts.flush()]],
-                LAST_EDITS_MS,
-                log,
-              )
-              this.artifacts.canvases.dropAll()
-              await this.threads?.close()
-            },
-          ],
+          closeThreads,
           ['closing the usage database', () => this.usage.close()],
           ...this.stateFiles(),
         ],
@@ -11787,7 +11801,12 @@ export class AgentHost {
         log,
       )
       await runQuitStage(
-        [...this.stateFiles(), ['closing the process record', () => this.trees.close()]],
+        [
+          ...this.stateFiles(),
+          ['finishing Bot writes', () => botsSaved],
+          closeThreads,
+          ['closing the process record', () => this.trees.close()],
+        ],
         QUIT_LIMITS.finishMs,
         log,
       )
@@ -14493,8 +14512,11 @@ export class AgentHost {
       'memory.query': ({ scope, query, offset, limit }) =>
         memoryCall(() => memory.listPage(scope, { query, offset, limit })),
       'memory.get': ({ scope, id }) => memoryCall(() => memory.get(scope, id)),
-      'memory.save': ({ scope, id, draft }) =>
-        memoryCall(async () => (await memory.save(scope, id, draft, BY_USER)).entry),
+      'memory.save': ({ scope, id, draft, expectedFingerprint }) =>
+        memoryCall(async () => {
+          const verify = verifyMemoryEdit(expectedFingerprint)
+          return (await memory.save(scope, id, draft, BY_USER, verify)).entry
+        }),
       'memory.remove': ({ scope, id }) =>
         memoryCall(async () => {
           await memory.remove(scope, id, BY_USER)

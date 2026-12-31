@@ -134,8 +134,8 @@ export function teamLeaveText(
     : (zh ? '你仍是团队成员。这台手机只会清除这个项目的密钥和缓存。想再加入，请让项目负责人把你加回来。' :
       'You’ll stay in the team. This phone will clear only this project’s keys and cached data. ' +
       'Ask a project lead to add you back if you want to rejoin.')];
-  lines.push(zh ? '你在其中运行的任务会停止。电脑上未交付的代码会保留，请先在电脑上检查需要交付的改动。' :
-    'Your running tasks there will stop. Undelivered code stays on your computers. Check any changes you need to deliver before leaving.');
+  lines.push(zh ? '电脑上未交付的代码会保留，请先在电脑上检查需要交付的改动。' :
+    'Undelivered code stays on your computers. Check any changes you need to deliver before leaving.');
   if (projectId === null && step.preview !== null) {
     const names = new Map<string, string>();
     open.team.content?.projects.forEach((p: TeamProject): void => {

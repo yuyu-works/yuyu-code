@@ -1669,6 +1669,7 @@
     "proxy": {
       "name": "Network proxy",
       "description": "For agents, npx and updates.",
+      "catalogDescription": "For agents, npx and updates. Use \"off\" for no proxy, \"\" to follow the environment and system settings, or a proxy URL without credentials.",
       "keywords": "http https network browser built-in browser system environment",
       "useEnvironment": "Environment & system",
       "off": "No proxy",
@@ -5607,6 +5608,7 @@
     "errors": {
       "secret": "This looks like it holds a secret, such as a key or a password. Memory never keeps those.",
       "full": "This memory is full. Delete some entries first.",
+      "stale": "This entry changed or was deleted elsewhere. Copy your draft before reopening the entry.",
       "changed": "The memory changed after this write, so it stays as it is.",
       "gone": "This write can no longer be undone.",
       "off": "Memory is turned off.",

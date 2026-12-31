@@ -157,6 +157,7 @@ export class TeamInviteFlow extends TeamFlow {
   async look(): Promise<number> {
     if (this.previewServer !== this.navigation.activeId() || this.previewAccount !== this.navigation.accountId()) {
       this.preview = null;
+      this.teamId = '';
     }
     if (this.preview === null && this.obstacle === null) await this.read();
     return 1000;
@@ -240,6 +241,7 @@ export class TeamInviteFlow extends TeamFlow {
       this.obstacle = result;
     } else {
       this.preview = result;
+      this.teamId = result.teamId;
       this.previewServer = active;
       this.previewAccount = accountId;
     }

@@ -1066,11 +1066,17 @@ private struct OverviewWorkRow: View {
             }
 
             HStack(alignment: .center, spacing: 7) {
-              Text(verbatim: item.activityLine)
-                .font(Typography.scaled(14.5, relativeTo: .subheadline))
-                .foregroundStyle(Palette.ink2)
-                .lineLimit(type.isAccessibilitySize ? 2 : 1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+              let running = item.bucket == .running && item.session != nil
+              Group {
+                if running {
+                  HomeCardDetail.activity(item.activityLine)
+                } else {
+                  Text(verbatim: item.activityLine).lineLimit(type.isAccessibilitySize ? 2 : 1)
+                }
+              }
+              .font(Typography.scaled(14.5, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink2)
+              .frame(maxWidth: .infinity, alignment: .leading)
 
               if let progress = item.stepProgress {
                 Text(verbatim: "\(progress.current)/\(progress.total)")

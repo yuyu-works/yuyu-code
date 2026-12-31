@@ -141,8 +141,9 @@ internal fun BotListChatRow(
             CardSessionTree(
                 node = node,
                 title = if (main) YuyuStrings.t("Main chat") else chatDisplayTitle(chat, bot, byId),
-                subtitle = if (chat.archived || (session == null && asks.isEmpty())) formatCardTime(chat.updatedAt, now)
-                    else nodeSubtitle(node, asks, now),
+                subtitle = if (chat.archived || (session == null && asks.isEmpty())) {
+                    HomeCardLine(formatCardTime(chat.updatedAt, now))
+                } else nodeSubtitle(node, asks, now),
                 agent = agent, nowMs = now, onSession = onSession,
                 channel = channel?.displayShortLabel ?: channelKey?.substringAfterLast(':'),
                 channelIcon = channel?.pluginIcon,

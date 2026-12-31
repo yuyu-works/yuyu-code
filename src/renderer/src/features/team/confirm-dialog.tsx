@@ -44,6 +44,7 @@ export function useConfirmDialog(): {
         <AlertDialogFooter className="pt-1">
           <AlertDialogCancel>{t('teamWorkspace.common.cancel')}</AlertDialogCancel>
           <AlertDialogAction
+            disabled={!asked.open}
             variant={asked.request.destructive === false ? 'default' : 'destructive'}
             onClick={() => {
               setOpen(false)

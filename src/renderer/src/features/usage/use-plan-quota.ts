@@ -311,7 +311,7 @@ function cardUsesCreditsCoverage(card: UsageCard): boolean {
 
 // Account collection recreates containers even for untouched readings. Reuse
 // their analyses until a field changes or the clock advances.
-function sameReading(a: unknown, b: unknown): boolean {
+export function sameReading(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true
   if (
     !a ||

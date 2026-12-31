@@ -2,20 +2,24 @@
 // removed afterwards as the titles' are: a category for it, or a README. Other languages are not
 // written here; the Marketplace translates what the publisher leaves out. Nothing is saved; the publisher reads, edits and adopts what it wrote.
 
+import { constants } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { ListingWriteRequest, ListingWritten } from '@shared/agent-host'
 import { CATEGORY_SLUG, LISTING_ABOUT_CHARS } from '@shared/market-publish'
+import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { LocalizedError } from '../localized-error'
 import { askSmallModel, type ModelPick } from '../outline-titles'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import type { HiddenRuntime } from '../reports'
+import { parseWorkflow } from '../workflow/format'
+import { WORKFLOW_FILE, utf8 } from './publish-check'
 
 /** The files of a folder the model reads, in this order, and how much of them at most. */
 const CONTEXT_FILES = [
   'README.md',
   'SKILL.md',
-  'workflow.yaml',
+  WORKFLOW_FILE,
   'plugin.json',
   'theme.json',
   'avatars.json',
@@ -23,22 +27,36 @@ const CONTEXT_FILES = [
 ]
 const CONTEXT_BYTES = 24 * 1024
 
-/**
- * The folder's own describing files, as text for the prompt: only plain files at its top, never a
- * link out of it, and no more than `CONTEXT_BYTES` in all.
- */
-export async function listingContext(folder: string): Promise<string> {
+function contextFile(name: string, text: string): string {
+  return `<file name="${name}">\n${text.trimEnd()}\n</file>`
+}
+
+/** A selected workflow file or the describing files at the top of a selected folder. */
+export async function listingContext(target: string): Promise<string> {
+  const selected = await lstat(target).catch(() => null)
+  if (selected?.isFile()) {
+    if (!/\.ya?ml$/i.test(target) || selected.size > WORKFLOW_FILE_BYTES) return ''
+    const flag = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
+    const data = await readFile(target, { flag }).catch(() => null)
+    if (!data) return ''
+    const source = utf8(data)
+    if (!source || !parseWorkflow(source).workflow) return ''
+    const text = new TextDecoder().decode(data.subarray(0, CONTEXT_BYTES), { stream: true })
+    return contextFile(WORKFLOW_FILE, text)
+  }
+  if (!selected?.isDirectory()) return ''
+
   const parts: string[] = []
   let left = CONTEXT_BYTES
   for (const name of CONTEXT_FILES) {
     if (left <= 0) break
-    const file = path.join(folder, name)
+    const file = path.join(target, name)
     const info = await lstat(file).catch(() => null)
     if (!info?.isFile()) continue
     const text = (await readFile(file, 'utf8').catch(() => '')).slice(0, left)
     if (text.trim() === '') continue
     left -= text.length
-    parts.push(`<file name="${name}">`, text.trimEnd(), '</file>')
+    parts.push(contextFile(name, text))
   }
   return parts.join('\n')
 }
