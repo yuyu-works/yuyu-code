@@ -83,6 +83,7 @@ export interface TeamServerTeams {
 }
 
 export interface TeamDeskState {
+  hosted?: boolean;
   /** The servers with teams. */
   servers: TeamServerTeams[];
   /** The team on the server in use whose pages are open, or ''. */
@@ -201,6 +202,26 @@ export class TeamDesk {
         return active && generation === this.refreshGeneration && (!sameSession || pending)
           ? this.update(true) : Promise.resolve();
       });
+  }
+
+  /** Stop a login without removing any saved team or device. */
+  close(): Promise<void> {
+    this.isInFront = false;
+    this.stopRefreshing();
+    return this.inOrder('closing', async (): Promise<void> => {
+      for (const scope of [...this.held.keys()]) this.letGo(scope);
+      await Promise.all([...this.ending.values()]);
+    });
+  }
+
+  /** A short background pause resumes polling without an extra foreground request. */
+  resumeHosted(): void {
+    this.isInFront = true;
+    if (this.stopTimer !== null || !this.isOnline) return;
+    this.stopTimer = this.options.after(REFRESH_MS, (): void => {
+      this.stopTimer = null;
+      void this.update(true);
+    });
   }
 
   setInFront(isInFront: boolean): Promise<void> {

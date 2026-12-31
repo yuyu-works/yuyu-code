@@ -101,7 +101,7 @@ export struct YuyuNeedPage {
         loaded: this.store.agentInboxState.loadedHosts[host.id] === true,
       })),
       readings: this.readings, hostsUnread: this.hostsUnread(),
-      teams: TEAM_INSTANCES ? teamOverviewRows(this.teamState, this.language) : [],
+      teams: (TEAM_INSTANCES || this.teamState?.hosted) ? teamOverviewRows(this.teamState, this.language) : [],
       pending: this.store.pendingAsksBySession, reviews, done: this.store.overviewResolvedRecords,
     });
   }

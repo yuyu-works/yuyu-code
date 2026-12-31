@@ -147,7 +147,7 @@ export struct YuyuOverviewView {
         this.away.didBecomeActive(this.awaySinceMs + this.awayDurationMs);
       }
     }
-    const team = TEAM_INSTANCES ? teamOverviewRows(this.teamState, this.language)
+    const team = (TEAM_INSTANCES || this.teamState?.hosted) ? teamOverviewRows(this.teamState, this.language)
       .map(row => JSON.stringify([row.teamId, row.requestId])) : [];
     this.view = projectOverview(this.store, this.language, this.kind, this.away, team);
     if (this.detailId && !this.detail() && !this.view.loading) this.close();

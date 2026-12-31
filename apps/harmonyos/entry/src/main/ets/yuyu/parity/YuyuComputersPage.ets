@@ -497,7 +497,7 @@ export struct YuyuComputersPage {
     const h = hostAdminStrings(s.language);
     const item: Line = { title: '', icon: '', key: target, tap: (): void => {
       if (target === 'download' && !this.instance.policy.allowOfficialWebsiteLinks) return;
-      if ((target === 'servers' || target === 'invite') && !TEAM_INSTANCES) return;
+      if (!TEAM_INSTANCES && (target === 'servers' || (target === 'invite' && !this.teams?.hosted))) return;
       if (target === 'servers' || target === 'invite') this.drawerOpen = false;
       this.onOpen(target);
     } };
@@ -859,10 +859,10 @@ export struct YuyuComputersPage {
   }
 
   private teamLines(): Line[] {
-    if (!TEAM_INSTANCES) return [];
-    const lines: Line[] = [this.link('servers'), this.link('invite')];
+    if (!TEAM_INSTANCES && !this.teams?.hosted) return [];
+    const lines: Line[] = TEAM_INSTANCES ? [this.link('servers'), this.link('invite')] : [this.link('invite')];
     const servers = this.instance.instances.filter(record => instanceStore.canSelectInstance(record.id));
-    const rows = computerTeams(TEAM_INSTANCES, this.teams, servers,
+    const rows = computerTeams(true, this.teams, servers,
       this.instance.certAlert?.recordId ?? '', this.strings.language);
     for (const team of rows) {
       lines.push({ icon: 'users', title: team.name, note: team.detail, key: team.serverId + '/' + team.teamId,
@@ -1065,7 +1065,7 @@ export struct YuyuComputersPage {
       textContent: this.title(), fontSize: `${this.fontPoints(TypeSize.navTitle)}fp`,
       fontWeight: FontWeight.Bold, maxLines: 1,
     });
-    const leading = TEAM_INSTANCES ? BarSize.drawerButton + BarSize.gap : 0;
+    const leading = (TEAM_INSTANCES || this.teams?.hosted) ? BarSize.drawerButton + BarSize.gap : 0;
     return Math.ceil(ui.px2vp(Number(size.width))) + leading + BarSize.gap + this.actionsWidth > this.headingWidth;
   }
 
@@ -1090,7 +1090,7 @@ export struct YuyuComputersPage {
       if (this.adding || this.showBack) {
         GlassButton({ icon: 'back', label: this.strings.back, palette: this.palette, isDark: this.isDark,
           onTap: (): void => void this.onOpen('back') });
-      } else if (TEAM_INSTANCES) {
+      } else if (TEAM_INSTANCES || this.teams?.hosted) {
         GlassButton({ icon: 'users', label: yuyuInstanceCopy(this.strings.language).teamsGroupTitle,
           palette: this.palette, isDark: this.isDark, onTap: (): void => {
             if (this.security.locked || securityLock.isLocked) return;
@@ -1217,7 +1217,7 @@ export struct YuyuComputersPage {
         } else {
           this.ComputerList();
         }
-        if (TEAM_INSTANCES) {
+        if (TEAM_INSTANCES || this.teams?.hosted) {
           Drawer({ open: this.drawerOpen, side: 'left', palette: this.palette, isDark: this.isDark,
             closeLabel: partsWords(this.strings.language).closeDrawer, reduceMotion: this.store.reduceMotion,
             pulledUp: $pulledUp, onPutAway: (): void => { this.drawerOpen = false; },

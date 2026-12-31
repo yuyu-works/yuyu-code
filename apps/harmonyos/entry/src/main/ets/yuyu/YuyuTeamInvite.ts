@@ -4,6 +4,8 @@ import type { TeamStage, TeamStepFact, TeamStepView } from './YuyuTeamFlow';
 import { TeamFlow, teamStep, teamStepButton, teamStepFact } from './YuyuTeamFlow';
 
 export interface TeamInviteNavigation {
+  hostedOnly?: boolean;
+  prepare?: () => Promise<void>;
   servers(): SavedInstanceRecord[];
   activeId(): string;
   accountId(): string;
@@ -77,6 +79,13 @@ export class TeamInviteFlow extends TeamFlow {
     }
     if ((target === undefined && (invite.origin.length > 0 || !this.host.server().isHosted)) ||
       this.otherServer) {
+      if (this.navigation.hostedOnly) {
+        return teamStep({
+          id: 'invite-unknown-server',
+          title: this.wordsFor('这个版本暂不支持公司服务器的邀请。', 'Company server invites aren’t supported in this version.'),
+          buttons: [close],
+        });
+      }
       const official = this.navigation.servers().find((record: SavedInstanceRecord): boolean =>
         record.mode === 'hosted');
       const buttons = [teamStepButton('check-invite-server', this.wordsFor('验证服务器', 'Check server'), 'primary')];
@@ -203,9 +212,13 @@ export class TeamInviteFlow extends TeamFlow {
       accountId.length === 0 || this.otherServer ||
       (target !== undefined ? target.id !== active : invite.instanceId.length === 0 ||
         !this.host.server().isHosted)) return;
-    const desk = this.host.desk();
-    if (desk === null) return;
     this.isBusy = true;
+    if (this.navigation.hostedOnly) await this.navigation.prepare?.();
+    const desk = this.host.desk();
+    if (desk === null || this.isClosed || this.navigation.accountId() !== accountId) {
+      this.isBusy = false;
+      return;
+    }
     this.obstacle = null;
     this.stage.update();
     const result = await desk.preview(invite);

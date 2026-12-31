@@ -133,6 +133,7 @@ import { hasPhoneScreen } from '../state/MainWindow';
 import { notificationPermissionOption } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
+import { canOpenTeamInvite, finishTeamInvite, prepareTeamInvite, takeScannedDevice } from '../state/TeamState';
 import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, TEAM_INVITE_ARRIVAL_KEY, TEAM_STATE_KEY } from '../state/TeamState';
 import { NoticeSubjects, noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
 import type { NoticePress } from '../state/NotificationAnswers';
@@ -1174,7 +1175,7 @@ struct Index {
       const read = (): PickerTeamState | null => {
         if (!current() || (routeId && this.topRoute()?.id !== routeId) || this.instanceState.leavingId ||
           this.instanceState.activeId !== instanceStore.activeInstance().id) return null;
-        return { teams: teamDesk()?.state() ?? null, certId: instanceStore.currentCertAlert()?.recordId ?? '' };
+        return { teams: TEAM_INSTANCES ? teamDesk()?.state() ?? null : this.teamState, certId: instanceStore.currentCertAlert()?.recordId ?? '' };
       };
       const opened = selectPickerTeam(server, team, read,
         (origin: string): void => this.openCertVerifyOverlay(origin, true, true), this.store, this.strings().language);
@@ -1880,6 +1881,7 @@ struct Index {
           this.teamStep = view;
           if (view === null ? !this.teamFlows?.isOpen : view.id !== 'invite-entry') this.teamInviteDraft = '';
           if (view === null && this.teamFlows?.isOpen === false) {
+            if (!TEAM_INSTANCES) finishTeamInvite(false);
             this.teamFlowServerId = '';
             this.teamFlowAccountId = '';
           }
@@ -1910,7 +1912,7 @@ struct Index {
   }
 
   private openWaitingDevice(teamId: string, requestId: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const open = teamInUse(teamDesk()?.state() ?? null, teamId);
     if (open === null) return;
     const stage = this.flowsForTeams();
@@ -1920,7 +1922,7 @@ struct Index {
   }
 
   private openDeviceRevoke(teamId: string, deviceId: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const open = teamInUse(teamDesk()?.state() ?? null, teamId);
     if (open === null) return;
     const stage = this.flowsForTeams();
@@ -1930,7 +1932,7 @@ struct Index {
   }
 
   private teamJoinAction(teamId: string, act: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const desk = teamDesk();
     const open = teamInUse(desk?.state() ?? null, teamId);
     if (open === null) return;
@@ -1954,12 +1956,14 @@ struct Index {
   }
 
   private openTeamInvite(invite: TeamInvitation | null): void {
-    if (!TEAM_INSTANCES) return;
+    if (!TEAM_INSTANCES && !canOpenTeamInvite()) return;
     const stage = this.flowsForTeams();
     stage.openAfter((): TeamInviteFlow => {
       this.teamFlowServerId = '';
-      this.teamFlowAccountId = '';
+      this.teamFlowAccountId = TEAM_INSTANCES ? '' : accountSession.state.reading?.account.id ?? '';
       return new TeamInviteFlow(stage, {
+        hostedOnly: !TEAM_INSTANCES,
+        prepare: (): Promise<void> => prepareTeamInvite(),
         activeId: (): string => instanceStore.activeInstance().id,
         accountId: (): string => accountSession.state.status === 'signedIn' ?
           accountSession.state.reading?.account.id ?? '' : '',
@@ -1968,6 +1972,7 @@ struct Index {
         switchTo: (id: string): boolean => instanceStore.switchInstance(id).ok,
         checkServer: (origin: string): void => this.openCertVerifyOverlay(origin, false, false),
         joined: (teamId: string): void => {
+          if (!TEAM_INSTANCES) finishTeamInvite(true);
           this.openFlowTeam(teamId);
           this.teamJoinAction(teamId, 'open');
         },
@@ -1976,7 +1981,17 @@ struct Index {
   }
 
   consumeTeamInvite(): void {
-    if (!TEAM_INSTANCES || this.teamInviteArrival === 0 || this.teamBlocked()) return;
+    if (!this.teamInviteArrival || this.teamBlocked() || (!TEAM_INSTANCES && !canOpenTeamInvite())) return;
+    if (!TEAM_INSTANCES && this.teamState?.hosted) {
+      const device = takeScannedDevice();
+      if (device) {
+        const stage = this.flowsForTeams();
+        this.teamFlowAccountId = accountSession.state.reading?.account.id ?? '';
+        this.teamFlowServerId = this.instanceState.activeId;
+        stage.open(new TeamLetInFlow(stage, '', '', device));
+        return;
+      }
+    }
     const invite = takeTeamInvite();
     if (invite !== null) this.openTeamInvite(invite);
   }
@@ -2950,7 +2965,7 @@ struct Index {
     this.consumeSystemShare();
     if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
-    if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
+    if (this.teamFlowAccountId.length > 0 && (!TEAM_INSTANCES || accountId.length > 0) && this.teamFlowAccountId !== accountId) {
       this.teamFlows?.close();
     }
   }
@@ -3028,6 +3043,7 @@ struct Index {
   }
 
   onTeamsChanged(): void {
+    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted) this.teamFlows?.close();
     this.teamFlows?.update();
     if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
       // Whoever is in a team is not new here, also without a computer.

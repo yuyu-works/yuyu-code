@@ -152,7 +152,7 @@ export struct TeamPage {
 
   private leaveScope(): string {
     const open = this.open();
-    if (!TEAM_INSTANCES || open === null || this.security.locked || this.instanceState.certAlert !== null ||
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || open === null || this.security.locked || this.instanceState.certAlert !== null ||
       this.instanceState.activeId !== open.server.serverId || this.account.status !== 'signedIn' ||
       this.account.reading?.account.id !== open.server.accountId || (this.kind !== 'members' && this.kind !== 'project') ||
       (this.kind === 'project' && !this.itemId)) {
