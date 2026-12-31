@@ -757,6 +757,98 @@ it.each(['kept', 'failed', 'stopped'])(
   },
 )
 
+it.each(['kept', 'failed', 'stopped'])(
+  'gates handoff, paused queues and prepared sends on cleanup (%s)',
+  async (outcome) => {
+    const started = await start({
+      ...CODEX,
+      fakeAs: ['codex', 'pi'],
+      settings: { ...SETTINGS, agents: { codex: { enabled: true }, pi: { enabled: true } } },
+    })
+    const { host, window } = started
+    const { sessions, routines } = host.host
+    const routineId = await createRoutine(window, FULL_ACCESS)
+    const root = await runsOf(started, routineId).run('pinned')
+    await window.request('sessions.pin', { sessionId: root, pinned: true })
+    const switching = await startFrom(started, root)
+    const paused = await startFrom(started, root)
+    const prompt = await startFrom(started, root)
+    const queue = await startFrom(started, root)
+    const content = [{ type: 'text' as const, text: 'Continue' }]
+    await send(window, paused, '/cancel')
+    await untilStatus(window, paused, 'running')
+    const { itemId } = await window.request('sessions.queue', { sessionId: paused, content })
+    await window.request('sessions.cancel', { sessionId: paused })
+    await untilStatus(window, paused, 'ready')
+    await until(window, () => window.thread(paused).session.queuePaused === true)
+    const original = { queuePaused: true, queue: [{ id: itemId }] }
+    expect(window.thread(paused).session).toMatchObject(original)
+
+    const internals = sessions as unknown as {
+      narrowMode(record: SessionRecord): Promise<void>
+      withCommand(...args: unknown[]): Promise<unknown>
+      handOver(): void
+      sendPrompt(): void
+    }
+    const narrow = internals.narrowMode.bind(sessions)
+    const prepare = internals.withCommand.bind(sessions)
+    const prepared = Promise.withResolvers<void>()
+    const checking = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    vi.spyOn(internals, 'narrowMode').mockImplementationOnce(async (record) => {
+      checking.resolve()
+      await finish.promise
+      if (outcome !== 'kept') throw new Error('Interrupted')
+      await narrow(record)
+    })
+    const command = vi.spyOn(internals, 'withCommand').mockImplementation(async (...args) => {
+      await prepared.promise
+      return prepare(...args)
+    })
+    const handoff = vi.spyOn(internals, 'handOver')
+    const sent = vi.spyOn(internals, 'sendPrompt')
+    const pending = Promise.allSettled([
+      send(window, prompt, '/example'),
+      window.request('sessions.send', { sessionId: queue, content }),
+    ])
+    await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(2), PATIENT)
+    const deleting = Promise.allSettled([deleteElsewhere(started, routineId)])
+    await checking.promise
+    const writable = vi.spyOn(sessions, 'assertUserWritable')
+    const actions = Promise.allSettled([
+      window.request('sessions.switchAgent', { sessionId: switching, agentId: 'pi', content }),
+      window.request('sessions.resumeQueue', { sessionId: paused }),
+    ])
+    prepared.resolve()
+    try {
+      await vi.waitFor(() => expect(writable.mock.calls.length).toBeGreaterThanOrEqual(2), PATIENT)
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(handoff.mock.calls.length).toBe(0)
+      expect(sent.mock.calls.length).toBe(0)
+      expect(window.thread(paused).session).toMatchObject(original)
+      if (outcome === 'stopped') await routines.shutdown()
+    } finally {
+      finish.resolve()
+    }
+    const results = [...(await pending), ...(await actions)]
+    if (outcome === 'kept') {
+      expect(await deleting).toMatchObject([{ status: 'fulfilled' }])
+      expect(results.map(({ status }) => status)).toEqual(Array(4).fill('fulfilled'))
+      expect(handoff).toHaveBeenCalledTimes(1)
+      expect(sent).toHaveBeenCalledTimes(4)
+      for (const id of [paused, prompt, queue]) expect(modeOf(window, id)).toBe('agent')
+      for (const id of [switching, paused, prompt, queue]) expect(writable).toHaveBeenCalledWith(id)
+    } else {
+      expect(await deleting).toMatchObject([{ status: 'rejected' }])
+      expect(results.map((result) => result.status)).toEqual(Array(4).fill('rejected'))
+      if (outcome === 'failed') await deleteElsewhere(started, routineId)
+      expect(handoff.mock.calls.length).toBe(0)
+      expect(sent.mock.calls.length).toBe(0)
+      expect(window.thread(paused).session).toMatchObject(original)
+    }
+  },
+)
+
 async function runWithAnotherProject() {
   const started = await start(CODEX)
   const { host, window } = started

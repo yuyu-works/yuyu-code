@@ -102,9 +102,13 @@ export class RunRemovals {
   }
 
   /** Never act for the user with the permissions of a departing routine. */
-  beforeWrite(id: string): Promise<string> | undefined {
+  beforeWrite(id: string, live?: Live): Promise<string> | undefined {
     return this.retain(id)?.finished.then((kept) => {
-      if (!kept || this.find(id))
+      if (
+        !kept ||
+        this.find(id) ||
+        (live && (live !== this.live.get(id) || live.closing || live.removing))
+      )
         throw new HostError('busy', t('session.closing'), { reason: SESSION_CLOSING })
       return id
     })

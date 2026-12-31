@@ -1251,6 +1251,7 @@ import {
   rollbackQueueMove,
   restoreQueueIndex,
   applyAnswerNote,
+  promptHold,
   promptAttachmentIds,
   queuedAttachments,
   type QueueOptions,
@@ -27690,6 +27691,11 @@ export class SessionManager {
     }
   }
 
+  private needsPromptRevive(live: Live): boolean {
+    const { id } = live
+    return !this.isLiveCurrent(id, live) || this.releasing.has(id) || this.closing.has(id)
+  }
+
   /** Sends a prompt; a session that is not attached attaches to its agent as the turn starts. */
   async prompt(
     sessionId: string,
@@ -27713,15 +27719,9 @@ export class SessionManager {
     ) {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
-    let heldLive: Live | null = revived
-    heldLive.promptSubmitHolds += 1
-    const releaseSubmitHold = (): void => {
-      if (!heldLive) return
-      const target = heldLive
-      heldLive = null
-      if (target.promptSubmitHolds > 0) target.promptSubmitHolds -= 1
-      if (this.live.get(target.id) === target) this.refreshRelease(target)
-    }
+    const hold = promptHold(revived, (live) => {
+      if (this.live.get(live.id) === live) this.refreshRelease(live)
+    })
     try {
       this.refuseIfClosing(sessionId)
       if (this.restartHoldsTurns(revived)) {
@@ -27737,23 +27737,14 @@ export class SessionManager {
       this.deps.agents.assertEnabled(revived.record.agentId)
       const prepared = await this.withCommand(revived, this.hydrate(content))
       let live = prepared.live
-      if (live !== heldLive) {
-        releaseSubmitHold()
-        heldLive = live
-        heldLive.promptSubmitHolds += 1
-      }
-      if (
-        live.closing ||
-        live.removing ||
-        this.releasing.has(sessionId) ||
-        this.closing.has(sessionId) ||
-        this.live.get(sessionId) !== live
-      ) {
-        releaseSubmitHold()
+      hold(live)
+      if (this.needsPromptRevive(live)) {
+        hold()
         live = await this.revive(sessionId)
-        heldLive = live
-        heldLive.promptSubmitHolds += 1
+        hold(live)
       }
+      const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+      if (cleanup) this.assertUserWritable(await cleanup)
       if (this.restartHoldsTurns(live) || this.outsideTurns.waitsForHelpers(live, {})) {
         await this.queue(sessionId, content, portId, device, undefined, { language, source })
         return
@@ -27782,7 +27773,7 @@ export class SessionManager {
         language,
       )
     } finally {
-      releaseSubmitHold()
+      hold()
     }
   }
 
@@ -28755,6 +28746,8 @@ export class SessionManager {
     source?: TurnSource,
   ): Promise<void> {
     const { sessionId, agentId } = params
+    const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
+    if (keeping) this.assertUserWritable(await keeping)
     // Not the current agent's checks: a session whose agent was removed or turned off goes on so.
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
@@ -28777,6 +28770,8 @@ export class SessionManager {
     }
     const roleTransition = await this.resolveRoleTransition(live.record, params.role)
     const danglingProvider = await this.isDanglingProvider(live.record)
+    const prepared = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+    if (prepared) this.assertUserWritable(await prepared)
     const { status } = live.thread.session
     const provider = this.providerFor(live.record, params)
     const providerChanged =
@@ -28815,6 +28810,8 @@ export class SessionManager {
         await this.applyRewind(live, { skipDanglingProvider: true }).catch((error: unknown) => {
           throw agentError(error)
         })
+        const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+        if (cleanup) this.assertUserWritable(await cleanup)
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
         }
@@ -28829,6 +28826,8 @@ export class SessionManager {
           activeHandoff,
           roleTransition,
         )
+        const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+        if (cleanup) this.assertUserWritable(await cleanup)
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
         }
@@ -30225,15 +30224,9 @@ export class SessionManager {
     ) {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
-    let heldLive: Live | null = revived
-    heldLive.promptSubmitHolds += 1
-    const releaseSubmitHold = (): void => {
-      if (!heldLive) return
-      const target = heldLive
-      heldLive = null
-      if (target.promptSubmitHolds > 0) target.promptSubmitHolds -= 1
-      if (this.live.get(target.id) === target) this.refreshRelease(target)
-    }
+    const hold = promptHold(revived, (live) => {
+      if (this.live.get(live.id) === live) this.refreshRelease(live)
+    })
     try {
       this.refuseIfClosing(sessionId)
       if (revived.applyingPendingSwitch) {
@@ -30254,33 +30247,24 @@ export class SessionManager {
         : { live: revived, content: this.hydrate(input) }
       let live = prepared.live
       const content = prepared.content
-      if (live !== heldLive) {
-        releaseSubmitHold()
-        heldLive = live
-        heldLive.promptSubmitHolds += 1
-      }
+      hold(live)
       if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
       if (isOwnPrompt(options) && live.record.botTurnRestore)
         await this.outsideTurns.restoreBotMode(live)
       if (live.applyingPendingSwitch) {
         await live.applyingPendingSwitch.catch(() => {})
       }
-      if (
-        live.closing ||
-        live.removing ||
-        this.releasing.has(sessionId) ||
-        this.closing.has(sessionId) ||
-        this.live.get(sessionId) !== live
-      ) {
-        releaseSubmitHold()
+      if (this.needsPromptRevive(live)) {
+        hold()
         live = await this.revive(sessionId)
-        heldLive = live
-        heldLive.promptSubmitHolds += 1
+        hold(live)
       }
       if (options?.commentDelivery) {
         await options.commentDelivery.beforeQueue()
         if (!this.isLiveCurrent(sessionId, live)) throw busyError(live.thread.session.status)
       }
+      const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live)
+      if (cleanup) this.assertUserWritable(await cleanup)
       const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
@@ -30390,7 +30374,7 @@ export class SessionManager {
       }
       return { itemId: item.id }
     } finally {
-      releaseSubmitHold()
+      hold()
     }
   }
 
@@ -30932,6 +30916,8 @@ export class SessionManager {
   async steer(sessionId: string, itemId: string, options?: { quickReply?: true }): Promise<void> {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
+    const keeping = this.runRemovals.beforeWrite(sessionId, live)
+    if (keeping) this.assertUserWritable(await keeping)
     live.sentOn.add(itemId)
     await this.steerOrInterrupt(live, itemId, options)
     this.flushPatches(live)
@@ -31077,6 +31063,8 @@ export class SessionManager {
         const offered = this.pluginMessages.offers(live, sent)
           ? await this.pluginMessages.offer(live, sent)
           : null
+        const preparing = byUser && this.runRemovals.beforeWrite(live.id, live)
+        if (preparing) this.assertUserWritable(await preparing)
         if (!stillQueued()) return 'cancelled'
         if (offered && 'held' in offered) {
           this.removeQueuedItem(live, itemId, true)
@@ -31116,6 +31104,8 @@ export class SessionManager {
         // The user may have let the session do more while that was written.
         if (this.waitsForUser(live, item)) return 'promptRequired'
         const joins = await this.outsideTurns.join(live, item)
+        const cleanup = byUser && this.runRemovals.beforeWrite(live.id, live)
+        if (cleanup) this.assertUserWritable(await cleanup)
         if (!stillQueued()) return 'cancelled'
         if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
         const blockedAfter =
@@ -31373,6 +31363,8 @@ export class SessionManager {
   async sendNow(sessionId: string, itemId: string): Promise<void> {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
+    const keeping = this.runRemovals.beforeWrite(sessionId, live)
+    if (keeping) this.assertUserWritable(await keeping)
     live.sentOn.add(itemId)
     await this.sendItemNow(live, itemId)
     this.flushPatches(live)
@@ -31413,6 +31405,8 @@ export class SessionManager {
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
+    const keeping = this.runRemovals.beforeWrite(live.id, live)
+    if (keeping) this.assertUserWritable(await keeping)
     const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
     if (!hasPendingSwitch && this.deps.agents.status(live.record.agentId).capabilities.steering) {
       const steerOutcome = await this.steerItemWithOutcome(live, itemId, true)
@@ -31432,6 +31426,8 @@ export class SessionManager {
   async resumeQueue(sessionId: string, options?: { byUser?: boolean }): Promise<boolean | void> {
     const byUser = options?.byUser ?? true
     this.assertRegistered(sessionId)
+    const keeping = byUser && this.runRemovals.beforeWrite(sessionId)
+    if (keeping) this.assertUserWritable(await keeping)
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     const live = await this.revive(sessionId)
@@ -31446,6 +31442,9 @@ export class SessionManager {
       return false
     }
     if (live.record.botTurnRestore) await this.outsideTurns.restoreBotMode(live)
+    while (live.queueMoveWrite) await live.queueMoveWrite
+    const cleanup = byUser && this.runRemovals.beforeWrite(sessionId, live)
+    if (cleanup) this.assertUserWritable(await cleanup)
     const cancelling = live.turn?.cancelRequested ? live.turn : null
     const { queuePaused, queue } = live.thread.session
     if (!byUser && queue.length > 0 && queue.every((item) => this.waitsForUser(live, item))) {
