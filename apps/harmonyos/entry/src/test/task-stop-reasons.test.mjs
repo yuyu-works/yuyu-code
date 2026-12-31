@@ -428,6 +428,29 @@ async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResul
   return { store, securityLock, screen, dock, sent, pending };
 }
 
+test('send-back limits name the extra round only on supported computers and retry the same step once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const [version, lang, expected] of [
+    ['0.2.14', 'en', 'Allow 1 more round'], ['0.2.18', 'zh-CN', '允许再退回 1 轮'],
+    ['0.2.13', 'en', 'Retry step'], [undefined, 'en', 'Retry step'], ['unknown', 'en', 'Retry step'],
+  ]) {
+    const f = await screenWithNeeds([
+      { kind: 'stuck', stepId: 'build', roundId: 'r1', reason: 'send_back_limit' },
+    ], { lang, holdReply: true });
+    f.store.hosts = f.store.hosts.map(h => ({ ...h, version }));
+    const dock = mountedComponent(f.screen, TaskDock);
+    assert.ok(textOn(dock).includes(expected), textOn(dock));
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    const button = controls(dock).find(c => c.label === expected);
+    button.press();
+    button.press();
+    await settle();
+    assert.deepEqual(f.sent.map(req => [req.method, req.params.stepId]), [['tasks.retry', 'build']]);
+    f.pending[0]();
+    await settle();
+  }
+});
+
 test('TaskDock circuit_breaker extends rounds once with note, extends duration, hides controls without pause, and enforces app lock', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
 
